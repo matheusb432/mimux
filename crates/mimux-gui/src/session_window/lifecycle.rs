@@ -231,6 +231,7 @@ impl SessionWindow {
             .map_or(gdk::ToplevelState::empty(), |toplevel| toplevel.state());
         let visible =
             visibility::window_shown(self.window.is_mapped(), state, self.monitors.presence());
+        self.content.set_window_shown(visible);
         self.shell.borrow_mut().set_window_visible(visible);
         self.refresh();
     }

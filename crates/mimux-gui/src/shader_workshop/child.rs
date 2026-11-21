@@ -11,9 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use anyhow::Context as _;
 use mimux_gui::{
     custom_shaders::{TranslatedShaders, read_shader_file},
-    headless_gl::{HeadlessGl, OffscreenPixels, OffscreenTarget},
+    headless_gl::{DrmNode, HeadlessGl, HeadlessGlError, OffscreenPixels, OffscreenTarget},
     terminal_cells::{CursorView, rebuild_cells, terminal_defaults},
 };
 use mimux_models::ghostty::config::GhosttyConfig;
@@ -32,7 +33,7 @@ use mimux_terminal_renderer::{
 };
 
 use super::protocol::{self, Request, Response};
-use crate::terminal_config::ConfigSource;
+use crate::{invocation::ShaderWorkshopArguments, terminal_config::ConfigSource};
 
 /// The invented terminal a picture shows, in cells.
 const PICTURE_COLUMNS: u16 = 64;
@@ -57,10 +58,16 @@ running 42 tests\r\n\
 test result: \x1b[32mok\x1b[0m. 42 passed; 0 failed; finished in 0.31s\r\n\r\n\
 \x1b[1;32m~/projects/atlas\x1b[0m \x1b[36m(main)\x1b[0m $ git status";
 
-/// Answers requests until the window closes the workshop's input; pictures read `source`, the
-/// window's configuration.
-pub(crate) fn run(source: &ConfigSource) -> anyhow::Result<ExitCode> {
-    let context = HeadlessGl::new().map_err(|error| error.to_string());
+/// Answers requests until the window closes the workshop's input, with a context on the GPU the
+/// arguments name, when they name one; pictures read the window's configuration they name.
+pub(crate) fn run(arguments: ShaderWorkshopArguments) -> anyhow::Result<ExitCode> {
+    let source = &ConfigSource::from_workshop_arguments(
+        arguments.source.appearance,
+        arguments.source.config,
+    )
+    .context("the shader workshop needs --appearance or --config")?;
+    let drm_node = arguments.drm_node.map(DrmNode::from_path);
+    let context = open_context(drm_node.as_ref()).map_err(|error| error.to_string());
     let mut output = io::stdout().lock();
     protocol::write_response(
         &mut output,
@@ -86,6 +93,21 @@ pub(crate) fn run(source: &ConfigSource) -> anyhow::Result<ExitCode> {
         studio.destroy(context);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// A context on the GPU of `drm_node`, or on the surfaceless platform's when there is none or
+/// it does not open.
+fn open_context(drm_node: Option<&DrmNode>) -> Result<HeadlessGl, HeadlessGlError> {
+    if let Some(node) = drm_node {
+        match HeadlessGl::on_device(node) {
+            Ok(context) => return Ok(context),
+            Err(error) => eprintln!(
+                "the shader workshop links on the default GPU, since {} did not open: {error}",
+                node.path().display()
+            ),
+        }
+    }
+    HeadlessGl::new()
 }
 
 fn renderer_name(context: &HeadlessGl) -> String {

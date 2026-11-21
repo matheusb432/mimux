@@ -56,8 +56,19 @@ pub(crate) enum Command {
 }
 
 #[derive(Debug, Args)]
-#[group(required = true, multiple = false)]
 pub(crate) struct ShaderWorkshopArguments {
+    #[command(flatten)]
+    pub source: ShaderWorkshopSource,
+    /// The DRM device file of the GPU the window draws on, which the workshop links on so the
+    /// window can load its program binaries.
+    #[arg(long)]
+    pub drm_node: Option<PathBuf>,
+}
+
+/// The configuration the window reads.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub(crate) struct ShaderWorkshopSource {
     /// The window reads the user's Ghostty configuration with the appearance choices in this
     /// file.
     #[arg(long, conflicts_with = "config")]

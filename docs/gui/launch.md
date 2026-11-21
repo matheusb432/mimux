@@ -12,7 +12,8 @@ A rejected or invalid credential, a server on direct shells or without a profile
 A server that refuses the quake only on one of its later attempts turns the panel to say the server refused this window and why, with the error behind Details, and the header to read Server refused the window; the quake then tries again only on Retry now or Start server, and Local shell stays on offer.
 [Local server discovery](../../crates/mimux-client/src/local_server.rs) owns the configuration, database, and port selection shared with the CLI.
 
-Before GTK starts, the window keeps GDK from choosing OpenGL ES, which the terminal's OpenGL context cannot share, and, unless `GSK_RENDERER` names a renderer, turns GDK's Vulkan off, as Ghostty does, so GTK draws the window with OpenGL and the terminal's frames reach it without crossing to Vulkan; [GDK's environment](../../crates/mimux-gui/src/gdk_environment.rs) owns the variable it extends.
+Before GTK starts, the window keeps GDK from choosing OpenGL ES and, unless `GSK_RENDERER` names a renderer, turns GDK's Vulkan off, as Ghostty does, so GTK draws the window with desktop OpenGL; [GDK's environment](../../crates/mimux-gui/src/gdk_environment.rs) owns the variable it extends.
+The terminal draws on a thread of its own, in an OpenGL context of its own on the GPU GTK draws with, and hands GTK its frames as DMABUFs, GPU buffers GTK shows without a copy, or, when the driver or GTK cannot share them, as pictures read back into memory, which the log says once.
 Programs the window runs itself, such as the Settings tab's picker, start without `GDK_DEBUG`, `GDK_DISABLE`, and `GSK_RENDERER`.
 A terminal without an OpenGL context or a working renderer shows the error in its place, and the [log](#logs-settings-and-launcher-entries) records it.
 

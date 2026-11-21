@@ -1,38 +1,30 @@
-//! Keeps the terminal area drawing frames from its GTK frame clock while an animated custom shader
-//! runs, as Ghostty 1.4.0's renderer thread runs its animation timer (`armAnimationTimer` in
+//! Paces the frames the render thread draws while an animated custom shader runs, as Ghostty
+//! 1.4.0's renderer thread runs its animation timer (`armAnimationTimer` in
 //! `src/renderer/Thread.zig`), at the rate `custom-shader-fps` sets, and at each hop of a shader
-//! preview's synthetic cursor. Without either the area draws only when something changes.
+//! preview's synthetic cursor. Without either the render thread draws only when something changes.
 //!
-//! A capped rate sleeps on a main-loop timer between frames rather than drawing on some of the
-//! frame clock's ticks. Between drawn frames the clock ticks on GDK's own timer, whose phase
-//! follows the compositor's last frame callback rather than its deadline, so a frame drawn on a
-//! tick that falls close to the deadline presents a refresh late; a private GNOME Shell at 144 Hz
-//! showed that for about one frame in six. The clock is idle when the sleep ends, and an idle
-//! clock paints as soon as asked once its minimum frame gap has passed, so the wake alone decides
-//! which refresh a frame lands on. Each wake is an absolute deadline a whole interval after the
-//! last frame's, so the rate holds without drift, and the interval spans a whole number of
-//! refreshes, so the frames' spacing on screen stays even. The wakes keep no phase with the
-//! refreshes: GTK 4.24's `gdk_frame_clock_get_refresh_info` reports a presentation time only once
-//! it is over 150 ms old, and wakes aligned to the presentation times in the frame clock's timings
-//! landed fewer frames on cadence in a private GNOME Shell. The rate paces only these frames:
-//! anything else that changes the terminal queues its render at once, and a frame it draws counts
-//! as the shader's.
+//! A capped rate sleeps until an absolute deadline a whole interval after the last frame's, so the
+//! rate holds without drift, and the interval spans a whole number of refreshes, so the frames'
+//! spacing on screen stays even. The render thread draws as the deadline passes and wakes the main
+//! thread, whose idle frame clock paints as soon as asked once its minimum frame gap has passed, so
+//! the wake decides which refresh a frame lands on. The wakes keep no phase with the refreshes:
+//! GTK 4.24's `gdk_frame_clock_get_refresh_info` reports a presentation time only once it is over
+//! 150 ms old, and wakes aligned to the presentation times in the frame clock's timings landed
+//! fewer frames on cadence in a private GNOME Shell. An uncapped rate draws once a refresh. The
+//! rate paces only these frames: anything else that changes the terminal draws at once, and a
+//! frame it draws counts as the shader's.
 //!
-//! The refresh the rate divides is that of the monitor showing the surface, which the surface's
-//! monitor enter and leave signals keep current.
+//! The refresh the rate divides is that of the monitor showing the surface, which
+//! [`MonitorRefresh`] follows through the surface's monitor enter and leave signals.
 
 use std::{
-    cell::{Cell, RefCell},
     num::NonZeroU32,
-    rc::{Rc, Weak},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gtk4::{gdk, glib, prelude::*};
 use mimux_models::ghostty::config::{CustomShaderAnimation, ShaderFrameRate};
 use mimux_terminal_renderer::shadertoy::cursor_motion::CursorMotion;
-
-use crate::{once_timer::OnceTimer, terminal_canvas::TerminalCanvas};
 
 const MILLIHERTZ_PER_HERTZ: u64 = 1_000;
 const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
@@ -41,9 +33,11 @@ const MICROSECOND_MILLIHERTZ_PER_REFRESH: u64 = MICROSECONDS_PER_SECOND * MILLIH
 const MICROSECONDS_PER_MILLISECOND: u64 = 1_000;
 /// A refresh just off a round rate, as 59.94 Hz or 60.02 Hz is, still counts as that rate.
 const REFRESH_TOLERANCE_MILLIHERTZ_PER_HERTZ: u64 = 10;
+/// The refresh an uncapped rate draws at when the monitor's is unknown.
+const REFRESH_UNKNOWN_INTERVAL: Duration = Duration::from_micros(16_667);
 
 /// The time between frames at `rate` on a display refreshing at `refresh_millihertz`, or `None` to
-/// draw on every tick: the lowest rate at or above the target that divides the refresh evenly,
+/// draw once a refresh: the lowest rate at or above the target that divides the refresh evenly,
 /// every refresh when the refresh is at or below the target, or the target itself when the refresh
 /// is unknown.
 pub(crate) fn shader_frame_interval(
@@ -65,7 +59,7 @@ pub(crate) fn shader_frame_interval(
     ))
 }
 
-/// A moment on `GLib`'s monotonic clock, in microseconds.
+/// A moment in microseconds since a [`ShaderPacing`] began.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct MonotonicTime(u64);
 
@@ -90,8 +84,8 @@ fn shader_frame_due(
     MonotonicTime(counted_from.0.saturating_add(interval_us))
 }
 
-/// How long to sleep from `now` until `wake`, in the whole milliseconds a `GLib` timeout holds,
-/// rounded up so the timer never fires before `wake`.
+/// How long to sleep from `now` until `wake`, in the whole milliseconds the render thread's
+/// timer holds, rounded up so it never fires before `wake`.
 fn shader_frame_sleep(now: MonotonicTime, wake: MonotonicTime) -> Duration {
     Duration::from_millis(
         wake.0
@@ -100,118 +94,95 @@ fn shader_frame_sleep(now: MonotonicTime, wake: MonotonicTime) -> Duration {
     )
 }
 
-pub(crate) struct ShaderAnimation {
-    area: glib::WeakRef<TerminalCanvas>,
-    /// Draws every frame while uncapped.
-    tick: RefCell<Option<gtk4::TickCallbackId>>,
-    /// Draws the next frame while capped.
-    next_frame: OnceTimer,
-    /// The refresh of the monitor showing the surface.
-    refresh_millihertz: Rc<Cell<Option<NonZeroU32>>>,
-    /// The surface whose monitors give `refresh_millihertz`.
-    monitors: RefCell<Option<SurfaceMonitorRefresh>>,
+/// When the render thread draws an animated shader's next frame.
+pub(crate) struct ShaderPacing {
+    /// The moment [`MonotonicTime`] counts from.
+    epoch: Instant,
     /// When the next capped frame is due.
-    frame_due: Cell<Option<MonotonicTime>>,
+    due: Option<MonotonicTime>,
+    /// When the render thread wakes for it.
+    wake: Option<Instant>,
 }
 
-impl ShaderAnimation {
-    pub(crate) fn new(area: &TerminalCanvas) -> Self {
+impl ShaderPacing {
+    pub(crate) fn new() -> Self {
         Self {
-            area: area.downgrade(),
-            tick: RefCell::new(None),
-            next_frame: OnceTimer::default(),
-            refresh_millihertz: Rc::default(),
-            monitors: RefCell::new(None),
-            frame_due: Cell::new(None),
+            epoch: Instant::now(),
+            due: None,
+            wake: None,
         }
     }
 
-    /// Follows a frame just drawn, whatever asked for it: schedules the shader's next frame at
-    /// `rate` while `animating`, or stops. GTK draws only while the area is mapped, and mapping it
-    /// again draws, so a hidden window draws nothing and a shown one starts again.
-    pub(crate) fn frame_drawn(&self, animating: bool, rate: ShaderFrameRate) {
-        self.next_frame.cancel();
-        let Some(area) = self.area.upgrade().filter(|_| animating) else {
-            self.stop_ticking();
-            self.frame_due.set(None);
-            return;
-        };
-        self.follow_monitors(&area);
-        let Some(interval) = shader_frame_interval(rate, self.refresh_millihertz.get()) else {
-            self.frame_due.set(None);
-            self.tick_every_frame(&area);
-            return;
-        };
-        self.stop_ticking();
-        let now = MonotonicTime(glib::monotonic_time().unsigned_abs());
-        let due = shader_frame_due(self.frame_due.get(), now, interval);
-        self.frame_due.set(Some(due));
-        let area = area.downgrade();
-        self.next_frame
-            .start(shader_frame_sleep(now, due), move || {
-                if let Some(area) = area.upgrade() {
-                    area.queue_draw();
-                }
-            });
-    }
-
-    fn tick_every_frame(&self, area: &TerminalCanvas) {
-        if self.tick.borrow().is_some() {
+    /// Follows a frame just drawn at `now`, whatever asked for it: schedules the shader's next
+    /// frame at `rate` on a monitor refreshing at `refresh_millihertz` while `animating`, or
+    /// stops.
+    pub(crate) fn frame_drawn(
+        &mut self,
+        animating: bool,
+        rate: ShaderFrameRate,
+        refresh_millihertz: Option<NonZeroU32>,
+        now: Instant,
+    ) {
+        if !animating {
+            self.due = None;
+            self.wake = None;
             return;
         }
-        let tick = area.add_tick_callback(|area, _| {
-            area.queue_draw();
-            glib::ControlFlow::Continue
-        });
-        self.tick.replace(Some(tick));
+        let interval = shader_frame_interval(rate, refresh_millihertz)
+            .unwrap_or_else(|| refresh_interval(refresh_millihertz));
+        let monotonic = MonotonicTime(
+            u64::try_from(now.saturating_duration_since(self.epoch).as_micros())
+                .unwrap_or(u64::MAX),
+        );
+        let due = shader_frame_due(self.due, monotonic, interval);
+        self.due = Some(due);
+        self.wake = Some(now + shader_frame_sleep(monotonic, due));
     }
 
-    fn stop_ticking(&self) {
-        if let Some(tick) = self.tick.take() {
-            tick.remove();
-        }
+    /// When the render thread wakes for the next frame, while the shader animates.
+    pub(crate) const fn wake(&self) -> Option<Instant> {
+        self.wake
     }
 
-    /// Follows the monitors of the surface showing `area`, once per surface.
-    fn follow_monitors(&self, area: &TerminalCanvas) {
-        let Some(surface) = area.native().and_then(|native| native.surface()) else {
-            return;
-        };
-        let followed = self
-            .monitors
-            .borrow()
-            .as_ref()
-            .is_some_and(|monitors| monitors.surface == surface);
-        if !followed {
-            self.monitors.replace(Some(SurfaceMonitorRefresh::follow(
-                &surface,
-                &self.refresh_millihertz,
-            )));
+    /// Whether the next frame is due at `now`; the wake is spent then.
+    pub(crate) fn take_due(&mut self, now: Instant) -> bool {
+        let due = self.wake.is_some_and(|wake| wake <= now);
+        if due {
+            self.wake = None;
         }
+        due
     }
 }
 
-impl Drop for ShaderAnimation {
-    fn drop(&mut self) {
-        if let Some(tick) = self.tick.take() {
-            tick.remove();
-        }
-    }
+/// The time between refreshes at `refresh_millihertz`, or 60 Hz's when it is unknown.
+fn refresh_interval(refresh_millihertz: Option<NonZeroU32>) -> Duration {
+    refresh_millihertz.map_or(REFRESH_UNKNOWN_INTERVAL, |refresh| {
+        Duration::from_micros(MICROSECOND_MILLIHERTZ_PER_REFRESH / u64::from(refresh.get()))
+    })
 }
 
-/// Keeps a refresh at that of the monitor showing a surface, as GDK reports the surface entering
-/// and leaving monitors.
-struct SurfaceMonitorRefresh {
+/// Follows the refresh of the monitor showing a surface, as GDK reports the surface entering and
+/// leaving monitors.
+pub(crate) struct MonitorRefresh {
     surface: gdk::Surface,
     handlers: Vec<glib::SignalHandlerId>,
 }
 
-impl SurfaceMonitorRefresh {
-    fn follow(surface: &gdk::Surface, refresh: &Rc<Cell<Option<NonZeroU32>>>) -> Self {
-        refresh.set(surface_refresh_millihertz(surface));
+impl MonitorRefresh {
+    /// Calls `changed` with `surface`'s refresh now and whenever it enters or leaves a monitor.
+    pub(crate) fn follow(
+        surface: &gdk::Surface,
+        changed: impl Fn(Option<NonZeroU32>) + Clone + 'static,
+    ) -> Self {
+        changed(surface_refresh_millihertz(surface));
+        let entered = changed.clone();
         let handlers = vec![
-            surface.connect_enter_monitor(monitors_changed(Rc::downgrade(refresh))),
-            surface.connect_leave_monitor(monitors_changed(Rc::downgrade(refresh))),
+            surface.connect_enter_monitor(move |surface, _| {
+                entered(surface_refresh_millihertz(surface));
+            }),
+            surface.connect_leave_monitor(move |surface, _| {
+                changed(surface_refresh_millihertz(surface));
+            }),
         ];
         Self {
             surface: surface.clone(),
@@ -220,23 +191,11 @@ impl SurfaceMonitorRefresh {
     }
 }
 
-impl Drop for SurfaceMonitorRefresh {
+impl Drop for MonitorRefresh {
     fn drop(&mut self) {
         for handler in self.handlers.drain(..) {
             self.surface.disconnect(handler);
         }
-    }
-}
-
-/// Looks `refresh` up again for a surface that entered or left a monitor.
-fn monitors_changed(
-    refresh: Weak<Cell<Option<NonZeroU32>>>,
-) -> impl Fn(&gdk::Surface, &gdk::Monitor) {
-    move |surface, _| {
-        let Some(refresh) = refresh.upgrade() else {
-            return;
-        };
-        refresh.set(surface_refresh_millihertz(surface));
     }
 }
 
@@ -246,50 +205,38 @@ fn surface_refresh_millihertz(surface: &gdk::Surface) -> Option<NonZeroU32> {
     NonZeroU32::new(u32::try_from(monitor.refresh_rate()).ok()?)
 }
 
-/// Draws the terminal area each time a shader preview's synthetic cursor hops, so the hops show
-/// even while no animation draws every frame.
-pub(crate) struct CursorHopFrames {
-    area: glib::WeakRef<TerminalCanvas>,
-    timer: RefCell<Option<glib::SourceId>>,
+/// When the render thread draws the next hop of a shader preview's synthetic cursor, so the hops
+/// show even while no animation draws every frame.
+#[derive(Debug, Default)]
+pub(crate) struct CursorHops {
+    next: Option<Instant>,
 }
 
-impl CursorHopFrames {
-    pub(crate) fn new(area: &TerminalCanvas) -> Self {
-        Self {
-            area: area.downgrade(),
-            timer: RefCell::new(None),
-        }
-    }
-
-    /// Starts drawing every [`CursorMotion::HOP_INTERVAL`] from now, the moment a motion
-    /// started, or stops.
-    pub(crate) fn set_hopping(&self, hopping: bool) {
-        if hopping == self.timer.borrow().is_some() {
+impl CursorHops {
+    /// Draws every [`CursorMotion::HOP_INTERVAL`] from `now`, the moment a motion started, or
+    /// stops.
+    pub(crate) fn set_hopping(&mut self, hopping: bool, now: Instant) {
+        if hopping == self.next.is_some() {
             return;
         }
-        if !hopping {
-            if let Some(timer) = self.timer.take() {
-                timer.remove();
-            }
-            return;
-        }
-        let area = self.area.clone();
-        let timer = glib::timeout_add_local(CursorMotion::HOP_INTERVAL, move || {
-            // Dropping the frames removes the timer first.
-            if let Some(area) = area.upgrade() {
-                area.queue_draw();
-            }
-            glib::ControlFlow::Continue
-        });
-        self.timer.replace(Some(timer));
+        self.next = hopping.then(|| now + CursorMotion::HOP_INTERVAL);
     }
-}
 
-impl Drop for CursorHopFrames {
-    fn drop(&mut self) {
-        if let Some(timer) = self.timer.take() {
-            timer.remove();
+    pub(crate) const fn wake(&self) -> Option<Instant> {
+        self.next
+    }
+
+    /// Whether a hop is due at `now`; the next one follows an interval later.
+    pub(crate) fn take_due(&mut self, now: Instant) -> bool {
+        let Some(next) = self.next.filter(|next| *next <= now) else {
+            return false;
+        };
+        let mut following = next + CursorMotion::HOP_INTERVAL;
+        if following <= now {
+            following = now + CursorMotion::HOP_INTERVAL;
         }
+        self.next = Some(following);
+        true
     }
 }
 

@@ -7,13 +7,13 @@ const GSK_RENDERER_VARIABLE: &str = "GSK_RENDERER";
 /// GTK splits debug flags on these separators (`g_parse_debug_string`).
 const FLAG_SEPARATORS: [char; 5] = [':', ';', ',', ' ', '\t'];
 
-/// Keeps GDK from choosing OpenGL ES for its own context, as on NVIDIA drivers, since the
-/// terminal's GL area needs a desktop OpenGL context, which cannot share one (gtk#6589); Ghostty
-/// 1.4.0 renders in its own EGL context instead and leaves GDK's OpenGL ES on. Unless
-/// `GSK_RENDERER` names a renderer, it also turns GDK's Vulkan off, which Ghostty 1.4.0 always
-/// does, so GTK draws windows with OpenGL: the terminal's frames then reach the window without
-/// crossing from OpenGL to Vulkan, which on NVIDIA costs several times the CPU per frame, and the
-/// Vulkan drivers stay unloaded. Must run before GTK initializes and before any other thread
+/// Keeps GDK on desktop OpenGL rather than the OpenGL ES it picks when allowed, as on NVIDIA's and
+/// Mesa's drivers. The terminal draws on its render thread in a context of its own that shares
+/// nothing with GDK's, so this only chooses the API GTK draws windows with, and OpenGL ES measured
+/// no better showing the terminal's frames. Unless `GSK_RENDERER` names a renderer, it also turns
+/// GDK's Vulkan off, as Ghostty 1.4.0 does: on NVIDIA's driver, GTK's Vulkan renderer showing the
+/// terminal's DMABUF frames missed most refreshes at 144 Hz and spent several times the CPU per
+/// frame of its OpenGL renderer. Must run before GTK initializes and before any other thread
 /// starts.
 pub(crate) fn disable_gles_and_vulkan() {
     let flags = DisableFlags::for_gtk_minor_version(gtk4::minor_version());

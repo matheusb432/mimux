@@ -4,7 +4,8 @@
 //! passes of `drawFrame` in `src/renderer/generic.zig` (see `LICENSE-GHOSTTY`); the shaders are
 //! Ghostty's GLSL. Like Ghostty, a frame draws the surface color, the cell backgrounds, and the
 //! instanced text pass into an offscreen target with premultiplied blending, then copies it into
-//! the framebuffer the caller bound, where Ghostty exports it for GTK to show. With [custom
+//! the framebuffer the caller bound, as Ghostty copies its target into the RGBA8 texture it
+//! exports for GTK to show; mimux-gui binds such a texture, which it exports likewise. With [custom
 //! shaders](CellRenderer::set_custom_shaders), the cell passes draw into a texture and the shaders
 //! draw in turn, the last one into the frame's picture, and a frame's [glass strip](GlassStrip) and
 //! its [glass panes](GlassPane) are blurred there after them; Mimux adds the glass, which Ghostty
@@ -21,11 +22,11 @@
 //! Every method needs one OpenGL 4.3 core context current on the calling thread, the same
 //! context for the renderer's whole life. GPU objects are freed only by
 //! [`CellRenderer::destroy`]; `Drop` cannot reach the context, so dropping a renderer leaks
-//! them. The caller keeps the context alive and current until `destroy` ran, which for a
-//! GTK GL area means destroying in its `unrealize` handler while GTK holds the context
-//! current. [`TerminalCells`] and the [`FontGrid`] own no GPU objects; the renderer uploads
-//! whichever tab it draws. It keeps each tab's image textures while that tab's last drawn frame
-//! places them, until [`CellRenderer::retain_images`] drops the tab.
+//! them. The caller keeps the context alive and current until `destroy` ran, as mimux-gui's
+//! render thread keeps its own context current for its whole life and destroys the renderer
+//! before the context. [`TerminalCells`] and the [`FontGrid`] own no GPU objects; the renderer
+//! uploads whichever tab it draws. It keeps each tab's image textures while that tab's last drawn
+//! frame places them, until [`CellRenderer::retain_images`] drops the tab.
 
 mod custom_programs;
 mod custom_shaders;

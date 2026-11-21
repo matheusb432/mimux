@@ -1,21 +1,21 @@
-//! What [the frame budget scene](super) records while it measures: each draw of the terminal
-//! canvas, timed on the main thread's monotonic clock and CPU clock and, through GL timestamp
-//! queries, on the GPU, and each cycle of the window's frame clock with GDK's timings of its
+//! What [the frame budget scene](super) records while it measures: each snapshot in which the
+//! terminal canvas takes a frame, timed on the main thread's monotonic clock and CPU clock; each
+//! draw of the render thread, timed on its monotonic clock and CPU clock and, through GL timestamp
+//! queries, on the GPU; and each cycle of the window's frame clock with GDK's timings of its
 //! presentation.
 //!
-//! Each draw's wall time splits into the main thread's CPU time, the time it waited for a CPU
-//! while runnable, which the kernel's scheduler statistics give, and the rest, when it was
-//! blocked: on a lock, the GL driver, or the GPU.
+//! Each snapshot's and draw's wall time splits into its thread's CPU time, the time it waited for
+//! a CPU while runnable, which the kernel's scheduler statistics give, and the rest, when it was
+//! blocked: on a lock, a frame, the GL driver, or the GPU.
 //!
-//! The GPU runs a draw's commands after the main thread submitted them, so its spans say how
-//! long the GPU worked on each part of the draw, which costs the main thread nothing unless a
-//! later call waits for it. The timestamps of consecutive marks also hold any time the GPU
-//! spent on other contexts' work between them, so they bound the draw's own GPU time from above.
+//! The GPU runs a draw's commands after the render thread submitted them, so its spans say how
+//! long the GPU worked on each part of the draw. The timestamps of consecutive marks also hold any
+//! time the GPU spent on other contexts' work between them, so they bound the draw's own GPU time
+//! from above.
 
 use std::{
-    cell::RefCell,
     collections::VecDeque,
-    rc::Rc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -25,16 +25,17 @@ use rustix::time::{ClockId, clock_gettime};
 use serde::Serialize;
 
 use super::report::{
-    DrawRecord, FrameCycle, GPU_MARKS, Presentation, Recorded, SEGMENT_COUNT, Segment, gpu_spans,
+    DrawRecord, FrameCycle, GPU_MARKS, Presentation, Recorded, SEGMENT_COUNT, Segment,
+    SnapshotRecord, gpu_spans,
 };
-use crate::frame_probe::{FrameProbe, FrameStage};
+use crate::frame_probe::{FrameProbe, RenderStage, SnapshotStage};
 
 /// Bounds the draws and cycles a run keeps, about twenty minutes of frames at 144 Hz.
 const RECORDS_MAX: usize = 200_000;
 /// Draws whose GPU timings the recorder waits for at once; it gives up older ones.
 const GPU_PENDING_MAX: usize = 64;
 
-/// The GL implementation the canvas's context runs on.
+/// The GL implementation the render thread's context runs on.
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Driver {
     pub(super) renderer: String,
@@ -42,17 +43,27 @@ pub(super) struct Driver {
     pub(super) version: String,
 }
 
+/// A snapshot in progress.
+struct OpenSnapshot {
+    frame: i64,
+    started: Instant,
+    started_cpu: Duration,
+    started_runqueue: Option<u64>,
+    taken: Option<(Instant, bool)>,
+    /// How many snapshots the frame the canvas shows trails the window's geometry by.
+    trail: u32,
+}
+
 /// A draw in progress.
 struct OpenDraw {
-    frame: i64,
-    /// When the last stage ended, on the monotonic clock and on the main thread's CPU clock.
+    /// When the last stage ended, on the monotonic clock and on the render thread's CPU clock.
     last: Instant,
     last_cpu: Duration,
     started_runqueue: Option<u64>,
     segments_us: [u64; SEGMENT_COUNT],
     segments_cpu_us: [u64; SEGMENT_COUNT],
     probe_us: u64,
-    gpu: Vec<(FrameStage, glow::Query)>,
+    gpu: Vec<(RenderStage, glow::Query)>,
 }
 
 /// A frame clock cycle in progress.
@@ -68,11 +79,14 @@ struct OpenCycle {
 pub(super) struct Recorder {
     measuring: bool,
     started: Instant,
+    /// The main thread's CPU clock when the recording started, which [`Recorder::start`] runs on.
     started_cpu: Duration,
     ended: Option<(Instant, Duration)>,
-    /// The frame clock's counter of the cycle in progress, which draws belong to.
+    /// The frame clock's counter of the cycle in progress, which snapshots belong to.
     frame: i64,
     cycle: Option<OpenCycle>,
+    snapshot: Option<OpenSnapshot>,
+    snapshots: Vec<SnapshotRecord>,
     draw: Option<OpenDraw>,
     draws: Vec<DrawRecord>,
     cycles: Vec<FrameCycle>,
@@ -96,6 +110,8 @@ impl Recorder {
             ended: None,
             frame: 0,
             cycle: None,
+            snapshot: None,
+            snapshots: Vec::new(),
             draw: None,
             draws: Vec::new(),
             cycles: Vec::new(),
@@ -108,8 +124,8 @@ impl Recorder {
         }
     }
 
-    /// Stops recording draws and cycles; timings of recorded cycles and GPU timings of recorded
-    /// draws still arrive.
+    /// Stops recording snapshots, draws, and cycles; timings of recorded cycles and GPU timings of
+    /// recorded draws still arrive. Runs on the main thread.
     pub(super) fn stop(&mut self) {
         if self.measuring {
             self.measuring = false;
@@ -121,7 +137,8 @@ impl Recorder {
         self.driver.clone()
     }
 
-    /// Records the frames dropped beyond [`RECORDS_MAX`] and the timings GDK lost.
+    /// Records the snapshots, draws, and cycles dropped beyond [`RECORDS_MAX`] and the timings
+    /// GDK lost.
     pub(super) const fn losses(&self) -> (usize, usize) {
         (self.dropped, self.timings_lost)
     }
@@ -130,6 +147,7 @@ impl Recorder {
     pub(super) fn take(&mut self) -> Recorded {
         let (ended, ended_cpu) = self.ended.unwrap_or_else(|| (Instant::now(), thread_cpu()));
         Recorded {
+            snapshots: std::mem::take(&mut self.snapshots),
             draws: std::mem::take(&mut self.draws),
             cycles: std::mem::take(&mut self.cycles),
             presentations: std::mem::take(&mut self.presentations),
@@ -138,15 +156,66 @@ impl Recorder {
         }
     }
 
-    fn stage_ended(&mut self, gl: &glow::Context, stage: FrameStage) {
+    fn snapshot_stage_ended(&mut self, stage: SnapshotStage) {
+        let now = Instant::now();
+        match stage {
+            SnapshotStage::Started => {
+                self.snapshot = self.measuring.then(|| OpenSnapshot {
+                    frame: self.frame,
+                    started_runqueue: runqueue_ns(),
+                    started: Instant::now(),
+                    started_cpu: thread_cpu(),
+                    taken: None,
+                    trail: 0,
+                });
+            }
+            SnapshotStage::Taken { trail, .. } => {
+                if let Some(snapshot) = self.snapshot.as_mut() {
+                    snapshot.taken = Some((now, false));
+                    snapshot.trail = trail;
+                }
+            }
+            SnapshotStage::Built | SnapshotStage::Kept => {
+                if let Some(snapshot) = self.snapshot.as_mut() {
+                    let took_frame = stage == SnapshotStage::Built;
+                    snapshot.taken = snapshot.taken.map(|(taken, _)| (taken, took_frame));
+                }
+                self.finish_snapshot(now);
+            }
+        }
+    }
+
+    /// Records the snapshot in progress, which ends at `now`.
+    fn finish_snapshot(&mut self, now: Instant) {
+        let Some(snapshot) = self.snapshot.take() else {
+            return;
+        };
+        let Some((taken, took_frame)) = snapshot.taken else {
+            return;
+        };
+        if self.snapshots.len() >= RECORDS_MAX {
+            self.dropped += 1;
+            return;
+        }
+        self.snapshots.push(SnapshotRecord {
+            frame: snapshot.frame,
+            take_us: micros(taken.saturating_duration_since(snapshot.started)),
+            build_us: micros(now.saturating_duration_since(taken)),
+            cpu_us: micros(thread_cpu().saturating_sub(snapshot.started_cpu)),
+            runqueue_us: runqueue_us_since(snapshot.started_runqueue),
+            took_frame,
+            trail: snapshot.trail,
+        });
+    }
+
+    fn render_stage_ended(&mut self, gl: &glow::Context, stage: RenderStage) {
         let now = Instant::now();
         let now_cpu = thread_cpu();
-        if stage == FrameStage::Started {
+        if stage == RenderStage::Started {
             self.abandon_draw();
             if self.measuring {
                 let started_runqueue = runqueue_ns();
                 self.draw = Some(OpenDraw {
-                    frame: self.frame,
                     last: Instant::now(),
                     last_cpu: thread_cpu(),
                     started_runqueue,
@@ -158,7 +227,7 @@ impl Recorder {
             }
             return;
         }
-        if stage == FrameStage::TargetBound {
+        if stage == RenderStage::TargetBound {
             self.read_driver(gl);
             if let Some(gpu) = self.gpu.as_mut() {
                 gpu.collect(gl, &mut self.draws);
@@ -181,7 +250,7 @@ impl Recorder {
         draw.last = Instant::now();
         draw.last_cpu = thread_cpu();
         draw.probe_us += micros(draw.last.saturating_duration_since(now));
-        if stage == FrameStage::Lent {
+        if stage == RenderStage::Published {
             self.finish_draw();
         }
     }
@@ -200,7 +269,6 @@ impl Recorder {
         }
         let index = self.draws.len();
         self.draws.push(DrawRecord {
-            frame: draw.frame,
             segments_us: draw.segments_us,
             segments_cpu_us: draw.segments_cpu_us,
             runqueue_us,
@@ -212,7 +280,7 @@ impl Recorder {
         }
     }
 
-    /// Forgets a draw that never reached its texture's handoff.
+    /// Forgets a draw that never published its frame.
     fn abandon_draw(&mut self) {
         if let (Some(draw), Some(gpu)) = (self.draw.take(), self.gpu.as_mut()) {
             gpu.recycle(draw.gpu);
@@ -221,7 +289,7 @@ impl Recorder {
 
     fn read_driver(&mut self, gl: &glow::Context) {
         if self.driver.is_none() {
-            // SAFETY: the canvas's context is current from its target's binding on.
+            // SAFETY: the render thread's context is current while it draws.
             self.driver = Some(unsafe {
                 Driver {
                     renderer: gl.get_parameter_string(glow::RENDERER),
@@ -234,6 +302,7 @@ impl Recorder {
 
     fn cycle_started(&mut self, counter: i64) {
         self.frame = counter;
+        self.snapshot = None;
         self.cycle = self.measuring.then(|| OpenCycle {
             counter,
             started_runqueue: runqueue_ns(),
@@ -291,12 +360,24 @@ impl Recorder {
     }
 }
 
+/// A recorder both threads write into.
+pub(super) type SharedRecorder = Arc<Mutex<Recorder>>;
+
+/// Locks `recorder`; a thread that panicked holding it leaves its records as they stood.
+pub(super) fn lock(recorder: &SharedRecorder) -> MutexGuard<'_, Recorder> {
+    recorder.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The probe the scene installs on the terminal canvas, which records into its recorder.
-pub(super) struct StageProbe(pub(super) Rc<RefCell<Recorder>>);
+pub(super) struct StageProbe(pub(super) SharedRecorder);
 
 impl FrameProbe for StageProbe {
-    fn stage_ended(&self, gl: &glow::Context, stage: FrameStage) {
-        self.0.borrow_mut().stage_ended(gl, stage);
+    fn render_stage_ended(&self, gl: &glow::Context, stage: RenderStage) {
+        lock(&self.0).render_stage_ended(gl, stage);
+    }
+
+    fn snapshot_stage_ended(&self, stage: SnapshotStage) {
+        lock(&self.0).snapshot_stage_ended(stage);
     }
 }
 
@@ -308,14 +389,14 @@ pub(super) struct ClockWatch {
 
 impl ClockWatch {
     /// Records each of `clock`'s cycles into `recorder`.
-    pub(super) fn new(clock: &gdk::FrameClock, recorder: &Rc<RefCell<Recorder>>) -> Self {
-        let started = Rc::clone(recorder);
+    pub(super) fn new(clock: &gdk::FrameClock, recorder: &SharedRecorder) -> Self {
+        let started = Arc::clone(recorder);
         let before = clock.connect_before_paint(move |clock| {
-            started.borrow_mut().cycle_started(clock.frame_counter());
+            lock(&started).cycle_started(clock.frame_counter());
         });
-        let ended = Rc::clone(recorder);
+        let ended = Arc::clone(recorder);
         let after = clock.connect_after_paint(move |clock| {
-            ended.borrow_mut().cycle_ended(clock);
+            lock(&ended).cycle_ended(clock);
         });
         Self {
             clock: clock.clone(),
@@ -340,15 +421,15 @@ struct GpuTimer {
 /// A recorded draw whose timestamps the GPU has not all written yet.
 struct PendingDraw {
     draw: usize,
-    marks: Vec<(FrameStage, glow::Query)>,
+    marks: Vec<(RenderStage, glow::Query)>,
 }
 
 impl GpuTimer {
     /// Has the GPU write its time once it finished the commands before this one; `None` when
     /// the driver has no query to spare.
     fn mark(&mut self, gl: &glow::Context) -> Option<glow::Query> {
-        // SAFETY: the canvas's context is current from its target's binding on, and the queries
-        // belong to it.
+        // SAFETY: the render thread's context is current while it draws, and the queries belong
+        // to it.
         unsafe {
             let query = match self.free.pop() {
                 Some(query) => query,
@@ -359,7 +440,7 @@ impl GpuTimer {
         }
     }
 
-    fn wait_for(&mut self, draw: usize, marks: Vec<(FrameStage, glow::Query)>) {
+    fn wait_for(&mut self, draw: usize, marks: Vec<(RenderStage, glow::Query)>) {
         if self.pending.len() >= GPU_PENDING_MAX
             && let Some(oldest) = self.pending.pop_front()
         {
@@ -368,14 +449,14 @@ impl GpuTimer {
         self.pending.push_back(PendingDraw { draw, marks });
     }
 
-    fn recycle(&mut self, marks: Vec<(FrameStage, glow::Query)>) {
+    fn recycle(&mut self, marks: Vec<(RenderStage, glow::Query)>) {
         self.free.extend(marks.into_iter().map(|(_, query)| query));
     }
 
     /// Reads the timestamps of the pending draws the GPU finished, oldest first, into `draws`.
     fn collect(&mut self, gl: &glow::Context, draws: &mut [DrawRecord]) {
         while let Some(pending) = self.pending.front() {
-            // SAFETY: the canvas's context is current, and the queries belong to it.
+            // SAFETY: the render thread's context is current, and the queries belong to it.
             let answered = pending.marks.iter().all(|(_, query)| unsafe {
                 gl.get_query_parameter_u32(*query, glow::QUERY_RESULT_AVAILABLE) != 0
             });
@@ -385,7 +466,7 @@ impl GpuTimer {
             let Some(pending) = self.pending.pop_front() else {
                 break;
             };
-            let times: Vec<(FrameStage, u64)> = pending
+            let times: Vec<(RenderStage, u64)> = pending
                 .marks
                 .iter()
                 // SAFETY: as above; the result is available.
@@ -403,22 +484,22 @@ impl GpuTimer {
     }
 }
 
-/// How long the main thread has waited for a CPU while runnable, in nanoseconds, from the
+/// How long the calling thread has waited for a CPU while runnable, in nanoseconds, from the
 /// scheduler's statistics; `None` where the kernel keeps none.
 fn runqueue_ns() -> Option<u64> {
     let statistics = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
     statistics.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// How long the main thread has waited for a CPU since it had waited `started` nanoseconds, in
-/// microseconds; 0 where the kernel keeps no statistics.
+/// How long the calling thread has waited for a CPU since it had waited `started` nanoseconds,
+/// in microseconds; 0 where the kernel keeps no statistics.
 fn runqueue_us_since(started: Option<u64>) -> u64 {
     started
         .zip(runqueue_ns())
         .map_or(0, |(started, now)| now.saturating_sub(started) / 1_000)
 }
 
-/// The main thread's CPU time so far.
+/// The calling thread's CPU time so far.
 fn thread_cpu() -> Duration {
     let time = clock_gettime(ClockId::ThreadCPUTime);
     Duration::new(

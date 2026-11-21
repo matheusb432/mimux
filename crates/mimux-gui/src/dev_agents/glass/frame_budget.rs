@@ -1,6 +1,7 @@
-//! `mimux-gui dev-frame-budget`: measures how long the GTK main thread spends drawing the
-//! terminal in each frame, where that time goes, and whether the window's frame clock misses
-//! refreshes while a GTK animation runs beside the terminal. The window is the [panel
+//! `mimux-gui dev-frame-budget`: measures how long the GTK main thread spends on the terminal in
+//! each frame, how long the render thread spends drawing each of the terminal's frames and where
+//! that time goes, and whether the window's frame clock misses refreshes while a GTK animation runs
+//! beside the terminal. The window is the [panel
 //! scenes'](super::panels) session window chrome over a real terminal surface, maximized, with a
 //! spinning `GtkSpinner` over the terminal's corner, which keeps the frame clock turning on
 //! every refresh; [`FrameLoad`] chooses what the terminal runs and whether the glass moves.
@@ -11,7 +12,7 @@
 //! terminal canvas and watches the window's frame clock for the requested time, then writes the
 //! [records and their report](report) into its output directory and prints the report's summary.
 //! [The recorder](recorder) says how it times each part; the probe's own work is left out of the
-//! segments' wall times but counts toward a draw's CPU time.
+//! draws' segment wall times but counts toward a draw's CPU time.
 
 mod load;
 mod recorder;
@@ -22,6 +23,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     rc::{Rc, Weak},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -33,7 +35,7 @@ use mimux_terminal_engine::{GridSize, SurfaceLayout};
 use serde::Serialize;
 
 use self::{
-    recorder::{ClockWatch, Driver, Recorder, StageProbe},
+    recorder::{ClockWatch, Driver, Recorder, StageProbe, lock},
     report::Report,
 };
 use super::{
@@ -303,7 +305,8 @@ struct Environment {
     rows: u16,
     /// The one-minute load average as the run started and as it ended.
     load_average: [String; 2],
-    /// Draws and cycles beyond the recorder's bound, and cycles whose timings GDK lost.
+    /// Snapshots, draws, and cycles beyond the recorder's bound, and cycles whose timings GDK
+    /// lost.
     dropped_records: usize,
     timings_lost: usize,
 }
@@ -324,17 +327,17 @@ async fn measure(window: &BudgetWindow) -> anyhow::Result<()> {
         .frame_clock()
         .context("the window has no frame clock")?;
     let load_average_start = load_average();
-    let recording = Rc::new(RefCell::new(Recorder::start(measure.cpu_only)));
+    let recording = Arc::new(Mutex::new(Recorder::start(measure.cpu_only)));
     let watch = ClockWatch::new(&clock, &recording);
-    canvas.set_frame_probe(Some(Rc::new(StageProbe(Rc::clone(&recording)))));
+    canvas.set_frame_probe(Some(Arc::new(StageProbe(Arc::clone(&recording)))));
     glib::timeout_future(measure.duration).await;
-    recording.borrow_mut().stop();
-    // The next draw reads the GPU timings that answered meanwhile.
-    canvas.queue_draw();
+    lock(&recording).stop();
     glib::timeout_future(DRAIN_DURATION).await;
+    // The next draw reads the GPU timings that answered meanwhile.
+    let _ = glib::future_with_timeout(DRAIN_DURATION, canvas.frame_drawn()).await;
     canvas.set_frame_probe(None);
     watch.stop();
-    let recorded = recording.borrow_mut().take();
+    let recorded = lock(&recording).take();
     let report = Report::new(&recorded, REFRESH_FALLBACK_US);
     let pixels = chrome
         .surface
@@ -344,7 +347,7 @@ async fn measure(window: &BudgetWindow) -> anyhow::Result<()> {
         .surface
         .layout(pixels, session_window::gtk_content_scale(pixels.scale))
         .grid;
-    let (dropped_records, timings_lost) = recording.borrow().losses();
+    let (dropped_records, timings_lost) = lock(&recording).losses();
     let environment = Environment {
         load: measure
             .load
@@ -360,7 +363,7 @@ async fn measure(window: &BudgetWindow) -> anyhow::Result<()> {
             gtk4::minor_version(),
             gtk4::micro_version()
         ),
-        gl: recording.borrow().driver(),
+        gl: lock(&recording).driver(),
         width_px: pixels.width,
         height_px: pixels.height,
         scale: pixels.scale.factor(),
@@ -372,6 +375,7 @@ async fn measure(window: &BudgetWindow) -> anyhow::Result<()> {
     };
     let output = &measure.output;
     write(output, "frames.tsv", &report::cycles_table(&recorded))?;
+    write(output, "snapshots.tsv", &report::snapshots_table(&recorded))?;
     write(output, "draws.tsv", &report::draws_table(&recorded))?;
     let summary = format!(
         "{} on {} at {}x{} px, scale {}, {}x{} cells: {}",
@@ -403,7 +407,7 @@ fn write(directory: &Path, name: &str, contents: &str) -> anyhow::Result<()> {
 }
 
 /// The one-minute load average, or an empty string where the system does not say.
-fn load_average() -> String {
+pub(super) fn load_average() -> String {
     read_trimmed(Path::new("/proc/loadavg"))
         .split_whitespace()
         .next()

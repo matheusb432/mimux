@@ -1,5 +1,5 @@
 //! The window's font grid and cell builder, which build every tab's cells. Both hold `FreeType`
-//! and shaping state, so they stay on the GTK thread, where Ghostty 1.4.0 also sizes its fonts.
+//! and shaping state, so they stay on the window's render thread, which builds them.
 
 use mimux_gui::terminal_cells::{CursorView, rebuild_cells};
 use mimux_models::ghostty::config::GhosttyConfig;
@@ -92,14 +92,9 @@ impl TerminalFont {
         self.scale
     }
 
-    /// The font size in points.
-    pub(crate) const fn points(&self) -> f32 {
-        self.points
-    }
-
     /// Sizes the font for surfaces at `scale`. When that changes the font's resolution, the grid
-    /// measures its cell anew and clears its atlases, as Ghostty does on the GTK thread when a
-    /// surface's content scale changes; a failure keeps the previous cell.
+    /// measures its cell anew and clears its atlases, as Ghostty does when a surface's content
+    /// scale changes; a failure keeps the previous cell.
     pub(crate) fn set_scale(&mut self, scale: ContentScale) {
         self.scale = scale;
         self.resize();

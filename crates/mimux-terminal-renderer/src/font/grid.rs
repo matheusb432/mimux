@@ -384,9 +384,9 @@ struct GlyphAtlas {
 
 /// Faces, cell metrics, and glyph atlases for one font configuration and size.
 ///
-/// The grid owns `FreeType` state and is neither `Send` nor `Sync`; keep it on the
-/// thread that renders: the GTK main thread, where mimux-gui's GL area draws, rather than a render
-/// thread per surface as in Ghostty 1.4.0.
+/// The grid owns `FreeType` state and is neither `Send` nor `Sync`; keep it on the thread that
+/// renders. mimux-gui builds each window's grid on that window's render thread, where Ghostty
+/// 1.4.0 shares its grids between surfaces' render threads behind a lock.
 pub struct FontGrid {
     id: FontGridId,
     collection: Collection,

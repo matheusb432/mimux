@@ -212,8 +212,9 @@ impl TabTerminalEvents {
 
 /// The engine's latest render frame, shared with the renderer, which alone draws it.
 ///
-/// The terminal thread updates it only when the lock is free and retries shortly after, so a
-/// renderer holding the frame delays updates without stalling the terminal.
+/// The renderer holds the lock only to copy the frame's changes into a frame of its own, which it
+/// draws from after releasing the lock. The terminal thread updates the frame only when the lock is
+/// free and retries shortly after, so a copy delays updates without stalling the terminal.
 #[derive(Clone)]
 pub struct FrameSlot {
     frame: Arc<Mutex<PublishedFrame>>,
@@ -225,7 +226,7 @@ pub struct FrameSlot {
 #[derive(Default)]
 struct PublishedFrame {
     frame: RenderFrame,
-    /// Whether the terminal thread changed the frame since it was last drawn.
+    /// Whether the terminal thread changed the frame since the renderer last copied it.
     undrawn: bool,
 }
 
@@ -235,26 +236,25 @@ impl FrameSlot {
         read(&self.lock().frame)
     }
 
-    /// Runs `draw` on the frame, then clears its damage and counts every change published so far
-    /// as drawn.
-    pub fn draw<R>(&self, draw: impl FnOnce(&RenderFrame) -> R) -> R {
+    /// Copies the frame's changes since the last copy into `frame`, with
+    /// [`RenderFrame::take_changes_from`], and counts every change published so far as drawn;
+    /// returns whether the copy shows the program's output.
+    pub fn copy_changes_into(&self, frame: &mut RenderFrame) -> bool {
         let mut published = self.lock();
-        let drawn = draw(&published.frame);
-        published.frame.clear_damage();
+        frame.take_changes_from(&mut published.frame);
         published.undrawn = false;
-        drawn
+        self.output_published.get().is_some()
     }
 
-    /// Whether the terminal thread changed the frame since [`Self::draw`] last ran, so a renderer
-    /// woken by a [frame update](TabTerminal::frame_updates) that an earlier draw already showed
-    /// has nothing new to draw.
+    /// Whether the terminal thread changed the frame since [`Self::copy_changes_into`] last ran, so
+    /// a renderer woken by a [frame update](TabTerminal::frame_updates) that an earlier draw
+    /// already showed has nothing new to draw.
     #[must_use]
     pub fn undrawn(&self) -> bool {
         self.lock().undrawn
     }
 
-    /// When the frame first showed the program's output; read within [`Self::draw`], it tells
-    /// whether the frame drawn there shows any.
+    /// When the frame first showed the program's output.
     #[must_use]
     pub fn output_published(&self) -> Option<Instant> {
         self.output_published.get().copied()

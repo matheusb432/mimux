@@ -7,6 +7,8 @@ use anyhow::Context as _;
 use gtk4::{gio, glib, graphene, prelude::*};
 use tokio::sync::oneshot;
 
+use crate::terminal_canvas::TerminalCanvas;
+
 /// Bounds the wait for a window to paint the frame its picture shows.
 const PAINT_WAIT_MAX: Duration = Duration::from_secs(5);
 
@@ -89,12 +91,27 @@ pub(crate) fn run_registered(
 /// display's scale. A window keeps what it drew only until a widget in it asks to draw again, as
 /// a terminal animating its shader does on every frame and a sliding tab or a moving column does
 /// while it moves, so a picture taken between that ask and the next paint finds nothing to
-/// render; waiting for the paint costs a frame and leaves no scene to that timing. A window that
+/// render; waiting for the paint costs a frame and leaves no scene to that timing. Each terminal
+/// in the window first draws a frame of what it shows now on its render thread. A window that
 /// paints no frame within [`PAINT_WAIT_MAX`] is written as it stands.
 pub(crate) async fn write_picture(
     window: &gtk4::ApplicationWindow,
     output: &Path,
 ) -> anyhow::Result<()> {
+    let drawn = futures_util::future::join_all(
+        terminal_canvases(window.upcast_ref())
+            .iter()
+            .map(TerminalCanvas::frame_drawn),
+    );
+    if glib::future_with_timeout(PAINT_WAIT_MAX, drawn)
+        .await
+        .is_err()
+    {
+        eprintln!(
+            "a terminal drew no frame of its scene within {} seconds, so the picture shows an earlier one",
+            PAINT_WAIT_MAX.as_secs()
+        );
+    }
     let Some(clock) = window.frame_clock() else {
         return write_drawn(window, output);
     };
@@ -116,6 +133,23 @@ pub(crate) async fn write_picture(
         Ok(Ok(result)) => result,
         Ok(Err(_)) | Err(_) => write_drawn(window, output),
     }
+}
+
+/// The terminal canvases among `root` and the widgets within it.
+fn terminal_canvases(root: &gtk4::Widget) -> Vec<TerminalCanvas> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.clone()];
+    while let Some(widget) = pending.pop() {
+        if let Some(canvas) = widget.downcast_ref::<TerminalCanvas>() {
+            found.push(canvas.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            pending.push(widget);
+        }
+    }
+    found
 }
 
 /// Renders `window` at its display scale into a PNG file at `output`, from what it last drew.

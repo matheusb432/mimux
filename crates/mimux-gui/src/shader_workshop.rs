@@ -2,7 +2,8 @@
 //! context and no window, that links custom shader programs and draws pictures of shaders, so the
 //! window neither waits for the driver's slow links nor draws the pictures. A link holds the
 //! driver's locks, which every GL call of its process waits for, so the workshop runs apart from
-//! the window rather than on a thread of it. The window loads a [program
+//! the window rather than on a thread of it. The workshop links on the GPU GDK draws the window
+//! on, as the window's terminal does, and the terminal's render thread loads a [program
 //! binary](CustomProgramBinary) the workshop linked in a small part of the link's time, when its
 //! driver and GPU are the workshop's.
 //!
@@ -10,8 +11,8 @@
 //! one job at a time: links first, in the order asked, then pictures, the most recently asked
 //! first, keeping at most [`PICTURE_JOBS_MAX`] waiting. A workshop that exits is started again
 //! for the next job, at most [`STARTS_MAX`] times; without a GPU context, as on a host whose EGL
-//! lacks the surfaceless platform, jobs fail with [`WorkshopError::Unavailable`], and the window
-//! links on its own thread.
+//! lacks the surfaceless platform, jobs fail with [`WorkshopError::Unavailable`], and the
+//! terminal's render thread links them itself.
 
 mod child;
 mod protocol;
@@ -32,7 +33,7 @@ use tokio::sync::oneshot;
 
 pub(crate) use self::child::run;
 use self::protocol::{Request, Response};
-use crate::terminal_config::ConfigSource;
+use crate::{gdk_egl, terminal_config::ConfigSource};
 
 /// Pictures waiting at most; asking for more drops the oldest.
 const PICTURE_JOBS_MAX: usize = 64;
@@ -47,7 +48,7 @@ pub(crate) enum WorkshopError {
     /// The driver rejected the shader, or glslang the file, with the log.
     #[error("the shader was rejected: {0}")]
     Rejected(String),
-    /// The workshop failed otherwise, so the window links the shader itself.
+    /// The workshop failed otherwise, so the terminal's render thread links the shader itself.
     #[error("the shader workshop failed: {0}")]
     Failed(String),
     /// Newer pictures took the job's place, or the window closed.
@@ -102,50 +103,28 @@ impl ShaderWorkshop {
             queue: Mutex::default(),
             wake: Condvar::new(),
         });
-        let arguments = source.workshop_arguments();
+        let mut arguments = source.workshop_arguments();
+        if let Some(node) = gdk_egl::default_drm_node() {
+            arguments.extend(["--drm-node".into(), node.path().into()]);
+        }
         let thread_shared = Arc::clone(&shared);
         let started = std::thread::Builder::new()
             .name("mimux-gui-shader-workshop".to_owned())
             .spawn(move || serve(&thread_shared, &arguments));
         if let Err(error) = started {
             eprintln!(
-                "the shader workshop did not start, so shaders link on the window's thread: {error}"
+                "the shader workshop did not start, so shaders link on the terminal's render thread: {error}"
             );
             shared.lock().stopped = true;
         }
         Self { shared }
     }
 
-    /// Links `shader`'s program and answers with its binary.
-    pub(crate) fn link(
-        &self,
-        shader: &CustomShader,
-    ) -> oneshot::Receiver<Result<CustomProgramBinary, WorkshopError>> {
-        let (reply, answer) = oneshot::channel();
-        let mut queue = self.shared.lock();
-        if queue.stopped {
-            let _ = reply.send(Err(WorkshopError::Dropped));
-        } else {
-            queue.links.push_back(LinkJob {
-                glsl: shader.glsl().to_owned(),
-                reply,
-            });
-            self.shared.wake.notify_one();
-        }
-        answer
-    }
-
-    /// Drops the links waiting for the workshop whose GLSL `wanted` does not hold, as when the
-    /// window asks for other shaders before the workshop reached them.
-    pub(crate) fn keep_links(&self, wanted: &[&str]) {
-        let mut queue = self.shared.lock();
-        let (kept, dropped): (VecDeque<LinkJob>, VecDeque<LinkJob>) =
-            std::mem::take(&mut queue.links)
-                .into_iter()
-                .partition(|job| wanted.contains(&job.glsl.as_str()));
-        queue.links = kept;
-        for job in dropped {
-            let _ = job.reply.send(Err(WorkshopError::Dropped));
+    /// Asks the workshop for links from any thread, such as the terminal's render thread, while
+    /// the window keeps the workshop.
+    pub(crate) fn linker(&self) -> ShaderLinker {
+        ShaderLinker {
+            shared: Arc::clone(&self.shared),
         }
     }
 
@@ -184,6 +163,53 @@ impl ShaderWorkshop {
     /// Draws later pictures in the window's configuration as it reads now.
     pub(crate) fn configuration_changed(&self) {
         self.shared.lock().generation += 1;
+    }
+}
+
+/// Links custom shader programs in a window's workshop; once the window drops the workshop, every
+/// link answers [`WorkshopError::Dropped`].
+#[derive(Clone)]
+pub(crate) struct ShaderLinker {
+    shared: Arc<Shared>,
+}
+
+impl ShaderLinker {
+    /// Links `shader`'s program and answers with its binary.
+    pub(crate) fn link(
+        &self,
+        shader: &CustomShader,
+    ) -> oneshot::Receiver<Result<CustomProgramBinary, WorkshopError>> {
+        let (reply, answer) = oneshot::channel();
+        let mut queue = self.shared.lock();
+        if queue.stopped {
+            let _ = reply.send(Err(WorkshopError::Dropped));
+        } else {
+            queue.links.push_back(LinkJob {
+                glsl: shader.glsl().to_owned(),
+                reply,
+            });
+            self.shared.wake.notify_one();
+        }
+        answer
+    }
+
+    /// Drops the links waiting for the workshop whose GLSL `wanted` does not hold, as when the
+    /// window asks for other shaders before the workshop reached them.
+    pub(crate) fn keep_links(&self, wanted: &[&str]) {
+        let mut queue = self.shared.lock();
+        let (kept, dropped): (VecDeque<LinkJob>, VecDeque<LinkJob>) =
+            std::mem::take(&mut queue.links)
+                .into_iter()
+                .partition(|job| wanted.contains(&job.glsl.as_str()));
+        queue.links = kept;
+        for job in dropped {
+            let _ = job.reply.send(Err(WorkshopError::Dropped));
+        }
+    }
+
+    /// Whether both link in the same workshop.
+    pub(crate) fn same_workshop(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
     }
 }
 

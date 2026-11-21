@@ -367,6 +367,8 @@ fn open_window(
         width_min: PANEL_WIDTH_MIN_PX.unsigned_abs(),
         terminal_width_min: TERMINAL_WIDTH_MIN_PX,
         reflows,
+        surface: Rc::downgrade(&surface),
+        column: Rc::downgrade(&column),
         log,
     });
     let output = scene.output;

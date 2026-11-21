@@ -156,6 +156,8 @@ pub(crate) struct TerminalInput {
     area: glib::WeakRef<TerminalCanvas>,
     im: gtk4::IMMulticontext,
     ime_cursor: Box<dyn Fn() -> Option<ImeCursor>>,
+    /// Hands the composing text to whatever draws it at the cursor.
+    preedit_changed: Box<dyn Fn(Option<Preedit>)>,
     target: RefCell<Option<UserInputSender>>,
     keyboard: RefCell<KeyboardBindings>,
     window: RefCell<Option<Rc<dyn BindingWindow>>>,
@@ -181,17 +183,20 @@ pub(crate) struct TerminalInput {
 
 impl TerminalInput {
     /// Handles `area`'s input with `keybindings` from now on; `ime_cursor` locates the shown
-    /// terminal's cursor.
+    /// terminal's cursor, and `preedit_changed` hears the input method's composing text, which
+    /// the terminal draws at its cursor.
     pub(crate) fn attach(
         area: &TerminalCanvas,
         keybindings: Keybindings,
         ime_cursor: impl Fn() -> Option<ImeCursor> + 'static,
+        preedit_changed: impl Fn(Option<Preedit>) + 'static,
     ) -> Rc<Self> {
         area.set_cursor_from_name(Some(POINTER_CURSOR));
         let input = Rc::new(Self {
             area: area.downgrade(),
             im: gtk4::IMMulticontext::new(),
             ime_cursor: Box::new(ime_cursor),
+            preedit_changed: Box::new(preedit_changed),
             target: RefCell::new(None),
             keyboard: RefCell::new(KeyboardBindings::new(keybindings)),
             window: RefCell::new(None),
@@ -300,11 +305,6 @@ impl TerminalInput {
         }));
     }
 
-    /// The text being composed, which the shown terminal draws at its cursor.
-    pub(crate) fn preedit(&self) -> Option<Preedit> {
-        self.preedit.borrow().clone()
-    }
-
     fn send(&self, input: UserInput) {
         let target = self.target.borrow().clone();
         if let Some(target) = target {
@@ -373,22 +373,19 @@ impl TerminalInput {
     /// Shows the input method's text at the cursor, or nothing for `None`; any change clears
     /// the selection, as typing does.
     fn show_preedit(&self, text: Option<&str>) {
-        let had_preedit = self.preedit.replace(text.and_then(preedit_cells)).is_some();
+        let preedit = text.and_then(preedit_cells);
+        let had_preedit = self.preedit.replace(preedit.clone()).is_some();
         if had_preedit || text.is_some() {
             self.send(UserInput::ClearSelection);
         }
-        if let Some(area) = self.area.upgrade() {
-            area.queue_draw();
-        }
+        (self.preedit_changed)(preedit);
     }
 
     fn end_composition(&self) {
         self.im.reset();
         self.composing.set(false);
-        if self.preedit.replace(None).is_some()
-            && let Some(area) = self.area.upgrade()
-        {
-            area.queue_draw();
+        if self.preedit.replace(None).is_some() {
+            (self.preedit_changed)(None);
         }
     }
 

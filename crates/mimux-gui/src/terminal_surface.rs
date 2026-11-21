@@ -1,28 +1,24 @@
-//! The window's one [`TerminalCanvas`], which draws whichever tab the window shows, and the
-//! font, cell, and GPU state behind it.
+//! The window's one [`TerminalCanvas`], which shows whichever tab the window shows, and the main
+//! thread's side of the [render thread](crate::render_thread) that draws it.
 //!
-//! The renderer's GPU objects belong to the canvas's GL context: they are created when the
-//! canvas realizes and freed when it unrealizes, with the context current, as [`CellRenderer`]
-//! requires. The canvas draws at its surface's scale, fractional ones included, so every
-//! conversion between the widget's logical pixels and the terminal's framebuffer goes through
-//! the [`SurfacePixels`] it draws.
+//! The canvas covers its surface's device pixels at the surface's scale, fractional ones included,
+//! so every conversion between the widget's logical pixels and the terminal's framebuffer goes
+//! through the [`SurfacePixels`] it covers.
 //!
-//! The window's [`TerminalFont`] builds every tab's cells; each tab keeps only CPU-side
-//! [`TerminalCells`], rebuilt from its frame's damaged rows before each draw and released once the
-//! shell stops listing the tab, which is after its workers stopped; the next render frees the
-//! released tab's image textures.
+//! A render thread, which starts with the surface and runs while the canvas is realized, draws its
+//! frames from the [`RenderView`] the surface keeps current: the canvas's pixels, the configuration
+//! and font size, the shown tab, focus, the input method's preedit, the glass over the terminal,
+//! and whether the window shows it. Each snapshot of the canvas takes the newest frame. When the
+//! canvas's pixels, the font, the column or band over the canvas, the glass beneath them, or the
+//! shown tab change, or the canvas shows again, the snapshot first waits, for one refresh at most,
+//! for a frame drawn since, so the terminal keeps the window's geometry while it resizes and its
+//! glass fades; without one in time it shows the newest frame. While such frames keep coming late,
+//! the snapshot skips the wait, as [the geometry wait](crate::render_thread) decides, and the
+//! terminal trails the window's geometry by about a frame. [`TerminalInput`] sends the canvas's
+//! keyboard, pointer, and focus input to the shown tab's terminal, after the window's keybindings.
 //!
-//! The canvas renders when the shown tab's terminal publishes a frame, at most once per drawn
-//! frame, and when it resizes, the shown tab changes, focus changes, the cursor blinks, or an
-//! input method's preedit changes, and at `custom-shader-fps` while an animated custom shader
-//! runs. Hidden tabs are never rebuilt; their frames keep accumulating damage until they show
-//! again. [`TerminalInput`] sends the canvas's keyboard, pointer, and focus input to the shown
-//! tab's terminal, after the window's keybindings.
-//!
-//! A reloaded configuration replaces the font, colors, padding, cursor settings, custom shaders,
-//! and keybindings of every tab at once; a font size a binding chose survives it, as in Ghostty.
-//! It opens the font's faces anew only when it chooses other faces, and compiles the custom
-//! shaders anew only when they changed.
+//! The render thread measures the font and publishes its cell after each font or scale change;
+//! laying a terminal out after such a change waits for it, at most [`FONT_WAIT_MAX`].
 //!
 //! A column over the canvas's start edge, such as the Agents sidebar, insets the grid of every
 //! tab, and so does a band over its top edge, such as the session window's top bar. The canvas
@@ -36,53 +32,50 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashSet, VecDeque},
+    future::Future,
     hash::Hash,
     ops::Range,
+    pin::Pin,
     rc::{Rc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use glow::HasContext as _;
 use gtk4::{gdk, glib, prelude::*};
-use libloading::os::unix::Library;
 use mimux_gui::{
     keybindings::FontSizeChange,
     path_hover::PointedCell,
     tab_terminal::{FrameSlot, UserInputSender},
-    terminal_cells::CursorView,
 };
-use mimux_models::{ghostty::config::GhosttyConfig, terminal::TerminalCell};
-use mimux_terminal_engine::{CellPixelSize, RenderFrame, SurfaceLayout, SurfacePoint};
-use mimux_terminal_renderer::{
-    cells::{Preedit, TerminalCells},
-    font::ContentScale,
-    opengl::{
-        CellFrame, CellRenderer, CellRendererError, CustomProgramBinary, GLASS_PANES_MAX,
-        GlassPane, SurfaceGeometry, SurfacePadding,
-    },
-    shadertoy::{CustomShader, cursor_motion::CursorMotion},
-};
-use tokio::sync::{Notify, watch};
+use mimux_models::terminal::TerminalCell;
+use mimux_terminal_engine::{SurfaceLayout, SurfacePoint};
+use mimux_terminal_renderer::{font::ContentScale, shadertoy::cursor_motion::CursorMotion};
+use tokio::sync::watch;
 
+pub(crate) use crate::render_thread::RendererStart;
 use crate::{
-    frame_probe::{self, DrawRelay, FrameProbe, FrameStage},
+    frame_probe::{self, FrameProbe, SnapshotStage},
+    gdk_egl,
     glass_look::{BandGlass, ColumnGlass, PanelGlass},
-    shader_animation::{CursorHopFrames, ShaderAnimation, animation_allowed},
-    shader_workshop::{ShaderWorkshop, WorkshopError},
+    render_thread::{
+        CycleWork, FrameHandoff, GdkEglDisplay, GeometryGeneration, PanesGlass, RenderLink,
+        RenderThread, RenderView, ShownTab, TakenFrame, refresh_interval,
+    },
+    shader_animation::MonitorRefresh,
+    shader_workshop::ShaderWorkshop,
     stage_card_glass::StageCard,
-    surface_layout::{StartColumn, SurfaceMetrics, SurfacePixels, surface_layout_below},
-    terminal_canvas::{self, TerminalCanvas},
+    surface_layout::{StartColumn, SurfacePixels},
+    terminal_canvas::{FrameSource, TerminalCanvas},
     terminal_config::TerminalConfig,
-    terminal_font::TerminalFont,
     terminal_input::{BindingWindow, ImeCursor, PathPointer, TerminalInput},
 };
 
-/// Ghostty 1.4.0's `CURSOR_BLINK_INTERVAL` in `src/renderer/Thread.zig`.
-const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(600);
-/// Ghostty 1.4.0's `processOutputLocked` in `src/termio/Termio.zig` restarts the blink on
-/// output at most this often, so a flood of output does not reset it continuously.
-const CURSOR_BLINK_OUTPUT_RESET_INTERVAL_MIN: Duration = Duration::from_millis(500);
+/// Bounds the wait for the render thread's font metrics after a font or scale change, the first
+/// font a render thread opens included.
+const FONT_WAIT_MAX: Duration = Duration::from_secs(2);
+/// Bounds how many snapshots [`TerminalSurface::frame_trail`] counts.
+const TRAIL_COUNTED_MAX: usize = 16;
 
 /// The shown tab's terminal, which the terminal surface draws.
 pub(crate) struct ShownTerminal<Id> {
@@ -94,140 +87,99 @@ pub(crate) struct ShownTerminal<Id> {
 
 pub(crate) struct TerminalSurface<Id> {
     canvas: TerminalCanvas,
-    state: Rc<RefCell<SurfaceState<Id>>>,
-    cursor: Rc<SurfaceCursor>,
+    shared: Rc<SurfaceShared<Id>>,
     input: Rc<TerminalInput>,
-    /// Wakes the shown tab's frame watcher once a render consumed its update.
-    rendered: Rc<Notify>,
-    frame_watcher: RefCell<Option<FrameWatcher>>,
-    cursor_hops: CursorHopFrames,
-    /// Runs once a painted frame first showed a tab's program output.
-    output_painted: OutputPaintedHook<Id>,
 }
 
 /// Receives the tab whose program output a painted frame first showed, and when it painted.
 type OutputPaintedHook<Id> = Rc<RefCell<Option<Box<dyn FnOnce(Id, Instant)>>>>;
 
-/// When the renderer started for the canvas's GL context, and how long that took.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RendererStart {
-    pub(crate) finished: Instant,
-    /// Starting the renderer, the custom shaders' compilation included.
-    pub(crate) setup: Duration,
-    /// Compiling and linking the custom shaders' programs.
-    pub(crate) shader_compile: Duration,
-}
-
-impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
-    /// Opens the configured fonts at the configuration's initial scale; without them the canvas
-    /// draws only the background.
+impl<Id: Copy + Eq + Hash + Send + Sync + 'static> TerminalSurface<Id> {
+    /// A surface drawing with `config`, whose render thread starts at once on the default
+    /// display's GPU, so its font and context are ready by the window's first frame.
     pub(crate) fn new(config: TerminalConfig) -> Self {
         let canvas = TerminalCanvas::new();
-        let font = match TerminalFont::new(&config.ghostty, config.initial_scale()) {
-            Ok(font) => Some(font),
-            Err(error) => {
-                eprintln!("the terminal font did not load, so terminals draw no text: {error}");
-                None
-            }
-        };
         let keybindings = config.keybindings.clone();
         let tab_swipes = config.ghostty.gtk_horizontal_tab_scroll;
-        let state = Rc::new(RefCell::new(SurfaceState {
-            config,
-            font,
-            font_size_adjusted: false,
-            shaders_changed: false,
-            links: ShaderLinks::new(&canvas),
-            cursor_motion: None,
-            start_column: StartColumn::default(),
-            glass: None,
-            top_band: None,
-            panes_glass: PanesGlass::default(),
-            focus_beside: false,
-            tabs: HashMap::new(),
-            shown: None,
-            gpu: None,
-            renderer_start: None,
-        }));
-        let cursor = Rc::new(SurfaceCursor::new(&canvas));
-        let input = TerminalInput::attach(&canvas, keybindings, {
-            let state = Rc::clone(&state);
-            let canvas = canvas.downgrade();
-            move || {
-                let pixels = canvas.upgrade()?.pixels();
-                // Input method and focus signals can arrive while the state is being changed; the
-                // next report places the input method then.
-                state.try_borrow().ok()?.ime_cursor(pixels)
-            }
+        let link = RenderLink::new(RenderView::new(config, FrameHandoff::from_environment()));
+        let shared = Rc::new(SurfaceShared {
+            link: Arc::clone(&link),
+            canvas: canvas.downgrade(),
+            thread: RefCell::new(None),
+            main_wakes: RefCell::new(None),
+            monitors: RefCell::new(None),
+            mapped: Cell::new(false),
+            window_shown: Cell::new(true),
+            listed: RefCell::default(),
+            output_painted: Rc::default(),
+            input: RefCell::new(Weak::new()),
+            workshop: RefCell::new(None),
+            shown_generation: Cell::default(),
+            wanted_generations: RefCell::default(),
+            snapshot_trail: Cell::new(0),
+            cycle_watch: RefCell::new(None),
+            cycle_started: Cell::new(None),
+            cycle_work: Cell::default(),
         });
+        let input = TerminalInput::attach(
+            &canvas,
+            keybindings,
+            {
+                let link = Arc::clone(&link);
+                let canvas = canvas.downgrade();
+                move || ime_cursor(&link, canvas.upgrade()?.pixels()?)
+            },
+            {
+                let link = Arc::clone(&link);
+                move |preedit| link.update(|view| view.preedit = preedit)
+            },
+        );
         input.set_tab_swipes(tab_swipes);
-        let rendered = Rc::new(Notify::new());
-        let output_painted: OutputPaintedHook<Id> = Rc::default();
-        canvas.connect_realize({
-            let state = Rc::clone(&state);
-            move |canvas| realize(canvas, &state)
-        });
-        canvas.connect_unrealize({
-            let state = Rc::clone(&state);
-            move |canvas| unrealize(canvas, &state)
-        });
-        canvas.connect_render({
-            let state = Rc::clone(&state);
-            let cursor = Rc::clone(&cursor);
-            let input = Rc::clone(&input);
-            let rendered = Rc::clone(&rendered);
-            let output_painted = Rc::clone(&output_painted);
-            let animation = ShaderAnimation::new(&canvas);
-            move |canvas, pixels| {
-                let view = cursor.view();
-                let probe = canvas.frame_probe();
-                let drawn = state.borrow_mut().render(
-                    pixels,
-                    view,
-                    input.preedit().as_ref(),
-                    probe.as_deref(),
-                );
-                cursor.set_blinking(drawn.cursor_blinks);
-                report_output_painted(canvas, drawn.output_of, &output_painted);
-                let animating = state.borrow().shader_animates(view.focused);
-                let rate = state.borrow().config.ghostty.custom_shader_fps;
-                animation.frame_drawn(animating, rate);
-                // A drawn frame may have replaced the path under a resting pointer.
-                input.repoint_paths();
-                rendered.notify_waiters();
-            }
-        });
+        shared.input.replace(Rc::downgrade(&input));
+        canvas.set_frame_source(Some(Rc::clone(&shared) as Rc<dyn FrameSource>));
+        canvas.connect_realize(with_shared(&shared, SurfaceShared::realize));
+        canvas.connect_unrealize(with_shared(&shared, |shared, _| shared.unrealize()));
+        canvas.connect_map(with_shared(&shared, |shared, _| shared.set_mapped(true)));
+        // Realizing the canvas starts the thread again and shows why it did not start.
+        if shared.start_thread().is_ok()
+            && let Some(display) = gdk::Display::default()
+        {
+            // The thread opens the font while GDK sets up its own OpenGL here.
+            let _ = shared.hand_display(gdk_egl::egl_display(&display).map(GdkEglDisplay::new));
+        }
+        canvas.connect_unmap(with_shared(&shared, |shared, _| shared.set_mapped(false)));
         let focus = gtk4::EventControllerFocus::new();
-        focus.connect_enter(focus_handler(&cursor, &input, true));
-        focus.connect_leave(focus_handler(&cursor, &input, false));
+        focus.connect_enter(focus_handler(&shared, &input, true));
+        focus.connect_leave(focus_handler(&shared, &input, false));
         canvas.add_controller(focus);
-        let cursor_hops = CursorHopFrames::new(&canvas);
         Self {
             canvas,
-            state,
-            cursor,
+            shared,
             input,
-            rendered,
-            frame_watcher: RefCell::new(None),
-            cursor_hops,
-            output_painted,
         }
     }
 
     /// Runs `hook` once, after the first painted frame that shows a tab's program output, with
     /// that tab and when the frame painted.
     pub(crate) fn on_first_output_painted(&self, hook: impl FnOnce(Id, Instant) + 'static) {
-        self.output_painted.replace(Some(Box::new(hook)));
+        self.shared.output_painted.replace(Some(Box::new(hook)));
     }
 
-    /// When the renderer started for the canvas's GL context; `None` before the canvas realized or
-    /// when its renderer did not start.
+    /// When the first renderer started; `None` before the canvas realized or when its renderer
+    /// did not start.
     pub(crate) fn renderer_start(&self) -> Option<RendererStart> {
-        self.state.borrow().renderer_start
+        self.shared.link.status().renderer_start
     }
 
     pub(crate) const fn widget(&self) -> &TerminalCanvas {
         &self.canvas
+    }
+
+    /// How many snapshots in a row, up to the last, asked for a geometry newer than the frame
+    /// the last one showed: the canvas's pixels, font, glass, or shown tab. 0 when it showed a
+    /// frame drawn at the window's geometry, 1 when the frame trails the window by one snapshot.
+    pub(crate) fn frame_trail(&self) -> u32 {
+        self.shared.snapshot_trail.get()
     }
 
     /// The pixels the canvas covers; `None` before it lies on a surface.
@@ -237,24 +189,35 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
 
     /// Lays out a terminal shown on `pixels` at `scale`, first sizing the window's font for it.
     pub(crate) fn layout(&self, pixels: SurfacePixels, scale: ContentScale) -> SurfaceLayout {
-        let mut state = self.state.borrow_mut();
-        let cell = match state.font.as_mut() {
-            Some(font) => {
-                font.set_scale(scale);
-                font.cell()
-            }
-            None => state.config.initial_metrics().cell,
+        let link = &self.shared.link;
+        let scaled = link.read(|view| view.font.scale != scale);
+        if scaled {
+            link.update(|view| {
+                view.font.scale = scale;
+                view.font.revision = view.font.revision.next();
+                view.change_generation();
+            });
+        }
+        let (revision, initial) =
+            link.read(|view| (view.font.revision, view.config.initial_metrics()));
+        let published = if self.shared.thread.borrow().is_some() {
+            link.font().wait_for(revision, FONT_WAIT_MAX)
+        } else {
+            link.font().get()
         };
-        state.grid_layout(cell, scale, pixels)
+        let cell = published
+            .and_then(|font| font.cell)
+            .map_or(initial.cell, |(cell, _)| cell);
+        link.read(|view| view.grid_layout(cell, scale, pixels))
     }
 
     /// Keeps every tab's grid beside `column` from the next layout on; returns whether that
     /// changes anything, in which case the caller lays the shown terminal out again.
     pub(crate) fn set_start_column(&self, column: StartColumn) -> bool {
-        let changed = self.state.borrow_mut().start_column != column;
+        let changed = self.shared.link.read(|view| view.start_column != column);
         if changed {
-            self.state.borrow_mut().start_column = column;
-            self.canvas.queue_draw();
+            self.shared
+                .change_geometry(|view| view.start_column = column);
         }
         changed
     }
@@ -263,30 +226,27 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
     /// picture beneath it from the next frame on, or neither; returns whether that moves the
     /// grid, in which case the caller lays the shown terminal out again.
     pub(crate) fn set_top_band(&self, band: Option<BandGlass>) -> bool {
-        let previous = std::mem::replace(&mut self.state.borrow_mut().top_band, band);
+        let previous = self.shared.link.read(|view| view.top_band);
         if previous == band {
             return false;
         }
-        self.canvas.queue_draw();
+        self.shared.change_geometry(|view| view.top_band = band);
         previous.map(|band| band.height) != band.map(|band| band.height)
     }
 
     /// Blurs the custom shader picture beneath `glass` from the next frame on, or nothing.
     pub(crate) fn set_glass(&self, glass: Option<ColumnGlass>) {
-        let changed = self.state.borrow().glass != glass;
-        if changed {
-            self.state.borrow_mut().glass = glass;
-            self.canvas.queue_draw();
+        if self.shared.link.read(|view| view.glass != glass) {
+            self.shared.change_geometry(|view| view.glass = glass);
         }
     }
 
     /// Blurs the custom shader picture beneath a panel's `glass` from the next frame on, or
     /// nothing.
     pub(crate) fn set_panel_glass(&self, glass: Option<PanelGlass>) {
-        // Bound first, since a borrow in the call's argument would outlive it.
         let panes = PanesGlass {
             panel: glass,
-            ..self.state.borrow().panes_glass
+            ..self.shared.link.read(|view| view.panes_glass)
         };
         self.set_panes_glass(panes);
     }
@@ -294,7 +254,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
     /// Blurs the custom shader picture beneath `card`'s `glass` from the next frame on, or
     /// nothing.
     pub(crate) fn set_card_glass(&self, card: StageCard, glass: Option<PanelGlass>) {
-        let mut panes = self.state.borrow().panes_glass;
+        let mut panes = self.shared.link.read(|view| view.panes_glass);
         match card {
             StageCard::Palette => panes.palette = glass,
             StageCard::TaskPicker => panes.task_picker = glass,
@@ -304,31 +264,37 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
     }
 
     fn set_panes_glass(&self, panes: PanesGlass) {
-        let changed = self.state.borrow().panes_glass != panes;
-        if changed {
-            self.state.borrow_mut().panes_glass = panes;
-            self.canvas.queue_draw();
+        if self.shared.link.read(|view| view.panes_glass != panes) {
+            self.shared.change_geometry(|view| view.panes_glass = panes);
         }
     }
 
     /// Whether the canvas blurs what lies beneath glass over it: a tab shows, and its renderer runs
-    /// custom shaders whose glass passes work.
+    /// custom shaders whose glass passes work, or, before the render thread started one, the
+    /// configuration has custom shaders.
     pub(crate) fn blurs_glass(&self) -> bool {
-        let state = self.state.borrow();
-        state.shown.is_some()
-            && state
-                .gpu
-                .as_ref()
-                .is_some_and(|gpu| gpu.renderer.draws_glass())
+        let link = &self.shared.link;
+        let draws_glass = link.status().draws_glass;
+        link.read(|view| {
+            view.shown.is_some()
+                && draws_glass.unwrap_or_else(|| !view.config.custom_shaders.is_empty())
+        })
     }
 
     /// Follows whether the keyboard is within a widget beside the terminal, such as the Agents
     /// column, which counts as the terminal's focus for animating custom shaders.
     pub(crate) fn set_focus_beside(&self, focused: bool) {
-        let changed =
-            std::mem::replace(&mut self.state.borrow_mut().focus_beside, focused) != focused;
-        if changed {
-            self.canvas.queue_draw();
+        let link = &self.shared.link;
+        if link.read(|view| view.focus_beside != focused) {
+            link.update(|view| view.focus_beside = focused);
+        }
+    }
+
+    /// Follows whether the window shows, as minimizing or the compositor hiding it changes it; a
+    /// window that does not show draws no frames, and draws one at once when it shows again.
+    pub(crate) fn set_window_shown(&self, shown: bool) {
+        if self.shared.window_shown.replace(shown) != shown {
+            self.shared.update_visibility();
         }
     }
 
@@ -339,38 +305,46 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         self.input
             .set_target(shown.map(|shown| shown.input.clone()));
         let id = shown.map(|shown| shown.id);
-        {
-            let mut state = self.state.borrow_mut();
-            if state.shown.as_ref().map(|frame| frame.id) == id {
-                return false;
-            }
-            state.shown = shown.map(|shown| ShownFrame {
-                id: shown.id,
-                slot: shown.frame.clone(),
-            });
+        let link = &self.shared.link;
+        if link.read(|view| view.shown.as_ref().map(|shown| shown.id)) == id {
+            return false;
         }
-        self.frame_watcher.replace(shown.map(|shown| FrameWatcher {
-            task: watch_frames(
-                self.canvas.downgrade(),
-                Rc::downgrade(&self.cursor),
-                Rc::clone(&self.rendered),
-                shown.frame.clone(),
-                shown.frame_updates.clone(),
-            ),
-        }));
-        self.canvas.queue_draw();
+        let listed = {
+            let mut listed = self.shared.listed.borrow_mut();
+            if let Some(id) = id {
+                listed.insert(id);
+            }
+            Arc::new(listed.clone())
+        };
+        let tab = shown.map(|shown| ShownTab {
+            id: shown.id,
+            slot: shown.frame.clone(),
+            updates: shown.frame_updates.clone(),
+        });
+        self.shared.change_geometry(|view| {
+            view.shown = tab;
+            view.listed_tabs = listed;
+        });
         shown.is_some()
     }
 
     /// Releases the cells of tabs the shell no longer lists.
     pub(crate) fn retain_tabs(&self, listed: impl Fn(Id) -> bool) {
-        self.state.borrow_mut().tabs.retain(|id, _| listed(*id));
+        let kept = {
+            let mut kept = self.shared.listed.borrow_mut();
+            let before = kept.len();
+            kept.retain(|id| listed(*id));
+            (kept.len() != before).then(|| Arc::new(kept.clone()))
+        };
+        if let Some(kept) = kept {
+            self.shared.link.update(|view| view.listed_tabs = kept);
+        }
     }
 
     /// Follows the window becoming active or inactive.
     pub(crate) fn update_focus(&self) {
         let focused = has_input_focus(&self.canvas);
-        self.cursor.set_focused(focused);
+        self.shared.set_focused(focused);
         self.input.set_focused(focused);
     }
 
@@ -392,7 +366,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
     /// The shown terminal's cells, as the pointer finds them.
     pub(crate) fn cells(&self) -> SurfaceCells<Id> {
         SurfaceCells {
-            state: Rc::clone(&self.state),
+            link: Arc::clone(&self.shared.link),
             canvas: self.canvas.downgrade(),
         }
     }
@@ -412,15 +386,19 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
     /// Changes the font size of every terminal the canvas draws, as a font size binding asks; the
     /// caller lays the shown terminal out again. False without a font.
     pub(crate) fn change_font_size(&self, change: FontSizeChange) -> bool {
-        {
-            let mut state = self.state.borrow_mut();
-            let configured = state.config.ghostty.font_size.points();
-            let Some(font) = state.font.as_mut() else {
-                return false;
-            };
-            font.set_points(change.apply(font.points(), configured));
-            state.font_size_adjusted = change != FontSizeChange::Reset;
+        let link = &self.shared.link;
+        let has_font = link.font().get().is_some_and(|font| font.cell.is_some());
+        if !has_font {
+            return false;
         }
+        link.update(|view| {
+            let configured = view.config.ghostty.font_size.points();
+            let current = view.font.adjusted_points.unwrap_or(configured);
+            let points = change.apply(current, configured);
+            view.font.adjusted_points = (change != FontSizeChange::Reset).then_some(points);
+            view.font.revision = view.font.revision.next();
+            view.change_generation();
+        });
         self.canvas.queue_draw();
         true
     }
@@ -430,25 +408,20 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
     /// it, animating as if the terminal had focus. The terminal's own cursor, its input, and
     /// its program stay as they are; stopping returns the shaders to the drawn cursor.
     pub(crate) fn set_cursor_motion(&self, moving: bool) {
-        {
-            let mut state = self.state.borrow_mut();
-            if state.cursor_motion.is_some() == moving {
-                return;
-            }
-            let motion = moving.then(|| CursorMotion::new(Instant::now()));
-            state.cursor_motion = motion;
-            if let Some(gpu) = state.gpu.as_mut() {
-                gpu.renderer.set_cursor_motion(motion);
-            }
+        let link = &self.shared.link;
+        if link.read(|view| view.cursor_motion.is_some()) == moving {
+            return;
         }
-        self.cursor_hops.set_hopping(moving);
-        self.canvas.queue_draw();
+        let motion = moving.then(|| CursorMotion::new(Instant::now()));
+        link.update(|view| view.cursor_motion = motion);
     }
 
     /// Links the programs of new custom shaders in `workshop` from now on, so frames keep the
     /// shaders that ran while they link.
     pub(crate) fn set_shader_workshop(&self, workshop: Rc<ShaderWorkshop>) {
-        self.state.borrow_mut().links.workshop = Some(workshop);
+        let linker = workshop.linker();
+        self.shared.workshop.replace(Some(workshop));
+        self.shared.link.update(|view| view.workshop = Some(linker));
     }
 
     /// Draws every tab with a reloaded configuration from now on; the caller lays the shown
@@ -457,252 +430,467 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         self.input.set_keybindings(config.keybindings.clone());
         self.input
             .set_tab_swipes(config.ghostty.gtk_horizontal_tab_scroll);
-        {
-            let mut state = self.state.borrow_mut();
-            let state = &mut *state;
-            let reloaded = match state.font.as_mut() {
-                Some(font) => {
-                    let adjusted_points = state.font_size_adjusted.then(|| font.points());
-                    font.reconfigure(&config.ghostty, adjusted_points)
-                }
-                None => TerminalFont::new(&config.ghostty, config.initial_scale())
-                    .map(|font| state.font = Some(font)),
-            };
-            if let Err(error) = reloaded {
-                eprintln!("the reloaded terminal font did not load, so it stays: {error}");
-            }
-            state.shaders_changed |= state.config.custom_shaders != config.custom_shaders;
-            state.config = config;
-        }
-        self.canvas.queue_draw();
-    }
-}
-
-struct SurfaceState<Id> {
-    config: TerminalConfig,
-    /// Absent when the configured fonts did not load.
-    font: Option<TerminalFont>,
-    /// Whether a binding changed the font size, which a reloaded configuration keeps.
-    font_size_adjusted: bool,
-    /// Whether the configuration's custom shaders changed since the GPU was asked for them.
-    shaders_changed: bool,
-    /// Where the programs of asked shaders the GPU lacks link.
-    links: ShaderLinks,
-    /// Moves the cursor custom shaders read while a shader preview asks for motion.
-    cursor_motion: Option<CursorMotion>,
-    /// The column over the canvas's start edge that every grid lies beside.
-    start_column: StartColumn,
-    /// The glass beneath that column, whose picture the canvas blurs.
-    glass: Option<ColumnGlass>,
-    /// The band over the canvas's top edge that every grid lies below, whose picture the canvas
-    /// blurs.
-    top_band: Option<BandGlass>,
-    /// The glass beneath a panel and the stage's cards over the canvas.
-    panes_glass: PanesGlass,
-    /// Whether the keyboard is within a widget beside the terminal.
-    focus_beside: bool,
-    tabs: HashMap<Id, TerminalCells>,
-    shown: Option<ShownFrame<Id>>,
-    /// Present while the canvas is realized with a usable context.
-    gpu: Option<Gpu>,
-    /// When the renderer first started.
-    renderer_start: Option<RendererStart>,
-}
-
-/// The glass beneath the overlay layer's panel and each card over the stage, which blur in their
-/// own panes after the top band's.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct PanesGlass {
-    panel: Option<PanelGlass>,
-    palette: Option<PanelGlass>,
-    task_picker: Option<PanelGlass>,
-    shader_strip: Option<PanelGlass>,
-}
-
-impl PanesGlass {
-    /// The panes on a surface of `pixels`: `band`'s, then the panel's and each card's.
-    fn panes(
-        self,
-        band: Option<BandGlass>,
-        pixels: SurfacePixels,
-    ) -> [Option<GlassPane>; GLASS_PANES_MAX] {
-        let [panel, palette, task_picker, shader_strip] = [
-            self.panel,
-            self.palette,
-            self.task_picker,
-            self.shader_strip,
-        ]
-        .map(|glass| glass.map(|glass| glass.pane(pixels)));
-        [
-            band.map(|band| band.pane(pixels)),
-            panel,
-            palette,
-            task_picker,
-            shader_strip,
-        ]
-    }
-}
-
-/// What one render drew.
-#[derive(Clone, Copy, Debug)]
-struct Drawn<Id> {
-    /// Whether the drawn cursor blinks.
-    cursor_blinks: bool,
-    /// The shown tab, when the frame drawn for it shows its program's output.
-    output_of: Option<Id>,
-}
-
-impl<Id> Drawn<Id> {
-    const NOTHING: Self = Self {
-        cursor_blinks: false,
-        output_of: None,
-    };
-}
-
-struct ShownFrame<Id> {
-    id: Id,
-    slot: FrameSlot,
-}
-
-impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
-    /// Draws the shown tab with `preedit` at its cursor, or the configured background without a
-    /// tab, telling `probe` as its stages end.
-    fn render(
-        &mut self,
-        pixels: SurfacePixels,
-        view: CursorView,
-        preedit: Option<&Preedit>,
-        probe: Option<&dyn FrameProbe>,
-    ) -> Drawn<Id> {
-        let Some(gpu) = self.gpu.as_mut() else {
-            return Drawn::NOTHING;
-        };
-        // Tabs the shell stopped listing lost their cells; their image textures go with them.
-        let tabs = &self.tabs;
-        gpu.renderer.retain_images(&gpu.gl, |identity| {
-            tabs.values().any(|cells| cells.identity() == identity)
+        let config = Arc::new(config);
+        self.shared.change_geometry(|view| {
+            view.config = config;
+            view.font.revision = view.font.revision.next();
         });
-        if std::mem::take(&mut self.shaders_changed) {
-            let missing = gpu.ask_custom_shaders(&self.config.custom_shaders);
-            self.links.link(&self.config.custom_shaders, missing, gpu);
+    }
+}
+
+/// The surface's state on the main thread, which the canvas takes its frames through.
+struct SurfaceShared<Id> {
+    link: Arc<RenderLink<Id>>,
+    canvas: glib::WeakRef<TerminalCanvas>,
+    /// Draws while the canvas is realized.
+    thread: RefCell<Option<RenderThread>>,
+    /// Draws the canvas when the render thread hands it a frame or a failure.
+    main_wakes: RefCell<Option<glib::JoinHandle<()>>>,
+    /// Keeps the render view's refresh at the monitor's showing the canvas.
+    monitors: RefCell<Option<MonitorRefresh>>,
+    mapped: Cell<bool>,
+    /// Whether the window shows, which only the window can tell.
+    window_shown: Cell<bool>,
+    /// The tabs the canvas showed that the shell still lists.
+    listed: RefCell<HashSet<Id>>,
+    /// Runs once a painted frame first showed a tab's program output.
+    output_painted: OutputPaintedHook<Id>,
+    input: RefCell<Weak<TerminalInput>>,
+    /// Keeps the window's shader workshop running for the render thread's links.
+    workshop: RefCell<Option<Rc<ShaderWorkshop>>>,
+    /// The geometry the frame the canvas shows was drawn at.
+    shown_generation: Cell<GeometryGeneration>,
+    /// The generations the last snapshots asked for, oldest first, at most [`TRAIL_COUNTED_MAX`].
+    wanted_generations: RefCell<VecDeque<GeometryGeneration>>,
+    /// How many snapshots the frame the last one showed trails the window's geometry by.
+    snapshot_trail: Cell<u32>,
+    /// Times the canvas's frame clock cycles while the canvas is realized.
+    cycle_watch: RefCell<Option<CycleWatch>>,
+    /// When the frame clock cycle in progress started, and how long its snapshots took frames.
+    cycle_started: Cell<Option<(Instant, Duration)>>,
+    cycle_work: Cell<CycleWork>,
+}
+
+impl<Id> Drop for SurfaceShared<Id> {
+    /// Stops the render thread, as for a canvas that never realized.
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            thread.stop();
         }
-        self.links.take_answers(gpu);
-        gpu.advance_custom_shaders();
-        frame_probe::mark(probe, &gpu.gl, FrameStage::Prepared);
-        let background = premultiplied_background(&self.config.ghostty);
-        let (Some(shown), Some(font)) = (&self.shown, self.font.as_mut()) else {
-            gpu.clear(background);
-            return Drawn::NOTHING;
+    }
+}
+
+/// A surface's handlers on its canvas's frame clock.
+struct CycleWatch {
+    clock: gdk::FrameClock,
+    handlers: [glib::SignalHandlerId; 2],
+}
+
+impl<Id: Copy + Eq + Hash + Send + Sync + 'static> SurfaceShared<Id> {
+    /// Changes what a frame covers and asks for the canvas's next snapshot to wait for a frame
+    /// drawn at it.
+    fn change_geometry(&self, change: impl FnOnce(&mut RenderView<Id>)) {
+        self.link.update(|view| {
+            change(view);
+            view.change_generation();
+        });
+        if let Some(canvas) = self.canvas.upgrade() {
+            canvas.queue_draw();
+        }
+    }
+
+    fn set_focused(&self, focused: bool) {
+        if self.link.read(|view| view.focused != focused) {
+            self.link.update(|view| view.focused = focused);
+        }
+    }
+
+    fn set_mapped(&self, mapped: bool) {
+        self.mapped.set(mapped);
+        self.update_visibility();
+    }
+
+    /// Draws while the canvas is mapped in a window that shows; a canvas shown again waits for a
+    /// frame drawn since, rather than showing the one from before it hid.
+    fn update_visibility(&self) {
+        let visible = self.mapped.get() && self.window_shown.get();
+        if self.link.read(|view| view.visible == visible) {
+            return;
+        }
+        if visible {
+            self.change_geometry(|view| view.visible = true);
+        } else {
+            self.link.update(|view| view.visible = false);
+        }
+    }
+
+    /// Starts a render thread, which waits for [`Self::hand_display`], unless one runs; the reason
+    /// when it did not start.
+    fn start_thread(&self) -> Result<(), String> {
+        if self.thread.borrow().is_some() {
+            return Ok(());
+        }
+        if let Some(handoff) = self.link.status().handoff {
+            self.link.update(|view| view.handoff = handoff);
+        }
+        let thread = RenderThread::start(&self.link)
+            .map_err(|error| format!("the terminal's render thread did not start: {error}"))?;
+        self.thread.replace(Some(thread));
+        Ok(())
+    }
+
+    /// Hands the render thread `display`, GDK's EGL display or none, unless it has one; false
+    /// when it draws on another.
+    fn hand_display(&self, display: Option<GdkEglDisplay>) -> bool {
+        self.thread
+            .borrow_mut()
+            .as_mut()
+            .is_none_or(|thread| thread.draw_on(display))
+    }
+
+    /// Draws with a render thread on the canvas's GDK EGL display, starting one unless the thread
+    /// the surface started draws there, follows the monitor's refresh, and draws the canvas
+    /// whenever the thread hands it a frame.
+    fn realize(self: &Rc<Self>, canvas: &TerminalCanvas) {
+        let display = gdk_egl::egl_display(&canvas.display()).map(GdkEglDisplay::new);
+        if !self.hand_display(display)
+            && let Some(thread) = self.thread.take()
+        {
+            thread.stop();
+        }
+        if let Some(surface) = canvas.native().and_then(|native| native.surface()) {
+            let link = Arc::clone(&self.link);
+            self.monitors
+                .replace(Some(MonitorRefresh::follow(&surface, move |refresh| {
+                    link.update(|view| view.refresh_millihertz = refresh);
+                })));
+        }
+        if let Err(message) = self.start_thread() {
+            eprintln!("{message}");
+            canvas.set_error(Some(&glib::Error::new(
+                gdk::GLError::NotAvailable,
+                &message,
+            )));
+            return;
+        }
+        let _ = self.hand_display(display);
+        self.main_wakes
+            .replace(Some(glib::spawn_future_local(follow_render_thread(
+                Rc::downgrade(self),
+                self.link.main_wakes(),
+            ))));
+        self.watch_cycles(canvas);
+    }
+
+    /// Follows how long each of the canvas's frame clock cycles works besides taking frames, which
+    /// bounds how long a snapshot can wait for a frame without the cycle overrunning the refresh.
+    fn watch_cycles(self: &Rc<Self>, canvas: &TerminalCanvas) {
+        let Some(clock) = canvas.frame_clock() else {
+            return;
         };
-        let cells = self.tabs.entry(shown.id).or_default();
-        let rebuilt = shown.slot.draw(|frame| {
-            // The slot holds an empty frame until the terminal thread publishes one.
-            if frame.columns() == 0 {
+        let started = clock.connect_before_paint(on_cycle(self, Self::cycle_began));
+        let ended = clock.connect_after_paint(on_cycle(self, Self::cycle_finished));
+        self.cycle_watch.replace(Some(CycleWatch {
+            clock,
+            handlers: [started, ended],
+        }));
+    }
+
+    fn cycle_began(&self) {
+        self.cycle_started
+            .set(Some((Instant::now(), Duration::ZERO)));
+    }
+
+    fn cycle_finished(&self) {
+        if let Some((started, taking)) = self.cycle_started.take() {
+            let mut work = self.cycle_work.get();
+            work.cycle_ended(started.elapsed().saturating_sub(taking));
+            self.cycle_work.set(work);
+        }
+    }
+
+    /// Stops the render thread, which frees its GPU objects first.
+    fn unrealize(&self) {
+        if let Some(task) = self.main_wakes.take() {
+            task.abort();
+        }
+        self.monitors.replace(None);
+        if let Some(watch) = self.cycle_watch.take() {
+            for handler in watch.handlers {
+                watch.clock.disconnect(handler);
+            }
+        }
+        self.cycle_started.set(None);
+        if let Some(thread) = self.thread.take() {
+            thread.stop();
+        }
+    }
+
+    /// Notes that a snapshot asked for `wanted` and showed a frame of the `shown` generation,
+    /// and returns how many snapshots in a row that frame trails.
+    fn follow_trail(&self, wanted: GeometryGeneration, shown: GeometryGeneration) -> u32 {
+        let mut recent = self.wanted_generations.borrow_mut();
+        if recent.len() >= TRAIL_COUNTED_MAX {
+            recent.pop_front();
+        }
+        recent.push_back(wanted);
+        let trail = recent
+            .iter()
+            .rev()
+            .take_while(|wanted| **wanted > shown)
+            .count();
+        u32::try_from(trail).unwrap_or(u32::MAX)
+    }
+}
+
+impl<Id: Copy + Eq + Hash + Send + Sync + 'static> FrameSource for SurfaceShared<Id> {
+    fn pixels_changed(&self, pixels: SurfacePixels) {
+        if self.link.read(|view| view.pixels != Some(pixels)) {
+            self.link.update(|view| {
+                view.pixels = Some(pixels);
+                view.change_generation();
+            });
+        }
+    }
+
+    fn take_frame(&self, canvas: &TerminalCanvas) -> Option<gdk::Texture> {
+        let (probe, wanted, refresh) = self
+            .link
+            .read(|view| (view.probe.clone(), view.generation, view.refresh_millihertz));
+        let probe = probe.as_deref();
+        frame_probe::mark_snapshot(probe, SnapshotStage::Started);
+        let refresh = refresh_interval(refresh);
+        let taking = Instant::now();
+        let TakenFrame { frame, wait } =
+            self.link
+                .frames()
+                .take(wanted, refresh, self.cycle_work.get().wait_budget(refresh));
+        if let Some((started, taken)) = self.cycle_started.get() {
+            self.cycle_started
+                .set(Some((started, taken + taking.elapsed())));
+        }
+        if let Some(frame) = frame.as_ref() {
+            self.shown_generation.set(frame.generation);
+        }
+        let trail = self.follow_trail(wanted, self.shown_generation.get());
+        self.snapshot_trail.set(trail);
+        frame_probe::mark_snapshot(
+            probe,
+            SnapshotStage::Taken {
+                trail,
+                wanted,
+                wait,
+            },
+        );
+        let Some(frame) = frame else {
+            frame_probe::mark_snapshot(probe, SnapshotStage::Kept);
+            return None;
+        };
+        let texture = match frame.pixels.into_texture(&canvas.display()) {
+            Ok(texture) => texture,
+            Err(reason) => {
+                eprintln!(
+                    "the terminal's frames reach GTK through a CPU readback from now on: {reason}"
+                );
+                self.link
+                    .update(|view| view.handoff = FrameHandoff::Readback);
+                frame_probe::mark_snapshot(probe, SnapshotStage::Kept);
                 return None;
             }
-            font.rebuild(cells, frame, view, preedit);
-            Some(Drawn {
-                cursor_blinks: shows_blinking_cursor(frame),
-                output_of: shown.slot.output_published().map(|_| shown.id),
-            })
-        });
-        frame_probe::mark(probe, &gpu.gl, FrameStage::CellsRebuilt);
-        let Some(drawn) = rebuilt else {
-            gpu.clear(background);
-            return Drawn::NOTHING;
         };
-        let metrics = surface_metrics(
-            &self.config,
-            self.start_column,
-            (font.cell(), font.scale()),
-            pixels,
-        );
-        let layout = surface_layout_below(pixels, metrics, band_inset(self.top_band, pixels));
-        let glass = self.glass.map(|glass| glass.strip(pixels));
-        let panes = self.panes_glass.panes(self.top_band, pixels);
-        gpu.draw(
-            &font.cell_frame(cells, surface_geometry(pixels, layout), glass, panes),
-            probe,
-        );
-        drawn
+        if let Some(id) = frame.output_of {
+            report_output_painted(canvas, id, &self.output_painted);
+        }
+        frame_probe::mark_snapshot(probe, SnapshotStage::Built);
+        Some(texture)
     }
 
-    /// Whether an animated custom shader should keep the shown tab drawing; a cursor motion
-    /// counts as focus, since the preview asking for it holds the window's focus, and so does
-    /// focus within a widget beside the terminal.
-    fn shader_animates(&self, focused: bool) -> bool {
-        self.shown.is_some()
-            && self
-                .gpu
-                .as_ref()
-                .is_some_and(|gpu| gpu.renderer.has_animated_shaders())
-            && animation_allowed(
-                self.config.ghostty.custom_shader_animation,
-                focused || self.focus_beside || self.cursor_motion.is_some(),
-            )
+    fn frame_drawn(&self) -> Pin<Box<dyn Future<Output = ()>>> {
+        let mut wanted = None;
+        self.link.update(|view| {
+            view.change_generation();
+            wanted = Some(view.generation);
+        });
+        let link = Arc::clone(&self.link);
+        let mut wakes = link.main_wakes();
+        Box::pin(async move {
+            while wanted.is_some_and(|wanted| link.frames().drawn() < wanted)
+                && wakes.changed().await.is_ok()
+            {}
+        })
+    }
+
+    fn set_probe(&self, probe: Option<Arc<dyn FrameProbe>>) {
+        self.link.update(|view| view.probe = probe);
     }
 }
 
-impl<Id> SurfaceState<Id> {
-    /// The layout of a surface of `pixels` whose font measures `cell` at `scale`, beside the
-    /// start column and below the top band.
-    fn grid_layout(
-        &self,
-        cell: CellPixelSize,
-        scale: ContentScale,
-        pixels: SurfacePixels,
-    ) -> SurfaceLayout {
-        surface_layout_below(
-            pixels,
-            surface_metrics(&self.config, self.start_column, (cell, scale), pixels),
-            band_inset(self.top_band, pixels),
-        )
-    }
-
-    /// The shown terminal's cursor cell on a surface of `pixels`, in the canvas's logical pixels.
-    fn ime_cursor(&self, pixels: Option<SurfacePixels>) -> Option<ImeCursor> {
-        let (shown, font, pixels) = (self.shown.as_ref()?, self.font.as_ref()?, pixels?);
-        let position = shown.slot.with_frame(|frame| frame.cursor().position)?;
-        let layout = self.grid_layout(font.cell(), font.scale(), pixels);
-        let (width, height) = (layout.cell.width(), layout.cell.height());
-        let offset = |index: u16, size: u32, padding: u32| {
-            f64::from(
-                u32::from(index)
-                    .saturating_mul(size)
-                    .saturating_add(padding),
-            )
+/// Draws the canvas whenever its render thread hands over a frame, and shows a failure in its
+/// place, until the canvas unrealizes; the first round takes what the thread handed over before.
+async fn follow_render_thread<Id: Copy + Eq + Hash + Send + Sync + 'static>(
+    shared: Weak<SurfaceShared<Id>>,
+    mut wakes: watch::Receiver<()>,
+) {
+    wakes.mark_changed();
+    while wakes.changed().await.is_ok() {
+        let Some(shared) = shared.upgrade() else {
+            return;
         };
-        let (x, y) = pixels.logical_point(
-            offset(position.column, width, layout.padding.left),
-            offset(position.row, height, layout.padding.top),
-        );
-        Some(ImeCursor {
-            x,
-            y,
-            width: pixels.scale.logical_f64(f64::from(width)),
-            height: pixels.scale.logical_f64(f64::from(height)),
-        })
+        let Some(canvas) = shared.canvas.upgrade() else {
+            return;
+        };
+        if let Some(failure) = shared.link.take_failure() {
+            canvas.set_error(Some(&glib::Error::new(
+                gdk::GLError::NotAvailable,
+                &failure,
+            )));
+        }
+        if shared.link.frames().holds_frame() {
+            canvas.queue_draw();
+            // A drawn frame may have replaced the path under a resting pointer.
+            if let Some(input) = shared.input.borrow().upgrade() {
+                input.repoint_paths();
+            }
+        }
     }
+}
+
+/// A frame clock signal handler that runs `handle` while the surface lives.
+fn on_cycle<Id: 'static>(
+    shared: &Rc<SurfaceShared<Id>>,
+    handle: fn(&SurfaceShared<Id>),
+) -> impl Fn(&gdk::FrameClock) + 'static {
+    let shared = Rc::downgrade(shared);
+    move |_| {
+        if let Some(shared) = shared.upgrade() {
+            handle(&shared);
+        }
+    }
+}
+
+/// A canvas signal handler that runs `handle` while the surface lives.
+fn with_shared<Id: 'static>(
+    shared: &Rc<SurfaceShared<Id>>,
+    handle: impl Fn(&Rc<SurfaceShared<Id>>, &TerminalCanvas) + 'static,
+) -> impl Fn(&TerminalCanvas) + 'static {
+    let shared = Rc::downgrade(shared);
+    move |canvas| {
+        if let Some(shared) = shared.upgrade() {
+            handle(&shared, canvas);
+        }
+    }
+}
+
+/// Follows focus entering or leaving the canvas; entering counts only in an active window.
+fn focus_handler<Id: Copy + Eq + Hash + Send + Sync + 'static>(
+    shared: &Rc<SurfaceShared<Id>>,
+    input: &Rc<TerminalInput>,
+    entered: bool,
+) -> impl Fn(&gtk4::EventControllerFocus) + 'static {
+    let shared = Rc::downgrade(shared);
+    let input = Rc::downgrade(input);
+    move |controller| {
+        let (Some(shared), Some(input)) = (shared.upgrade(), input.upgrade()) else {
+            return;
+        };
+        let focused = entered
+            && controller
+                .widget()
+                .is_some_and(|canvas| window_is_active(&canvas));
+        shared.set_focused(focused);
+        input.set_focused(focused);
+    }
+}
+
+/// Keyboard input reaches the canvas only while it has its window's focus and the window is active.
+fn has_input_focus(canvas: &TerminalCanvas) -> bool {
+    canvas.has_focus() && window_is_active(canvas)
+}
+
+fn window_is_active(widget: &impl IsA<gtk4::Widget>) -> bool {
+    widget
+        .root()
+        .and_downcast::<gtk4::Window>()
+        .is_some_and(|window| window.is_active())
+}
+
+/// Hands the hook the tab `id`, whose output the frame being shown shows, once that frame
+/// painted.
+fn report_output_painted<Id: 'static>(
+    canvas: &TerminalCanvas,
+    id: Id,
+    hook: &OutputPaintedHook<Id>,
+) {
+    if let Some(hook) = hook.borrow_mut().take() {
+        after_next_paint(canvas, move |painted| hook(id, painted));
+    }
+}
+
+/// Runs `then` with the time once the canvas's frame clock finished painting its next frame, or at
+/// once without a frame clock.
+fn after_next_paint(canvas: &TerminalCanvas, then: impl FnOnce(Instant) + 'static) {
+    let Some(clock) = canvas.frame_clock() else {
+        then(Instant::now());
+        return;
+    };
+    let then = RefCell::new(Some(then));
+    let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+    let id = clock.connect_after_paint({
+        let handler = Rc::clone(&handler);
+        move |clock| {
+            if let Some(then) = then.take() {
+                then(Instant::now());
+            }
+            if let Some(id) = handler.take() {
+                clock.disconnect(id);
+            }
+        }
+    });
+    handler.set(Some(id));
+}
+
+/// The shown terminal's cursor cell, as the last drawn frame shows it, on a surface of `pixels`,
+/// in the canvas's logical pixels.
+fn ime_cursor<Id: Copy>(link: &RenderLink<Id>, pixels: SurfacePixels) -> Option<ImeCursor> {
+    let position = link.status().cursor?;
+    let (cell, scale) = link.font().get()?.cell?;
+    let layout = link.read(|view| view.grid_layout(cell, scale, pixels));
+    let (width, height) = (layout.cell.width(), layout.cell.height());
+    let offset = |index: u16, size: u32, padding: u32| {
+        f64::from(
+            u32::from(index)
+                .saturating_mul(size)
+                .saturating_add(padding),
+        )
+    };
+    let (x, y) = pixels.logical_point(
+        offset(position.column, width, layout.padding.left),
+        offset(position.row, height, layout.padding.top),
+    );
+    Some(ImeCursor {
+        x,
+        y,
+        width: pixels.scale.logical_f64(f64::from(width)),
+        height: pixels.scale.logical_f64(f64::from(height)),
+    })
 }
 
 /// The shown terminal's cells under surface points, and where they draw.
 pub(crate) struct SurfaceCells<Id> {
-    state: Rc<RefCell<SurfaceState<Id>>>,
+    link: Arc<RenderLink<Id>>,
     canvas: glib::WeakRef<TerminalCanvas>,
 }
 
-impl<Id> SurfaceCells<Id> {
+impl<Id: Copy> SurfaceCells<Id> {
     /// The cell drawn at `point`, in physical pixels, with its row; `None` over the padding or
     /// without a shown terminal.
     pub(crate) fn pointed_cell(&self, point: SurfacePoint) -> Option<PointedCell> {
         let pixels = self.canvas.upgrade()?.pixels()?;
         let cell = cell_at(&self.layout(pixels)?, point)?;
-        let state = self.state.borrow();
-        state
-            .shown
-            .as_ref()?
-            .slot
-            .with_frame(|frame| PointedCell::from_frame(frame, cell))
+        let slot = self
+            .link
+            .read(|view| view.shown.as_ref().map(|shown| shown.slot.clone()))?;
+        slot.with_frame(|frame| PointedCell::from_frame(frame, cell))
     }
 
     /// Where `columns` of `row` draw, in the canvas's logical pixels.
@@ -712,9 +900,8 @@ impl<Id> SurfaceCells<Id> {
     }
 
     fn layout(&self, pixels: SurfacePixels) -> Option<SurfaceLayout> {
-        let state = self.state.borrow();
-        let font = state.font.as_ref()?;
-        Some(state.grid_layout(font.cell(), font.scale(), pixels))
+        let (cell, scale) = self.link.font().get()?.cell?;
+        Some(self.link.read(|view| view.grid_layout(cell, scale, pixels)))
     }
 }
 
@@ -761,546 +948,12 @@ fn cell_at(layout: &SurfaceLayout, point: SurfacePoint) -> Option<TerminalCell> 
     })
 }
 
-/// Queues a render whenever the shown tab's terminal publishes a frame, then waits for that
-/// render, so a terminal publishing faster than the display draws costs one render per frame. An
-/// update a render already drew, as when the terminal published again before the queued render,
-/// queues none.
-struct FrameWatcher {
-    task: glib::JoinHandle<()>,
-}
-
-impl Drop for FrameWatcher {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-fn watch_frames(
-    canvas: glib::WeakRef<TerminalCanvas>,
-    cursor: Weak<SurfaceCursor>,
-    rendered: Rc<Notify>,
-    frame: FrameSlot,
-    mut frame_updates: watch::Receiver<()>,
-) -> glib::JoinHandle<()> {
-    glib::spawn_future_local(async move {
-        while frame_updates.changed().await.is_ok() {
-            let (Some(canvas), Some(cursor)) = (canvas.upgrade(), cursor.upgrade()) else {
-                return;
-            };
-            cursor.output_arrived();
-            if !frame.undrawn() {
-                continue;
-            }
-            // A waiter registers when created, so the render cannot slip in before it.
-            let render_finished = rendered.notified();
-            canvas.queue_draw();
-            drop((canvas, cursor));
-            render_finished.await;
-        }
-    })
-}
-
-/// The shown cursor's focus and blink phase, after Ghostty 1.4.0's renderer thread
-/// (`src/renderer/Thread.zig`): a blinking cursor toggles every [`CURSOR_BLINK_INTERVAL`] while
-/// the surface has focus, and gaining focus or receiving output shows it and restarts the
-/// interval. Typing restarts it through the program's echo, as in Ghostty. The timer runs only
-/// while the shown cursor blinks and the surface has focus.
-struct SurfaceCursor {
-    canvas: glib::WeakRef<TerminalCanvas>,
-    focused: Cell<bool>,
-    /// Whether the last drawn frame shows a blinking cursor.
-    blinking: Cell<bool>,
-    blink_visible: Cell<bool>,
-    blink_timer: RefCell<Option<glib::SourceId>>,
-    blink_reset_at: Cell<Option<Instant>>,
-}
-
-impl SurfaceCursor {
-    fn new(canvas: &TerminalCanvas) -> Self {
-        Self {
-            canvas: canvas.downgrade(),
-            focused: Cell::new(false),
-            blinking: Cell::new(false),
-            blink_visible: Cell::new(true),
-            blink_timer: RefCell::new(None),
-            blink_reset_at: Cell::new(None),
-        }
-    }
-
-    fn view(&self) -> CursorView {
-        CursorView {
-            focused: self.focused.get(),
-            blink_visible: self.blink_visible.get(),
-        }
-    }
-
-    fn set_focused(self: &Rc<Self>, focused: bool) {
-        if self.focused.replace(focused) == focused {
-            return;
-        }
-        self.stop_blinking();
-        self.sync_blinking();
-        if let Some(canvas) = self.canvas.upgrade() {
-            canvas.queue_draw();
-        }
-    }
-
-    fn set_blinking(self: &Rc<Self>, blinking: bool) {
-        self.blinking.set(blinking);
-        self.sync_blinking();
-    }
-
-    fn output_arrived(self: &Rc<Self>) {
-        if self.blink_timer.borrow().is_none() {
-            return;
-        }
-        let now = Instant::now();
-        let recently_reset = self.blink_reset_at.get().is_some_and(|reset_at| {
-            now.duration_since(reset_at) <= CURSOR_BLINK_OUTPUT_RESET_INTERVAL_MIN
-        });
-        if recently_reset {
-            return;
-        }
-        self.blink_reset_at.set(Some(now));
-        self.stop_blinking();
-        self.sync_blinking();
-    }
-
-    /// Starts the timer, showing the cursor, when it should run and stops it when it should not.
-    fn sync_blinking(self: &Rc<Self>) {
-        let wanted = self.focused.get() && self.blinking.get();
-        if wanted == self.blink_timer.borrow().is_some() {
-            return;
-        }
-        if !wanted {
-            self.stop_blinking();
-            return;
-        }
-        self.blink_visible.set(true);
-        let cursor = Rc::downgrade(self);
-        let timer = glib::timeout_add_local(CURSOR_BLINK_INTERVAL, move || {
-            // Dropping the cursor removes the timer first.
-            let Some(cursor) = cursor.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            cursor.blink_visible.set(!cursor.blink_visible.get());
-            if let Some(canvas) = cursor.canvas.upgrade() {
-                canvas.queue_draw();
-            }
-            glib::ControlFlow::Continue
-        });
-        self.blink_timer.replace(Some(timer));
-    }
-
-    /// Stops the timer and leaves the cursor shown.
-    fn stop_blinking(&self) {
-        if let Some(timer) = self.blink_timer.take() {
-            timer.remove();
-        }
-        self.blink_visible.set(true);
-    }
-}
-
-impl Drop for SurfaceCursor {
-    fn drop(&mut self) {
-        self.stop_blinking();
-    }
-}
-
-/// The renderer and the GL entry points of the canvas's context.
-struct Gpu {
-    gl: glow::Context,
-    renderer: CellRenderer,
-    /// Only the first failed draw is logged, since a broken driver fails every frame.
-    draw_failed: bool,
-    /// Keeps the resolved function pointers valid for the context's lifetime.
-    _epoxy: Library,
-}
-
-#[derive(Debug, thiserror::Error)]
-enum GpuError {
-    #[error("loading the OpenGL entry points: {0}")]
-    Epoxy(#[from] libloading::Error),
-    #[error(transparent)]
-    Renderer(#[from] CellRendererError),
-}
-
-impl Gpu {
-    /// Requires the canvas's GL context to be current.
-    fn new() -> Result<Self, GpuError> {
-        let (gl, epoxy) = terminal_canvas::load_epoxy_gl()?;
-        let renderer = CellRenderer::new(&gl)?;
-        Ok(Self {
-            gl,
-            renderer,
-            draw_failed: false,
-            _epoxy: epoxy,
-        })
-    }
-
-    /// Runs the translated custom shaders after the cells, linking here any program the renderer
-    /// lacks; when the driver rejects one, the cells draw without any.
-    fn set_custom_shaders(&mut self, shaders: &[CustomShader]) {
-        if let Err(error) = self.renderer.set_custom_shaders(&self.gl, shaders) {
-            eprintln!("custom shaders do not run: {error}");
-        }
-    }
-
-    /// Asks for the translated custom shaders to run once the renderer holds their programs,
-    /// keeping the ones that run until then; returns the shaders whose programs it lacks.
-    fn ask_custom_shaders(&mut self, shaders: &[CustomShader]) -> Vec<CustomShader> {
-        self.renderer
-            .ask_custom_shaders(&self.gl, shaders)
-            .unwrap_or_else(|error| {
-                eprintln!("custom shaders do not run: {error}");
-                Vec::new()
-            })
-    }
-
-    /// Links the asked shaders' missing programs here, waiting for the driver.
-    fn link_custom_programs(&mut self) {
-        if let Err(error) = self.renderer.link_custom_programs(&self.gl) {
-            eprintln!("custom shaders do not run: {error}");
-        }
-    }
-
-    /// Runs the asked shaders once the renderer holds their programs.
-    fn advance_custom_shaders(&mut self) {
-        if let Err(error) = self.renderer.advance_custom_shaders(&self.gl) {
-            eprintln!("custom shaders do not run: {error}");
-        }
-    }
-
-    /// Draws into the framebuffer the canvas bound for the frame, telling `probe` as the
-    /// renderer's stages end.
-    fn draw(&mut self, frame: &CellFrame<'_>, probe: Option<&dyn FrameProbe>) {
-        let drawn = match probe {
-            Some(probe) => self
-                .renderer
-                .draw_probed(&self.gl, frame, &mut DrawRelay(probe)),
-            None => self.renderer.draw(&self.gl, frame),
-        };
-        if let Err(error) = drawn
-            && !std::mem::replace(&mut self.draw_failed, true)
-        {
-            eprintln!("drawing the terminal failed, and later failures go unreported: {error}");
-        }
-    }
-
-    fn clear(&self, [red, green, blue, alpha]: [f32; 4]) {
-        // SAFETY: the canvas makes its context current before running its render handlers.
-        unsafe {
-            self.gl.clear_color(red, green, blue, alpha);
-            self.gl.clear(glow::COLOR_BUFFER_BIT);
-        }
-    }
-
-    /// Frees the GPU objects; requires the canvas's GL context to be current.
-    fn destroy(self) {
-        self.renderer.destroy(&self.gl);
-    }
-}
-
-/// A shader and what the workshop answered for it.
-type WorkshopAnswer = (CustomShader, Result<CustomProgramBinary, WorkshopError>);
-
-/// Keeps the workshop's `answer` for `shader` in `answers` once it arrives, and draws `canvas`'s
-/// next frame, which takes it.
-async fn hear_answer(
-    shader: CustomShader,
-    answer: tokio::sync::oneshot::Receiver<Result<CustomProgramBinary, WorkshopError>>,
-    answers: Rc<RefCell<Vec<WorkshopAnswer>>>,
-    canvas: glib::WeakRef<TerminalCanvas>,
-) {
-    let linked = answer.await.unwrap_or(Err(WorkshopError::Dropped));
-    answers.borrow_mut().push((shader, linked));
-    if let Some(canvas) = canvas.upgrade() {
-        canvas.queue_draw();
-    }
-}
-
-/// Links the programs of shaders the window asks for and the GPU lacks: in the
-/// [workshop](ShaderWorkshop), whose binaries the GPU loads while frames keep the shaders that ran,
-/// or on this thread without one, or once the GPU refused a workshop's binary.
-struct ShaderLinks {
-    workshop: Option<Rc<ShaderWorkshop>>,
-    /// The GLSL of shaders the workshop links.
-    linking: Vec<String>,
-    /// The workshop's answers, which the next render takes.
-    answers: Rc<RefCell<Vec<WorkshopAnswer>>>,
-    /// Draws the next frame once an answer arrives.
-    canvas: glib::WeakRef<TerminalCanvas>,
-}
-
-impl ShaderLinks {
-    fn new(canvas: &TerminalCanvas) -> Self {
-        Self {
-            workshop: None,
-            linking: Vec::new(),
-            answers: Rc::default(),
-            canvas: canvas.downgrade(),
-        }
-    }
-
-    /// Links `missing`, the shaders of `asked` the GPU lacks, in the workshop, dropping links it
-    /// has not reached for shaders no longer asked, or here, waiting for the driver, without one.
-    fn link(&mut self, asked: &[CustomShader], missing: Vec<CustomShader>, gpu: &mut Gpu) {
-        let Some(workshop) = self.workshop.as_ref() else {
-            if !missing.is_empty() {
-                gpu.link_custom_programs();
-            }
-            return;
-        };
-        let wanted: Vec<&str> = asked.iter().map(CustomShader::glsl).collect();
-        workshop.keep_links(&wanted);
-        for shader in missing {
-            if self.linking.iter().any(|glsl| glsl == shader.glsl()) {
-                continue;
-            }
-            self.linking.push(shader.glsl().to_owned());
-            let answer = workshop.link(&shader);
-            glib::spawn_future_local(hear_answer(
-                shader,
-                answer,
-                Rc::clone(&self.answers),
-                self.canvas.clone(),
-            ));
-        }
-    }
-
-    /// Hands the GPU the programs the workshop linked, and links here those it could not.
-    fn take_answers(&mut self, gpu: &mut Gpu) {
-        let answers = std::mem::take(&mut *self.answers.borrow_mut());
-        let mut link_here = false;
-        for (shader, linked) in answers {
-            self.linking.retain(|glsl| glsl != shader.glsl());
-            link_here |= self.take_answer(&shader, linked, gpu);
-        }
-        if link_here {
-            gpu.link_custom_programs();
-        }
-    }
-
-    /// Hands the GPU `shader`'s program the workshop `linked`; returns whether the window links
-    /// it itself.
-    fn take_answer(
-        &mut self,
-        shader: &CustomShader,
-        linked: Result<CustomProgramBinary, WorkshopError>,
-        gpu: &mut Gpu,
-    ) -> bool {
-        match linked {
-            Ok(binary) => {
-                match gpu
-                    .renderer
-                    .add_custom_program_binary(&gpu.gl, shader, &binary)
-                {
-                    Ok(true) => false,
-                    Ok(false) => {
-                        eprintln!(
-                            "the GPU refused the shader workshop's programs, so custom shaders link on the window's thread"
-                        );
-                        self.workshop = None;
-                        true
-                    }
-                    Err(error) => {
-                        eprintln!("custom shaders do not run: {error}");
-                        false
-                    }
-                }
-            }
-            Err(WorkshopError::Rejected(log)) => {
-                gpu.renderer.add_rejected_custom_shader(shader, log);
-                false
-            }
-            Err(WorkshopError::Unavailable(_)) => {
-                self.workshop = None;
-                true
-            }
-            // A newer ask left the shader out.
-            Err(WorkshopError::Dropped) => false,
-            Err(WorkshopError::Failed(_)) => true,
-        }
-    }
-}
-
-fn realize<Id>(canvas: &TerminalCanvas, state: &RefCell<SurfaceState<Id>>) {
-    canvas.make_current();
-    // The canvas keeps context creation failures and draws them in place of frames.
-    if let Some(error) = canvas.error() {
-        eprintln!("the terminal has no OpenGL context, so it draws nothing: {error}");
-        return;
-    }
-    let started = Instant::now();
-    match Gpu::new() {
-        Ok(mut gpu) => {
-            let mut state = state.borrow_mut();
-            let compile_started = Instant::now();
-            gpu.set_custom_shaders(&state.config.custom_shaders);
-            let finished = Instant::now();
-            state.renderer_start.get_or_insert(RendererStart {
-                finished,
-                setup: finished.saturating_duration_since(started),
-                shader_compile: finished.saturating_duration_since(compile_started),
-            });
-            gpu.renderer.set_cursor_motion(state.cursor_motion);
-            state.shaders_changed = false;
-            state.gpu = Some(gpu);
-        }
-        Err(error) => {
-            eprintln!("the terminal renderer did not start, so it draws nothing: {error}");
-            canvas.set_error(Some(&glib::Error::new(
-                gdk::GLError::NotAvailable,
-                &error.to_string(),
-            )));
-        }
-    }
-}
-
-/// Runs before the canvas's own unrealize handler destroys the context.
-fn unrealize<Id>(canvas: &TerminalCanvas, state: &RefCell<SurfaceState<Id>>) {
-    let Some(gpu) = state.borrow_mut().gpu.take() else {
-        return;
-    };
-    if canvas.make_current() {
-        gpu.destroy();
-    } else {
-        eprintln!("the terminal renderer's GPU objects leaked: its context is gone");
-    }
-}
-
-/// Follows focus entering or leaving the canvas; entering counts only in an active window.
-fn focus_handler(
-    cursor: &Rc<SurfaceCursor>,
-    input: &Rc<TerminalInput>,
-    entered: bool,
-) -> impl Fn(&gtk4::EventControllerFocus) + 'static {
-    let cursor = Rc::downgrade(cursor);
-    let input = Rc::downgrade(input);
-    move |controller| {
-        let (Some(cursor), Some(input)) = (cursor.upgrade(), input.upgrade()) else {
-            return;
-        };
-        let focused = entered
-            && controller
-                .widget()
-                .is_some_and(|canvas| window_is_active(&canvas));
-        cursor.set_focused(focused);
-        input.set_focused(focused);
-    }
-}
-
-/// Keyboard input reaches the canvas only while it has its window's focus and the window is active.
-fn has_input_focus(canvas: &TerminalCanvas) -> bool {
-    canvas.has_focus() && window_is_active(canvas)
-}
-
-fn window_is_active(widget: &impl IsA<gtk4::Widget>) -> bool {
-    widget
-        .root()
-        .and_downcast::<gtk4::Window>()
-        .is_some_and(|window| window.is_active())
-}
-
-/// Hands the hook the tab `output_of`, when the frame just drawn first showed its output, once
-/// that frame painted.
-fn report_output_painted<Id: 'static>(
-    canvas: &TerminalCanvas,
-    output_of: Option<Id>,
-    hook: &OutputPaintedHook<Id>,
-) {
-    let Some(id) = output_of else {
-        return;
-    };
-    if let Some(hook) = hook.borrow_mut().take() {
-        after_next_paint(canvas, move |painted| hook(id, painted));
-    }
-}
-
-/// Runs `then` with the time once the canvas's frame clock finished painting its next frame, or at
-/// once without a frame clock.
-fn after_next_paint(canvas: &TerminalCanvas, then: impl FnOnce(Instant) + 'static) {
-    let Some(clock) = canvas.frame_clock() else {
-        then(Instant::now());
-        return;
-    };
-    let then = RefCell::new(Some(then));
-    let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
-    let id = clock.connect_after_paint({
-        let handler = Rc::clone(&handler);
-        move |clock| {
-            if let Some(then) = then.take() {
-                then(Instant::now());
-            }
-            if let Some(id) = handler.take() {
-                clock.disconnect(id);
-            }
-        }
-    });
-    handler.set(Some(id));
-}
-
-/// Whether `frame` shows a cursor that blinks; one scrolled out of view or hidden does not.
-fn shows_blinking_cursor(frame: &RenderFrame) -> bool {
-    let cursor = frame.cursor();
-    cursor.position.is_some() && cursor.visible && cursor.blinking
-}
-
-/// The configured metrics of a surface of `pixels` whose font measures `cell` at its scale,
-/// inset to the framebuffer pixel edge nearest `column`'s edge there.
-fn surface_metrics(
-    config: &TerminalConfig,
-    column: StartColumn,
-    (cell, scale): (CellPixelSize, ContentScale),
-    pixels: SurfacePixels,
-) -> SurfaceMetrics {
-    let width = column.width_beside(pixels.scale.logical_floor(pixels.width));
-    SurfaceMetrics {
-        inset_left: pixels.physical_edge_x(f64::from(width)),
-        ..config.surface_metrics(cell, scale)
-    }
-}
-
-/// The rows `band` covers on a surface of `pixels`; none without a band.
-fn band_inset(band: Option<BandGlass>, pixels: SurfacePixels) -> u32 {
-    band.map_or(0, |band| band.inset(pixels))
-}
-
-fn surface_geometry(pixels: SurfacePixels, layout: SurfaceLayout) -> SurfaceGeometry {
-    let padding = layout.padding;
-    SurfaceGeometry {
-        width: pixels.width,
-        height: pixels.height,
-        padding: SurfacePadding {
-            top: padding.top,
-            right: padding.right,
-            bottom: padding.bottom,
-            left: padding.left,
-        },
-    }
-}
-
-/// The configured background at its `background-opacity`, premultiplied as GTK composites the
-/// canvas.
-fn premultiplied_background(config: &GhosttyConfig) -> [f32; 4] {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the opacity lies between 0 and 1"
-    )]
-    let alpha = config.background_opacity.value() as f32;
-    let [red, green, blue] = config
-        .background
-        .components()
-        .map(|component| f32::from(component) / 255.0 * alpha);
-    [red, green, blue, alpha]
-}
-
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
 
     use mimux_models::ghostty::config::WindowPaddingBalance;
-    use mimux_terminal_engine::Padding;
+    use mimux_terminal_engine::{CellPixelSize, Padding};
 
     use super::*;
     use crate::surface_layout::{FramebufferScale, SurfaceMetrics, surface_layout};

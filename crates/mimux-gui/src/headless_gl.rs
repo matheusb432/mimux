@@ -1,21 +1,53 @@
-//! A GPU context with no window, on the calling thread, for drawing off the thread that draws
-//! the window and for tests.
+//! GPU contexts with no window: OpenGL 4.3 core contexts made current without a surface.
 //!
-//! [`HeadlessGl`] is an OpenGL context on Mesa's surfaceless EGL platform, which needs no
-//! display, and [`OffscreenTarget`] is a framebuffer standing in for a window's drawable.
+//! [`HeadlessGl`] is one on Mesa's surfaceless EGL platform, which needs no display, or on the
+//! EGL device behind a [`DrmNode`], for drawing off the process that draws the window and for
+//! tests. [`SurfacelessContext`] is one on an EGL display another owner set up, such as GDK's,
+//! which the native terminal's render thread draws in. [`OffscreenTarget`] is a framebuffer
+//! standing in for a window's drawable.
 
-use std::{ffi::c_void, mem::DropGuard};
+use std::{
+    ffi::{CStr, c_char, c_void},
+    mem::DropGuard,
+    path::{Path, PathBuf},
+};
 
 use glow::HasContext as _;
 
 /// `EGL_PLATFORM_SURFACELESS_MESA` from `EGL_MESA_platform_surfaceless`.
 const PLATFORM_SURFACELESS_MESA: khronos_egl::Enum = 0x31DD;
+/// `EGL_PLATFORM_DEVICE_EXT` from `EGL_EXT_platform_device`.
+const PLATFORM_DEVICE_EXT: khronos_egl::Enum = 0x313F;
+/// `EGL_DEVICE_EXT` from `EGL_EXT_device_query`.
+const DEVICE_EXT: khronos_egl::Int = 0x322C;
+/// `EGL_DRM_DEVICE_FILE_EXT` from `EGL_EXT_device_drm`.
+const DRM_DEVICE_FILE_EXT: khronos_egl::Int = 0x3233;
+/// `EGL_DRM_RENDER_NODE_FILE_EXT` from `EGL_EXT_device_drm_render_node`.
+const DRM_RENDER_NODE_FILE_EXT: khronos_egl::Int = 0x3377;
+/// EGL devices a lookup lists at most.
+const DEVICES_MAX: usize = 16;
+const SURFACELESS_CONTEXT_EXTENSION: &str = "EGL_KHR_surfaceless_context";
 const EGL_LIBRARY: &str = "libEGL.so.1";
+
+/// libEGL's entry points, loaded at run time.
+pub type Egl = khronos_egl::DynamicInstance<khronos_egl::EGL1_5>;
+
+type QueryDisplayAttrib = unsafe extern "system" fn(
+    khronos_egl::EGLDisplay,
+    khronos_egl::Int,
+    *mut khronos_egl::Attrib,
+) -> khronos_egl::Boolean;
+type QueryDeviceString = unsafe extern "system" fn(*mut c_void, khronos_egl::Int) -> *const c_char;
+type QueryDevices = unsafe extern "system" fn(
+    khronos_egl::Int,
+    *mut *mut c_void,
+    *mut khronos_egl::Int,
+) -> khronos_egl::Boolean;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HeadlessGlError {
-    /// No headless OpenGL 4.3 context: libEGL, Mesa's surfaceless platform, or a capable
-    /// driver is missing.
+    /// No OpenGL 4.3 context: libEGL, the EGL platform or device, or a capable driver is
+    /// missing.
     #[error("no headless OpenGL context: {0}")]
     ContextUnavailable(String),
     #[error("the offscreen framebuffer failed: {0}")]
@@ -31,73 +63,195 @@ pub struct OffscreenPixels {
     pub bytes: Vec<u8>,
 }
 
-/// An OpenGL 4.3 core context with no window or surface, on Mesa's surfaceless EGL platform.
-///
-/// libEGL is loaded at run time, so a host without it reports
-/// [`HeadlessGlError::ContextUnavailable`] instead of failing to start. The context is
-/// current on the creating thread for the value's lifetime.
-pub struct HeadlessGl {
-    egl: khronos_egl::DynamicInstance<khronos_egl::EGL1_5>,
-    display: khronos_egl::Display,
-    context: khronos_egl::Context,
-    gl: glow::Context,
-}
+/// A DRM device file that names a GPU, such as `/dev/dri/renderD128`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DrmNode(PathBuf);
 
-impl HeadlessGl {
-    /// Creates the context and makes it current on this thread.
-    pub fn new() -> Result<Self, HeadlessGlError> {
-        let unavailable = |what: &str, error: &dyn std::fmt::Display| {
-            HeadlessGlError::ContextUnavailable(format!("{what}: {error}"))
-        };
-        // SAFETY: libEGL.so.1 is the system's EGL loader, whose entry points match the EGL
-        // 1.5 API the instance declares.
-        let egl = unsafe {
-            khronos_egl::DynamicInstance::<khronos_egl::EGL1_5>::load_required_from_filename(
-                EGL_LIBRARY,
-            )
-        }
-        .map_err(|error| unavailable(&format!("loading {EGL_LIBRARY}"), &error))?;
-        // SAFETY: the surfaceless platform takes no native display.
-        let display = unsafe {
-            egl.get_platform_display(
-                PLATFORM_SURFACELESS_MESA,
-                khronos_egl::DEFAULT_DISPLAY,
-                &[khronos_egl::ATTRIB_NONE],
-            )
-        }
-        .map_err(|error| unavailable("opening the surfaceless EGL display", &error))?;
-        let terminating_display = DropGuard::new(display, |display| {
-            let _ = egl.terminate(display);
-        });
-        let context = Self::create_context(&egl, display)?;
-        // SAFETY: the context is current on this thread, and every pointer comes from
-        // eglGetProcAddress for that name or is null.
-        let gl = unsafe {
-            glow::Context::from_loader_function(|name| {
-                egl.get_proc_address(name)
-                    .map_or(std::ptr::null(), |function| function as *const c_void)
-            })
-        };
-        DropGuard::dismiss(terminating_display);
-        Ok(Self {
-            egl,
-            display,
-            context,
-            gl,
-        })
+impl DrmNode {
+    #[must_use]
+    pub const fn from_path(path: PathBuf) -> Self {
+        Self(path)
     }
 
-    fn create_context(
-        egl: &khronos_egl::DynamicInstance<khronos_egl::EGL1_5>,
-        display: khronos_egl::Display,
-    ) -> Result<khronos_egl::Context, HeadlessGlError> {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Loads libEGL, so a host without it reports [`HeadlessGlError::ContextUnavailable`] instead
+/// of failing to start.
+pub fn load_egl() -> Result<Egl, HeadlessGlError> {
+    // SAFETY: libEGL.so.1 is the system's EGL loader, whose entry points match the EGL 1.5 API
+    // the instance declares.
+    unsafe { Egl::load_required_from_filename(EGL_LIBRARY) }.map_err(|error| {
+        HeadlessGlError::ContextUnavailable(format!("loading {EGL_LIBRARY}: {error}"))
+    })
+}
+
+/// Loads GL entry points through `eglGetProcAddress`; they stay valid while `egl` is loaded.
+///
+/// # Safety
+///
+/// A context of `egl` must be current on this thread.
+#[must_use]
+pub unsafe fn load_gl(egl: &Egl) -> glow::Context {
+    // SAFETY: guaranteed by the caller; every pointer comes from eglGetProcAddress for that
+    // name or is null.
+    unsafe {
+        glow::Context::from_loader_function(|name| {
+            egl.get_proc_address(name)
+                .map_or(std::ptr::null(), |function| function as *const c_void)
+        })
+    }
+}
+
+/// The DRM device file of the GPU behind `display`, its render node when the driver names one;
+/// `None` when the driver does not say.
+#[must_use]
+pub fn display_drm_node(egl: &Egl, display: khronos_egl::Display) -> Option<DrmNode> {
+    // SAFETY: the type is eglQueryDisplayAttribEXT's.
+    let query_display: QueryDisplayAttrib =
+        unsafe { extension_function(egl, "eglQueryDisplayAttribEXT") }?;
+    let mut device: khronos_egl::Attrib = 0;
+    // SAFETY: the function is eglQueryDisplayAttribEXT, and `device` outlives the call.
+    if unsafe { query_display(display.as_ptr(), DEVICE_EXT, &raw mut device) } != khronos_egl::TRUE
+        || device == 0
+    {
+        return None;
+    }
+    let device = device as *mut c_void;
+    let [render_node, device_file] = device_files(egl, device)?;
+    render_node.or(device_file).map(DrmNode)
+}
+
+/// The render node and the device file EGL names for `device`, either missing when the driver
+/// does not say; `None` without the query.
+fn device_files(egl: &Egl, device: *mut c_void) -> Option<[Option<PathBuf>; 2]> {
+    // SAFETY: the type is eglQueryDeviceStringEXT's.
+    let query_string: QueryDeviceString =
+        unsafe { extension_function(egl, "eglQueryDeviceStringEXT") }?;
+    let file = |name| {
+        // SAFETY: the function is eglQueryDeviceStringEXT on a device EGL listed; it returns
+        // null or a string EGL keeps.
+        let text = unsafe { query_string(device, name) };
+        // SAFETY: a non-null result is a NUL-terminated string EGL keeps for the device.
+        (!text.is_null()).then(|| {
+            PathBuf::from(
+                unsafe { CStr::from_ptr(text) }
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        })
+    };
+    Some([file(DRM_RENDER_NODE_FILE_EXT), file(DRM_DEVICE_FILE_EXT)])
+}
+
+/// The EGL display of the device whose render node or device file is `node`.
+fn device_display(egl: &Egl, node: &DrmNode) -> Result<khronos_egl::Display, HeadlessGlError> {
+    let unavailable = |reason: String| HeadlessGlError::ContextUnavailable(reason);
+    // SAFETY: the type is eglQueryDevicesEXT's.
+    let query_devices: QueryDevices = unsafe { extension_function(egl, "eglQueryDevicesEXT") }
+        .ok_or_else(|| {
+            unavailable("EGL lists no devices: it lacks EGL_EXT_device_enumeration".to_owned())
+        })?;
+    let mut devices = [std::ptr::null_mut::<c_void>(); DEVICES_MAX];
+    let mut count: khronos_egl::Int = 0;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "DEVICES_MAX is small"
+    )]
+    let capacity = DEVICES_MAX as khronos_egl::Int;
+    // SAFETY: the function is eglQueryDevicesEXT, and both buffers outlive the call.
+    if unsafe { query_devices(capacity, devices.as_mut_ptr(), &raw mut count) } != khronos_egl::TRUE
+    {
+        return Err(unavailable("listing the EGL devices failed".to_owned()));
+    }
+    let listed = usize::try_from(count).unwrap_or(0).min(DEVICES_MAX);
+    let device = devices[..listed]
+        .iter()
+        .copied()
+        .find(|&device| {
+            device_files(egl, device)
+                .is_some_and(|files| files.iter().flatten().any(|file| file == node.path()))
+        })
+        .ok_or_else(|| unavailable(format!("no EGL device is {}", node.path().display())))?;
+    // SAFETY: the device platform takes a device EGL listed as its native display.
+    unsafe { egl.get_platform_display(PLATFORM_DEVICE_EXT, device, &[khronos_egl::ATTRIB_NONE]) }
+        .map_err(|error| {
+            unavailable(format!(
+                "opening the EGL display of {}: {error}",
+                node.path().display()
+            ))
+        })
+}
+
+/// Mesa's surfaceless EGL display, which needs no native display; one per process.
+pub fn surfaceless_display(egl: &Egl) -> Result<khronos_egl::Display, HeadlessGlError> {
+    // SAFETY: the surfaceless platform takes no native display.
+    unsafe {
+        egl.get_platform_display(
+            PLATFORM_SURFACELESS_MESA,
+            khronos_egl::DEFAULT_DISPLAY,
+            &[khronos_egl::ATTRIB_NONE],
+        )
+    }
+    .map_err(|error| {
+        HeadlessGlError::ContextUnavailable(format!("opening the surfaceless EGL display: {error}"))
+    })
+}
+
+/// The EGL extension function `name`, as type `F`; `None` when EGL lacks it.
+///
+/// # Safety
+///
+/// `F` must be the function pointer type of the extension function's C signature.
+#[must_use]
+pub unsafe fn extension_function<F: Copy>(egl: &Egl, name: &str) -> Option<F> {
+    const { assert!(size_of::<F>() == size_of::<extern "system" fn()>()) };
+    let function = egl.get_proc_address(name)?;
+    // SAFETY: guaranteed by the caller.
+    Some(unsafe { std::mem::transmute_copy::<extern "system" fn(), F>(&function) })
+}
+
+/// Whether `display`'s EGL implementation names `extension` among its extensions.
+#[must_use]
+pub fn display_has_extension(egl: &Egl, display: khronos_egl::Display, extension: &str) -> bool {
+    egl.query_string(Some(display), khronos_egl::EXTENSIONS)
+        .is_ok_and(|extensions| {
+            extensions
+                .to_string_lossy()
+                .split_ascii_whitespace()
+                .any(|name| name == extension)
+        })
+}
+
+/// An OpenGL 4.3 core context with no surface on an EGL display, sharing no objects with any
+/// other context. It leaves the display to its owner.
+pub struct SurfacelessContext {
+    display: khronos_egl::Display,
+    context: khronos_egl::Context,
+}
+
+impl SurfacelessContext {
+    /// Initializes `display`, which its owner may have initialized already, and creates the
+    /// context, not current.
+    pub fn new(egl: &Egl, display: khronos_egl::Display) -> Result<Self, HeadlessGlError> {
         let unavailable = |what: &str, error: khronos_egl::Error| {
             HeadlessGlError::ContextUnavailable(format!("{what}: {error}"))
         };
         egl.initialize(display)
             .map_err(|error| unavailable("initializing EGL", error))?;
+        if !display_has_extension(egl, display, SURFACELESS_CONTEXT_EXTENSION) {
+            return Err(HeadlessGlError::ContextUnavailable(format!(
+                "the EGL display lacks {SURFACELESS_CONTEXT_EXTENSION}"
+            )));
+        }
         egl.bind_api(khronos_egl::OPENGL_API)
             .map_err(|error| unavailable("selecting desktop OpenGL", error))?;
+        // A surface type of 0 matches every configuration, since the context draws into
+        // framebuffer objects only.
         let config = egl
             .choose_first_config(
                 display,
@@ -105,7 +259,7 @@ impl HeadlessGl {
                     khronos_egl::RENDERABLE_TYPE,
                     khronos_egl::OPENGL_BIT,
                     khronos_egl::SURFACE_TYPE,
-                    khronos_egl::PBUFFER_BIT,
+                    0,
                     khronos_egl::NONE,
                 ],
             )
@@ -131,11 +285,83 @@ impl HeadlessGl {
                 ],
             )
             .map_err(|error| unavailable("creating an OpenGL 4.3 core context", error))?;
-        if let Err(error) = egl.make_current(display, None, None, Some(context)) {
-            let _ = egl.destroy_context(display, context);
-            return Err(unavailable("making the context current", error));
+        Ok(Self { display, context })
+    }
+
+    /// Makes the context current on this thread, with no surface, first selecting desktop OpenGL
+    /// as this thread's EGL API, which `eglGetCurrentContext` and releasing the context follow.
+    pub fn make_current(&self, egl: &Egl) -> Result<(), HeadlessGlError> {
+        egl.bind_api(khronos_egl::OPENGL_API).map_err(|error| {
+            HeadlessGlError::ContextUnavailable(format!("selecting desktop OpenGL: {error}"))
+        })?;
+        egl.make_current(self.display, None, None, Some(self.context))
+            .map_err(|error| {
+                HeadlessGlError::ContextUnavailable(format!("making the context current: {error}"))
+            })
+    }
+
+    #[must_use]
+    pub const fn display(&self) -> khronos_egl::Display {
+        self.display
+    }
+
+    #[must_use]
+    pub const fn context(&self) -> khronos_egl::Context {
+        self.context
+    }
+
+    /// Releases the context from this thread, when current there, and destroys it.
+    pub fn destroy(self, egl: &Egl) {
+        if egl.get_current_context() == Some(self.context) {
+            let _ = egl.make_current(self.display, None, None, None);
         }
-        Ok(context)
+        let _ = egl.destroy_context(self.display, self.context);
+    }
+}
+
+/// An OpenGL 4.3 core context with no window or surface, on Mesa's surfaceless EGL platform or
+/// on a given GPU's EGL device.
+///
+/// The context is current on the creating thread for the value's lifetime.
+pub struct HeadlessGl {
+    egl: Egl,
+    context: Option<SurfacelessContext>,
+    gl: glow::Context,
+}
+
+impl HeadlessGl {
+    /// Creates the context on the surfaceless platform and makes it current on this thread.
+    pub fn new() -> Result<Self, HeadlessGlError> {
+        let egl = load_egl()?;
+        let display = surfaceless_display(&egl)?;
+        Self::on_display(egl, display)
+    }
+
+    /// Creates the context on the EGL device whose render node or device file is `node`, and
+    /// makes it current on this thread.
+    pub fn on_device(node: &DrmNode) -> Result<Self, HeadlessGlError> {
+        let egl = load_egl()?;
+        let display = device_display(&egl, node)?;
+        Self::on_display(egl, display)
+    }
+
+    fn on_display(egl: Egl, display: khronos_egl::Display) -> Result<Self, HeadlessGlError> {
+        let terminating_display = DropGuard::new(display, |display| {
+            let _ = egl.terminate(display);
+        });
+        let context = SurfacelessContext::new(&egl, display)?;
+        if let Err(error) = context.make_current(&egl) {
+            context.destroy(&egl);
+            return Err(error);
+        }
+        // SAFETY: the context is current on this thread.
+        let gl = unsafe { load_gl(&egl) };
+        DropGuard::dismiss(terminating_display);
+        Ok(Self {
+            egl,
+            context: Some(context),
+            gl,
+        })
     }
 
     #[must_use]
@@ -146,9 +372,11 @@ impl HeadlessGl {
 
 impl Drop for HeadlessGl {
     fn drop(&mut self) {
-        let _ = self.egl.make_current(self.display, None, None, None);
-        let _ = self.egl.destroy_context(self.display, self.context);
-        let _ = self.egl.terminate(self.display);
+        if let Some(context) = self.context.take() {
+            let display = context.display();
+            context.destroy(&self.egl);
+            let _ = self.egl.terminate(display);
+        }
     }
 }
 

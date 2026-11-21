@@ -98,6 +98,42 @@ impl RenderFrame {
         self.row_damage.fill(false);
     }
 
+    /// Copies what `source` changed since its damage was last cleared into this frame, which
+    /// keeps the copied rows as damage until its own [`RenderFrame::clear_damage`], then clears
+    /// `source`'s damage. Rows `source` left undamaged are the ones an earlier copy took, so a
+    /// renderer can keep a copy current while holding a shared frame only for the copy.
+    pub fn take_changes_from(&mut self, source: &mut Self) {
+        let reshaped = self.columns != source.columns || self.rows.len() != source.rows.len();
+        if reshaped {
+            self.columns = source.columns;
+            self.rows.resize_with(source.rows.len(), FrameRow::default);
+            self.row_damage.resize(source.rows.len(), false);
+        }
+        if reshaped || source.full_damage {
+            self.full_damage = true;
+            for (row, source_row) in self.rows.iter_mut().zip(&source.rows) {
+                row.copy_from(source_row);
+            }
+        } else {
+            for ((row, damaged), (source_row, _)) in self
+                .rows
+                .iter_mut()
+                .zip(&mut self.row_damage)
+                .zip(source.rows.iter().zip(&source.row_damage))
+                .filter(|(_, (_, source_damaged))| **source_damaged)
+            {
+                row.copy_from(source_row);
+                *damaged = true;
+            }
+        }
+        self.cursor = source.cursor;
+        self.foreground = source.foreground;
+        self.background = source.background;
+        *self.palette = *source.palette;
+        self.images.clone_from(&source.images);
+        source.clear_damage();
+    }
+
     pub(crate) fn reshape(&mut self, columns: u16, rows: u16) {
         self.columns = columns;
         self.rows.resize_with(usize::from(rows), FrameRow::default);
@@ -163,6 +199,13 @@ impl FrameRow {
         self.text.clear();
         self.cells.clear();
         self.selected_columns = None;
+    }
+
+    /// Becomes a copy of `source`, reusing this row's allocations.
+    fn copy_from(&mut self, source: &Self) {
+        self.text.clone_from(&source.text);
+        self.cells.clone_from(&source.cells);
+        self.selected_columns = source.selected_columns;
     }
 
     pub(crate) fn set_selected_columns(&mut self, columns: Option<(u16, u16)>) {

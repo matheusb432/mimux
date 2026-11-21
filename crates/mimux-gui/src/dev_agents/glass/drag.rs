@@ -2,22 +2,41 @@
 //! [emulated input](crate::dev_input), as a person drags it: out past the widest the column may
 //! grow, back in past its narrowest, and out again before letting go. Each drawn frame goes to the
 //! log: the pointer and the column's edge in stage pixels, where the pointer holds the edge, the
-//! pointer events the frame took, and how long its layout and paint took. The scene fails when a
-//! frame's edge strays from where the pointer holds it, or the grid reflows other than once, as
-//! the drag ends.
+//! pointer events the frame took, how long its layout and paint took, and how many snapshots the
+//! terminal frame it showed trailed the window's geometry by. The scene fails when a frame's edge
+//! strays from where the pointer holds it or the grid reflows other than once, as the drag ends.
+//!
+//! Then it fades the column's glass out and in, and narrows and widens the window a step each
+//! frame, logging each frame's terminal width and trail into the log's `-motion` sibling, and fails
+//! when the window did not resize. Last it stands still until [the geometry
+//! wait](crate::render_thread) would wait again, and narrows and widens the window once more.
+//! Throughout, [a frame probe](wait_promises) follows the geometry wait, and the scene fails when
+//! the wait broke one of its promises; the trails it allows under load are reported with how late
+//! their frames came and the load.
+
+mod wait_promises;
 
 use std::{
     cell::{Cell, RefCell},
     fmt::Write as _,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::Context as _;
 use gtk4::{gdk, glib, graphene, prelude::*};
 
-use crate::dev_input::{EmulatedInput, InputStep};
+use self::wait_promises::{WaitProbe, judge};
+use super::frame_budget::load_average;
+use crate::{
+    agents_column::AgentsColumn,
+    dev_input::{EmulatedInput, InputStep},
+    frame_probe::FrameProbe,
+    render_thread::SKIPPING_AFTER_LATE_MAX,
+    terminal_surface::TerminalSurface,
+};
 
 /// How far the pointer moves between two of its events, in stage pixels.
 const STEP_PX: f64 = 5.0;
@@ -36,6 +55,16 @@ const STAGE_MARGIN_PX: f64 = 20.0;
 const DEVIATION_MAX_PX: f64 = 1.0;
 /// Long enough for the grid to reflow and the window to draw once the drag ends.
 const RELEASE_SETTLE: Duration = Duration::from_millis(800);
+/// Longer than the column's glass fade.
+const FADE_SETTLE: Duration = Duration::from_millis(600);
+/// How far the window narrows, a step each frame, and widens again.
+const RESIZE_STEP_PX: i32 = 8;
+const RESIZE_STEPS: i32 = 30;
+/// Bounds the wait for each frame of the window's resize.
+const RESIZE_FRAME_WAIT_MAX: Duration = Duration::from_millis(500);
+/// How much longer than a stopped geometry wait takes to return the scene stands still, for the
+/// frames of the last geometries to arrive first.
+const STAND_STILL_MARGIN: Duration = Duration::from_millis(250);
 const HANDLE_CLASS: &str = "agents-column-handle";
 
 /// What the drag needs from the scene.
@@ -48,6 +77,8 @@ pub(super) struct DragScene {
     pub(super) terminal_width_min: u32,
     /// How often the terminal's grid reflowed.
     pub(super) reflows: Rc<Cell<u32>>,
+    pub(super) surface: Weak<TerminalSurface<()>>,
+    pub(super) column: Weak<AgentsColumn>,
     pub(super) log: PathBuf,
 }
 
@@ -72,6 +103,8 @@ struct DragFrame {
     layout: Duration,
     paint: Duration,
     reflows: u32,
+    /// How many snapshots the terminal frame the frame showed trailed the window's geometry by.
+    terminal_trail: u32,
 }
 
 /// What the pointer did, as the window heard it.
@@ -84,8 +117,8 @@ struct PointerTrail {
     events: u32,
 }
 
-/// Drags the column's edge and checks what the window drew meanwhile, once the drag ended and
-/// the window settled.
+/// Drags the column's edge, moves the glass and the window, and checks what the window drew and
+/// how the geometry wait went meanwhile.
 pub(super) async fn run(scene: DragScene) -> anyhow::Result<()> {
     let input = EmulatedInput::connect(&scene.window).await?;
     let handle = find_by_class(scene.stage.upcast_ref(), HANDLE_CLASS)
@@ -107,6 +140,12 @@ pub(super) async fn run(scene: DragScene) -> anyhow::Result<()> {
                 .max(scene.width_min),
         ),
     };
+    let surface = scene.surface.upgrade().context("the terminal closed")?;
+    let probe = Arc::new(WaitProbe::default());
+    surface
+        .widget()
+        .set_frame_probe(Some(Arc::clone(&probe) as Arc<dyn FrameProbe>));
+    let load_before = load_average();
     let trail = Rc::new(RefCell::new(PointerTrail::default()));
     follow_pointer(&scene, &handle, &trail);
     let frames = Rc::new(RefCell::new(Vec::new()));
@@ -128,7 +167,40 @@ pub(super) async fn run(scene: DragScene) -> anyhow::Result<()> {
         .borrow()
         .press
         .context("the drag's press did not reach the window")?;
-    report(&scene.log, &frames.borrow(), press, limits)
+    report(&scene.log, &frames.borrow(), press, limits)?;
+    check_motion(&scene, &clock).await?;
+    let stood_still_at = stand_still_and_resize(&scene, &clock, &probe).await;
+    surface.widget().set_frame_probe(None);
+    let (snapshots, arrivals) = probe.records();
+    let judgment = judge(&snapshots, &arrivals, stood_still_at);
+    eprintln!(
+        "{}",
+        judgment.describe(&format!("{load_before} to {}", load_average()))
+    );
+    anyhow::ensure!(
+        judgment.broken.is_empty(),
+        "the geometry wait broke its promises: {:?}",
+        judgment.broken
+    );
+    Ok(())
+}
+
+/// Stands still until a stopped geometry wait waits again, then narrows the window a step and
+/// widens it back; the number of snapshots `probe` recorded before.
+async fn stand_still_and_resize(
+    scene: &DragScene,
+    clock: &gdk::FrameClock,
+    probe: &WaitProbe,
+) -> usize {
+    glib::timeout_future(SKIPPING_AFTER_LATE_MAX + STAND_STILL_MARGIN).await;
+    let stood_still_at = probe.snapshot_count();
+    let (width, height) = (scene.window.width(), scene.window.height());
+    for narrowed in [RESIZE_STEP_PX, 0] {
+        scene.window.set_default_size(width - narrowed, height);
+        let _ = glib::future_with_timeout(RESIZE_FRAME_WAIT_MAX, next_paint(clock)).await;
+    }
+    glib::timeout_future(RELEASE_SETTLE).await;
+    stood_still_at
 }
 
 /// The pointer's path in stage pixels from just right of the column's edge at `edge_x`: out past
@@ -273,6 +345,7 @@ fn record_frames(
     let trail = Rc::clone(trail);
     let frames = Rc::clone(frames);
     let reflows = Rc::clone(&scene.reflows);
+    let surface = scene.surface.clone();
     let painted = clock.connect_after_paint(move |clock| {
         let now = Instant::now();
         let FramePhases {
@@ -293,6 +366,7 @@ fn record_frames(
             }),
             paint: now.saturating_duration_since(laid_out.unwrap_or(before_layout)),
             reflows: reflows.get(),
+            terminal_trail: surface.upgrade().map_or(0, |surface| surface.frame_trail()),
         });
     });
     vec![started, updated, laid_out, painted]
@@ -314,6 +388,8 @@ struct DragSummary {
     last_us: i64,
     reflows_at_press: Option<u32>,
     reflows_while_held: u32,
+    /// Frames whose terminal frame lagged behind the column's glass.
+    lagging: u32,
 }
 
 impl DragSummary {
@@ -330,6 +406,7 @@ impl DragSummary {
             }
         }
         self.pointer_events += frame.events;
+        self.lagging += u32::from(frame.terminal_trail > 0);
         self.layout += frame.layout;
         self.layout_max = self.layout_max.max(frame.layout);
         self.paint += frame.paint;
@@ -349,13 +426,14 @@ impl DragSummary {
             .map_or(0.0, |first| (self.last_us - first) as f64 / 1_000_000.0);
         eprintln!(
             "drag: {} frames held over {held_s:.2} s ({:.1} per second), edge within {:.1} px of \
-             the pointer's hold, {} frames moving against it; per frame {:.2} pointer events, \
-             {:.2} ms layout (max {:.2} ms), {:.2} ms paint; grid reflows: {} while held, {} by \
-             the end",
+             the pointer's hold, {} frames moving against it, {} terminal frames lagging the \
+             glass; per frame {:.2} pointer events, {:.2} ms layout (max {:.2} ms), {:.2} ms \
+             paint; grid reflows: {} while held, {} by the end",
             self.frames,
             f64::from(self.frames) / held_s.max(f64::EPSILON),
             self.deviation_max_px,
             self.backtracks,
+            self.lagging,
             f64::from(self.pointer_events) / frames,
             milliseconds_per_frame(self.layout),
             self.layout_max.as_secs_f64() * 1_000.0,
@@ -383,7 +461,7 @@ fn report(
     };
     let start_us = frames.first().map_or(0, |frame| frame.time_us);
     let mut log = String::from(
-        "time_ms\tpointer_x\tpressed\tedge_x\theld_at_x\tdeviation_px\tevents\tlayout_ms\tpaint_ms\treflows\n",
+        "time_ms\tpointer_x\tpressed\tedge_x\theld_at_x\tdeviation_px\tevents\tlayout_ms\tpaint_ms\treflows\tterminal_trail\n",
     );
     let mut summary = DragSummary::default();
     let mut previous = None;
@@ -397,7 +475,7 @@ fn report(
         let time_ms = (frame.time_us - start_us) as f64 / 1_000.0;
         let _ = writeln!(
             log,
-            "{time_ms:.1}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{}",
+            "{time_ms:.1}\t{}\t{}\t{:.1}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{}\t{}",
             optional(frame.pointer_x),
             u8::from(frame.pressed),
             frame.edge_x,
@@ -407,6 +485,7 @@ fn report(
             frame.layout.as_secs_f64() * 1_000.0,
             frame.paint.as_secs_f64() * 1_000.0,
             frame.reflows,
+            frame.terminal_trail,
         );
         if let Some(held) = held {
             summary.add(frame, held, previous);
@@ -430,6 +509,139 @@ fn report(
          as it ended",
         summary.reflows_while_held
     );
+    Ok(())
+}
+
+/// What the motion check moves.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Motion {
+    ColumnFadingOut,
+    ColumnFadingIn,
+    WindowNarrowing,
+    WindowWidening,
+}
+
+/// What the window drew in one frame of the motion check.
+#[derive(Clone, Copy, Debug)]
+struct MotionFrame {
+    time_us: i64,
+    motion: Motion,
+    terminal_width_px: Option<u32>,
+    terminal_trail: u32,
+}
+
+/// Fades the column's glass out and in, then narrows and widens the window a step each frame,
+/// logging how far each frame's terminal frame trailed the window's geometry, and checks that
+/// the window resized.
+async fn check_motion(scene: &DragScene, clock: &gdk::FrameClock) -> anyhow::Result<()> {
+    let column = scene.column.upgrade().context("the column closed")?;
+    let motion = Rc::new(Cell::new(Motion::ColumnFadingOut));
+    let frames: Rc<RefCell<Vec<MotionFrame>>> = Rc::default();
+    let painted = clock.connect_after_paint({
+        let motion = Rc::clone(&motion);
+        let frames = Rc::clone(&frames);
+        let surface = scene.surface.clone();
+        move |clock| {
+            let Some(surface) = surface.upgrade() else {
+                return;
+            };
+            frames.borrow_mut().push(MotionFrame {
+                time_us: clock.frame_time(),
+                motion: motion.get(),
+                terminal_width_px: surface.pixels().map(|pixels| pixels.width),
+                terminal_trail: surface.frame_trail(),
+            });
+        }
+    });
+    column.show(false);
+    glib::timeout_future(FADE_SETTLE).await;
+    motion.set(Motion::ColumnFadingIn);
+    column.show(true);
+    glib::timeout_future(FADE_SETTLE).await;
+    let (width, height) = (scene.window.width(), scene.window.height());
+    for (narrowing, steps) in [(true, 1..=RESIZE_STEPS), (false, 1..=RESIZE_STEPS)] {
+        motion.set(if narrowing {
+            Motion::WindowNarrowing
+        } else {
+            Motion::WindowWidening
+        });
+        for step in steps {
+            let narrowed = if narrowing { step } else { RESIZE_STEPS - step };
+            scene
+                .window
+                .set_default_size(width - narrowed * RESIZE_STEP_PX, height);
+            let _ = glib::future_with_timeout(RESIZE_FRAME_WAIT_MAX, next_paint(clock)).await;
+        }
+    }
+    glib::timeout_future(RELEASE_SETTLE).await;
+    clock.disconnect(painted);
+    report_motion(&motion_log(&scene.log), &frames.borrow())
+}
+
+/// Resolves once `clock` finished painting its next frame.
+async fn next_paint(clock: &gdk::FrameClock) {
+    let (sender, painted) = tokio::sync::oneshot::channel();
+    let sender = Cell::new(Some(sender));
+    let handler = clock.connect_after_paint(move |_| {
+        if let Some(sender) = sender.take() {
+            let _ = sender.send(());
+        }
+    });
+    let _ = painted.await;
+    clock.disconnect(handler);
+}
+
+/// The motion check's log beside the drag's: `drag.tsv` gives `drag-motion.tsv`.
+fn motion_log(log: &Path) -> PathBuf {
+    let stem = log
+        .file_stem()
+        .map_or_else(|| "drag".into(), |stem| stem.to_string_lossy().into_owned());
+    log.with_file_name(format!("{stem}-motion.tsv"))
+}
+
+/// Writes the motion check's frames to `log_path`, and checks that the window resized.
+fn report_motion(log_path: &Path, frames: &[MotionFrame]) -> anyhow::Result<()> {
+    let start_us = frames.first().map_or(0, |frame| frame.time_us);
+    let mut log = String::from("time_ms\tmotion\tterminal_width_px\tterminal_trail\n");
+    for frame in frames {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a check's frame times are far within f64's exact range"
+        )]
+        let time_ms = (frame.time_us - start_us) as f64 / 1_000.0;
+        let _ = writeln!(
+            log,
+            "{time_ms:.1}\t{:?}\t{}\t{}",
+            frame.motion,
+            frame
+                .terminal_width_px
+                .map_or_else(String::new, |width| width.to_string()),
+            frame.terminal_trail,
+        );
+    }
+    std::fs::write(log_path, log).with_context(|| format!("writing {}", log_path.display()))?;
+    let count = |motion: Motion| frames.iter().filter(|frame| frame.motion == motion).count();
+    let widths: Vec<u32> = frames
+        .iter()
+        .filter(|frame| frame.motion == Motion::WindowNarrowing)
+        .filter_map(|frame| frame.terminal_width_px)
+        .collect();
+    let narrowed_px = widths
+        .first()
+        .zip(widths.iter().min())
+        .map_or(0, |(first, narrowest)| first - narrowest);
+    let lagging = frames
+        .iter()
+        .filter(|frame| frame.terminal_trail > 0)
+        .count();
+    eprintln!(
+        "motion: {} frames fading the column out, {} fading it in, {} narrowing the window by {narrowed_px} px, {} widening it; {lagging} terminal frames lagging the window's geometry",
+        count(Motion::ColumnFadingOut),
+        count(Motion::ColumnFadingIn),
+        count(Motion::WindowNarrowing),
+        count(Motion::WindowWidening),
+    );
+    anyhow::ensure!(narrowed_px > 0, "the window did not narrow");
     Ok(())
 }
 

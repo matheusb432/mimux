@@ -207,6 +207,11 @@ impl ContentArea {
         self.surface.update_focus();
     }
 
+    /// Follows whether the window shows; see [`TerminalSurface::set_window_shown`].
+    pub(crate) fn set_window_shown(&self, shown: bool) {
+        self.surface.set_window_shown(shown);
+    }
+
     /// Keeps the terminal's grid and the cards over it beside `column`; returns whether that
     /// changes anything, in which case the caller lays the shown terminal out again.
     pub(crate) fn set_start_column(&self, column: StartColumn) -> bool {

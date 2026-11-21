@@ -69,6 +69,8 @@ mod file_viewer_card;
 #[cfg(target_os = "linux")]
 mod frame_probe;
 #[cfg(target_os = "linux")]
+mod gdk_egl;
+#[cfg(target_os = "linux")]
 mod gdk_environment;
 #[cfg(target_os = "linux")]
 mod git_window;
@@ -116,6 +118,8 @@ mod quake_keys;
 mod quake_notice;
 #[cfg(target_os = "linux")]
 mod quake_overlay;
+#[cfg(target_os = "linux")]
+mod render_thread;
 #[cfg(target_os = "linux")]
 mod scratch_frame;
 #[cfg(target_os = "linux")]
@@ -451,14 +455,7 @@ fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::Exit
     let background = starts_in_background(invocation.command.as_ref());
     let request = match invocation.command {
         Some(Command::Development(command)) => return run_development(command, serverless),
-        Some(Command::ShaderWorkshop(arguments)) => {
-            let source = terminal_config::ConfigSource::from_workshop_arguments(
-                arguments.appearance,
-                arguments.config,
-            )
-            .context("the shader workshop needs --appearance or --config")?;
-            return shader_workshop::run(&source);
-        }
+        Some(Command::ShaderWorkshop(arguments)) => return shader_workshop::run(arguments),
         command => role_request(command, invocation.profile.is_some())?,
     };
     anyhow::ensure!(

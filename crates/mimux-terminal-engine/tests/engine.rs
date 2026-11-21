@@ -152,6 +152,33 @@ fn frame_updates_copy_only_changed_rows_and_accumulate_damage() {
 }
 
 #[test]
+fn a_copy_takes_only_the_changed_rows_and_keeps_their_damage_until_cleared() {
+    let mut engine = engine(10, 4);
+    engine.feed(b"one\r\ntwo\r\nthree\r\n");
+    let mut shared = RenderFrame::default();
+    let mut copy = RenderFrame::default();
+    engine.update_frame(&mut shared).unwrap();
+
+    copy.take_changes_from(&mut shared);
+    assert!(copy.is_fully_damaged());
+    assert_eq!(row_texts(&copy), ["one", "two", "three", ""]);
+    assert_eq!(shared.damaged_rows().count(), 0);
+    copy.clear_damage();
+
+    engine.feed(b"\x1b[2;1HTWO");
+    engine.update_frame(&mut shared).unwrap();
+    copy.take_changes_from(&mut shared);
+    engine.feed(b"\x1b[4;1Hfour");
+    engine.update_frame(&mut shared).unwrap();
+    copy.take_changes_from(&mut shared);
+
+    assert_eq!(copy.damaged_rows().collect::<Vec<_>>(), [1, 3]);
+    assert_eq!(row_texts(&copy), ["one", "TWO", "three", "four"]);
+    assert_eq!(copy.cursor(), shared.cursor());
+    assert_eq!(shared.damaged_rows().count(), 0);
+}
+
+#[test]
 fn moving_only_the_cursor_updates_the_frame_without_damaging_rows() {
     let mut engine = engine(20, 2);
     engine.feed(b"$ echo typo");

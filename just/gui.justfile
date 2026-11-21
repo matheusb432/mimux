@@ -230,7 +230,7 @@ panels output='.artifacts/panels' *args:
     [[ $status == 0 ]] || exit "$status"
     just gui tab-menu "$output/tab-menu" "${@:2}"
 
-# Draw invented terminal text in a private headless GNOME Shell at 100%, 125%, 150%, and 200%, in a window with GTK's title bar and shadow at 125% and 150%, and at 125% switched to 150% with the window open, and fail unless each screenshot shows the terminal's frame pixel for pixel, writing each run's screen, frame, and differences into a directory of `output` named after it.
+# Draw invented terminal text in a private headless GNOME Shell at 100%, 125%, 150%, and 200%, in a window with GTK's title bar and shadow at 125% and 150%, and at 125% switched to 150% with the window open, and fail unless each screenshot shows the terminal's frame pixel for pixel, writing each run's screen, frame, and differences into a directory of `output` named after it. `MIMUX_GUI_FRAME_HANDOFF` in the caller's environment reaches the window.
 [linux]
 [script('bash')]
 scale-check output='.artifacts/scale-check':
@@ -244,6 +244,7 @@ scale-check output='.artifacts/scale-check':
       shift 2
       echo "$name:"
       gnome-shell/harness/session.sh --monitor 1920x1080 --scale "$scale" --runtime-max 120 \
+        ${MIMUX_GUI_FRAME_HANDOFF:+--env "MIMUX_GUI_FRAME_HANDOFF=$MIMUX_GUI_FRAME_HANDOFF"} \
         -- "$gui" dev-scale-check --output "$output/$name" "$@" || status=1
     }
     for scale in 1 1.25 1.5 2; do
@@ -343,7 +344,7 @@ shader-pacing seconds='5':
     done
     exit "$status"
 
-# Measure how long the GTK main thread spends drawing the terminal in each frame, and whether the window's frame clock misses refreshes while a spinner turns beside the terminal, under each load of `mimux-gui dev-frame-budget`, with a release build, in a private headless GNOME Shell on the box's GPU, on each monitor `WxH@R:scale` given after `output` and `seconds`, by default 2560x1440 at 60 Hz and 144 Hz at scales 1 and 2; each run's frame log, draw log, and report go into `output/<monitor>/<load>`, the host's busiest processes before and after into `output/host.txt`, and a table of the runs into `output/summary.tsv`.
+# Measure how long the GTK main thread spends on the terminal in each frame, how long its render thread draws each frame, and whether the window's frame clock misses refreshes while a spinner turns beside the terminal, under each load of `mimux-gui dev-frame-budget`, with a release build, in a private headless GNOME Shell on the box's GPU, on each monitor `WxH@R:scale` given after `output` and `seconds`, by default 2560x1440 at 60 Hz and 144 Hz at scales 1 and 2; each run's frame log, draw log, and report go into `output/<monitor>/<load>`, the host's busiest processes before and after into `output/host.txt`, and a table of the runs into `output/summary.tsv`.
 [linux]
 [script('bash')]
 frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
@@ -379,11 +380,11 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
     done
     host after >>"$output/host.txt"
     {
-      printf '%s\t' monitor load gpu pixels scale cells refresh_ms draws draws_per_s draw_p50_ms draw_p95_ms \
-        draw_p99_ms draw_max_ms draw_p99_share cpu_p99_ms runqueue_p99_ms blocked_p99_ms cells_mean_ms gl_mean_ms \
-        handoff_mean_ms gpu_p50_ms gpu_p99_ms \
+      printf '%s\t' monitor load gpu pixels scale cells refresh_ms frames frames_per_s main_p50_ms main_p95_ms \
+        main_p99_ms main_max_ms main_p99_share main_take_p99_ms main_blocked_p99_ms draws draws_per_s draw_p50_ms \
+        draw_p99_ms draw_max_ms cells_mean_ms gl_mean_ms gpu_wait_mean_ms handoff_mean_ms gpu_p50_ms gpu_p99_ms \
         cycle_p99_ms cycles_over_refresh over_by_terminal missed missed_by_terminal missed_by_frame_work \
-        missed_elsewhere window_fps terminal_fps main_busy_percent
+        missed_elsewhere trailed trailed_beyond_one trail_max window_fps terminal_fps main_busy_percent
       echo load_average
       for name in "${names[@]}"; do
         for load in "${loads[@]}"; do
@@ -391,15 +392,17 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
           [[ -f $report ]] || continue
           jq -r --arg monitor "$name" 'def ms: . / 10 | round / 100; .environment as $e | .report as $r |
             [$monitor, $e.load, ($e.gl.renderer // ""), "\($e.width_px)x\($e.height_px)", $e.scale,
-             "\($e.columns)x\($e.rows)", ($r.refresh_us | ms), $r.draws, ($r.draws_per_second | round),
-             ($r.draw.p50 | ms), ($r.draw.p95 | ms), ($r.draw.p99 | ms), ($r.draw.max | ms),
-             ($r.draw_share_percent.p99 | round), ($r.draw_cpu.p99 | ms), ($r.draw_runqueue.p99 | ms),
-             ($r.draw_blocked.p99 | ms), ($r.parts.cells.mean | ms), ($r.parts.gl.mean | ms),
-             ($r.parts.handoff.mean | ms), (($r.gpu.total.p50 // null) | if . == null then "" else ms end),
+             "\($e.columns)x\($e.rows)", ($r.refresh_us | ms), $r.frames_taken,
+             ($r.frames_taken_per_second | round), ($r.main.p50 | ms), ($r.main.p95 | ms), ($r.main.p99 | ms),
+             ($r.main.max | ms), ($r.main_share_percent.p99 | round), ($r.main_take.p99 | ms),
+             ($r.main_blocked.p99 | ms), $r.draws, ($r.draws_per_second | round), ($r.draw.p50 | ms),
+             ($r.draw.p99 | ms), ($r.draw.max | ms), ($r.parts.cells.mean | ms), ($r.parts.gl.mean | ms),
+             ($r.parts.gpu_wait.mean | ms), ($r.parts.handoff.mean | ms),
+             (($r.gpu.total.p50 // null) | if . == null then "" else ms end),
              (($r.gpu.total.p99 // null) | if . == null then "" else ms end), ($r.cycle_work.p99 | ms),
              $r.cycles_over_refresh, $r.cycles_over_refresh_by_terminal, $r.missed_refreshes,
              $r.missed_refreshes_by_terminal, $r.missed_refreshes_by_frame_work, $r.missed_refreshes_elsewhere,
-             ($r.window_fps | round), ($r.terminal_fps | round), ($r.main_thread_busy_percent | round),
+             $r.geometry_trail.snapshots, $r.geometry_trail.beyond_one, $r.geometry_trail.max, ($r.window_fps | round), ($r.terminal_fps | round), ($r.main_thread_busy_percent | round),
              ($e.load_average | join("->"))] | @tsv' "$report"
         done
       done

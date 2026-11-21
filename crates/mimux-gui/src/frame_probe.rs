@@ -1,42 +1,85 @@
-//! Hooks that hear the stages of each frame a
-//! [`TerminalCanvas`](crate::terminal_canvas::TerminalCanvas) renders, which [the frame budget
-//! scene](crate::dev_agents::run_frame_budget) installs to see where a frame's main-thread time
-//! goes. A canvas without a probe only checks that it has none.
+//! Hooks that hear the stages of each terminal frame: the render thread drawing it, and the main
+//! thread taking it in the [`TerminalCanvas`](crate::terminal_canvas::TerminalCanvas)'s snapshot,
+//! and how the snapshot's wait for frames of new geometries goes. [The frame budget
+//! scene](crate::dev_agents::run_frame_budget) installs one to see where each thread's time goes,
+//! and the glass scenes' drag one to check what that wait promises. Without a probe each thread
+//! only checks that it has none.
 
 use mimux_terminal_renderer::opengl::{DrawProbe, DrawStage};
 
-/// A stage of a canvas's frame, in the order the stages end.
+use crate::render_thread::{GeometryArrival, GeometryGeneration, GeometryWaitOutcome};
+
+/// A stage of the render thread's draw of a frame, in the order the stages end.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum FrameStage {
-    /// The canvas started rendering within GTK's snapshot; its context may not be current yet.
+pub(crate) enum RenderStage {
+    /// The render thread started drawing a frame.
     Started,
-    /// Its context is current, with a pooled texture bound as the frame's target.
+    /// A pooled texture is bound as the frame's target.
     TargetBound,
-    /// The resize handlers ran, when the frame covers other pixels than the last.
-    Resized,
-    /// The terminal surface freed closed tabs' images and took the custom shaders linked since.
+    /// Closed tabs' images were freed and the custom shaders linked since were taken.
     Prepared,
     /// The shown tab's damaged rows were rebuilt: shaped, with new glyphs rasterized into the
     /// atlases.
     CellsRebuilt,
     /// A stage of the renderer's draw ended.
     Drawn(DrawStage),
-    /// The render handlers returned.
+    /// The cursor's blink and the shader's next frame followed the draw.
     Rendered,
-    /// The frame was fenced, flushed, and handed to GSK as a texture.
-    Lent,
+    /// The GPU finished the frame, which left as a DMABUF or a readback into memory.
+    Finished,
+    /// The frame is in the slot the main thread takes it from, and the main thread was woken.
+    Published,
 }
 
-/// Hears each [`FrameStage`] of a canvas's frames end. From [`FrameStage::TargetBound`] on, the
-/// canvas's context is current.
-pub(crate) trait FrameProbe {
-    fn stage_ended(&self, gl: &glow::Context, stage: FrameStage);
+/// A stage of the main thread taking a frame in the canvas's snapshot, in the order the stages
+/// end.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum SnapshotStage {
+    /// The canvas's snapshot asked for the newest frame.
+    Started,
+    /// The newest frame was taken, after waiting for one of the `wanted` geometry, the one the
+    /// window shows, as `wait` says; the frame the canvas shows trails that geometry by `trail`
+    /// snapshots.
+    Taken {
+        trail: u32,
+        wanted: GeometryGeneration,
+        wait: GeometryWaitOutcome,
+    },
+    /// GSK has the frame's texture.
+    Built,
+    /// No new frame came, so the canvas shows its last one again.
+    Kept,
 }
 
-/// Tells `probe`, when there is one, that `stage` ended.
-pub(crate) fn mark(probe: Option<&dyn FrameProbe>, gl: &glow::Context, stage: FrameStage) {
+/// Hears each stage of the terminal's frames end: [`RenderStage`]s on the render thread, with its
+/// context current, and [`SnapshotStage`]s on the main thread.
+pub(crate) trait FrameProbe: Send + Sync {
+    fn render_stage_ended(&self, gl: &glow::Context, stage: RenderStage);
+
+    fn snapshot_stage_ended(&self, stage: SnapshotStage);
+
+    /// Hears, on the render thread, the first frame of a new geometry arrive.
+    fn geometry_frame_arrived(&self, _arrival: GeometryArrival) {}
+}
+
+/// Tells `probe`, when there is one, that the render thread's `stage` ended.
+pub(crate) fn mark_render(probe: Option<&dyn FrameProbe>, gl: &glow::Context, stage: RenderStage) {
     if let Some(probe) = probe {
-        probe.stage_ended(gl, stage);
+        probe.render_stage_ended(gl, stage);
+    }
+}
+
+/// Tells `probe`, when there is one, that the main thread's `stage` ended.
+pub(crate) fn mark_snapshot(probe: Option<&dyn FrameProbe>, stage: SnapshotStage) {
+    if let Some(probe) = probe {
+        probe.snapshot_stage_ended(stage);
+    }
+}
+
+/// Tells `probe`, when there is one, that the first frame of a new geometry arrived.
+pub(crate) fn mark_arrival(probe: Option<&dyn FrameProbe>, arrival: GeometryArrival) {
+    if let Some(probe) = probe {
+        probe.geometry_frame_arrived(arrival);
     }
 }
 
@@ -45,6 +88,6 @@ pub(crate) struct DrawRelay<'a>(pub(crate) &'a dyn FrameProbe);
 
 impl DrawProbe for DrawRelay<'_> {
     fn stage_ended(&mut self, gl: &glow::Context, stage: DrawStage) {
-        self.0.stage_ended(gl, FrameStage::Drawn(stage));
+        self.0.render_stage_ended(gl, RenderStage::Drawn(stage));
     }
 }

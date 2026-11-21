@@ -27,7 +27,7 @@
 | Terminal emulation, render snapshots, and input encoding over libghostty-vt | [Terminal engine](../../crates/mimux-terminal-engine/src/lib.rs) |
 | Sans-I/O connection and reconnect state | [Transport](../../crates/mimux-transport/src/lib.rs) |
 | Leptos composition, views, and browser UI | [Browser](../../crates/mimux-browser/src/main.rs) |
-| Linux GTK application, windows, and GL terminal surfaces | [Native client](../../crates/mimux-gui/src/main.rs) |
+| Linux GTK application, windows, and terminal surfaces drawn on render threads | [Native client](../../crates/mimux-gui/src/main.rs) |
 | The git window: the git module's projects dashboard and diff tabs | [Its GTK views](../../crates/mimux-gui/src/git_window.rs) and [their models](../../crates/mimux-gui/src/git_viewer.rs); [Git window](../gui/git.md) owns its behavior |
 | Toolkit-independent font discovery, shaping, glyph atlases, cell metrics, cell building, custom shader translation, and OpenGL drawing for the native client | [Terminal renderer](../../crates/mimux-terminal-renderer/src/lib.rs) |
 | Shared UI values and localization | [UI contracts](../../crates/mimux-ui-contracts/src/lib.rs) and [i18n](../../crates/mimux-i18n/src/lib.rs) |
@@ -70,6 +70,7 @@ The CLI reaches server resources through the shared client and desktop-local act
 | Desktop bus endpoint and bounds | [Wire contract](../../crates/mimux-wire/src/ghostty/desktop_bus.rs), [gio server](../../crates/mimux-gui/src/desktop_bus.rs), and the [zbus client](../../crates/mimux-client/src/desktop_bus.rs) the CLI and the MCP server share, behind the client library's `desktop-bus` feature. |
 | Custom shader programs and pictures | [The shader workshop](../../crates/mimux-gui/src/shader_workshop.rs), a `mimux-gui shader-workshop` process on a [headless GL context](../../crates/mimux-gui/src/headless_gl.rs), links programs the window loads as binaries and draws [shader pictures](../../crates/mimux-gui/src/shader_pictures.rs); a GL link holds driver locks every GL call of its process waits for, so it runs outside the window's process. |
 | Rendering and font grid | [Renderer](../../crates/mimux-terminal-renderer/src/lib.rs) consumes configuration models rather than text; [its manifest](../../crates/mimux-terminal-renderer/Cargo.toml) records system font-library linking and vendored shader compilers. It stays toolkit-independent and draws through caller-supplied GL entry points. |
+| Drawing a window's terminal | [The render thread](../../crates/mimux-gui/src/render_thread.rs) owns the font grid, cells, renderer, and its GL context off the GTK main thread; [the terminal surface](../../crates/mimux-gui/src/terminal_surface.rs) keeps layout, input, and the frame handoff on it, and [the canvas](../../crates/mimux-gui/src/terminal_canvas.rs) shows the frames. |
 | VT implementation | [Engine](../../crates/mimux-terminal-engine/src/lib.rs) hides libghostty-vt types; [sys patch](../../vendor/libghostty-vt-sys/MIMUX-PATCH.md) and [safe-wrapper patch](../../vendor/libghostty-vt/MIMUX-PATCH.md) own pins, bindings, offline fetch, and upgrades. |
 | Launcher files and development PTY | [Wire encoding](../../crates/mimux-wire/src/desktop_entry.rs) and [GUI PTY](../../crates/mimux-gui/src/tab_terminal/program.rs) avoid an infrastructure dependency. |
 

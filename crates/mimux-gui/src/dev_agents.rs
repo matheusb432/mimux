@@ -192,8 +192,9 @@ pub(crate) fn run(arguments: &DevAgentsArguments) -> anyhow::Result<ExitCode> {
     })
 }
 
-/// Measures the main thread's frames in the session window's chrome over the triage agents, as
-/// [the frame budget scene](glass::frame_budget) describes.
+/// Measures the terminal's frames on the main thread and the render thread in the session
+/// window's chrome over the triage agents, as [the frame budget scene](glass::frame_budget)
+/// describes.
 pub(crate) fn run_frame_budget(arguments: &DevFrameBudgetArguments) -> anyhow::Result<ExitCode> {
     let view = scene_view(DevAgentsScene::PanelChrome).context("inventing the sidebar's agents")?;
     glass::frame_budget::run(view, arguments)

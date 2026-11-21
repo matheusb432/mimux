@@ -57,8 +57,9 @@ pub(crate) enum MeasureCellError {
     EmptyCell,
 }
 
-/// The decoded configuration and the cell measured for it at startup, which the window takes to
-/// the GTK thread, where its [`TerminalFont`] measures the cell at each surface's content scale.
+/// The decoded configuration and the cell measured for it at startup, which the window hands its
+/// terminal's render thread, where a [`TerminalFont`] measures the cell at the surface's content
+/// scale.
 ///
 /// [`TerminalFont`]: crate::terminal_font::TerminalFont
 pub(crate) struct TerminalConfig {

@@ -9,6 +9,8 @@ use super::{CellRendererError, shaders};
 
 /// Programs kept beyond the ones a stack runs or asks for, least recently used dropped first.
 const IDLE_PROGRAMS_MAX: usize = 12;
+/// Program binary formats a driver's list is read up to.
+const BINARY_FORMATS_MAX: usize = 32;
 
 /// A custom shader's linked program as its driver stores it, which another context of the same
 /// driver and GPU loads without linking.
@@ -120,6 +122,10 @@ impl CustomPrograms {
         if self.get(glsl).is_some() {
             return Ok(true);
         }
+        // SAFETY: a context is current.
+        if !unsafe { loads_binary_format(gl, binary.format) } {
+            return Ok(false);
+        }
         // SAFETY: a context is current; a program the driver refuses is deleted.
         let program = unsafe {
             let program = gl.create_program().map_err(CellRendererError::Create)?;
@@ -178,6 +184,29 @@ impl CustomPrograms {
             glsl: glsl.to_owned(),
             state,
         });
+    }
+}
+
+/// Whether the current context's driver lists `format` among the program binary formats it
+/// loads, so a binary of another driver is refused without a GL error.
+///
+/// # Safety
+///
+/// A context must be current.
+unsafe fn loads_binary_format(gl: &glow::Context, format: u32) -> bool {
+    // SAFETY: guaranteed by the caller; the list holds as many formats as the driver reports.
+    unsafe {
+        let count =
+            usize::try_from(gl.get_parameter_i32(glow::NUM_PROGRAM_BINARY_FORMATS)).unwrap_or(0);
+        // A longer list than any driver gives is left to the driver to judge.
+        if count > BINARY_FORMATS_MAX {
+            return true;
+        }
+        let mut formats = [0_i32; BINARY_FORMATS_MAX];
+        gl.get_parameter_i32_slice(glow::PROGRAM_BINARY_FORMATS, &mut formats[..count]);
+        formats[..count]
+            .iter()
+            .any(|&listed| u32::try_from(listed) == Ok(format))
     }
 }
 

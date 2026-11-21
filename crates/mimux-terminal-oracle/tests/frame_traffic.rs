@@ -434,7 +434,7 @@ impl<'gl> Window<'gl> {
         }
     }
 
-    /// Rebuilds and draws the shown terminal as the GL area renders it.
+    /// Rebuilds and draws the shown terminal as mimux-gui's render thread draws it.
     fn draw(&mut self, class: &'static str, frame: usize) {
         self.engine.update_frame(&mut self.frame).unwrap();
         let summary = rebuild_cells(

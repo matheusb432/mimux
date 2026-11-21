@@ -32,7 +32,7 @@ pub struct CursorView {
 
 /// Rebuilds the rows of `frame` damaged since its damage was last cleared, or every row when
 /// the renderer needs it, and takes the images it shows. The caller clears the frame's damage
-/// afterwards, in the same lock that guarded this read.
+/// afterwards.
 pub fn rebuild_cells(
     cells: &mut TerminalCells,
     builder: &mut CellBuilder,

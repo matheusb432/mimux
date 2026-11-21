@@ -381,7 +381,8 @@ mod tests {
 
     use mimux_models::ghostty::config::GhosttyConfig;
     use mimux_terminal_engine::{
-        CellPixelSize, EngineOptions, FocusChange, GridSize, Key, KeyInput, Padding, SurfaceLayout,
+        CellPixelSize, EngineOptions, FocusChange, GridSize, Key, KeyInput, Padding, RenderFrame,
+        SurfaceLayout,
     };
 
     use super::*;
@@ -546,7 +547,7 @@ mod tests {
         started.wait_for_screen("one");
         assert!(frame.undrawn());
 
-        frame.draw(|_| ());
+        frame.copy_changes_into(&mut RenderFrame::default());
         assert!(!frame.undrawn());
 
         started

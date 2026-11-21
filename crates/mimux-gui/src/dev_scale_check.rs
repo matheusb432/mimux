@@ -614,6 +614,7 @@ fn compare(
         "the terminal draws at {scale} on a monitor at {}",
         window.scale
     );
+    let kind = frame.type_().name();
     let frame = Rgba::download(frame).flipped();
     ensure!(
         (frame.width, frame.height) == (pixels.width, pixels.height),
@@ -669,7 +670,7 @@ fn compare(
     frame.write(&output.join("frame.png"))?;
     difference.picture.write(&output.join("difference.png"))?;
     println!(
-        "{}x{} terminal pixels at {left},{top} at {scale}: {} differ by more than {CHANNEL_TOLERANCE}, the most by {}",
+        "{}x{} terminal pixels of a {kind} at {left},{top} at {scale}: {} differ by more than {CHANNEL_TOLERANCE}, the most by {}",
         frame.width, frame.height, difference.pixels_beyond_tolerance, difference.channel_max
     );
     ensure!(

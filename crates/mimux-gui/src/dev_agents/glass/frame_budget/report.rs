@@ -1,12 +1,15 @@
-//! What [the frame budget scene](super)'s records show: each draw's main-thread time and where it
-//! went, the GPU's time for it, and the window's frame clock cycles and presentations, summed into
-//! one report.
+//! What [the frame budget scene](super)'s records show: the main thread's time for the terminal in
+//! each frame, each render thread draw's time and where it went, the GPU's time for it, and the
+//! window's frame clock cycles and presentations, summed into one report.
 //!
-//! A draw is the terminal canvas rendering one frame within GTK's snapshot, from
-//! [`FrameStage::Started`] to [`FrameStage::Lent`]; its time splits into the segments between
-//! consecutive stages. A cycle is one turn of the window's frame clock, from its `before-paint`
-//! signal to its `after-paint` signal: GTK's tick callbacks, layout, snapshot, which holds the
-//! draw, and GSK's rendering of the window. A presented cycle missed refreshes when its
+//! A snapshot is the terminal canvas taking the newest frame within GTK's snapshot, from
+//! [`SnapshotStage::Started`] to [`SnapshotStage::Built`]: the wait for a frame of the shown
+//! geometry and the texture GSK draws. It is the main thread's time for the terminal in a frame. A
+//! draw is the render thread drawing one frame, from [`RenderStage::Started`] to
+//! [`RenderStage::Published`]; its time splits into the segments between consecutive stages. A
+//! cycle is one turn of the window's frame clock, from its `before-paint` signal to its
+//! `after-paint` signal: GTK's tick callbacks, layout, snapshot, which holds the canvas's
+//! snapshot, and GSK's rendering of the window. A presented cycle missed refreshes when its
 //! presentation lies two or more refresh intervals after the previous presented cycle's.
 
 use std::{
@@ -17,17 +20,17 @@ use std::{
 use mimux_terminal_renderer::opengl::DrawStage;
 use serde::Serialize;
 
-use crate::frame_probe::FrameStage;
+use crate::frame_probe::RenderStage;
 
 pub(super) const SEGMENT_COUNT: usize = Segment::ALL.len();
 /// The stages a GL timestamp marks on the GPU; the GPU's spans run between consecutive ones.
-pub(super) const GPU_MARKS: [FrameStage; 6] = [
-    FrameStage::TargetBound,
-    FrameStage::Drawn(DrawStage::CellsUploaded),
-    FrameStage::Drawn(DrawStage::CellPassesDrawn),
-    FrameStage::Drawn(DrawStage::CustomShadersDrawn),
-    FrameStage::Drawn(DrawStage::GlassDrawn),
-    FrameStage::Drawn(DrawStage::Copied),
+pub(super) const GPU_MARKS: [RenderStage; 6] = [
+    RenderStage::TargetBound,
+    RenderStage::Drawn(DrawStage::CellsUploaded),
+    RenderStage::Drawn(DrawStage::CellPassesDrawn),
+    RenderStage::Drawn(DrawStage::CustomShadersDrawn),
+    RenderStage::Drawn(DrawStage::GlassDrawn),
+    RenderStage::Drawn(DrawStage::Copied),
 ];
 pub(super) const GPU_SPAN_COUNT: usize = GPU_MARKS.len() - 1;
 /// What each GPU span holds.
@@ -36,14 +39,12 @@ const GPU_SPAN_NAMES: [&str; GPU_SPAN_COUNT] =
 const MICROSECONDS_PER_SECOND: f64 = 1_000_000.0;
 const NANOSECONDS_PER_MICROSECOND: u64 = 1_000;
 
-/// A part of a draw's main-thread time, ending at a stage of the frame.
+/// A part of a draw's render-thread time, ending at a stage of the frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Segment {
-    /// Making the canvas's context current and binding a pooled texture as the frame's target.
+    /// Checking a released texture's fences and binding it as the frame's target.
     BindTarget,
-    /// The resize handlers, which lay the terminal out when the frame covers other pixels.
-    Resize,
     /// Freeing closed tabs' images and taking linked custom shaders.
     Prepare,
     /// Rebuilding the damaged rows: shaping, and rasterizing glyphs the atlases lack.
@@ -62,11 +63,12 @@ pub(super) enum Segment {
     Copy,
     /// Restoring the GL state and reading the driver's errors.
     DrawFinish,
-    /// What the surface does after drawing: the cursor's blink, the shader's next frame, and the
-    /// path under the pointer.
+    /// What follows the draw: the cursor's blink and the shader's next frame.
     AfterRender,
-    /// Fencing and flushing the frame and handing its texture to GSK.
-    Lend,
+    /// Waiting for the GPU to finish the frame, and exporting or reading it back.
+    Finish,
+    /// Putting the frame in the slot and waking the main thread.
+    Publish,
 }
 
 /// The coarse parts of a draw the report sums segments into.
@@ -76,16 +78,17 @@ enum DrawPart {
     Cells,
     /// Submitting GL work: uploads, cell passes, custom shaders, glass, and the copy.
     Gl,
-    /// Binding the frame's texture and handing it to GSK.
+    /// Waiting for the GPU to finish the frame, and exporting or reading it back.
+    GpuWait,
+    /// Binding the frame's texture and handing the frame to the main thread.
     Handoff,
-    /// Resizing and the surface's work after drawing.
+    /// The render thread's work after drawing.
     Other,
 }
 
 impl Segment {
     pub(super) const ALL: [Self; 13] = [
         Self::BindTarget,
-        Self::Resize,
         Self::Prepare,
         Self::Rebuild,
         Self::AtlasUpload,
@@ -96,26 +99,27 @@ impl Segment {
         Self::Copy,
         Self::DrawFinish,
         Self::AfterRender,
-        Self::Lend,
+        Self::Finish,
+        Self::Publish,
     ];
 
     /// The segment that ends at `stage`; none for the draw's start.
-    pub(super) const fn ending_at(stage: FrameStage) -> Option<Self> {
+    pub(super) const fn ending_at(stage: RenderStage) -> Option<Self> {
         Some(match stage {
-            FrameStage::Started => return None,
-            FrameStage::TargetBound => Self::BindTarget,
-            FrameStage::Resized => Self::Resize,
-            FrameStage::Prepared => Self::Prepare,
-            FrameStage::CellsRebuilt => Self::Rebuild,
-            FrameStage::Drawn(DrawStage::AtlasesSynced) => Self::AtlasUpload,
-            FrameStage::Drawn(DrawStage::CellsUploaded) => Self::CellUpload,
-            FrameStage::Drawn(DrawStage::CellPassesDrawn) => Self::CellPasses,
-            FrameStage::Drawn(DrawStage::CustomShadersDrawn) => Self::CustomShaders,
-            FrameStage::Drawn(DrawStage::GlassDrawn) => Self::Glass,
-            FrameStage::Drawn(DrawStage::Copied) => Self::Copy,
-            FrameStage::Drawn(DrawStage::Finished) => Self::DrawFinish,
-            FrameStage::Rendered => Self::AfterRender,
-            FrameStage::Lent => Self::Lend,
+            RenderStage::Started => return None,
+            RenderStage::TargetBound => Self::BindTarget,
+            RenderStage::Prepared => Self::Prepare,
+            RenderStage::CellsRebuilt => Self::Rebuild,
+            RenderStage::Drawn(DrawStage::AtlasesSynced) => Self::AtlasUpload,
+            RenderStage::Drawn(DrawStage::CellsUploaded) => Self::CellUpload,
+            RenderStage::Drawn(DrawStage::CellPassesDrawn) => Self::CellPasses,
+            RenderStage::Drawn(DrawStage::CustomShadersDrawn) => Self::CustomShaders,
+            RenderStage::Drawn(DrawStage::GlassDrawn) => Self::Glass,
+            RenderStage::Drawn(DrawStage::Copied) => Self::Copy,
+            RenderStage::Drawn(DrawStage::Finished) => Self::DrawFinish,
+            RenderStage::Rendered => Self::AfterRender,
+            RenderStage::Finished => Self::Finish,
+            RenderStage::Published => Self::Publish,
         })
     }
 
@@ -125,7 +129,7 @@ impl Segment {
 
     const fn part(self) -> DrawPart {
         match self {
-            Self::BindTarget | Self::Lend => DrawPart::Handoff,
+            Self::BindTarget | Self::Publish => DrawPart::Handoff,
             Self::Prepare | Self::Rebuild => DrawPart::Cells,
             Self::AtlasUpload
             | Self::CellUpload
@@ -134,7 +138,8 @@ impl Segment {
             | Self::Glass
             | Self::Copy
             | Self::DrawFinish => DrawPart::Gl,
-            Self::Resize | Self::AfterRender => DrawPart::Other,
+            Self::Finish => DrawPart::GpuWait,
+            Self::AfterRender => DrawPart::Other,
         }
     }
 
@@ -146,16 +151,49 @@ impl Segment {
     }
 }
 
-/// One draw of the terminal canvas.
+/// The canvas taking a frame within one of GTK's snapshots, on the main thread.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct SnapshotRecord {
+    /// The frame clock's counter of the cycle the snapshot ran in.
+    pub(super) frame: i64,
+    /// Taking the newest frame, the wait for one of the shown geometry included, in microseconds.
+    pub(super) take_us: u64,
+    /// Building the texture GSK draws, in microseconds; 0 when no new frame came.
+    pub(super) build_us: u64,
+    /// The main thread's CPU time over the snapshot, in microseconds.
+    pub(super) cpu_us: u64,
+    /// How long the main thread waited for a CPU while runnable over the snapshot, in
+    /// microseconds.
+    pub(super) runqueue_us: u64,
+    /// Whether the snapshot took a new frame, rather than showing the last one again.
+    pub(super) took_frame: bool,
+    /// How many snapshots in a row the frame the canvas showed trailed the window's geometry by.
+    pub(super) trail: u32,
+}
+
+impl SnapshotRecord {
+    pub(super) const fn wall_us(&self) -> u64 {
+        self.take_us + self.build_us
+    }
+
+    /// The wall time the main thread neither ran nor waited for a CPU: it was blocked, as while
+    /// waiting for a frame.
+    pub(super) const fn blocked_us(&self) -> u64 {
+        self.wall_us()
+            .saturating_sub(self.cpu_us)
+            .saturating_sub(self.runqueue_us)
+    }
+}
+
+/// One draw of the render thread.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct DrawRecord {
-    /// The frame clock's counter of the cycle the draw ran in.
-    pub(super) frame: i64,
     /// Wall time in each segment, by [`Segment::index`], in microseconds.
     pub(super) segments_us: [u64; SEGMENT_COUNT],
-    /// The main thread's CPU time in each segment, in microseconds.
+    /// The render thread's CPU time in each segment, in microseconds.
     pub(super) segments_cpu_us: [u64; SEGMENT_COUNT],
-    /// How long the main thread waited for a CPU while runnable over the draw, in microseconds.
+    /// How long the render thread waited for a CPU while runnable over the draw, in
+    /// microseconds.
     pub(super) runqueue_us: u64,
     /// The probe's own wall time over the draw, which the segments leave out, in microseconds.
     pub(super) probe_us: u64,
@@ -173,7 +211,8 @@ impl DrawRecord {
         self.segments_cpu_us.iter().sum()
     }
 
-    /// The wall time the main thread neither ran nor waited for a CPU: it was blocked.
+    /// The wall time the render thread neither ran nor waited for a CPU: it was blocked, on a
+    /// lock, the driver, or the GPU.
     pub(super) fn blocked_us(&self) -> u64 {
         self.wall_us()
             .saturating_sub(self.cpu_us())
@@ -191,8 +230,8 @@ impl DrawRecord {
 
 /// The GPU's spans between the [`GPU_MARKS`] from the timestamps `marks` holds, in
 /// nanoseconds; `None` unless it holds each mark once, in order.
-pub(super) fn gpu_spans(marks: &[(FrameStage, u64)]) -> Option<[u64; GPU_SPAN_COUNT]> {
-    let stages: Vec<FrameStage> = marks.iter().map(|(stage, _)| *stage).collect();
+pub(super) fn gpu_spans(marks: &[(RenderStage, u64)]) -> Option<[u64; GPU_SPAN_COUNT]> {
+    let stages: Vec<RenderStage> = marks.iter().map(|(stage, _)| *stage).collect();
     if stages != GPU_MARKS {
         return None;
     }
@@ -230,6 +269,7 @@ pub(super) struct Presentation {
 /// Everything one run recorded.
 #[derive(Debug, Default)]
 pub(super) struct Recorded {
+    pub(super) snapshots: Vec<SnapshotRecord>,
     pub(super) draws: Vec<DrawRecord>,
     pub(super) cycles: Vec<FrameCycle>,
     pub(super) presentations: Vec<Presentation>,
@@ -304,9 +344,11 @@ pub(super) struct PartSpreads {
     pub(super) cells: Spread,
     /// Submitting GL work: uploads, cell passes, custom shaders, glass, and the copy.
     pub(super) gl: Spread,
-    /// Binding the frame's texture and handing it to GSK.
+    /// Waiting for the GPU to finish the frame, and exporting or reading it back.
+    pub(super) gpu_wait: Spread,
+    /// Binding the frame's texture and handing the frame to the main thread.
     pub(super) handoff: Spread,
-    /// Resizing and the surface's work after drawing.
+    /// The render thread's work after drawing.
     pub(super) other: Spread,
 }
 
@@ -316,6 +358,7 @@ impl PartSpreads {
         Self {
             cells: part(DrawPart::Cells),
             gl: part(DrawPart::Gl),
+            gpu_wait: part(DrawPart::GpuWait),
             handoff: part(DrawPart::Handoff),
             other: part(DrawPart::Other),
         }
@@ -328,7 +371,7 @@ pub(super) struct SegmentSpread {
     /// The segment's wall time.
     #[serde(flatten)]
     pub(super) spread: Spread,
-    /// The main thread's mean CPU time in the segment.
+    /// The render thread's mean CPU time in the segment.
     pub(super) cpu_mean: f64,
 }
 
@@ -369,23 +412,76 @@ pub(super) struct GpuSpan {
     pub(super) spread: Spread,
 }
 
+/// How far the terminal frames the snapshots showed trailed the window's geometry.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub(super) struct GeometryTrail {
+    /// Snapshots whose frame trailed the window's geometry, as when the snapshot skipped the wait
+    /// or the frame did not come within it.
+    pub(super) snapshots: usize,
+    /// Those whose frame trailed by more than one snapshot.
+    pub(super) beyond_one: usize,
+    /// The most snapshots in a row a frame trailed the window's geometry by.
+    pub(super) max: u32,
+}
+
+impl GeometryTrail {
+    fn of(snapshots: &[SnapshotRecord]) -> Self {
+        let trailing = |trail_min: u32| {
+            snapshots
+                .iter()
+                .filter(|snapshot| snapshot.trail >= trail_min)
+                .count()
+        };
+        Self {
+            snapshots: trailing(1),
+            beyond_one: trailing(2),
+            max: snapshots
+                .iter()
+                .map(|snapshot| snapshot.trail)
+                .max()
+                .unwrap_or(0),
+        }
+    }
+}
+
 /// What a run's records show; times are in microseconds.
 #[derive(Debug, PartialEq, Serialize)]
 pub(super) struct Report {
     /// The refresh interval, the median of GDK's estimates.
     pub(super) refresh_us: u64,
     pub(super) wall_us: u64,
+    /// The canvas's snapshots that took a new frame, which the main thread's time per frame
+    /// covers.
+    pub(super) frames_taken: usize,
+    pub(super) frames_taken_per_second: f64,
+    /// The main thread's wall time for the terminal per frame it took: taking the newest frame,
+    /// waiting for one of the shown geometry, and building its texture.
+    pub(super) main: Spread,
+    /// That time in percent of the refresh interval.
+    pub(super) main_share_percent: Shares,
+    /// The main thread's CPU time per frame taken.
+    pub(super) main_cpu: Spread,
+    /// How long the main thread waited for a CPU while runnable, per frame taken.
+    pub(super) main_runqueue: Spread,
+    /// How long the main thread was blocked, as while waiting for a frame, per frame taken.
+    pub(super) main_blocked: Spread,
+    /// Taking the frame, the wait for one of the shown geometry included, per frame taken.
+    pub(super) main_take: Spread,
+    /// Building the frame's texture, per frame taken.
+    pub(super) main_build: Spread,
+    pub(super) geometry_trail: GeometryTrail,
+    /// The render thread's draws.
     pub(super) draws: usize,
     pub(super) draws_per_second: f64,
-    /// The main thread's wall time per draw.
+    /// The render thread's wall time per draw.
     pub(super) draw: Spread,
     /// The draw's wall time in percent of the refresh interval.
     pub(super) draw_share_percent: Shares,
-    /// The main thread's CPU time per draw.
+    /// The render thread's CPU time per draw.
     pub(super) draw_cpu: Spread,
-    /// How long the main thread waited for a CPU while runnable, per draw.
+    /// How long the render thread waited for a CPU while runnable, per draw.
     pub(super) draw_runqueue: Spread,
-    /// How long the main thread was blocked, neither running nor waiting for a CPU, per draw.
+    /// How long the render thread was blocked, neither running nor waiting for a CPU, per draw.
     pub(super) draw_blocked: Spread,
     /// The probe's own wall time per draw, which the draw's wall time leaves out.
     pub(super) probe: Spread,
@@ -396,13 +492,13 @@ pub(super) struct Report {
     pub(super) cycles: usize,
     /// The main thread's wall time per frame clock cycle.
     pub(super) cycle_work: Spread,
-    /// The same, for cycles that drew the terminal.
+    /// The same, for cycles that took a new terminal frame.
     pub(super) cycle_work_with_draw: Spread,
     pub(super) cycle_cpu: Spread,
     pub(super) cycle_runqueue: Spread,
     /// Cycles whose main-thread wall time exceeded the refresh interval.
     pub(super) cycles_over_refresh: usize,
-    /// Those that would have fit it without the terminal's draw.
+    /// Those that would have fit it without the canvas's snapshot.
     pub(super) cycles_over_refresh_by_terminal: usize,
     pub(super) presented: usize,
     /// Cycles whose frame the compositor did not show.
@@ -410,11 +506,11 @@ pub(super) struct Report {
     /// Refreshes between presented frames that showed no new frame of the window.
     pub(super) missed_refreshes: u64,
     /// Those before a late frame whose cycle overran the refresh interval and would have fit
-    /// without the terminal's draw; the busiest cycle counts when the compositor showed none of
-    /// several.
+    /// without the canvas's snapshot; the busiest cycle counts when the compositor showed none
+    /// of several.
     pub(super) missed_refreshes_by_terminal: u64,
     /// Those before a late frame whose cycle overran the refresh interval even without the
-    /// terminal's draw.
+    /// canvas's snapshot.
     pub(super) missed_refreshes_by_frame_work: u64,
     /// Those before a late frame whose cycle fit the refresh interval, so work between cycles,
     /// the compositor, or the GPU held it back.
@@ -422,7 +518,7 @@ pub(super) struct Report {
     /// Presented frames that came two or more refreshes after the previous one.
     pub(super) late_frames: usize,
     pub(super) window_fps: f64,
-    /// Presented frames that drew the terminal, per second.
+    /// Presented frames that took a new terminal frame, per second.
     pub(super) terminal_fps: f64,
     /// The main thread's CPU time in percent of the run's wall time.
     pub(super) main_thread_busy_percent: f64,
@@ -431,8 +527,17 @@ pub(super) struct Report {
 impl Report {
     pub(super) fn new(recorded: &Recorded, refresh_fallback_us: u64) -> Self {
         let refresh_us = median_refresh(&recorded.presentations).unwrap_or(refresh_fallback_us);
-        let drawn: HashSet<i64> = recorded.draws.iter().map(|draw| draw.frame).collect();
+        let taken: Vec<&SnapshotRecord> = recorded
+            .snapshots
+            .iter()
+            .filter(|snapshot| snapshot.took_frame)
+            .collect();
+        let drawn: HashSet<i64> = taken.iter().map(|snapshot| snapshot.frame).collect();
         let seconds = per_second(recorded.wall_us);
+        let per_taken = |value: fn(&SnapshotRecord) -> u64| {
+            Spread::of(taken.iter().map(|snapshot| value(snapshot)).collect())
+        };
+        let main = per_taken(SnapshotRecord::wall_us);
         let per_draw =
             |value: fn(&DrawRecord) -> u64| Spread::of(recorded.draws.iter().map(value).collect());
         let cycles =
@@ -462,6 +567,16 @@ impl Report {
         Self {
             refresh_us,
             wall_us: recorded.wall_us,
+            frames_taken: taken.len(),
+            frames_taken_per_second: rate(taken.len()),
+            main,
+            main_share_percent: main.share_of(refresh_us),
+            main_cpu: per_taken(|snapshot| snapshot.cpu_us),
+            main_runqueue: per_taken(|snapshot| snapshot.runqueue_us),
+            main_blocked: per_taken(SnapshotRecord::blocked_us),
+            main_take: per_taken(|snapshot| snapshot.take_us),
+            main_build: per_taken(|snapshot| snapshot.build_us),
+            geometry_trail: GeometryTrail::of(&recorded.snapshots),
             draws: recorded.draws.len(),
             draws_per_second: rate(recorded.draws.len()),
             draw,
@@ -507,24 +622,32 @@ impl Report {
     pub(super) fn summary(&self) -> String {
         let milliseconds = |microseconds: u64| format!("{:.2}", ms(microseconds));
         format!(
-            "{} draws ({:.1}/s): main thread per draw p50 {} p95 {} p99 {} max {} ms, p99 {:.0}% \
-             of the {} ms refresh (p99 CPU {} waiting for a CPU {} blocked {} ms; cells {} gl {} \
-             handoff {} ms mean); cycles p99 {} ms, {} over the refresh, {} by the terminal; {} \
-             missed refreshes, {} by the terminal, {} by other frame work, {} elsewhere; window \
+            "{} frames taken ({:.1}/s): main thread per frame p50 {} p95 {} p99 {} max {} ms, p99 \
+             {:.0}% of the {} ms refresh (p99 take {} build {} blocked {} ms); {} draws \
+             ({:.1}/s): render thread per draw p50 {} p99 {} max {} ms (cells {} gl {} gpu wait \
+             {} handoff {} ms mean); cycles p99 {} ms, {} over the refresh, {} by the terminal; \
+             {} missed refreshes, {} by the terminal, {} by other frame work, {} elsewhere; {} \
+             snapshots trailed the window's geometry, {} by more than one, at most {}; window \
              {:.1} fps, terminal {:.1} fps; main thread busy {:.0}%",
+            self.frames_taken,
+            self.frames_taken_per_second,
+            milliseconds(self.main.p50),
+            milliseconds(self.main.p95),
+            milliseconds(self.main.p99),
+            milliseconds(self.main.max),
+            self.main_share_percent.p99,
+            milliseconds(self.refresh_us),
+            milliseconds(self.main_take.p99),
+            milliseconds(self.main_build.p99),
+            milliseconds(self.main_blocked.p99),
             self.draws,
             self.draws_per_second,
             milliseconds(self.draw.p50),
-            milliseconds(self.draw.p95),
             milliseconds(self.draw.p99),
             milliseconds(self.draw.max),
-            self.draw_share_percent.p99,
-            milliseconds(self.refresh_us),
-            milliseconds(self.draw_cpu.p99),
-            milliseconds(self.draw_runqueue.p99),
-            milliseconds(self.draw_blocked.p99),
             format_mean(self.parts.cells.mean),
             format_mean(self.parts.gl.mean),
+            format_mean(self.parts.gpu_wait.mean),
             format_mean(self.parts.handoff.mean),
             milliseconds(self.cycle_work.p99),
             self.cycles_over_refresh,
@@ -533,6 +656,9 @@ impl Report {
             self.missed_refreshes_by_terminal,
             self.missed_refreshes_by_frame_work,
             self.missed_refreshes_elsewhere,
+            self.geometry_trail.snapshots,
+            self.geometry_trail.beyond_one,
+            self.geometry_trail.max,
             self.window_fps,
             self.terminal_fps,
             self.main_thread_busy_percent,
@@ -591,7 +717,7 @@ fn gpu_spreads(draws: &[DrawRecord]) -> Option<GpuSpans> {
     })
 }
 
-/// A cycle's main-thread wall time and the part of it the terminal's draws took, in
+/// A cycle's main-thread wall time and the part of it the canvas's snapshots took, in
 /// microseconds.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct CycleLoad {
@@ -613,8 +739,8 @@ impl CycleLoad {
                 (cycle.counter, load)
             })
             .collect();
-        for draw in &recorded.draws {
-            loads.entry(draw.frame).or_default().draw_us += draw.wall_us();
+        for snapshot in &recorded.snapshots {
+            loads.entry(snapshot.frame).or_default().draw_us += snapshot.wall_us();
         }
         loads
     }
@@ -634,9 +760,9 @@ impl CycleLoad {
 /// What held a late frame back.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MissCause {
-    /// Its cycle overran the refresh interval and would have fit without the terminal's draw.
+    /// Its cycle overran the refresh interval and would have fit without the canvas's snapshot.
     Terminal,
-    /// Its cycle overran the refresh interval even without the terminal's draw.
+    /// Its cycle overran the refresh interval even without the canvas's snapshot.
     FrameWork,
     /// Its cycle fit the refresh interval: work between cycles, the compositor, or the GPU held
     /// it back.
@@ -693,10 +819,15 @@ impl MissedRefreshes {
     }
 }
 
-/// The cycles as tab-separated lines under a header, with whether each drew the terminal and
-/// when it was presented.
+/// The cycles as tab-separated lines under a header, with whether each took a new terminal frame
+/// and when it was presented.
 pub(super) fn cycles_table(recorded: &Recorded) -> String {
-    let drawn: HashSet<i64> = recorded.draws.iter().map(|draw| draw.frame).collect();
+    let drawn: HashSet<i64> = recorded
+        .snapshots
+        .iter()
+        .filter(|snapshot| snapshot.took_frame)
+        .map(|snapshot| snapshot.frame)
+        .collect();
     let presentations: HashMap<i64, &Presentation> = recorded
         .presentations
         .iter()
@@ -724,19 +855,39 @@ pub(super) fn cycles_table(recorded: &Recorded) -> String {
     table
 }
 
-/// The draws as tab-separated lines under a header: their cycle, wall, CPU, run-queue, blocked,
-/// and probe time, each segment's wall and CPU time, and the GPU's spans, all in microseconds.
+/// The snapshots as tab-separated lines under a header: their cycle, wall, take, build, CPU,
+/// run-queue, and blocked time in microseconds, whether each took a new frame, and how many
+/// snapshots its frame trailed the window's geometry by.
+pub(super) fn snapshots_table(recorded: &Recorded) -> String {
+    let mut table = String::from(
+        "frame\twall_us\ttake_us\tbuild_us\tcpu_us\trunqueue_us\tblocked_us\ttook_frame\ttrail\n",
+    );
+    for snapshot in &recorded.snapshots {
+        // Writing to a string cannot fail.
+        let _ = writeln!(
+            table,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            snapshot.frame,
+            snapshot.wall_us(),
+            snapshot.take_us,
+            snapshot.build_us,
+            snapshot.cpu_us,
+            snapshot.runqueue_us,
+            snapshot.blocked_us(),
+            u8::from(snapshot.took_frame),
+            snapshot.trail,
+        );
+    }
+    table
+}
+
+/// The render thread's draws as tab-separated lines under a header: their wall, CPU, run-queue,
+/// blocked, and probe time, each segment's wall and CPU time, and the GPU's spans, all in
+/// microseconds.
 pub(super) fn draws_table(recorded: &Recorded) -> String {
-    let mut header = [
-        "frame",
-        "wall_us",
-        "cpu_us",
-        "runqueue_us",
-        "blocked_us",
-        "probe_us",
-    ]
-    .map(str::to_owned)
-    .to_vec();
+    let mut header = ["wall_us", "cpu_us", "runqueue_us", "blocked_us", "probe_us"]
+        .map(str::to_owned)
+        .to_vec();
     header.extend(
         Segment::ALL
             .iter()
@@ -752,7 +903,6 @@ pub(super) fn draws_table(recorded: &Recorded) -> String {
     table.push('\n');
     for draw in &recorded.draws {
         let mut row = vec![
-            draw.frame.to_string(),
             draw.wall_us().to_string(),
             draw.cpu_us().to_string(),
             draw.runqueue_us.to_string(),
@@ -786,9 +936,21 @@ mod tests {
         }
     }
 
-    fn draw(frame: i64, segment_us: u64) -> DrawRecord {
-        DrawRecord {
+    fn snapshot(frame: i64, wall_us: u64, took_frame: bool) -> SnapshotRecord {
+        let build_us = if took_frame { 100 } else { 0 };
+        SnapshotRecord {
             frame,
+            take_us: wall_us - build_us,
+            build_us,
+            cpu_us: wall_us / 2,
+            runqueue_us: 0,
+            took_frame,
+            trail: u32::from(!took_frame),
+        }
+    }
+
+    fn draw(segment_us: u64) -> DrawRecord {
+        DrawRecord {
             segments_us: [segment_us; SEGMENT_COUNT],
             segments_cpu_us: [segment_us / 2; SEGMENT_COUNT],
             runqueue_us: segment_us,
@@ -858,27 +1020,28 @@ mod tests {
     #[test]
     fn every_segment_ends_at_one_stage_and_belongs_to_one_part() {
         let stages = [
-            FrameStage::TargetBound,
-            FrameStage::Resized,
-            FrameStage::Prepared,
-            FrameStage::CellsRebuilt,
-            FrameStage::Drawn(DrawStage::AtlasesSynced),
-            FrameStage::Drawn(DrawStage::CellsUploaded),
-            FrameStage::Drawn(DrawStage::CellPassesDrawn),
-            FrameStage::Drawn(DrawStage::CustomShadersDrawn),
-            FrameStage::Drawn(DrawStage::GlassDrawn),
-            FrameStage::Drawn(DrawStage::Copied),
-            FrameStage::Drawn(DrawStage::Finished),
-            FrameStage::Rendered,
-            FrameStage::Lent,
+            RenderStage::TargetBound,
+            RenderStage::Prepared,
+            RenderStage::CellsRebuilt,
+            RenderStage::Drawn(DrawStage::AtlasesSynced),
+            RenderStage::Drawn(DrawStage::CellsUploaded),
+            RenderStage::Drawn(DrawStage::CellPassesDrawn),
+            RenderStage::Drawn(DrawStage::CustomShadersDrawn),
+            RenderStage::Drawn(DrawStage::GlassDrawn),
+            RenderStage::Drawn(DrawStage::Copied),
+            RenderStage::Drawn(DrawStage::Finished),
+            RenderStage::Rendered,
+            RenderStage::Finished,
+            RenderStage::Published,
         ];
         let ended: Vec<Segment> = stages.into_iter().filter_map(Segment::ending_at).collect();
         assert_eq!(ended, Segment::ALL);
-        assert_eq!(Segment::ending_at(FrameStage::Started), None);
-        let record = draw(1, 10);
+        assert_eq!(Segment::ending_at(RenderStage::Started), None);
+        let record = draw(10);
         let parts = [
             DrawPart::Cells,
             DrawPart::Gl,
+            DrawPart::GpuWait,
             DrawPart::Handoff,
             DrawPart::Other,
         ];
@@ -889,7 +1052,7 @@ mod tests {
 
     #[test]
     fn gpu_spans_need_every_mark_in_order() {
-        let marks: Vec<(FrameStage, u64)> =
+        let marks: Vec<(RenderStage, u64)> =
             GPU_MARKS.into_iter().zip([0, 5, 15, 30, 50, 75]).collect();
         assert_eq!(gpu_spans(&marks), Some([5, 10, 15, 20, 25]));
         assert_eq!(gpu_spans(&marks[1..]), None);
@@ -898,7 +1061,12 @@ mod tests {
     #[test]
     fn the_report_rates_frames_over_the_run_and_shares_of_the_refresh() {
         let recorded = Recorded {
-            draws: vec![draw(2, 500), draw(3, 1000)],
+            snapshots: vec![
+                snapshot(2, 500, true),
+                snapshot(3, 13_000, true),
+                snapshot(4, 300, false),
+            ],
+            draws: vec![draw(500), draw(1000)],
             cycles: (1..=4)
                 .map(|counter| FrameCycle {
                     counter,
@@ -918,9 +1086,12 @@ mod tests {
         };
         let report = Report::new(&recorded, 6_944);
         assert_eq!(report.refresh_us, REFRESH_US);
+        assert_eq!(report.frames_taken, 2);
+        assert_eq!(report.main.max, 13_000);
+        assert!((report.main_share_percent.max - 78.0).abs() < 0.1);
+        assert_eq!(report.main_build.max, 100);
         assert_eq!(report.draws, 2);
         assert_eq!(report.draw.max, 13_000);
-        assert!((report.draw_share_percent.max - 78.0).abs() < 0.1);
         assert_eq!(
             (report.missed_refreshes, report.missed_refreshes_by_terminal),
             (1, 1)
@@ -930,11 +1101,25 @@ mod tests {
         assert!((report.window_fps - 2.0).abs() < f64::EPSILON);
         assert!((report.terminal_fps - 1.0).abs() < f64::EPSILON);
         assert!((report.main_thread_busy_percent - 25.0).abs() < f64::EPSILON);
+        assert_eq!(
+            report.geometry_trail,
+            GeometryTrail {
+                snapshots: 1,
+                beyond_one: 0,
+                max: 1,
+            }
+        );
         let draws = draws_table(&recorded);
         assert_eq!(draws.lines().count(), 3);
-        assert!(draws.starts_with(
-            "frame\twall_us\tcpu_us\trunqueue_us\tblocked_us\tprobe_us\tbind_target_us\t"
-        ));
+        assert!(
+            draws.starts_with(
+                "wall_us\tcpu_us\trunqueue_us\tblocked_us\tprobe_us\tbind_target_us\t"
+            )
+        );
+        assert_eq!(
+            snapshots_table(&recorded).lines().nth(3),
+            Some("4\t300\t300\t0\t150\t0\t150\t0\t1")
+        );
         assert_eq!(
             cycles_table(&recorded).lines().nth(3),
             Some("3\t20000\t1000\t10\t1\t1050001\t16667")
