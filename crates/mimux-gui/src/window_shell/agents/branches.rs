@@ -10,8 +10,8 @@ use gtl_models::{
     paths::ProjectName,
     projects::{
         branches::{
-            CheckoutHead, LinkedWorktrees, ProjectBranches, ProjectBranchesSnapshot,
-            ProjectCheckout, RemoteBranch, RemoteDivergence,
+            CheckoutHead, LinkedWorktrees, PeerSync, ProjectBranches, ProjectBranchesSnapshot,
+            ProjectCheckout, RemoteBranch, RemoteDivergence, RemotePeerSync,
         },
         catalogue::ProjectId,
     },
@@ -149,6 +149,19 @@ pub enum BranchMark {
     /// The remote held no branch of this name at its last fetch.
     NotOnRemote(RemoteLabel),
     RemoteUnknown(RemoteLabel),
+    /// The box sync holds the checkout `behind` commits behind the box named `peer` while it
+    /// has uncommitted changes.
+    HeldByChanges {
+        peer: String,
+        behind: u64,
+    },
+    /// The box sync holds the checkout because it and the box named `peer` each have commits
+    /// the other lacks.
+    HeldByDivergence {
+        peer: String,
+        ahead: u64,
+        behind: u64,
+    },
 }
 
 /// A remote as the sidebar names it: GitHub for `origin`, the other box by its name.
@@ -243,6 +256,27 @@ impl BranchMark {
                 ChipTone::Problem,
                 format!("? {}", remote.as_str()),
                 format!("How it compares with {} could not be read", remote.as_str()),
+            ),
+            Self::HeldByChanges { peer, behind } => StatusChip::new(
+                ChipTone::Problem,
+                format!("held {peer}"),
+                format!(
+                    "Box sync holds this checkout {} behind {peer} while it has uncommitted changes",
+                    commits(*behind)
+                ),
+            ),
+            Self::HeldByDivergence {
+                peer,
+                ahead,
+                behind,
+            } => StatusChip::new(
+                ChipTone::Problem,
+                format!("held {peer}"),
+                format!(
+                    "Box sync holds this checkout: it has {} {peer} lacks and {peer} has {} it lacks",
+                    commits(*ahead),
+                    commits(*behind)
+                ),
             ),
         }
     }
@@ -391,6 +425,23 @@ fn remote_mark(remote: &RemoteBranch) -> BranchMark {
     }
 }
 
+/// The chip for a peer the box sync holds the checkout back from, if it does.
+fn held_mark(peer: &RemotePeerSync) -> Option<BranchMark> {
+    let name = peer.remote.to_string();
+    match peer.sync {
+        PeerSync::HeldByChanges { behind } => Some(BranchMark::HeldByChanges {
+            peer: name,
+            behind: count(behind),
+        }),
+        PeerSync::HeldByDivergence { ahead, behind } => Some(BranchMark::HeldByDivergence {
+            peer: name,
+            ahead: count(ahead),
+            behind: count(behind),
+        }),
+        PeerSync::Idle | PeerSync::FastForward { .. } => None,
+    }
+}
+
 fn worktree_lines(linked: &LinkedWorktrees) -> Vec<WorktreeLineView> {
     linked
         .worktrees
@@ -429,7 +480,13 @@ fn project_row(project: &ProjectBranches, pushing: bool) -> Option<BranchRowView
     };
     let branch = match head {
         CheckoutHead::Branch { name, remotes } => {
-            marks.extend(remotes.iter().map(remote_mark));
+            let peers = project.checkout.peer_syncs();
+            for remote in remotes {
+                marks.push(remote_mark(remote));
+                if let Some(peer) = peers.iter().find(|peer| peer.remote == remote.remote) {
+                    marks.extend(held_mark(peer));
+                }
+            }
             Some(name.to_string())
         }
         CheckoutHead::Detached => {
@@ -746,6 +803,97 @@ mod tests {
             ]
         );
         assert_eq!(view.push_all, PushAllView::Hidden);
+    }
+
+    #[test]
+    fn a_checkout_the_box_sync_holds_gets_a_coral_chip_after_that_box_s_divergence() {
+        let dirty = StatusChanges::Changed {
+            tracked: PathCount::new(1),
+            untracked: PathCount::new(0),
+        };
+        let panel = panel(vec![
+            project(
+                "CHG",
+                dirty,
+                vec![remote("origin", 0, 3), remote("tower", 0, 2)],
+            ),
+            project(
+                "DIV",
+                StatusChanges::Clean,
+                vec![remote("tower", 1, 3), remote("origin", 0, 0)],
+            ),
+            project(
+                "FFW",
+                StatusChanges::Clean,
+                vec![remote("origin", 0, 1), remote("tower", 0, 1)],
+            ),
+        ]);
+        let chips: Vec<_> = panel
+            .branches_view(now())
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.project.to_string(),
+                    row.marks
+                        .iter()
+                        .map(|mark| {
+                            let chip = mark.chip();
+                            (chip.label, chip.tone)
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            chips,
+            vec![
+                (
+                    "CHG".to_owned(),
+                    vec![
+                        ("●1".to_owned(), ChipTone::Changes),
+                        ("↓3 GitHub".to_owned(), ChipTone::Behind),
+                        ("↓2 tower".to_owned(), ChipTone::Behind),
+                        ("held tower".to_owned(), ChipTone::Problem),
+                    ]
+                ),
+                (
+                    "DIV".to_owned(),
+                    vec![
+                        ("↑1 ↓3 tower".to_owned(), ChipTone::Behind),
+                        ("held tower".to_owned(), ChipTone::Problem),
+                    ]
+                ),
+                (
+                    "FFW".to_owned(),
+                    vec![
+                        ("↓1 GitHub".to_owned(), ChipTone::Behind),
+                        ("↓1 tower".to_owned(), ChipTone::Behind),
+                    ]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_held_chip_says_in_words_why_the_box_sync_holds_the_checkout() {
+        let by_changes = BranchMark::HeldByChanges {
+            peer: "tower".to_owned(),
+            behind: 1,
+        };
+        let by_divergence = BranchMark::HeldByDivergence {
+            peer: "tower".to_owned(),
+            ahead: 2,
+            behind: 1,
+        };
+        assert_eq!(
+            by_changes.chip().tooltip,
+            "Box sync holds this checkout 1 commit behind tower while it has uncommitted changes"
+        );
+        assert_eq!(
+            by_divergence.chip().tooltip,
+            "Box sync holds this checkout: it has 2 commits tower lacks and tower has 1 commit it lacks"
+        );
     }
 
     #[test]

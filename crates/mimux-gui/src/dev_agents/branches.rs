@@ -141,7 +141,8 @@ fn row((id, name, icon, (red, green, blue)): Project) -> anyhow::Result<BranchRo
     })
 }
 
-/// Eighteen projects: atlas dirty and ahead of GitHub and the other box, which is ahead of it too;
+/// Eighteen projects: atlas dirty and ahead of GitHub and the other box, which is ahead of it too,
+/// so the box sync holds it;
 /// fern with two linked worktrees with work; harbor behind GitHub; navigator-telemetry-dashboard,
 /// a long name on a long branch GitHub lacks, with changes, pushing; orbit's head detached with a
 /// changed file; quill on a branch GitHub lacks; and ember just pushed, still ahead of the other
@@ -165,6 +166,11 @@ pub(super) fn view(confirming: bool) -> anyhow::Result<BranchesView> {
             },
             remote(RemoteLabel::GitHub, 2, 0),
             remote(other_box(), 2, 1),
+            BranchMark::HeldByDivergence {
+                peer: "gus".to_owned(),
+                ahead: 2,
+                behind: 1,
+            },
         ];
         row.push = BranchPush::Offered;
     });
