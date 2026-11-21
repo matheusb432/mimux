@@ -6,7 +6,9 @@
 use std::path::Path;
 
 use mimux_application::agents::{
-    agent_thread_store::{AgentStoreIdentity, AgentSyncRevisionRange, StoredAgentThread},
+    agent_thread_store::{
+        AgentStoreIdentity, AgentSyncRevisionRange, AgentThreadReadStore as _, StoredAgentThread,
+    },
     get_agent_sync_cursor::{self, GetAgentSyncCursor},
     get_agent_thread::{self, GetAgentThread},
     get_agent_thread_history::{self, GetAgentThreadHistory},
@@ -19,6 +21,7 @@ use mimux_application::agents::{
     },
     save_agent_threads::{self, SaveAgentThreads},
 };
+use mimux_application::ports::app_db::{AppDb as _, AppDbReadTransaction as _};
 use mimux_infra::app_db::SqliteAppDb;
 use mimux_models::{
     SessionName,
@@ -911,5 +914,50 @@ async fn the_history_lists_threads_not_closed_and_when_the_next_one_settles() {
     assert_eq!(
         read.next_change_at,
         Some(at(200).saturating_add(AGENT_THREAD_SETTLE_AFTER))
+    );
+}
+
+#[tokio::test]
+async fn a_read_keeps_listing_a_thread_unclosed_while_a_review_closes_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let (db, _) = database(directory.path()).await;
+    open(&db, "tower", 1).await;
+    save(&db, "tower", vec![thread("tower", "a", 10)]).await;
+    let store = db.agent_threads();
+    let now = at(20);
+    let listed = |threads: Vec<StoredAgentThread>| -> Vec<String> {
+        threads
+            .into_iter()
+            .map(|stored| stored.thread.key.conversation.to_string())
+            .collect()
+    };
+
+    let mut read = db.begin_read().await.unwrap();
+    let unclosed = store.unclosed_threads(now, 8, &mut read).await.unwrap();
+    review_agent_thread::execute(
+        ReviewAgentThread {
+            host: host("tower"),
+            key: key("a"),
+            choice: AgentThreadReviewChoice::Close,
+            live_version: None,
+            decided_at: now,
+        },
+        &db,
+    )
+    .await
+    .unwrap();
+    let closed = store.closed_threads(now, None, 8, &mut read).await.unwrap();
+    read.end().await.unwrap();
+    assert_eq!(listed(unclosed), ["a"]);
+    assert_eq!(closed, []);
+
+    let mut read = db.begin_read().await.unwrap();
+    let unclosed = store.unclosed_threads(now, 8, &mut read).await.unwrap();
+    let closed = store.closed_threads(now, None, 8, &mut read).await.unwrap();
+    read.end().await.unwrap();
+    assert_eq!(listed(unclosed), Vec::<String>::new());
+    assert_eq!(
+        listed(closed.into_iter().map(|closed| closed.stored).collect()),
+        ["a"]
     );
 }

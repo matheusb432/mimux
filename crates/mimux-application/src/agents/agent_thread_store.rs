@@ -49,21 +49,22 @@ pub struct AgentSyncRevisionRange {
     pub through: AgentSyncRevision,
 }
 
+/// Methods read within the supplied read transaction and never end it.
 #[allow(async_fn_in_trait)]
-pub trait AgentThreadReadStore<Database>: Send + Sync {
+pub trait AgentThreadReadStore<Read>: Send + Sync {
     /// The threads `owner` holds that have not ended, at most `limit`, most recently active
     /// first.
     async fn own_live_threads(
         &self,
         owner: &AgentHostName,
         limit: usize,
-        database: &Database,
+        read: &mut Read,
     ) -> anyhow::Result<Vec<AgentThread>>;
 
     async fn thread(
         &self,
         key: &AgentThreadKey,
-        database: &Database,
+        read: &mut Read,
     ) -> anyhow::Result<Option<StoredAgentThread>>;
 
     /// The threads `owner` holds at sync revisions within `range`, at most `limit`, in revision
@@ -73,7 +74,7 @@ pub trait AgentThreadReadStore<Database>: Send + Sync {
         owner: &AgentHostName,
         range: AgentSyncRevisionRange,
         limit: usize,
-        database: &Database,
+        read: &mut Read,
     ) -> anyhow::Result<Vec<OwnAgentRow<AgentThread>>>;
 
     /// The reviews `author` wrote at sync revisions within `range`, at most `limit`, in revision
@@ -83,14 +84,14 @@ pub trait AgentThreadReadStore<Database>: Send + Sync {
         author: &AgentHostName,
         range: AgentSyncRevisionRange,
         limit: usize,
-        database: &Database,
+        read: &mut Read,
     ) -> anyhow::Result<Vec<OwnAgentRow<WrittenAgentReview>>>;
 
     /// How far this host pulled `peer`'s rows, if it ever did.
     async fn sync_peer(
         &self,
         peer: &AgentHostName,
-        database: &Database,
+        read: &mut Read,
     ) -> anyhow::Result<Option<AgentSyncCursor>>;
 
     /// The threads that do not count as closed at `now`, most recently active first, at most
@@ -99,7 +100,7 @@ pub trait AgentThreadReadStore<Database>: Send + Sync {
         &self,
         now: AgentTime,
         limit: usize,
-        database: &Database,
+        read: &mut Read,
     ) -> anyhow::Result<Vec<StoredAgentThread>>;
 
     /// The threads that count as closed at `now`, latest closed first, then by key, after
@@ -109,7 +110,7 @@ pub trait AgentThreadReadStore<Database>: Send + Sync {
         now: AgentTime,
         after: Option<&AgentClosedThreadsCursor>,
         limit: usize,
-        database: &Database,
+        read: &mut Read,
     ) -> anyhow::Result<Vec<ClosedAgentThread>>;
 
     /// Whether `owner` holds a thread that counts as closed after `after` in the closed threads'
@@ -118,7 +119,7 @@ pub trait AgentThreadReadStore<Database>: Send + Sync {
         &self,
         owner: &AgentHostName,
         after: &AgentClosedThreadsCursor,
-        database: &Database,
+        read: &mut Read,
     ) -> anyhow::Result<bool>;
 
     /// The next instant after `now` at which a thread counts as closed while nothing new
@@ -126,7 +127,7 @@ pub trait AgentThreadReadStore<Database>: Send + Sync {
     async fn next_settles_at(
         &self,
         now: AgentTime,
-        database: &Database,
+        read: &mut Read,
     ) -> anyhow::Result<Option<AgentTime>>;
 }
 

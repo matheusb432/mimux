@@ -15,7 +15,8 @@ use crate::{
     agents::agent_thread_store::AgentThreadReadStore as _,
     ports::{
         AgentInputClient, FileSystemErrorKind, FileSystemProbe, TerminalClient,
-        TerminalClientError, app_db::AppDb,
+        TerminalClientError,
+        app_db::{AppDb, AppDbReadTransaction as _},
     },
     projects::project_store::ProjectReadStore as _,
     terminal::{
@@ -87,12 +88,10 @@ pub async fn execute(
     input: &impl AgentInputClient,
 ) -> Result<AgentResumedSession, ResumeAgentThreadError> {
     let ResumeAgentThread { host, thread } = command;
-    let thread = db
-        .agent_threads()
-        .thread(&thread, db)
-        .await?
-        .ok_or(ResumeAgentThreadError::NotFound)?
-        .thread;
+    let mut read = db.begin_read().await?;
+    let stored = db.agent_threads().thread(&thread, &mut read).await?;
+    read.end().await?;
+    let thread = stored.ok_or(ResumeAgentThreadError::NotFound)?.thread;
     if thread.owner != host {
         return Err(ResumeAgentThreadError::OwnedElsewhere(thread.owner));
     }

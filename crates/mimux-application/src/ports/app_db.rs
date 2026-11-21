@@ -11,14 +11,18 @@ use crate::{
 #[allow(async_fn_in_trait)]
 pub trait AppDb: Send + Sync + Sized + 'static {
     type Transaction: AppDbTransaction;
+    type ReadTransaction: AppDbReadTransaction;
     type Projects: ProjectReadStore<Self> + ProjectWriteStore<Self::Transaction>;
     type Profiles: ProfileProjectStore<Self::Transaction>;
     type TerminalTabs: ProjectTerminalTabStore<Self::Transaction>;
     type TerminalLayouts: TerminalLayoutStore<Self::Transaction>;
-    type AgentThreads: AgentThreadReadStore<Self> + AgentThreadWriteStore<Self::Transaction>;
+    type AgentThreads: AgentThreadReadStore<Self::ReadTransaction>
+        + AgentThreadWriteStore<Self::Transaction>;
     type Workspace: WorkspaceStore<Self::Transaction>;
 
     async fn begin_write(&self) -> anyhow::Result<Self::Transaction>;
+    /// Starts a read that sees one state of the database without waiting for writers.
+    async fn begin_read(&self) -> anyhow::Result<Self::ReadTransaction>;
     fn projects(&self) -> Self::Projects;
     fn profiles(&self) -> Self::Profiles;
     fn terminal_tabs(&self) -> Self::TerminalTabs;
@@ -39,4 +43,10 @@ pub trait AppDbTransaction: Send {
     async fn release_savepoint(&mut self) -> anyhow::Result<()>;
     /// Undoes what followed the last savepoint and releases it.
     async fn rollback_to_savepoint(&mut self) -> anyhow::Result<()>;
+}
+
+/// A read that sees the database as it was at its first statement. Dropping it ends it too.
+#[allow(async_fn_in_trait)]
+pub trait AppDbReadTransaction: Send {
+    async fn end(self) -> anyhow::Result<()>;
 }

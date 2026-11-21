@@ -13,7 +13,7 @@ use mimux_models::agents::{
 use super::agent_thread_encoding::{
     ThreadState, decode_counter, decode_harness, encode_counter, encode_harness,
 };
-use crate::app_db::{SqliteAppDb, SqliteAppDbTransaction};
+use crate::app_db::{SqliteAppDbRead, SqliteAppDbTransaction};
 
 pub struct SqliteAgentThreadStore;
 
@@ -209,12 +209,12 @@ struct OwnThreadRow {
     sync_rev: i64,
 }
 
-impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
+impl AgentThreadReadStore<SqliteAppDbRead> for SqliteAgentThreadStore {
     async fn own_live_threads(
         &self,
         owner: &AgentHostName,
         limit: usize,
-        db: &SqliteAppDb,
+        read: &mut SqliteAppDbRead,
     ) -> anyhow::Result<Vec<AgentThread>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let owner = owner.as_ref();
@@ -229,7 +229,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
             owner,
             limit,
         )
-        .fetch_all(&db.state.pool)
+        .fetch_all(read.connection())
         .await
         .context("reading this host's live agent threads")?
         .into_iter()
@@ -240,7 +240,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
     async fn thread(
         &self,
         key: &AgentThreadKey,
-        db: &SqliteAppDb,
+        read: &mut SqliteAppDbRead,
     ) -> anyhow::Result<Option<StoredAgentThread>> {
         let harness = encode_harness(key.harness);
         let conversation = key.conversation.as_ref();
@@ -261,7 +261,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
             harness,
             conversation,
         )
-        .fetch_optional(&db.state.pool)
+        .fetch_optional(read.connection())
         .await
         .context("reading a stored agent thread")?;
         let Some(row) = row else {
@@ -294,7 +294,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
         owner: &AgentHostName,
         range: AgentSyncRevisionRange,
         limit: usize,
-        db: &SqliteAppDb,
+        read: &mut SqliteAppDbRead,
     ) -> anyhow::Result<Vec<OwnAgentRow<AgentThread>>> {
         let owner = owner.as_ref();
         let after = encode_counter(range.after.get())?;
@@ -313,7 +313,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
             through,
             limit,
         )
-        .fetch_all(&db.state.pool)
+        .fetch_all(read.connection())
         .await
         .context("reading a host's agent threads after a sync revision")?
         .into_iter()
@@ -340,7 +340,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
         author: &AgentHostName,
         range: AgentSyncRevisionRange,
         limit: usize,
-        db: &SqliteAppDb,
+        read: &mut SqliteAppDbRead,
     ) -> anyhow::Result<Vec<OwnAgentRow<WrittenAgentReview>>> {
         let author = author.as_ref();
         let after = encode_counter(range.after.get())?;
@@ -358,7 +358,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
             through,
             limit,
         )
-        .fetch_all(&db.state.pool)
+        .fetch_all(read.connection())
         .await
         .context("reading a host's reviews after a sync revision")?;
         rows.into_iter()
@@ -387,14 +387,14 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
     async fn sync_peer(
         &self,
         peer: &AgentHostName,
-        db: &SqliteAppDb,
+        read: &mut SqliteAppDbRead,
     ) -> anyhow::Result<Option<AgentSyncCursor>> {
         let peer = peer.as_ref();
         let row = sqlx::query!(
             "SELECT incarnation, sync_rev FROM agent_sync_peer WHERE peer_host = ?1",
             peer,
         )
-        .fetch_optional(&db.state.pool)
+        .fetch_optional(read.connection())
         .await
         .context("reading a peer's sync cursor")?;
         row.map(|row| {
@@ -410,7 +410,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
         &self,
         now: AgentTime,
         limit: usize,
-        db: &SqliteAppDb,
+        read: &mut SqliteAppDbRead,
     ) -> anyhow::Result<Vec<StoredAgentThread>> {
         let now = now.unix_micros();
         let limit = encode_limit(limit);
@@ -435,7 +435,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
             now,
             limit,
         )
-        .fetch_all(&db.state.pool)
+        .fetch_all(read.connection())
         .await
         .context("reading the agent threads not closed")?
         .into_iter()
@@ -448,7 +448,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
         now: AgentTime,
         after: Option<&AgentClosedThreadsCursor>,
         limit: usize,
-        db: &SqliteAppDb,
+        read: &mut SqliteAppDbRead,
     ) -> anyhow::Result<Vec<ClosedAgentThread>> {
         let now = now.unix_micros();
         let limit = encode_limit(limit);
@@ -475,7 +475,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
                     now,
                     limit,
                 )
-                .fetch_all(&db.state.pool)
+                .fetch_all(read.connection())
                 .await
             }
             Some(after) => {
@@ -508,7 +508,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
                     conversation,
                     limit,
                 )
-                .fetch_all(&db.state.pool)
+                .fetch_all(read.connection())
                 .await
             }
         }
@@ -520,7 +520,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
         &self,
         owner: &AgentHostName,
         after: &AgentClosedThreadsCursor,
-        db: &SqliteAppDb,
+        read: &mut SqliteAppDbRead,
     ) -> anyhow::Result<bool> {
         let owner = owner.as_ref();
         let closed_at = after.closed_at.unix_micros();
@@ -537,7 +537,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
             harness,
             conversation,
         )
-        .fetch_one(&db.state.pool)
+        .fetch_one(read.connection())
         .await
         .context("reading whether a host holds older closed agent threads")
     }
@@ -545,7 +545,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
     async fn next_settles_at(
         &self,
         now: AgentTime,
-        db: &SqliteAppDb,
+        read: &mut SqliteAppDbRead,
     ) -> anyhow::Result<Option<AgentTime>> {
         let now = now.unix_micros();
         let next = sqlx::query_scalar!(
@@ -553,7 +553,7 @@ impl AgentThreadReadStore<SqliteAppDb> for SqliteAgentThreadStore {
                WHERE settles_at > ?1"#,
             now,
         )
-        .fetch_one(&db.state.pool)
+        .fetch_one(read.connection())
         .await
         .context("reading when an agent thread settles next")?;
         Ok(next.map(AgentTime::from_unix_micros))

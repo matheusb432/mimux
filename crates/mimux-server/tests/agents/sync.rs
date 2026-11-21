@@ -287,16 +287,12 @@ async fn a_non_owners_close_reaches_the_owner_and_its_threads_show_it_closed() {
     threads_where(&mut replicated, |history| listed(&history.closed).is_some()).await;
 
     let mut owned = watch_threads(&tower).await;
-    // A history read while the review merges may list the thread both closed and not; the read
-    // after the merge lists it closed alone.
-    let closed = threads_where(&mut owned, |history| {
-        listed(&history.closed).is_some() && listed(&history.unclosed).is_none()
-    })
-    .await;
+    let closed = threads_where(&mut owned, |history| listed(&history.closed).is_some()).await;
     assert!(matches!(
         listed(&closed.closed).unwrap().state,
         AgentThreadReviewState::Closed { .. }
     ));
+    assert!(listed(&closed.unclosed).is_none());
     assert_eq!(closed.hosts[0].host.as_ref(), "tower");
     assert!(!closed.hosts[0].closed_unlisted);
     assert_eq!(closed.hosts[1].sync, Some(AgentHostSync::Synced));

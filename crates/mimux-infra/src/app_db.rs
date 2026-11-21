@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::Context as _;
-use mimux_application::ports::app_db::{AppDb, AppDbTransaction};
+use mimux_application::ports::app_db::{AppDb, AppDbReadTransaction, AppDbTransaction};
 use mimux_replica_application::ports::{ReplicaConnection, ReplicaDb, ReplicaTransaction};
 use mimux_replica_infra::SqliteReplicaStore;
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
@@ -101,6 +101,7 @@ impl SqliteAppDb {
 
 impl AppDb for SqliteAppDb {
     type Transaction = SqliteAppDbTransaction;
+    type ReadTransaction = SqliteAppDbRead;
     type Projects = SqliteProjectStore;
     type Profiles = SqliteProfileStore;
     type TerminalTabs = SqliteTerminalTabStore;
@@ -127,6 +128,16 @@ impl AppDb for SqliteAppDb {
             state: Arc::clone(&self.state),
             projects_changed: false,
         })
+    }
+
+    async fn begin_read(&self) -> anyhow::Result<Self::ReadTransaction> {
+        let transaction = self
+            .state
+            .pool
+            .begin()
+            .await
+            .context("starting a database read")?;
+        Ok(SqliteAppDbRead { transaction })
     }
 
     fn projects(&self) -> Self::Projects {
@@ -219,6 +230,26 @@ impl AppDbTransaction for SqliteAppDbTransaction {
             .await
             .context("releasing a returned savepoint")?;
         Ok(())
+    }
+}
+
+/// A deferred transaction: in WAL mode its first statement fixes the state the rest read.
+pub struct SqliteAppDbRead {
+    transaction: Transaction<'static, Sqlite>,
+}
+
+impl SqliteAppDbRead {
+    pub(crate) fn connection(&mut self) -> &mut SqliteConnection {
+        &mut self.transaction
+    }
+}
+
+impl AppDbReadTransaction for SqliteAppDbRead {
+    async fn end(self) -> anyhow::Result<()> {
+        self.transaction
+            .rollback()
+            .await
+            .context("ending a database read")
     }
 }
 

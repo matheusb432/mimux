@@ -5,7 +5,7 @@ use mimux_models::agents::{
 
 use crate::{
     agents::agent_thread_store::{AgentStoreIdentity, AgentThreadReadStore, AgentThreadWriteStore},
-    ports::app_db::{AppDb, AppDbTransaction},
+    ports::app_db::{AppDb, AppDbReadTransaction as _, AppDbTransaction},
 };
 
 /// Bounds the threads a start restores; the registry holds at most [`AGENTS_MAX`] of them.
@@ -72,9 +72,11 @@ pub async fn execute(command: OpenAgentStore, db: &impl AppDb) -> anyhow::Result
             .await
             .context("committing the agent store's identity")?;
     }
+    let mut read = db.begin_read().await?;
     let mut threads = store
-        .own_live_threads(&identity.host, AGENT_THREADS_RESTORED_MAX, db)
+        .own_live_threads(&identity.host, AGENT_THREADS_RESTORED_MAX, &mut read)
         .await?;
+    read.end().await?;
     threads.sort_by_key(|thread| thread.reported_at);
     Ok(OpenedAgentStore { identity, threads })
 }

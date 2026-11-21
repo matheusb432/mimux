@@ -85,7 +85,7 @@ On the first start beside loom-server's stopped catalogue, [the loom import](../
 ## Application database stores
 
 The process shares one [SqliteAppDb](../../crates/mimux-infra/src/app_db.rs) per database.
-[AppDb](../../crates/mimux-application/src/ports/app_db.rs) composes feature capabilities and explicit write transactions; [project store contracts](../../crates/mimux-application/src/projects/project_store.rs) define the project projections and persistence operations.
+[AppDb](../../crates/mimux-application/src/ports/app_db.rs) composes feature capabilities, explicit write transactions, and read transactions that see one state of the database without waiting for writers; [project store contracts](../../crates/mimux-application/src/projects/project_store.rs) define the project projections and persistence operations.
 [ProjectCache](../../crates/mimux-infra/src/projects/project_cache.rs) shares an immutable, sorted committed snapshot for `get` and `list`.
 Mutation preconditions use the supplied write transaction so they see earlier writes in that transaction.
 All runtime project changes, including foreign-key effects from layout deletion, go through the shared stores.

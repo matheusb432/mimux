@@ -1,6 +1,9 @@
 use mimux_models::agents::{AgentHostName, AgentSyncCursor};
 
-use crate::{agents::agent_thread_store::AgentThreadReadStore, ports::app_db::AppDb};
+use crate::{
+    agents::agent_thread_store::AgentThreadReadStore,
+    ports::app_db::{AppDb, AppDbReadTransaction as _},
+};
 
 #[derive(Debug)]
 pub struct GetAgentSyncCursor {
@@ -13,5 +16,8 @@ pub async fn execute(
     query: GetAgentSyncCursor,
     db: &impl AppDb,
 ) -> anyhow::Result<Option<AgentSyncCursor>> {
-    db.agent_threads().sync_peer(&query.peer, db).await
+    let mut read = db.begin_read().await?;
+    let cursor = db.agent_threads().sync_peer(&query.peer, &mut read).await?;
+    read.end().await?;
+    Ok(cursor)
 }

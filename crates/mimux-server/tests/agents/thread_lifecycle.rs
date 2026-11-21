@@ -199,14 +199,11 @@ async fn the_history_lists_the_newest_closed_threads_and_marks_older_ones_unlist
     }
 
     let mut watch = watch_threads(&fixture).await;
-    // A history read while the last close commits may list its thread both closed and not; the
-    // read after the commit lists it closed alone.
     let history = threads_where(&mut watch, |history| {
-        history.closed.len() == AGENT_THREADS_CLOSED_SHOWN
-            && history.hosts[0].closed_unlisted
-            && history.unclosed.is_empty()
+        history.closed.len() == AGENT_THREADS_CLOSED_SHOWN && history.hosts[0].closed_unlisted
     })
     .await;
+    assert_eq!(history.unclosed, []);
     // Closed one after the other, the first is the one left unlisted.
     assert_eq!(state_of(&history.closed, &threads[0]), None);
 }

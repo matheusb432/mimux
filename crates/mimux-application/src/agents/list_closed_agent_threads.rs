@@ -3,7 +3,10 @@ use mimux_models::agents::{
     AgentThreadPeers, AgentTime,
 };
 
-use crate::{agents::agent_thread_store::AgentThreadReadStore, ports::app_db::AppDb};
+use crate::{
+    agents::agent_thread_store::AgentThreadReadStore,
+    ports::app_db::{AppDb, AppDbReadTransaction as _},
+};
 
 #[derive(Debug)]
 pub struct ListClosedAgentThreads {
@@ -24,10 +27,12 @@ pub async fn execute(
     db: &impl AppDb,
 ) -> anyhow::Result<AgentClosedThreadsPage> {
     let limit = query.limit.clamp(1, AGENT_CLOSED_THREADS_PAGE_MAX);
+    let mut read = db.begin_read().await?;
     let mut closed = db
         .agent_threads()
-        .closed_threads(query.now, query.after.as_ref(), limit + 1, db)
+        .closed_threads(query.now, query.after.as_ref(), limit + 1, &mut read)
         .await?;
+    read.end().await?;
     let more = closed.len() > limit;
     closed.truncate(limit);
     let next = more

@@ -3,7 +3,10 @@ use mimux_models::agents::{
     AgentThreadHistory, AgentThreadPeers, AgentTime,
 };
 
-use crate::{agents::agent_thread_store::AgentThreadReadStore, ports::app_db::AppDb};
+use crate::{
+    agents::agent_thread_store::AgentThreadReadStore,
+    ports::app_db::{AppDb, AppDbReadTransaction as _},
+};
 
 #[derive(Debug)]
 pub struct GetAgentThreadHistory {
@@ -23,7 +26,8 @@ pub struct AgentThreadHistoryRead {
 
 /// Reads the threads the agents stream lists, own and replicated: those not closed yet, the
 /// newest closed ones, and the hosts they belong to, each with whether it holds closed threads
-/// older than those, which costs one lookup per host only when any exist.
+/// older than those, which costs one lookup per host only when any exist. One read sees them
+/// all, so a thread a concurrent write closes or reopens shows in exactly one list.
 #[cqrsy::query]
 pub async fn execute(
     query: GetAgentThreadHistory,
@@ -31,14 +35,15 @@ pub async fn execute(
 ) -> anyhow::Result<AgentThreadHistoryRead> {
     let store = db.agent_threads();
     let now = query.now;
+    let mut read = db.begin_read().await?;
     let unclosed = store
-        .unclosed_threads(now, AGENT_THREADS_UNCLOSED_SHOWN_MAX, db)
+        .unclosed_threads(now, AGENT_THREADS_UNCLOSED_SHOWN_MAX, &mut read)
         .await?;
     let mut closed = store
-        .closed_threads(now, None, AGENT_THREADS_CLOSED_SHOWN + 1, db)
+        .closed_threads(now, None, AGENT_THREADS_CLOSED_SHOWN + 1, &mut read)
         .await?;
     let unlisted = closed.split_off(closed.len().min(AGENT_THREADS_CLOSED_SHOWN));
-    let next_change_at = store.next_settles_at(now, db).await?;
+    let next_change_at = store.next_settles_at(now, &mut read).await?;
     let peers = &query.peers;
     let owners = unclosed
         .iter()
@@ -57,9 +62,12 @@ pub async fn execute(
             key: last.stored.thread.key.clone(),
         };
         for host in &mut hosts {
-            host.closed_unlisted = store.holds_closed_after(&host.host, &after, db).await?;
+            host.closed_unlisted = store
+                .holds_closed_after(&host.host, &after, &mut read)
+                .await?;
         }
     }
+    read.end().await?;
     Ok(AgentThreadHistoryRead {
         history: AgentThreadHistory {
             unclosed: unclosed

@@ -7,7 +7,7 @@ use crate::{
     agents::agent_thread_store::{
         AgentSyncRevisionRange, AgentThreadReadStore, OwnAgentRow, WrittenAgentReview,
     },
-    ports::app_db::AppDb,
+    ports::app_db::{AppDb, AppDbReadTransaction as _},
 };
 
 /// Bounds the rows of each kind, threads and reviews, that one page reads.
@@ -27,12 +27,24 @@ pub struct ListAgentSyncRows {
 #[cqrsy::query]
 pub async fn execute(query: ListAgentSyncRows, db: &impl AppDb) -> anyhow::Result<AgentSyncRows> {
     let store = db.agent_threads();
+    let mut read = db.begin_read().await?;
     let threads = store
-        .own_threads(&query.host, query.range, AGENT_SYNC_ROWS_READ_MAX, db)
+        .own_threads(
+            &query.host,
+            query.range,
+            AGENT_SYNC_ROWS_READ_MAX,
+            &mut read,
+        )
         .await?;
     let reviews = store
-        .own_reviews(&query.host, query.range, AGENT_SYNC_ROWS_READ_MAX, db)
+        .own_reviews(
+            &query.host,
+            query.range,
+            AGENT_SYNC_ROWS_READ_MAX,
+            &mut read,
+        )
         .await?;
+    read.end().await?;
     page(
         threads,
         reviews,
