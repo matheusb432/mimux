@@ -53,6 +53,11 @@ pub(crate) fn snapshot_mark(
     snapshot.restore();
 }
 
+/// `harness`'s own color, which its mark keeps whatever the text around it, if it has one.
+pub(crate) fn mark_color(harness: AgentHarness) -> Option<gdk::RGBA> {
+    MarkShape::of(harness)?.color
+}
+
 /// A mark's path parsed once, on its view box.
 #[derive(Clone)]
 struct MarkShape {

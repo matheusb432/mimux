@@ -11,7 +11,9 @@
 //! agent does, how a thread to review ended, and the row's first task at the end of its last
 //! line, while Compact rows stay calm. Cards that need the owner show what they ask in up to
 //! eight lines in both, and every row's project icon wears a ring filled to the share of its
-//! context window the agent used. Clicking a row anywhere but a button opens its session, so no
+//! context window the agent used. A row marks the subagents running for its agent with small marks
+//! of its maker that circle its project icon or trail its session's name, as the settings picker
+//! chose. Clicking a row anywhere but a button opens its session, so no
 //! row has an Open button. Right-clicking a row offers to pin it, and to close, reopen, or resume
 //! its thread. The menus, a question's options, and the usage details open as panels on the
 //! window's overlay layer, one menu and one options list serving every row.
@@ -41,13 +43,14 @@ use mimux_models::{
     agents::{AgentActivityRevision, AgentAnswer, AgentHarness, AgentKey, AgentTurnEnding},
     apps::{AppActivationToken, AppLink},
 };
-use mimux_wire::usage_display::SidebarAgentRows;
+use mimux_wire::usage_display::{SidebarAgentRows, SidebarSubagentMark};
 
 use self::{
     app_item_row::{AppItemRow, AppMarks},
     context_ring::ContextRing,
     row_column::RowColumn,
     row_mark::RowMark,
+    subagent_mark::{OrbitMarks, SubagentTrail},
     usage::UsageLine,
 };
 use crate::{
@@ -62,6 +65,7 @@ mod app_item_row;
 pub(crate) mod context_ring;
 pub(crate) mod row_column;
 mod row_mark;
+pub(crate) mod subagent_mark;
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -233,6 +237,7 @@ impl AgentsPanel {
         set_class(&self.root, "compact", !detailed);
         if previous.is_none_or(|drawn| {
             drawn.agent_rows != view.agent_rows
+                || drawn.subagent_mark != view.subagent_mark
                 || drawn.needing_owner != view.needing_owner
                 || drawn.to_review != view.to_review
                 || drawn.working != view.working
@@ -276,6 +281,7 @@ impl AgentsPanel {
             notice: view.notice.clone(),
             resume: None,
             agent_rows: view.agent_rows,
+            subagent_mark: view.subagent_mark,
         }));
     }
 
@@ -302,14 +308,17 @@ impl AgentsPanel {
             }
             keep
         });
-        let mode = view.agent_rows;
+        let look = RowLook {
+            rows: view.agent_rows,
+            subagent_mark: view.subagent_mark,
+        };
         let mut previous: Option<gtk4::Widget> = None;
         for entry in &view.needing_owner {
             let widget = match entry {
                 NeedsYouRow::Agent(row_view) => self.show_agent_row(
                     &mut rows,
                     row_view,
-                    mode,
+                    look,
                     (&self.needs.rows, previous.as_ref()),
                     animate,
                 ),
@@ -330,7 +339,7 @@ impl AgentsPanel {
                 previous = Some(self.show_agent_row(
                     &mut rows,
                     row_view,
-                    mode,
+                    look,
                     (container, previous.as_ref()),
                     animate,
                 ));
@@ -345,7 +354,7 @@ impl AgentsPanel {
         self: &Rc<Self>,
         rows: &mut HashMap<AgentKey, Rc<AgentRow>>,
         row_view: &AgentRowView,
-        mode: SidebarAgentRows,
+        look: RowLook,
         (container, previous): (&RowColumn, Option<&gtk4::Widget>),
         animate: bool,
     ) -> gtk4::Widget {
@@ -355,7 +364,7 @@ impl AgentsPanel {
             row
         });
         row.place(container, previous, animate);
-        row.show(row_view, mode, &self.handler, &self.answers);
+        row.show(row_view, look, &self.handler, &self.answers);
         self.row_menu.follow(row_view);
         self.answers.follow(row_view);
         row.widget().clone().upcast()
@@ -403,6 +412,7 @@ fn panel_content(view: &AgentsPanelView) -> impl PartialEq + '_ {
         notice,
         resume: _,
         agent_rows,
+        subagent_mark,
     } = view;
     (
         usage,
@@ -414,6 +424,7 @@ fn panel_content(view: &AgentsPanelView) -> impl PartialEq + '_ {
         unreachable,
         notice,
         agent_rows,
+        subagent_mark,
     )
 }
 
@@ -575,6 +586,8 @@ struct RowTop {
     host: gtk4::Label,
     maker: gtk4::Box,
     maker_shown: Cell<Option<AgentHarness>>,
+    /// The running subagents' marks after the maker's, while the trail is the chosen mark.
+    trail: SubagentTrail,
     pin: gtk4::Image,
     stale: gtk4::Label,
     /// The title beside the session, on a one-line row.
@@ -653,6 +666,8 @@ impl RowTop {
         root.append(&session);
         root.append(&host);
         root.append(&maker);
+        let trail = SubagentTrail::new();
+        root.append(&trail.root);
         root.append(&pin);
         root.append(&stale);
         root.append(&inline_title);
@@ -665,6 +680,7 @@ impl RowTop {
             host,
             maker,
             maker_shown: Cell::default(),
+            trail,
             pin,
             stale,
             inline_title,
@@ -957,7 +973,15 @@ struct AgentRow {
     ask: RowAsk,
     notice: gtk4::Label,
     view: RefCell<Option<AgentRowView>>,
-    mode: Cell<Option<SidebarAgentRows>>,
+    look: Cell<Option<RowLook>>,
+}
+
+/// How the settings picker asked rows to show: how much they say, and how they mark their running
+/// subagents.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct RowLook {
+    rows: SidebarAgentRows,
+    subagent_mark: SidebarSubagentMark,
 }
 
 impl AgentRow {
@@ -990,7 +1014,7 @@ impl AgentRow {
             ask,
             notice,
             view: RefCell::default(),
-            mode: Cell::default(),
+            look: Cell::default(),
         });
         row.connect(handler, panel);
         row
@@ -1057,15 +1081,15 @@ impl AgentRow {
         self.view.borrow().as_ref().map(|view| view.session.clone())
     }
 
-    /// Draws `view` as `mode` shows rows; a question's options open in `answers`.
+    /// Draws `view` as `look` shows rows; a question's options open in `answers`.
     fn show(
         &self,
         view: &AgentRowView,
-        mode: SidebarAgentRows,
+        look: RowLook,
         handler: &AgentsPanelHandler,
         answers: &Rc<AnswerMenu>,
     ) {
-        if self.mode.get() == Some(mode)
+        if self.look.get() == Some(look)
             && let Some(drawn) = self.view.borrow_mut().as_mut()
         {
             if drawn.elapsed != view.elapsed {
@@ -1091,12 +1115,26 @@ impl AgentRow {
             "stopped",
             view.state == AgentState::Done(Some(AgentTurnEnding::Aborted)),
         );
-        let lines = view.lines(mode);
-        self.mark.show(
+        let lines = view.lines(look.rows);
+        let marked = |chosen| {
+            view.subagents
+                .as_ref()
+                .filter(|_| look.subagent_mark == chosen)
+        };
+        self.mark.show_with_orbit(
             view.project.icon(),
             view.project.color(),
             view.context_percent,
+            marked(SidebarSubagentMark::Orbit).map(|subagents| {
+                (
+                    OrbitMarks::new(view.harness, subagents.count),
+                    subagents.summary.as_str(),
+                )
+            }),
         );
+        self.top
+            .trail
+            .show(view.harness, marked(SidebarSubagentMark::Trail));
         self.mark
             .widget()
             .set_valign(if lines.title == AgentRowTitle::Inline {
@@ -1130,7 +1168,7 @@ impl AgentRow {
             self.frame.settle();
         }
         self.view.replace(Some(view.clone()));
-        self.mode.set(Some(mode));
+        self.look.set(Some(look));
     }
 }
 

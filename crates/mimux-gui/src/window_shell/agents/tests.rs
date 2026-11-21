@@ -232,6 +232,27 @@ fn a_delegating_agent_counts_its_running_agents() {
 }
 
 #[test]
+fn a_working_agents_row_carries_its_running_subagents_for_its_mark() {
+    let subagents = |running: u32| {
+        let mut working = agent("atlas", AgentActivity::Working, 1);
+        working.live_subagents = running;
+        let view = panel(vec![working], Vec::new()).view(at(2), &UsageDisplayChoices::default());
+        let row = view.working[0].clone();
+        (row.activity, row.subagents)
+    };
+    let (activity, marked) = subagents(2);
+    assert_eq!(activity, "Thinking", "its own step stays on its line");
+    assert_eq!(
+        marked,
+        Some(AgentRowSubagents {
+            count: std::num::NonZeroU32::new(2).unwrap(),
+            summary: "2 agents running".to_owned(),
+        })
+    );
+    assert_eq!(subagents(0).1, None);
+}
+
+#[test]
 fn pins_keep_the_latest_that_fit() {
     let session = |index: usize| HostSession::from_key(&format!("s{index}")).unwrap();
     let mut panel = AgentsPanel::default();

@@ -13,7 +13,8 @@ use mimux_models::{
 use mimux_wire::usage_display::SidebarAgentRows;
 
 use super::{
-    AgentLinkedTask, AgentRowFreshness, AgentRowView, AgentState, AgentZone, elapsed_label,
+    AgentLinkedTask, AgentRowFreshness, AgentRowSubagents, AgentRowView, AgentState, AgentZone,
+    elapsed_label,
 };
 
 /// Where a row shows its title.
@@ -195,6 +196,7 @@ pub(super) fn live_row(hosted: HostedAgent<'_>, zone: AgentZone, now: AgentTime)
         freshness: AgentRowFreshness::Current,
         notice: None,
         project: ProjectAppearance::default(),
+        subagents: running_subagents(agent.live_subagents, subagent_types()),
     }
 }
 
@@ -280,6 +282,13 @@ pub(super) fn listing_row(
         },
         notice: None,
         project: ProjectAppearance::default(),
+        subagents: match thread.ended {
+            Some(_) => None,
+            None => running_subagents(
+                u32::try_from(thread.subagents.live().len()).unwrap_or(u32::MAX),
+                thread.subagents.live_types(),
+            ),
+        },
     })
 }
 
@@ -307,6 +316,18 @@ fn elapsed(state: AgentState, since: AgentTime, now: AgentTime) -> String {
 /// A closed row's time: how long ago it closed.
 pub(super) fn closed_elapsed(at: AgentTime, now: AgentTime) -> String {
     format!("{} ago", elapsed_label(AgentElapsed::between(at, now)))
+}
+
+/// The `count` subagents running for an agent, of `types`; `None` when none runs.
+fn running_subagents<'a>(
+    count: u32,
+    types: impl Iterator<Item = &'a AgentSubagentType>,
+) -> Option<AgentRowSubagents> {
+    let count = std::num::NonZeroU32::new(count)?;
+    Some(AgentRowSubagents {
+        count,
+        summary: delegating_line(count.get(), types),
+    })
 }
 
 /// Such as `2 agents running · general-purpose, Explore`: how many subagents work for a delegating

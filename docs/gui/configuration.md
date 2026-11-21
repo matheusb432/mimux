@@ -73,7 +73,7 @@ Ctrl+S saves; R reverts.
 Closing the picker reverts unsaved changes, and the preview of a picker that exits without reverting ends.
 Tab title applies immediately and has no draft: it is the server's shared tab title setting.
 
-Usage leads with Agent rows, Detailed or Compact, how much the Agents sidebar's rows show; it shows whether or not the server tracks any account.
+Usage leads with Agent rows, Detailed or Compact, how much the Agents sidebar's rows show, and Subagents, Orbiting sparks or Spark trail, how its rows [mark running subagents](agents.md#agents-panel); both show whether or not the server tracks any account.
 Once accounts are tracked, Sidebar usage follows, which picks whether the Agents sidebar shows each account's fuller window or its week with the 5-hour share beside it, as [Claude and Codex usage](agents.md#claude-and-codex-usage) describes.
 It then lists each Claude or Codex account the server tracks, with whether the pet's usage widget and the Agents sidebar show it now and whether it has a current sample.
 Arrow keys, Enter, or the row's ◀ and ▶ cycle its choice, an account's being [Show, Hide, or Only when current](../pet.md#usage-widget); each saves at once, whether or not the pet runs, without touching the other choices or the pet's other widget settings.

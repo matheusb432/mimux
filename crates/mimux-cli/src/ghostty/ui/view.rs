@@ -9,7 +9,7 @@ use mimux_models::{
 };
 use mimux_wire::{
     ghostty::{SessionEntry, State},
-    usage_display::{SidebarAgentRows, SidebarUsageWindows},
+    usage_display::{SidebarAgentRows, SidebarSubagentMark, SidebarUsageWindows},
 };
 use ratatui::{
     Frame,
@@ -1247,6 +1247,7 @@ impl Picker {
         frame.render_widget(Span::styled(usage_row_name(usage_row), name_style), name);
         let (maker, choice_label) = match usage_row {
             UsageRow::AgentRows(agent_rows) => ("", agent_rows.label()),
+            UsageRow::SubagentMark(mark) => ("", mark.label()),
             UsageRow::SidebarWindows(windows) => ("", windows.label()),
             UsageRow::Account(account) => {
                 (account.harness.agent_name(), account.visibility.label())
@@ -1272,6 +1273,9 @@ impl Picker {
         let status_line = match usage_row {
             UsageRow::AgentRows(agent_rows) => {
                 Line::styled(agent_rows_detail(*agent_rows), secondary_text(selected))
+            }
+            UsageRow::SubagentMark(mark) => {
+                Line::styled(subagent_mark_detail(*mark), secondary_text(selected))
             }
             UsageRow::SidebarWindows(windows) => {
                 Line::styled(sidebar_windows_detail(*windows), secondary_text(selected))
@@ -2133,6 +2137,7 @@ fn stack_label(names: &[String]) -> String {
 fn usage_row_name(row: &UsageRow) -> &str {
     match row {
         UsageRow::AgentRows(_) => "Agent rows",
+        UsageRow::SubagentMark(_) => "Subagents",
         UsageRow::SidebarWindows(_) => "Sidebar usage",
         UsageRow::Account(account) => account.name.as_ref(),
     }
@@ -2143,6 +2148,14 @@ const fn agent_rows_detail(agent_rows: SidebarAgentRows) -> &'static str {
     match agent_rows {
         SidebarAgentRows::Detailed => "step, task, context, and how it ended",
         SidebarAgentRows::Compact => "calm rows without details",
+    }
+}
+
+/// How each agent's row in the Agents sidebar marks its running subagents under `mark`.
+const fn subagent_mark_detail(mark: SidebarSubagentMark) -> &'static str {
+    match mark {
+        SidebarSubagentMark::Orbit => "sparks circle the project icon",
+        SidebarSubagentMark::Trail => "sparks follow the session's name",
     }
 }
 

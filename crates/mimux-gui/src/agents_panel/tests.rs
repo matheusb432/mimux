@@ -41,6 +41,7 @@ fn row(index: usize, zone: AgentZone) -> AgentRowView {
         working_directory: None,
         freshness: AgentRowFreshness::Current,
         notice: None,
+        subagents: None,
         project: ProjectAppearance::default(),
     }
 }

@@ -3,6 +3,9 @@
 //! tooltip; without a known share the icon stands alone. GTK strokes the ring's path at the
 //! display's own scale, so it stays sharp at any scale. The ring reaches past the icon's slot into
 //! the row's padding, so rows keep their height and the icon its place beside the first line.
+//! Around the ring, small marks of the agent's maker circle the icon, one for each running subagent
+//! up to five and the count at the icon's corner past them; they turn while the icon shows, at a
+//! [gentle rate](ORBIT_FRAME_INTERVAL), and hold still where GNOME turns animations off.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -11,6 +14,7 @@ use mimux_models::{ProjectColor, ProjectIcon};
 
 use super::{
     PROJECT_ICON_PX,
+    subagent_mark::{ORBIT_FRAME_INTERVAL, OrbitMarks},
     usage::{USAGE_CLASSES, usage_class},
 };
 use crate::project_icon::ProjectIconImage;
@@ -19,6 +23,10 @@ use crate::project_icon::ProjectIconImage;
 const RING_GAP_PX: f32 = 1.0;
 const RING_STROKE_PX: f32 = 2.0;
 const RING_TRACK_ALPHA: f32 = 0.14;
+/// The gap between the ring's outer edge and the circling marks.
+const ORBIT_GAP_PX: f32 = 1.0;
+const ORBIT_MARK_PX: f32 = 6.0;
+const ORBIT_COUNT_FONT_PX: f64 = 8.0;
 
 /// How a ring shows a share of the context window.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,20 +75,46 @@ impl ContextRing {
     }
 
     pub(crate) fn show(&self, icon: &ProjectIcon, color: ProjectColor, percent: Option<u8>) {
+        self.show_with_orbit(icon, color, percent, None);
+    }
+
+    /// Shows the icon in its ring with `orbit`'s marks circling it, and their summary below the
+    /// share in its tooltip.
+    pub(super) fn show_with_orbit(
+        &self,
+        icon: &ProjectIcon,
+        color: ProjectColor,
+        percent: Option<u8>,
+        orbit: Option<(OrbitMarks, &str)>,
+    ) {
         self.icon.show(icon, color);
+        let imp = self.ring.imp();
         let share = RingShare::from_percent(percent);
-        if self.ring.imp().share.replace(share) == share {
-            return;
+        let share_changed = imp.share.replace(share) != share;
+        let marks = orbit.map(|(marks, _)| marks);
+        let orbit_changed = imp.orbit.replace(marks) != marks;
+        if share_changed {
+            for class in USAGE_CLASSES {
+                self.ring.remove_css_class(class);
+            }
+            if let Some(share) = share {
+                self.ring.add_css_class(share.class);
+            }
         }
-        for class in USAGE_CLASSES {
-            self.ring.remove_css_class(class);
-        }
-        if let Some(share) = share {
-            self.ring.add_css_class(share.class);
-        }
+        let tooltip: Vec<String> = share
+            .map(RingShare::tooltip)
+            .into_iter()
+            .chain(orbit.map(|(_, summary)| summary.to_owned()))
+            .collect();
+        let tooltip = tooltip.join("\n");
         self.ring
-            .set_tooltip_text(share.map(RingShare::tooltip).as_deref());
-        self.ring.queue_draw();
+            .set_tooltip_text(Some(tooltip.as_str()).filter(|tooltip| !tooltip.is_empty()));
+        if share_changed || orbit_changed {
+            self.ring.queue_draw();
+        }
+        if orbit_changed {
+            imp.follow_motion();
+        }
     }
 }
 
@@ -92,15 +126,25 @@ glib::wrapper! {
 }
 
 mod imp {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
-    use gtk4::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
+    use gtk4::{gdk, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
 
-    use super::{FRAC_PI_2, RING_GAP_PX, RING_STROKE_PX, RING_TRACK_ALPHA, RingShare, TAU};
+    use super::{
+        FRAC_PI_2, ORBIT_COUNT_FONT_PX, ORBIT_FRAME_INTERVAL, ORBIT_GAP_PX, ORBIT_MARK_PX,
+        OrbitMarks, RING_GAP_PX, RING_STROKE_PX, RING_TRACK_ALPHA, RingShare, TAU,
+    };
+    use crate::{
+        agents_panel::subagent_mark::orbit_phase,
+        harness_icon::{mark_color, snapshot_mark},
+    };
 
     #[derive(Default)]
     pub(super) struct RingedIcon {
         pub(super) share: Cell<Option<RingShare>>,
+        pub(super) orbit: Cell<Option<OrbitMarks>>,
+        /// Redraws the circling marks while they turn.
+        turning: RefCell<Option<glib::SourceId>>,
     }
 
     #[glib::object_subclass]
@@ -116,6 +160,7 @@ mod imp {
 
     impl ObjectImpl for RingedIcon {
         fn dispose(&self) {
+            self.stop_turning();
             while let Some(child) = self.obj().first_child() {
                 child.unparent();
             }
@@ -128,10 +173,108 @@ mod imp {
                 self.snapshot_ring(snapshot, share);
             }
             self.parent_snapshot(snapshot);
+            if let Some(orbit) = self.orbit.get() {
+                self.snapshot_orbit(snapshot, orbit);
+            }
+        }
+
+        fn map(&self) {
+            self.parent_map();
+            self.follow_motion();
+        }
+
+        fn unmap(&self) {
+            self.stop_turning();
+            self.parent_unmap();
         }
     }
 
     impl RingedIcon {
+        /// Turns the circling marks while there are any, the icon shows, and GNOME animates;
+        /// otherwise they hold still.
+        pub(super) fn follow_motion(&self) {
+            let ring = self.obj();
+            let turns = self.orbit.get().is_some()
+                && ring.is_mapped()
+                && ring.settings().is_gtk_enable_animations();
+            if !turns {
+                self.stop_turning();
+                return;
+            }
+            if self.turning.borrow().is_some() {
+                return;
+            }
+            let ring = ring.downgrade();
+            let source = glib::timeout_add_local(ORBIT_FRAME_INTERVAL, move || redraw_orbit(&ring));
+            self.turning.replace(Some(source));
+        }
+
+        fn stop_turning(&self) {
+            if let Some(source) = self.turning.take() {
+                source.remove();
+            }
+        }
+
+        /// The marks circling the ring, each spinning about its center, and their count at the
+        /// icon's corner past the marks.
+        fn snapshot_orbit(&self, snapshot: &gtk4::Snapshot, orbit: OrbitMarks) {
+            let ring = self.obj();
+            // Widget sizes are whole pixels, well within f32.
+            #[allow(clippy::cast_precision_loss)]
+            let (width, height) = (ring.width() as f32, ring.height() as f32);
+            let radius = width.min(height) / 2.0
+                + RING_GAP_PX
+                + RING_STROKE_PX
+                + ORBIT_GAP_PX
+                + ORBIT_MARK_PX / 2.0;
+            let phase = if self.turning.borrow().is_some() {
+                orbit_phase(glib::monotonic_time())
+            } else {
+                0.0
+            };
+            let text = ring.color();
+            let half = ORBIT_MARK_PX / 2.0;
+            let bounds = graphene::Rect::new(-half, -half, ORBIT_MARK_PX, ORBIT_MARK_PX);
+            for index in 0..orbit.shown {
+                let angle = orbit.angle(index, phase);
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(
+                    radius.mul_add(angle.cos(), width / 2.0),
+                    radius.mul_add(angle.sin(), height / 2.0),
+                ));
+                snapshot.rotate(OrbitMarks::spin_degrees(index, phase));
+                snapshot_mark(snapshot, orbit.harness, &bounds, &text);
+                snapshot.restore();
+            }
+            if let Some(count) = orbit.overflow {
+                let layout = ring.create_pango_layout(Some(&count.to_string()));
+                let mut font = layout
+                    .font_description()
+                    .unwrap_or_else(|| ring.pango_context().font_description().unwrap_or_default());
+                font.set_absolute_size(ORBIT_COUNT_FONT_PX * f64::from(pango::SCALE));
+                font.set_weight(pango::Weight::Bold);
+                layout.set_font_description(Some(&font));
+                let (_, logical) = layout.pixel_extents();
+                // Text extents are a few pixels, well within f32.
+                #[allow(clippy::cast_precision_loss)]
+                let (text_width, text_height) = (logical.width() as f32, logical.height() as f32);
+                let backing = graphene::Rect::new(
+                    width - text_width / 2.0 - 1.0,
+                    height - text_height / 2.0,
+                    text_width + 2.0,
+                    text_height,
+                );
+                snapshot
+                    .push_rounded_clip(&gsk::RoundedRect::from_rect(backing, text_height / 2.0));
+                snapshot.append_color(&gdk::RGBA::new(0.07, 0.07, 0.09, 0.85), &backing);
+                snapshot.pop();
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(backing.x() + 1.0, backing.y()));
+                snapshot.append_layout(&layout, &mark_color(orbit.harness).unwrap_or(text));
+                snapshot.restore();
+            }
+        }
+
         /// The track around the icon, and the arc over it in the widget's color.
         fn snapshot_ring(&self, snapshot: &gtk4::Snapshot, share: RingShare) {
             let ring = self.obj();
@@ -157,6 +300,21 @@ mod imp {
                 );
             }
         }
+    }
+
+    /// Redraws a turning orbit, unless its window is minimized or hidden and draws nothing anyway.
+    fn redraw_orbit(ring: &glib::WeakRef<super::RingedIcon>) -> glib::ControlFlow {
+        let Some(ring) = ring.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        let suspended = ring
+            .root()
+            .and_downcast::<gtk4::Window>()
+            .is_some_and(|window| window.is_suspended());
+        if !suspended {
+            ring.queue_draw();
+        }
+        glib::ControlFlow::Continue
     }
 
     /// The arc clockwise from the top over `fraction` of the circle.

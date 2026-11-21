@@ -12,8 +12,8 @@ use std::{
 use mimux_models::claude_usage::ClaudeAccountName;
 use mimux_wire::usage_display::{
     ACCOUNTS_SHOWN_FIELD, AGENT_ROWS_FIELD, AccountVisibility, AccountsShown, SHARED_FIELDS,
-    SIDEBAR_WINDOWS_FIELD, SidebarAgentRows, SidebarUsageWindows, UsageDisplayChoices,
-    decode_pet_usage_display_choices,
+    SIDEBAR_WINDOWS_FIELD, SUBAGENT_MARK_FIELD, SidebarAgentRows, SidebarSubagentMark,
+    SidebarUsageWindows, UsageDisplayChoices, decode_pet_usage_display_choices,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -108,6 +108,19 @@ pub fn save_agent_rows_in(
     update(state, |fields| {
         let saved = serde_json::to_value(agent_rows).map_err(SaveUsageWidgetError::Encode)?;
         fields.insert(AGENT_ROWS_FIELD.to_owned(), saved);
+        Ok(())
+    })
+}
+
+/// Saves how the Agents sidebar's rows mark their running subagents in `state`, keeping every
+/// other saved field, and returns the choices now saved.
+pub fn save_subagent_mark_in(
+    state: &PetStateDirectory,
+    subagent_mark: SidebarSubagentMark,
+) -> Result<UsageDisplayChoices, SaveUsageWidgetError> {
+    update(state, |fields| {
+        let saved = serde_json::to_value(subagent_mark).map_err(SaveUsageWidgetError::Encode)?;
+        fields.insert(SUBAGENT_MARK_FIELD.to_owned(), saved);
         Ok(())
     })
 }

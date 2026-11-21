@@ -1624,6 +1624,21 @@ button.agents-closed-toggle:hover {
   color: rgba(255, 255, 255, 0.55);
 }
 
+.agent-subagent-trail {
+  margin-left: -3px;
+}
+
+.agent-subagent-trail > image + image {
+  margin-left: 1px;
+}
+
+.agent-subagent-count {
+  margin-left: 2px;
+  font-size: 0.72em;
+  font-weight: 700;
+  color: #e08a6a;
+}
+
 .agent-stale {
   padding: 0 5px;
   border: 1px dashed rgba(255, 255, 255, 0.32);

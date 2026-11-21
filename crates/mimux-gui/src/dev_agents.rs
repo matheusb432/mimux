@@ -16,15 +16,15 @@ mod layout_check;
 mod window_frame;
 
 use std::{
-    cell::Cell, collections::VecDeque, panic::resume_unwind, path::PathBuf, process::ExitCode,
-    rc::Rc, time::Duration,
+    cell::Cell, collections::VecDeque, num::NonZeroU32, panic::resume_unwind, path::PathBuf,
+    process::ExitCode, rc::Rc, time::Duration,
 };
 
 use anyhow::Context as _;
 use gtk4::{glib, prelude::*};
 use mimux_gui::window_shell::agents::{
     AgentAnswerChoice, AgentAskView, AgentLinkedTask, AgentResumePromptView, AgentResumeStage,
-    AgentRowFreshness, AgentRowView, AgentState, AgentZone, AgentsPanelView,
+    AgentRowFreshness, AgentRowSubagents, AgentRowView, AgentState, AgentZone, AgentsPanelView,
     app_items::{AppItemKey, AppItemRowView, AppRevealFailure, NeedsYouRow},
     usage::UsageView,
 };
@@ -44,7 +44,9 @@ use mimux_models::{
     },
     ghostty::config::GhosttyConfig,
 };
-use mimux_wire::usage_display::{SidebarAgentRows, SidebarUsageWindows, UsageDisplayChoices};
+use mimux_wire::usage_display::{
+    SidebarAgentRows, SidebarSubagentMark, SidebarUsageWindows, UsageDisplayChoices,
+};
 
 use crate::{
     agents_panel::{AgentsPanel, AgentsPanelHandler},
@@ -104,6 +106,23 @@ struct FailingDraws {
     calls_expected: u32,
 }
 
+/// How a scene's rows mark their running subagents, as the settings picker's choices do.
+#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+pub(crate) enum DevSubagentMark {
+    #[default]
+    Orbit,
+    Trail,
+}
+
+impl DevSubagentMark {
+    const fn mark(self) -> SidebarSubagentMark {
+        match self {
+            Self::Orbit => SidebarSubagentMark::Orbit,
+            Self::Trail => SidebarSubagentMark::Trail,
+        }
+    }
+}
+
 pub(crate) fn run(arguments: &DevAgentsArguments) -> anyhow::Result<ExitCode> {
     if let Some(scene) = inbox_scene(arguments.scene) {
         return inbox::run(scene, arguments.width, arguments.output.clone());
@@ -115,7 +134,10 @@ pub(crate) fn run(arguments: &DevAgentsArguments) -> anyhow::Result<ExitCode> {
             arguments.glass_light,
         );
     }
-    let view = scene_view(arguments.scene).context("inventing the sidebar's agents")?;
+    let view = AgentsPanelView {
+        subagent_mark: arguments.subagent_mark.mark(),
+        ..scene_view(arguments.scene).context("inventing the sidebar's agents")?
+    };
     if let Some(shader) = glass_shader(arguments.scene) {
         anyhow::ensure!(
             !arguments.plain || arguments.shaders.is_empty(),
@@ -447,6 +469,7 @@ fn row(
         working_directory: None,
         freshness: AgentRowFreshness::Current,
         notice: None,
+        subagents: None,
         project: ProjectAppearance::with_inherited_color(
             ProjectIcon::try_new(icon.to_owned())?,
             ProjectColor::from_rgb(red, green, blue),
@@ -691,6 +714,10 @@ fn calm_working() -> anyhow::Result<Vec<AgentRowView>> {
             pinned: true,
             context_percent: Some(42),
             activity: "Bash: cargo nextest run -p billing".to_owned(),
+            subagents: Some(AgentRowSubagents {
+                count: NonZeroU32::MIN,
+                summary: "1 agent running · Explore".to_owned(),
+            }),
             task: Some(AgentLinkedTask {
                 id: AgentTaskId::try_new("ATL-0096".to_owned())?,
                 title: None,
@@ -699,7 +726,11 @@ fn calm_working() -> anyhow::Result<Vec<AgentRowView>> {
         },
         AgentRowView {
             context_percent: Some(72),
-            activity: "2 agents running · general-purpose, Explore".to_owned(),
+            activity: "7 agents running · general-purpose, Explore".to_owned(),
+            subagents: Some(AgentRowSubagents {
+                count: NonZeroU32::new(7).context("seven runs")?,
+                summary: "7 agents running · general-purpose, Explore".to_owned(),
+            }),
             task: Some(AgentLinkedTask {
                 id: AgentTaskId::try_new("QUI-0031".to_owned())?,
                 title: None,

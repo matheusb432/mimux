@@ -27,11 +27,14 @@ pub const ACCOUNTS_SHOWN_FIELD: &str = "accounts_shown";
 pub const SIDEBAR_WINDOWS_FIELD: &str = "sidebar_windows";
 /// The saved field holding [`SidebarAgentRows`].
 pub const AGENT_ROWS_FIELD: &str = "agent_rows";
+/// The saved field holding [`SidebarSubagentMark`].
+pub const SUBAGENT_MARK_FIELD: &str = "subagent_mark";
 /// The saved fields every surface shares, which a writer replacing its own fields keeps.
-pub const SHARED_FIELDS: [&str; 3] = [
+pub const SHARED_FIELDS: [&str; 4] = [
     ACCOUNTS_SHOWN_FIELD,
     SIDEBAR_WINDOWS_FIELD,
     AGENT_ROWS_FIELD,
+    SUBAGENT_MARK_FIELD,
 ];
 
 /// The display choices native surfaces share through the pet's usage widget file.
@@ -40,6 +43,7 @@ pub struct UsageDisplayChoices {
     pub accounts_shown: AccountsShown,
     pub sidebar_windows: SidebarUsageWindows,
     pub agent_rows: SidebarAgentRows,
+    pub subagent_mark: SidebarSubagentMark,
 }
 
 impl UsageDisplayChoices {
@@ -51,6 +55,7 @@ impl UsageDisplayChoices {
             accounts_shown: saved_field(fields, ACCOUNTS_SHOWN_FIELD),
             sidebar_windows: saved_field(fields, SIDEBAR_WINDOWS_FIELD),
             agent_rows: saved_field(fields, AGENT_ROWS_FIELD),
+            subagent_mark: saved_field(fields, SUBAGENT_MARK_FIELD),
         }
     }
 }
@@ -104,6 +109,29 @@ impl SidebarAgentRows {
         match self {
             Self::Detailed => "Detailed",
             Self::Compact => "Compact",
+        }
+    }
+}
+
+/// How an agent's row in the Agents sidebar marks the subagents running for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarSubagentMark {
+    /// Small sparks circle the row's project icon, one for each subagent.
+    #[default]
+    Orbit,
+    /// Small sparks follow the session's name, one for each subagent.
+    Trail,
+}
+
+impl SidebarSubagentMark {
+    pub const ALL: [Self; 2] = [Self::Orbit, Self::Trail];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Orbit => "Orbiting sparks",
+            Self::Trail => "Spark trail",
         }
     }
 }

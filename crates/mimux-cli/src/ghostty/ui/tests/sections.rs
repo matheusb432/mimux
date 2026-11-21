@@ -203,6 +203,42 @@ fn ask_shows_the_configured_launcher_and_arrows_and_clicks_save_another() -> any
 }
 
 #[test]
+fn usage_lists_the_subagents_row_below_agent_rows_and_arrows_save_it() -> anyhow::Result<()> {
+    use mimux_client::local_server::usage_display;
+    use mimux_wire::usage_display::SidebarSubagentMark;
+
+    let home = tempfile::tempdir()?;
+    let mut picker = picker();
+    let (state, section) = usage::tests::section_in(&home);
+    picker.usage = section;
+    for _ in 0..2 {
+        let next = press(&mut picker, KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        picker.execute(next)?;
+    }
+    let usage = press(&mut picker, KeyCode::Char('4'), KeyModifiers::NONE).unwrap();
+    picker.execute(usage)?;
+    let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
+    picker.execute(down)?;
+    let orbit = row_text(&mut picker, 1);
+    for expected in ["Subagents", "Orbiting sparks", "circle the project icon"] {
+        assert!(orbit.contains(expected), "{orbit:?} lacks {expected:?}");
+    }
+
+    let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
+    picker.execute(right)?;
+
+    assert_eq!(
+        usage_display::read_choices(&state).subagent_mark,
+        SidebarSubagentMark::Trail
+    );
+    let trail = row_text(&mut picker, 1);
+    for expected in ["Spark trail", "follow the session's name"] {
+        assert!(trail.contains(expected), "{trail:?} lacks {expected:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_save_them()
 -> anyhow::Result<()> {
     use mimux_client::local_server::usage_display;
@@ -234,6 +270,9 @@ fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_s
         usage_display::read_choices(&state).agent_rows,
         SidebarAgentRows::Compact
     );
+    // Past the Subagents row, which its own test covers.
+    let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
+    picker.execute(down)?;
     picker
         .usage
         .follow(UsageFeed::Following(usage::tests::snapshot(&[(
@@ -246,7 +285,7 @@ fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_s
     let main = ClaudeAccountName::try_new("main".to_owned())?;
     let saved = || usage_display::read_accounts_shown(&state).visibility(&main);
 
-    let sidebar = row_text(&mut picker, 1);
+    let sidebar = row_text(&mut picker, 2);
     for expected in ["Sidebar usage", "Fuller window", "whichever is fuller"] {
         assert!(sidebar.contains(expected), "{sidebar:?} lacks {expected:?}");
     }
@@ -256,18 +295,18 @@ fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_s
         usage_display::read_choices(&state).sidebar_windows,
         SidebarUsageWindows::WeekWithFiveHour
     );
-    let week = row_text(&mut picker, 1);
+    let week = row_text(&mut picker, 2);
     assert!(week.contains("Week, 5h beside"), "{week:?}");
     let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
     picker.execute(down)?;
-    let shown = row_text(&mut picker, 2);
+    let shown = row_text(&mut picker, 3);
     for expected in ["main", "Claude", "Show", "shown · current"] {
         assert!(shown.contains(expected), "{shown:?} lacks {expected:?}");
     }
     let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
     picker.execute(right)?;
     assert_eq!(saved(), AccountVisibility::Hide);
-    let hidden = row_text(&mut picker, 2);
+    let hidden = row_text(&mut picker, 3);
     assert!(
         hidden.contains("Hide") && hidden.contains("hidden"),
         "{hidden:?}"
@@ -279,7 +318,7 @@ fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_s
             matches!(
                 target,
                 Target::Adjust {
-                    row: 2,
+                    row: 3,
                     forward: false
                 }
             )
@@ -290,8 +329,8 @@ fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_s
     picker.execute(left)?;
     assert_eq!(saved(), AccountVisibility::Show);
     assert!(picker.notice.is_none());
-    picker.selected_rows[Section::Usage.index()] = 4;
+    picker.selected_rows[Section::Usage.index()] = 5;
     picker.follow_usage_feed(UsageFeed::Following(usage::tests::snapshot(&[])));
-    assert_eq!(picker.selected_row(), 0);
+    assert_eq!(picker.selected_row(), 1);
     Ok(())
 }

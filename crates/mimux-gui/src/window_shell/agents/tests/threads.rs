@@ -213,6 +213,12 @@ fn a_listing_of_a_delegating_thread_from_a_host_not_connected_works_too() {
     assert_eq!(row.session.key(), "atlas:tide");
     assert_eq!(row.activity, "2 agents running · Explore");
     assert_eq!(row.state, AgentState::Working);
+    assert_eq!(
+        row.subagents
+            .as_ref()
+            .map(|subagents| subagents.count.get()),
+        Some(2)
+    );
 }
 
 #[test]

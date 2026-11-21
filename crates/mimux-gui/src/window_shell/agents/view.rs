@@ -157,6 +157,7 @@ impl AgentsPanel {
             notice: self.notice_for(&NoticeTarget::Panel, now),
             resume: self.resume_prompt(),
             agent_rows: usage_choices.agent_rows,
+            subagent_mark: usage_choices.subagent_mark,
         }
     }
 }
@@ -184,6 +185,8 @@ pub struct AgentsPanelView {
     pub resume: Option<AgentResumePromptView>,
     /// How much each agent's row shows, as the settings picker last saved it.
     pub agent_rows: mimux_wire::usage_display::SidebarAgentRows,
+    /// How each row marks its running subagents, as the settings picker last saved it.
+    pub subagent_mark: mimux_wire::usage_display::SidebarSubagentMark,
 }
 
 impl AgentsPanelView {
@@ -306,6 +309,16 @@ pub struct AgentRowView {
     /// The icon and color of the project that owns the session, as its tab draws them; the
     /// default appearance when no project does.
     pub project: ProjectAppearance,
+    /// The subagents running for the agent, which its row marks.
+    pub subagents: Option<AgentRowSubagents>,
+}
+
+/// The subagents still running for a row's agent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentRowSubagents {
+    pub count: std::num::NonZeroU32,
+    /// Such as `2 agents running · general-purpose, Explore`, which the mark's tooltip shows.
+    pub summary: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

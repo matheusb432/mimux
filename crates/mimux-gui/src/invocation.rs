@@ -193,6 +193,9 @@ pub(crate) struct DevAgentsArguments {
     /// window draws it.
     #[arg(long, value_enum)]
     pub tab_glow: Option<TabGlowPreset>,
+    /// How rows mark their running subagents.
+    #[arg(long, value_enum, default_value_t)]
+    pub subagent_mark: crate::dev_agents::DevSubagentMark,
     /// Where to write the picture.
     #[arg(long)]
     pub output: PathBuf,
