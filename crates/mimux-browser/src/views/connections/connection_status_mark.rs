@@ -2,10 +2,15 @@
 //! opens.
 
 use leptos::prelude::*;
-use leptos_i18n::{t_string, td_string};
+use leptos_i18n::{Locale as _, t_string, td_string};
 use mimux_i18n::{Locale, use_i18n};
+use mimux_models::connections::build_identity::BuildIdentity;
+use num_traits::ToPrimitive as _;
 
-use super::connection_status::{ConnectionStatus, ConnectionStatusTone, RetryOutcome};
+use super::{
+    connection_status::{ConnectionStatus, ConnectionStatusTone, RetryOutcome},
+    version_notice::{VersionMismatch, VersionRemedy},
+};
 use crate::shared::ui::{
     button::{Button, ButtonVariant},
     dialog::{DialogModal, DialogRoot},
@@ -53,6 +58,17 @@ pub(crate) struct ConnectionStatusActions {
     pub(crate) retry: Callback<()>,
     pub(crate) connections: Callback<()>,
     pub(crate) dismiss: Callback<()>,
+    /// Reloads onto the newer client the computer that served the app now serves.
+    pub(crate) update_app: Callback<()>,
+}
+
+/// Where an update of the app the user asked for stands; a successful one reloads the page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AppUpdate {
+    #[default]
+    Idle,
+    Updating,
+    Failed,
 }
 
 /// Explains `status` and offers what the user can do about it, with a retry whose pending state
@@ -66,6 +82,7 @@ pub(crate) fn ConnectionStatusDetails(
     /// The last check's failure, which a retry clears when it starts.
     #[prop(into)]
     error: Signal<Option<String>>,
+    #[prop(into)] app_update: Signal<AppUpdate>,
     actions: ConnectionStatusActions,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -99,9 +116,26 @@ pub(crate) fn ConnectionStatusDetails(
                             {t_string!(i18n, connections.status_saved_data_description)}
                         </p>
                     </Show>
+                    {move || {
+                        status
+                            .with(|status| match status {
+                                ConnectionStatus::DifferentVersion { computer, mismatch, .. } => {
+                                    Some(
+                                        view! {
+                                            <VersionComparison
+                                                computer=computer.clone()
+                                                mismatch=mismatch.clone()
+                                            />
+                                        },
+                                    )
+                                }
+                                _ => None,
+                            })
+                    }}
+                    <AppUpdateFailure status app_update />
                     <RetryOutcomeLine retry error />
                     <div class="connection-status-actions">
-                        <StatusActions status retry actions />
+                        <StatusActions status retry app_update actions />
                     </div>
                 </div>
             </DialogModal>
@@ -145,16 +179,116 @@ fn RetryOutcomeLine(retry: Signal<RetryOutcome>, error: Signal<Option<String>>) 
     }
 }
 
+/// The app's build beside the computer's, each by when its commit was made and the commit.
+#[component]
+fn VersionComparison(computer: String, mismatch: VersionMismatch) -> impl IntoView {
+    let i18n = use_i18n();
+    let computer_is_newer = mismatch.remedy.computer_is_newer();
+    let app_is_newer = mismatch.remedy == VersionRemedy::UpdateComputer;
+    view! {
+        <dl class="connection-versions" data-testid="connection-versions">
+            <VersionRow
+                name=t_string!(i18n, connections.version_this_app).to_owned()
+                identity=mismatch.app
+                newer=app_is_newer
+            />
+            <VersionRow name=computer identity=mismatch.computer newer=computer_is_newer />
+        </dl>
+    }
+}
+
+#[component]
+fn VersionRow(name: String, identity: Option<BuildIdentity>, newer: bool) -> impl IntoView {
+    let i18n = use_i18n();
+    let value = match identity {
+        Some(build) => {
+            let committed_at = committed_at_label(i18n.get_locale(), &build);
+            view! {
+                <time>{committed_at}</time>
+                " "
+                <code>{build.commit().to_string()}</code>
+            }
+            .into_any()
+        }
+        None => t_string!(i18n, connections.version_unknown).into_any(),
+    };
+    view! {
+        <div class="connection-version" data-newer=newer.to_string()>
+            <dt>{name}</dt>
+            <dd>{value}</dd>
+        </div>
+    }
+}
+
+/// When `build`'s commit was made, in the reader's time zone and `locale`'s format.
+fn committed_at_label(locale: Locale, build: &BuildIdentity) -> String {
+    let options = js_sys::Object::new();
+    for (option, value) in [("dateStyle", "medium"), ("timeStyle", "short")] {
+        let _ = js_sys::Reflect::set(
+            &options,
+            &wasm_bindgen::JsValue::from_str(option),
+            &wasm_bindgen::JsValue::from_str(value),
+        );
+    }
+    let committed_at_millis = build
+        .committed_at()
+        .as_millisecond()
+        .to_f64()
+        .unwrap_or_default();
+    js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(committed_at_millis))
+        .to_locale_string(locale.as_str(), &options)
+        .as_string()
+        .unwrap_or_default()
+}
+
+#[component]
+fn AppUpdateFailure(
+    status: Signal<ConnectionStatus>,
+    app_update: Signal<AppUpdate>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    move || {
+        if app_update.get() != AppUpdate::Failed {
+            return None;
+        }
+        status.with(|status| match status {
+            ConnectionStatus::DifferentVersion { computer, .. } => Some(view! {
+                <p role="alert" class="connection-error">
+                    {td_string!(
+                        i18n.get_locale(),
+                        connections.update_app_failed,
+                        computer = computer.as_str()
+                    )}
+                </p>
+            }),
+            _ => None,
+        })
+    }
+}
+
 #[component]
 fn StatusActions(
     status: Signal<ConnectionStatus>,
     retry: Signal<RetryOutcome>,
+    app_update: Signal<AppUpdate>,
     actions: ConnectionStatusActions,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let retrying = Signal::derive(move || retry.get().is_pending());
+    let updating = Signal::derive(move || app_update.get() == AppUpdate::Updating);
     move || {
         let connected = retry.get() == RetryOutcome::Connected;
+        let update_button = status.with(offers_app_update).then(|| {
+            view! {
+                <Button
+                    loading=updating
+                    on_click=actions.update_app
+                    test_id="connection-status-update-app"
+                >
+                    {t_string!(i18n, connections.update_app)}
+                </Button>
+            }
+        });
         let retry_button = (status.with(ConnectionStatus::offers_retry) && !connected).then(|| {
             view! {
                 <Button loading=retrying on_click=actions.retry test_id="connection-status-retry">
@@ -170,6 +304,7 @@ fn StatusActions(
             }
         });
         view! {
+            {update_button}
             {retry_button}
             {dismiss_button}
             <Button variant=ButtonVariant::Secondary on_click=actions.connections>
@@ -177,6 +312,20 @@ fn StatusActions(
             </Button>
         }
     }
+}
+
+/// Whether a reload starts the newer version, which the computer that served the app serves.
+const fn offers_app_update(status: &ConnectionStatus) -> bool {
+    matches!(
+        status,
+        ConnectionStatus::DifferentVersion {
+            mismatch: VersionMismatch {
+                remedy: VersionRemedy::ReloadApp,
+                ..
+            },
+            ..
+        }
+    )
 }
 
 const fn mark_tone(status: &ConnectionStatus) -> StatusMarkTone {
@@ -205,7 +354,7 @@ fn status_icon(status: &ConnectionStatus) -> icondata::Icon {
         ConnectionStatus::MovedFrom { .. } => icondata::LuArrowLeftRight,
         ConnectionStatus::NothingAnswers => icondata::LuWifiOff,
         ConnectionStatus::Unpaired => icondata::LuLink,
-        ConnectionStatus::DifferentVersion => icondata::LuTriangleAlert,
+        ConnectionStatus::DifferentVersion { .. } => icondata::LuTriangleAlert,
     }
 }
 
@@ -236,9 +385,23 @@ fn status_label(locale: Locale, status: &ConnectionStatus) -> String {
             td_string!(locale, connections.status_nothing_answers).to_owned()
         }
         ConnectionStatus::Unpaired => td_string!(locale, connections.status_unpaired).to_owned(),
-        ConnectionStatus::DifferentVersion => {
-            td_string!(locale, connections.status_different_version).to_owned()
-        }
+        ConnectionStatus::DifferentVersion {
+            computer, mismatch, ..
+        } => match mismatch.remedy {
+            VersionRemedy::ReloadApp | VersionRemedy::UpdateAppSource => td_string!(
+                locale,
+                connections.status_newer_version,
+                computer = computer.as_str()
+            ),
+            VersionRemedy::UpdateComputer => td_string!(
+                locale,
+                connections.status_older_version,
+                computer = computer.as_str()
+            ),
+            VersionRemedy::UpdateBoth => {
+                td_string!(locale, connections.status_different_version).to_owned()
+            }
+        },
     }
 }
 
@@ -286,8 +449,41 @@ fn status_description(locale: Locale, status: &ConnectionStatus) -> String {
             td_string!(locale, connections.status_nothing_answers_description).to_owned()
         }
         ConnectionStatus::Unpaired => td_string!(locale, connections.pair_notice).to_owned(),
-        ConnectionStatus::DifferentVersion => {
-            td_string!(locale, connections.different_version_notice).to_owned()
+        ConnectionStatus::DifferentVersion {
+            computer,
+            app_source,
+            mismatch,
+        } => {
+            let computer = computer.as_str();
+            match mismatch.remedy {
+                VersionRemedy::ReloadApp => {
+                    td_string!(
+                        locale,
+                        connections.newer_version_reload_notice,
+                        computer = computer
+                    )
+                }
+                VersionRemedy::UpdateAppSource => td_string!(
+                    locale,
+                    connections.newer_version_elsewhere_notice,
+                    computer = computer,
+                    source = app_source.as_str()
+                ),
+                VersionRemedy::UpdateComputer => {
+                    td_string!(
+                        locale,
+                        connections.older_version_notice,
+                        computer = computer
+                    )
+                }
+                VersionRemedy::UpdateBoth => {
+                    td_string!(
+                        locale,
+                        connections.different_version_notice,
+                        computer = computer
+                    )
+                }
+            }
         }
     }
 }

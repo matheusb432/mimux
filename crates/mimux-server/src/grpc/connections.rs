@@ -16,7 +16,7 @@ use mimux_infra::connections::{
 use mimux_models::connections::{
     ConnectionAuthentication, ConnectionAuthenticationAccess, ConnectionLabel, ConnectionOrigin,
     PairedDeviceId, PairingCredential, PairingGrant, TailscaleUnavailableReason, WorkspaceGateway,
-    client_start::ClientStart,
+    build_identity::BuildIdentity, client_start::ClientStart,
 };
 use mimux_wire::pb::{
     self, ErrorDetail, ErrorReason, connection_service_server::ConnectionService,
@@ -167,6 +167,10 @@ impl ConnectionService for ConnectionApi {
                 wire_contract: Some(mimux_wire::WIRE_CONTRACT.to_owned()),
                 upload_size_bytes_max: Some(
                     get_upload_file_constraints::execute(GetUploadFileConstraints).size_bytes_max,
+                ),
+                server_build: BuildIdentity::from_build_environment(
+                    option_env!("MIMUX_BUILD_COMMIT"),
+                    option_env!("MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS"),
                 ),
             }
             .into(),

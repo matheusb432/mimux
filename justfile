@@ -197,6 +197,11 @@ update *args:
         if [[ $argument == --force ]]; then box_arguments+=(--force); else cargo_arguments+=("$argument"); fi
     done
     build=target/install/release
+    # The server and the client it embeds report the commit they were built from, which orders
+    # them against another computer's build when their wire contracts differ.
+    MIMUX_BUILD_COMMIT=$(git rev-parse --short=8 HEAD)
+    MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=$(git log -1 --format=%ct)
+    export MIMUX_BUILD_COMMIT MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS
     if [[ -n ${LOOM_BOX_UPDATE_PREBUILT:-} ]]; then
         # Loom copied the other box's build of this commit here.
         :
@@ -360,6 +365,16 @@ e2e-tool-tabs:
     @just build
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin tool_tabs_check
+
+# Check the different-version notice in headless Chromium at phone size against a client and server built with a fixed build identity, writing screenshots under `.artifacts/version-notice-check/`.
+[group('quality')]
+e2e-version-notice:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export MIMUX_BUILD_COMMIT=7bdf1ff8 MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=1795244820
+    just build
+    PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    MIMUX_BROWSER=chromium MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin version_notice_check
 
 # Collect Nextest and doctest coverage, then remove the isolated coverage target.
 [group('quality')]

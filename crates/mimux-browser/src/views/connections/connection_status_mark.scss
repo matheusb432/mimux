@@ -58,6 +58,40 @@
     }
   }
 
+  // Two columns line the builds' dates up for comparison.
+  .connection-versions {
+    display: grid;
+    grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+    gap: ui.space(2) ui.space(3);
+    align-items: baseline;
+    margin: 0;
+    @include ui.type(sm);
+  }
+
+  .connection-version {
+    display: contents;
+
+    dt {
+      overflow-wrap: anywhere;
+      color: var(--dim);
+    }
+
+    dd {
+      margin: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      color: var(--dim);
+    }
+
+    &[data-newer="true"] dt {
+      font-weight: var(--font-weight-semibold);
+      color: var(--text);
+    }
+  }
+
   .connection-status-actions {
     display: flex;
     flex-wrap: wrap;

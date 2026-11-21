@@ -35,7 +35,7 @@ pub(super) fn WorkspaceBoxesCard() -> impl IntoView {
     view! {
         <WorkspaceBoxList
             rows
-            different_version=session.different_version
+            version_mismatch=session.version_mismatch
             on_check=Callback::new(move |()| reachability.check_every_box())
             on_use=Callback::new(move |origin| reachability.use_box(origin))
         />

@@ -1,6 +1,8 @@
 //! What the connection status says, decided from the pairing check, the boxes' reachability, and
 //! whether the app still shows saved data.
 
+use super::version_notice::VersionMismatch;
+
 /// Whether the box the app calls recognizes it, as its last pairing check showed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuthenticationState {
@@ -70,7 +72,13 @@ pub(crate) enum ConnectionStatus {
     /// No box answers, which points at the phone's network or Tailscale.
     NothingAnswers,
     Unpaired,
-    DifferentVersion,
+    /// `computer`, the box the app calls, was built from other protobuf definitions than the
+    /// app, which `app_source` served.
+    DifferentVersion {
+        computer: String,
+        app_source: String,
+        mismatch: VersionMismatch,
+    },
 }
 
 /// What the app knows about its connection at one moment.
@@ -79,10 +87,12 @@ pub(crate) struct ConnectionFacts<'a> {
     pub(crate) authentication: AuthenticationState,
     /// A pairing check is running.
     pub(crate) checking: bool,
-    pub(crate) different_version: bool,
+    pub(crate) version_mismatch: Option<&'a VersionMismatch>,
     pub(crate) showing_saved_data: bool,
     /// The box the app calls.
     pub(crate) gateway: &'a str,
+    /// The box that served the app.
+    pub(crate) app_source: &'a str,
     pub(crate) others: OtherBoxes,
     /// The box the app left because it stopped answering, while it still does not.
     pub(crate) left: Option<&'a str>,
@@ -104,14 +114,18 @@ impl ConnectionStatus {
                 | OtherBoxes::Checking
                 | OtherBoxes::Answering => Self::Reconnecting { gateway },
             },
-            AuthenticationState::Paired => match facts.left {
-                _ if facts.different_version => Self::DifferentVersion,
-                Some(off) => Self::MovedFrom {
+            AuthenticationState::Paired => match (facts.version_mismatch, facts.left) {
+                (Some(mismatch), _) => Self::DifferentVersion {
+                    computer: gateway,
+                    app_source: facts.app_source.to_owned(),
+                    mismatch: mismatch.clone(),
+                },
+                (None, Some(off)) => Self::MovedFrom {
                     off: off.to_owned(),
                     using: gateway,
                 },
-                None if facts.showing_saved_data => Self::Connecting { gateway },
-                None => Self::Hidden,
+                (None, None) if facts.showing_saved_data => Self::Connecting { gateway },
+                (None, None) => Self::Hidden,
             },
         }
     }
@@ -123,7 +137,7 @@ impl ConnectionStatus {
                 Some(ConnectionStatusTone::Progress)
             }
             Self::MovedFrom { .. } => Some(ConnectionStatusTone::Info),
-            Self::Unpaired | Self::DifferentVersion => Some(ConnectionStatusTone::Warning),
+            Self::Unpaired | Self::DifferentVersion { .. } => Some(ConnectionStatusTone::Warning),
             Self::NothingAnswers => Some(ConnectionStatusTone::Danger),
         }
     }
@@ -135,7 +149,7 @@ impl ConnectionStatus {
 
     /// Whether the user may put the status away until it changes, as news that asks nothing.
     pub(crate) const fn dismissible(&self) -> bool {
-        matches!(self, Self::MovedFrom { .. } | Self::DifferentVersion)
+        matches!(self, Self::MovedFrom { .. } | Self::DifferentVersion { .. })
     }
 
     /// Names the state for browser tests, independent of the displayed copy.
@@ -147,7 +161,7 @@ impl ConnectionStatus {
             Self::MovedFrom { .. } => "moved-from",
             Self::NothingAnswers => "nothing-answers",
             Self::Unpaired => "unpaired",
-            Self::DifferentVersion => "different-version",
+            Self::DifferentVersion { .. } => "different-version",
         }
     }
 }
@@ -207,9 +221,10 @@ mod tests {
         ConnectionFacts {
             authentication,
             checking: false,
-            different_version: false,
+            version_mismatch: None,
             showing_saved_data: false,
             gateway: "tower",
+            app_source: "tower",
             others,
             left: None,
         }
@@ -285,13 +300,18 @@ mod tests {
             .as_str(),
             "connecting"
         );
+        let mismatch = VersionMismatch::detect("old", Some("new"), None, None, false).unwrap();
         assert_eq!(
             ConnectionStatus::classify(ConnectionFacts {
-                different_version: true,
+                version_mismatch: Some(&mismatch),
                 left: Some("gus"),
                 ..paired
             }),
-            ConnectionStatus::DifferentVersion
+            ConnectionStatus::DifferentVersion {
+                computer: "tower".to_owned(),
+                app_source: "tower".to_owned(),
+                mismatch: mismatch.clone(),
+            }
         );
         assert_eq!(
             ConnectionStatus::classify(facts(AuthenticationState::Unpaired, OtherBoxes::Silent)),

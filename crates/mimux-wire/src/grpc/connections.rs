@@ -4,7 +4,7 @@ use mimux_models::{
         ConnectionAuthentication, ConnectionAuthenticationAccess, ConnectionLabel,
         ConnectionOrigin, HttpsConnectionOrigin, LanAccessIssue, LanStatus, PairedDeviceId,
         PairingCredential, PairingGrant, PairingState, TailscaleAccess, TailscaleUnavailable,
-        TailscaleUnavailableReason, WorkspaceGateway,
+        TailscaleUnavailableReason, WorkspaceGateway, build_identity::BuildIdentity,
     },
 };
 
@@ -99,6 +99,10 @@ impl From<ConnectionAuthentication> for pb::GetConnectionAuthenticationResponse 
             upload_size_bytes_max: authentication.upload_size_bytes_max,
             machine_name,
             workspace_peers,
+            server_build: authentication.server_build.map(|build| pb::BuildIdentity {
+                commit: build.commit().as_str().to_owned(),
+                committed_at_unix_seconds: build.committed_at().as_second(),
+            }),
         }
     }
 }
@@ -143,6 +147,11 @@ impl TryFrom<pb::GetConnectionAuthenticationResponse> for ConnectionAuthenticati
             access,
             wire_contract: Some(response.wire_contract).filter(|contract| !contract.is_empty()),
             upload_size_bytes_max: response.upload_size_bytes_max,
+            server_build: response
+                .server_build
+                .map(|build| BuildIdentity::parse(&build.commit, build.committed_at_unix_seconds))
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("authentication.server_build"))?,
         })
     }
 }
@@ -343,6 +352,7 @@ mod tests {
             },
             wire_contract: Some("contract".to_owned()),
             upload_size_bytes_max: Some(1024),
+            server_build: Some(BuildIdentity::parse("582a071f", 1_795_000_000).unwrap()),
         };
         let response = pb::GetConnectionAuthenticationResponse::from(authenticated.clone());
         assert_eq!(response.machine_name.as_deref(), Some("tower"));
@@ -365,6 +375,7 @@ mod tests {
                 },
                 wire_contract: None,
                 upload_size_bytes_max: None,
+                server_build: None,
             }
         );
 
@@ -388,6 +399,19 @@ mod tests {
         assert_eq!(
             ConnectionAuthentication::try_from(peer_without_https),
             Err(DecodeModelError::InvalidField("workspace_peers.origin"))
+        );
+        let build_without_commit = pb::GetConnectionAuthenticationResponse {
+            server_build: Some(pb::BuildIdentity {
+                commit: String::new(),
+                committed_at_unix_seconds: 1_795_000_000,
+            }),
+            ..response.clone()
+        };
+        assert_eq!(
+            ConnectionAuthentication::try_from(build_without_commit),
+            Err(DecodeModelError::InvalidField(
+                "authentication.server_build"
+            ))
         );
         let unauthenticated_with_machine = pb::GetConnectionAuthenticationResponse {
             authenticated: false,

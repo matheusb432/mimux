@@ -5,7 +5,10 @@ use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
 use mimux_models::connections::ConnectionOrigin;
 
-use super::workspace_boxes::{BoxReachability, WorkspaceBox};
+use super::{
+    version_notice::{VersionMismatch, VersionRemedy},
+    workspace_boxes::{BoxReachability, WorkspaceBox},
+};
 use crate::shared::ui::{
     button::{Button, ButtonSize, ButtonVariant},
     card::Card,
@@ -34,9 +37,9 @@ impl WorkspaceBoxRow {
 #[component]
 pub(crate) fn WorkspaceBoxList(
     #[prop(into)] rows: Signal<Vec<WorkspaceBoxRow>>,
-    /// The box in use runs another version than this app.
+    /// How the box in use differs from this app, while it runs another version.
     #[prop(into)]
-    different_version: Signal<bool>,
+    version_mismatch: Signal<Option<VersionMismatch>>,
     on_check: Callback<()>,
     on_use: Callback<ConnectionOrigin>,
 ) -> impl IntoView {
@@ -63,7 +66,7 @@ pub(crate) fn WorkspaceBoxList(
                             })
                         });
                         view! {
-                            <WorkspaceBoxEntry known=row.known current different_version on_use />
+                            <WorkspaceBoxEntry known=row.known current version_mismatch on_use />
                         }
                     }
                 />
@@ -86,7 +89,7 @@ pub(crate) fn WorkspaceBoxList(
 fn WorkspaceBoxEntry(
     known: WorkspaceBox,
     current: Signal<Option<WorkspaceBoxRow>>,
-    different_version: Signal<bool>,
+    version_mismatch: Signal<Option<VersionMismatch>>,
     on_use: Callback<ConnectionOrigin>,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -128,9 +131,19 @@ fn WorkspaceBoxEntry(
                 >
                     {state_label}
                 </p>
-                <Show when=move || in_use.get() && different_version.get()>
-                    <p class="connection-error">{t_string!(i18n, connections.different_version)}</p>
-                </Show>
+                {move || {
+                    let remedy = version_mismatch
+                        .with(|mismatch| mismatch.as_ref().map(|mismatch| mismatch.remedy))
+                        .filter(|_| in_use.get())?;
+                    let summary = match remedy {
+                        VersionRemedy::ReloadApp | VersionRemedy::UpdateAppSource => {
+                            t_string!(i18n, connections.newer_version)
+                        }
+                        VersionRemedy::UpdateComputer => t_string!(i18n, connections.older_version),
+                        VersionRemedy::UpdateBoth => t_string!(i18n, connections.different_version),
+                    };
+                    Some(view! { <p class="connection-error">{summary}</p> })
+                }}
                 <p class="connection-description">{known.origin.as_str().to_owned()}</p>
             </div>
             <Show when=move || can_use.get()>

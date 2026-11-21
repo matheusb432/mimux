@@ -23,6 +23,7 @@ mod pairing_address;
 mod pairing_code;
 mod remote_ssh_hosts;
 mod secure_access_setup;
+pub(crate) mod version_notice;
 pub(crate) mod workspace_boxes;
 mod workspace_boxes_card;
 pub(crate) mod workspace_boxes_list;

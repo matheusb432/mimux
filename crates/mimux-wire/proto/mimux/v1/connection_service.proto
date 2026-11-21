@@ -91,6 +91,16 @@ message GetConnectionAuthenticationResponse {
   // The other boxes of the serving machine's joined workspace, which serve the same workspace, so
   // a client may call any of them instead. Present for an authenticated caller only.
   repeated WorkspaceGateway workspace_peers = 6;
+  // The commit the server was built from; absent from builds that recorded none, such as
+  // development builds, and from servers that predate it.
+  optional BuildIdentity server_build = 7;
+}
+
+// The commit a build came from, which orders builds from one history.
+message BuildIdentity {
+  // An abbreviated or full commit hash.
+  string commit = 1;
+  int64 committed_at_unix_seconds = 2;
 }
 
 // A box that serves the caller's workspace.

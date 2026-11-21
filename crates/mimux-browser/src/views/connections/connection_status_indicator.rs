@@ -6,13 +6,13 @@ use leptos::{prelude::*, task::spawn_local};
 use leptos_router::{NavigateOptions, hooks::use_location};
 
 use super::{
-    authentication_gate::ConnectionSession,
+    authentication_gate::{ConnectionSession, reload_onto_served_client},
     connection_status::{
         AuthenticationState, ConnectionFacts, ConnectionStatus, ConnectionStatusTone, OtherBoxes,
         RetryOutcome,
     },
     connection_status_mark::{
-        ConnectionStatusActions, ConnectionStatusDetails, ConnectionStatusMark,
+        AppUpdate, ConnectionStatusActions, ConnectionStatusDetails, ConnectionStatusMark,
     },
     gateway::Gateway,
     gateway_monitor::GatewayReachabilityStatus,
@@ -52,7 +52,16 @@ pub(crate) fn provide_connection_status() -> impl IntoView {
     let open = RwSignal::new(false);
     let retry = retry_outcome(session, reachability);
     close_after_reconnecting(retry, open);
-    let actions = status_actions(session, reachability, status, dismissed, open, retry);
+    let app_update = RwSignal::new(AppUpdate::Idle);
+    let actions = status_actions(
+        session,
+        reachability,
+        status,
+        dismissed,
+        open,
+        retry,
+        app_update,
+    );
     let on_open = Callback::new(move |()| {
         if !retry.get_untracked().is_pending() {
             retry.set(RetryOutcome::Idle);
@@ -72,6 +81,7 @@ pub(crate) fn provide_connection_status() -> impl IntoView {
             showing_saved_data
             retry
             error=session.error
+            app_update
             actions
         />
     }
@@ -89,12 +99,15 @@ fn classified_status(
             .left
             .get()
             .map(|origin| gateway.name_of(&origin));
+        let version_mismatch = session.version_mismatch.get();
+        let app_source = gateway.name_of(&gateway.page());
         ConnectionStatus::classify(ConnectionFacts {
             authentication: session.state.get(),
             checking: session.checking.get(),
-            different_version: session.different_version.get(),
+            version_mismatch: version_mismatch.as_ref(),
             showing_saved_data: showing_saved_data.get(),
             gateway: &name,
+            app_source: &app_source,
             others: reachability.others.get(),
             left: left.as_deref(),
         })
@@ -170,6 +183,7 @@ fn status_actions(
     dismissed: RwSignal<Option<ConnectionStatus>>,
     open: RwSignal<bool>,
     retry: RwSignal<RetryOutcome>,
+    app_update: RwSignal<AppUpdate>,
 ) -> ConnectionStatusActions {
     let navigate = use_guarded_navigate();
     ConnectionStatusActions {
@@ -185,6 +199,17 @@ fn status_actions(
         dismiss: Callback::new(move |()| {
             dismissed.set(Some(status.get_untracked()));
             open.set(false);
+        }),
+        update_app: Callback::new(move |()| {
+            if app_update.get_untracked() == AppUpdate::Updating {
+                return;
+            }
+            app_update.set(AppUpdate::Updating);
+            spawn_local(async move {
+                if !reload_onto_served_client().await {
+                    app_update.try_set(AppUpdate::Failed);
+                }
+            });
         }),
     }
 }

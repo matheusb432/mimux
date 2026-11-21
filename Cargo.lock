@@ -6865,6 +6865,7 @@ dependencies = [
  "mimux-wire",
  "parking_lot",
  "playwright-rs",
+ "prost",
  "serde",
  "serde_json",
  "tempfile",

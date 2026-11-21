@@ -11,8 +11,8 @@ use mimux_models::{
     connections::{
         ConnectionAuthentication, ConnectionAuthenticationAccess, ConnectionCredential,
         ConnectionLabel, ConnectionOrigin, PAIRING_URL_FRAGMENT_PARAMETER, PairedDeviceId,
-        PairingCredential, PairingGrant, WorkspaceGateway, client_start::PageRestartReason,
-        parse_pairing_url,
+        PairingCredential, PairingGrant, WorkspaceGateway, build_identity::BuildIdentity,
+        client_start::PageRestartReason, parse_pairing_url,
     },
 };
 use mimux_ui_contracts::test_ids;
@@ -26,7 +26,9 @@ use super::{
     gateway_choice::BOX_CHECK_TIMEOUT_MS,
     gateway_monitor::follow_gateway_reachability,
     page_start::{record_page_restart, report_page_start},
-    pair_device, workspace_boxes,
+    pair_device,
+    version_notice::{self, VersionMismatch},
+    workspace_boxes,
 };
 use crate::{
     shared::{
@@ -77,8 +79,9 @@ struct PairingEntry {
 pub(crate) struct ConnectionSession {
     pub state: RwSignal<AuthenticationState>,
     pub device_id: RwSignal<Option<PairedDeviceId>>,
-    /// The box the app calls was built from other protobuf definitions than this client.
-    pub different_version: Signal<bool>,
+    /// How the box the app calls differs from this client, while it was built from other
+    /// protobuf definitions.
+    pub version_mismatch: Signal<Option<VersionMismatch>>,
     pub initial_grant: RwSignal<Option<PairingGrant>>,
     pub refresh: RwSignal<u32>,
     /// A pairing check is running.
@@ -167,10 +170,21 @@ fn remember_pairing(paired: bool) {
 
 type CheckedAuthentication = (u32, Result<AuthenticationCheck, RequestError>);
 
-fn reports_other_contract(authentication: LocalResource<CheckedAuthentication>) -> Signal<bool> {
+fn version_mismatch(
+    authentication: LocalResource<CheckedAuthentication>,
+    gateway: Gateway,
+) -> Signal<Option<VersionMismatch>> {
+    let app = version_notice::app_build();
     Signal::derive(move || {
-        authentication.with(|checked| {
-            matches!(checked, Some((_, Ok(check))) if check.server_contract != mimux_wire::WIRE_CONTRACT)
+        authentication.with(|checked| match checked {
+            Some((_, Ok(check))) => VersionMismatch::detect(
+                mimux_wire::WIRE_CONTRACT,
+                check.server_contract.as_deref(),
+                app.clone(),
+                check.server_build.clone(),
+                check.origin == gateway.page(),
+            ),
+            Some((_, Err(_))) | None => None,
         })
     })
 }
@@ -186,7 +200,9 @@ fn reload_for_checked_contract(
     let (Some(window), Ok(check)) = (web_sys::window(), result) else {
         return;
     };
-    let server_contract = check.server_contract.clone();
+    let Some(server_contract) = check.server_contract.clone() else {
+        return;
+    };
     let storage = window.session_storage().ok().flatten();
     let reloaded_for = storage
         .as_ref()
@@ -220,6 +236,19 @@ fn reload_for_checked_contract(
             reloading.set(false);
         }
     });
+}
+
+/// Reloads onto the client the page's box serves once the service worker holds it, as the user
+/// asked; false when the worker could not fetch it in time or the reload did not start.
+pub(crate) async fn reload_onto_served_client() -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    if !reload_reaches_new_client(app_shell::cache_newest().await) {
+        return false;
+    }
+    record_page_restart(PageRestartReason::ServerContractChanged);
+    window.location().reload().is_ok()
 }
 
 /// Reports how this page started once its server recognizes the pairing, from within the gate.
@@ -329,7 +358,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     let session = ConnectionSession {
         state,
         device_id,
-        different_version: reports_other_contract(authentication),
+        version_mismatch: version_mismatch(authentication, gateway),
         initial_grant,
         refresh,
         checking: Signal::derive(move || checked_generation.get() != Some(refresh.get())),
@@ -492,7 +521,9 @@ struct AuthenticationCheck {
     /// The box that answered.
     origin: ConnectionOrigin,
     device_id: Option<PairedDeviceId>,
-    server_contract: String,
+    /// Absent from servers that predate reporting it.
+    server_contract: Option<String>,
+    server_build: Option<BuildIdentity>,
     upload_size_bytes_max: Option<u64>,
     machine: Option<MachineName>,
     peers: Vec<WorkspaceGateway>,
@@ -513,11 +544,13 @@ async fn authenticate(
             access,
             wire_contract,
             upload_size_bytes_max,
+            server_build,
         } = authentication;
         let mut check = AuthenticationCheck {
             origin,
             device_id: None,
-            server_contract: wire_contract.unwrap_or_default(),
+            server_contract: wire_contract,
+            server_build,
             upload_size_bytes_max,
             machine: None,
             peers: Vec::new(),
