@@ -21,8 +21,8 @@ pub(super) fn row(row: &TaskPickerNewTaskRow) -> gtk4::Box {
         .css_classes(["palette-row", "task-picker-row", "task-picker-new"])
         .build();
     set_class(&widget, "blocked", row.project.is_none());
-    // The mark column stays empty, so the plus lines up with the tasks' IDs.
-    widget.append(&label("●", &["task-picker-mark"]));
+    // The ring's column stays empty, so the plus lines up with the tasks' IDs.
+    widget.append(&label("", &["task-picker-mark"]));
     let plus = label("+", &["task-picker-id", "task-picker-new-plus"]);
     plus.set_width_chars(ID_COLUMN_CHARS);
     plus.set_xalign(0.0);

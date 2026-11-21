@@ -7,7 +7,7 @@ use mimux_models::{
     },
     task_tracker::{
         TrackedTask, TrackedTaskBody, TrackedTaskBoxName, TrackedTaskClaim, TrackedTaskClaimAgent,
-        TrackedTaskDraft, TrackedTaskListing, TrackedTaskTier, TrackedTaskTitle,
+        TrackedTaskDraft, TrackedTaskGroup, TrackedTaskListing, TrackedTaskTier, TrackedTaskTitle,
     },
 };
 
@@ -95,6 +95,7 @@ impl From<&TrackedTask> for pb::TrackedTask {
             }),
             body: task.body.as_str().to_owned(),
             body_cut: task.body.is_cut(),
+            group: task.group.as_ref().map(ToString::to_string),
         }
     }
 }
@@ -138,6 +139,11 @@ impl TryFrom<pb::TrackedTask> for TrackedTask {
                     })
                 })
                 .transpose()?,
+            group: task
+                .group
+                .map(TrackedTaskGroup::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("group"))?,
             body: TrackedTaskBody::try_new(task.body, task.body_cut)
                 .map_err(|_| DecodeModelError::InvalidField("body"))?,
         })
@@ -340,6 +346,7 @@ mod tests {
                     agent: TrackedTaskClaimAgent::try_new("claude".to_owned()).unwrap(),
                     box_name: None,
                 }),
+                group: Some(TrackedTaskGroup::try_new("charts/axes".to_owned()).unwrap()),
                 body: TrackedTaskBody::try_new("Plan".to_owned(), true).unwrap(),
             }],
             skipped_task_count: 2,

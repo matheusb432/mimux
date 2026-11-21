@@ -154,7 +154,7 @@ task-picker output='.artifacts/task-picker' *args:
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     scenes='status=0
-    for scene in default options failed narrow small new-title new-shorthand new-outside new-marked new-added new-failed; do
+    for scene in default options marked marked-group failed narrow small new-title new-shorthand new-outside new-marked new-added new-failed; do
       "$1" dev-task-picker --scene "$scene" --output "$2/$scene.png" "${@:3}" || status=1
       echo "$2/$scene.png"
     done

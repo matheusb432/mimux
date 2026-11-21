@@ -16,6 +16,7 @@ mod dispatch;
 mod listing;
 mod new_task;
 mod options;
+mod related;
 mod view;
 
 use std::collections::HashSet;
@@ -45,11 +46,12 @@ pub use self::{
         TaskPickerDraftRequest,
     },
     options::{TaskPickerChoices, TaskPickerRecents, TaskPickerState},
+    related::TaskPickerRelation,
     view::{
         TaskPickerChip, TaskPickerCommandLine, TaskPickerDraftedTask, TaskPickerFetchState,
-        TaskPickerInput, TaskPickerNewTaskPreview, TaskPickerNewTaskRow, TaskPickerPreview,
-        TaskPickerRow, TaskPickerSnippetChip, TaskPickerTaskPreview, TaskPickerTaskRow,
-        TaskPickerView,
+        TaskPickerInput, TaskPickerMarkedTask, TaskPickerMarks, TaskPickerNewTaskPreview,
+        TaskPickerNewTaskRow, TaskPickerPreview, TaskPickerRow, TaskPickerSnippetChip,
+        TaskPickerTaskPreview, TaskPickerTaskRow, TaskPickerView,
     },
 };
 use super::{ShellEvent, WindowShell, palette::Notice};
@@ -133,6 +135,13 @@ pub enum TaskPickerCommand {
     /// Marks the highlighted task for a dispatch of several tasks, or unmarks it, then highlights
     /// the next task.
     ToggleMark,
+    /// Marks a listed task or unmarks it, wherever the list shows it or whether the search hides
+    /// it, leaving the highlight.
+    ToggleMarkOf(AgentTaskId),
+    /// Marks the highlighted task with the tasks `relation` relates to it, up to a session's
+    /// limit, leaving out tasks an agent runs and other projects' tasks; while the highlighted
+    /// task is marked, or nothing more can be marked, unmarks them all instead.
+    MarkRelated(TaskPickerRelation),
     /// Turns on or off the snippet at this index of [`TaskPickerView::snippets`].
     ToggleSnippet(usize),
     CycleAgent {
@@ -344,6 +353,16 @@ impl TaskPicker {
             TaskPickerCommand::Last => self.highlight(context, usize::MAX),
             TaskPickerCommand::Highlight(index) => self.highlight(context, index),
             TaskPickerCommand::ToggleMark => self.toggle_mark(context),
+            TaskPickerCommand::ToggleMarkOf(id) => {
+                let listed = self
+                    .listing
+                    .as_ref()
+                    .is_some_and(|listing| listing.tasks.iter().any(|task| task.id == id));
+                if listed {
+                    self.toggle_mark_of(id);
+                }
+            }
+            TaskPickerCommand::MarkRelated(relation) => self.mark_related(relation, context),
             TaskPickerCommand::ToggleSnippet(index) => self.toggle_snippet(index),
             TaskPickerCommand::CycleAgent { forward } => self.cycle_agent(forward),
             TaskPickerCommand::CycleEffort { forward } => self.cycle_effort(forward),
@@ -483,27 +502,28 @@ impl TaskPicker {
             match entries.at(index) {
                 Some(Highlight::Task(id)) => (id, next),
                 Some(Highlight::NewTask) => {
-                    self.notice = Some(Notice::Hint(
-                        "The new task is not in pwf yet; Enter adds it and starts it with the \
-                         marked tasks."
-                            .to_owned(),
-                    ));
+                    self.notice = Some(new_task_unmarkable());
                     return;
                 }
                 None => return,
             }
         };
+        if self.toggle_mark_of(id) && next.is_some() {
+            self.highlighted = next;
+        }
+    }
+
+    /// Marks `id` or unmarks it; returns false when a refusal leaves it as it was.
+    fn toggle_mark_of(&mut self, id: AgentTaskId) -> bool {
         if let Some(position) = self.marks.iter().position(|marked| *marked == id) {
             self.marks.remove(position);
         } else if let Some(refusal) = self.mark_refusal(&id) {
             self.notice = Some(Notice::Hint(refusal));
-            return;
+            return false;
         } else {
             self.marks.push(id);
         }
-        if next.is_some() {
-            self.highlighted = next;
-        }
+        true
     }
 
     /// Why `id` cannot join the marks: a session takes a bounded number of one project's tasks.
@@ -522,6 +542,52 @@ impl TaskPicker {
         }
         (self.marks.len() >= SESSION_TASKS_MAX)
             .then(|| format!("A session takes at most {SESSION_TASKS_MAX} tasks."))
+    }
+
+    fn mark_related(&mut self, relation: TaskPickerRelation, context: &TaskPickerContext<'_>) {
+        let anchor = match self.highlighted_entry(context) {
+            Some(Highlight::Task(id)) => id,
+            Some(Highlight::NewTask) => {
+                self.notice = Some(new_task_unmarkable());
+                return;
+            }
+            None => return,
+        };
+        let Some(listing) = &self.listing else {
+            return;
+        };
+        let Some(anchor_task) = listing.tasks.iter().find(|task| task.id == anchor) else {
+            return;
+        };
+        let related = match RelatedMarks::new(listing, anchor_task, relation) {
+            Ok(related) => related,
+            Err(unrelated) => {
+                self.notice = Some(Notice::Hint(match unrelated {
+                    related::Unrelated::NoGroup => format!("{anchor} is in no pwf group."),
+                    related::Unrelated::NoChain => {
+                        format!("{anchor} waits on no listed task, and no listed task waits on it.")
+                    }
+                }));
+                return;
+            }
+        };
+        let unmarked: Vec<AgentTaskId> = related
+            .markable
+            .iter()
+            .filter(|id| !self.marks.contains(id))
+            .cloned()
+            .collect();
+        if self.marks.contains(&anchor) || unmarked.is_empty() {
+            self.marks.retain(|marked| !related.tasks.contains(marked));
+            return;
+        }
+        if let Some(refusal) = self.mark_refusal(&anchor) {
+            self.notice = Some(Notice::Hint(refusal));
+            return;
+        }
+        let room = SESSION_TASKS_MAX.saturating_sub(self.marks.len());
+        self.marks.extend(within_room(unmarked, room, &anchor));
+        self.notice = related.left_out_notice(&self.marks);
     }
 
     fn toggle_snippet(&mut self, index: usize) {
@@ -671,6 +737,132 @@ impl TaskPicker {
             )),
         };
     }
+}
+
+/// A task's related tasks, as marking them sees them.
+struct RelatedMarks {
+    /// Such as `group docs`.
+    subject: String,
+    /// Those of the task's project, blockers first.
+    tasks: Vec<AgentTaskId>,
+    /// Those of `tasks` no agent runs.
+    markable: Vec<AgentTaskId>,
+    running: Vec<AgentTaskId>,
+    other_projects: Vec<AgentTaskId>,
+}
+
+impl RelatedMarks {
+    /// The tasks `relation` relates to `anchor` among `listing`'s.
+    fn new(
+        listing: &TrackedTaskListing,
+        anchor: &TrackedTask,
+        relation: TaskPickerRelation,
+    ) -> Result<Self, related::Unrelated> {
+        let related = related::related(listing, anchor, relation)?;
+        let ids = |tasks: &[&TrackedTask]| -> Vec<AgentTaskId> {
+            tasks.iter().map(|task| task.id.clone()).collect()
+        };
+        let (running, markable): (Vec<&TrackedTask>, Vec<&TrackedTask>) =
+            related.tasks.iter().partition(|task| task.claim.is_some());
+        Ok(Self {
+            subject: match (relation, &anchor.group) {
+                (TaskPickerRelation::Group, Some(group)) => format!("group {group}"),
+                (TaskPickerRelation::Group, None) | (TaskPickerRelation::BlockerChain, _) => {
+                    format!("{}'s blocker chain", anchor.id)
+                }
+            },
+            tasks: ids(&related.tasks),
+            markable: ids(&markable),
+            running: ids(&running),
+            other_projects: ids(&related.other_projects),
+        })
+    }
+
+    /// Says which related tasks `marks` leaves out and why; `None` when it holds them all.
+    fn left_out_notice(&self, marks: &[AgentTaskId]) -> Option<Notice> {
+        let unmarked = |ids: &[AgentTaskId]| -> Vec<AgentTaskId> {
+            ids.iter()
+                .filter(|id| !marks.contains(id))
+                .cloned()
+                .collect()
+        };
+        let running = unmarked(&self.running);
+        let over_limit = !unmarked(&self.markable).is_empty();
+        let mut reasons = Vec::new();
+        if !running.is_empty() {
+            reasons.push(format!("an agent runs {}", ids_list(&running)));
+        }
+        if !self.other_projects.is_empty() {
+            let verb = if self.other_projects.len() == 1 {
+                "is"
+            } else {
+                "are"
+            };
+            reasons.push(format!(
+                "{} {verb} another project's",
+                ids_list(&self.other_projects)
+            ));
+        }
+        if over_limit {
+            reasons.push(format!("a session takes at most {SESSION_TASKS_MAX} tasks"));
+        }
+        let total = self.tasks.len() + self.other_projects.len();
+        let marked = self.tasks.iter().filter(|id| marks.contains(id)).count();
+        (!reasons.is_empty()).then(|| {
+            Notice::Hint(format!(
+                "Marked {marked} of the {total} tasks in {}: {}.",
+                self.subject,
+                clauses_list(&reasons)
+            ))
+        })
+    }
+}
+
+/// The first `room` of `unmarked` in their order, keeping `anchor` among them in place of the
+/// last when it would not fit.
+fn within_room(
+    mut unmarked: Vec<AgentTaskId>,
+    room: usize,
+    anchor: &AgentTaskId,
+) -> Vec<AgentTaskId> {
+    if unmarked.len() <= room {
+        return unmarked;
+    }
+    let anchor_left_out = unmarked.iter().skip(room).any(|id| id == anchor);
+    unmarked.truncate(room);
+    if anchor_left_out && unmarked.pop().is_some() {
+        unmarked.push(anchor.clone());
+    }
+    unmarked
+}
+
+/// Such as `a, and b`, which keeps clauses apart where `a and b` would run them together.
+fn clauses_list(clauses: &[String]) -> String {
+    match clauses {
+        [rest @ .., last] if !rest.is_empty() => format!("{}, and {last}", rest.join(", ")),
+        _ => clauses.concat(),
+    }
+}
+
+fn ids_list(ids: &[AgentTaskId]) -> String {
+    words_list(&ids.iter().map(ToString::to_string).collect::<Vec<_>>())
+}
+
+/// Such as `a, b, and c`.
+fn words_list(words: &[String]) -> String {
+    match words {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+fn new_task_unmarkable() -> Notice {
+    Notice::Hint(
+        "The new task is not in pwf yet; Enter adds it and starts it with the marked tasks."
+            .to_owned(),
+    )
 }
 
 fn options_pending() -> Notice {

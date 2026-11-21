@@ -5,7 +5,9 @@ use gtk4::gdk;
 
 use crate::{
     key_classes::main_key,
-    window_shell::task_picker::{TaskPickerCommand, TaskPickerField, TaskPickerTab},
+    window_shell::task_picker::{
+        TaskPickerCommand, TaskPickerField, TaskPickerRelation, TaskPickerTab,
+    },
 };
 
 /// What a key pressed while the picker shows does.
@@ -80,9 +82,9 @@ pub fn task_picker_command(
     })
 }
 
-/// Alt with a letter changes an option or focuses a field, with a digit toggles a snippet, and
-/// with Enter adds the search text as a task without starting it; Shift cycles the agent and
-/// effort backward.
+/// Alt with a letter changes an option, focuses a field, or marks the highlighted task's group or
+/// blocker chain, with a digit toggles a snippet, and with Enter adds the search text as a task
+/// without starting it; Shift cycles the agent and effort backward.
 fn alt_command(key: gdk::Key, shift: bool) -> Option<TaskPickerCommand> {
     Some(match main_key(key) {
         gdk::Key::Return if !shift => TaskPickerCommand::AddNewTask,
@@ -91,6 +93,12 @@ fn alt_command(key: gdk::Key, shift: bool) -> Option<TaskPickerCommand> {
         gdk::Key::m | gdk::Key::M if !shift => TaskPickerCommand::Focus(TaskPickerField::Model),
         gdk::Key::p | gdk::Key::P if !shift => TaskPickerCommand::Focus(TaskPickerField::Prompt),
         gdk::Key::r | gdk::Key::R if !shift => TaskPickerCommand::ResetOptions,
+        gdk::Key::g | gdk::Key::G if !shift => {
+            TaskPickerCommand::MarkRelated(TaskPickerRelation::Group)
+        }
+        gdk::Key::b | gdk::Key::B if !shift => {
+            TaskPickerCommand::MarkRelated(TaskPickerRelation::BlockerChain)
+        }
         _ if !shift => {
             let digit = key.to_unicode()?.to_digit(10)?;
             let position = usize::try_from(digit.checked_sub(1)?).ok()?;
@@ -198,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn alt_chords_choose_options_and_fields_add_the_search_and_shift_cycles_backward() {
+    fn alt_chords_choose_options_fields_and_related_marks_and_shift_cycles_backward() {
         assert_commands(&[
             (
                 gdk::Key::_1,
@@ -261,6 +269,20 @@ mod tests {
                 ALT,
                 PROMPT,
                 Some(TaskPickerCommand::ResetOptions),
+            ),
+            (
+                gdk::Key::g,
+                ALT,
+                SEARCH,
+                Some(TaskPickerCommand::MarkRelated(TaskPickerRelation::Group)),
+            ),
+            (
+                gdk::Key::b,
+                ALT,
+                MODEL,
+                Some(TaskPickerCommand::MarkRelated(
+                    TaskPickerRelation::BlockerChain,
+                )),
             ),
             (gdk::Key::r, ALT.union(CONTROL), SEARCH, None),
             (gdk::Key::a, gdk::ModifierType::SUPER_MASK, SEARCH, None),

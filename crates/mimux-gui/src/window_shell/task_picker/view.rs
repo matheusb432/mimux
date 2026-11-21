@@ -5,13 +5,14 @@ use std::fmt::Display;
 
 use mimux_models::{
     agents::AgentTaskId,
-    task_session::{AgentModelName, AgentPrompt, TaskSessionSnippetId},
+    task_session::{AgentModelName, AgentPrompt, SESSION_TASKS_MAX, TaskSessionSnippetId},
     task_tracker::TrackedTaskTier,
 };
 
 use super::{
     Highlight, TaskPicker, TaskPickerContext, TaskPickerField, TaskPickerProject,
-    dispatch::field_value, listing,
+    dispatch::field_value,
+    listing::{self, Entries},
 };
 use crate::window_shell::palette::{FooterHint, Highlighted, Notice};
 
@@ -35,6 +36,7 @@ pub struct TaskPickerView {
     pub model: TaskPickerInput,
     pub prompt: TaskPickerInput,
     pub command_line: TaskPickerCommandLine,
+    pub marks: TaskPickerMarks,
     pub hints: Vec<FooterHint>,
     pub notice: Option<Notice>,
     pub fetch: TaskPickerFetchState,
@@ -84,6 +86,22 @@ pub struct TaskPickerTaskRow {
     pub highlighted: bool,
 }
 
+/// The tasks marked for one session, and how many a session takes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskPickerMarks {
+    /// In marking order, which the command keeps.
+    pub tasks: Vec<TaskPickerMarkedTask>,
+    pub tasks_max: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskPickerMarkedTask {
+    pub task: AgentTaskId,
+    pub title: String,
+    /// Whether the search shows its row.
+    pub listed: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskPickerNewTaskRow {
     /// The title pwf drafted from the search text once it has, or else the search text.
@@ -107,6 +125,8 @@ pub struct TaskPickerTaskPreview {
     pub priority: Option<TrackedTaskTier>,
     /// Such as `2026-11-11`.
     pub created_on: String,
+    /// The pwf group's path, such as `docs/api`; `None` for an ungrouped task.
+    pub group: Option<String>,
     pub running: Option<String>,
     pub waiting_on: Vec<AgentTaskId>,
     /// Markdown.
@@ -238,6 +258,7 @@ impl TaskPicker {
             model: input(&self.model, AgentModelName::try_new),
             prompt: input(&self.prompt, AgentPrompt::try_new),
             command_line,
+            marks: self.marks_view(&entries),
             hints: hints(
                 self.focus,
                 self.can_add_new_task(context),
@@ -255,6 +276,28 @@ impl TaskPicker {
                 .map(|listing| listing.skipped_task_count)
                 .filter(|count| *count > 0),
             pending: self.running.is_some(),
+        }
+    }
+
+    fn marks_view(&self, entries: &Entries<'_>) -> TaskPickerMarks {
+        let title = |id: &AgentTaskId| {
+            self.listing
+                .iter()
+                .flat_map(|listing| &listing.tasks)
+                .find(|task| task.id == *id)
+                .map_or_else(String::new, |task| task.title.to_string())
+        };
+        TaskPickerMarks {
+            tasks: self
+                .marks
+                .iter()
+                .map(|id| TaskPickerMarkedTask {
+                    task: id.clone(),
+                    title: title(id),
+                    listed: entries.tasks.iter().any(|entry| entry.task.id == *id),
+                })
+                .collect(),
+            tasks_max: SESSION_TASKS_MAX,
         }
     }
 

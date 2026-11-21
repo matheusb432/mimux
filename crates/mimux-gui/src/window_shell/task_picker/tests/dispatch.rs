@@ -89,6 +89,48 @@ fn marks_stop_at_pwfs_session_limit_and_the_new_task_row_says_so() {
 }
 
 #[test]
+fn the_marks_keep_the_tasks_a_search_hides_and_toggle_any_task_in_place() {
+    let mut fixture = Fixture::new();
+    fixture.open_loaded();
+    fixture.run(TaskPickerCommand::ToggleMark);
+    fixture.run(TaskPickerCommand::ToggleMark);
+    fixture.search("duplicate");
+
+    let marks = fixture.view().marks;
+    assert_eq!(marks.tasks_max, SESSION_TASKS_MAX);
+    assert_eq!(
+        marks
+            .tasks
+            .iter()
+            .map(|marked| (marked.task.as_ref(), marked.title.as_str(), marked.listed))
+            .collect::<Vec<_>>(),
+        [
+            ("ALP-0012", "merge duplicate rows", true),
+            ("ALP-0010", "draft the export format", false)
+        ]
+    );
+
+    fixture.run(TaskPickerCommand::ToggleMarkOf(id("ALP-0010")));
+    assert_eq!(fixture.command_line(), ready("pwf session ALP-0012 -y"));
+    fixture.run(TaskPickerCommand::ToggleMarkOf(id("BET-0003")));
+    assert_eq!(
+        fixture.notice(),
+        Some(Notice::Hint(
+            "Marks stay within one project: the marked tasks are ALP's, and BET-0003 is BET's."
+                .to_owned()
+        ))
+    );
+    fixture.run(TaskPickerCommand::ToggleMarkOf(id("ALP-0012")));
+    fixture.run(TaskPickerCommand::ToggleMarkOf(id("BET-0003")));
+    assert_eq!(fixture.command_line(), ready("pwf session BET-0003 -y"));
+    assert_eq!(
+        fixture.highlighted(),
+        "ALP-0012",
+        "toggling a mark leaves the highlight"
+    );
+}
+
+#[test]
 fn each_enter_names_where_its_command_runs() {
     let mut fixture = Fixture::new();
     fixture.open_loaded();

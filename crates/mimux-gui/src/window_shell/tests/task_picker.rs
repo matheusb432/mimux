@@ -41,6 +41,7 @@ fn only_the_session_window_opens_the_task_picker_which_runs_commands_through_the
         created_on: "2026-11-01".parse().unwrap(),
         blocked_by: Vec::new(),
         claim: None,
+        group: None,
         body: TrackedTaskBody::from_text(String::new()),
     };
     let options = TaskSessionOptions {

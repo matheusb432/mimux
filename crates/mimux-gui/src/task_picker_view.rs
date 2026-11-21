@@ -1,6 +1,7 @@
 //! The task picker over the session window's stage, after the MUX-0378 sketch: the palette's
-//! card, wider, with the search field, the tasks beside the highlighted task's preview, the
-//! option chips and the model and prompt fields, the command Enter runs, and the keys that act.
+//! card, wider, with the search field, [the marked tasks](marks), the tasks beside the highlighted
+//! task's preview, the option chips and the model and prompt fields, the command Enter runs, and
+//! the keys that act.
 //! Like the palette's, the card is smoked glass whose [glass](StageCardGlass) the window blurs
 //! while only the terminal lies beneath it.
 //!
@@ -10,6 +11,7 @@
 //! shorter window shrinks, and a narrow card gives up the preview so the list keeps its room.
 //! [The New task row](new_task) draws the task the search text adds.
 
+mod marks;
 mod new_task;
 
 use std::{cell::RefCell, rc::Rc};
@@ -72,12 +74,12 @@ pub(crate) struct TaskPickerOverlay {
     model: TextField,
     prompt: TextField,
     command_line: gtk4::Label,
+    marks: marks::MarksStrip,
     notice: CardNotice,
     footer: HintFooter,
     handler: TaskPickerHandler,
     shown: RefCell<Option<TaskPickerView>>,
 }
-
 /// A labeled text field the picker holds, with its error.
 struct TextField {
     frame: gtk4::Box,
@@ -102,6 +104,7 @@ struct PreviewPane {
 
 impl TaskPickerOverlay {
     pub(crate) fn new(handler: TaskPickerHandler) -> Rc<Self> {
+        let marks = marks::MarksStrip::new();
         let edited = |field| {
             let handler = Rc::clone(&handler);
             move |text| handler(TaskPickerCommand::SetText { field, text })
@@ -154,6 +157,7 @@ impl TaskPickerOverlay {
         let footer = HintFooter::new("palette-footer", CARD_HINT_SPACING_PX);
         let card = card(&[
             search_entry(search.widget(), &spinner).upcast(),
+            marks.widget().clone().upcast(),
             body.upcast(),
             options_row(&chips, &model).upcast(),
             field_row(&[("prompt", &prompt)]).upcast(),
@@ -175,6 +179,7 @@ impl TaskPickerOverlay {
             model,
             prompt,
             command_line,
+            marks,
             notice,
             footer,
             handler,
@@ -261,6 +266,13 @@ impl TaskPickerOverlay {
         {
             self.rebuild_rows(&view.rows);
         }
+        if previous.as_ref().map(|shown| &shown.marks) != Some(&view.marks) {
+            self.marks.show(self, &view.marks);
+        }
+        // With no task to mark, the strip's hint has nothing to point at.
+        self.marks
+            .widget()
+            .set_visible(!view.marks.tasks.is_empty() || view.empty.is_none());
         self.rows.select(view.highlighted);
         self.split.set_visible(view.empty.is_none());
         self.empty
@@ -353,7 +365,7 @@ impl TaskPickerOverlay {
 
     fn row(self: &Rc<Self>, index: usize, row: &TaskPickerRow) -> gtk4::Box {
         let widget = match row {
-            TaskPickerRow::Task(row) => task_row(row),
+            TaskPickerRow::Task(row) => task_row(row, &marks::ring(self, index, row)),
             TaskPickerRow::NewTask(row) => new_task::row(row),
         };
         let click = gtk4::GestureClick::new();
@@ -585,6 +597,9 @@ impl PreviewPane {
         if let Some(priority) = preview.priority {
             meta.push(format!("priority {}", priority.as_str()));
         }
+        if let Some(group) = &preview.group {
+            meta.push(format!("group {group}"));
+        }
         meta.push(format!("created {}", preview.created_on));
         self.meta.set_label(&meta.join(" · "));
         let mut status: Vec<String> = Vec::new();
@@ -791,20 +806,14 @@ fn chip_button(content: &gtk4::Box, tooltip: Option<&str>) -> gtk4::Button {
 }
 
 /// A listed task's row: its mark, ID, title, badges, and tiers.
-fn task_row(row: &TaskPickerTaskRow) -> gtk4::Box {
+fn task_row(row: &TaskPickerTaskRow, ring: &gtk4::Label) -> gtk4::Box {
     let widget = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(8)
         .css_classes(["palette-row", "task-picker-row"])
         .build();
     set_class(&widget, "marked", row.marked);
-    widget.append(
-        &gtk4::Label::builder()
-            .label("●")
-            .tooltip_text("Marked; Tab unmarks it")
-            .css_classes(["task-picker-mark"])
-            .build(),
-    );
+    widget.append(ring);
     widget.append(
         &gtk4::Label::builder()
             .use_markup(true)

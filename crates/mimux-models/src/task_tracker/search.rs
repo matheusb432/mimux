@@ -191,6 +191,7 @@ mod tests {
             created_on: jiff::civil::date(2026, 11, 1),
             blocked_by: Vec::new(),
             claim: None,
+            group: None,
             body: TrackedTaskBody::from_text(String::new()),
         }
     }

@@ -13,8 +13,8 @@ use mimux_models::{
     },
     task_tracker::{
         TrackedTask, TrackedTaskBody, TrackedTaskBoxName, TrackedTaskClaim, TrackedTaskClaimAgent,
-        TrackedTaskDraft, TrackedTaskListing, TrackedTaskRequestId, TrackedTaskShorthand,
-        TrackedTaskTier, TrackedTaskTitle,
+        TrackedTaskDraft, TrackedTaskGroup, TrackedTaskListing, TrackedTaskRequestId,
+        TrackedTaskShorthand, TrackedTaskTier, TrackedTaskTitle,
     },
 };
 use pwf_models::{
@@ -255,6 +255,11 @@ fn listed_task(task: pb::ListedTask) -> anyhow::Result<TrackedTask> {
                 })
             })
             .transpose()?,
+        group: task
+            .group
+            .as_deref()
+            .map(|group| TrackedTaskGroup::from_text(group).context("its group is blank"))
+            .transpose()?,
         body: TrackedTaskBody::from_text(task.body),
     })
 }
@@ -268,6 +273,8 @@ fn added_task(task: pb::Task) -> anyhow::Result<TrackedTask> {
         created_on: created_on(task.created_at.as_deref())?,
         blocked_by: blockers(task.blocked_by)?,
         claim: None,
+        // pwf's task carries no group; the listing that follows an add names it.
+        group: None,
         body: TrackedTaskBody::from_text(task.body),
     })
 }

@@ -13,6 +13,8 @@ pub mod search;
 pub const TRACKED_TASK_BODY_BYTES_MAX: usize = 64 * 1024;
 const TRACKED_TASK_TITLE_CHARS_MAX: usize = 256;
 const TRACKED_TASK_CLAIM_NAME_CHARS_MAX: usize = 64;
+/// Holds pwf's deepest group path, eight names of up to 59 characters with their separators.
+const TRACKED_TASK_GROUP_CHARS_MAX: usize = 480;
 /// Holds many times the shorthand typed before a dispatch while staying under the 64 KiB one
 /// request to pwf's server carries and the 128 KiB Linux passes in one command argument.
 const TRACKED_TASK_SHORTHAND_BYTES_MAX: usize = 32 * 1024;
@@ -40,6 +42,8 @@ pub struct TrackedTask {
     pub blocked_by: Vec<AgentTaskId>,
     /// The agent running the task now; `None` when no agent claims it.
     pub claim: Option<TrackedTaskClaim>,
+    /// The pwf group the task is in; `None` for an ungrouped task.
+    pub group: Option<TrackedTaskGroup>,
     pub body: TrackedTaskBody,
 }
 
@@ -50,6 +54,27 @@ bounded_text!(
     TRACKED_TASK_TITLE_CHARS_MAX,
     "task titles are empty, unprintable, or too long"
 );
+
+bounded_text!(
+    /// A pwf group's path, root first, such as `docs/api`, unique within its project.
+    TrackedTaskGroup,
+    TrackedTaskGroupError,
+    TRACKED_TASK_GROUP_CHARS_MAX,
+    "group paths are empty, unprintable, or too long"
+);
+
+impl TrackedTaskGroup {
+    const SEPARATOR: char = '/';
+
+    /// Whether `other` is this group or one nested within it.
+    #[must_use]
+    pub fn contains(&self, other: &Self) -> bool {
+        other
+            .0
+            .strip_prefix(self.0.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(Self::SEPARATOR))
+    }
+}
 
 /// An effort or priority tier, as pwf grades both.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -285,6 +310,18 @@ mod tests {
             TrackedTaskShorthand::try_new("fix\0it".to_owned()),
             Err(TrackedTaskShorthandError::NulCharacter)
         );
+    }
+
+    #[test]
+    fn a_group_contains_itself_and_its_nested_groups_only() {
+        let group = |path: &str| TrackedTaskGroup::try_new(path.to_owned()).unwrap();
+        let docs = group("docs");
+        assert!(docs.contains(&group("docs")));
+        assert!(docs.contains(&group("docs/api")));
+        assert!(docs.contains(&group("docs/api/v2")));
+        assert!(!docs.contains(&group("docs_site")));
+        assert!(!docs.contains(&group("site/docs")));
+        assert!(!group("docs/api").contains(&docs));
     }
 
     #[test]

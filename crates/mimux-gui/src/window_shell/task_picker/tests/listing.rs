@@ -50,6 +50,7 @@ fn rows_and_the_preview_show_claims_listed_blockers_and_the_body() {
             effort: Some(TrackedTaskTier::Medium),
             priority: Some(TrackedTaskTier::High),
             created_on: "2026-11-02".to_owned(),
+            group: Some("export".to_owned()),
             running: Some("claude on desk".to_owned()),
             waiting_on: Vec::new(),
             body: "# merge duplicate rows".to_owned(),

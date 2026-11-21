@@ -123,6 +123,7 @@ pub(super) fn preview(task: &TrackedTask, active: &HashSet<&AgentTaskId>) -> Tas
         effort: task.effort,
         priority: task.priority,
         created_on: task.created_on.to_string(),
+        group: task.group.as_ref().map(ToString::to_string),
         running: task.claim.as_ref().map(running),
         waiting_on: waiting_on(task, active),
         body: task.body.as_str().to_owned(),

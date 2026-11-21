@@ -4,7 +4,7 @@ use mimux_models::{
     task_session::{AgentAccountName, TaskSessionAgent, TaskSessionDefaults, TaskSessionSnippet},
     task_tracker::{
         TrackedTask, TrackedTaskBody, TrackedTaskBoxName, TrackedTaskClaim, TrackedTaskClaimAgent,
-        TrackedTaskShorthand, TrackedTaskTier, TrackedTaskTitle,
+        TrackedTaskGroup, TrackedTaskShorthand, TrackedTaskTier, TrackedTaskTitle,
     },
 };
 
@@ -15,6 +15,7 @@ mod dispatch;
 mod listing;
 mod new_task;
 mod options;
+mod related;
 
 fn id(raw: &str) -> AgentTaskId {
     AgentTaskId::try_new(raw.to_owned()).unwrap()
@@ -41,17 +42,23 @@ fn task(raw_id: &str, title: &str, created_on: &str) -> TrackedTask {
         created_on: created_on.parse().unwrap(),
         blocked_by: Vec::new(),
         claim: None,
+        group: None,
         body: TrackedTaskBody::from_text(format!("# {title}")),
     }
 }
 
 /// `ALP`, `BET`, and `GAM` are mimux projects; `ZED` is not. `GAM-0001` waits on `BET-0003` and
-/// on the done `GAM-0000`, which pwf no longer lists.
+/// on the done `GAM-0000`, which pwf no longer lists. Both `ALP` tasks and `BET-0003` are in
+/// their projects' `export` groups.
 fn listing() -> TrackedTaskListing {
     TrackedTaskListing {
         tasks: vec![
-            task("ALP-0010", "draft the export format", "2026-10-01"),
+            grouped(
+                task("ALP-0010", "draft the export format", "2026-10-01"),
+                "export",
+            ),
             TrackedTask {
+                group: Some(group("export")),
                 effort: Some(TrackedTaskTier::Medium),
                 priority: Some(TrackedTaskTier::High),
                 claim: Some(TrackedTaskClaim {
@@ -60,7 +67,7 @@ fn listing() -> TrackedTaskListing {
                 }),
                 ..task("ALP-0012", "merge duplicate rows", "2026-11-02")
             },
-            task("BET-0003", "archive totals", "2026-11-05"),
+            grouped(task("BET-0003", "archive totals", "2026-11-05"), "export"),
             task("BET-0004", "archive export", "2026-11-05"),
             TrackedTask {
                 blocked_by: vec![id("BET-0003"), id("GAM-0000")],
@@ -69,6 +76,17 @@ fn listing() -> TrackedTaskListing {
             task("ZED-0002", "orphan task", "2026-09-01"),
         ],
         skipped_task_count: 0,
+    }
+}
+
+fn group(path: &str) -> TrackedTaskGroup {
+    TrackedTaskGroup::try_new(path.to_owned()).unwrap()
+}
+
+fn grouped(task: TrackedTask, path: &str) -> TrackedTask {
+    TrackedTask {
+        group: Some(group(path)),
+        ..task
     }
 }
 

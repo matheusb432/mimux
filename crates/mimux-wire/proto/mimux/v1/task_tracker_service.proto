@@ -64,6 +64,8 @@ message TrackedTask {
   string body = 8;
   // Whether the task's body goes on past `body`.
   bool body_cut = 9;
+  // The pwf group's path, root first, such as `docs/api`; absent for an ungrouped task.
+  optional string group = 10;
 }
 
 enum TrackedTaskTier {

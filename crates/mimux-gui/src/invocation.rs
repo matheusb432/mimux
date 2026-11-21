@@ -166,6 +166,10 @@ pub(crate) enum DevTaskPickerScene {
     NewAdded,
     /// After Ctrl+Enter on the shorthand, whose add got no answer from pwf.
     NewFailed,
+    /// Two tasks marked, then a search that hides both.
+    Marked,
+    /// Alt+G on a task whose pwf group holds a task an agent runs, which stays unmarked.
+    MarkedGroup,
 }
 
 #[derive(Debug, Args)]

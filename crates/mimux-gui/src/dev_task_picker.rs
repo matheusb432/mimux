@@ -20,7 +20,7 @@ use mimux_gui::{
         tabs::SessionTab,
         task_picker::{
             TaskPickerAddFailure, TaskPickerCommand, TaskPickerFetched, TaskPickerField,
-            TaskPickerReply, TaskPickerRequest, TaskPickerTab, TaskPickerView,
+            TaskPickerRelation, TaskPickerReply, TaskPickerRequest, TaskPickerTab, TaskPickerView,
         },
     },
 };
@@ -35,7 +35,7 @@ use mimux_models::{
     },
     task_tracker::{
         TrackedTask, TrackedTaskBody, TrackedTaskBoxName, TrackedTaskClaim, TrackedTaskClaimAgent,
-        TrackedTaskDraft, TrackedTaskListing, TrackedTaskTier, TrackedTaskTitle,
+        TrackedTaskDraft, TrackedTaskGroup, TrackedTaskListing, TrackedTaskTier, TrackedTaskTitle,
     },
 };
 use mimux_terminal_engine::{CellPixelSize, EngineOptions, GridSize, Padding, SurfaceLayout};
@@ -80,7 +80,9 @@ pub(crate) fn run(arguments: &DevTaskPickerArguments) -> anyhow::Result<ExitCode
         | DevTaskPickerScene::NewOutside
         | DevTaskPickerScene::NewMarked
         | DevTaskPickerScene::NewAdded
-        | DevTaskPickerScene::NewFailed => WINDOW_SIZE_PX,
+        | DevTaskPickerScene::NewFailed
+        | DevTaskPickerScene::Marked
+        | DevTaskPickerScene::MarkedGroup => WINDOW_SIZE_PX,
     };
     let window = InventedWindow {
         size,
@@ -177,6 +179,12 @@ pub(crate) fn picker_view(scene: DevTaskPickerScene) -> anyhow::Result<TaskPicke
         if let Some(new_scene) = NewTaskScene::of(scene) {
             return new_task_view(shell, requests, &new_scene);
         }
+        if matches!(
+            scene,
+            DevTaskPickerScene::Marked | DevTaskPickerScene::MarkedGroup
+        ) {
+            show_invented_tab(shell, false)?;
+        }
         anyhow::ensure!(shell.open_task_picker(), "the shell offers no task picker");
         let fetch = std::iter::from_fn(|| requests.try_recv().ok())
             .find_map(|event| match event {
@@ -204,7 +212,9 @@ pub(crate) fn picker_view(scene: DevTaskPickerScene) -> anyhow::Result<TaskPicke
             | DevTaskPickerScene::NewOutside
             | DevTaskPickerScene::NewMarked
             | DevTaskPickerScene::NewAdded
-            | DevTaskPickerScene::NewFailed => TaskPickerFetched {
+            | DevTaskPickerScene::NewFailed
+            | DevTaskPickerScene::Marked
+            | DevTaskPickerScene::MarkedGroup => TaskPickerFetched {
                 id: fetch,
                 tasks: Ok(invented_tasks()?),
                 options: Ok(invented_options()?),
@@ -216,6 +226,14 @@ pub(crate) fn picker_view(scene: DevTaskPickerScene) -> anyhow::Result<TaskPicke
             DevTaskPickerScene::Options | DevTaskPickerScene::Small
         ) {
             choose_options(shell);
+        }
+        match scene {
+            DevTaskPickerScene::Marked => mark_then_search(shell),
+            DevTaskPickerScene::MarkedGroup => {
+                shell
+                    .task_picker_command(TaskPickerCommand::MarkRelated(TaskPickerRelation::Group));
+            }
+            _ => {}
         }
         shell.task_picker_view().context("the picker closed")
     })
@@ -318,7 +336,9 @@ impl NewTaskScene {
             | DevTaskPickerScene::Options
             | DevTaskPickerScene::Failed
             | DevTaskPickerScene::Narrow
-            | DevTaskPickerScene::Small => return None,
+            | DevTaskPickerScene::Small
+            | DevTaskPickerScene::Marked
+            | DevTaskPickerScene::MarkedGroup => return None,
             DevTaskPickerScene::NewTitle => Self {
                 page_down: true,
                 ..new_scene(TITLE)
@@ -482,6 +502,7 @@ fn added_task(title: &str) -> anyhow::Result<TrackedTask> {
         created_on: "2026-11-11".parse()?,
         blocked_by: Vec::new(),
         claim: None,
+        group: None,
         body: TrackedTaskBody::from_text(String::new()),
     })
 }
@@ -512,6 +533,7 @@ fn new_task_listing() -> anyhow::Result<TrackedTaskListing> {
             created_on: created_on.parse()?,
             blocked_by: Vec::new(),
             claim: None,
+            group: None,
             body: TrackedTaskBody::from_text(
                 "Zooming out drops the tiles of the level left.".to_owned(),
             ),
@@ -543,6 +565,20 @@ fn choose_options(shell: &mut WindowShell) {
     }
 }
 
+/// Marks two of Atlas's tasks, then searches for a third, which hides them.
+fn mark_then_search(shell: &mut WindowShell) {
+    for command in [
+        TaskPickerCommand::ToggleMark,
+        TaskPickerCommand::ToggleMark,
+        TaskPickerCommand::SetText {
+            field: TaskPickerField::Search,
+            text: "waypoints".to_owned(),
+        },
+    ] {
+        shell.task_picker_command(command);
+    }
+}
+
 /// Chooses snippets, an agent, an effort, and a model.
 fn choose_session_options(shell: &mut WindowShell) {
     for command in [
@@ -561,8 +597,8 @@ fn choose_session_options(shell: &mut WindowShell) {
     }
 }
 
-/// Atlas's, Orbit's, and Harbor's active tasks: one Atlas task runs, another waits on it, and
-/// Harbor's body is longer than the picker reads.
+/// Atlas's, Orbit's, and Harbor's active tasks: Atlas's are in its `routing` group, where one
+/// runs and another waits on it, and Harbor's body is longer than the picker reads.
 fn invented_tasks() -> anyhow::Result<TrackedTaskListing> {
     let task = |id: &str, title: &str, created_on: &str, body: &str| -> anyhow::Result<_> {
         Ok(TrackedTask {
@@ -573,6 +609,10 @@ fn invented_tasks() -> anyhow::Result<TrackedTaskListing> {
             created_on: created_on.parse()?,
             blocked_by: Vec::new(),
             claim: None,
+            group: id
+                .starts_with("ATL-")
+                .then(|| TrackedTaskGroup::try_new("routing".to_owned()))
+                .transpose()?,
             body: TrackedTaskBody::from_text(body.to_owned()),
         })
     };

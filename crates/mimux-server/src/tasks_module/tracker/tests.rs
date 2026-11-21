@@ -10,7 +10,7 @@ fn tiers_follow_pwfs_grades_from_low_to_highest() {
 }
 
 #[test]
-fn a_listed_task_reads_its_date_blockers_and_claim() {
+fn a_listed_task_reads_its_date_blockers_claim_and_group() {
     let task = listed_task(pb::ListedTask {
         id: "BET-0010".into(),
         heading: "ship".into(),
@@ -25,6 +25,7 @@ fn a_listed_task_reads_its_date_blockers_and_claim() {
             box_name: Some("desk".into()),
             ..pb::TaskClaim::default()
         }),
+        group: Some("charts/axes".into()),
         ..pb::ListedTask::default()
     })
     .unwrap();
@@ -34,6 +35,7 @@ fn a_listed_task_reads_its_date_blockers_and_claim() {
     assert_eq!(task.priority, Some(TrackedTaskTier::Low));
     assert_eq!(task.blocked_by.len(), 1);
     assert!(task.claim.is_some());
+    assert_eq!(task.group.unwrap().as_ref(), "charts/axes");
 }
 
 #[test]
