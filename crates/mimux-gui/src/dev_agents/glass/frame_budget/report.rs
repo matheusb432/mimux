@@ -66,7 +66,8 @@ pub(super) enum Segment {
     DrawFinish,
     /// What follows the draw: the cursor's blink and the shader's next frame.
     AfterRender,
-    /// Waiting for the GPU to finish the frame, and exporting or reading it back.
+    /// Handing the frame's GPU work off, waiting for the GPU to finish it where the driver
+    /// needs that, and exporting or reading it back.
     Finish,
     /// Putting the frame in the slot and waking the main thread.
     Publish,
@@ -79,9 +80,11 @@ enum DrawPart {
     Cells,
     /// Submitting GL work: uploads, cell passes, custom shaders, glass, and the copy.
     Gl,
-    /// Waiting for the GPU to finish the frame, and exporting or reading it back.
+    /// Handing the frame's GPU work off, waiting for the GPU to finish it where the driver
+    /// needs that, and exporting or reading it back.
     GpuWait,
-    /// Binding the frame's texture and handing the frame to the main thread.
+    /// Binding the frame's texture, after the previous frame's GPU work where the frame handed
+    /// off without waiting for it, and handing the frame to the main thread.
     Handoff,
     /// The render thread's work after drawing.
     Other,
@@ -415,9 +418,11 @@ pub(super) struct PartSpreads {
     pub(super) cells: Spread,
     /// Submitting GL work: uploads, cell passes, custom shaders, glass, and the copy.
     pub(super) gl: Spread,
-    /// Waiting for the GPU to finish the frame, and exporting or reading it back.
+    /// Handing the frame's GPU work off, waiting for the GPU to finish it where the driver
+    /// needs that, and exporting or reading it back.
     pub(super) gpu_wait: Spread,
-    /// Binding the frame's texture and handing the frame to the main thread.
+    /// Binding the frame's texture, after the previous frame's GPU work where the frame handed
+    /// off without waiting for it, and handing the frame to the main thread.
     pub(super) handoff: Spread,
     /// The render thread's work after drawing.
     pub(super) other: Spread,

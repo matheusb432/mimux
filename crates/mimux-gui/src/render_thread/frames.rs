@@ -27,7 +27,8 @@ use crate::surface_layout::SurfacePixels;
 /// Free textures the pool keeps for the next frame, as `GtkGLArea` keeps one; GTK and the frame
 /// slot hold the others until they release them.
 const FREE_TEXTURES_MAX: usize = 1;
-/// Bounds the wait for the GPU to finish a frame before the main thread takes it.
+/// Bounds each wait for the GPU to finish a frame, before it leaves the thread or before the
+/// next one draws.
 const GPU_WAIT_MAX: Duration = Duration::from_secs(1);
 
 /// How the canvas's frames reach GTK.
@@ -165,6 +166,12 @@ impl FrameTarget {
     /// driver cannot draw into it.
     pub(super) fn bind(&mut self, pixels: SurfacePixels) -> Option<PooledTexture> {
         let size = TextureSize::from_pixels(pixels)?;
+        // SAFETY: the context is current, and frames are handed off in it.
+        if !unsafe { self.gpu_wait.finish_previous(&self.gl, GPU_WAIT_MAX) } {
+            self.report_failed_frame(&format!(
+                "the GPU did not finish the terminal's previous frame within {GPU_WAIT_MAX:?}"
+            ));
+        }
         // SAFETY: the context is current, and the pool's textures and the framebuffer belong to
         // it.
         unsafe {
@@ -200,7 +207,7 @@ impl FrameTarget {
         }
     }
 
-    /// The frame drawn into `target` once the GPU finished it, as a DMABUF lent from the pool or
+    /// The frame drawn into `target` once GTK may read it, as a DMABUF lent from the pool or
     /// read back into memory; a DMABUF the driver cannot export turns this and later frames to the
     /// readback.
     pub(super) fn finish(&mut self, target: PooledTexture) -> Option<FramePixels> {
@@ -219,7 +226,7 @@ impl FrameTarget {
         }
     }
 
-    /// Lends `target` as a DMABUF once the GPU finished drawing it, exporting it first if it has
+    /// Lends `target` as a DMABUF once GTK may read it, exporting it first if it has
     /// not been; hands the target back with the reason when that fails.
     fn lend_dmabuf(
         &mut self,
@@ -243,7 +250,7 @@ impl FrameTarget {
         else {
             return Err((target, "the frame's texture has no DMABUF".to_owned()));
         };
-        self.finish_gpu_work();
+        self.hand_off_gpu_work();
         let (width, height) = target.size.unsigned();
         let lease = PoolLease::new(target.texture, Arc::clone(&self.textures.released));
         self.textures.lent.push(target);
@@ -255,8 +262,9 @@ impl FrameTarget {
         })
     }
 
-    /// Waits, at most [`GPU_WAIT_MAX`], for the GPU to finish what the context drew.
-    fn finish_gpu_work(&mut self) {
+    /// Hands off what the context drew, waiting at most [`GPU_WAIT_MAX`] where the GPU has to
+    /// finish it first.
+    fn hand_off_gpu_work(&mut self) {
         // SAFETY: the context is current on this thread, and `gl` holds its entry points.
         let finished = unsafe {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
@@ -314,6 +322,7 @@ impl FrameTarget {
     pub(super) fn destroy(mut self) {
         // SAFETY: the context is current, and every object belongs to it.
         unsafe {
+            self.gpu_wait.finish_previous(&self.gl, Duration::ZERO);
             self.textures.destroy(&self.gl, &self.context);
             self.gl.delete_framebuffer(self.framebuffer);
         }

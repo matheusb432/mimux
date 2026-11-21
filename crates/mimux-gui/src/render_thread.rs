@@ -15,19 +15,18 @@
 //! shown tab's terminal publishing a frame, on the main thread taking a frame, on the cursor's
 //! blink, on an animated custom shader's [next frame](crate::shader_animation), on the canvas's
 //! frame clock cycles while such a shader animates, and on the shader workshop's answers. Each
-//! wake that changed what a frame shows draws while the canvas shows, [waits for the
-//! GPU](gpu_wait) to finish, puts the frame in the [single slot](exchange) the main thread takes it
-//! from, and wakes the main thread to draw the canvas. The thread keeps at most
-//! one finished frame ahead of the main thread: while the slot holds a frame the main thread has
-//! not taken, it holds its changes back, and once the main thread takes that frame it draws the
-//! newest state at once. A change of geometry draws at once, replacing an untaken frame of an
-//! older geometry. When the geometry changes while the shown terminal has a frame to rebuild, the
-//! thread first draws the new geometry with the cells it built before, since the main thread may
-//! wait a bounded time for that frame, then takes the newest view, drawing a geometry that changed
-//! meanwhile the same way first, and rebuilds the terminal's frame, which replaces the first one if
-//! the main thread has not taken it; how soon such frames come decides whether the main thread
-//! [waits for them](geometry_wait). A hidden canvas draws nothing, and draws at once when
-//! shown again.
+//! wake that changed what a frame shows draws while the canvas shows, [hands its GPU work
+//! off](gpu_wait), puts the frame in the [single slot](exchange) the main thread takes it from, and
+//! wakes the main thread to draw the canvas. The thread keeps at most one finished frame ahead of
+//! the main thread: while the slot holds a frame the main thread has not taken, it holds its
+//! changes back, and once the main thread takes that frame it draws the newest state at once. A
+//! change of geometry draws at once, replacing an untaken frame of an older geometry. When the geometry changes while the shown
+//! terminal has a frame to rebuild, the thread first draws the new geometry with the cells it built
+//! before, since the main thread may wait a bounded time for that frame, then takes the newest
+//! view, drawing a geometry that changed meanwhile the same way first, and rebuilds the terminal's
+//! frame, which replaces the first one if the main thread has not taken it; how soon such frames
+//! come decides whether the main thread [waits for them](geometry_wait). A hidden canvas draws
+//! nothing, and draws at once when shown again.
 //!
 //! The thread publishes the font's cell metrics after each font or scale change, which the main
 //! thread lays terminals out with, and how its renderer stands. Stopping the thread frees its GPU

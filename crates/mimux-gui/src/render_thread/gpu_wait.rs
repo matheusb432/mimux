@@ -1,8 +1,15 @@
-//! Waits for the GPU to finish what the render thread's context drew, before a frame leaves the
-//! thread. Where the EGL display has `EGL_ANDROID_native_fence_sync`, the thread sleeps in `poll`
-//! on the fence's sync file: NVIDIA's `glClientWaitSync` keeps a CPU core busy for the whole wait,
-//! about a millisecond a frame on the tower. Without the extension, or once a native fence fails,
-//! the thread waits in `glClientWaitSync`.
+//! How the render thread hands off what its context drew before a frame leaves the thread.
+//!
+//! Mesa attaches the fence of a context's commands to the DMABUFs they write, and GTK's import of
+//! a DMABUF waits for that fence on the GPU, so on Mesa the thread only flushes its commands: the
+//! frame reaches GTK while the GPU still draws it, as `GtkGLArea`'s fenced textures did. So that
+//! the thread queues no more frames than the GPU draws, it fences each flushed frame and waits for
+//! that fence before it draws the next one, which a frame after a pause finds long signaled. Other
+//! drivers, NVIDIA's among them, need not attach such a fence, so there the thread waits for the
+//! GPU to finish. Where the EGL display has `EGL_ANDROID_native_fence_sync`, it sleeps in `poll`
+//! on the fence's sync file: NVIDIA's `glClientWaitSync` keeps a CPU core busy for the whole
+//! wait, about a millisecond a frame on the tower. Without the extension, or once a native fence
+//! fails, it waits in `glClientWaitSync`.
 
 use std::{
     os::fd::{FromRawFd as _, OwnedFd},
@@ -37,20 +44,35 @@ type DestroySync = unsafe extern "system" fn(
 type DupNativeFenceFd =
     unsafe extern "system" fn(khronos_egl::EGLDisplay, khronos_egl::EGLSync) -> khronos_egl::Int;
 
-/// How the render thread waits for the GPU.
-pub(super) struct GpuWait {
-    /// The native fence functions, until a native fence failed.
-    native: Option<NativeFence>,
+/// How the render thread hands off what its context drew.
+pub(super) struct GpuWait(Handoff);
+
+enum Handoff {
+    /// The driver fences the DMABUFs the context draws into, so a flush suffices; the fence of
+    /// the last flushed frame until the next draw waits for it.
+    Flush {
+        in_flight: Option<glow::NativeFence>,
+    },
+    /// The thread waits for the GPU, with the native fence functions until a native fence
+    /// failed.
+    Finish { native: Option<NativeFence> },
 }
 
 impl GpuWait {
     pub(super) fn new(context: &CanvasContext) -> Self {
-        Self {
-            native: NativeFence::new(context),
+        let vendor = context
+            .egl()
+            .query_string(Some(context.display()), khronos_egl::VENDOR);
+        if vendor.is_ok_and(|vendor| fences_shared_buffers(&vendor.to_string_lossy())) {
+            return Self(Handoff::Flush { in_flight: None });
         }
+        Self(Handoff::Finish {
+            native: NativeFence::new(context),
+        })
     }
 
-    /// Waits, at most `wait_max`, for the GPU to finish what `context` drew; whether it did.
+    /// Hands off what `context` drew: flushes it, or waits at most `wait_max` for the GPU to
+    /// finish it; whether GTK may read the frame from now on.
     ///
     /// # Safety
     ///
@@ -61,21 +83,68 @@ impl GpuWait {
         gl: &glow::Context,
         wait_max: Duration,
     ) -> bool {
-        if let Some(native) = self.native {
+        let native = match &mut self.0 {
+            Handoff::Flush { in_flight } => {
+                // SAFETY: guaranteed by the caller; a fence left in flight belongs to the context.
+                unsafe {
+                    if let Some(fence) = in_flight.take() {
+                        gl.delete_sync(fence);
+                    }
+                    *in_flight = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).ok();
+                    gl.flush();
+                }
+                return true;
+            }
+            Handoff::Finish { native } => native,
+        };
+        if let Some(fence) = *native {
             // SAFETY: guaranteed by the caller.
-            match unsafe { native.wait(context, gl, wait_max) } {
+            match unsafe { fence.wait(context, gl, wait_max) } {
                 Ok(finished) => return finished,
                 Err(reason) => {
                     eprintln!(
                         "the render thread waits for the GPU in glClientWaitSync from now on: {reason}"
                     );
-                    self.native = None;
+                    *native = None;
                 }
             }
         }
         // SAFETY: guaranteed by the caller.
         unsafe { client_wait(gl, wait_max) }
     }
+}
+
+impl GpuWait {
+    /// Waits, at most `wait_max`, for the GPU to finish the last frame handed off without
+    /// waiting, before the next one draws; whether it did.
+    ///
+    /// # Safety
+    ///
+    /// `gl`'s context must be current on this thread, the one this wait handed frames off in.
+    pub(super) unsafe fn finish_previous(
+        &mut self,
+        gl: &glow::Context,
+        wait_max: Duration,
+    ) -> bool {
+        let Handoff::Flush { in_flight } = &mut self.0 else {
+            return true;
+        };
+        let Some(fence) = in_flight.take() else {
+            return true;
+        };
+        let timeout_ns = i32::try_from(wait_max.as_nanos()).unwrap_or(i32::MAX);
+        // SAFETY: guaranteed by the caller; the fence belongs to the context, and is deleted once.
+        unsafe {
+            let status = gl.client_wait_sync(fence, 0, timeout_ns);
+            gl.delete_sync(fence);
+            status == glow::ALREADY_SIGNALED || status == glow::CONDITION_SATISFIED
+        }
+    }
+}
+
+/// Whether the EGL driver named `vendor` attaches its commands' fences to the DMABUFs they write.
+fn fences_shared_buffers(vendor: &str) -> bool {
+    vendor.starts_with("Mesa")
 }
 
 /// The functions of `EGL_ANDROID_native_fence_sync` and the `EGL_KHR_fence_sync` it extends.
@@ -186,5 +255,16 @@ unsafe fn client_wait(gl: &glow::Context, wait_max: Duration) -> bool {
             gl.finish();
             true
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_mesa_counts_as_fencing_shared_buffers() {
+        assert!(fences_shared_buffers("Mesa Project"));
+        assert!(!fences_shared_buffers("NVIDIA"));
     }
 }
