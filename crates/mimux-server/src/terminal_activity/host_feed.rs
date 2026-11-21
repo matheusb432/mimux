@@ -367,6 +367,7 @@ mod tests {
                 TerminalSessionActivity {
                     attention: Some(TerminalAttentionVersion::new(generation, revision)),
                     title: None,
+                    tool: None,
                 },
             )])
             .unwrap(),

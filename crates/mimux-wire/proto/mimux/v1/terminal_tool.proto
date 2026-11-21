@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+// A terminal program mimux opens in its own tab per project and gives its own controls.
+enum TerminalTool {
+  TERMINAL_TOOL_UNSPECIFIED = 0;
+  TERMINAL_TOOL_PWF = 1;
+  // gtl, which runs as `git-tools` or its `gtl` alias.
+  TERMINAL_TOOL_GTL = 2;
+}

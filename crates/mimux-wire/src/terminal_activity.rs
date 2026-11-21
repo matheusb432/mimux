@@ -6,7 +6,7 @@ use mimux_models::{
     terminal_activity::{
         TerminalActivitySession, TerminalActivitySessionName, TerminalActivitySnapshot,
         TerminalActivitySubscriptions, TerminalAttentionVersion, TerminalSessionActivities,
-        TerminalSessionActivitiesChanges, TerminalSessionActivity, TerminalTitle,
+        TerminalSessionActivitiesChanges, TerminalSessionActivity, TerminalTitle, TerminalTool,
     },
 };
 use prost::Message as _;
@@ -356,6 +356,28 @@ fn encode_activity(
                 revision: attention.revision(),
             }),
         title: activity.title.as_ref().map(ToString::to_string),
+        tool: activity
+            .tool
+            .map_or(pb::TerminalTool::Unspecified, encode_tool)
+            .into(),
+    }
+}
+
+#[must_use]
+pub const fn encode_tool(tool: TerminalTool) -> pb::TerminalTool {
+    match tool {
+        TerminalTool::Pwf => pb::TerminalTool::Pwf,
+        TerminalTool::Gtl => pb::TerminalTool::Gtl,
+    }
+}
+
+/// The tool `raw` names; none when unspecified or a value this build does not know.
+#[must_use]
+pub fn decode_tool(raw: i32) -> Option<TerminalTool> {
+    match pb::TerminalTool::try_from(raw).ok()? {
+        pb::TerminalTool::Pwf => Some(TerminalTool::Pwf),
+        pb::TerminalTool::Gtl => Some(TerminalTool::Gtl),
+        pb::TerminalTool::Unspecified => None,
     }
 }
 
@@ -421,7 +443,14 @@ fn decode_activity(
         .map(TerminalTitle::try_new)
         .transpose()
         .map_err(|_| DecodeTerminalActivityError)?;
-    Ok((session, TerminalSessionActivity { attention, title }))
+    Ok((
+        session,
+        TerminalSessionActivity {
+            attention,
+            title,
+            tool: decode_tool(activity.tool),
+        },
+    ))
 }
 
 fn decode_local_session(
@@ -497,13 +526,14 @@ mod tests {
     }
 
     #[test]
-    fn activities_round_trip_without_inventing_attention_or_titles() {
+    fn activities_round_trip_without_inventing_attention_titles_or_tools() {
         let sessions = TerminalSessionActivities::try_new([
             (
                 local("work"),
                 TerminalSessionActivity {
                     attention: Some(TerminalAttentionVersion::new(19, 2)),
-                    title: TerminalTitle::from_text("\u{2733} Fix bug"),
+                    title: TerminalTitle::from_text("pwf"),
+                    tool: Some(TerminalTool::Pwf),
                 },
             ),
             (local("work-1"), TerminalSessionActivity::default()),
@@ -512,6 +542,7 @@ mod tests {
                 TerminalSessionActivity {
                     attention: Some(TerminalAttentionVersion::new(7, 0)),
                     title: TerminalTitle::from_text("vim"),
+                    tool: None,
                 },
             ),
         ])
@@ -525,6 +556,7 @@ mod tests {
                 TerminalSessionActivity {
                     attention: Some(TerminalAttentionVersion::new(19, 3)),
                     title: TerminalTitle::from_text("\u{2733} Fix bug"),
+                    tool: None,
                 },
             ),
             (local("work-1"), TerminalSessionActivity::default()),
@@ -533,6 +565,7 @@ mod tests {
                 TerminalSessionActivity {
                     attention: None,
                     title: TerminalTitle::from_text("vim"),
+                    tool: None,
                 },
             ),
         ])
@@ -623,6 +656,7 @@ mod tests {
                     TerminalSessionActivity {
                         attention: Some(TerminalAttentionVersion::new(7, revision)),
                         title: TerminalTitle::from_text(&format!("cargo test ({revision} of 32)")),
+                        tool: None,
                     },
                 )])
                 .unwrap(),
@@ -653,6 +687,7 @@ mod tests {
                 TerminalSessionActivity {
                     attention: Some(TerminalAttentionVersion::new(7, 1)),
                     title: TerminalTitle::from_text("cargo test"),
+                    tool: None,
                 },
             )])
             .unwrap(),
@@ -747,6 +782,39 @@ mod tests {
     }
 
     #[test]
+    fn tools_a_build_does_not_know_read_as_none() {
+        let frame = |tool: i32| pb::TerminalActivityServerFrame {
+            payload: Some(pb::terminal_activity_server_frame::Payload::Sessions(
+                pb::TerminalSessionActivities {
+                    sessions: vec![pb::TerminalSessionActivity {
+                        session_name: "work".to_owned(),
+                        attention: None,
+                        title: None,
+                        tool,
+                    }],
+                    remote_sessions: Vec::new(),
+                },
+            )),
+        };
+        let tool = |raw: i32| {
+            let TerminalActivitySnapshot::Known(activities) =
+                decode(&frame(raw).encode_to_vec()).unwrap()
+            else {
+                return Err("the frame names no sessions");
+            };
+            Ok(activities
+                .get(&local("work"))
+                .and_then(|activity| activity.tool))
+        };
+        assert_eq!(
+            tool(pb::TerminalTool::Gtl.into()),
+            Ok(Some(TerminalTool::Gtl))
+        );
+        assert_eq!(tool(pb::TerminalTool::Unspecified.into()), Ok(None));
+        assert_eq!(tool(99), Ok(None));
+    }
+
+    #[test]
     fn rejects_titles_outside_their_printable_form() {
         let frame = pb::TerminalActivityServerFrame {
             payload: Some(pb::terminal_activity_server_frame::Payload::Sessions(
@@ -755,6 +823,7 @@ mod tests {
                         session_name: "work".to_owned(),
                         attention: None,
                         title: Some("Fix\u{7}bug".to_owned()),
+                        tool: pb::TerminalTool::Unspecified.into(),
                     }],
                     remote_sessions: Vec::new(),
                 },
@@ -847,6 +916,7 @@ mod tests {
             session_name: name.to_owned(),
             attention: None,
             title: None,
+            tool: pb::TerminalTool::Unspecified.into(),
         };
         for activities in [
             pb::TerminalSessionActivities {
@@ -922,6 +992,7 @@ mod tests {
         let activity = || TerminalSessionActivity {
             attention: Some(TerminalAttentionVersion::new(u64::MAX, u64::MAX)),
             title: Some(TerminalTitle::try_new(title.clone()).unwrap()),
+            tool: Some(TerminalTool::Gtl),
         };
         let snapshot = TerminalActivitySnapshot::Known(
             TerminalSessionActivities::try_new(

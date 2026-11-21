@@ -491,6 +491,7 @@ impl TerminalActivityMonitor {
                     let activity = TerminalSessionActivity {
                         attention: attention(&session),
                         title: available.title(name.as_session_name()).cloned(),
+                        tool: available.tool(name.as_session_name()),
                     };
                     (session, activity)
                 });
@@ -501,6 +502,7 @@ impl TerminalActivityMonitor {
                         let activity = TerminalSessionActivity {
                             attention: attention(session),
                             title: remote.title(session),
+                            tool: remote.tool(session),
                         };
                         (session.clone(), activity)
                     });

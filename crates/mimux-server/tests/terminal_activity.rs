@@ -9,7 +9,7 @@ use mimux_models::{
     terminal_activity::{
         TerminalActivitySession, TerminalActivitySnapshot, TerminalActivitySubscriptions,
         TerminalAttentionVersion, TerminalSessionActivities, TerminalSessionActivity,
-        TerminalTitle,
+        TerminalTitle, TerminalTool,
     },
 };
 use mimux_wire::terminal_activity::{self, TerminalActivityClientFrame};
@@ -328,6 +328,7 @@ async fn subscribers_share_observers_and_scans_and_reconnect_with_a_new_baseline
                 TerminalSessionActivity {
                     attention: Some(rang),
                     title: TerminalTitle::from_text("\u{2733} Fix bug"),
+                    tool: None,
                 }
             )])
             .unwrap()
@@ -410,6 +411,41 @@ async fn a_title_update_publishes_before_the_next_periodic_scan() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn the_tool_in_front_of_a_sessions_shown_pane_rides_its_activity() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = fixture();
+    let server =
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
+    let mut socket = connect(server.port()).await;
+    subscribe(&mut socket, &["work"]).await;
+    let tool = |snapshot: &TerminalActivitySnapshot| {
+        activity_of(snapshot, "work").and_then(|activity| activity.tool)
+    };
+
+    write_panes(
+        fixture.path(),
+        "%0\twork\t0\tzsh\t\n%1\twork\t1\tgit-tools\tgtl\n%2\twork-1\t1\tzsh\t\n",
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while tool(&snapshot(&mut socket).await) != Some(TerminalTool::Gtl) {}
+    })
+    .await
+    .unwrap();
+    write_panes(
+        fixture.path(),
+        "%0\twork\t0\tpwf\t\n%1\twork\t1\tzsh\t\n%2\twork-1\t1\tzsh\t\n",
+    );
+    let cleared = tokio::time::timeout(Duration::from_secs(10), async {
+        while tool(&snapshot(&mut socket).await).is_some() {}
+    })
+    .await;
+    assert!(
+        cleared.is_ok(),
+        "a tool in a pane the session does not show leaves it without one"
+    );
 }
 
 fn titled(snapshot: &TerminalActivitySnapshot, key: &str) -> Option<TerminalTitle> {

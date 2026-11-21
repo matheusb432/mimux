@@ -133,7 +133,7 @@ mod tests {
         terminal_activity::{
             TerminalActivitySession, TerminalActivitySessionName, TerminalActivitySnapshot,
             TerminalActivitySubscriptions, TerminalAttentionVersion, TerminalSessionActivities,
-            TerminalSessionActivity, TerminalTitle,
+            TerminalSessionActivity, TerminalTitle, TerminalTool,
         },
     };
     use mimux_wire::terminal_activity::{
@@ -154,7 +154,8 @@ mod tests {
                 local("work"),
                 TerminalSessionActivity {
                     attention: Some(TerminalAttentionVersion::new(3, revision)),
-                    title: TerminalTitle::from_text("cargo test"),
+                    title: TerminalTitle::from_text("pwf"),
+                    tool: Some(TerminalTool::Pwf),
                 },
             )])
             .unwrap(),

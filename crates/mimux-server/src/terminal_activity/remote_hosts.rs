@@ -14,6 +14,7 @@ use mimux_models::{
     HostSession, RemoteHost, RemoteHostListing, RemoteHostSessions,
     terminal_activity::{
         TerminalActivitySession, TerminalActivitySubscriptions, TerminalSessionScan, TerminalTitle,
+        TerminalTool,
     },
 };
 use tokio::{sync::Notify, task::JoinHandle};
@@ -102,6 +103,15 @@ where
             return activity.title;
         }
         scanner.latest()?.title(session.name()).cloned()
+    }
+
+    /// The tool the host's stream reports in front of the session, or else its latest scan's.
+    pub(super) fn tool(&self, session: &TerminalActivitySession) -> Option<TerminalTool> {
+        let scanner = self.scanners.get(session.host()?)?;
+        if let Some(activity) = scanner.feed.activity(session) {
+            return activity.tool;
+        }
+        scanner.latest()?.tool(session.name())
     }
 
     /// Has each host's stream follow its `desired` sessions, and one session a subscriber shows

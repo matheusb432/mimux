@@ -321,6 +321,7 @@ mod tests {
                     TerminalSessionActivity {
                         attention: None,
                         title: TerminalTitle::from_text(title),
+                        tool: None,
                     },
                 )])
                 .unwrap(),
@@ -929,6 +930,7 @@ mod tests {
             TerminalSessionActivity {
                 attention: None,
                 title: TerminalTitle::from_text("\u{2733} Fix bug"),
+                tool: None,
             },
         )])?);
         apply(DesktopEvent::session_titles(&titled)).await?;

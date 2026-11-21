@@ -51,7 +51,9 @@ impl TerminalSessionActivitiesChanges {
         activity: &TerminalSessionActivity,
     ) -> bool {
         previous.0.get(session).is_some_and(|earlier| {
-            earlier.attention == activity.attention && earlier.title != activity.title
+            earlier.attention == activity.attention
+                && earlier.tool == activity.tool
+                && earlier.title != activity.title
         })
     }
 }
@@ -82,7 +84,9 @@ mod tests {
     use super::*;
     use crate::{
         RemoteHost,
-        terminal_activity::{TerminalActivitySessionName, TerminalAttentionVersion, TerminalTitle},
+        terminal_activity::{
+            TerminalActivitySessionName, TerminalAttentionVersion, TerminalTitle, TerminalTool,
+        },
     };
 
     fn local(name: &str) -> TerminalActivitySession {
@@ -102,6 +106,7 @@ mod tests {
         TerminalSessionActivity {
             attention: Some(TerminalAttentionVersion::new(1, revision)),
             title: TerminalTitle::from_text(title),
+            tool: None,
         }
     }
 
@@ -154,5 +159,16 @@ mod tests {
             &local("lumen"),
             &activity(1, "zsh")
         ));
+        assert!(
+            !TerminalSessionActivitiesChanges::title_only(
+                &previous,
+                &local("atlas"),
+                &TerminalSessionActivity {
+                    tool: Some(TerminalTool::Pwf),
+                    ..activity(1, "pwf")
+                }
+            ),
+            "a tool coming to the front goes out with its title"
+        );
     }
 }

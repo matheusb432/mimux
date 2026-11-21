@@ -288,6 +288,7 @@ mod tests {
                 TerminalSessionActivity {
                     attention: None,
                     title: title.cloned(),
+                    tool: None,
                 },
             )
         };
@@ -323,6 +324,7 @@ mod tests {
                     TerminalSessionActivity {
                         attention: None,
                         title: None,
+                        tool: None,
                     },
                 )
             }))

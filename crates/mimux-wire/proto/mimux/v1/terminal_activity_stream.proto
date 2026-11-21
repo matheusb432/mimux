@@ -3,6 +3,7 @@ syntax = "proto3";
 package mimux.v1;
 
 import "mimux/v1/host_session.proto";
+import "mimux/v1/terminal_tool.proto";
 
 message TerminalActivityServerFrame {
   reserved 4;
@@ -61,6 +62,9 @@ message TerminalSessionActivity {
   TerminalAttentionVersion attention = 3;
   // The title its displayed program set, if any.
   optional string title = 4;
+  // The tool in front of its displayed pane; unspecified while none is, and from senders that
+  // predate this field. Clients take values they do not know as no tool.
+  TerminalTool tool = 5;
 }
 
 message RemoteTerminalSessionActivity {

@@ -94,6 +94,7 @@ mod tests {
                             TerminalAttentionVersion::new(generation, revision)
                         }),
                         title: None,
+                        tool: None,
                     },
                 )
             },

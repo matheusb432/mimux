@@ -1,6 +1,6 @@
 use mimux_models::terminal_activity::{
     TerminalActivitySessionName, TerminalForeground, TerminalPaneScan, TerminalSessionScan,
-    TerminalTitle,
+    TerminalTitle, TerminalTool,
 };
 
 use crate::ports::terminal_activity_client::{
@@ -32,6 +32,10 @@ pub fn scan_from_panes(
         .map(|pane| {
             Ok(TerminalPaneScan {
                 session_title: pane.displayed.then(|| session_title(&pane)).flatten(),
+                session_tool: pane
+                    .displayed
+                    .then(|| TerminalTool::from_process_name(&pane.foreground_process_name))
+                    .flatten(),
                 foreground: TerminalForeground::from_process_name(&pane.foreground_process_name),
                 pane_id: pane.pane_id,
                 session_name: TerminalActivitySessionName::try_from(pane.session_name)?,
@@ -130,5 +134,24 @@ mod tests {
         assert_eq!(title("work").as_deref(), Some("\u{2733} Fix bug"));
         assert_eq!(title("idle").as_deref(), Some("zsh"));
         assert_eq!(title("blank"), None);
+    }
+
+    #[tokio::test]
+    async fn sessions_take_the_tool_their_displayed_pane_runs() {
+        let scan = inspect_terminal_activity::execute(
+            InspectTerminalActivity,
+            &Panes(vec![
+                pane("tasks", 0, "pwf", true, ""),
+                pane("changes", 1, "pwf", false, ""),
+                pane("changes", 2, "gtl", true, ""),
+                pane("hidden", 3, "git-tools", false, ""),
+            ]),
+        )
+        .await
+        .unwrap();
+        let tool = |session: &str| scan.tool(&SessionName::try_new(session.to_owned()).unwrap());
+        assert_eq!(tool("tasks"), Some(TerminalTool::Pwf));
+        assert_eq!(tool("changes"), Some(TerminalTool::Gtl));
+        assert_eq!(tool("hidden"), None);
     }
 }

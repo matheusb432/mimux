@@ -128,6 +128,7 @@ mod tests {
                     TerminalSessionActivity {
                         attention: Some(TerminalAttentionVersion::new(1, *revision)),
                         title: TerminalTitle::from_text(title),
+                        tool: None,
                     },
                 )
             }))

@@ -267,6 +267,41 @@ impl TerminalForeground {
     }
 }
 
+/// A terminal program that mimux opens in its own tab per project and gives its own controls.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum TerminalTool {
+    Pwf,
+    Gtl,
+}
+
+impl TerminalTool {
+    /// The tool `name`, a process name as the multiplexer reports it, runs; `git-tools` and its
+    /// `gtl` alias both run gtl.
+    #[must_use]
+    pub fn from_process_name(name: &str) -> Option<Self> {
+        match name {
+            "pwf" => Some(Self::Pwf),
+            "git-tools" | "gtl" => Some(Self::Gtl),
+            _ => None,
+        }
+    }
+
+    /// The tool's short name, which its tab's session name ends with.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pwf => "pwf",
+            Self::Gtl => "gtl",
+        }
+    }
+}
+
+impl fmt::Display for TerminalTool {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// The foreground of each pane in one session.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TerminalPaneForegrounds(HashMap<TerminalPaneId, TerminalForeground>);
@@ -337,19 +372,22 @@ impl fmt::Display for TerminalTitle {
 #[error("terminal title is empty, unprintable, or too long")]
 pub struct TerminalTitleError;
 
-/// One pane found by a multiplexer scan. Only the pane a session displays carries its title.
+/// One pane found by a multiplexer scan. Only the pane a session displays carries its title and
+/// the tool in its foreground.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TerminalPaneScan {
     pub session_name: TerminalActivitySessionName,
     pub pane_id: TerminalPaneId,
     pub foreground: TerminalForeground,
     pub session_title: Option<TerminalTitle>,
+    pub session_tool: Option<TerminalTool>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct TerminalSessionPanes {
     foregrounds: TerminalPaneForegrounds,
     title: Option<TerminalTitle>,
+    tool: Option<TerminalTool>,
 }
 
 /// The panes of every session a multiplexer scan found, with each session's title.
@@ -358,7 +396,8 @@ pub struct TerminalSessionScan(HashMap<TerminalActivitySessionName, TerminalSess
 
 impl TerminalSessionScan {
     /// Groups panes by session. A pane listed twice in one session, as a window linked twice
-    /// is, keeps its last foreground, and the last titled pane names its session.
+    /// is, keeps its last foreground, the last titled pane names its session, and the last pane
+    /// with a tool in front gives its session that tool.
     pub fn try_new(
         panes: impl IntoIterator<Item = TerminalPaneScan>,
     ) -> Result<Self, TerminalSessionActivitiesError> {
@@ -373,6 +412,9 @@ impl TerminalSessionScan {
             session.foregrounds.0.insert(pane.pane_id, pane.foreground);
             if pane.session_title.is_some() {
                 session.title = pane.session_title;
+            }
+            if pane.session_tool.is_some() {
+                session.tool = pane.session_tool;
             }
         }
         Ok(Self(sessions))
@@ -391,13 +433,20 @@ impl TerminalSessionScan {
     pub fn title(&self, name: &SessionName) -> Option<&TerminalTitle> {
         self.0.get(name).and_then(|session| session.title.as_ref())
     }
+
+    #[must_use]
+    pub fn tool(&self, name: &SessionName) -> Option<TerminalTool> {
+        self.0.get(name).and_then(|session| session.tool)
+    }
 }
 
-/// What clients learn about one session: its attention version once observed, and its title.
+/// What clients learn about one session: its attention version once observed, its title, and
+/// the tool its displayed pane runs in front.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TerminalSessionActivity {
     pub attention: Option<TerminalAttentionVersion>,
     pub title: Option<TerminalTitle>,
+    pub tool: Option<TerminalTool>,
 }
 
 /// What clients learn about this machine's sessions and the subscribed sessions on other hosts.
@@ -680,7 +729,44 @@ mod tests {
             pane_id: TerminalPaneId::new(pane_id),
             foreground: TerminalForeground::from_process_name(process),
             session_title: session_title.and_then(TerminalTitle::from_text),
+            session_tool: None,
         }
+    }
+
+    #[test]
+    fn tools_are_named_by_their_process_and_alias_only() {
+        assert_eq!(
+            TerminalTool::from_process_name("pwf"),
+            Some(TerminalTool::Pwf)
+        );
+        assert_eq!(
+            TerminalTool::from_process_name("git-tools"),
+            Some(TerminalTool::Gtl)
+        );
+        assert_eq!(
+            TerminalTool::from_process_name("gtl"),
+            Some(TerminalTool::Gtl)
+        );
+        for other in ["", "zsh", "-pwf", "pwf-tui", "git", "nvim"] {
+            assert_eq!(TerminalTool::from_process_name(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_session_takes_the_tool_of_its_displayed_pane() {
+        let work = TerminalActivitySessionName::try_new("work".to_owned()).unwrap();
+        let other = TerminalActivitySessionName::try_new("other".to_owned()).unwrap();
+        let scan = TerminalSessionScan::try_new([
+            pane(&work, 0, "zsh", None),
+            TerminalPaneScan {
+                session_tool: Some(TerminalTool::Gtl),
+                ..pane(&work, 1, "git-tools", Some("gtl"))
+            },
+            pane(&other, 2, "pwf", Some("pwf")),
+        ])
+        .unwrap();
+        assert_eq!(scan.tool(work.as_session_name()), Some(TerminalTool::Gtl));
+        assert_eq!(scan.tool(other.as_session_name()), None);
     }
 
     #[test]
@@ -855,6 +941,7 @@ mod tests {
                     TerminalSessionActivity {
                         attention: Some(TerminalAttentionVersion::new(1, 0)),
                         title: None,
+                        tool: None,
                     }
                 ),
             ])

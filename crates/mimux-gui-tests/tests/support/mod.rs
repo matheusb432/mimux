@@ -172,6 +172,7 @@ pub fn relay_remote_activity(directory: &Path, sessions: &[(&str, u64, &str)]) {
             TerminalSessionActivity {
                 attention: Some(TerminalAttentionVersion::new(41, *revision)),
                 title: TerminalTitle::from_text(title),
+                tool: None,
             },
         )
     });
