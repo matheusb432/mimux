@@ -9,6 +9,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 | Concern | Owner |
 | -- | -- |
 | Parsing, confirmation, request mapping, and rendering | `crates/pwf-cli/src/task/session.rs` and `crates/pwf-cli/src/task/render/{session,session_confirmation}.rs` |
+| Picking the tasks when the IDs are omitted ([`tui.md`](tui.md#session-dispatcher)) | `crates/pwf-tui/src/session_dispatcher.rs`, `crates/pwf-tui/src/session_dispatcher/`, and `crates/pwf-tui/src/view/session_dispatcher.rs` |
 | The `session-options` listing of choices and defaults ([`cli.md`](cli.md#session-options)) | `crates/pwf-cli/src/task/session/options.rs` |
 | Everything that launches on the frontend's host: worktree creation, setup supervision, the program lookup, Codex thread creation, and argv | `crates/pwf-cli/src/task/session/{worktree,setup,launch,process_tree}.rs` and `crates/pwf-cli/src/task/session/launch/` |
 | Tonic operation calls | `crates/pwf-client/src/task.rs` |
@@ -26,7 +27,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 
 ## Flow
 
-1. The CLI maps one comma-separated task-ID value and the flags into a generated request.
+1. The CLI maps one comma-separated task-ID value, or the dispatcher's selection, and the flags into a generated request.
 2. For dry-run, `PlanSession` calls `plan_session::execute`, which keeps the plan and warnings of `prepare_session::execute`.
    The CLI looks up the program and builds the argv it renders.
 3. For dispatch, `DispatchSession` calls `dispatch_confirmed_session::execute`, which starts from the same `prepare_session::execute`.
@@ -73,7 +74,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 - Accept one to eight unique task IDs from one project, the bound [`SESSION_TASKS_MAX`](../../../crates/mimux-replica-models/src/session.rs) that mimux also gives an agent's linked tasks, since `PWF_SESSION` hands a session's tasks to its agent; `pwf task land` takes one session's IDs under the same bound.
   The value may be positional or supplied once through `--id`; it must be comma-separated, and a single ID may also be split as `FOO 1` after a bare project code.
   Reject space-separated positional IDs, repeated `--id` flags, duplicates, mixed projects, and larger collections before RPC dispatch.
-  Omitting the IDs is a clap usage error.
+  Omitting the IDs opens the dispatcher where a terminal can show it, as [`cli.md`](cli.md#session-dispatcher) describes, and its selection takes the same path as IDs on the command line; elsewhere it is a usage error.
 - Resolve and validate every selected task before confirmation or dispatch.
   One failed task aborts the whole plan.
   A multi-task session starts one agent process; it does not fan out into independent sessions.

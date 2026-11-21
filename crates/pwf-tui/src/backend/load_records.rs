@@ -22,6 +22,8 @@ const SNAPSHOT_BYTES_MAX: usize = 64 * 1024 * 1024;
 const FILE_BYTES_MAX: u64 = 4 * 1024 * 1024;
 /// Caps task listings; folded listings count top-level rows, whose members come along.
 const TASKS_MAX: u32 = 50;
+/// Caps the session dispatcher's flat listing at the server's largest page.
+const OPEN_TASKS_MAX: u32 = 256;
 /// Bounds nesting in the server's tree listing, which folds at most 32 blockers deep inside at
 /// most eight levels of groups.
 const LIST_DEPTH_MAX: usize = 64;
@@ -33,6 +35,91 @@ pub(super) async fn load(
     id: u64,
     events: &tokio::sync::mpsc::Sender<WorkerEvent>,
 ) -> Result<Snapshot> {
+    let (projects, scope) = resolve_scope(client, scope).await?;
+    let _ = events
+        .send(WorkerEvent::Projects {
+            id,
+            projects: projects.clone(),
+        })
+        .await;
+    let TaskRows {
+        mut records,
+        mut tree,
+        hidden: tasks_hidden,
+        ..
+    } = load_task_records(client, &scope, status).await?;
+    let bytes: usize = records.iter().map(Record::bytes).sum();
+    ensure!(
+        bytes <= SNAPSHOT_BYTES_MAX,
+        "Saved content exceeds 64 MiB; select a project before refreshing."
+    );
+    let notes = list_notes(client, &projects, &scope, records.len()).await?;
+    let (mut notes, warnings) =
+        tokio::task::spawn_blocking(move || read_notes(notes, bytes)).await??;
+    notes.sort_by(|left, right| right.id.as_str().cmp(left.id.as_str()));
+    for note in notes {
+        tree.push_record(records.len());
+        records.push(note);
+    }
+    Ok(Snapshot {
+        scope,
+        projects,
+        records,
+        tree: tree.finish(),
+        tasks_hidden,
+        warnings,
+    })
+}
+
+/// The active tasks the session dispatcher lists, in the server's order.
+pub(crate) struct OpenTasks {
+    /// The resolved scope; never `Directory`.
+    pub scope: ProjectScope,
+    pub records: Vec<Record>,
+    /// Tasks beyond the cap.
+    pub hidden: u64,
+}
+
+/// Lists one flat page of the scope's active tasks with their preview bodies.
+pub(crate) async fn load_open_tasks(client: &PwfClient, scope: ProjectScope) -> Result<OpenTasks> {
+    let (_, scope) = resolve_scope(client, scope).await?;
+    let format = TaskRecordFormat::read(client).await?;
+    let mut request = list_request(
+        &scope,
+        StatusFilter::Active,
+        pb::ListDetail::Preview,
+        pb::TaskListFolding::Flat,
+    );
+    request.number = Some(u64::from(OPEN_TASKS_MAX));
+    request.page_size = OPEN_TASKS_MAX;
+    let response = client.task().list_tasks(request).await?;
+    ensure!(
+        response.tasks.len() <= OPEN_TASKS_MAX as usize && response.next_page_token.is_none(),
+        "The server exceeded the {OPEN_TASKS_MAX}-task limit."
+    );
+    let mut bytes = 0;
+    let mut records = Vec::with_capacity(response.tasks.len());
+    for task in response.tasks {
+        bytes += listed_task_bytes(&task);
+        ensure!(
+            bytes <= SNAPSHOT_BYTES_MAX,
+            "Task data exceeds 64 MiB; run pwf session in a project's directory."
+        );
+        records.push(format.record(task)?);
+    }
+    Ok(OpenTasks {
+        scope,
+        records,
+        hidden: response.hidden,
+    })
+}
+
+/// Lists the active projects and resolves a directory scope to the project containing it, or
+/// else the default scope.
+async fn resolve_scope(
+    client: &PwfClient,
+    scope: ProjectScope,
+) -> Result<(Vec<Project>, ProjectScope)> {
     let projects = client
         .project()
         .list_projects(pb::ListProjectsRequest {
@@ -75,45 +162,13 @@ pub(super) async fn load(
     })
     .await??;
     projects.sort_by(|left, right| left.id.cmp(&right.id));
-    let _ = events
-        .send(WorkerEvent::Projects {
-            id,
-            projects: projects.clone(),
-        })
-        .await;
     if let Some(id) = scope.project() {
         ensure!(
             projects.iter().any(|project| &project.id == id),
             "No active project {id}."
         );
     }
-    let TaskRows {
-        mut records,
-        mut tree,
-        hidden: tasks_hidden,
-        ..
-    } = load_task_records(client, &scope, status).await?;
-    let bytes: usize = records.iter().map(Record::bytes).sum();
-    ensure!(
-        bytes <= SNAPSHOT_BYTES_MAX,
-        "Saved content exceeds 64 MiB; select a project before refreshing."
-    );
-    let notes = list_notes(client, &projects, &scope, records.len()).await?;
-    let (mut notes, warnings) =
-        tokio::task::spawn_blocking(move || read_notes(notes, bytes)).await??;
-    notes.sort_by(|left, right| right.id.as_str().cmp(left.id.as_str()));
-    for note in notes {
-        tree.push_record(records.len());
-        records.push(note);
-    }
-    Ok(Snapshot {
-        scope,
-        projects,
-        records,
-        tree: tree.finish(),
-        tasks_hidden,
-        warnings,
-    })
+    Ok((projects, scope))
 }
 
 /// Lists the scope's notes, which follow at most `records_listed` already listed records.
@@ -155,35 +210,56 @@ async fn list_notes(
     Ok(notes)
 }
 
+/// The user settings that shape a listed task's record.
+struct TaskRecordFormat {
+    running_color: RgbColor,
+    datetime_format: DateTimeFormat,
+}
+
+impl TaskRecordFormat {
+    async fn read(client: &PwfClient) -> Result<Self> {
+        let settings = client.settings().get_user_settings().await?;
+        let running_color = match settings
+            .task_status_colors
+            .context("The server returned settings without task colors.")?
+            .running
+        {
+            Some(color) => RgbColor::new(
+                color
+                    .red
+                    .try_into()
+                    .context("Invalid running red color component.")?,
+                color
+                    .green
+                    .try_into()
+                    .context("Invalid running green color component.")?,
+                color
+                    .blue
+                    .try_into()
+                    .context("Invalid running blue color component.")?,
+            ),
+            None => TaskStatusColors::default().running(),
+        };
+        Ok(Self {
+            running_color,
+            // The server validates the pattern; an older one without it keeps the default.
+            datetime_format: DateTimeFormat::try_from(settings.datetime_format).unwrap_or_default(),
+        })
+    }
+
+    fn record(&self, task: pb::ListedTask) -> Result<Record> {
+        let mut record = task_record(task, &self.datetime_format)?;
+        record.running_color = self.running_color;
+        Ok(record)
+    }
+}
+
 async fn load_task_records(
     client: &PwfClient,
     scope: &ProjectScope,
     status: StatusFilter,
 ) -> Result<TaskRows> {
-    let settings = client.settings().get_user_settings().await?;
-    let running_color = match settings
-        .task_status_colors
-        .context("The server returned settings without task colors.")?
-        .running
-    {
-        Some(color) => RgbColor::new(
-            color
-                .red
-                .try_into()
-                .context("Invalid running red color component.")?,
-            color
-                .green
-                .try_into()
-                .context("Invalid running green color component.")?,
-            color
-                .blue
-                .try_into()
-                .context("Invalid running blue color component.")?,
-        ),
-        None => TaskStatusColors::default().running(),
-    };
-    // The server validates the pattern; an older one without it keeps the default.
-    let datetime_format = DateTimeFormat::try_from(settings.datetime_format).unwrap_or_default();
+    let format = TaskRecordFormat::read(client).await?;
     let response = client
         .task()
         .list_tasks(list_request(
@@ -204,11 +280,7 @@ async fn load_task_records(
         bytes: 0,
     };
     for row in response.rows {
-        rows.add_row(row, 0, &mut |task| {
-            let mut record = task_record(task, &datetime_format)?;
-            record.running_color = running_color;
-            Ok(record)
-        })?;
+        rows.add_row(row, 0, &mut |task| format.record(task))?;
     }
     Ok(rows)
 }
@@ -508,6 +580,11 @@ fn task_record(task: pb::ListedTask, datetime_format: &DateTimeFormat) -> Result
     if !task.blocked_by.is_empty() {
         metadata.push(("blocked by".into(), task.blocked_by.join(", ")));
     }
+    record.blocked_by = task
+        .blocked_by
+        .iter()
+        .filter_map(|id| id.parse().ok())
+        .collect();
     if let Some(choice) = task.fold_choice {
         let choice = match pb::TaskFoldChoice::try_from(choice) {
             Ok(pb::TaskFoldChoice::Followup) => "followup",

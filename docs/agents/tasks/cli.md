@@ -234,6 +234,13 @@ The current directory's project, which task lists, `pwf task query`, and `pwf gr
 Task lists, `pwf task list` and `pwf list`, send that project as `ListTasksRequest.project_id`, and outside registered directories send the scope as `ListTasksRequest.project_scope`.
 An explicit project, including `pwf PROJECT`, and `--all` bypass both, so `--all` still lists every status and project.
 
+## Session dispatcher
+
+`pwf session` without task IDs, with standard input and output on a terminal, opens [the dispatcher](tui.md#session-dispatcher) to pick them; elsewhere it fails as a missing argument does, with exit 2, before connecting to the server.
+The other options apply to the picked tasks as they would to IDs on the command line, and the dispatcher's command line shows them.
+Enter there is the confirmation, so the dispatch runs as `-y` would, and `--dry-run` prints the selection's dry run instead; Esc leaves with exit 0 and no output.
+[`session.md`](session.md) owns the dispatch that follows.
+
 ## Session options
 
 `pwf session-options` prints the choices `pwf session` accepts and what a session that leaves them out uses, from the settings snapshot that [`settings.md`](settings.md#session-defaults) describes, so frontends can offer them without reading `session.toml`.

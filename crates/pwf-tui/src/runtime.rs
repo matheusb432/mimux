@@ -43,12 +43,14 @@ use crate::{
 /// Whether the terminal holds the inline editor's key reporting and cursor style.
 static INLINE_EDIT_MODES: AtomicBool = AtomicBool::new(false);
 
-struct TerminalSession {
+/// Owns the terminal's raw mode, alternate screen, mouse, and bracketed paste, restoring them
+/// when dropped and on panic.
+pub(crate) struct TerminalSession {
     terminal: DefaultTerminal,
 }
 
 impl TerminalSession {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let terminal = match ratatui::try_init() {
             Ok(terminal) => terminal,
             Err(error) => {
@@ -101,12 +103,9 @@ impl TerminalSession {
         Ok(execute!(self.terminal.backend_mut(), style)?)
     }
 
-    fn draw(&mut self, app: &mut App) -> Result<()> {
+    pub(crate) fn draw(&mut self, render: impl FnOnce(&mut ratatui::Frame)) -> Result<()> {
         queue!(self.terminal.backend_mut(), BeginSynchronizedUpdate)?;
-        let drawn = self
-            .terminal
-            .draw(|frame| view::render(frame, app))
-            .map(|_| ());
+        let drawn = self.terminal.draw(render).map(|_| ());
         let ended = execute!(self.terminal.backend_mut(), EndSynchronizedUpdate);
         drawn?;
         ended?;
@@ -146,7 +145,7 @@ impl Drop for TerminalSession {
     }
 }
 
-const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
+pub(crate) const FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 60);
 /// nvim already batches each redraw into one flush, so its frames wait less.
 const NVIM_FRAME_INTERVAL: Duration = Duration::from_millis(4);
 /// Bounds how long the first load waits for the change stream before reading without it.
@@ -360,7 +359,8 @@ impl Runtime {
 
     /// Returns when the next frame may draw and whether one is already needed.
     fn draw_frame(&mut self) -> Result<(Instant, bool)> {
-        self.terminal.draw(&mut self.app)?;
+        self.terminal
+            .draw(|frame| view::render(frame, &mut self.app))?;
         let frame_interval = if self.app.inline_edit.is_some() {
             NVIM_FRAME_INTERVAL
         } else {

@@ -12,6 +12,7 @@ mod keymap;
 mod nvim_editor;
 mod references;
 mod runtime;
+pub mod session_dispatcher;
 mod text_input;
 mod view;
 mod view_state;

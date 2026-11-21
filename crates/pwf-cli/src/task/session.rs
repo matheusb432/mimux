@@ -77,13 +77,14 @@ fn session_effort_parser() -> impl clap::builder::TypedValueParser<Value = Sessi
 }
 
 impl Arguments {
-    fn session_request(&self) -> pb::SessionRequest {
+    /// The request for `task_ids`; without them, the options the dispatcher plans each
+    /// selection with.
+    fn session_request(&self, task_ids: Option<&SessionTaskIds>) -> pb::SessionRequest {
         let selection = self.agent.as_ref();
         pb::SessionRequest {
-            task_ids: self
-                .identifiers
-                .task_ids
-                .iter()
+            task_ids: task_ids
+                .into_iter()
+                .flat_map(SessionTaskIds::iter)
                 .map(ToString::to_string)
                 .collect(),
             pushed_prompt: self.pushed_prompt.as_ref().map(ToString::to_string),
@@ -101,6 +102,56 @@ impl Arguments {
                 .effort
                 .map_or(pb::SessionEffort::Unspecified, Into::into) as i32,
         }
+    }
+
+    /// Fails as a missing argument does when the task IDs are absent and no terminal can open
+    /// the dispatcher to pick them.
+    pub(crate) fn ensure_task_ids_source(
+        &self,
+        console: Console,
+    ) -> Result<(), SessionTaskIdsMissing> {
+        if self.identifiers.task_ids.is_none() && !console.fullscreen_terminal() {
+            return Err(SessionTaskIdsMissing);
+        }
+        Ok(())
+    }
+
+    /// The options of the command the dispatcher runs, quoted for a shell, as its command line
+    /// shows them after the task IDs. Enter there is the confirmation, hence `-y`.
+    fn command_line_options(&self) -> String {
+        let mut words = Vec::new();
+        if let Some(agent) = &self.agent {
+            words.extend(["-a".to_string(), agent.to_string()]);
+        }
+        if let Some(prompt) = &self.pushed_prompt {
+            words.extend(["-p".to_string(), prompt.to_string()]);
+        }
+        if !self.snippet_ids.is_empty() {
+            let snippet_ids = self
+                .snippet_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            words.push(format!("-w:{}", snippet_ids.join(",")));
+        }
+        if let Some(model) = &self.model {
+            words.extend([
+                "-m".to_string(),
+                match model {
+                    SessionModelChoice::Configured => "default".to_string(),
+                    SessionModelChoice::Concrete(model) => model.to_string(),
+                },
+            ]);
+        }
+        if let Some(effort) = self.effort {
+            words.extend(["-e".to_string(), effort.as_str().to_string()]);
+        }
+        words.push(if self.dry_run { "--dry-run" } else { "-y" }.to_string());
+        words
+            .iter()
+            .map(|word| shell_words::quote(word))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -124,8 +175,9 @@ impl std::str::FromStr for SessionModelChoice {
 
 #[derive(Args, Debug)]
 struct SessionIdentifierArguments {
-    /// Task IDs for one session, supplied as one comma-separated value
-    #[arg(value_name = "IDS", required_unless_present = "task_ids_flag")]
+    /// Task IDs for one session, supplied as one comma-separated value; without them, a
+    /// terminal opens a dispatcher to pick them
+    #[arg(value_name = "IDS")]
     task_ids_positional: Option<String>,
     #[arg(value_name = "NUMBER", hide = true, requires = "task_ids_positional")]
     task_id_number: Option<String>,
@@ -140,7 +192,8 @@ struct SessionIdentifierArguments {
 
 #[derive(Debug)]
 pub(crate) struct SessionIdentifiers {
-    pub(crate) task_ids: SessionTaskIds,
+    /// Absent when the dispatcher picks them.
+    pub(crate) task_ids: Option<SessionTaskIds>,
 }
 
 impl TryFrom<SessionIdentifierArguments> for SessionIdentifiers {
@@ -152,17 +205,14 @@ impl TryFrom<SessionIdentifierArguments> for SessionIdentifiers {
             arguments.task_ids_positional,
             arguments.task_id_number,
         ) {
-            (Some(task_ids), ..) => task_ids,
-            (None, Some(task_ids), number) => positional_task_ids(&task_ids, number.as_deref())?,
-            (None, None, _) => {
-                return Err(clap::Error::raw(
-                    clap::error::ErrorKind::MissingRequiredArgument,
-                    "--id or a positional task ID list is required",
-                ));
+            (Some(task_ids), ..) => Some(task_ids),
+            (None, Some(task_ids), number) => {
+                Some(positional_task_ids(&task_ids, number.as_deref())?)
             }
+            (None, None, _) => None,
         };
         Ok(Self {
-            task_ids: task_ids.0,
+            task_ids: task_ids.map(|task_ids| task_ids.0),
         })
     }
 }
@@ -248,23 +298,33 @@ struct ConfirmationArguments {
     assume_yes: bool,
 }
 
+/// `pwf session` without task IDs where no terminal can open the dispatcher; it exits with
+/// clap's usage error, as a missing argument does.
+#[derive(Debug, thiserror::Error)]
+#[error("--id or a positional task ID list is required")]
+pub(crate) struct SessionTaskIdsMissing;
+
 pub(super) async fn run(
     arguments: &Arguments,
     console: Console,
     client: &TaskClient,
 ) -> anyhow::Result<String> {
-    let task_ids = &arguments.identifiers.task_ids;
+    arguments.ensure_task_ids_source(console)?;
+    let Some((task_ids, assume_yes)) = session_task_ids(arguments).await? else {
+        return Ok(String::new());
+    };
+    let task_ids = &task_ids;
     let identity = task_ids.identity();
     if arguments.dry_run {
-        return run_dry_run(arguments, &identity, client).await;
+        return run_dry_run(arguments, task_ids, &identity, client).await;
     }
     let prompt = SessionPrompt {
         console,
-        mode: console.confirmation_mode(arguments.confirmation.assume_yes)?,
+        mode: console.confirmation_mode(assume_yes)?,
         identity: identity.clone(),
     };
     let start = pb::DispatchSessionStart {
-        session: Some(arguments.session_request()),
+        session: Some(arguments.session_request(Some(task_ids))),
     };
     let outcome = client
         .dispatch_session(start, prompt)
@@ -281,14 +341,30 @@ pub(super) async fn run(
     }
 }
 
+/// The task IDs on the command line, or else those the dispatcher picks, whose Enter confirms
+/// them; with whether the dispatch is confirmed already. `None` when the dispatcher was left.
+async fn session_task_ids(arguments: &Arguments) -> anyhow::Result<Option<(SessionTaskIds, bool)>> {
+    if let Some(task_ids) = &arguments.identifiers.task_ids {
+        return Ok(Some((task_ids.clone(), arguments.confirmation.assume_yes)));
+    }
+    let options = pwf_tui::session_dispatcher::SessionDispatchOptions {
+        request: arguments.session_request(None),
+        command_line_options: arguments.command_line_options(),
+    };
+    Ok(pwf_tui::session_dispatcher::run(options)
+        .await?
+        .map(|task_ids| (task_ids, true)))
+}
+
 async fn run_dry_run(
     arguments: &Arguments,
+    task_ids: &SessionTaskIds,
     identity: &SessionIdentity,
     client: &TaskClient,
 ) -> anyhow::Result<String> {
     let dry_run = client
         .plan_session(pb::PlanSessionRequest {
-            session: Some(arguments.session_request()),
+            session: Some(arguments.session_request(Some(task_ids))),
         })
         .await
         .map_err(crate::rpc_error)?;
@@ -550,6 +626,43 @@ mod tests {
         pwf_models::session::SessionTaskIds::try_new(["FOO-0001".parse().unwrap()])
             .unwrap()
             .identity()
+    }
+
+    fn parsed(arguments: &[&str]) -> super::Arguments {
+        let cli = crate::command::parse_argv(arguments.iter().map(ToString::to_string).collect())
+            .unwrap();
+        match cli.command {
+            crate::command::RootCommand::Task(crate::task::Command::Session(arguments)) => {
+                Some(arguments)
+            }
+            _ => None,
+        }
+        .unwrap()
+    }
+
+    #[test]
+    fn the_dispatcher_shows_every_given_option_and_confirms_with_enter() {
+        let arguments = parsed(&[
+            "session",
+            "-a",
+            "claude:alt",
+            "-p",
+            "fix it first",
+            "-w:w,g",
+            "-m",
+            "default",
+            "-e",
+            "high",
+        ]);
+        assert!(arguments.identifiers.task_ids.is_none());
+        assert_eq!(
+            arguments.command_line_options(),
+            "-a claude:alt -p 'fix it first' -w:w,g -m default -e high -y"
+        );
+        assert_eq!(
+            parsed(&["session", "--dry"]).command_line_options(),
+            "--dry-run"
+        );
     }
 
     #[test]

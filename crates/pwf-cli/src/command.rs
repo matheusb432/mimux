@@ -513,7 +513,7 @@ mod tests {
         }
         .unwrap();
         assert_eq!(
-            arguments.identifiers.task_ids.identity().as_ref(),
+            arguments.identifiers.task_ids.unwrap().identity().as_ref(),
             "FOO-0007"
         );
     }
@@ -527,16 +527,6 @@ mod tests {
         }
         .unwrap();
         assert!(!command.needs_settings(crate::console::Console::plain()));
-    }
-
-    #[test]
-    fn session_requires_task_ids_through_clap() {
-        let error = parse_session_error(&["session", "--dry"]);
-        assert_eq!(
-            error.kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
-        assert_eq!(error.exit_code(), 2);
     }
 
     #[test]

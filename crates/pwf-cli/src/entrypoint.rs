@@ -87,6 +87,7 @@ async fn dispatch(
                 .map_err(Into::into)
         }
         command::RootCommand::Task(command) => {
+            command.check_console(console)?;
             let client = connect().await?;
             let user_settings = if command.needs_settings(console) {
                 settings::load(&client.settings()).await?

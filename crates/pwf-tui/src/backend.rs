@@ -9,6 +9,7 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use confirmation::UiPrompt;
+pub(crate) use load_records::{OpenTasks, load_open_tasks};
 use load_records::{list_tasks, load, task_status};
 use pwf_client::{PwfClient, pb};
 use pwf_models::{
@@ -143,7 +144,7 @@ pub(super) async fn run(work: Work, id: u64, events: mpsc::Sender<WorkerEvent>) 
     let _ = events.send(WorkerEvent::Finished { id, result }).await;
 }
 
-fn describe_error(error: &anyhow::Error) -> String {
+pub(crate) fn describe_error(error: &anyhow::Error) -> String {
     if let Some(status) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<tonic::Status>())

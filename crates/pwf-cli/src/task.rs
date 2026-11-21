@@ -307,6 +307,14 @@ pub enum Command {
 }
 
 impl Command {
+    /// Fails before connecting when the command cannot run in this console.
+    pub(crate) fn check_console(&self, console: Console) -> anyhow::Result<()> {
+        match self {
+            Self::Session(arguments) => Ok(arguments.ensure_task_ids_source(console)?),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn needs_settings(&self, console: Console) -> bool {
         match self {
             Self::Task(TaskArguments {

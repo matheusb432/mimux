@@ -5,6 +5,8 @@ pub use process::CommandTestExt;
 mod session;
 #[path = "../../../pwf-cli/src/test_style.rs"]
 pub mod style;
+#[cfg(target_os = "linux")]
+pub mod terminal;
 
 use std::{
     fs,

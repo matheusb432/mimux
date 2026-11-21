@@ -1,6 +1,6 @@
 # Terminal UI
 
-`pwf tui [PROJECT|TASK]` starts the Ratatui task and note frontend.
+`pwf tui [PROJECT|TASK]` starts the Ratatui task and note frontend; `pwf session` without task IDs starts the [session dispatcher](#session-dispatcher).
 Mimux's phone app opens it on a project in [the project's pwf tab](../terminal/browser-controls.md#tool-tabs).
 A task ID, such as `PWF-0001` or `pwf1`, browses its project with the task's status filter and edits that task inline once the records load; a task the server cannot find is reported and the project loads without editing.
 Every other start opens in browsing mode with an empty search; `/` opens the search prompt.
@@ -37,6 +37,25 @@ The selection covers every row of an item, and scrolling keeps it whole near the
 A tap on a fold chevron or a group's row expands or collapses it.
 Without a message, footer hints sit on the left with short labels, `Enter` reading as `⏎`.
 Help, pickers, confirmations, and forms take the whole width; the actions menu keeps its size.
+
+## Session dispatcher
+
+`pwf session` without task IDs opens a second screen, built for picking one session's tasks; [the CLI](cli.md#session-dispatcher) decides when it opens and dispatches what it hands back.
+It lists the active tasks of the working directory's project, found as at startup above, or else of the default scope, as one flat page in the server's order, running tasks first; [the listing](../../../crates/pwf-tui/src/backend/load_records.rs) caps the page, and the header counts the tasks beyond it.
+Rows show a mark bar, the running dot, the identifier, the title, and priority and effort columns, which lists narrower than `TIERS_LIST_WIDTH_MIN` leave out; blocked tasks render faint and italic, as in the browser.
+From 72 columns the highlighted task's preview, its heading and body as the browser shows them, sits beside the list; narrower terminals show the list alone.
+
+Typing edits the search in the header, which narrows the list to tasks whose title holds every word or whose compact ID contains the text, so `nova266`, `NOVA-0266`, and `nova-266` all find NOVA-0266; an exact task ID lists first, and each change highlights the first row.
+Keys follow the GUI's [task picker](../../gui/task-picker.md):
+
+- Up and Down move the highlight, and Page Up and Page Down move it to the first and last row; a click or tap on a row highlights it, and the wheel moves it.
+- Tab marks the highlighted task, or unmarks it, then moves down; marks keep the order they were made in, which the prompt keeps, and stay within one project and `SESSION_TASKS_MAX`, the footer saying why a mark is refused.
+- Enter hands back the marked tasks, or else the highlighted one, and Esc or Ctrl-c leaves without dispatching; a click on a footer hint sends its key.
+
+A shaded band under the header shows the command line Enter runs, `pwf session` with the selection and the options the CLI was given, and at its right a dot for each task a session can take, filled for each mark, so the command names marked tasks the search hides.
+Under the command, the band shows the selection's blocker and claim warnings from `PlanSession`, planned once the selection rests for `PLAN_DELAY`; a plan of an earlier selection is dropped, and warnings that do not fit end with how many more there are.
+Marked rows keep a warm tint and an orange bar at their start, so they stay apart from the highlight.
+[Its state](../../../crates/pwf-tui/src/session_dispatcher/picker.rs) owns these decisions, [its view](../../../crates/pwf-tui/src/view/session_dispatcher.rs) the screen, and [its runtime](../../../crates/pwf-tui/src/session_dispatcher.rs) the reads and the terminal, which it restores before handing the selection back.
 
 ## Ownership
 

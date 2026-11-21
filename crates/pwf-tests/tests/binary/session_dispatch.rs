@@ -8,6 +8,24 @@ use pwf_client::pb;
 use crate::support::{SessionFixture, task_id, task_json};
 
 #[test]
+fn session_without_task_ids_or_a_terminal_keeps_its_usage_error_before_connecting()
+-> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let output = crate::support::command()
+        .args(["session", "--agent", "claude"])
+        .env("PWF_RUNTIME_DIR", root.path())
+        .output()?;
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        stderr.contains("required arguments were not provided") && stderr.contains("<IDS>"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Usage: pwf session"), "{stderr}");
+    Ok(())
+}
+
+#[test]
 fn session_snippets_append_in_requested_order_to_one_context() -> anyhow::Result<()> {
     let fixture = SessionFixture::new()?;
     fixture.add_task("second task");

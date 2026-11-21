@@ -25,6 +25,7 @@ use crate::{
 
 mod grouping_review;
 mod markdown;
+pub(crate) mod session_dispatcher;
 
 use markdown::BodyLayout;
 

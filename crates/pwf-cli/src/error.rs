@@ -85,6 +85,19 @@ impl Error {
                 error.insert(ContextKind::Usage, ContextValue::StyledStr(usage));
                 (error, 2)
             }
+            Self::Runtime(error) if error.is::<crate::task::session::SessionTaskIdsMissing>() => {
+                let mut error =
+                    clap::Error::new(ErrorKind::MissingRequiredArgument).with_cmd(command);
+                error.insert(
+                    ContextKind::InvalidArg,
+                    ContextValue::Strings(vec!["<IDS>".to_string()]),
+                );
+                error.insert(
+                    ContextKind::Usage,
+                    ContextValue::StyledStr(command.render_usage()),
+                );
+                (error, 2)
+            }
             Self::Runtime(error) => {
                 let exit_code = runtime_exit_code(&error);
                 (

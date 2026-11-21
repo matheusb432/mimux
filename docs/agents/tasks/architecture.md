@@ -21,7 +21,7 @@ The process roots assemble the program, application interactors own use-case pol
 | `crates/pwf-mcp` | Coding-agent child process: MCP tools over stdio with compact text results | `pwf-client`, `pwf-land`, `pwf-models` |
 | `crates/pwf-land` | Task landing on the frontend's host, shared by the CLI and the MCP child: the worktree's Git, SSH, and rsync effects and the tasks' close | `pwf-client`, `pwf-models` |
 | `crates/pwf-search` | Pure task text preparation, matching, and bounded ranking | `pwf-text-query` |
-| `crates/pwf-tui` | Ratatui frontend: keyboard decisions, browsing, drafts, terminal lifecycle, and client operations | `pwf-client`, `pwf-models` |
+| `crates/pwf-tui` | Ratatui frontends, the task browser and `pwf session`'s dispatcher: keyboard decisions, browsing, drafts, terminal lifecycle, and client operations | `pwf-client`, `pwf-models` |
 | `crates/pwf-server` | The tasks module mimux-server hosts: transport/status mapping, workers, release check, live claims, and in-process calls | `pwf-application`, `pwf-infra`, `pwf-local-transport`, `pwf-models`, `pwf-wire` |
 | `crates/pwf-tests` | Integration tests, process suites, and the test server they run | Any |
 

@@ -96,6 +96,8 @@ pub(super) struct Record {
     pub running_color: RgbColor,
     /// A direct blocker is still unresolved.
     pub blocked: bool,
+    /// The task's direct blockers, resolved or not.
+    pub blocked_by: Vec<TaskId>,
     id_folded: String,
     body_unicode_folds_to_ascii: bool,
 }
@@ -130,6 +132,7 @@ impl Record {
             running: None,
             running_color: TaskStatusColors::default().running(),
             blocked: false,
+            blocked_by: Vec::new(),
             id_folded,
             body_unicode_folds_to_ascii: false,
         }
