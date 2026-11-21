@@ -603,6 +603,78 @@ impl TerminalAction {
     }
 }
 
+/// An action a server listed whose kind this build does not know, such as a built-in action added
+/// after it. It keeps the action's identity, and its appearance when that decodes, so a client can
+/// show where it is placed without running it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnsupportedTerminalAction {
+    id: TerminalActionId,
+    appearance: Option<TerminalActionAppearance>,
+}
+
+impl UnsupportedTerminalAction {
+    #[must_use]
+    pub const fn new(id: TerminalActionId, appearance: Option<TerminalActionAppearance>) -> Self {
+        Self { id, appearance }
+    }
+
+    #[must_use]
+    pub const fn id(&self) -> TerminalActionId {
+        self.id
+    }
+
+    #[must_use]
+    pub const fn appearance(&self) -> Option<&TerminalActionAppearance> {
+        self.appearance.as_ref()
+    }
+}
+
+/// The terminal actions a client read from a server, split into those this build can run and
+/// those whose kind it does not know.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TerminalActionCatalog {
+    supported: Vec<TerminalAction>,
+    unsupported: Vec<UnsupportedTerminalAction>,
+}
+
+impl TerminalActionCatalog {
+    #[must_use]
+    pub const fn new(
+        supported: Vec<TerminalAction>,
+        unsupported: Vec<UnsupportedTerminalAction>,
+    ) -> Self {
+        Self {
+            supported,
+            unsupported,
+        }
+    }
+
+    #[must_use]
+    pub fn supported(&self) -> &[TerminalAction] {
+        &self.supported
+    }
+
+    #[must_use]
+    pub fn unsupported(&self) -> &[UnsupportedTerminalAction] {
+        &self.unsupported
+    }
+
+    #[must_use]
+    pub fn into_supported(self) -> Vec<TerminalAction> {
+        self.supported
+    }
+
+    #[must_use]
+    pub fn find_supported(&self, id: TerminalActionId) -> Option<&TerminalAction> {
+        self.supported.iter().find(|action| action.id() == id)
+    }
+
+    #[must_use]
+    pub fn find_unsupported(&self, id: TerminalActionId) -> Option<&UnsupportedTerminalAction> {
+        self.unsupported.iter().find(|action| action.id() == id)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TerminalBuiltInAction {
     Escape,

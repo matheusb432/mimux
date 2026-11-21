@@ -11,8 +11,8 @@ use mimux_i18n::{
     terminal_setup_error_message, use_i18n,
 };
 use mimux_models::{
-    CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuTarget, TerminalActionIcon,
-    TerminalActionLabel,
+    CmdPaletteMenuGraph, CmdPaletteMenuGraphRead, CmdPaletteMenuId, CmdPaletteMenuTarget,
+    TerminalActionIcon, TerminalActionLabel, unknown_entries::UnknownEntries,
 };
 use mimux_ui_contracts::test_ids;
 
@@ -21,7 +21,7 @@ use self::{
     menu_editor::CommandPaletteMenuEditor,
     menu_form::{CommandPaletteMenuForm, NewCommandPaletteMenu},
 };
-use super::editor_controls::EditorControls;
+use super::editor_controls::{EditorControls, NewerEntriesNote};
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
@@ -57,6 +57,7 @@ struct CommandPaletteEditorState {
     menu_path: RwSignal<Vec<CmdPaletteMenuId>>,
     dirty: RwSignal<bool>,
     status: RwSignal<Option<String>>,
+    unknown_entries: Signal<UnknownEntries>,
 }
 
 impl CommandPaletteEditorState {
@@ -233,7 +234,9 @@ fn use_menu_editor_controls(
         )),
     });
     let save = Callback::new(move |()| {
-        if replace.pending().get_untracked() {
+        if replace.pending().get_untracked()
+            || !state.unknown_entries.get_untracked().allows_saving()
+        {
             return;
         }
         let Some(graph) = state
@@ -277,7 +280,11 @@ fn use_menu_editor_controls(
         save,
         dirty: state.dirty.into(),
         pending: replace.pending().into(),
-        disabled: Signal::derive(move || !state.dirty.get() || replace.pending().get()),
+        disabled: Signal::derive(move || {
+            !state.dirty.get()
+                || replace.pending().get()
+                || !state.unknown_entries.get().allows_saving()
+        }),
     }
 }
 
@@ -298,6 +305,7 @@ pub(super) fn CommandPaletteGraphEditor(
         menu_path: RwSignal::new(Vec::new()),
         dirty: RwSignal::new(false),
         status: RwSignal::new(None),
+        unknown_entries: menu_unknown_entries(resource),
     };
     use_unsaved_changes(move || state.dirty.get());
     sync_menu_resource(state, resource);
@@ -305,7 +313,7 @@ pub(super) fn CommandPaletteGraphEditor(
         actions_resource
             .get()
             .and_then(Result::ok)
-            .unwrap_or_default()
+            .map_or_default(mimux_models::TerminalActionCatalog::into_supported)
     });
     let action_request = RwSignal::new(None);
     let submenu_requested = RwSignal::new(false);
@@ -323,6 +331,7 @@ pub(super) fn CommandPaletteGraphEditor(
     );
     view! {
         <Show when=move || state.draft.with(Option::is_some)>
+            <NewerEntriesNote unknown_entries=state.unknown_entries />
             <fieldset class="layout-workspace-editor" disabled=move || controls.pending.get()>
                 <CommandPaletteMenuEditor
                     root_menu_id=cmd_palette_menu_id
@@ -389,7 +398,7 @@ fn SubmenuDialog(
     state: CommandPaletteEditorState,
     actions: Signal<Vec<mimux_models::TerminalAction>>,
     actions_resource: LocalResource<
-        Result<Vec<mimux_models::TerminalAction>, crate::shared::grpc::RequestError>,
+        Result<mimux_models::TerminalActionCatalog, crate::shared::grpc::RequestError>,
     >,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -447,7 +456,7 @@ fn SubmenuDialog(
 #[component]
 fn MenuLoadState(
     resource: LocalResource<
-        Result<mimux_models::CmdPaletteMenuGraph, crate::shared::grpc::RequestError>,
+        Result<mimux_models::CmdPaletteMenuGraphRead, crate::shared::grpc::RequestError>,
     >,
     cmd_palette_menu_id: CmdPaletteMenuId,
 ) -> impl IntoView {
@@ -489,19 +498,31 @@ fn MenuLoadState(
     }
 }
 
+fn menu_unknown_entries(
+    resource: LocalResource<Result<CmdPaletteMenuGraphRead, crate::shared::grpc::RequestError>>,
+) -> Signal<UnknownEntries> {
+    Signal::derive(move || {
+        resource
+            .get()
+            .and_then(Result::ok)
+            .map_or_default(|read| read.unknown_entries())
+    })
+}
+
 fn sync_menu_resource(
     state: CommandPaletteEditorState,
-    resource: LocalResource<Result<CmdPaletteMenuGraph, crate::shared::grpc::RequestError>>,
+    resource: LocalResource<Result<CmdPaletteMenuGraphRead, crate::shared::grpc::RequestError>>,
 ) {
     let resource = Memo::new(move |_| resource.get());
     Effect::new(move |_| {
         let dirty = state.dirty.get_untracked();
-        if let Some(Ok(graph)) = resource.get() {
+        if let Some(Ok(read)) = resource.get() {
+            let graph = read.graph();
             let changed = state
                 .draft
-                .with_untracked(|draft| draft.as_ref().is_none_or(|draft| draft.graph() != &graph));
+                .with_untracked(|draft| draft.as_ref().is_none_or(|draft| draft.graph() != graph));
             if changed && !dirty {
-                state.load(&graph);
+                state.load(graph);
             }
         }
     });

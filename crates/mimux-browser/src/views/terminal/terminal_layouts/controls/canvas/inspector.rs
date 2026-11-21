@@ -251,9 +251,7 @@ fn ControlOptions(workspace: Workspace, target: TerminalControlTarget) -> impl I
                                         .actions()
                                         .get_untracked()
                                         .and_then(Result::ok)
-                                        .and_then(|actions| {
-                                            actions.into_iter().find(|action| action.id() == id)
-                                        })
+                                        .and_then(|actions| actions.find_supported(id).cloned())
                                 {
                                     disclosure.close_and_focus_trigger();
                                     workspace

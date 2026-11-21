@@ -1,4 +1,7 @@
 use leptos::prelude::*;
+use leptos_i18n::t_string;
+use mimux_i18n::use_i18n;
+use mimux_models::unknown_entries::UnknownEntries;
 
 use crate::shared::ui::{
     app_bar::{RoutedAppBarConfig, RoutedAppBarController},
@@ -15,6 +18,19 @@ pub(crate) struct EditorControls {
     pub(super) dirty: Signal<bool>,
     pub(super) pending: Signal<bool>,
     pub(super) disabled: Signal<bool>,
+}
+
+/// Says why the editor cannot save a setup from which this app version left out entries.
+#[component]
+pub(super) fn NewerEntriesNote(unknown_entries: Signal<UnknownEntries>) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <Show when=move || !unknown_entries.get().allows_saving()>
+            <p class="profile-editor-status" role="note">
+                {t_string!(i18n, terminal_layouts.newer_entries_note)}
+            </p>
+        </Show>
+    }
 }
 
 #[component]

@@ -32,7 +32,7 @@ pub(super) fn ActionUsages(action_id: TerminalActionId) -> impl IntoView {
             let arrangements = arrangements?;
             Ok(collect_usages(
                 &placements,
-                &arrangements,
+                arrangements.catalog(),
                 action_id,
                 i18n.get_locale(),
             ))

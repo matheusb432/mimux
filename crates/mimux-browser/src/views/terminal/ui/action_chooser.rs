@@ -1,7 +1,9 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::{list_terminal_actions_error_message, use_i18n};
-use mimux_models::{TerminalAction, TerminalActionDefinition, TerminalActionId};
+use mimux_models::{
+    TerminalAction, TerminalActionCatalog, TerminalActionDefinition, TerminalActionId,
+};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
@@ -31,7 +33,7 @@ pub(crate) fn TerminalActionChooserSheet(
     #[prop(into)] title: String,
     #[prop(into)] description: String,
     actions: Signal<Vec<TerminalAction>>,
-    actions_resource: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions_resource: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     unavailable_targets: Signal<Vec<TerminalActionId>>,
     on_select: Callback<(TerminalActionId, String)>,
     on_create_action: Callback<()>,
@@ -108,7 +110,7 @@ fn CreateSharedActionOption(on_click: Callback<()>) -> impl IntoView {
 #[component]
 pub(crate) fn TerminalActionChoices(
     actions: Signal<Vec<TerminalAction>>,
-    actions_resource: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions_resource: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     unavailable_targets: Signal<Vec<TerminalActionId>>,
     selected_target: Signal<Option<TerminalActionId>>,
     on_select: Callback<(TerminalActionId, String)>,
@@ -163,7 +165,7 @@ pub(crate) fn TerminalActionChoices(
                 }
                     .into_any()
             }
-            Some(Ok(loaded_actions)) if loaded_actions.is_empty() => {
+            Some(Ok(loaded_actions)) if loaded_actions.supported().is_empty() => {
                 view! {
                     <p class="terminal-action-empty">
                         {t_string!(i18n, command_palette.no_shared_actions)}

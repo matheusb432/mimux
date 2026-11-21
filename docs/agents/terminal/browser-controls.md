@@ -23,6 +23,12 @@ The input encoder has no renderer or gRPC dependency; browser control timing and
 Project actions select adjacent open tabs; session actions stay within the current project, and both stop at their ends.
 [Action execution](../../../crates/mimux-browser/src/views/terminal/ui/terminal_action_execution.rs) also reads whether a toggling built-in is on, such as an armed modifier, the shown [tasks sheet](../client.md#git-and-tasks-modules), or the shown [tool tab](#tool-tabs), which keybars and floating controls show as pressed; while the sheet shows, the floating controls dim behind a scrim that closes it, except the lit control that toggles it.
 
+A server newer than the app can list actions, menu entries, widgets, or opacities this build does not know.
+[The list response decoders](../../../crates/mimux-wire/src/grpc/unknown_kinds.rs) and [their control counterparts](../../../crates/mimux-wire/src/grpc/terminal_controls.rs) set such an entry aside and keep the rest of the list, while the decoders the server runs on requests keep rejecting it.
+Keybars and the command menu leave out an action this build cannot run, and the menu drops a submenu that leaves empty; a floating control bound to one shows disabled with the action's label and icon, or a generic one, and a note that it needs a newer app.
+Controls of an unknown widget are left out, and a control whose appearance this build cannot read uses its default opacity.
+The keybar editor keeps an unsupported action's place when it saves; the menu and controls responses record that they left entries out, and their editors then refuse to save and ask for an app update, since saving would delete those entries.
+
 [The schema](../../../crates/mimux-infra/schema.sql) owns action definitions, placements, menu graphs, and foreign keys.
 Deferred constraints require exactly one definition matching each action kind at commit.
 Placements reference shared action IDs; editing a definition affects every use.

@@ -9,7 +9,8 @@ use mimux_i18n::{
     terminal_setup_error_message, use_i18n,
 };
 use mimux_models::{
-    TerminalAction, TerminalActionId, TerminalBuiltInAction, TerminalKeybarConfiguration,
+    TerminalAction, TerminalActionCatalog, TerminalActionId, TerminalBuiltInAction,
+    TerminalKeybarConfiguration,
     terminal_keybar::{TerminalKeybarId, TerminalKeybarTitle},
 };
 use mimux_ui_contracts::test_ids;
@@ -294,7 +295,7 @@ pub(super) fn TerminalKeybarEditor(
         actions_resource
             .get()
             .and_then(Result::ok)
-            .unwrap_or_default()
+            .map_or_default(TerminalActionCatalog::into_supported)
     });
     let action_request = RwSignal::new(None);
     let controls = use_keybar_editor_controls(state, terminal_keybar_id);
@@ -381,7 +382,7 @@ fn KeybarEditorBody(
     terminal_keybar_id: TerminalKeybarId,
     state: KeybarEditorState,
     actions: Signal<Vec<TerminalAction>>,
-    actions_resource: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions_resource: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     on_create_action: Callback<()>,
     on_edit_action: Callback<TerminalAction>,
     embedded: bool,
@@ -817,7 +818,7 @@ fn missing_action_presentation(
 fn KeybarActionChooser(
     state: KeybarEditorState,
     actions: Signal<Vec<TerminalAction>>,
-    actions_resource: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions_resource: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     on_create_action: Callback<()>,
 ) -> impl IntoView {
     let i18n = use_i18n();

@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::use_i18n;
-use mimux_models::{CmdPaletteMenuTarget, TerminalAction, TerminalActionId};
+use mimux_models::{CmdPaletteMenuTarget, TerminalAction, TerminalActionCatalog, TerminalActionId};
 use mimux_ui_contracts::test_ids;
 
 use super::CommandPaletteEditorState;
@@ -43,7 +43,7 @@ fn unavailable_action_targets(state: CommandPaletteEditorState) -> Vec<TerminalA
 pub(super) fn CommandPaletteEntryChooser(
     state: CommandPaletteEditorState,
     actions: Signal<Vec<TerminalAction>>,
-    actions_resource: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions_resource: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     on_create_action: Callback<()>,
     on_create_menu: Callback<()>,
 ) -> impl IntoView {

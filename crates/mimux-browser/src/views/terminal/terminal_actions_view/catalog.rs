@@ -77,7 +77,7 @@ pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
                             }
                                 .into_any()
                         }
-                        Some(Ok(actions)) if actions.is_empty() => {
+                        Some(Ok(actions)) if actions.supported().is_empty() => {
                             view! {
                                 <StatusState
                                     message=t_string!(i18n, shared_actions.empty)
@@ -98,6 +98,7 @@ pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
                                 });
                             let locale = i18n.get_locale();
                             let actions = actions
+                                .into_supported()
                                 .into_iter()
                                 .filter(|action| query.matches_action(action, locale))
                                 .collect::<Vec<_>>();

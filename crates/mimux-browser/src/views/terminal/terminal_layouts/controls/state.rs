@@ -2,12 +2,13 @@ use leptos::prelude::*;
 use leptos_i18n::td_string;
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
-    TerminalAction,
+    TerminalActionCatalog,
     terminal_controls::{
         TerminalControlAppearance, TerminalControlAppearanceCatalog, TerminalControlFrame,
         TerminalControlOpacityBehavior, TerminalControlTarget, TerminalControlVariant,
         TerminalControlVariants, TerminalControls,
     },
+    unknown_entries::UnknownEntries,
 };
 
 use crate::{
@@ -23,7 +24,7 @@ use crate::{
 struct WorkspaceCatalogs {
     action_request: RwSignal<Option<ActionDialogRequest>>,
     appearance_request: RwSignal<Option<TerminalControlAppearance>>,
-    actions: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     appearances: LocalResource<Result<TerminalControlAppearanceCatalog, RequestError>>,
 }
 
@@ -42,6 +43,7 @@ pub(super) struct Workspace {
     pub pending: RwSignal<bool>,
     pub preview: RwSignal<bool>,
     pub locale: Signal<Locale>,
+    pub unknown_entries: Signal<UnknownEntries>,
 }
 impl Workspace {
     pub fn new(controls: TerminalControls) -> Self {
@@ -49,6 +51,8 @@ impl Workspace {
         let hidden = controls.variants().variant(false).viewport();
         let keyboard_height =
             super::viewport::keyboard_height(controls.variants(), screen_frame(hidden));
+        let catalog = super::api::use_controls();
+        let id = controls.id();
         Self {
             catalogs: StoredValue::new(WorkspaceCatalogs {
                 action_request: RwSignal::new(None),
@@ -72,6 +76,12 @@ impl Workspace {
             pending: RwSignal::new(false),
             preview: RwSignal::new(false),
             locale: Signal::derive(move || i18n.get_locale()),
+            unknown_entries: Signal::derive(move || {
+                catalog
+                    .get()
+                    .and_then(Result::ok)
+                    .map_or_default(|read| read.unknown_entries(id))
+            }),
         }
     }
     pub fn variant(self) -> TerminalControlVariant {
@@ -125,7 +135,7 @@ impl Workspace {
     pub fn appearance_request(self) -> RwSignal<Option<TerminalControlAppearance>> {
         self.catalogs.get_value().appearance_request
     }
-    pub fn actions(self) -> LocalResource<Result<Vec<TerminalAction>, RequestError>> {
+    pub fn actions(self) -> LocalResource<Result<TerminalActionCatalog, RequestError>> {
         self.catalogs.get_value().actions
     }
     fn appearances(self) -> LocalResource<Result<TerminalControlAppearanceCatalog, RequestError>> {

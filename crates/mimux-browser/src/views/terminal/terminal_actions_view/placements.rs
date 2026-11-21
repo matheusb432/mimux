@@ -73,9 +73,9 @@ fn TerminalActionPlacementsRoute(action_id: TerminalActionId) -> impl IntoView {
     let actions_resource = use_list_terminal_actions();
     let placements_resource = use_get_terminal_action_placements(action_id);
     let action_resource = Memo::new(move |_| {
-        actions_resource.get().map(|result| {
-            result.map(|actions| actions.into_iter().find(|action| action.id() == action_id))
-        })
+        actions_resource
+            .get()
+            .map(|result| result.map(|actions| actions.find_supported(action_id).cloned()))
     });
     let placements_resource = Memo::new(move |_| placements_resource.get());
 

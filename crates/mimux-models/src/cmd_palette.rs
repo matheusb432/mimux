@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 use nutype::nutype;
 use thiserror::Error;
 
-use crate::{TerminalActionIcon, TerminalActionId, TerminalActionLabel};
+use crate::{
+    TerminalActionIcon, TerminalActionId, TerminalActionLabel, unknown_entries::UnknownEntries,
+};
 
 pub const CMD_PALETTE_MENU_ENTRIES_MAX: usize = 6;
 
@@ -152,6 +154,43 @@ impl CmdPaletteMenuGraph {
     pub fn menus(&self) -> &[CmdPaletteMenu] {
         &self.menus
     }
+
+    /// The graph without the action entries `keep` rejects, the menus that leaves empty, and the
+    /// entries that open those menus; `None` when the root menu is left empty.
+    #[must_use]
+    pub fn retain_actions(&self, keep: impl Fn(TerminalActionId) -> bool) -> Option<Self> {
+        let mut menus = self
+            .menus
+            .iter()
+            .map(|menu| {
+                let mut menu = menu.clone();
+                menu.entries.retain(|entry| match entry {
+                    CmdPaletteMenuTarget::Action(action_id) => keep(*action_id),
+                    CmdPaletteMenuTarget::Menu(_) => true,
+                });
+                menu
+            })
+            .collect::<Vec<_>>();
+        // Each pass that continues removes a menu, so the passes end within the menu count.
+        loop {
+            let empty = menus
+                .iter()
+                .filter(|menu| menu.entries.is_empty())
+                .map(|menu| menu.id)
+                .collect::<HashSet<_>>();
+            if empty.is_empty() {
+                break;
+            }
+            menus.retain(|menu| !empty.contains(&menu.id));
+            for menu in &mut menus {
+                menu.entries.retain(|entry| match entry {
+                    CmdPaletteMenuTarget::Menu(menu_id) => !empty.contains(menu_id),
+                    CmdPaletteMenuTarget::Action(_) => true,
+                });
+            }
+        }
+        Self::try_new(self.root_menu_id, menus).ok()
+    }
 }
 
 fn validate_menu<'a>(
@@ -189,6 +228,34 @@ fn validate_menu_references(
         });
     }
     Ok(())
+}
+
+/// A command menu graph as a client read it, and whether the server sent entries this build does
+/// not know, which the graph leaves out.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CmdPaletteMenuGraphRead {
+    graph: CmdPaletteMenuGraph,
+    unknown_entries: UnknownEntries,
+}
+
+impl CmdPaletteMenuGraphRead {
+    #[must_use]
+    pub const fn new(graph: CmdPaletteMenuGraph, unknown_entries: UnknownEntries) -> Self {
+        Self {
+            graph,
+            unknown_entries,
+        }
+    }
+
+    #[must_use]
+    pub const fn graph(&self) -> &CmdPaletteMenuGraph {
+        &self.graph
+    }
+
+    #[must_use]
+    pub const fn unknown_entries(&self) -> UnknownEntries {
+        self.unknown_entries
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -285,4 +352,76 @@ pub enum CmdPaletteMenuGraphError {
     Cycle { menu_id: CmdPaletteMenuId },
     #[error("command palette menu {menu_id} is unreachable from the root menu")]
     UnreachableMenu { menu_id: CmdPaletteMenuId },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu_id(value: i64) -> CmdPaletteMenuId {
+        CmdPaletteMenuId::try_new(value).unwrap()
+    }
+
+    fn action_id(value: i64) -> TerminalActionId {
+        TerminalActionId::try_new(value).unwrap()
+    }
+
+    fn menu(id: i64, label: &str, entries: Vec<CmdPaletteMenuTarget>) -> CmdPaletteMenu {
+        CmdPaletteMenu::try_new(
+            menu_id(id),
+            TerminalActionLabel::try_new(label.to_owned()).unwrap(),
+            TerminalActionIcon::try_new("circle-dot".to_owned()).unwrap(),
+            entries,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn retaining_actions_drops_the_menus_left_empty_and_the_entries_that_open_them() {
+        let graph = CmdPaletteMenuGraph::try_new(
+            menu_id(1),
+            vec![
+                menu(
+                    1,
+                    "Main",
+                    vec![
+                        CmdPaletteMenuTarget::Action(action_id(7)),
+                        CmdPaletteMenuTarget::Action(action_id(8)),
+                        CmdPaletteMenuTarget::Menu(menu_id(2)),
+                    ],
+                ),
+                menu(2, "Tools", vec![CmdPaletteMenuTarget::Menu(menu_id(3))]),
+                menu(3, "Tabs", vec![CmdPaletteMenuTarget::Action(action_id(8))]),
+            ],
+        )
+        .unwrap();
+
+        let retained = graph.retain_actions(|action| action != action_id(8));
+
+        let expected = CmdPaletteMenuGraph::try_new(
+            menu_id(1),
+            vec![menu(
+                1,
+                "Main",
+                vec![CmdPaletteMenuTarget::Action(action_id(7))],
+            )],
+        )
+        .unwrap();
+        assert_eq!(retained, Some(expected));
+    }
+
+    #[test]
+    fn retaining_actions_is_none_when_the_root_menu_is_left_empty() {
+        let graph = CmdPaletteMenuGraph::try_new(
+            menu_id(1),
+            vec![menu(
+                1,
+                "Main",
+                vec![CmdPaletteMenuTarget::Action(action_id(8))],
+            )],
+        )
+        .unwrap();
+
+        assert_eq!(graph.retain_actions(|_| false), None);
+    }
 }

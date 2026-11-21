@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
-    CmdPaletteMenuGraph, CmdPaletteMenuId, TerminalAction, TerminalActionId,
+    CmdPaletteMenuGraphRead, CmdPaletteMenuId, TerminalActionCatalog, TerminalActionId,
     TerminalActionPlacements, TerminalKeybarConfiguration, terminal_keybar::TerminalKeybarId,
 };
 use mimux_wire::pb::{
@@ -15,17 +15,18 @@ use crate::{
     views::terminal::terminal_layouts::api::use_effective_terminal_layout,
 };
 
-pub(crate) type CommandPaletteResource = LocalResource<Result<CmdPaletteMenuGraph, RequestError>>;
+pub(crate) type CommandPaletteResource =
+    LocalResource<Result<CmdPaletteMenuGraphRead, RequestError>>;
 pub(crate) type TerminalKeybarResource =
     LocalResource<Result<TerminalKeybarConfiguration, RequestError>>;
 
 pub(super) fn terminal_actions_query()
--> QueryScopeLocal<(), Result<Vec<TerminalAction>, RequestError>> {
+-> QueryScopeLocal<(), Result<TerminalActionCatalog, RequestError>> {
     QueryScopeLocal::new(list_terminal_actions).with_options(catalog_query_options())
 }
 
 pub(super) fn command_palette_menu_graph_query()
--> QueryScopeLocal<CmdPaletteMenuId, Result<CmdPaletteMenuGraph, RequestError>> {
+-> QueryScopeLocal<CmdPaletteMenuId, Result<CmdPaletteMenuGraphRead, RequestError>> {
     QueryScopeLocal::new(get_command_palette_menu_graph).with_options(catalog_query_options())
 }
 
@@ -39,8 +40,8 @@ pub(super) fn action_placements_query()
     QueryScopeLocal::new(get_terminal_action_placements).with_options(catalog_query_options())
 }
 
-pub(crate) fn use_list_terminal_actions() -> LocalResource<Result<Vec<TerminalAction>, RequestError>>
-{
+pub(crate) fn use_list_terminal_actions()
+-> LocalResource<Result<TerminalActionCatalog, RequestError>> {
     expect_context::<QueryClient>().local_resource(terminal_actions_query(), || ())
 }
 
@@ -62,7 +63,7 @@ pub(crate) fn use_get_terminal_keybar(keybar_id: TerminalKeybarId) -> TerminalKe
     expect_context::<QueryClient>().local_resource(terminal_keybar_query(), move || keybar_id)
 }
 pub(crate) fn use_active_command_palette()
--> LocalResource<Option<Result<CmdPaletteMenuGraph, RequestError>>> {
+-> LocalResource<Option<Result<CmdPaletteMenuGraphRead, RequestError>>> {
     let layout = use_effective_terminal_layout();
     // Most tab switches keep the same setup; do not reload cached data and rebuild its views.
     let menu_id = Memo::new(move |_| layout.get().map(|layout| layout.configuration().menu_id()));
@@ -124,18 +125,13 @@ pub(crate) fn invalidate_terminal_keybar_query(profile_id: TerminalKeybarId) {
     expect_context::<QueryClient>().invalidate_query(terminal_keybar_query(), profile_id);
 }
 
-async fn list_terminal_actions() -> Result<Vec<TerminalAction>, RequestError> {
+async fn list_terminal_actions() -> Result<TerminalActionCatalog, RequestError> {
     let response = expect_context::<MimuxClient>()
         .terminal_actions()
         .list_terminal_actions(request(ListTerminalActionsRequest {}))
         .await?;
 
-    response
-        .into_inner()
-        .actions
-        .into_iter()
-        .map(TerminalAction::try_from)
-        .collect::<Result<Vec<_>, _>>()
+    TerminalActionCatalog::try_from(response.into_inner())
         .map_err(|_| RequestError::InvalidResponse)
 }
 
@@ -157,18 +153,14 @@ async fn get_terminal_action_placements(
 
 async fn get_command_palette_menu_graph(
     menu_id: CmdPaletteMenuId,
-) -> Result<CmdPaletteMenuGraph, RequestError> {
+) -> Result<CmdPaletteMenuGraphRead, RequestError> {
     let response = expect_context::<MimuxClient>()
         .terminal_actions()
         .get_command_palette_menu_graph(request(GetCommandPaletteMenuGraphRequest {
             cmd_palette_menu_id: *menu_id.as_ref(),
         }))
         .await?;
-    response
-        .into_inner()
-        .command_palette
-        .ok_or(RequestError::InvalidResponse)?
-        .try_into()
+    CmdPaletteMenuGraphRead::try_from(response.into_inner())
         .map_err(|_| RequestError::InvalidResponse)
 }
 

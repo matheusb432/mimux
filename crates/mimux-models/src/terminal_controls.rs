@@ -4,7 +4,10 @@ use std::collections::HashSet;
 
 use nutype::nutype;
 
-use crate::{SetField, TERMINAL_ACTIONS_MAX, TerminalActionId, TerminalBuiltInAction};
+use crate::{
+    SetField, TERMINAL_ACTIONS_MAX, TerminalActionId, TerminalBuiltInAction,
+    unknown_entries::UnknownEntries,
+};
 
 pub const TERMINAL_CONTROLS_MAX: usize = 12;
 pub const TERMINAL_CONTROL_GAP: f64 = 8.0;
@@ -557,6 +560,46 @@ impl TerminalControlsCatalog {
 #[error("control arrangement catalog must contain at most 256 unique arrangements")]
 pub struct TerminalControlsCatalogError;
 
+/// The control arrangements a client read, and which of them left out placed controls of kinds
+/// this build does not know.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TerminalControlsCatalogRead {
+    catalog: TerminalControlsCatalog,
+    with_unknown_entries: HashSet<TerminalControlsId>,
+}
+
+impl TerminalControlsCatalogRead {
+    #[must_use]
+    pub const fn new(
+        catalog: TerminalControlsCatalog,
+        with_unknown_entries: HashSet<TerminalControlsId>,
+    ) -> Self {
+        Self {
+            catalog,
+            with_unknown_entries,
+        }
+    }
+
+    #[must_use]
+    pub const fn catalog(&self) -> &TerminalControlsCatalog {
+        &self.catalog
+    }
+
+    #[must_use]
+    pub fn into_catalog(self) -> TerminalControlsCatalog {
+        self.catalog
+    }
+
+    #[must_use]
+    pub fn unknown_entries(&self, id: TerminalControlsId) -> UnknownEntries {
+        if self.with_unknown_entries.contains(&id) {
+            UnknownEntries::LeftOut
+        } else {
+            UnknownEntries::Absent
+        }
+    }
+}
+
 /// The bounded set of appearance settings, with one value per control target.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerminalControlAppearanceCatalog(Vec<TerminalControlAppearance>);
@@ -609,6 +652,14 @@ impl IntoIterator for TerminalControlsCatalog {
     type IntoIter = std::vec::IntoIter<TerminalControls>;
     fn into_iter(self) -> Self::IntoIter {
         self.0.into_iter()
+    }
+}
+
+impl IntoIterator for TerminalControlsCatalogRead {
+    type Item = TerminalControls;
+    type IntoIter = std::vec::IntoIter<TerminalControls>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.catalog.into_iter()
     }
 }
 

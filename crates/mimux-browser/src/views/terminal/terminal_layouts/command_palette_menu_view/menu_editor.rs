@@ -2,7 +2,8 @@ use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
-    CMD_PALETTE_MENU_ENTRIES_MAX, CmdPaletteMenuTarget, TerminalAction, rgb_color::RgbColor,
+    CMD_PALETTE_MENU_ENTRIES_MAX, CmdPaletteMenuTarget, TerminalAction, TerminalActionCatalog,
+    rgb_color::RgbColor,
 };
 use mimux_ui_contracts::test_ids;
 
@@ -41,7 +42,7 @@ pub(super) fn CommandPaletteMenuEditor(
     root_menu_id: mimux_models::CmdPaletteMenuId,
     state: CommandPaletteEditorState,
     actions: Signal<Vec<TerminalAction>>,
-    actions_resource: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions_resource: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     on_create_action: Callback<()>,
     on_create_menu: Callback<()>,
     on_edit_action: Callback<TerminalAction>,

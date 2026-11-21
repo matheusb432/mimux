@@ -54,7 +54,10 @@ fn SetupCreate(kind: SetupKind) -> impl IntoView {
     let create = Action::new_local(move |name: &String| {
         let name = name.clone();
         let client = client.clone();
-        let actions = actions.get_untracked().and_then(Result::ok);
+        let actions = actions
+            .get_untracked()
+            .and_then(Result::ok)
+            .map(mimux_models::TerminalActionCatalog::into_supported);
         async move {
             let result = create_setup(&client, kind, name, actions.unwrap_or_default()).await;
             match result {

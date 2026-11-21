@@ -19,7 +19,7 @@ use mimux_models::{
 };
 
 use self::{canvas::ControlCanvas, state::Workspace};
-use super::editor_controls::{EditorControls, SetupSaveButton};
+use super::editor_controls::{EditorControls, NewerEntriesNote, SetupSaveButton};
 use crate::{
     shared::{
         grpc::report_request_error,
@@ -123,6 +123,7 @@ pub(super) fn TerminalControlsEditor(
                         );
                 })
             >
+                <NewerEntriesNote unknown_entries=workspace.unknown_entries />
                 <fieldset class="controls-editor" disabled=move || workspace.pending.get()>
                     <ModeSwitch workspace />
                     <ControlCanvas workspace />
@@ -154,7 +155,10 @@ fn use_editor_controls(workspace: Workspace) -> EditorControls {
     });
     EditorControls {
         save: Callback::new(move |()| {
-            if workspace.pending.get_untracked() || !workspace.dirty() {
+            if workspace.pending.get_untracked()
+                || !workspace.dirty()
+                || !workspace.unknown_entries.get_untracked().allows_saving()
+            {
                 return;
             }
             let Ok(title) = TerminalControlsTitle::try_new(workspace.title.get_untracked()) else {
@@ -173,7 +177,11 @@ fn use_editor_controls(workspace: Workspace) -> EditorControls {
         }),
         dirty: Signal::derive(move || workspace.dirty()),
         pending: workspace.pending.into(),
-        disabled: Signal::derive(move || workspace.pending.get() || !workspace.dirty()),
+        disabled: Signal::derive(move || {
+            workspace.pending.get()
+                || !workspace.dirty()
+                || !workspace.unknown_entries.get().allows_saving()
+        }),
     }
 }
 #[component]

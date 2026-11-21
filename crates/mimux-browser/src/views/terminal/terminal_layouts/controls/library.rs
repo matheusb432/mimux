@@ -34,7 +34,7 @@ pub(super) fn ControlLibrary(workspace: Workspace) -> impl IntoView {
             .actions()
             .get()
             .and_then(Result::ok)
-            .unwrap_or_default()
+            .map_or_default(mimux_models::TerminalActionCatalog::into_supported)
     });
     let unavailable_actions = Signal::derive(move || {
         workspace

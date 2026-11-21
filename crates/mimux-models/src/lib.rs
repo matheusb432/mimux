@@ -35,12 +35,13 @@ pub mod terminal_controls;
 pub mod terminal_keybar;
 pub mod terminal_layout;
 mod text;
+pub mod unknown_entries;
 pub mod workspace;
 
 pub use cmd_palette::{
     CMD_PALETTE_MENU_ENTRIES_MAX, CMD_PALETTE_MENUS_PER_GRAPH_MAX, CmdPaletteMenu,
-    CmdPaletteMenuGraph, CmdPaletteMenuGraphError, CmdPaletteMenuId, CmdPaletteMenuIdError,
-    CmdPaletteMenuPlacementOption, CmdPaletteMenuTarget,
+    CmdPaletteMenuGraph, CmdPaletteMenuGraphError, CmdPaletteMenuGraphRead, CmdPaletteMenuId,
+    CmdPaletteMenuIdError, CmdPaletteMenuPlacementOption, CmdPaletteMenuTarget,
 };
 pub use files::{
     FILE_SEARCH_QUERY_CHARACTERS_MAX, FileSearchMatch, FileSearchMatchKind, FileSearchMatcher,
@@ -101,15 +102,16 @@ pub use terminal::{
     terminal_control_byte,
 };
 pub use terminal_action::{
-    TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionConfiguration,
-    TerminalActionDefinition, TerminalActionIcon, TerminalActionIconError, TerminalActionId,
-    TerminalActionIdError, TerminalActionKind, TerminalActionKindError, TerminalActionLabel,
-    TerminalActionLabelError, TerminalActionPlacement, TerminalActionPlacementError,
-    TerminalActionPlacements, TerminalActionText, TerminalActionTextError, TerminalBuiltInAction,
-    TerminalBuiltInActionError, TerminalKeyCombination, TerminalKeyCombinationError,
-    TerminalKeyCombinationKey, TerminalKeyCombinationKeyError, TerminalKeyCombinationModifier,
+    TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionCatalog,
+    TerminalActionConfiguration, TerminalActionDefinition, TerminalActionIcon,
+    TerminalActionIconError, TerminalActionId, TerminalActionIdError, TerminalActionKind,
+    TerminalActionKindError, TerminalActionLabel, TerminalActionLabelError,
+    TerminalActionPlacement, TerminalActionPlacementError, TerminalActionPlacements,
+    TerminalActionText, TerminalActionTextError, TerminalBuiltInAction, TerminalBuiltInActionError,
+    TerminalKeyCombination, TerminalKeyCombinationError, TerminalKeyCombinationKey,
+    TerminalKeyCombinationKeyError, TerminalKeyCombinationModifier,
     TerminalKeyCombinationModifierError, TerminalNamedKey, TerminalPrintableKey,
-    TerminalTextAction,
+    TerminalTextAction, UnsupportedTerminalAction,
 };
 pub use terminal_keybar::{
     TERMINAL_KEYBAR_ACTIONS_MAX, TerminalKeybarConfiguration, TerminalKeybarConfigurationError,

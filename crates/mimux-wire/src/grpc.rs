@@ -12,6 +12,7 @@ mod syntax_highlight;
 mod task_tracker;
 mod terminal_catalog;
 mod terminal_controls;
+mod unknown_kinds;
 mod workspace;
 
 pub use desk_presence::decode_desk_presence;
@@ -26,9 +27,8 @@ use mimux_models::{
     ProjectUpdateWarnings, RemoteHost, SessionName, SetField, TerminalAction,
     TerminalActionAppearance, TerminalActionConfiguration, TerminalActionDefinition,
     TerminalActionIcon, TerminalActionId, TerminalActionLabel, TerminalActionPlacement,
-    TerminalActionPlacements, TerminalActionText, TerminalBuiltInAction, TerminalKeyCombination,
-    TerminalKeyCombinationKey, TerminalKeyCombinationModifier, TerminalKeybarConfiguration,
-    TerminalMultiplexer, TerminalShellLifecycle, TerminalTabTitleMode, TerminalTextAction,
+    TerminalActionPlacements, TerminalBuiltInAction, TerminalKeyCombinationModifier,
+    TerminalKeybarConfiguration, TerminalMultiplexer, TerminalShellLifecycle, TerminalTabTitleMode,
     ViewableFileExtensions, host_path,
     profiles::appearance::ProfileAppearance,
     project::{
@@ -1073,30 +1073,7 @@ impl From<&TerminalActionDefinition> for pb::TerminalActionDefinition {
 impl TryFrom<pb::TerminalActionDefinition> for TerminalActionDefinition {
     type Error = DecodeModelError;
     fn try_from(definition: pb::TerminalActionDefinition) -> Result<Self, Self::Error> {
-        use pb::terminal_action_definition::Value;
-        match definition.value.ok_or(DecodeModelError::MissingField(
-            "terminal_action_definition.value",
-        ))? {
-            Value::KeyCombination(keys) => Ok(Self::KeyCombination(
-                TerminalKeyCombination::try_new(
-                    keys.key.parse::<TerminalKeyCombinationKey>().map_err(|_| {
-                        DecodeModelError::InvalidField("terminal_key_combination.key")
-                    })?,
-                    keys.modifier.map(decode_keypress_modifier).transpose()?,
-                )
-                .map_err(|_| DecodeModelError::InvalidField("terminal_key_combination"))?,
-            )),
-            Value::Text(text) => Ok(Self::Text(TerminalTextAction::new(
-                TerminalActionText::try_new(text.text).map_err(|_| {
-                    DecodeModelError::InvalidField("terminal_action_definition.text")
-                })?,
-                text.submit,
-            ))),
-            Value::BuiltIn(action) => Ok(Self::BuiltIn(decode_built_in_action(
-                action,
-                "terminal_action_definition.built_in",
-            )?)),
-        }
+        unknown_kinds::read_terminal_action_definition(definition)?.known()
     }
 }
 
@@ -1358,23 +1335,7 @@ impl TryFrom<pb::CommandPaletteMenuTarget> for CmdPaletteMenuTarget {
     type Error = DecodeModelError;
 
     fn try_from(target: pb::CommandPaletteMenuTarget) -> Result<Self, Self::Error> {
-        use pb::command_palette_menu_target::Value;
-
-        match target.value.ok_or(DecodeModelError::MissingField(
-            "command_palette_menu.entries.value",
-        ))? {
-            Value::TerminalActionId(action_id) => Ok(Self::Action(decode_action_id(
-                action_id,
-                "command_palette_menu.entries.terminal_action_id",
-            )?)),
-            Value::CommandPaletteMenuId(menu_id) => Ok(Self::Menu(
-                CmdPaletteMenuId::try_new(menu_id).map_err(|_| {
-                    DecodeModelError::InvalidField(
-                        "command_palette_menu.entries.command_palette_menu_id",
-                    )
-                })?,
-            )),
-        }
+        unknown_kinds::read_command_palette_menu_target(target)?.known()
     }
 }
 
@@ -1659,6 +1620,8 @@ impl TryFrom<pb::TerminalLayoutChanges> for mimux_models::terminal_layout::Termi
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::{TerminalActionText, TerminalTextAction};
+
     use super::*;
 
     #[test]

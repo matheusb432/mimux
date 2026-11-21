@@ -971,6 +971,7 @@
   },
   "terminal_layouts": {
     "settings_title": "Layout",
+    "newer_entries_note": "This app version can't edit this setup: the computer has newer kinds of entries in it. Update the app to edit it.",
     "back_to_layout": "Back to Layout",
     "layouts": "Layouts",
     "layouts_hint": "Choose reusable menus and keybars for each project.",
@@ -1113,6 +1114,8 @@
     "command_menu": "Command menu",
     "quick_read": "Quick read",
     "keyboard_joystick_hint": "Arrow keys with a joystick",
+    "unsupported_action": "Unavailable action",
+    "unsupported_action_hint": "This action needs a newer version of the app.",
     "keyboard_dpad_hint": "Arrow keys with directional buttons",
     "scroll_roller_hint": "Scroll terminal output vertically",
     "command_menu_hint": "Open the layout's command menu",

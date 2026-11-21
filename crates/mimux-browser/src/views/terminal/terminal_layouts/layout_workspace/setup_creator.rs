@@ -38,7 +38,7 @@ pub(super) fn SetupCreator(section: Signal<Section>, on_created: Callback<Setup>
         let actions = actions
             .get_untracked()
             .and_then(Result::ok)
-            .unwrap_or_default();
+            .map_or_default(mimux_models::TerminalActionCatalog::into_supported);
         async move {
             match create_setup(&client, kind, name, actions).await {
                 Ok(created) => {

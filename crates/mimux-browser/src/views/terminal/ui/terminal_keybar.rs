@@ -211,7 +211,7 @@ pub fn TerminalKeybar() -> impl IntoView {
                     .placements()
                     .iter()
                     .filter_map(|target| {
-                        resolve_terminal_action(*target, &actions)
+                        resolve_terminal_action(*target, actions.supported())
                             .map(|selection| render_action(*target, selection, i18n.get_locale()))
                     })
                     .collect::<Vec<_>>()

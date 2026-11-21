@@ -3,8 +3,8 @@
 use leptos::prelude::*;
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
-    CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuTarget, TerminalAction,
-    TerminalActionId,
+    CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuTarget,
+    TerminalActionCatalog, TerminalActionId,
 };
 use thiserror::Error;
 
@@ -33,7 +33,7 @@ pub(crate) fn use_terminal_actions_menu(
             let locale = i18n.get_locale();
             match (graph_resource.get(), actions_resource.get()) {
                 (Some(Some(Ok(graph))), Some(Ok(actions))) => {
-                    build_radial_menu_graph(&graph, &actions, locale, action_handlers).map(Some)
+                    build_radial_menu_graph(graph.graph(), &actions, locale, action_handlers)
                 }
                 (Some(Some(Err(error))), _) | (_, Some(Err(error))) => {
                     Err(TerminalActionsMenuError::Load(error))
@@ -53,26 +53,33 @@ pub(crate) fn use_terminal_actions_menu(
     use_radial_menu(graph)
 }
 
+/// Builds the menu without the actions this build cannot run, such as a newer built-in, and the
+/// submenus that leaves empty; `None` when nothing in the menu remains.
 fn build_radial_menu_graph(
     graph: &CmdPaletteMenuGraph,
-    actions: &[TerminalAction],
+    actions: &TerminalActionCatalog,
     locale: Locale,
     action_handlers: TerminalActionHandlers,
-) -> Result<RadialMenuGraph, TerminalActionsMenuError> {
+) -> Result<Option<RadialMenuGraph>, TerminalActionsMenuError> {
+    let Some(graph) =
+        graph.retain_actions(|action_id| actions.find_unsupported(action_id).is_none())
+    else {
+        return Ok(None);
+    };
     let wheels = graph
         .menus()
         .iter()
-        .map(|menu| build_radial_menu_wheel(graph, actions, menu, locale, action_handlers))
+        .map(|menu| build_radial_menu_wheel(&graph, actions, menu, locale, action_handlers))
         .collect::<Result<_, _>>()?;
-    Ok(RadialMenuGraph::try_new(
+    Ok(Some(RadialMenuGraph::try_new(
         cmd_palette_menu_key(graph.root_menu_id()),
         wheels,
-    )?)
+    )?))
 }
 
 fn build_radial_menu_wheel(
     graph: &CmdPaletteMenuGraph,
-    actions: &[TerminalAction],
+    actions: &TerminalActionCatalog,
     menu: &CmdPaletteMenu,
     locale: Locale,
     action_handlers: TerminalActionHandlers,
@@ -93,20 +100,18 @@ fn build_radial_menu_wheel(
 
 fn build_radial_menu_item(
     graph: &CmdPaletteMenuGraph,
-    actions: &[TerminalAction],
+    actions: &TerminalActionCatalog,
     target: &CmdPaletteMenuTarget,
     locale: Locale,
     action_handlers: TerminalActionHandlers,
 ) -> Result<RadialMenuItem, TerminalActionsMenuError> {
     match target {
         CmdPaletteMenuTarget::Action(target) => {
-            let selection = actions
-                .iter()
-                .find(|action| action.id() == *target)
-                .cloned()
-                .ok_or(TerminalActionsMenuError::ActionNotFound {
+            let selection = actions.find_supported(*target).cloned().ok_or(
+                TerminalActionsMenuError::ActionNotFound {
                     terminal_action_id: *target,
-                })?;
+                },
+            )?;
             let presentation = terminal_action_presentation(locale, &selection);
             let available_selection = selection.clone();
             let action = RadialMenuAction::new(
@@ -163,6 +168,7 @@ mod tests {
     use mimux_models::{
         TerminalAction, TerminalActionConfiguration, TerminalActionDefinition, TerminalActionIcon,
         TerminalActionLabel, TerminalActionText, TerminalBuiltInAction, TerminalTextAction,
+        UnsupportedTerminalAction,
     };
 
     use super::*;
@@ -231,24 +237,104 @@ mod tests {
         assert!(
             build_radial_menu_graph(
                 &graph,
-                &[
-                    custom_action,
-                    TerminalAction::new(
-                        TerminalActionId::try_new(
-                            TerminalBuiltInAction::PasteClipboard as i64 + 100
-                        )
-                        .unwrap(),
-                        TerminalActionConfiguration::with_default_appearance(
-                            TerminalActionDefinition::BuiltIn(
-                                TerminalBuiltInAction::PasteClipboard
+                &TerminalActionCatalog::new(
+                    vec![
+                        custom_action,
+                        TerminalAction::new(
+                            TerminalActionId::try_new(
+                                TerminalBuiltInAction::PasteClipboard as i64 + 100
+                            )
+                            .unwrap(),
+                            TerminalActionConfiguration::with_default_appearance(
+                                TerminalActionDefinition::BuiltIn(
+                                    TerminalBuiltInAction::PasteClipboard
+                                )
                             )
                         )
-                    )
-                ],
+                    ],
+                    Vec::new(),
+                ),
                 Locale::en,
                 accepting_action_handlers(),
             )
             .is_ok()
+        );
+    }
+
+    fn menu_with_an_unsupported_action() -> CmdPaletteMenuGraph {
+        CmdPaletteMenuGraph::try_new(
+            menu_id(1),
+            vec![
+                CmdPaletteMenu::try_new(
+                    menu_id(1),
+                    label("Main"),
+                    icon("circle-dot"),
+                    vec![
+                        CmdPaletteMenuTarget::Action(action_id(7)),
+                        CmdPaletteMenuTarget::Action(action_id(8)),
+                        CmdPaletteMenuTarget::Menu(menu_id(2)),
+                    ],
+                )
+                .unwrap(),
+                CmdPaletteMenu::try_new(
+                    menu_id(2),
+                    label("Tools"),
+                    icon("wrench"),
+                    vec![CmdPaletteMenuTarget::Action(action_id(8))],
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn clear_action() -> TerminalAction {
+        TerminalAction::new(
+            action_id(7),
+            TerminalActionConfiguration::new(
+                Some(label("Clear")),
+                icon("eraser"),
+                TerminalActionDefinition::Text(TerminalTextAction::new(
+                    TerminalActionText::try_new("clear".to_owned()).unwrap(),
+                    false,
+                )),
+            ),
+        )
+    }
+
+    #[test]
+    fn radial_menu_leaves_out_an_unsupported_action_and_keeps_the_rest() {
+        let actions = TerminalActionCatalog::new(
+            vec![clear_action()],
+            vec![UnsupportedTerminalAction::new(action_id(8), None)],
+        );
+
+        let graph = build_radial_menu_graph(
+            &menu_with_an_unsupported_action(),
+            &actions,
+            Locale::en,
+            accepting_action_handlers(),
+        );
+
+        assert!(matches!(graph, Ok(Some(_))));
+    }
+
+    #[test]
+    fn radial_menu_reports_an_action_the_server_did_not_list() {
+        let actions = TerminalActionCatalog::new(vec![clear_action()], Vec::new());
+
+        let graph = build_radial_menu_graph(
+            &menu_with_an_unsupported_action(),
+            &actions,
+            Locale::en,
+            accepting_action_handlers(),
+        );
+
+        assert_eq!(
+            graph.err(),
+            Some(TerminalActionsMenuError::ActionNotFound {
+                terminal_action_id: action_id(8),
+            })
         );
     }
 }

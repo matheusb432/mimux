@@ -2,7 +2,8 @@ use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
-    CmdPaletteMenuTarget, TerminalAction, TerminalActionIcon, TerminalActionId, TerminalActionLabel,
+    CmdPaletteMenuTarget, TerminalAction, TerminalActionCatalog, TerminalActionIcon,
+    TerminalActionId, TerminalActionLabel,
 };
 use mimux_ui_contracts::test_ids;
 
@@ -145,7 +146,7 @@ pub(super) fn CommandPaletteMenuForm(
     state: CommandPaletteEditorState,
     dirty: RwSignal<bool>,
     actions: Signal<Vec<TerminalAction>>,
-    actions_resource: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions_resource: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     submit_disabled: RwSignal<bool>,
     on_submit: Callback<NewCommandPaletteMenu>,
 ) -> impl IntoView {
@@ -309,7 +310,7 @@ fn submenu_label_exists(state: CommandPaletteEditorState, value: &str) -> bool {
 #[component]
 fn FirstEntryPicker(
     actions: Signal<Vec<TerminalAction>>,
-    actions_resource: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions_resource: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     first_entry: Signal<Option<(TerminalActionId, String)>>,
     on_select: Callback<(TerminalActionId, String)>,
 ) -> impl IntoView {
@@ -343,7 +344,7 @@ fn FirstEntryPicker(
 #[component]
 fn FirstEntryPickerSheet(
     actions: Signal<Vec<TerminalAction>>,
-    actions_resource: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions_resource: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     first_entry: Signal<Option<(TerminalActionId, String)>>,
     on_select: Callback<(TerminalActionId, String)>,
 ) -> impl IntoView {

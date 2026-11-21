@@ -141,9 +141,9 @@ fn TerminalActionEditorRoute(action_id: TerminalActionId) -> impl IntoView {
     let i18n = use_i18n();
     let actions_resource = use_list_terminal_actions();
     let action_resource = Memo::new(move |_| {
-        actions_resource.get().map(|result| {
-            result.map(|actions| actions.into_iter().find(|action| action.id() == action_id))
-        })
+        actions_resource
+            .get()
+            .map(|result| result.map(|actions| actions.find_supported(action_id).cloned()))
     });
 
     view! {

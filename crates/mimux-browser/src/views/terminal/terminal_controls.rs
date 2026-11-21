@@ -6,7 +6,7 @@ use leptos_i18n::t_string;
 use leptos_use_element_bounding::{UseElementBoundingReturn, use_element_bounding};
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
-    TerminalAction,
+    TerminalAction, TerminalActionCatalog,
     terminal_controls::{
         TerminalControlAppearance, TerminalControlFrame, TerminalControlOpacityBehavior,
         TerminalControlProjection, TerminalControlTarget, TerminalControlWidget,
@@ -154,7 +154,7 @@ pub(super) fn TerminalFloatingControls() -> impl IntoView {
 #[component]
 fn RuntimeControl(
     target: TerminalControlTarget,
-    actions: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     opacity_behavior: Memo<TerminalControlOpacityBehavior>,
 ) -> impl IntoView {
     match target {
@@ -186,7 +186,7 @@ fn RuntimeControl(
                 actions
                     .get()
                     .and_then(Result::ok)
-                    .and_then(|actions| actions.into_iter().find(|action| action.id() == id))
+                    .and_then(|actions| actions.find_supported(id).cloned())
             });
             view! { <RuntimeAction action target actions opacity_behavior /> }.into_any()
         }
@@ -196,7 +196,7 @@ fn RuntimeControl(
 fn RuntimeAction(
     action: Signal<Option<TerminalAction>>,
     target: TerminalControlTarget,
-    actions: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     opacity_behavior: Memo<TerminalControlOpacityBehavior>,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -242,7 +242,7 @@ fn RuntimeAction(
 #[component]
 fn OverflowControls(
     projection: Memo<Option<TerminalControlProjection>>,
-    actions: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     appearances: LocalResource<Result<TerminalControlAppearanceCatalog, RequestError>>,
     overflow_open: RwSignal<bool>,
 ) -> impl IntoView {
@@ -283,7 +283,7 @@ fn OverflowControls(
 fn PlacedControl(
     target: TerminalControlTarget,
     projection: Memo<Option<TerminalControlProjection>>,
-    actions: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions: LocalResource<Result<TerminalActionCatalog, RequestError>>,
     appearances: LocalResource<Result<TerminalControlAppearanceCatalog, RequestError>>,
 ) -> impl IntoView {
     view! {
@@ -343,7 +343,7 @@ fn control_opacity_behavior(
 fn control_presentation(
     target: TerminalControlTarget,
     locale: Locale,
-    actions: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    actions: LocalResource<Result<TerminalActionCatalog, RequestError>>,
 ) -> presentation::ControlPresentation {
     presentation::presentation(
         target,

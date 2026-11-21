@@ -971,6 +971,7 @@
   },
   "terminal_layouts": {
     "settings_title": "Layout",
+    "newer_entries_note": "Esta versão do app não consegue editar esta configuração: o computador tem tipos de itens mais novos nela. Atualize o app para editá-la.",
     "back_to_layout": "Voltar ao layout",
     "layouts": "Layouts",
     "layouts_hint": "Escolha menus e barras de teclas reutilizáveis para cada projeto.",
@@ -1113,6 +1114,8 @@
     "command_menu": "Menu de comandos",
     "quick_read": "Leitura rápida",
     "keyboard_joystick_hint": "Teclas de seta com joystick",
+    "unsupported_action": "Ação indisponível",
+    "unsupported_action_hint": "Esta ação precisa de uma versão mais nova do app.",
     "keyboard_dpad_hint": "Teclas de seta com botões direcionais",
     "scroll_roller_hint": "Rolar a saída do terminal verticalmente",
     "command_menu_hint": "Abrir o menu de comandos do layout",

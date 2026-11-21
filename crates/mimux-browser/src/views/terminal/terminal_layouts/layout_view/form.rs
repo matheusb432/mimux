@@ -324,6 +324,7 @@ fn LayoutControlsField(state: LayoutFormState, pending: Signal<bool>) -> impl In
             .get()
             .and_then(Result::ok)
             .unwrap_or_default()
+            .catalog()
             .iter()
             .map(|controls| {
                 SelectOption::new(
@@ -338,7 +339,7 @@ fn LayoutControlsField(state: LayoutFormState, pending: Signal<bool>) -> impl In
         if state.controls.get_untracked().is_none()
             && let Some(Ok(controls)) = controls.get()
         {
-            let initial = controls.first().map(TerminalControls::id);
+            let initial = controls.catalog().first().map(TerminalControls::id);
             state.initial_controls.set(initial);
             state.controls.set(initial);
         }
