@@ -43,7 +43,7 @@
 [Crate instructions](../../crates/AGENTS.md) own shared boundaries; [application](../../crates/mimux-application/AGENTS.md) and [model](../../crates/mimux-models/AGENTS.md) instructions own their internal rules.
 [Backend](backend.md), [CLI](cli.md), and [Client](client.md) map their runtime contracts.
 The gate checks dependency edges; review file placement, operation boundaries, and purity separately.
-Across modules, only process roots and clients depend on another module's crates, apart from the replica module's, which modules reach through their own layers; only mimux-server depends on a module's server library.
+Across modules, only process roots and clients depend on another module's crates, apart from the replica module's, which modules reach through their own layers, and the exceptions the gate's `CROSS_MODULE_EDGES` lists with their reasons; only mimux-server depends on a module's server library.
 Automation stays independent of product and test crates so invoking xtask does not rebuild them before a task starts.
 
 ## Native terminal boundaries

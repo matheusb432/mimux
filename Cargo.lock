@@ -7110,6 +7110,7 @@ dependencies = [
  "mimux-replica-models",
  "nutype",
  "percent-encoding",
+ "pwf-models",
  "thiserror 2.0.19",
  "url",
 ]
@@ -8777,7 +8778,6 @@ name = "pwf-models"
 version = "0.1.0"
 dependencies = [
  "jiff",
- "mimux-replica-models",
  "nutype",
  "thiserror 2.0.19",
 ]

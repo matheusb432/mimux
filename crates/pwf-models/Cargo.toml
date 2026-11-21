@@ -12,7 +12,6 @@ path = "src/lib.rs"
 
 [dependencies]
 jiff = { workspace = true }
-mimux-replica-models = { workspace = true }
 nutype = { workspace = true }
 thiserror = { workspace = true }
 

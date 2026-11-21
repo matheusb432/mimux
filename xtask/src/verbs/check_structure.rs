@@ -156,7 +156,10 @@ fn collect_dependency_violations(
     if target.package.id == source.package.id {
         return;
     }
-    let rule = forbidden_edge((source.module, source.role), (target.module, target.role));
+    let rule = forbidden_package_edge(
+        (source.package.name.as_ref(), source.module, source.role),
+        (target.package.name.as_ref(), target.module, target.role),
+    );
     for kind in dependency_kinds(dependency) {
         if let Some(rule) = rule {
             violations.push(Violation::Dependency {
@@ -418,6 +421,24 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
     })
 }
 
+/// Package edges across modules that the module rules forbid and the architecture accepts, each
+/// with its reason.
+const CROSS_MODULE_EDGES: &[(&str, &str)] = &[
+    // An agent links the tasks of the pwf session that started it, so mimux bounds an agent's
+    // tasks by pwf's session bound.
+    ("mimux-models", "pwf-models"),
+];
+
+fn forbidden_package_edge(
+    (source_name, source_module, source): (&str, Module, Role),
+    (target_name, target_module, target): (&str, Module, Role),
+) -> Option<&'static str> {
+    if CROSS_MODULE_EDGES.contains(&(source_name, target_name)) {
+        return None;
+    }
+    forbidden_edge((source_module, source), (target_module, target))
+}
+
 /// The rule an edge between crates breaks. Inside a module the layer rules apply. Across modules,
 /// the replica module depends on no other module, and another module's crate may depend on a
 /// replica crate whose layer its own layer allows or shares, since modules implement the replica
@@ -625,13 +646,14 @@ const fn dependency_kind_name(kind: DependencyKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        Module, Role, classify, forbidden_edge, forbidden_external_rule, forbidden_rule, module_of,
+        Module, Role, classify, forbidden_external_rule, forbidden_package_edge, forbidden_rule,
+        module_of,
     };
 
     fn edge(source: &str, target: &str) -> Option<&'static str> {
-        forbidden_edge(
-            (module_of(source), classify(source).unwrap()),
-            (module_of(target), classify(target).unwrap()),
+        forbidden_package_edge(
+            (source, module_of(source), classify(source).unwrap()),
+            (target, module_of(target), classify(target).unwrap()),
         )
     }
 
@@ -667,11 +689,14 @@ mod tests {
             ("mimux-server", "gtl-wire"),
             ("gtl-tests", "mimux-models"),
             ("mimux-models", "gtl-stage-trace"),
+            ("mimux-models", "pwf-models"),
         ] {
             assert_eq!(edge(source, target), None, "{source} -> {target}");
         }
         for (source, target) in [
             ("gtl-application", "mimux-models"),
+            ("pwf-models", "mimux-models"),
+            ("mimux-wire", "pwf-models"),
             ("gtl-infra", "mimux-migrator"),
             ("mimux-infra", "gtl-infra"),
         ] {

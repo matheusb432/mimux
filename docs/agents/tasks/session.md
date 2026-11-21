@@ -73,7 +73,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 - Codex preparation runs on a blocking thread after dispatch, with bounded request, overall, and reap deadlines in the frontend launch code.
   The app-server is killed and reaped on success, failure, and panic.
   A successfully named thread can launch after a failed shutdown, with a warning; a failure before naming reports the end of stderr and starts no setup.
-- Accept one to eight unique task IDs from one project, the bound [`SESSION_TASKS_MAX`](../../../crates/mimux-replica-models/src/session.rs) that mimux also gives an agent's linked tasks, since `PWF_SESSION` hands a session's tasks to its agent; `pwf task land` takes one session's IDs under the same bound.
+- Accept one to eight unique task IDs from one project, the bound [`SESSION_TASKS_MAX`](../../../crates/pwf-models/src/session.rs) that mimux also gives an agent's linked tasks, since `PWF_SESSION` hands a session's tasks to its agent; `pwf task land` takes one session's IDs under the same bound.
   The value may be positional or supplied once through `--id`; it must be comma-separated, and a single ID may also be split as `FOO 1` after a bare project code.
   Reject space-separated positional IDs, repeated `--id` flags, duplicates, mixed projects, and larger collections before RPC dispatch.
   Omitting the IDs opens the dispatcher where a terminal can show it, as [`cli.md`](cli.md#session-dispatcher) describes, and its selection takes the same path as IDs on the command line; elsewhere it is a usage error.

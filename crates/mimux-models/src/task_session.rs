@@ -5,11 +5,11 @@ mod options;
 
 use std::{fmt, str::FromStr};
 
-pub use mimux_replica_models::SESSION_TASKS_MAX;
 pub use options::{
     TaskSessionAgent, TaskSessionDefaults, TaskSessionModelEffort, TaskSessionOptions,
     TaskSessionSnippet,
 };
+pub use pwf_models::session::SESSION_TASKS_MAX;
 use thiserror::Error;
 
 use crate::{

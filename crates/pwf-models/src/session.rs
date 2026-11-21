@@ -10,7 +10,9 @@ pub mod options;
 /// Maximum Unicode scalar count accepted for one pushed prompt.
 pub const PUSHED_PROMPT_CHAR_MAX: usize = 2000;
 
-pub use mimux_replica_models::SESSION_TASKS_MAX;
+/// The most tasks one pwf session takes. Its agent links those tasks through `PWF_SESSION`, so
+/// mimux bounds an agent's linked tasks by this too.
+pub const SESSION_TASKS_MAX: usize = 8;
 
 /// Frontends stop a setup command that has not finished in this time.
 pub const SESSION_SETUP_DURATION_MAX: std::time::Duration = std::time::Duration::from_mins(30);
