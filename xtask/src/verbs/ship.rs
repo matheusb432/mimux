@@ -291,40 +291,55 @@ mod tests {
         /// just-written copy can stay open for writing a moment after it is closed, which fails
         /// exec with `ETXTBSY`.
         fn start_sleep_copy(path: &Path) -> Result<Self> {
-            use std::os::unix::fs::MetadataExt as _;
-
-            let expected = std::fs::metadata(path)?;
             let deadline = std::time::Instant::now() + FIXTURE_PROCESS_READY_TIMEOUT;
-            let process = loop {
-                match std::process::Command::new(path).arg("30").spawn() {
-                    Ok(child) => break Self(child),
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::ExecutableFileBusy
-                            && std::time::Instant::now() < deadline =>
-                    {
-                        std::thread::sleep(FIXTURE_PROCESS_POLL_INTERVAL);
-                    }
-                    Err(error) => {
-                        return Err(error).with_context(|| format!("starting {}", path.display()));
-                    }
+            let process = Self(spawn_sleep_copy(path, deadline)?);
+            wait_until_running(&process.0, path, deadline)?;
+            Ok(process)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_sleep_copy(path: &Path, deadline: std::time::Instant) -> Result<std::process::Child> {
+        loop {
+            match std::process::Command::new(path).arg("30").spawn() {
+                Ok(child) => return Ok(child),
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(FIXTURE_PROCESS_POLL_INTERVAL);
                 }
-            };
-            let running_executable = format!("/proc/{}/exe", process.0.id());
-            loop {
-                let running = std::fs::metadata(&running_executable).ok();
-                if running.is_some_and(|running| {
-                    running.dev() == expected.dev() && running.ino() == expected.ino()
-                }) {
-                    return Ok(process);
+                Err(error) => {
+                    return Err(error).with_context(|| format!("starting {}", path.display()));
                 }
-                ensure!(
-                    std::time::Instant::now() < deadline,
-                    "fixture process {} did not start running {}",
-                    process.0.id(),
-                    path.display()
-                );
-                std::thread::sleep(FIXTURE_PROCESS_POLL_INTERVAL);
             }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_until_running(
+        process: &std::process::Child,
+        path: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<()> {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let expected = std::fs::metadata(path)?;
+        let running_executable = format!("/proc/{}/exe", process.id());
+        loop {
+            let running = std::fs::metadata(&running_executable).ok();
+            if running.is_some_and(|running| {
+                running.dev() == expected.dev() && running.ino() == expected.ino()
+            }) {
+                return Ok(());
+            }
+            ensure!(
+                std::time::Instant::now() < deadline,
+                "fixture process {} did not start running {}",
+                process.id(),
+                path.display()
+            );
+            std::thread::sleep(FIXTURE_PROCESS_POLL_INTERVAL);
         }
     }
 
