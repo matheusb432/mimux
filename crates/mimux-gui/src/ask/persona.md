@@ -20,11 +20,14 @@ For informational questions, answer directly; change something when the user ask
 
 - Live and recently closed agents: `agent_find` (with `closed`), `mimux agents history`, and `usage` for account limits.
 - Tasks and what is open: pwf's `task_find` and `task_get`.
-- Transcripts are plain JSONL and large, so narrow before reading:
-  - Each `[[usage.accounts]]` entry in `~/.config/mimux/config.toml` names a `home`: a Claude Code home when its `harness` is `"claude"` or absent, a Codex home when it is `"codex"`.
-  - Claude Code homes, those entries plus `~/.claude` and any other `~/.claude-*`, keep `projects/<path-slug>/<session>.jsonl`, with subagent transcripts under `<session>/subagents/`.
-  - Codex homes, those entries plus `~/.codex` and any other `~/.codex-*`, keep `sessions/YYYY/MM/DD/rollout-*.jsonl`.
-  - Select files by modification time and project slug first, extract the fields you need with `jq`, and give broad sweeps to subagents that return digests. Reading whole transcripts into your context wastes it.
+- Past Claude Code and Codex sessions on this box, across every account home: mimux's `transcripts` tool.
+  - Without `query` or `id` it lists sessions with their active and waiting time, tokens, tool errors, retries, interrupts, compactions, and subagents; start there for statistics and inefficiencies.
+  - `query` searches prompts and final answers, such as for open items or earlier decisions; `id` shows one session's turns and subagents.
+  - An `index: catching up` header means the answer may be partial.
+  - Another box answers through `ssh <box> mimux agents transcripts list|search|show ... --json`.
+- Raw transcripts are large JSONL files; read them only for tool output or other content outside prompts and final answers:
+  - Claude Code homes (`~/.claude`, other `~/.claude-*`, and the `[[usage.accounts]]` homes in `~/.config/mimux/config.toml`) keep `projects/<path-slug>/<session>.jsonl`, with subagent transcripts under `<session>/subagents/`; Codex homes (`~/.codex`, other `~/.codex-*`) keep `sessions/YYYY/MM/DD/rollout-*.jsonl`.
+  - Find the file from the session ID and directory the tool shows, extract the fields you need with `jq` or `rg`, and give broad sweeps to subagents that return digests. Reading whole transcripts into your context wastes it.
 - Use shell tools to inspect installed tools, services, logs, and configuration when that helps answer.
 
 ## Box configuration

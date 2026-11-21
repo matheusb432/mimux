@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::support::{self, Fixture, McpSession, OwnedChild, TestResult, eventually, unused_port};
 
 /// Bounds the tool schemas every agent session loads, so tool growth stays deliberate.
-const TOOL_LIST_BYTES_MAX: usize = 7_550;
+const TOOL_LIST_BYTES_MAX: usize = 8_800;
 
 #[test]
 fn serves_lean_tools_and_short_instructions_without_a_server() -> TestResult {
@@ -43,6 +43,7 @@ fn serves_lean_tools_and_short_instructions_without_a_server() -> TestResult {
             "session_run",
             "session_send",
             "status",
+            "transcripts",
             "usage"
         ]
     );
@@ -131,6 +132,15 @@ fn status_projects_and_feeds_round_trip_through_a_real_server() -> TestResult {
         "no closed threads\n"
     );
     assert_eq!(mcp.ok("usage", &json!({}))?, "no accounts report usage\n");
+    assert_eq!(mcp.ok("transcripts", &json!({}))?, "no sessions match\n");
+    let unknown = mcp.call("transcripts", &json!({"id": "ffffffff"}))?;
+    assert!(
+        unknown.is_error
+            && unknown
+                .text
+                .ends_with("list sessions with transcripts without id to find its ID"),
+        "{unknown:?}"
+    );
     let sessions = mcp.ok("session_find", &json!({"project": "MUX"}))?;
     assert!(!sessions.contains("caller"), "{sessions}");
     let refused = mcp.call(

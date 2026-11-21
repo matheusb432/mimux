@@ -9,7 +9,7 @@
 | Concern | Source |
 | -- | -- |
 | Child process, tool router, instructions, and error phrasing | [Server root](../../crates/mimux-mcp/src/lib.rs) |
-| One module per tool, with its parameters, `execute`, and pure render functions | [status](../../crates/mimux-mcp/src/status.rs), [project](../../crates/mimux-mcp/src/project.rs), [session_find](../../crates/mimux-mcp/src/session_find.rs), [session_read](../../crates/mimux-mcp/src/session_read.rs), [session_send](../../crates/mimux-mcp/src/session_send.rs), [session_run](../../crates/mimux-mcp/src/session_run.rs), [agent_find](../../crates/mimux-mcp/src/agent_find.rs), [agent_dispatch](../../crates/mimux-mcp/src/agent_dispatch.rs), [agent_answer](../../crates/mimux-mcp/src/agent_answer.rs), [usage](../../crates/mimux-mcp/src/usage.rs), [monitor](../../crates/mimux-mcp/src/monitor.rs), and [gui](../../crates/mimux-mcp/src/gui.rs) |
+| One module per tool, with its parameters, `execute`, and pure render functions | [status](../../crates/mimux-mcp/src/status.rs), [project](../../crates/mimux-mcp/src/project.rs), [session_find](../../crates/mimux-mcp/src/session_find.rs), [session_read](../../crates/mimux-mcp/src/session_read.rs), [session_send](../../crates/mimux-mcp/src/session_send.rs), [session_run](../../crates/mimux-mcp/src/session_run.rs), [agent_find](../../crates/mimux-mcp/src/agent_find.rs), [agent_dispatch](../../crates/mimux-mcp/src/agent_dispatch.rs), [agent_answer](../../crates/mimux-mcp/src/agent_answer.rs), [transcripts](../../crates/mimux-mcp/src/transcripts.rs), [usage](../../crates/mimux-mcp/src/usage.rs), [monitor](../../crates/mimux-mcp/src/monitor.rs), and [gui](../../crates/mimux-mcp/src/gui.rs) |
 | Trimming every tool's schema before `tools/list` serves it | [Schema](../../crates/mimux-mcp/src/schema.rs) |
 | Lazy connection, port precedence, and feed reads with their bounds | [Connection](../../crates/mimux-mcp/src/connection.rs) |
 | The caller's pane from `TMUX` and `TMUX_PANE`, and its session | [Caller](../../crates/mimux-mcp/src/caller.rs) |
@@ -74,6 +74,8 @@
   Each field applies to the actions its doc names, and a call that gives another action's field is refused.
   A start answers with the recording's line and the `mimux --port PORT monitor wait ID` command; agents wait on a long recording by running it as a background process, then call `report`.
   Report and snapshot answer with the text the server renders, and an unknown monitor or a refused stop points to `action=list`.
+- `transcripts` fronts the transcript RPCs, whose contract [Agent transcripts](terminal/transcripts.md) owns: `query` searches, `id` shows one session, and neither lists.
+  A field of another mode is refused, an unknown session points to listing, and a non-empty backlog shows as an `index:` header.
 - `gui` acts only on a running mimux-gui through the settings bus and does not start one; its description and the instructions limit it to user requests.
   A request the window leaves unanswered past its own reply timeout fails as timed out.
 - Project, profile, settings, terminal-action, and session-deletion admin stays on the CLI, which the instructions name as `mimux <command> --json`.

@@ -23,6 +23,7 @@ mod session_read;
 mod session_run;
 mod session_send;
 mod status;
+mod transcripts;
 mod usage;
 mod vocabulary;
 
@@ -308,6 +309,19 @@ impl Tools {
     )]
     async fn usage(&self) -> Result<CallToolResult, ErrorData> {
         Ok(respond(usage::execute(&self.server).await))
+    }
+
+    #[tool(
+        description = "List, search, or show this box's Claude Code and Codex sessions with their time, tokens, tool errors, prompts, and answers.",
+        annotations(read_only_hint = true)
+    )]
+    async fn transcripts(
+        &self,
+        Parameters(parameters): Parameters<transcripts::Parameters>,
+    ) -> Result<CallToolResult, ErrorData> {
+        Ok(respond(
+            transcripts::execute(&self.server, parameters).await,
+        ))
     }
 
     #[tool(

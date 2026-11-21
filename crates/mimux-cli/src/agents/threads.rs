@@ -61,7 +61,7 @@ fn parse_limit(value: &str) -> Result<usize, String> {
     }
 }
 
-fn parse_harness(value: &str) -> Result<AgentHarness, String> {
+pub(super) fn parse_harness(value: &str) -> Result<AgentHarness, String> {
     match value {
         "claude" | "claude-code" => Ok(AgentHarness::ClaudeCode),
         "codex" => Ok(AgentHarness::Codex),

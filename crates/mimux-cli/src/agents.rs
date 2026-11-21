@@ -6,6 +6,7 @@ mod codex_client;
 mod install;
 mod spool;
 mod threads;
+mod transcripts;
 mod wait;
 
 use std::{
@@ -91,6 +92,9 @@ enum AgentsCommand {
     Threads,
     /// List closed threads, latest first, with their directories and resume commands.
     History(threads::HistoryArguments),
+    /// List, search, and show this machine's Claude Code and Codex transcripts, from the index
+    /// the server keeps of every account home.
+    Transcripts(transcripts::Arguments),
     /// Wait until an agent in one of the named sessions on this machine waits on you, is done,
     /// failed, or went silent, or its thread ends, then print the sessions' agents as JSON.
     ///
@@ -195,6 +199,7 @@ pub(crate) async fn run(
         AgentsCommand::Sync => threads::sync(port).await,
         AgentsCommand::Threads => threads::threads(port).await,
         AgentsCommand::History(arguments) => threads::history(port, arguments).await,
+        AgentsCommand::Transcripts(arguments) => transcripts::run(port, arguments).await,
         AgentsCommand::Wait(arguments) => wait::wait(port, arguments).await,
         AgentsCommand::Install { home } => {
             let installed = install::install(&install::settings_path(home)?)?;

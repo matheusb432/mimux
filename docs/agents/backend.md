@@ -100,6 +100,8 @@ A save leaves a thread as the store holds it when another host's claim of its ro
 Replication watchers read a host's own rows by sync revision up to the last revision a commit published, so the thread and review reads of a page see every row in that range whatever commits meanwhile; reviews take revisions from the same series in their own transactions.
 A merge writes only the rows it takes that differ from those held, with each thread's settling instant, and stores the peer's cursor; the agent thread view rereads after commits and merges rather than per stream frame, its closed-history pages read the settling index after a cursor, and whether a host holds closed threads older than the history lists reads that host's settling index once past it.
 
+The agent transcript index keeps its own cache database outside `AppDb`; [Agent transcripts](terminal/transcripts.md) owns it.
+
 The process root drains requests before stopping and joining the database worker.
 Abort-on-drop handles interrupted startup or owners without orderly shutdown.
 
