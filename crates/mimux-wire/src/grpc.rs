@@ -1288,6 +1288,8 @@ impl From<TerminalBuiltInAction> for pb::TerminalBuiltInAction {
             TerminalBuiltInAction::NextSession => Self::NextSession,
             TerminalBuiltInAction::QuickUpload => Self::QuickUpload,
             TerminalBuiltInAction::ToggleTasks => Self::ToggleTasks,
+            TerminalBuiltInAction::TogglePwf => Self::TogglePwf,
+            TerminalBuiltInAction::ToggleGtl => Self::ToggleGtl,
         }
     }
 }
@@ -1323,6 +1325,8 @@ fn decode_built_in_action(
         pb::TerminalBuiltInAction::NextSession => Ok(TerminalBuiltInAction::NextSession),
         pb::TerminalBuiltInAction::QuickUpload => Ok(TerminalBuiltInAction::QuickUpload),
         pb::TerminalBuiltInAction::ToggleTasks => Ok(TerminalBuiltInAction::ToggleTasks),
+        pb::TerminalBuiltInAction::TogglePwf => Ok(TerminalBuiltInAction::TogglePwf),
+        pb::TerminalBuiltInAction::ToggleGtl => Ok(TerminalBuiltInAction::ToggleGtl),
     }
 }
 

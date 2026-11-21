@@ -21,11 +21,24 @@ Reset restores defaults through the same update operation.
 The input encoder has no renderer or gRPC dependency; browser control timing and direction mapping stay in [browser input controls](../../../crates/mimux-browser/src/views/terminal/terminal_model/terminal_input.rs).
 [Workspace navigation](../../../crates/mimux-browser/src/views/terminal/terminal_navigation.rs) shares project and session stepping across built-in actions and floating joysticks.
 Project actions select adjacent open tabs; session actions stay within the current project, and both stop at their ends.
-[Action execution](../../../crates/mimux-browser/src/views/terminal/ui/terminal_action_execution.rs) also reads whether a toggling built-in is on, such as an armed modifier or the shown [tasks sheet](../client.md#git-and-tasks-modules), which keybars and floating controls show as pressed; while the sheet shows, the floating controls dim behind a scrim that closes it, except the lit control that toggles it.
+[Action execution](../../../crates/mimux-browser/src/views/terminal/ui/terminal_action_execution.rs) also reads whether a toggling built-in is on, such as an armed modifier, the shown [tasks sheet](../client.md#git-and-tasks-modules), or the shown [tool tab](#tool-tabs), which keybars and floating controls show as pressed; while the sheet shows, the floating controls dim behind a scrim that closes it, except the lit control that toggles it.
 
 [The schema](../../../crates/mimux-infra/schema.sql) owns action definitions, placements, menu graphs, and foreign keys.
 Deferred constraints require exactly one definition matching each action kind at commit.
 Placements reference shared action IDs; editing a definition affects every use.
+
+## Tool tabs
+
+The pwf and gtl actions open the shown tab's project's tab for that tool through `EnsureTerminalToolSession` in [the session RPCs](../../../crates/mimux-wire/proto/mimux/v1/terminal_session_service.proto), which own the tab's session name, the machine it runs on, and the command that starts the tool when it is not in front.
+From the tool's tab, the same action returns to the tab it was opened from, or to the project's main session on the tab's machine when this page did not open it, as after a reload or a link straight to the tool's tab; [tool tabs](../../../crates/mimux-browser/src/views/terminal/terminal_model/tool_tabs.rs) own that choice.
+The action shows pressed while its tool's tab is shown, is disabled without a project, and ignores taps while its request runs; a failed request shows the server's reason in a toast.
+[Workspace navigation](../client.md#workspace-navigation) describes the tool tabs' links and [tab intent](tabs.md) where they list.
+
+While pwf or gtl is in front of the shown session, as [activity frames](activity.md#activity-and-quick-read) report, the controls show that tool's layout, and they return to the session's own layout when the tool exits, with the terminal left mounted.
+Each tool has one layout, used in every project, which the Tools dialog of [the layout workspace](../../../crates/mimux-browser/src/views/terminal/terminal_layouts/layout_workspace/tool_layouts.rs) chooses or clears; tool layout choices replicate between boxes as the other layout records do.
+[The tool layouts migration](../../../crates/mimux-migrator/migrations/0024_terminal_tool_layouts.sql) seeds a pwf and a gtl layout whose keybar starts with the tool's own action and whose other keys send the tool's default keys as editable key combinations; a key rebound in the tool's own settings is not followed.
+[The tool launchers migration](../../../crates/mimux-migrator/migrations/0025_terminal_tool_launchers.sql) gives each place of a custom action that types a tool's launch command and submits it, such as `pwf tui`, to that tool's action, in the same floating position of each keyboard variant, keybar slot, or menu entry, and removes the custom action once nothing places it; layouts without such a button gain nothing.
+Each keybar, menu, and arrangement it changes keeps its replica version, so a box that migrates later holds the same value at that version and an edit made after either box migrated outranks it.
 
 ## Layouts and floating controls
 
@@ -36,9 +49,9 @@ Visited setup editors retain drafts and scroll positions; Save applies to the vi
 Shared-action dialogs save their definition independently of the surrounding arrangement.
 The directly addressable layout workspace manages the library and application fallback; its star changes that fallback immediately.
 
-Runtime layout resolution uses the project override, then active profile default, then required application fallback.
-A project override applies in every profile; standalone terminals inherit the active profile default.
-[Layout deletion](../../../crates/mimux-application/src/terminal_layouts/delete_terminal_layout.rs) clears nondefault project/profile references and invalidates both catalogs.
+Runtime layout resolution uses the layout of the [tool](#tool-tabs) in front of the shown session, then the project override, then active profile default, then required application fallback; [the layout catalog](../../../crates/mimux-models/src/terminal_layout.rs) owns that order and skips a choice it does not list.
+A project override applies in every profile and a tool's layout in every project, which cannot override it; standalone terminals inherit the active profile default.
+[Layout deletion](../../../crates/mimux-application/src/terminal_layouts/delete_terminal_layout.rs) clears nondefault project, profile, and tool references and invalidates both catalogs.
 Referenced menus, keybars, controls, and the fallback cannot be deleted.
 Editing a shared setup affects every referencing layout; profile creation/deletion does not create/remove setups.
 

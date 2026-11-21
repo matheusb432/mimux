@@ -1,4 +1,5 @@
-//! Isolated server and browser support for performance benchmarks and the Heron check.
+//! Isolated server and browser support for performance benchmarks and the Heron and tool tabs
+//! checks.
 pub mod app;
 pub mod browser;
 pub mod console;

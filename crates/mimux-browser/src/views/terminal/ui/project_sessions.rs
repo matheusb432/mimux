@@ -9,7 +9,9 @@ use leptos::{
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::use_i18n;
-use mimux_models::{HostSession, Project, ProjectId, ProjectSessionIndex};
+use mimux_models::{
+    HostSession, Project, ProjectId, ProjectSessionSlot, terminal_activity::TerminalTool,
+};
 use mimux_ui_contracts::test_ids;
 
 use self::session_tab_feedback::SessionTabFeedback;
@@ -217,9 +219,9 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
                             })
                     }
                     key=|(_, name)| name.clone()
-                    children=move |(index, name)| {
+                    children=move |(place, name)| {
                         view! {
-                            <ProjectContextTab name index controls pending feedback actions start />
+                            <ProjectContextTab name place controls pending feedback actions start />
                         }
                     }
                 />
@@ -583,7 +585,8 @@ fn OtherHostsTab(
 #[component]
 fn ProjectContextTab(
     name: HostSession,
-    index: ProjectSessionIndex,
+    /// Where the session sits among the project's: its number, or the tool whose tab it is.
+    place: ProjectSessionSlot,
     controls: Disclosure,
     pending: RwSignal<bool>,
     feedback: RwSignal<Option<SessionTabFeedback>>,
@@ -691,7 +694,17 @@ fn ProjectContextTab(
                     {move || {
                         let icon = if represented.get() {
                             match workspace.section_for.run(name.get_value()) {
-                                ProjectSection::Terminal => icondata::LuSquareTerminal,
+                                ProjectSection::Terminal => {
+                                    match place {
+                                        ProjectSessionSlot::Indexed(_) => icondata::LuSquareTerminal,
+                                        ProjectSessionSlot::Tool(TerminalTool::Pwf) => {
+                                            icondata::LuListChecks
+                                        }
+                                        ProjectSessionSlot::Tool(TerminalTool::Gtl) => {
+                                            icondata::LuGitBranch
+                                        }
+                                    }
+                                }
                                 ProjectSection::Files => icondata::LuFolder,
                                 ProjectSection::Settings => icondata::LuSettings,
                                 ProjectSection::App(app) => {
@@ -713,14 +726,16 @@ fn ProjectContextTab(
                     <span>
                         {move || {
                             name.with_value(|name| {
-                                let ordinal = u64::from(index.get()) + 1;
+                                let label = match place {
+                                    ProjectSessionSlot::Indexed(index) => {
+                                        (u64::from(index.get()) + 1).to_string()
+                                    }
+                                    ProjectSessionSlot::Tool(tool) => tool.as_str().to_owned(),
+                                };
                                 gateway
                                     .machine()
                                     .relative_host(name.host())
-                                    .map_or_else(
-                                        || ordinal.to_string(),
-                                        |host| format!("{host} {ordinal}"),
-                                    )
+                                    .map_or_else(|| label.clone(), |host| format!("{host} {label}"))
                             })
                         }}
                     </span>

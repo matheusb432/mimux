@@ -2,6 +2,7 @@
 
 Read this when changing `gtl tui` screens besides the diff, moving between them, or how they read projects and settings.
 The diff screen follows [diff rendering](diff-template.md#terminal-pager).
+Mimux's phone app opens it on a project's changes in [the project's gtl tab](../terminal/browser-controls.md#tool-tabs).
 
 ## Screens
 

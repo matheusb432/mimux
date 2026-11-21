@@ -7,7 +7,7 @@ use std::path::Path;
 
 const MIGRATIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../mimux-migrator/migrations");
 /// The last migration before tools have layouts.
-const TOOL_LAYOUTS_PREVIOUS: i64 = 22;
+const TOOL_LAYOUTS_PREVIOUS: i64 = 23;
 const PWF_LAYOUT: &str = "8fde37408611a3ef759fc126b1977851";
 const GTL_KEYBAR: &str = "f8b19c8131b2985a58f4c698a2e93350";
 const GTL_PUSH: &str = "587c299ea51577835e3331d09b6b5889";
@@ -81,6 +81,26 @@ async fn gtl_keybar_keys(pool: &sqlx::SqlitePool) -> Vec<String> {
     .unwrap()
 }
 
+/// Each tool layout's surfaces with the built-in action placed first there.
+async fn leading_built_ins(pool: &sqlx::SqlitePool) -> Vec<(String, String, String)> {
+    sqlx::query_as(
+        "SELECT layout.title, 'keybar', built_in.built_in_action FROM terminal_layout AS layout \
+         JOIN terminal_keybar_action AS placed USING (terminal_keybar_id) \
+         JOIN terminal_action_built_in AS built_in USING (terminal_action_id) \
+         WHERE layout.title IN ('pwf', 'gtl') AND placed.position = 0 \
+         UNION ALL \
+         SELECT layout.title, 'menu', built_in.built_in_action FROM terminal_layout AS layout \
+         JOIN cmd_palette_menu_entry AS entry \
+             ON entry.cmd_palette_menu_id = layout.cmd_palette_menu_id \
+         JOIN terminal_action_built_in AS built_in USING (terminal_action_id) \
+         WHERE layout.title IN ('pwf', 'gtl') AND entry.position = 0 \
+         ORDER BY 1, 2 DESC",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn each_tool_gets_its_default_layout_at_a_version_any_edit_outranks() {
     let directory = tempfile::tempdir().unwrap();
@@ -96,6 +116,24 @@ async fn each_tool_gets_its_default_layout_at_a_version_any_edit_outranks() {
     assert_eq!(
         gtl_keybar_keys(&pool).await,
         ["escape", "[", "]", "s", "p", "enter", "r"]
+    );
+    assert_eq!(
+        leading_built_ins(&pool).await,
+        [
+            ("gtl".to_owned(), "menu".to_owned(), "toggle_pwf".to_owned()),
+            (
+                "gtl".to_owned(),
+                "keybar".to_owned(),
+                "toggle_gtl".to_owned()
+            ),
+            ("pwf".to_owned(), "menu".to_owned(), "toggle_gtl".to_owned()),
+            (
+                "pwf".to_owned(),
+                "keybar".to_owned(),
+                "toggle_pwf".to_owned()
+            ),
+        ],
+        "each tool's keybar starts with its own action and its menu with the other tool's"
     );
     let seeded: Vec<(String, i64, String)> = sqlx::query_as(
         "SELECT kind, version_hlc, version_machine FROM replica_record \

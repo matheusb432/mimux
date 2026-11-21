@@ -1,6 +1,8 @@
 use mimux_models::{
-    GatewayMachine, HostSession, Project, ProjectId, ProjectSessionIndex, RemoteHost,
+    GatewayMachine, HostSession, Project, ProjectId, ProjectSessionIndex, ProjectSessionSlot,
+    RemoteHost,
     apps::{AppId, AppLink},
+    terminal_activity::TerminalTool,
 };
 use pwf_models::task::TaskId;
 
@@ -26,12 +28,13 @@ const LEGACY_TASKS_SEGMENT: &str = "tasks";
 pub(super) const ENABLED_QUERY_VALUE: &str = "1";
 
 /// URL slot `host:n + 1` addresses the project session with index `n` on the machine `host`, so
-/// slot `tower:1` is tower's canonical session; a slot without a host, as URLs from before the
-/// app named every session's machine have, addresses the box the app calls.
+/// slot `tower:1` is tower's canonical session, and `host:<tool>` addresses the project's tab for
+/// that tool, as `tower:pwf` does; a slot without a host, as URLs from before the app named every
+/// session's machine have, addresses the box the app calls.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorkspaceSlot {
     host: Option<RemoteHost>,
-    index: ProjectSessionIndex,
+    place: ProjectSessionSlot,
 }
 
 impl WorkspaceSlot {
@@ -40,6 +43,12 @@ impl WorkspaceSlot {
             Some((host, ordinal)) => (Some(RemoteHost::try_new(host.to_owned()).ok()?), ordinal),
             None => (None, value),
         };
+        if let Some(tool) = TerminalTool::parse(ordinal) {
+            return Some(Self {
+                host,
+                place: ProjectSessionSlot::Tool(tool),
+            });
+        }
         let leading_digit_is_nonzero = ordinal
             .as_bytes()
             .first()
@@ -51,15 +60,18 @@ impl WorkspaceSlot {
         let index = u32::try_from(ordinal.checked_sub(1)?).ok()?;
         Some(Self {
             host,
-            index: ProjectSessionIndex::new(index),
+            place: ProjectSessionSlot::Indexed(ProjectSessionIndex::new(index)),
         })
     }
 
     fn segment(&self) -> String {
-        let ordinal = u64::from(self.index.get()) + 1;
+        let place = match self.place {
+            ProjectSessionSlot::Indexed(index) => (u64::from(index.get()) + 1).to_string(),
+            ProjectSessionSlot::Tool(tool) => tool.as_str().to_owned(),
+        };
         match &self.host {
-            Some(host) => format!("{host}:{ordinal}"),
-            None => ordinal.to_string(),
+            Some(host) => format!("{host}:{place}"),
+            None => place,
         }
     }
 }
@@ -138,12 +150,12 @@ impl WorkspaceRoute {
     }
 
     pub fn for_session(project: &Project, session: &HostSession) -> Option<Self> {
-        let index = project.mux_session_name().session_index(session.name())?;
+        let place = project.mux_session_name().session_slot(session.name())?;
         Some(Self {
             project: project.id().clone(),
             slot: WorkspaceSlot {
                 host: session.host().cloned(),
-                index,
+                place,
             },
             section: ProjectSection::Terminal,
             directory: None,
@@ -159,7 +171,7 @@ impl WorkspaceRoute {
             project,
             slot: WorkspaceSlot {
                 host: None,
-                index: ProjectSessionIndex::new(0),
+                place: ProjectSessionSlot::Indexed(ProjectSessionIndex::CANONICAL),
             },
             section,
             directory: None,
@@ -192,7 +204,10 @@ impl WorkspaceRoute {
         let project = projects
             .iter()
             .find(|project| project.id() == &self.project)?;
-        let name = project.mux_session_name().session_name(self.slot.index);
+        let name = match self.slot.place {
+            ProjectSessionSlot::Indexed(index) => project.mux_session_name().session_name(index),
+            ProjectSessionSlot::Tool(tool) => project.mux_session_name().tool_session_name(tool),
+        };
         if projects.iter().any(|other| {
             other.id() != project.id() && other.mux_session_name().as_ref() == name.as_ref()
         }) {
@@ -304,7 +319,7 @@ mod tests {
             route.slot,
             WorkspaceSlot {
                 host: None,
-                index: ProjectSessionIndex::new(1)
+                place: ProjectSessionSlot::Indexed(ProjectSessionIndex::new(1))
             }
         );
         assert_eq!(
@@ -445,6 +460,42 @@ mod tests {
                 .unwrap()
                 .url(),
             "/workspaces/projects/mux/rig:13/terminal"
+        );
+    }
+
+    #[test]
+    fn slots_address_a_project_s_tool_tabs_unless_another_project_owns_the_name() {
+        let projects = [project("MUX", "mux"), project("MXG", "mux-gtl")];
+        let session = |path: &str| {
+            WorkspaceRoute::parse(path, "")
+                .unwrap()
+                .session(&projects)
+                .map(|name| name.to_string())
+        };
+
+        assert_eq!(
+            session("/workspaces/projects/mux/pwf/terminal").as_deref(),
+            Some("mux-pwf")
+        );
+        assert_eq!(
+            session("/workspaces/projects/mux/rig:pwf/terminal").as_deref(),
+            Some("rig: mux-pwf")
+        );
+        assert_eq!(session("/workspaces/projects/mux/gtl/terminal"), None);
+        for path in [
+            "/workspaces/projects/mux/PWF/terminal",
+            "/workspaces/projects/mux/git-tools/terminal",
+            "/workspaces/projects/mux/rig:/terminal",
+        ] {
+            assert!(WorkspaceRoute::parse(path, "").is_none(), "{path}");
+        }
+        let rig = RemoteHost::try_new("rig".to_owned()).unwrap();
+        let tab = mimux_models::SessionName::try_new("mux-pwf".to_owned()).unwrap();
+        assert_eq!(
+            WorkspaceRoute::for_session(&projects[0], &HostSession::remote(rig, tab))
+                .unwrap()
+                .url(),
+            "/workspaces/projects/mux/rig:pwf/terminal"
         );
     }
 }

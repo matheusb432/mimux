@@ -354,6 +354,13 @@ e2e-heron heron_binaries:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium webkit
     @for browser in chromium webkit; do MIMUX_BROWSER="$browser" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin heron_app_check -- "$1"; done
 
+# Check the phone app's pwf tab in headless Chromium against stand-in pwf and git-tools: opening, returning, and the controls following pwf.
+[group('quality')]
+e2e-tool-tabs:
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin tool_tabs_check
+
 # Collect Nextest and doctest coverage, then remove the isolated coverage target.
 [group('quality')]
 coverage *args: _check-setup

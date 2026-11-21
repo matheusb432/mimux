@@ -14,5 +14,5 @@ Each page below covers one area; open the one a task touches.
 | Bells, notifications, titles, foreground tracking, push delivery, and quick-read | [Activity and quick-read](terminal/activity.md) |
 | Claude Code and Codex hooks, agent state, answers, threads, and other hosts' agents | [Agent status](terminal/agents.md) |
 | The index of past Claude Code and Codex sessions: homes, turns, statistics, search, and freshness | [Agent transcripts](terminal/transcripts.md) |
-| Touch selection, shared terminal actions, layouts, keybars, and floating controls in the browser | [Browser controls](terminal/browser-controls.md) |
+| Touch selection, shared terminal actions, pwf and gtl tabs, layouts, keybars, and floating controls in the browser | [Browser controls](terminal/browser-controls.md) |
 | Terminal tests and where each behavior is checked | [Terminal verification](terminal/verification.md) |

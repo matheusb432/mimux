@@ -130,6 +130,18 @@
     }
   }
 
+  .layout-workspace-tools {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(4);
+  }
+
+  .layout-workspace-tool {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(1.5);
+  }
+
   .layout-workspace-workspace {
     display: flex;
     min-height: 0;

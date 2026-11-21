@@ -1,8 +1,11 @@
 //! Terminal-owned execution for actions shared by the command palette and keybar.
 
-use leptos::prelude::*;
+use leptos::{prelude::*, task::spawn_local};
+use leptos_i18n::td_string;
+use mimux_client::MimuxClient;
 use mimux_models::{
     TerminalAction, TerminalActionDefinition, TerminalBuiltInAction, TerminalNamedKey,
+    terminal_activity::TerminalTool,
 };
 use mimux_wire::terminal::input::{
     TerminalInput, TerminalKey, TerminalModifier, encode_terminal_input, terminal_action_bytes,
@@ -10,7 +13,12 @@ use mimux_wire::terminal::input::{
 
 use super::{
     super::{
-        terminal_model::terminal_input::terminal_arrow_key, terminal_state::TerminalSessionsContext,
+        api::ensure_terminal_tool_session::{EnsuredToolTab, ensure_terminal_tool_session},
+        terminal_model::{
+            terminal_input::terminal_arrow_key,
+            tool_tabs::{ToolTabOrigins, ToolTabStep, shows_tool_tab, tool_tab_step},
+        },
+        terminal_state::TerminalSessionsContext,
     },
     terminal_floating_control_visibility::TerminalFloatingControlInteraction,
     terminal_paste_interaction::TerminalPasteInteraction,
@@ -18,7 +26,10 @@ use super::{
 };
 use crate::{
     app::application_navigation::{AppNavigation, use_app_navigation},
-    shared::{toast::toast_context::ToastContext, ui::cardinal_direction::CardinalDirection},
+    shared::{
+        grpc::module_status_message, toast::toast_context::ToastContext,
+        ui::cardinal_direction::CardinalDirection,
+    },
     views::{
         projects::workspace_navigation::ProjectWorkspaceNavigation,
         terminal::{
@@ -40,6 +51,18 @@ struct TerminalActionExecution {
     workspace: ProjectWorkspaceNavigation,
     paste_interaction: StoredValue<TerminalPasteInteraction>,
     selection_interaction: StoredValue<TerminalSelectionInteraction>,
+    tool_tabs: ToolTabRequests,
+}
+
+/// Opening tools' tabs: the tab each was opened from, and whether a request is on its way, so a
+/// second tap cannot type the tool's command into its tab again.
+#[derive(Clone, Copy)]
+struct ToolTabRequests {
+    origins: StoredValue<ToolTabOrigins>,
+    pending: RwSignal<bool>,
+    client: StoredValue<MimuxClient>,
+    toasts: ToastContext,
+    locale: mimux_i18n::Locale,
 }
 
 impl TerminalActionExecution {
@@ -61,6 +84,13 @@ impl TerminalActionExecution {
             selection_interaction: StoredValue::new(
                 expect_context::<TerminalSelectionInteraction>(),
             ),
+            tool_tabs: ToolTabRequests {
+                origins: StoredValue::new(ToolTabOrigins::default()),
+                pending: RwSignal::new(false),
+                client: StoredValue::new(expect_context()),
+                toasts: expect_context(),
+                locale,
+            },
         }
     }
 
@@ -83,6 +113,9 @@ impl TerminalActionExecution {
             TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::ToggleTasks) => {
                 Some(self.workspace.tasks_open.get())
             }
+            TerminalActionDefinition::BuiltIn(
+                action @ (TerminalBuiltInAction::TogglePwf | TerminalBuiltInAction::ToggleGtl),
+            ) => action.toggled_tool().map(|tool| self.shows_tool_tab(tool)),
             TerminalActionDefinition::BuiltIn(_)
             | TerminalActionDefinition::KeyCombination(_)
             | TerminalActionDefinition::Text(_) => None,
@@ -109,6 +142,9 @@ impl TerminalActionExecution {
             }
             TerminalBuiltInAction::QuickUpload => self.quick_upload.0.is_available(),
             TerminalBuiltInAction::ToggleTasks => self.workspace.project.get().is_some(),
+            TerminalBuiltInAction::TogglePwf | TerminalBuiltInAction::ToggleGtl => {
+                self.workspace.project.get().is_some() && !self.tool_tabs.pending.get()
+            }
             TerminalBuiltInAction::OpenTerminalPicker
             | TerminalBuiltInAction::OpenSettings
             | TerminalBuiltInAction::CycleTheme => true,
@@ -177,6 +213,8 @@ impl TerminalActionExecution {
                 self.workspace.toggle_tasks.run(());
                 true
             }
+            TerminalBuiltInAction::TogglePwf => self.toggle_tool(TerminalTool::Pwf),
+            TerminalBuiltInAction::ToggleGtl => self.toggle_tool(TerminalTool::Gtl),
             // Escape dismisses a selection without reaching the program, which may treat it as
             // an interrupt.
             TerminalBuiltInAction::Escape => {
@@ -257,6 +295,83 @@ impl TerminalActionExecution {
                 true
             }
         }
+    }
+}
+
+impl ToolTabRequests {
+    /// Shows the tool's tab once the server found or started it, remembering `shown` as the tab
+    /// to return to.
+    fn settle(
+        self,
+        tool: TerminalTool,
+        shown: mimux_models::HostSession,
+        ensured: Result<EnsuredToolTab, tonic::Status>,
+        navigation: crate::app::application_navigation::TerminalNavigation,
+    ) {
+        self.pending.try_set(false);
+        let tab = match ensured {
+            Ok(tab) => tab,
+            Err(status) => {
+                let reason = module_status_message(self.locale, &status);
+                self.toasts.error(td_string!(
+                    self.locale,
+                    terminal_actions.tool_open_failed,
+                    tool = tool.as_str(),
+                    reason = reason
+                ));
+                return;
+            }
+        };
+        self.origins
+            .update_value(|origins| origins.remember(tab.session.clone(), shown));
+        if tab.created {
+            navigation.created(tab.session);
+        } else {
+            navigation.terminal(tab.session);
+        }
+    }
+}
+
+impl TerminalActionExecution {
+    fn shows_tool_tab(self, tool: TerminalTool) -> bool {
+        let Some(shown) = self.workspace.target.get() else {
+            return false;
+        };
+        self.workspace.project.with(|project| {
+            project
+                .as_ref()
+                .is_some_and(|project| shows_tool_tab(project, &shown, tool))
+        })
+    }
+
+    /// Opens the shown tab's project's tab for `tool`, or returns from it.
+    fn toggle_tool(self, tool: TerminalTool) -> bool {
+        let (Some(project), Some(shown)) = (
+            self.workspace.project.get_untracked(),
+            self.workspace.target.get_untracked(),
+        ) else {
+            return false;
+        };
+        let step = self
+            .tool_tabs
+            .origins
+            .with_value(|origins| tool_tab_step(&project, &shown, tool, origins));
+        if let ToolTabStep::Return(origin) = step {
+            self.app_navigation.terminal.terminal(origin);
+            return true;
+        }
+        let requests = self.tool_tabs;
+        if requests.pending.get_untracked() {
+            return false;
+        }
+        requests.pending.set(true);
+        let client = requests.client.get_value();
+        let navigation = self.app_navigation.terminal;
+        spawn_local(async move {
+            let ensured = ensure_terminal_tool_session(&client, &shown, project.id(), tool).await;
+            requests.settle(tool, shown, ensured, navigation);
+        });
+        true
     }
 }
 

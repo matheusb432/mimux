@@ -7,6 +7,7 @@ use crate::{
     CmdPaletteMenuId, CmdPaletteMenuPlacementOption,
     rgb_color::RgbColor,
     terminal::terminal_control_byte,
+    terminal_activity::TerminalTool,
     terminal_keybar::{TerminalKeybar, TerminalKeybarId},
 };
 
@@ -626,10 +627,14 @@ pub enum TerminalBuiltInAction {
     NextSession,
     /// Shows or hides the workspace project's pwf tasks over its terminal.
     ToggleTasks,
+    /// Opens the shown tab's project's pwf tab, or returns from it to the tab it opened from.
+    TogglePwf,
+    /// Opens the shown tab's project's gtl tab, or returns from it to the tab it opened from.
+    ToggleGtl,
 }
 
 impl TerminalBuiltInAction {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 23] = [
         Self::Escape,
         Self::Tab,
         Self::Control,
@@ -651,6 +656,8 @@ impl TerminalBuiltInAction {
         Self::PreviousSession,
         Self::NextSession,
         Self::ToggleTasks,
+        Self::TogglePwf,
+        Self::ToggleGtl,
     ];
 
     pub const COMMAND_PALETTE_DEFAULTS: [Self; 5] = [
@@ -676,6 +683,16 @@ impl TerminalBuiltInAction {
         Self::End,
     ];
 
+    /// The tool whose tab the action opens and returns from.
+    #[must_use]
+    pub const fn toggled_tool(self) -> Option<TerminalTool> {
+        match self {
+            Self::TogglePwf => Some(TerminalTool::Pwf),
+            Self::ToggleGtl => Some(TerminalTool::Gtl),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -700,6 +717,8 @@ impl TerminalBuiltInAction {
             Self::NextSession => "next_session",
             Self::QuickUpload => "quick_upload",
             Self::ToggleTasks => "toggle_tasks",
+            Self::TogglePwf => "toggle_pwf",
+            Self::ToggleGtl => "toggle_gtl",
         }
     }
 }
@@ -736,6 +755,8 @@ impl FromStr for TerminalBuiltInAction {
             "next_session" => Ok(Self::NextSession),
             "quick_upload" => Ok(Self::QuickUpload),
             "toggle_tasks" => Ok(Self::ToggleTasks),
+            "toggle_pwf" => Ok(Self::TogglePwf),
+            "toggle_gtl" => Ok(Self::ToggleGtl),
             _ => Err(TerminalBuiltInActionError {
                 value: value.to_string(),
             }),
@@ -973,6 +994,19 @@ mod tests {
         for invalid in ["", "\t", "é", "f13", "End"] {
             assert!(invalid.parse::<TerminalKeyCombinationKey>().is_err());
         }
+    }
+
+    #[test]
+    fn built_in_actions_round_trip_their_stored_names() {
+        let mut names = HashSet::new();
+        for action in TerminalBuiltInAction::ALL {
+            assert!(names.insert(action.as_str()), "{action} is named once");
+            assert_eq!(
+                action.as_str().parse::<TerminalBuiltInAction>().ok(),
+                Some(action)
+            );
+        }
+        assert!("toggle_git-tools".parse::<TerminalBuiltInAction>().is_err());
     }
 
     #[test]

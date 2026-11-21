@@ -49,6 +49,8 @@ pub struct ServerOptions {
     pub profile: Option<ProfileSeed>,
     /// The `config.toml` the server reads through `MIMUX_CONFIG`, such as its `[[apps]]`.
     pub config: Option<String>,
+    /// Variables the server gets after the harness's own, such as a private runtime directory.
+    pub environment: Vec<(String, std::ffi::OsString)>,
 }
 
 impl ServerOptions {
@@ -467,6 +469,12 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     command.env(
         "PATH",
         fixtures::path_with_fixtures_first(&executable_directories)?,
+    );
+    command.envs(
+        options
+            .environment
+            .iter()
+            .map(|(name, value)| (name, value)),
     );
 
     let child = command.spawn().context("spawning mimux-server")?;

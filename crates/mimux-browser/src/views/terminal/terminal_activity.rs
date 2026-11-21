@@ -5,7 +5,7 @@ use mimux_models::{
     HostSession,
     terminal_activity::{
         TerminalActivitySnapshot, TerminalActivitySubscriptions, TerminalSessionActivities,
-        TerminalTitle, notices::TerminalActivityNotices,
+        TerminalTitle, TerminalTool, notices::TerminalActivityNotices,
     },
 };
 use mimux_transport::client::{ConnState, ResumeStrategy};
@@ -27,12 +27,18 @@ pub(in crate::views::terminal) struct TerminalActivityContext {
     selected: Memo<Option<HostSession>>,
     subscriptions: Memo<TerminalActivitySubscriptions>,
     titles: Memo<HashMap<HostSession, TerminalTitle>>,
+    tools: Memo<HashMap<HostSession, TerminalTool>>,
 }
 
 impl TerminalActivityContext {
     /// The title the program in a session set, when its host's multiplexer reports one.
     pub(in crate::views::terminal) fn title(self, session: &HostSession) -> Option<TerminalTitle> {
         self.titles.with(|titles| titles.get(session).cloned())
+    }
+
+    /// The tool in front of a session, when its host's multiplexer reports one.
+    pub(in crate::views::terminal) fn tool(self, session: &HostSession) -> Option<TerminalTool> {
+        self.tools.with(|tools| tools.get(session).copied())
     }
 
     pub(in crate::views::terminal) fn selected(self) -> Option<HostSession> {
@@ -95,6 +101,9 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
         subscriptions,
         titles: Memo::new(move |previous| {
             snapshot.with(|snapshot| session_titles(snapshot, previous))
+        }),
+        tools: Memo::new(move |previous| {
+            snapshot.with(|snapshot| session_tools(snapshot, previous))
         }),
     };
     provide_context(context);
@@ -164,6 +173,24 @@ fn session_titles(
             .filter_map(|(session, activity)| {
                 let title = activity.title.clone()?;
                 Some((session.as_host_session().clone(), title))
+            })
+            .collect(),
+        TerminalActivitySnapshot::Unavailable => previous.cloned().unwrap_or_default(),
+        TerminalActivitySnapshot::Unsupported => HashMap::new(),
+    }
+}
+
+/// Keeps the previous tools while activity is briefly unavailable, so the controls a tool shows
+/// hold steady through a reconnect.
+fn session_tools(
+    snapshot: &TerminalActivitySnapshot,
+    previous: Option<&HashMap<HostSession, TerminalTool>>,
+) -> HashMap<HostSession, TerminalTool> {
+    match snapshot {
+        TerminalActivitySnapshot::Known(activities) => activities
+            .iter()
+            .filter_map(|(session, activity)| {
+                Some((session.as_host_session().clone(), activity.tool?))
             })
             .collect(),
         TerminalActivitySnapshot::Unavailable => previous.cloned().unwrap_or_default(),
@@ -313,6 +340,49 @@ mod tests {
             titles
         );
         assert!(session_titles(&TerminalActivitySnapshot::Unsupported, Some(&titles)).is_empty());
+    }
+
+    #[test]
+    fn tools_follow_known_snapshots_and_survive_brief_unavailability() {
+        let known = |entries: &[(&str, Option<TerminalTool>)]| {
+            TerminalActivitySnapshot::Known(
+                TerminalSessionActivities::try_new(entries.iter().map(|(key, tool)| {
+                    (
+                        TerminalActivitySession::try_from(session(key)).unwrap(),
+                        TerminalSessionActivity {
+                            tool: *tool,
+                            ..TerminalSessionActivity::default()
+                        },
+                    )
+                }))
+                .unwrap(),
+            )
+        };
+        let tools = session_tools(
+            &known(&[
+                ("work-pwf", Some(TerminalTool::Pwf)),
+                ("work", None),
+                ("notebook:work-gtl", Some(TerminalTool::Gtl)),
+            ]),
+            None,
+        );
+        assert_eq!(
+            tools,
+            HashMap::from([
+                (session("work-pwf"), TerminalTool::Pwf),
+                (session("notebook:work-gtl"), TerminalTool::Gtl)
+            ])
+        );
+        assert_eq!(
+            session_tools(&TerminalActivitySnapshot::Unavailable, Some(&tools)),
+            tools
+        );
+        assert_eq!(
+            session_tools(&known(&[("work-pwf", None)]), Some(&tools)),
+            HashMap::new(),
+            "a tool that exits leaves its session"
+        );
+        assert!(session_tools(&TerminalActivitySnapshot::Unsupported, Some(&tools)).is_empty());
     }
 
     #[test]

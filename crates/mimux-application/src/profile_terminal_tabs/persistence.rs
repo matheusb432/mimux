@@ -59,7 +59,7 @@ pub(super) async fn load_tabs(
             ProjectMuxSessionName::try_new(row.try_get::<String, _>("mux_session_name")?)
                 .context("validating stored project session name")?;
         anyhow::ensure!(
-            canonical.session_index(&session_name).is_some(),
+            canonical.session_slot(&session_name).is_some(),
             "stored terminal session {session_name} is not managed by project {project_id}"
         );
         let session = decode_host_session(row.try_get("host")?, session_name, local)?;

@@ -5,10 +5,14 @@ use leptos_fetch::{QueryClient, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
     CmdPaletteMenuId, CmdPaletteMenuPlacementOption,
+    terminal_activity::TerminalTool,
     terminal_keybar::{TerminalKeybar, TerminalKeybarId},
     terminal_layout::{TerminalLayout, TerminalLayoutCatalog, TerminalLayoutId},
 };
-use mimux_wire::{pb, terminal_activity::decode_tool};
+use mimux_wire::{
+    pb,
+    terminal_activity::{decode_tool, encode_tool},
+};
 
 use crate::{
     app::catalog_changes::catalog_query_options,
@@ -16,6 +20,7 @@ use crate::{
     views::{
         projects::api::query::use_list_projects,
         terminal::{
+            terminal_activity::TerminalActivityContext,
             terminal_model::project_sessions::project_for_session,
             terminal_state::TerminalSessionsContext,
         },
@@ -82,11 +87,20 @@ pub(crate) fn use_menu_metadata(
         })
     })
 }
+/// The layout the shown session's controls follow, which changes as a tool comes to its front
+/// or leaves it.
 pub(crate) fn use_effective_terminal_layout() -> Signal<Option<TerminalLayout>> {
     let layouts = use_terminal_layouts();
     let profile = crate::views::profiles::api::query::use_get_active_profile();
     let projects = use_list_projects();
     let sessions = expect_context::<TerminalSessionsContext>();
+    let activity = use_context::<TerminalActivityContext>();
+    let tool = Memo::new(move |_| {
+        let activity = activity?;
+        sessions
+            .active_terminal
+            .with(|name| name.as_ref().and_then(|name| activity.tool(name)))
+    });
     Signal::derive(move || {
         let catalog = layouts.get()?.ok()?;
         let projects = projects.get()?.ok()?;
@@ -103,17 +117,11 @@ pub(crate) fn use_effective_terminal_layout() -> Signal<Option<TerminalLayout>> 
             .and_then(Result::ok)
             .flatten()
             .and_then(|profile| profile.terminal_layout());
-        let id = selected.resolve(profile_layout.unwrap_or(catalog.default_layout_id()));
+        let id = catalog.session_layout_id(tool.get(), selected, profile_layout);
         catalog
             .layouts()
             .iter()
             .find(|layout| layout.id() == id)
-            .or_else(|| {
-                catalog
-                    .layouts()
-                    .iter()
-                    .find(|layout| layout.id() == catalog.default_layout_id())
-            })
             .cloned()
     })
 }
@@ -235,6 +243,24 @@ pub(super) async fn set_default_layout(
             .terminal_actions()
             .set_default_terminal_layout(request(pb::SetDefaultTerminalLayoutRequest {
                 terminal_layout_id: *id.as_ref(),
+            }))
+            .await,
+        invalidate_terminal_setups,
+    )
+    .map(drop)
+}
+/// Gives `tool` the layout `layout` in every project, or leaves it showing the tab's own layout.
+pub(super) async fn set_tool_layout(
+    client: &MimuxClient,
+    tool: TerminalTool,
+    layout: Option<TerminalLayoutId>,
+) -> Result<(), RequestError> {
+    settle_mutation(
+        client
+            .terminal_actions()
+            .set_terminal_tool_layout(request(pb::SetTerminalToolLayoutRequest {
+                tool: encode_tool(tool).into(),
+                terminal_layout_id: layout.map(|id| *id.as_ref()),
             }))
             .await,
         invalidate_terminal_setups,

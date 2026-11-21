@@ -51,8 +51,9 @@ async fn navigation_controls_upgrade_preserves_layouts_and_action_appearance() {
     assert_eq!(&controls_after[..controls_before.len()], &controls_before);
     assert_eq!(
         controls_after.len(),
-        controls_before.len() + 4 + 20,
-        "session navigation's three controls, the tasks toggle's, and the tools' twenty actions'"
+        controls_before.len() + 4 + 2 + 20,
+        "session navigation's three controls, the tasks toggle's, the two tool toggles', and the \
+         tools' twenty key actions'"
     );
     let appearance: (String, String, String) = sqlx::query_as("SELECT a.display_name, a.icon_id, a.color_override FROM terminal_action a JOIN terminal_action_built_in b USING (terminal_action_id) WHERE b.built_in_action = 'escape'")
         .fetch_one(&pool).await.unwrap();
@@ -507,52 +508,101 @@ async fn zellij_lifecycle_upgrade_selects_tmux_and_keeps_the_other_settings() {
     assert_eq!(violations, []);
 }
 
-#[tokio::test]
-async fn tasks_action_upgrade_adds_a_placeable_built_in_and_keeps_the_others() {
+/// The built-in actions, by ID, before and after migration `version` runs on a database migrated
+/// to just before it, with the database after it.
+async fn built_in_actions_across(
+    version: i64,
+) -> (Vec<(i64, String)>, Vec<(i64, String)>, sqlx::SqlitePool) {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
         .await
         .unwrap();
     let migrator = sqlx::migrate!("../mimux-migrator/migrations");
-    let previous = sqlx::migrate::Migrator::with_migrations(
-        migrator
-            .iter()
-            .filter(|migration| migration.version < 22)
-            .cloned()
-            .collect(),
-    );
-    previous.run(&pool).await.unwrap();
+    let through = |last: i64| {
+        sqlx::migrate::Migrator::with_migrations(
+            migrator
+                .iter()
+                .filter(|migration| migration.version <= last)
+                .cloned()
+                .collect(),
+        )
+    };
+    through(version - 1).run(&pool).await.unwrap();
     let built_ins = || {
         sqlx::query_as::<_, (i64, String)>(
             "SELECT terminal_action_id, built_in_action FROM terminal_action_built_in ORDER BY 1",
         )
     };
     let before = built_ins().fetch_all(&pool).await.unwrap();
-    migrator.run(&pool).await.unwrap();
+    through(version).run(&pool).await.unwrap();
     let after = built_ins().fetch_all(&pool).await.unwrap();
+    (before, after, pool)
+}
+
+async fn placeable_built_ins(pool: &sqlx::SqlitePool, names: &[&str]) -> Vec<String> {
+    let mut placeable = Vec::new();
+    for name in names {
+        let controls: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM terminal_control JOIN terminal_action_built_in USING (terminal_action_id) WHERE built_in_action = ?1",
+        )
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if controls == 1 {
+            placeable.push((*name).to_owned());
+        }
+    }
+    placeable
+}
+
+async fn built_in_replica_triggers(pool: &sqlx::SqlitePool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'terminal_action_built_in'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn tasks_action_upgrade_adds_a_placeable_built_in_and_keeps_the_others() {
+    let (before, after, pool) = built_in_actions_across(22).await;
 
     assert_eq!(&after[..before.len()], &before);
     assert_eq!(after.len(), before.len() + 1);
     assert_eq!(after.last().unwrap().1, "toggle_tasks");
-    let controls: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM terminal_control JOIN terminal_action_built_in USING (terminal_action_id) WHERE built_in_action = 'toggle_tasks'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
     assert_eq!(
-        controls, 1,
+        placeable_built_ins(&pool, &["toggle_tasks"]).await,
+        ["toggle_tasks"],
         "the action is a control the arrangement can place"
     );
-    let replica_triggers: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'terminal_action_built_in'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
     assert_eq!(
-        replica_triggers, 1,
+        built_in_replica_triggers(&pool).await,
+        1,
+        "the rebuilt table still announces its rows to replicas"
+    );
+}
+
+#[tokio::test]
+async fn tool_actions_upgrade_adds_a_placeable_built_in_per_tool_and_keeps_the_others() {
+    let (before, after, pool) = built_in_actions_across(23).await;
+
+    assert_eq!(&after[..before.len()], &before);
+    let added: Vec<_> = after[before.len()..]
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .collect();
+    assert_eq!(added, ["toggle_pwf", "toggle_gtl"]);
+    assert_eq!(
+        placeable_built_ins(&pool, &["toggle_pwf", "toggle_gtl"]).await,
+        ["toggle_pwf", "toggle_gtl"],
+        "each action is a control the arrangement can place"
+    );
+    assert_eq!(
+        built_in_replica_triggers(&pool).await,
+        1,
         "the rebuilt table still announces its rows to replicas"
     );
 }

@@ -89,6 +89,8 @@ async fn built_in_actions_share_the_catalog_placements_and_appearance_lifecycle(
         TerminalBuiltInAction::PreviousSession,
         TerminalBuiltInAction::NextSession,
         TerminalBuiltInAction::ToggleTasks,
+        TerminalBuiltInAction::TogglePwf,
+        TerminalBuiltInAction::ToggleGtl,
     ] {
         let action = built_in_action(&mut client, action).await;
         assert!(action.configuration.unwrap().appearance.is_none());

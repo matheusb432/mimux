@@ -153,6 +153,12 @@ fn built_in_label(locale: Locale, action: TerminalBuiltInAction) -> String {
         TerminalBuiltInAction::NextSession => td_string!(locale, terminal_actions.next_session),
         TerminalBuiltInAction::QuickUpload => td_string!(locale, terminal_actions.quick_upload),
         TerminalBuiltInAction::ToggleTasks => td_string!(locale, terminal_actions.toggle_tasks),
+        TerminalBuiltInAction::TogglePwf => {
+            td_string!(locale, terminal_actions.toggle_pwf)
+        }
+        TerminalBuiltInAction::ToggleGtl => {
+            td_string!(locale, terminal_actions.toggle_gtl)
+        }
     }
     .to_owned()
 }
@@ -180,7 +186,9 @@ fn built_in_detail(locale: Locale, action: TerminalBuiltInAction) -> String {
         | TerminalBuiltInAction::PreviousSession
         | TerminalBuiltInAction::NextSession
         | TerminalBuiltInAction::QuickUpload
-        | TerminalBuiltInAction::ToggleTasks => {
+        | TerminalBuiltInAction::ToggleTasks
+        | TerminalBuiltInAction::TogglePwf
+        | TerminalBuiltInAction::ToggleGtl => {
             td_string!(locale, terminal_actions.built_in_action)
         }
     }
@@ -210,6 +218,8 @@ pub(crate) fn built_in_icon_id(action: TerminalBuiltInAction) -> &'static str {
         TerminalBuiltInAction::NextSession => "chevron-right",
         TerminalBuiltInAction::QuickUpload => "upload",
         TerminalBuiltInAction::ToggleTasks => "list-todo",
+        TerminalBuiltInAction::TogglePwf => "list-checks",
+        TerminalBuiltInAction::ToggleGtl => "git-branch",
     }
 }
 

@@ -1,5 +1,6 @@
 mod setup_chooser;
 mod setup_creator;
+mod tool_layouts;
 
 use leptos::{html, prelude::*};
 use leptos_i18n::{t_string, td_string};
@@ -191,6 +192,9 @@ pub(super) fn LayoutWorkspace(
                                 </For>
                             </div>
                             <DefaultLayoutButton workspace />
+                            <DialogRoot>
+                                <tool_layouts::ToolLayouts />
+                            </DialogRoot>
                             <DialogRoot>
                                 <WorkspaceManagement />
                             </DialogRoot>

@@ -361,7 +361,9 @@ CREATE TABLE terminal_action_built_in (
         'quick_upload',
         'previous_session',
         'next_session',
-        'toggle_tasks'
+        'toggle_tasks',
+        'toggle_pwf',
+        'toggle_gtl'
     )),
     FOREIGN KEY (terminal_action_id, terminal_action_kind)
         REFERENCES terminal_action (terminal_action_id, terminal_action_kind)

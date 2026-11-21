@@ -225,6 +225,52 @@ mod tests {
     }
 
     #[test]
+    fn a_session_shows_its_tool_s_layout_then_the_project_s_then_the_profile_s() {
+        let [fallback, profile, project, pwf, unlisted] =
+            [1, 2, 3, 4, 9].map(|id| TerminalLayoutId::try_new(id).unwrap());
+        let catalog = TerminalLayoutCatalog::try_new(
+            [1, 2, 3, 4].map(layout).to_vec(),
+            fallback,
+            BTreeMap::from([(TerminalTool::Pwf, pwf)]),
+        )
+        .unwrap();
+        let chosen = ProjectTerminalLayout::selected(project);
+        let inherited = ProjectTerminalLayout::default();
+
+        assert_eq!(
+            catalog.session_layout_id(Some(TerminalTool::Pwf), chosen, Some(profile)),
+            pwf
+        );
+        assert_eq!(
+            catalog.session_layout_id(Some(TerminalTool::Gtl), chosen, Some(profile)),
+            project,
+            "a tool without a layout of its own shows the session's usual one"
+        );
+        assert_eq!(
+            catalog.session_layout_id(None, chosen, Some(profile)),
+            project
+        );
+        assert_eq!(
+            catalog.session_layout_id(None, inherited, Some(profile)),
+            profile
+        );
+        assert_eq!(catalog.session_layout_id(None, inherited, None), fallback);
+        assert_eq!(
+            catalog.session_layout_id(
+                None,
+                ProjectTerminalLayout::selected(unlisted),
+                Some(profile)
+            ),
+            profile,
+            "a choice the catalog does not list gives way"
+        );
+        assert_eq!(
+            catalog.session_layout_id(None, inherited, Some(unlisted)),
+            fallback
+        );
+    }
+
+    #[test]
     fn a_catalog_refuses_a_tool_layout_it_does_not_list() {
         let personal = TerminalLayoutId::try_new(1).unwrap();
         let listed = TerminalLayoutId::try_new(2).unwrap();
@@ -274,6 +320,23 @@ impl TerminalLayoutCatalog {
             default_layout_id,
             tool_layout_ids,
         })
+    }
+    /// The layout a session shows: while `tool` is in front of it, that tool's layout if it has
+    /// one, else the project's selection, then the profile's default, then the catalog's default.
+    /// A choice the catalog does not list gives way to the next.
+    #[must_use]
+    pub fn session_layout_id(
+        &self,
+        tool: Option<TerminalTool>,
+        project: ProjectTerminalLayout,
+        profile: Option<TerminalLayoutId>,
+    ) -> TerminalLayoutId {
+        let tool = tool.and_then(|tool| self.tool_layout_id(tool));
+        [tool, project.selection(), profile]
+            .into_iter()
+            .flatten()
+            .find(|id| self.layouts.iter().any(|layout| layout.id() == *id))
+            .unwrap_or(self.default_layout_id)
     }
     /// The layout `tool` shows while it is in front, if it has one.
     #[must_use]

@@ -62,7 +62,8 @@ INSERT INTO terminal_control (terminal_action_id, opacity_behavior)
 SELECT action.terminal_action_id, 'translucent_until_interaction'
 FROM tool_seed_action AS seed JOIN terminal_action AS action USING (shared_id);
 
--- A placement names its action by shared ID, or a built-in action by its name.
+-- A placement names its action by shared ID, or a built-in action by its name. Each tool's keybar
+-- starts with the tool's own action, which returns from its tab, and its menu with the other tool's.
 CREATE TEMP TABLE tool_seed_placement (
     tool       TEXT NOT NULL,
     surface    TEXT NOT NULL CHECK (surface IN ('keybar', 'menu')),
@@ -72,32 +73,36 @@ CREATE TEMP TABLE tool_seed_placement (
     PRIMARY KEY (tool, surface, position)
 );
 INSERT INTO tool_seed_placement (tool, surface, position, action, built_in) VALUES
-    ('pwf', 'keybar', 0, '4906cafa20d701fdb312852b4d89ffdd', NULL),
-    ('pwf', 'keybar', 1, '3fd9c78cf7f1b165427b6d57572bccfd', NULL),
-    ('pwf', 'keybar', 2, '157bdac6fb7bc6195c21e6ba8e40c443', NULL),
-    ('pwf', 'keybar', 3, '950848386b3412d9f517b3a91bccdbb6', NULL),
-    ('pwf', 'keybar', 4, '2c2384d768f5c57d1bc9bb6967851507', NULL),
-    ('pwf', 'keybar', 5, '9ad28d5f4e08d4a3479de58009659d64', NULL),
-    ('pwf', 'keybar', 6, 'cccc91132c3eeeae80d580860ecb2d39', NULL),
-    ('pwf', 'keybar', 7, '8fd721f4a16419c43bf6d1aef3d6894a', NULL),
-    ('pwf', 'keybar', 8, '118afc5565c607381e450dd50e8a388f', NULL),
-    ('pwf', 'menu', 0, 'f4baea834fa0c77e04303224a37966ce', NULL),
-    ('pwf', 'menu', 1, '52c6ade746a03675877db68ea807e0f7', NULL),
-    ('pwf', 'menu', 2, NULL, 'open_terminal_picker'),
-    ('pwf', 'menu', 3, NULL, 'paste_clipboard'),
-    ('pwf', 'menu', 4, NULL, 'open_settings'),
-    ('gtl', 'keybar', 0, 'a10d0dc2531394a9a8be912eb26b86de', NULL),
-    ('gtl', 'keybar', 1, '1c81f273a34745fb38a4e6a9c66976fc', NULL),
-    ('gtl', 'keybar', 2, '972676de700d91a4fecbfb1d85adec69', NULL),
-    ('gtl', 'keybar', 3, 'ec5390f91aa39d95331715cdbf704525', NULL),
-    ('gtl', 'keybar', 4, '587c299ea51577835e3331d09b6b5889', NULL),
-    ('gtl', 'keybar', 5, 'ac9461f9479457c7a747b1aed8abc887', NULL),
-    ('gtl', 'keybar', 6, '4d72d1e947c1d056f628b8487c35c77a', NULL),
-    ('gtl', 'menu', 0, '29378ddaeb40bd20ff59ea07339f727b', NULL),
-    ('gtl', 'menu', 1, 'f0e52cedbafeb0b5e70fcb37f144f8b1', NULL),
-    ('gtl', 'menu', 2, NULL, 'open_terminal_picker'),
-    ('gtl', 'menu', 3, NULL, 'paste_clipboard'),
-    ('gtl', 'menu', 4, NULL, 'open_settings');
+    ('pwf', 'keybar', 0, NULL, 'toggle_pwf'),
+    ('pwf', 'keybar', 1, '4906cafa20d701fdb312852b4d89ffdd', NULL),
+    ('pwf', 'keybar', 2, '3fd9c78cf7f1b165427b6d57572bccfd', NULL),
+    ('pwf', 'keybar', 3, '157bdac6fb7bc6195c21e6ba8e40c443', NULL),
+    ('pwf', 'keybar', 4, '950848386b3412d9f517b3a91bccdbb6', NULL),
+    ('pwf', 'keybar', 5, '2c2384d768f5c57d1bc9bb6967851507', NULL),
+    ('pwf', 'keybar', 6, '9ad28d5f4e08d4a3479de58009659d64', NULL),
+    ('pwf', 'keybar', 7, 'cccc91132c3eeeae80d580860ecb2d39', NULL),
+    ('pwf', 'keybar', 8, '8fd721f4a16419c43bf6d1aef3d6894a', NULL),
+    ('pwf', 'keybar', 9, '118afc5565c607381e450dd50e8a388f', NULL),
+    ('pwf', 'menu', 0, NULL, 'toggle_gtl'),
+    ('pwf', 'menu', 1, 'f4baea834fa0c77e04303224a37966ce', NULL),
+    ('pwf', 'menu', 2, '52c6ade746a03675877db68ea807e0f7', NULL),
+    ('pwf', 'menu', 3, NULL, 'open_terminal_picker'),
+    ('pwf', 'menu', 4, NULL, 'paste_clipboard'),
+    ('pwf', 'menu', 5, NULL, 'open_settings'),
+    ('gtl', 'keybar', 0, NULL, 'toggle_gtl'),
+    ('gtl', 'keybar', 1, 'a10d0dc2531394a9a8be912eb26b86de', NULL),
+    ('gtl', 'keybar', 2, '1c81f273a34745fb38a4e6a9c66976fc', NULL),
+    ('gtl', 'keybar', 3, '972676de700d91a4fecbfb1d85adec69', NULL),
+    ('gtl', 'keybar', 4, 'ec5390f91aa39d95331715cdbf704525', NULL),
+    ('gtl', 'keybar', 5, '587c299ea51577835e3331d09b6b5889', NULL),
+    ('gtl', 'keybar', 6, 'ac9461f9479457c7a747b1aed8abc887', NULL),
+    ('gtl', 'keybar', 7, '4d72d1e947c1d056f628b8487c35c77a', NULL),
+    ('gtl', 'menu', 0, NULL, 'toggle_pwf'),
+    ('gtl', 'menu', 1, '29378ddaeb40bd20ff59ea07339f727b', NULL),
+    ('gtl', 'menu', 2, 'f0e52cedbafeb0b5e70fcb37f144f8b1', NULL),
+    ('gtl', 'menu', 3, NULL, 'open_terminal_picker'),
+    ('gtl', 'menu', 4, NULL, 'paste_clipboard'),
+    ('gtl', 'menu', 5, NULL, 'open_settings');
 CREATE TEMP VIEW tool_seed_placed AS
 SELECT placement.tool, placement.surface, placement.position, action.terminal_action_id
 FROM tool_seed_placement AS placement
