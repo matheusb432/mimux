@@ -38,8 +38,7 @@ pub struct Arguments {
     #[arg(long, group = UPDATES, action = clap::ArgAction::Set)]
     pub snapshot_enabled: Option<bool>,
     /// How `pwf task land` finishes a task: off refuses it, as for projects that merge through
-    /// pull requests; builtin fast-forwards main here and on the peer boxes and removes the
-    /// worktree.
+    /// pull requests; builtin fast-forwards main and removes the worktree.
     #[arg(long, value_enum, group = UPDATES, conflicts_with = "land_command")]
     pub land: Option<LandChoice>,
     /// Land tasks by running this command in the task's worktree, such as `just land`; pwf then

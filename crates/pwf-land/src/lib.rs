@@ -2,13 +2,12 @@
 //!
 //! It refuses a project whose landing is off, a dirty worktree, uncommitted changes in the main
 //! checkout to files the branch changes, and a branch that cannot fast-forward main. It then
-//! fast-forwards main and the peer boxes' main, or runs the project's landing command instead,
+//! fast-forwards main, or runs the project's landing command instead,
 //! closes the tasks with the landed commit range, and empties and unregisters the worktree while
 //! keeping its folder. `pwf task land` and the MCP child's `task_land` share it; the server only
 //! stores the project's landing and closes the tasks.
 
 mod git;
-mod other_box;
 mod program;
 mod worktree;
 
@@ -16,7 +15,6 @@ use std::{fmt, path::PathBuf, time::Duration};
 
 pub use git::GitError;
 use git::{Git, MAIN_BRANCH, MAIN_REFERENCE};
-pub use other_box::{OtherBoxSync, PeerSync, PeerSyncOutcome};
 use program::Program;
 pub use program::ProgramError;
 use pwf_client::{
@@ -58,7 +56,6 @@ pub struct LandOutcome {
     pub commit_count: u64,
     /// The project's landing command, when it landed the branch instead of pwf.
     pub command: Option<ProjectLandingCommand>,
-    pub other_boxes: OtherBoxSync,
     pub tasks: Vec<TaskClosure>,
     pub checkout: PathBuf,
 }
@@ -84,20 +81,6 @@ impl fmt::Display for LandOutcome {
             write!(formatter, " by `{command}`")?;
         }
         formatter.write_str("); ")?;
-        match &self.other_boxes {
-            OtherBoxSync::NotConfigured => formatter.write_str("no other box configured")?,
-            OtherBoxSync::Unconfigured(reason) => {
-                write!(formatter, "other boxes not synced ({reason})")?;
-            }
-            OtherBoxSync::LeftToCommand => {
-                formatter.write_str("other boxes left to the command")?;
-            }
-            OtherBoxSync::Peers(peers) => {
-                let peers = peers.iter().map(ToString::to_string).collect::<Vec<_>>();
-                formatter.write_str(&peers.join("; "))?;
-            }
-        }
-        formatter.write_str("; ")?;
         let ids = |done: bool| {
             self.tasks
                 .iter()
@@ -325,21 +308,6 @@ pub async fn land_tasks(
     )
     .await
     .map_err(|error| stopped(&error))?;
-    let other_boxes = if command.is_some() {
-        OtherBoxSync::LeftToCommand
-    } else {
-        let common_directory = git
-            .common_directory(&checkout)
-            .await
-            .map_err(|error| stopped(&error))?;
-        other_box::sync(
-            projects.get_fleet().await,
-            &checkout,
-            &common_directory,
-            &main_after,
-        )
-        .await
-    };
     remove_worktree(git, &preflight, command.is_some())
         .await
         .map_err(|error| stopped(&error))?;
@@ -348,7 +316,6 @@ pub async fn land_tasks(
         main_commit: short(&main_after).to_string(),
         commit_count: preflight.commit_count,
         command,
-        other_boxes,
         tasks: closures,
         checkout,
     })
@@ -625,7 +592,6 @@ mod tests {
             main_commit: "1a2b3c4d5e6f".to_string(),
             commit_count: 1,
             command: None,
-            other_boxes: OtherBoxSync::NotConfigured,
             tasks: vec![
                 TaskClosure::Closed("ALP-0001".parse().unwrap()),
                 TaskClosure::AlreadyDone("ALP-0002".parse().unwrap()),
@@ -638,20 +604,18 @@ mod tests {
     fn the_status_line_names_every_step() {
         assert_eq!(
             outcome().to_string(),
-            "landed alp1-alp2 on main at 1a2b3c4d5e6f (1 commit); no other box configured; \
-             ALP-0001 closed, ALP-0002 already done; worktree removed, continue in /src/alpha"
+            "landed alp1-alp2 on main at 1a2b3c4d5e6f (1 commit); ALP-0001 closed, ALP-0002 already done; worktree removed, continue in /src/alpha"
         );
         let landed_by_command = LandOutcome {
             commit_count: 3,
             command: Some("just land".parse().unwrap()),
-            other_boxes: OtherBoxSync::LeftToCommand,
             tasks: vec![TaskClosure::Closed("ALP-0001".parse().unwrap())],
             ..outcome()
         };
         assert_eq!(
             landed_by_command.to_string(),
-            "landed alp1-alp2 on main at 1a2b3c4d5e6f (3 commits by `just land`); other boxes \
-             left to the command; ALP-0001 closed; worktree removed, continue in /src/alpha"
+            "landed alp1-alp2 on main at 1a2b3c4d5e6f (3 commits by `just land`); ALP-0001 \
+             closed; worktree removed, continue in /src/alpha"
         );
     }
 }

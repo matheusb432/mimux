@@ -38,7 +38,7 @@ The module's projects are core's: [the host](../../../crates/mimux-server/src/ta
 [The legacy import](../../../crates/pwf-infra/src/database/legacy_import.rs) moves pwf-server's own database, `PWF_DATABASE_PATH` or `pwf/pwf.sqlite3` in the data directory, into those tables on the first start that owns pwf's socket, keeping the versions pwf's replication gave each row, and renames it `pwf.sqlite3.imported`.
 pwf's `config.toml` and `session.toml` stay pwf's settings files, and the Markdown task files stay the task authority, synced between boxes by Syncthing.
 
-The module's fleet is this box's machine name and its joined replica peers; it picks the box that resolves Syncthing conflict copies first, and `GetFleet` names the peers whose main `pwf task land` fast-forwards.
+The module's fleet is this box's machine name and its joined replica peers; it picks the box that resolves Syncthing conflict copies first, and `pwf doctor` reports it.
 [Replication](replication.md) owns the module's record kinds and live claims.
 `pwf server status` and `pwf doctor` reach the module through pwf's socket, `pwf doctor` reading the module's own checks through `SettingsService.Diagnose`; `pwf server`'s lifecycle verbs point at `mimux up` and `mimux down`.
 

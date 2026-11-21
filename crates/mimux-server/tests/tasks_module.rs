@@ -127,13 +127,6 @@ async fn pwfs_clients_reach_the_tasks_module_on_pwfs_socket() {
             .collect::<Vec<_>>(),
         ["ALP"]
     );
-    let fleet = client
-        .get_fleet(pb::GetFleetRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(fleet.box_name, support::HOST_NAME);
-    assert_eq!(fleet.peers, Vec::<String>::new());
 }
 
 #[tokio::test]

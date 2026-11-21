@@ -1,9 +1,7 @@
-//! `pwf task land` against real Git repositories, with stand-ins for `ssh` and `rsync` that reach
-//! the other box's home directory on this host.
+//! `pwf task land` against real Git repositories.
 
 use std::{
     fs,
-    os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
@@ -15,7 +13,6 @@ struct LandFixture {
     root: tempfile::TempDir,
     checkout: PathBuf,
     worktree: PathBuf,
-    path: String,
 }
 
 impl LandFixture {
@@ -34,29 +31,10 @@ impl LandFixture {
             "[user]\n\tname = Land Test\n\temail = land@example.com\n[init]\n\tdefaultBranch = main\n",
         )
         .unwrap();
-        let binaries = root.path().join("bin");
-        fs::create_dir_all(&binaries).unwrap();
-        for name in ["ssh", "rsync"] {
-            let stand_in = binaries.join(name);
-            fs::copy(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures")
-                    .join(format!("{name}-stub.sh")),
-                &stand_in,
-            )
-            .unwrap();
-            fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        fs::create_dir_all(root.path().join("ssh-homes")).unwrap();
         let fixture = Self {
             database,
             checkout: checkout.clone(),
             worktree: home.join("src/alpha.alp1"),
-            path: format!(
-                "{}:{}",
-                binaries.display(),
-                std::env::var("PATH").unwrap_or_default()
-            ),
             root,
         };
         fixture.repository(&checkout);
@@ -104,10 +82,8 @@ impl LandFixture {
 
     fn environment(&self, command: &mut Command) {
         command
-            .env("PATH", &self.path)
             .env("GIT_CONFIG_GLOBAL", self.root.path().join("gitconfig"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("SSH_STUB_HOMES", self.root.path().join("ssh-homes"));
+            .env("GIT_CONFIG_NOSYSTEM", "1");
     }
 
     fn git(&self, directory: &Path, arguments: &[&str]) -> String {
@@ -155,31 +131,6 @@ impl LandFixture {
         let mut command = vec!["project", "edit", "alpha"];
         command.extend(arguments);
         self.pwf(&command);
-    }
-
-    /// Names this box `tower` with the peer `gus`, whose home the stand-ins reach when it has
-    /// one.
-    fn configure_peer(&mut self, reachable: bool) -> PathBuf {
-        let fleet = self.root.path().join("fleet.toml");
-        fs::write(&fleet, "box_name = \"tower\"\npeers = [\"gus\"]\n").unwrap();
-        self.database
-            .restart_server_with_env(&[("PWF_TEST_FLEET", &fleet.to_string_lossy())])
-            .unwrap();
-        let homes = self.root.path().join("ssh-homes");
-        fs::write(
-            homes.join("tower"),
-            self.home().to_string_lossy().as_bytes(),
-        )
-        .unwrap();
-        let peer_home = self.root.path().join("peer-home");
-        if reachable {
-            fs::create_dir_all(peer_home.join("src")).unwrap();
-            fs::write(homes.join("gus"), peer_home.to_string_lossy().as_bytes()).unwrap();
-            let checkout = self.checkout.to_string_lossy().into_owned();
-            let clone = peer_home.join("src/alpha").to_string_lossy().into_owned();
-            self.git(&peer_home, &["clone", "--quiet", &checkout, &clone]);
-        }
-        peer_home.join("src/alpha")
     }
 
     fn main(&self, checkout: &Path) -> String {
@@ -259,16 +210,12 @@ fn a_dirty_worktree_or_a_branch_behind_main_is_refused_before_anything_moves() {
 }
 
 #[test]
-fn builtin_landing_moves_main_here_and_on_the_peer_then_closes_the_task_and_empties_the_worktree() {
-    let mut fixture = LandFixture::new();
+fn builtin_landing_moves_main_then_closes_the_task_and_empties_the_worktree() {
+    let fixture = LandFixture::new();
     fixture.set_landing(&["--land", "builtin"]);
-    let peer_checkout = fixture.configure_peer(true);
     let main_before = fixture.main(&fixture.checkout);
     let branch_head = fixture.git(&fixture.worktree, &["rev-parse", "HEAD"]);
     assert_ne!(branch_head, main_before);
-    let lfs_object = fixture.checkout.join(".git/lfs/objects/ab/cd/abcd1234");
-    fs::create_dir_all(lfs_object.parent().unwrap()).unwrap();
-    fs::write(&lfs_object, "large file").unwrap();
     fs::create_dir_all(fixture.worktree.join(".artifacts/alp1")).unwrap();
     fs::write(fixture.worktree.join(".artifacts/alp1/notes.md"), "notes").unwrap();
     let earlier_landing = fixture.home().join("src/alpha.alp0");
@@ -280,20 +227,13 @@ fn builtin_landing_moves_main_here_and_on_the_peer_then_closes_the_task_and_empt
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!(
-            "landed alp1 on main at {} (2 commits); gus synced; ALP-0001 closed; worktree \
-             removed, continue in {}\n",
+            "landed alp1 on main at {} (2 commits); ALP-0001 closed; worktree removed, continue \
+             in {}\n",
             &branch_head[..12],
             fixture.checkout.display()
         )
     );
     assert_eq!(fixture.main(&fixture.checkout), branch_head);
-    assert_eq!(fixture.main(&peer_checkout), branch_head);
-    assert!(peer_checkout.join("one.txt").exists());
-    assert!(
-        peer_checkout
-            .join(".git/lfs/objects/ab/cd/abcd1234")
-            .exists()
-    );
     assert_eq!(
         fs::read_to_string(fixture.checkout.join(".artifacts/alp1/notes.md")).unwrap(),
         "notes"
@@ -325,10 +265,9 @@ fn builtin_landing_moves_main_here_and_on_the_peer_then_closes_the_task_and_empt
 }
 
 #[test]
-fn an_unreachable_peer_is_reported_and_the_landing_still_finishes() {
-    let mut fixture = LandFixture::new();
+fn without_a_worktree_on_the_session_branch_land_takes_the_one_it_runs_in() {
+    let fixture = LandFixture::new();
     fixture.set_landing(&["--land", "builtin"]);
-    fixture.configure_peer(false);
     // No worktree is on the session branch, so land takes the one it runs in.
     fixture.git(&fixture.worktree, &["branch", "--quiet", "-m", "ship-it"]);
 
@@ -337,13 +276,7 @@ fn an_unreachable_peer_is_reported_and_the_landing_still_finishes() {
     assert!(output.status.success(), "{}", stderr(&output));
     let line = String::from_utf8(output.stdout).unwrap();
     assert!(line.starts_with("landed ship-it on main at "), "{line}");
-    assert!(
-        line.contains(
-            "; gus skipped (unreachable: ssh: connect to host gus port 22: Connection refused); \
-             ALP-0001 closed;"
-        ),
-        "{line}"
-    );
+    assert!(line.contains(" (2 commits); ALP-0001 closed;"), "{line}");
     assert_eq!(
         fixture.git(&fixture.checkout, &["branch", "--list", "ship-it"]),
         ""
@@ -399,8 +332,7 @@ fn a_landing_command_lands_from_the_worktree_and_must_leave_the_branch_on_main()
         String::from_utf8(output.stdout).unwrap(),
         format!(
             "landed alp1 on main at {} (0 commits by `echo landing >&2 && git -C ../alpha \
-             merge --ff-only --quiet alp1`); other boxes left to the command; ALP-0001 closed; \
-             worktree removed, continue in {}\n",
+             merge --ff-only --quiet alp1`); ALP-0001 closed; worktree removed, continue in {}\n",
             &branch_head[..12],
             fixture.checkout.display()
         )
@@ -460,8 +392,8 @@ fn uncommitted_changes_in_the_main_checkout_refuse_only_files_the_branch_changes
 }
 
 #[test]
-fn a_worktree_in_another_repository_lands_on_that_repository_main_here_and_on_the_peer() {
-    let mut fixture = LandFixture::new();
+fn a_worktree_in_another_repository_lands_on_that_repository_main() {
+    let fixture = LandFixture::new();
     fixture.set_landing(&["--land", "builtin"]);
     // The task's work happened in beta, so alpha, the project's repository, holds no worktree.
     let alpha_worktree = fixture.worktree.to_string_lossy().into_owned();
@@ -475,10 +407,6 @@ fn a_worktree_in_another_repository_lands_on_that_repository_main_here_and_on_th
     let beta_worktree = fixture.home().join("src/beta.alp1");
     fixture.repository(&beta);
     fixture.session_worktree(&beta, &beta_worktree, &["beta.txt"]);
-    let peer_home = fixture.configure_peer(true).parent().unwrap().to_path_buf();
-    let peer_beta = peer_home.join("beta").to_string_lossy().into_owned();
-    let beta_path = beta.to_string_lossy().into_owned();
-    fixture.git(&peer_home, &["clone", "--quiet", &beta_path, &peer_beta]);
     let beta_before = fixture.main(&beta);
     let branch_head = fixture.git(&beta_worktree, &["rev-parse", "HEAD"]);
 
@@ -491,14 +419,13 @@ fn a_worktree_in_another_repository_lands_on_that_repository_main_here_and_on_th
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         format!(
-            "landed alp1 on main at {} (1 commit); gus synced; ALP-0001 closed; worktree \
-             removed, continue in {}\n",
+            "landed alp1 on main at {} (1 commit); ALP-0001 closed; worktree removed, continue in \
+             {}\n",
             &branch_head[..12],
             beta.display()
         )
     );
     assert_eq!(fixture.main(&beta), branch_head);
-    assert_eq!(fixture.main(Path::new(&peer_beta)), branch_head);
     assert_eq!(fixture.main(&fixture.checkout), alpha_main);
     assert_eq!(fs::read_dir(&beta_worktree).unwrap().count(), 0);
     assert_eq!(fixture.git(&beta, &["branch", "--list", "alp1"]), "");

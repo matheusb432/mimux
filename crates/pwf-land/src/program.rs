@@ -59,7 +59,6 @@ pub(crate) struct Program {
     arguments: Vec<OsString>,
     directory: Option<PathBuf>,
     environment: Vec<(OsString, OsString)>,
-    input: Option<Vec<u8>>,
     duration_max: Duration,
     echo: bool,
 }
@@ -71,7 +70,6 @@ impl Program {
             arguments: Vec::new(),
             directory: None,
             environment: Vec::new(),
-            input: None,
             duration_max,
             echo: false,
         }
@@ -95,11 +93,6 @@ impl Program {
         self
     }
 
-    pub(crate) fn input(mut self, input: impl Into<Vec<u8>>) -> Self {
-        self.input = Some(input.into());
-        self
-    }
-
     /// Copies everything the program writes to this process's standard error as it arrives, so
     /// a caller watching a long command sees its progress.
     pub(crate) fn echo(mut self) -> Self {
@@ -120,11 +113,7 @@ impl Program {
         command
             .args(&self.arguments)
             .envs(self.environment.iter().map(|(name, value)| (name, value)))
-            .stdin(if self.input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(directory) = &self.directory {
@@ -139,14 +128,11 @@ impl Program {
                 source,
             })?;
         let process_id = child.id();
-        let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
-        let input = self.input.clone();
         let echo = self.echo;
         let finished = tokio::time::timeout(self.duration_max, async {
-            let ((), stdout, stderr, status) = tokio::join!(
-                write_input(stdin, input),
+            let (stdout, stderr, status) = tokio::join!(
                 read_tail(stdout, echo),
                 read_tail(stderr, echo),
                 child.wait(),
@@ -169,14 +155,6 @@ impl Program {
             program: self.program.to_string_lossy().into_owned(),
             source,
         })
-    }
-}
-
-/// A program that exits without reading its input closes the pipe; its exit status reports what
-/// went wrong, so a failed write is not one.
-async fn write_input(stdin: Option<tokio::process::ChildStdin>, input: Option<Vec<u8>>) {
-    if let (Some(mut stdin), Some(input)) = (stdin, input) {
-        let _ = stdin.write_all(&input).await;
     }
 }
 
@@ -263,14 +241,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn input_reaches_the_program_and_failures_name_their_last_line() {
+    async fn output_reaches_the_caller_and_failures_name_their_last_line() {
         let output = Program::new("sh", Duration::from_secs(10))
-            .arguments(["-c", "cat; echo first >&2; echo 'second line' >&2; exit 3"])
-            .input("from stdin")
+            .arguments([
+                "-c",
+                "echo out; echo first >&2; echo 'second line' >&2; exit 3",
+            ])
             .run()
             .await
             .unwrap();
-        assert_eq!(output.stdout, "from stdin");
+        assert_eq!(output.stdout, "out\n");
         assert_eq!(output.status.code(), Some(3));
         assert_eq!(output.failure_reason(), "second line");
     }

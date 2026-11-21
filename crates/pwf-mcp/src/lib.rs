@@ -256,7 +256,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Land verified tasks from their worktree: move main here and on the other box, close them, and remove the worktree."
+        description = "Land verified tasks from their worktree: move main, close them, and remove the worktree."
     )]
     async fn task_land(
         &self,

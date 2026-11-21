@@ -8,9 +8,6 @@ import "pwf/v1/project_landing.proto";
 service ProjectService {
   rpc AddVaultProject(AddVaultProjectRequest) returns (AddVaultProjectResponse);
   rpc AddProject(AddProjectRequest) returns (AddProjectResponse);
-  // This box's name and the boxes that replicate the tasks module with it, whose main landing
-  // fast-forwards.
-  rpc GetFleet(GetFleetRequest) returns (GetFleetResponse);
   // The projects task lists and the terminal UI cover by default: the box's active mimux profile
   // and its shown projects, in order.
   rpc GetDefaultScope(GetDefaultScopeRequest) returns (GetDefaultScopeResponse);
@@ -166,9 +163,3 @@ message GetDefaultScopeResponse {
   repeated string project_ids = 2;
 }
 
-message GetFleetRequest {}
-
-message GetFleetResponse {
-  string box_name = 1;
-  repeated string peers = 2;
-}

@@ -203,8 +203,8 @@ It runs on the frontend's host, where the worktree is; the server only stores th
 A project's landing replicates with its record and is one of:
 
 - `off`, the default: land is refused with a message naming `pwf project edit <project> --land builtin`, so projects whose work merges through pull requests are never landed this way.
-- `builtin`: pwf fast-forwards `main`, synchronizes the peer boxes' `main`, and removes the worktree.
-- A one-line shell command, such as `just land`, run in the worktree in place of all three; pwf then requires `main` to contain the branch head.
+- `builtin`: pwf fast-forwards `main` and removes the worktree.
+- A one-line shell command, such as `just land`, run in the worktree in place of both; pwf then requires `main` to contain the branch head.
 
 Land accepts the IDs of one session, as [`session.md`](session.md#contracts) bounds them, and reads every task first: active tasks close, done tasks stay as they are, so a rerun after a stop finishes, and backlogged or cancelled tasks refuse the landing.
 It lands the linked worktree whose branch is the tasks' session branch, as [`session.md`](session.md) names it, looking in the project's repository and then in the repository holding the caller's working directory, so work done in another project's repository lands into that repository; else it lands the linked worktree containing the caller's working directory.
@@ -222,12 +222,7 @@ Built-in landing fast-forwards `main` in the main checkout to the branch head.
 A landing command runs through `sh -c` (`cmd /C` on Windows) in the worktree with this process's environment, within 30 minutes; its output goes to standard error.
 Then each active task closes as done with the report and the commit range `<main before>..<main after>`, in 12-character commit IDs, when `main` moved.
 
-Built-in landing then fast-forwards each peer's `main`, one peer at a time.
-The peers are the boxes the tasks module replicates with, which `GetFleet` names ([the tasks guide](README.md#hosting)), whose box names are also SSH aliases, and the checkout sits at the same path below the home directory on every box.
-Every connection uses `BatchMode=yes` and a five-second connect timeout, and each step has its own time limit.
-Land first checks the peer answers over SSH; when the checkout's Git directory holds `lfs/objects`, it copies the missing ones with `rsync --ignore-existing` into the peer checkout's `.git/lfs/objects`.
-The peer then fetches `main` from this box by URL, `<box_name>:<checkout below home>`, so neither checkout needs a named remote, and fast-forwards the worktree that has `main` checked out, or else `main` alone.
-An unreachable peer, a failed copy, and a peer `main` with commits this one lacks are reported and never fail the landing.
+Land leaves the other box's checkout to [the git module's box sync](../git/project-status.md#box-sync), which fast-forwards it on that box's next fetch round.
 
 Last, land removes the worktree, unless a landing command already did, keeping its empty folder, because the caller's shell usually stands in it:
 
@@ -237,7 +232,7 @@ Last, land removes the worktree, unless a landing command already did, keeping i
 4. It empties the worktree's folder and removes only that worktree's registration, since `git worktree prune` would also drop worktrees whose folders are absent for now.
 5. It deletes the branch with `git branch -d`.
 
-Land prints one line: the branch, `main`'s commit and the commit count, each peer's result, the closed tasks, and where to continue, such as `landed pwf253 on main at 1a2b3c4d5e6f (2 commits); gus synced; PWF-0253 closed; worktree removed, continue in /home/someone/projects/pwf`.
+Land prints one line: the branch, `main`'s commit and the commit count, the closed tasks, and where to continue, such as `landed pwf253 on main at 1a2b3c4d5e6f (2 commits); PWF-0253 closed; worktree removed, continue in /home/someone/projects/pwf`.
 A failure before `main` moved says that `main` did not move; a failure after says where `main` moved and to run land again to finish.
 
 ## Task API contract

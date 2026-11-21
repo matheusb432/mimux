@@ -387,8 +387,8 @@ fn task_land_refuses_until_landing_is_on_then_lands_the_worktree_it_runs_in() ->
     assert_eq!(
         mcp.ok("task_land", &land)?,
         format!(
-            "landed alp1 on main at {} (1 commit); no other box configured; ALP-0001 closed; \
-             worktree removed, continue in {}\n",
+            "landed alp1 on main at {} (1 commit); ALP-0001 closed; worktree removed, continue \
+             in {}\n",
             &head[..12],
             project.source.display()
         )

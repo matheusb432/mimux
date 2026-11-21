@@ -39,9 +39,7 @@ directories = { workspace = true }
 pwf-infra = { workspace = true, features = ["testing"] }
 pwf-models = { workspace = true }
 pwf-server = { workspace = true }
-serde = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
-toml = { workspace = true }
 
 [dev-dependencies]
 anstyle = { workspace = true }
