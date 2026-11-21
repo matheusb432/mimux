@@ -1,11 +1,16 @@
-//! Lists, reads, and types into tmux panes or herdr-core terminals, and runs commands in their
-//! shells, on this machine or through a configured host's own Mimux.
+//! Lists, reads, and types into tmux panes or herdr-core terminals, runs commands in their
+//! shells, and starts projects' tools in their tabs, on this machine or through a configured
+//! host's own Mimux.
 
 use std::fmt::Display;
 
 use mimux_application::terminal::{
     capture_terminal_session::{
         self, CaptureTerminalSession, CaptureTerminalSessionError, CaptureTerminalSessionOk,
+    },
+    ensure_terminal_tool_session::{
+        self, EnsureTerminalToolSession, EnsureTerminalToolSessionError,
+        EnsureTerminalToolSessionOk, TerminalToolStart,
     },
     list_terminal_panes::{self, ListTerminalPanes, ListTerminalPanesError},
     run_terminal_command::{
@@ -25,6 +30,7 @@ use mimux_models::{
 use mimux_wire::{
     host_forward::HostForwardMethod,
     pb::{self, ErrorDetail, ErrorReason, run_terminal_command_request},
+    terminal_activity::decode_tool,
 };
 use prost::Message as _;
 use tonic::{Code, Response, Status};
@@ -322,6 +328,109 @@ fn run_terminal_command_status(error: &RunTerminalCommandError) -> Status {
         | RunTerminalCommandError::Panes(_)
         | RunTerminalCommandError::Typing { .. } => {
             unavailable("running a terminal command", error)
+        }
+    }
+}
+
+pub(super) async fn ensure_tool_session(
+    mut request: pb::EnsureTerminalToolSessionRequest,
+    state: &AppState,
+) -> Result<Response<pb::EnsureTerminalToolSessionResponse>, Status> {
+    if let Some(host) = request.host.take() {
+        let response: Response<pb::EnsureTerminalToolSessionResponse> = forward(
+            state,
+            host,
+            HostForwardMethod::EnsureTerminalToolSession,
+            &request,
+        )
+        .await?;
+        if response.get_ref().created {
+            state.remote_hosts.request_listing();
+        }
+        return Ok(response);
+    }
+    let project =
+        ProjectId::try_new(request.project_id).map_err(|_| invalid_argument("project_id"))?;
+    let tool = decode_tool(request.tool).ok_or_else(|| invalid_argument("tool"))?;
+    let EnsureTerminalToolSessionOk {
+        session_name,
+        created,
+        start,
+    } = ensure_terminal_tool_session::execute(
+        EnsureTerminalToolSession { project, tool },
+        &state.db,
+        state.terminal.clone(),
+        &state.local_panes,
+        &state.file_system,
+        &state.git,
+    )
+    .await
+    .map_err(|error| ensure_tool_session_status(&error))?;
+    let start = match start {
+        TerminalToolStart::Running => pb::TerminalToolStart::Running,
+        TerminalToolStart::Started => pb::TerminalToolStart::Started,
+        TerminalToolStart::OtherProgramInFront => pb::TerminalToolStart::OtherProgramInFront,
+    };
+    Ok(Response::new(pb::EnsureTerminalToolSessionResponse {
+        session_name: session_name.into_inner(),
+        created,
+        start: start.into(),
+    }))
+}
+
+fn ensure_tool_session_status(error: &EnsureTerminalToolSessionError) -> Status {
+    match error {
+        EnsureTerminalToolSessionError::ProjectNotFound(project) => described_status(
+            Code::NotFound,
+            error,
+            &ErrorDetail {
+                project_id: Some(project.to_string()),
+                ..error_detail(ErrorReason::ProjectNotFound)
+            },
+        ),
+        EnsureTerminalToolSessionError::UnsupportedLifecycle
+        | EnsureTerminalToolSessionError::ProjectPaused(_)
+        | EnsureTerminalToolSessionError::SessionNameTaken { .. }
+        | EnsureTerminalToolSessionError::UntypableDirectory { .. } => {
+            Status::failed_precondition(error.to_string())
+        }
+        EnsureTerminalToolSessionError::DirectoryNotFound(directory) => described_status(
+            Code::FailedPrecondition,
+            error,
+            &ErrorDetail {
+                path: Some(directory.to_string()),
+                ..error_detail(ErrorReason::NotDirectory)
+            },
+        ),
+        EnsureTerminalToolSessionError::StartedUntyped { session, .. } => {
+            tracing::warn!(
+                context = "typing a tool's command into its new tab failed",
+                error = %causes(error),
+                "gRPC request failed"
+            );
+            described_status(
+                Code::Aborted,
+                error,
+                &ErrorDetail {
+                    session_name: Some(session.to_string()),
+                    ..error_detail(ErrorReason::TerminalCommandNotTyped)
+                },
+            )
+        }
+        EnsureTerminalToolSessionError::DirectoryUnreadable { .. }
+        | EnsureTerminalToolSessionError::GitProjects { .. }
+        | EnsureTerminalToolSessionError::Unexpected(_) => logged_status(
+            "opening a tool's tab failed",
+            &causes(error),
+            Code::Internal,
+            "the tool's tab could not be opened",
+            error_detail(ErrorReason::Unexpected),
+        ),
+        EnsureTerminalToolSessionError::Terminal(_)
+        | EnsureTerminalToolSessionError::Worker(_)
+        | EnsureTerminalToolSessionError::Panes(_)
+        | EnsureTerminalToolSessionError::Typing { .. } => {
+            unavailable("opening a tool's tab", error)
         }
     }
 }

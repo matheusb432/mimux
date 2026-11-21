@@ -93,7 +93,7 @@ fn owned_index(
 ) -> Option<ProjectSessionIndex> {
     find_project_session_owner(projects, name, Project::mux_session_name)
         .filter(|(owner, _)| owner.id() == project.id())
-        .map(|(_, index)| index)
+        .and_then(|(_, slot)| slot.index())
 }
 
 /// Returns the project's lowest free indexed session on `host`, or on the box the app calls when

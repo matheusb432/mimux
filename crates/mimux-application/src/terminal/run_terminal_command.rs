@@ -408,7 +408,7 @@ fn active(projects: &[Project]) -> Vec<&Project> {
 
 /// The pane a new session shows, once it prints something or [`NEW_SHELL_OUTPUT_WAIT_MAX`]
 /// passes, since a shell can drop what is typed while its startup files run.
-async fn new_session_pane(
+pub(super) async fn new_session_pane(
     panes: &impl TerminalPaneClient,
     session_name: &SessionName,
 ) -> anyhow::Result<TerminalPane> {

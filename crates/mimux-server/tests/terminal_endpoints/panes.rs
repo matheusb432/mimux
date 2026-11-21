@@ -19,10 +19,12 @@ use super::{common, support};
 type TerminalClient = TerminalSessionServiceClient<support::Channel>;
 
 /// A server whose tmux runs on the test's own socket, with a project `WRK` in `work` whose
-/// sessions are named `work`. Dropping it kills that tmux server through its socket alone.
+/// sessions are named `work`, and stand-ins for `pwf` and `git-tools` that append their
+/// arguments to `pwf-runs` or `git-tools-runs` in their directory and then wait under their
+/// own name. Dropping it kills that tmux server through its socket alone.
 pub(super) struct PaneFixture {
-    terminal: TerminalClient,
-    work: PathBuf,
+    pub(super) terminal: TerminalClient,
+    pub(super) work: PathBuf,
     cwd: tempfile::TempDir,
     tmux: PathBuf,
     _tools: tempfile::TempDir,
@@ -61,13 +63,30 @@ impl Drop for PaneFixture {
     }
 }
 
-/// Starts the fixture, or returns `None` when tmux is not installed.
-pub(super) async fn pane_fixture() -> Option<PaneFixture> {
-    let Some(tmux) = std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|directory| directory.join("tmux"))
+fn find_on_path(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|directory| directory.join(program))
         .find(|candidate| candidate.is_file())
-    else {
-        eprintln!("skipping terminal pane endpoints: tmux is not installed");
+}
+
+/// A stand-in for the tool `name`: tmux names a pane's foreground after its first argument, so
+/// it waits as a `sleep` that bash starts under the tool's name.
+fn tool_stand_in(name: &str, bash: &Path, sleep: &Path) -> String {
+    format!(
+        "#!{}\nprintf '%s\\n' \"$*\" >> \"$PWD/{name}-runs\"\nexec -a {name} '{}' 600\n",
+        bash.display(),
+        sleep.display()
+    )
+}
+
+/// Starts the fixture, or returns `None` when tmux, bash, or sleep is not installed.
+pub(super) async fn pane_fixture() -> Option<PaneFixture> {
+    let (Some(tmux), Some(bash), Some(sleep)) = (
+        find_on_path("tmux"),
+        find_on_path("bash"),
+        find_on_path("sleep"),
+    ) else {
+        eprintln!("skipping terminal pane endpoints: tmux, bash, or sleep is not installed");
         return None;
     };
     let cwd = tempfile::tempdir().unwrap();
@@ -81,6 +100,8 @@ pub(super) async fn pane_fixture() -> Option<PaneFixture> {
             "systemd-run",
             "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n".to_owned(),
         ),
+        ("pwf", tool_stand_in("pwf", &bash, &sleep)),
+        ("git-tools", tool_stand_in("git-tools", &bash, &sleep)),
     ] {
         let path = tools.path().join(name);
         std::fs::write(&path, contents).unwrap();
@@ -108,7 +129,7 @@ pub(super) async fn pane_fixture() -> Option<PaneFixture> {
     })
 }
 
-async fn eventually<T, F: Future<Output = Option<T>>>(check: impl Fn() -> F) -> T {
+pub(super) async fn eventually<T, F: Future<Output = Option<T>>>(check: impl Fn() -> F) -> T {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(value) = check().await {
@@ -123,7 +144,10 @@ async fn eventually<T, F: Future<Output = Option<T>>>(check: impl Fn() -> F) -> 
 }
 
 /// The pane `session_name` shows, as the server lists it now.
-async fn shown_pane(terminal: &TerminalClient, session_name: &str) -> Option<pb::TerminalPane> {
+pub(super) async fn shown_pane(
+    terminal: &TerminalClient,
+    session_name: &str,
+) -> Option<pb::TerminalPane> {
     terminal
         .clone()
         .list_terminal_panes(pb::ListTerminalPanesRequest { host: None })
@@ -138,7 +162,7 @@ async fn shown_pane(terminal: &TerminalClient, session_name: &str) -> Option<pb:
         .find(|pane| pane.active)
 }
 
-fn run_request(target: Target, command: &str) -> pb::RunTerminalCommandRequest {
+pub(super) fn run_request(target: Target, command: &str) -> pb::RunTerminalCommandRequest {
     pb::RunTerminalCommandRequest {
         target: Some(target),
         command: command.to_owned(),

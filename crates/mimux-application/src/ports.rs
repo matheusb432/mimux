@@ -7,6 +7,7 @@ pub mod claude_usage_client;
 pub mod file_name_indexes;
 pub mod file_system;
 pub mod file_upload_store;
+pub mod git_projects;
 pub mod local_app_sockets;
 pub mod local_app_starter;
 pub mod project_file_visibility;
@@ -32,6 +33,7 @@ pub use file_system::{
     FileSystemErrorKind, FileSystemProbe, OpenedPath,
 };
 pub use file_upload_store::{FileUploadStore, FileUploadStoreError, FileUploadStoreErrorKind};
+pub use git_projects::GitProjects;
 pub use local_app_sockets::{AppSocketError, LocalAppSockets};
 pub use local_app_starter::{AppStartError, LocalAppStarter};
 pub use project_file_visibility::ProjectFileVisibility;

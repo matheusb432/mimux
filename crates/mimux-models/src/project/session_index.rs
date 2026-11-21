@@ -1,9 +1,10 @@
-//! Project sessions follow the grammar `<base>(-<index>)?`, where `<base>` is the project's
-//! canonical session name and `<index>` is a positive integer without leading zeros.
+//! Project sessions follow the grammar `<base>(-<index>|-<tool>)?`, where `<base>` is the
+//! project's canonical session name, `<index>` is a positive integer without leading zeros, and
+//! `<tool>` names the tool whose tab the session is, such as `pwf`.
 
 use std::collections::HashSet;
 
-use crate::{ProjectMuxSessionName, SessionName};
+use crate::{ProjectMuxSessionName, SessionName, terminal_activity::TerminalTool};
 
 /// Orders a project's multiplexer sessions; the canonical session has index zero.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -39,7 +40,48 @@ impl ProjectSessionIndex {
     }
 }
 
+/// Where a session sits among a project's sessions: an indexed one, or a tool's tab, which
+/// follows them.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum ProjectSessionSlot {
+    Indexed(ProjectSessionIndex),
+    Tool(TerminalTool),
+}
+
+impl ProjectSessionSlot {
+    #[must_use]
+    pub const fn index(self) -> Option<ProjectSessionIndex> {
+        match self {
+            Self::Indexed(index) => Some(index),
+            Self::Tool(_) => None,
+        }
+    }
+}
+
 impl ProjectMuxSessionName {
+    /// The session of `tool`'s tab, `<base>-<tool>`, which no indexed session's name matches.
+    #[must_use]
+    pub fn tool_session_name(&self, tool: TerminalTool) -> SessionName {
+        SessionName::from_project_tool_suffix(self, tool)
+    }
+
+    /// Parses `session` as one of this project's indexed sessions or tool tabs, without
+    /// considering other projects' canonical names.
+    #[must_use]
+    pub fn session_slot(&self, session: &SessionName) -> Option<ProjectSessionSlot> {
+        if let Some(index) = self.session_index(session) {
+            return Some(ProjectSessionSlot::Indexed(index));
+        }
+        let suffix = session
+            .as_ref()
+            .strip_prefix(self.as_ref())?
+            .strip_prefix('-')?;
+        [TerminalTool::Pwf, TerminalTool::Gtl]
+            .into_iter()
+            .find(|tool| tool.as_str() == suffix)
+            .map(ProjectSessionSlot::Tool)
+    }
+
     /// Parses `session` as this project's canonical session or one of its indexed sessions,
     /// without considering other projects' canonical names.
     #[must_use]
@@ -105,24 +147,29 @@ impl ProjectMuxSessionName {
     }
 }
 
-/// Finds the project that owns `session` and the session's index there.
+/// Finds the project that owns `session` and the session's slot there.
 ///
-/// A canonical name wins over another project's indexed name, so `work-1` belongs to a
-/// project named `work-1` before a project named `work`.
+/// A canonical name wins over another project's indexed name or tool tab, so `work-1` belongs
+/// to a project named `work-1` before a project named `work`, and so does `work-pwf`.
 pub fn find_project_session_owner<'a, P>(
     projects: &'a [P],
     session: &SessionName,
     canonical_name: impl Fn(&P) -> &ProjectMuxSessionName,
-) -> Option<(&'a P, ProjectSessionIndex)> {
+) -> Option<(&'a P, ProjectSessionSlot)> {
     projects
         .iter()
         .find(|project| canonical_name(project).as_ref() == session.as_ref())
-        .map(|project| (project, ProjectSessionIndex::CANONICAL))
+        .map(|project| {
+            (
+                project,
+                ProjectSessionSlot::Indexed(ProjectSessionIndex::CANONICAL),
+            )
+        })
         .or_else(|| {
             projects.iter().find_map(|project| {
                 canonical_name(project)
-                    .session_index(session)
-                    .map(|index| (project, index))
+                    .session_slot(session)
+                    .map(|slot| (project, slot))
             })
         })
 }
@@ -218,7 +265,7 @@ mod tests {
         let projects = [canonical("work"), canonical("work-1"), canonical("note")];
         let owner = |name: &str| {
             find_project_session_owner(&projects, &session(name), |project| project)
-                .map(|(project, index)| (project.as_ref(), index.get()))
+                .and_then(|(project, slot)| Some((project.as_ref(), slot.index()?.get())))
         };
 
         assert_eq!(owner("work"), Some(("work", 0)));
@@ -227,6 +274,47 @@ mod tests {
         assert_eq!(owner("work-1-3"), Some(("work-1", 3)));
         assert_eq!(owner("work-01"), None);
         assert_eq!(owner("unmanaged"), None);
+    }
+
+    #[test]
+    fn tool_tabs_belong_to_their_project_unless_another_project_is_named_after_them() {
+        let projects = [
+            canonical("work"),
+            canonical("work-gtl"),
+            canonical("note-1"),
+        ];
+        let owner = |name: &str| {
+            find_project_session_owner(&projects, &session(name), |project| project)
+                .map(|(project, slot)| (project.as_ref(), slot))
+        };
+        let work = canonical("work");
+        assert_eq!(
+            work.tool_session_name(TerminalTool::Pwf),
+            session("work-pwf")
+        );
+        assert_eq!(
+            owner("work-pwf"),
+            Some(("work", ProjectSessionSlot::Tool(TerminalTool::Pwf)))
+        );
+        assert_eq!(
+            owner("work-gtl"),
+            Some((
+                "work-gtl",
+                ProjectSessionSlot::Indexed(ProjectSessionIndex::CANONICAL)
+            ))
+        );
+        assert_eq!(
+            owner("note-1-gtl"),
+            Some(("note-1", ProjectSessionSlot::Tool(TerminalTool::Gtl)))
+        );
+        for outside in ["work-pwf-1", "work-PWF", "work-git-tools", "workpwf"] {
+            assert_eq!(owner(outside), None, "{outside}");
+        }
+        assert!(
+            ProjectSessionSlot::Indexed(ProjectSessionIndex::new(u32::MAX))
+                < ProjectSessionSlot::Tool(TerminalTool::Pwf),
+            "tool tabs follow the indexed sessions"
+        );
     }
 
     #[test]

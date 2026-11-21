@@ -14,6 +14,7 @@ mod scratch_session;
 mod scratch_toggle_key;
 mod session_name;
 mod shell_word;
+mod tool_launch;
 mod visibility;
 
 pub use attached_terminal::AttachedTerminal;
@@ -47,6 +48,7 @@ pub use scratch_session::{
 pub use scratch_toggle_key::ScratchToggleInput;
 pub use session_name::{SessionName, SessionNameError};
 pub use shell_word::{shell_word, shell_words};
+pub use tool_launch::TerminalToolLaunch;
 pub use visibility::{TerminalView, TerminalVisibility};
 
 /// Returns the terminal control byte represented by a supported Ctrl character.

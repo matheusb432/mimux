@@ -372,6 +372,13 @@ impl TerminalSessionService for TerminalSessionApi {
         panes::run(request.into_inner(), &self.state).await
     }
 
+    async fn ensure_terminal_tool_session(
+        &self,
+        request: Request<pb::EnsureTerminalToolSessionRequest>,
+    ) -> Result<Response<pb::EnsureTerminalToolSessionResponse>, Status> {
+        panes::ensure_tool_session(request.into_inner(), &self.state).await
+    }
+
     async fn list_terminal_sessions(
         &self,
         _request: Request<ListTerminalSessionsRequest>,

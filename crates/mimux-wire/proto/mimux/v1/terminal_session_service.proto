@@ -5,6 +5,7 @@ package mimux.v1;
 import "mimux/v1/host_session.proto";
 import "mimux/v1/profile_service.proto";
 import "mimux/v1/terminal_catalog.proto";
+import "mimux/v1/terminal_tool.proto";
 
 service TerminalSessionService {
   rpc GetTerminalCatalog(GetTerminalCatalogRequest) returns (GetTerminalCatalogResponse);
@@ -19,6 +20,7 @@ service TerminalSessionService {
   rpc CaptureTerminalSession(CaptureTerminalSessionRequest) returns (CaptureTerminalSessionResponse);
   rpc SendTerminalInput(SendTerminalInputRequest) returns (SendTerminalInputResponse);
   rpc RunTerminalCommand(RunTerminalCommandRequest) returns (RunTerminalCommandResponse);
+  rpc EnsureTerminalToolSession(EnsureTerminalToolSessionRequest) returns (EnsureTerminalToolSessionResponse);
 }
 
 message GetTerminalCatalogRequest {
@@ -316,4 +318,41 @@ message RunTerminalCommandResponse {
   uint32 pane_id = 2;
   // Whether the request started the session.
   bool created = 3;
+}
+
+// Finds or starts an active project's tab for `tool`, on this machine or through a configured
+// host's own Mimux, and types the tool's command into it unless the tool or another program is
+// in front there. The tab is the session named after the project's canonical session and the
+// tool, such as `work-pwf`, which lists among the project's sessions after its numbered ones; a
+// new one starts in the project's directory. pwf starts as `pwf tui <project>`, and gtl as
+// `git-tools tui --id <project>` for a project the git module manages, else as `git-tools tui`.
+// An unspecified or unknown tool or an invalid project ID returns INVALID_ARGUMENT. An unknown
+// project (reason PROJECT_NOT_FOUND) returns NOT_FOUND. A paused project, a tab name that another
+// project's canonical session takes, a project directory that does not exist (reason
+// NOT_DIRECTORY), and the direct-shell lifecycle return FAILED_PRECONDITION. ABORTED with reason
+// TERMINAL_COMMAND_NOT_TYPED and `session_name` means the request started the tab but typing into
+// it failed; repeating the request types the command there.
+message EnsureTerminalToolSessionRequest {
+  // A configured SSH host, absent for this machine.
+  optional string host = 1;
+  string project_id = 2;
+  TerminalTool tool = 3;
+}
+
+message EnsureTerminalToolSessionResponse {
+  string session_name = 1;
+  // Whether the request started the session.
+  bool created = 2;
+  TerminalToolStart start = 3;
+}
+
+// What the request found in front of a tool's tab.
+enum TerminalToolStart {
+  TERMINAL_TOOL_START_UNSPECIFIED = 0;
+  // The tool was already in front; nothing was typed.
+  TERMINAL_TOOL_START_RUNNING = 1;
+  // The tab waited at its shell or had just started, and the tool's command was typed there.
+  TERMINAL_TOOL_START_STARTED = 2;
+  // Another program was in front; nothing was typed.
+  TERMINAL_TOOL_START_OTHER_PROGRAM_IN_FRONT = 3;
 }

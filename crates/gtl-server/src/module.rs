@@ -132,6 +132,12 @@ impl GitModule {
         crate::ProjectBranchWatches::new(&self.state)
     }
 
+    /// Answers which of core's projects the module manages.
+    #[must_use]
+    pub fn project_membership(&self) -> crate::GitProjectMembership {
+        crate::GitProjectMembership::new(self.state.database.clone())
+    }
+
     /// What this start found of gtl-server's legacy database.
     #[must_use]
     pub const fn legacy_import(&self) -> LegacyImport {

@@ -9,9 +9,11 @@ use std::{
 
 use anyhow::Context as _;
 use gtl_server::{
-    DiffWindowCommand, GitModule, GitPeers, GitSettings, LegacyImport, LocalEndpoint,
-    LocalListener, ProjectBranchWatches,
+    DiffWindowCommand, GitModule, GitPeers, GitProjectMembership, GitSettings, LegacyImport,
+    LocalEndpoint, LocalListener, ProjectBranchWatches,
 };
+use mimux_application::ports::GitProjects;
+use mimux_models::ProjectId;
 use tokio_util::sync::CancellationToken;
 
 mod catalogue;
@@ -58,17 +60,34 @@ impl GitDataRoot {
     }
 }
 
-/// The started git module and its local listener's task.
-/// The git module's branch watches once it started, which the browser's streams reach.
+/// What the rest of the server reaches of the git module once it started: the branch watches the
+/// browser's streams follow, and which projects it manages.
 #[derive(Clone, Default)]
-pub(crate) struct GitSlot(Arc<OnceLock<ProjectBranchWatches>>);
+pub(crate) struct GitSlot(Arc<OnceLock<GitHandles>>);
+
+struct GitHandles {
+    branch_watches: ProjectBranchWatches,
+    project_membership: GitProjectMembership,
+}
 
 impl GitSlot {
     pub(crate) fn branch_watches(&self) -> Option<&ProjectBranchWatches> {
-        self.0.get()
+        self.0.get().map(|handles| &handles.branch_watches)
     }
 }
 
+impl GitProjects for GitSlot {
+    async fn manages(&self, project: &ProjectId) -> anyhow::Result<bool> {
+        let Some(handles) = self.0.get() else {
+            return Ok(false);
+        };
+        let project = gtl_models::projects::catalogue::ProjectId::try_from(project.to_string())
+            .with_context(|| format!("naming project {project} to the git module"))?;
+        handles.project_membership.contains(&project).await
+    }
+}
+
+/// The started git module and its local listener's task.
 pub(crate) struct GitModuleHost {
     module: GitModule,
     local_listener: tokio::task::JoinHandle<anyhow::Result<()>>,
@@ -165,7 +184,10 @@ impl GitModuleHost {
 
     /// Makes the module's branch watches reachable through `state`.
     pub(crate) fn attach(&self, state: &crate::state::AppState) {
-        let _ = state.git.0.set(self.module.project_branch_watches());
+        let _ = state.git.0.set(GitHandles {
+            branch_watches: self.module.project_branch_watches(),
+            project_membership: self.module.project_membership(),
+        });
     }
 
     /// Waits for the local listener, which ends once shutdown was cancelled, then stops the

@@ -34,9 +34,9 @@ While a tab's stream shows its session's scratch companion, the browser's tab en
 Read [Client workspace navigation](../client.md#workspace-navigation) for context, swipe, drawer, and resume behavior.
 
 Tmux and herdr-core attach existing sessions by exact name and create project sessions in the project directory.
-[Project session indexes](../../../crates/mimux-models/src/project/session_index.rs) own the session grammar `<base>(-<index>)?` and resolve collisions in favor of another project's canonical name.
+[Project session indexes](../../../crates/mimux-models/src/project/session_index.rs) own the session grammar `<base>(-<index>|-<tool>)?`, where `<tool>` names the tab a tool such as pwf runs in, and resolve collisions in favor of another project's canonical name.
 Projects have no session cap.
-Session chips and the native session palette list the indexed sessions that run or have a saved tab, push targets list them from the live multiplexer, shell targets resolve any requested index, and creation offers the lowest index that neither runs nor has a saved tab.
+Session chips and the native session palette list the indexed sessions that run or have a saved tab, followed by the tool tabs that do, push targets list them from the live multiplexer, shell targets resolve any requested index, and creation offers the lowest index that neither runs nor has a saved tab.
 [SessionName](../../../crates/mimux-models/src/terminal/session_name.rs) rejects noncanonical identities; use its explicit consuming normalization only to create a new name.
 [Activity identities](../../../crates/mimux-models/src/terminal_activity.rs) own the activity protocol's narrower name limit.
 [Project selections](../../../crates/mimux-models/src/project/session_selection.rs) require distinct identities before checking current project ownership.

@@ -2,8 +2,8 @@
 
 use crate::{
     HostSession, Profile, ProfileId, ProfileTerminalTab, Project, ProjectAppearance, ProjectId,
-    ProjectName, ProjectSessionIndex, RemoteHost, RemoteHostListing, RemoteHostSessions,
-    SessionName,
+    ProjectName, ProjectSessionIndex, ProjectSessionSlot, RemoteHost, RemoteHostListing,
+    RemoteHostSessions, SessionName,
 };
 
 pub mod search;
@@ -159,8 +159,8 @@ fn project_session_rows(
     rows.retain(|session| *session != canonical);
     if let Some(free) = base.first_free_session_index(rows.iter().chain(canonical_names)) {
         let position = rows.partition_point(|session| {
-            base.session_index(session)
-                .is_some_and(|index| index < free)
+            base.session_slot(session)
+                .is_some_and(|slot| slot < ProjectSessionSlot::Indexed(free))
         });
         rows.insert(position, base.session_name(free));
     }
@@ -169,7 +169,8 @@ fn project_session_rows(
 }
 
 /// The project's sessions in `running` and its saved tabs on `host`, or on this machine without
-/// one, in index order, followed by tabs outside the project's session grammar.
+/// one, in index order and then its tool tabs, followed by tabs outside the project's session
+/// grammar.
 fn shown_sessions(
     project: &Project,
     canonical_names: &[SessionName],
@@ -179,7 +180,7 @@ fn shown_sessions(
 ) -> Vec<SessionName> {
     let base = project.mux_session_name();
     let mut rows = owned_sessions(project, canonical_names, running)
-        .map(|(index, session)| (Some(index), session))
+        .map(|(slot, session)| (Some(slot), session))
         .collect::<Vec<_>>();
     for tab in saved_tabs {
         if tab.session().host() == host
@@ -189,12 +190,12 @@ fn shown_sessions(
                 .any(|(_, session)| session == tab.session().name())
         {
             rows.push((
-                base.session_index(tab.session().name()),
+                base.session_slot(tab.session().name()),
                 tab.session().name().clone(),
             ));
         }
     }
-    rows.sort_by_key(|(index, _)| (index.is_none(), *index));
+    rows.sort_by_key(|(slot, _)| (slot.is_none(), *slot));
     rows.into_iter().map(|(_, session)| session).collect()
 }
 
@@ -219,12 +220,12 @@ fn owned_sessions<'a>(
     project: &'a Project,
     canonical_names: &'a [SessionName],
     sessions: &'a [SessionName],
-) -> impl Iterator<Item = (ProjectSessionIndex, SessionName)> + 'a {
+) -> impl Iterator<Item = (ProjectSessionSlot, SessionName)> + 'a {
     let base = project.mux_session_name();
     sessions.iter().filter_map(move |session| {
-        let index = base.session_index(session)?;
-        (index.is_canonical() || !canonical_names.contains(session))
-            .then(|| (index, session.clone()))
+        let slot = base.session_slot(session)?;
+        let canonical = slot.index().is_some_and(ProjectSessionIndex::is_canonical);
+        (canonical || !canonical_names.contains(session)).then(|| (slot, session.clone()))
     })
 }
 

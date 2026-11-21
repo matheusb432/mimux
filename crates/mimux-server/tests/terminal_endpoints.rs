@@ -30,6 +30,7 @@ mod paths;
 mod quick_read;
 mod sessions;
 mod stream_protocol;
+mod tool_sessions;
 mod withheld_output;
 use crate::support;
 

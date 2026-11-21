@@ -17,10 +17,11 @@ pub enum HostForwardMethod {
     CaptureTerminalSession,
     SendTerminalInput,
     RunTerminalCommand,
+    EnsureTerminalToolSession,
 }
 
 impl HostForwardMethod {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::ResolveTerminalPath,
         Self::ReadFile,
         Self::ListDirectory,
@@ -29,6 +30,7 @@ impl HostForwardMethod {
         Self::CaptureTerminalSession,
         Self::SendTerminalInput,
         Self::RunTerminalCommand,
+        Self::EnsureTerminalToolSession,
     ];
 
     #[must_use]
@@ -42,6 +44,7 @@ impl HostForwardMethod {
             Self::CaptureTerminalSession => "capture-terminal-session",
             Self::SendTerminalInput => "send-terminal-input",
             Self::RunTerminalCommand => "run-terminal-command",
+            Self::EnsureTerminalToolSession => "ensure-terminal-tool-session",
         }
     }
 }
@@ -60,7 +63,8 @@ impl std::str::FromStr for HostForwardMethod {
 #[derive(Debug, Error)]
 #[error(
     "expected resolve-terminal-path, read-file, list-directory, resume-agent-thread, \
-     list-terminal-panes, capture-terminal-session, send-terminal-input, or run-terminal-command"
+     list-terminal-panes, capture-terminal-session, send-terminal-input, run-terminal-command, or \
+     ensure-terminal-tool-session"
 )]
 pub struct HostForwardMethodError;
 

@@ -216,6 +216,14 @@ impl TerminalCommandLine {
     }
 }
 
+impl TerminalCommandLine {
+    /// `words` separated by spaces, for callers whose words hold only session-name characters,
+    /// which keeps the line short and free of control characters.
+    pub(crate) fn from_plain_words(words: &[&str]) -> Self {
+        Self(words.join(" "))
+    }
+}
+
 impl AsRef<str> for TerminalCommandLine {
     fn as_ref(&self) -> &str {
         &self.0

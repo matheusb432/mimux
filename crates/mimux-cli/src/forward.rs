@@ -101,6 +101,14 @@ pub(crate) async fn run(
                     .await?;
                 Ok(response.into_inner().encode_to_vec())
             }
+            HostForwardMethod::EnsureTerminalToolSession => {
+                let forwarded = local_request::<pb::EnsureTerminalToolSessionRequest>(&encoded)?;
+                let response = client
+                    .terminal_sessions()
+                    .ensure_terminal_tool_session(request(forwarded))
+                    .await?;
+                Ok(response.into_inner().encode_to_vec())
+            }
         }
     }
     .await;
@@ -166,6 +174,12 @@ impl ForwardedRequest for pb::SendTerminalInputRequest {
 }
 
 impl ForwardedRequest for pb::RunTerminalCommandRequest {
+    fn names_host(&self) -> bool {
+        self.host.is_some()
+    }
+}
+
+impl ForwardedRequest for pb::EnsureTerminalToolSessionRequest {
     fn names_host(&self) -> bool {
         self.host.is_some()
     }
