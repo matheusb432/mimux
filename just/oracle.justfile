@@ -6,6 +6,7 @@ scope_memory_max := '3G'
 scope_tasks_max := '512'
 scope_runtime_max_sec := '1200'
 screen := '1920x1200x24'
+hardware_monitor := '1920x1200@60'
 
 _default:
     @just --list oracle
@@ -24,11 +25,32 @@ references *args:
 compare *args:
     @just oracle _private compare "$@"
 
-# Measure Ghostty's and a release mimux-gui's throughput, startup, idle CPU, input latency, and frame time back to back on a private display; arguments such as `--terminal mimux` reach `terminal-oracle bench`.
+# Measure Ghostty's and a release mimux-gui's throughput, startup, idle CPU, input latency, and frame time back to back, on a private Xvfb display with software GL, or with `--hardware` in a private headless GNOME Shell on the box's GPU; arguments such as `--terminal mimux` reach `terminal-oracle bench`.
 [linux]
+[script('bash')]
 bench *args:
-    @cargo build --quiet --release -p mimux-gui
-    @just oracle _private bench "$@"
+    set -Eeuo pipefail
+    cargo build --quiet --release -p mimux-gui
+    for argument in "$@"; do
+      if [[ $argument == --hardware ]]; then
+        exec just oracle _hardware bench "$@"
+      fi
+    done
+    exec just oracle _private bench "$@"
+
+# Runs `terminal-oracle` with the arguments in a private headless GNOME Shell, whose windows draw on the box's GPU, with animations off, so a new window shows its frames at once; the session runner owns its scope, buses, and teardown, and its logs go to `.artifacts/terminal-oracle/hardware-session/`.
+[linux]
+[script('bash')]
+_hardware *args:
+    set -Eeuo pipefail
+    cargo build --quiet -p mimux-terminal-oracle
+    oracle=$(realpath target/debug/terminal-oracle)
+    artifacts=$(realpath -m .artifacts/terminal-oracle)
+    mkdir -p "$artifacts"
+    gnome-shell/harness/session.sh --monitor {{ hardware_monitor }} --runtime-max {{ scope_runtime_max_sec }} \
+      --logs "$artifacts/hardware-session" --env MIMUX_ORACLE_PRIVATE_SESSION=1 \
+      -- bash -c 'gsettings set org.gnome.desktop.interface enable-animations false && exec "$@"' bash \
+      env GDK_DEBUG=no-portals GIO_USE_VFS=local NO_AT_BRIDGE=1 "$oracle" --artifacts "$artifacts" "$@"
 
 # Runs `terminal-oracle` with the arguments in a bounded user scope, then checks that stopping the scope left no process behind.
 [linux]

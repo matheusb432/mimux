@@ -6,8 +6,9 @@
 //! renderers read; [`ghostty`] captures Ghostty's surface through a [`window::TerminalWindow`]
 //! on a private X display; [`compare`] measures differences against a tolerance.
 //! [`bench`] measures terminal windows' throughput, startup, idle CPU, input latency, and frame
-//! time, observing frames through [`display_events`], and runs them for Ghostty and for
-//! [`mimux`]'s development terminal window back to back.
+//! time, observing frames through [`display_events`] on the private X display or through
+//! [`gnome_session`] in a private headless GNOME Shell on the box's GPU, and runs them for
+//! Ghostty and for [`mimux`]'s development terminal window back to back.
 //!
 //! # Fixture streams
 //!
@@ -26,6 +27,7 @@ pub mod compare;
 pub mod display_events;
 pub mod fixture;
 pub mod ghostty;
+pub mod gnome_session;
 pub mod image;
 pub mod mimux;
 pub mod offscreen;

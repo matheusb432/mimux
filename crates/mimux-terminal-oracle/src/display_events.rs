@@ -13,6 +13,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
+use mimux_terminal_engine::SurfaceLayout;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use x11rb::{
     CURRENT_TIME, NONE,
@@ -26,10 +27,14 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-use crate::window::{PrivateDisplay, TerminalWindow, WindowId, spawn};
+use crate::{
+    bench::{BenchDisplay, BenchWindow, Observation},
+    window::{PrivateDisplay, TerminalWindow, WindowId, spawn},
+};
 
 /// A connection that sees top-level windows appear and can watch and type into them.
 pub struct DisplayEvents {
+    display: PrivateDisplay,
     connection: RustConnection,
     root: xproto::Window,
 }
@@ -57,14 +62,14 @@ pub struct OutputMarker {
 }
 
 /// When a launched terminal's window appeared, measured from just before its process started.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StartupTimes {
     pub window_mapped: Duration,
     pub output_shown: Duration,
 }
 
 impl DisplayEvents {
-    pub fn connect(_display: &PrivateDisplay) -> Result<Self> {
+    pub fn connect(display: &PrivateDisplay) -> Result<Self> {
         let (connection, screen) =
             RustConnection::connect(None).context("connecting to the private display")?;
         let root = connection
@@ -89,7 +94,11 @@ impl DisplayEvents {
             )?
             .check()
             .context("watching top-level windows")?;
-        Ok(Self { connection, root })
+        Ok(Self {
+            display: display.clone(),
+            connection,
+            root,
+        })
     }
 
     /// Starts `command`, whose program fills the terminal with `marker`, and waits until its
@@ -354,5 +363,76 @@ impl DisplayEvents {
             poll(&mut [PollFd::new(&stream, PollFlags::IN)], Some(&timeout))
                 .context("waiting for display events")?;
         }
+    }
+}
+
+impl BenchWindow for TerminalWindow {
+    fn pid(&self) -> u32 {
+        TerminalWindow::pid(self)
+    }
+
+    fn ensure_running(&mut self) -> Result<()> {
+        TerminalWindow::ensure_running(self)
+    }
+}
+
+/// The oracle's Xvfb display, whose windows draw with Mesa's llvmpipe.
+impl BenchDisplay for DisplayEvents {
+    type Window = TerminalWindow;
+    type FrameWatch = FrameWatch;
+
+    fn environment(&self) -> String {
+        "Xvfb private display with Mesa llvmpipe software GL in a bounded systemd scope".to_owned()
+    }
+
+    fn observation(&self) -> Observation {
+        Observation {
+            startup: "from just before spawning the process to the MapNotify of its first \
+                      top-level window, and to the first Damage notification after which the \
+                      window's center pixel shows the background the program erased the screen to",
+            frames: "Damage notifications",
+            key_press: "an XTEST key press",
+            next_frame: "the window's next Damage notification",
+        }
+    }
+
+    fn launch(&mut self, command: &mut Command, log: &Path) -> Result<TerminalWindow> {
+        TerminalWindow::launch(&self.display, command, log)
+    }
+
+    fn launch_timed(
+        &mut self,
+        command: &mut Command,
+        log: &Path,
+        marker: OutputMarker,
+        timeout: Duration,
+    ) -> Result<(TerminalWindow, StartupTimes)> {
+        DisplayEvents::launch_timed(self, command, log, marker, timeout)
+    }
+
+    fn focus(&mut self, window: &TerminalWindow, layout: SurfaceLayout) -> Result<()> {
+        window.focus(layout)
+    }
+
+    fn watch_frames(&mut self, window: &TerminalWindow) -> Result<FrameWatch> {
+        DisplayEvents::watch_frames(self, window.window())
+    }
+
+    fn count_frames(&mut self, watch: &FrameWatch, duration: Duration) -> Result<u64> {
+        DisplayEvents::count_frames(self, watch, duration)
+    }
+
+    fn key_to_frame(&mut self, watch: &FrameWatch, timeout: Duration) -> Result<Option<Duration>> {
+        let keycode = self.keycode(u32::from(b'a'))?;
+        let pressed = self.press_key(keycode)?;
+        let frame = self.next_frame(watch, pressed + timeout);
+        let released = self.release_key(keycode);
+        let frame = frame?;
+        released?;
+        Ok(frame.map(|frame| frame - pressed))
+    }
+
+    fn pause(&mut self, duration: Duration) -> Result<()> {
+        self.discard_events(duration)
     }
 }

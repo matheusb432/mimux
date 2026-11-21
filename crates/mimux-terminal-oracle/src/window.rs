@@ -32,7 +32,7 @@ const CAPTURE_ATTEMPTS_MAX: usize = 40;
 const CLICK_REPEAT_GAP: Duration = Duration::from_secs(1);
 
 /// Proof that this process runs on the oracle's private display.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PrivateDisplay(());
 
 impl PrivateDisplay {
@@ -54,37 +54,20 @@ impl PrivateDisplay {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowId(pub u32);
 
-/// One terminal process and its mapped top-level window; dropping it stops the process.
-pub struct TerminalWindow {
+/// A launched terminal's process; dropping it stops the process.
+pub struct TerminalProcess {
     child: Child,
-    window: WindowId,
 }
 
-impl TerminalWindow {
-    /// Starts `command` with its output in `log` and waits for the process's window to map.
-    pub fn launch(_display: &PrivateDisplay, command: &mut Command, log: &Path) -> Result<Self> {
-        let child = spawn(command, log)?;
-        let mut window = Self {
-            child,
-            window: WindowId(0),
-        };
-        window.window = window.wait_for_window(log)?;
-        Ok(window)
-    }
-
-    /// Adopts a child whose mapped window the caller already found.
-    pub(crate) fn adopt(child: Child, window: WindowId) -> Self {
-        Self { child, window }
+impl TerminalProcess {
+    /// Starts `command` without input and with its output in `log`.
+    pub fn spawn(command: &mut Command, log: &Path) -> Result<Self> {
+        spawn(command, log).map(|child| Self { child })
     }
 
     #[must_use]
     pub fn pid(&self) -> u32 {
         self.child.id()
-    }
-
-    #[must_use]
-    pub fn window(&self) -> WindowId {
-        self.window
     }
 
     /// Fails when the process has exited.
@@ -94,39 +77,61 @@ impl TerminalWindow {
         }
         Ok(())
     }
+}
 
-    fn wait_for_window(&mut self, log: &Path) -> Result<WindowId> {
-        let deadline = Instant::now() + WINDOW_TIMEOUT;
-        let pid = self.child.id().to_string();
-        loop {
-            if let Some(status) = self.child.try_wait()? {
-                bail!(
-                    "the terminal exited with {status} before its window mapped; see {}",
-                    log.display()
-                );
+impl Drop for TerminalProcess {
+    fn drop(&mut self) {
+        // SIGTERM lets the terminal hang up its processes; SIGKILL follows if it stalls.
+        let _ = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status();
+        let deadline = Instant::now() + EXIT_TIMEOUT;
+        while Instant::now() < deadline {
+            if matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
+                return;
             }
-            let output = Command::new("xdotool")
-                .args(["search", "--onlyvisible", "--pid", &pid])
-                .output()
-                .context("running xdotool")?;
-            let ids = String::from_utf8_lossy(&output.stdout);
-            let mut ids = ids.split_whitespace();
-            if let Some(id) = ids.next() {
-                ensure!(
-                    ids.next().is_none(),
-                    "the terminal mapped more than one window"
-                );
-                return Ok(WindowId(
-                    id.parse().context("xdotool printed no window id")?,
-                ));
-            }
-            ensure!(
-                Instant::now() < deadline,
-                "the terminal's window did not map within {WINDOW_TIMEOUT:?}; see {}",
-                log.display()
-            );
             thread::sleep(POLL_INTERVAL);
         }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// One terminal process and its mapped top-level window; dropping it stops the process.
+pub struct TerminalWindow {
+    process: TerminalProcess,
+    window: WindowId,
+}
+
+impl TerminalWindow {
+    /// Starts `command` with its output in `log` and waits for the process's window to map.
+    pub fn launch(_display: &PrivateDisplay, command: &mut Command, log: &Path) -> Result<Self> {
+        let mut process = TerminalProcess::spawn(command, log)?;
+        let window = wait_for_window(&mut process, log)?;
+        Ok(Self { process, window })
+    }
+
+    /// Adopts a child whose mapped window the caller already found.
+    pub(crate) fn adopt(child: Child, window: WindowId) -> Self {
+        Self {
+            process: TerminalProcess { child },
+            window,
+        }
+    }
+
+    #[must_use]
+    pub fn pid(&self) -> u32 {
+        self.process.pid()
+    }
+
+    #[must_use]
+    pub fn window(&self) -> WindowId {
+        self.window
+    }
+
+    /// Fails when the process has exited.
+    pub fn ensure_running(&mut self) -> Result<()> {
+        self.process.ensure_running()
     }
 
     fn id_argument(&self) -> String {
@@ -253,21 +258,38 @@ impl TerminalWindow {
     }
 }
 
-impl Drop for TerminalWindow {
-    fn drop(&mut self) {
-        // SIGTERM lets the terminal hang up its processes; SIGKILL follows if it stalls.
-        let _ = Command::new("kill")
-            .args(["-TERM", &self.child.id().to_string()])
-            .status();
-        let deadline = Instant::now() + EXIT_TIMEOUT;
-        while Instant::now() < deadline {
-            if matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
-                return;
-            }
-            thread::sleep(POLL_INTERVAL);
+/// Waits for `process`'s only top-level window to map.
+fn wait_for_window(process: &mut TerminalProcess, log: &Path) -> Result<WindowId> {
+    let deadline = Instant::now() + WINDOW_TIMEOUT;
+    let pid = process.pid().to_string();
+    loop {
+        if let Some(status) = process.child.try_wait()? {
+            bail!(
+                "the terminal exited with {status} before its window mapped; see {}",
+                log.display()
+            );
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let output = Command::new("xdotool")
+            .args(["search", "--onlyvisible", "--pid", &pid])
+            .output()
+            .context("running xdotool")?;
+        let ids = String::from_utf8_lossy(&output.stdout);
+        let mut ids = ids.split_whitespace();
+        if let Some(id) = ids.next() {
+            ensure!(
+                ids.next().is_none(),
+                "the terminal mapped more than one window"
+            );
+            return Ok(WindowId(
+                id.parse().context("xdotool printed no window id")?,
+            ));
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "the terminal's window did not map within {WINDOW_TIMEOUT:?}; see {}",
+            log.display()
+        );
+        thread::sleep(POLL_INTERVAL);
     }
 }
 

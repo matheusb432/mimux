@@ -10,9 +10,11 @@ mod linux {
     use clap::{Args, Parser, Subcommand, ValueEnum};
     use mimux_terminal_oracle::{
         appearance::Appearance,
-        bench::{self, Bench, BenchOptions, BenchReport, TerminalLauncher},
+        bench::{self, Bench, BenchDisplay, BenchOptions, BenchReport, TerminalLauncher},
+        display_events::DisplayEvents,
         fixture::{self, Manifest},
         ghostty::{self, GhosttyBinary},
+        gnome_session::{PrivateSession, SessionEvents},
         mimux::MimuxBinary,
         report::{self, Artifacts},
         window::PrivateDisplay,
@@ -57,7 +59,7 @@ mod linux {
             fixtures: Vec<String>,
         },
         /// Measure the terminals' throughput, startup, idle CPU, input latency, and frame time
-        /// back to back on the private display.
+        /// back to back on the private display, or with `--hardware` in the private GNOME Shell.
         Bench(BenchArguments),
     }
 
@@ -73,6 +75,10 @@ mod linux {
     struct BenchArguments {
         #[arg(long, value_enum, default_value_t = TerminalChoice::Both)]
         terminal: TerminalChoice,
+        /// Measure in the private headless GNOME Shell `just oracle bench --hardware` starts,
+        /// whose windows draw on the box's GPU, rather than on the private X display.
+        #[arg(long)]
+        hardware: bool,
         #[arg(long, default_value = "/usr/bin/ghostty")]
         ghostty: PathBuf,
         /// The mimux-gui executable whose `dev-terminal` window is measured.
@@ -137,7 +143,20 @@ mod linux {
     }
 
     fn bench(manifest: &Manifest, arguments: BenchArguments) -> Result<ExitCode> {
-        let display = PrivateDisplay::from_environment()?;
+        if arguments.hardware {
+            let session = PrivateSession::from_environment()?;
+            bench_on(&mut SessionEvents::connect(&session)?, manifest, arguments)
+        } else {
+            let display = PrivateDisplay::from_environment()?;
+            bench_on(&mut DisplayEvents::connect(&display)?, manifest, arguments)
+        }
+    }
+
+    fn bench_on<D: BenchDisplay>(
+        display: &mut D,
+        manifest: &Manifest,
+        arguments: BenchArguments,
+    ) -> Result<ExitCode> {
         let ghostty = match arguments.terminal {
             TerminalChoice::Ghostty | TerminalChoice::Both => {
                 Some(GhosttyBinary::verify(arguments.ghostty)?)
@@ -181,32 +200,33 @@ mod linux {
             .tempdir()
             .context("creating a benchmark directory")?;
         let report = Bench {
-            display: &display,
             terminals: &terminals,
             manifest,
             work: work.path(),
         }
-        .run(options)?;
+        .run(display, options)?;
         let path = arguments
             .report
-            .unwrap_or_else(|| default_report_path(&report));
+            .unwrap_or_else(|| default_report_path(&report, arguments.hardware));
         bench::write_report(&path, &report)?;
         print!("{}", report.summary());
         println!("report in {}", path.display());
         Ok(ExitCode::SUCCESS)
     }
 
-    /// Names the report after its terminals and when it was measured, such as
-    /// `ghostty-1.4.0-vs-mimux-0.1.0-1792739478.json`.
-    fn default_report_path(report: &BenchReport) -> PathBuf {
+    /// Names the report after its terminals, its mode, and when it was measured, such as
+    /// `ghostty-1.4.0-vs-mimux-0.1.0-1792739478.json` or
+    /// `ghostty-1.4.0-vs-mimux-0.1.0-hardware-1792739478.json`.
+    fn default_report_path(report: &BenchReport, hardware: bool) -> PathBuf {
         let terminals = report
             .terminals
             .iter()
             .map(|terminal| terminal.terminal.to_lowercase().replace(' ', "-"))
             .collect::<Vec<_>>()
             .join("-vs-");
+        let mode = if hardware { "-hardware" } else { "" };
         PathBuf::from(REPORT_DIRECTORY).join(format!(
-            "{terminals}-{}.json",
+            "{terminals}{mode}-{}.json",
             report.measured_at_unix_seconds
         ))
     }

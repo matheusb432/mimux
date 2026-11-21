@@ -12,7 +12,7 @@ These checks follow the isolation rules of [native verification](verification.md
 ## Private GNOME Shell
 
 mimux-gui's scenes, GTK tests, and Mimux Shell checks run on Wayland in the private GNOME Shell that [the session runner](../../gnome-shell/harness/session.sh) starts headless in a bounded user scope, with a disposable `HOME`, a private session bus, an empty private system bus in place of the real one, and one virtual monitor at a whole or fractional scale, which `--scale` sets from the scales Mutter offers for the monitor's size; reproduce Wayland window lifecycle failures there.
-[Its extension](../../gnome-shell/harness/mimux-session@mimux.github.io/extension.js) gives the seat a keyboard and a pointer, without which Mutter focuses no new window, and serves a screenshot of the monitor with the focused window's place; the runner turns the hot corner off and centers new windows.
+[Its extension](../../gnome-shell/harness/mimux-session@mimux.github.io/extension.js) gives the seat a keyboard and a pointer, without which Mutter focuses no new window, serves a screenshot of the monitor with the focused window's place, and records a watched process's window's frames and types on its keyboard for [the hardware bench](verification.md#benchmarks); the runner turns the hot corner off and centers new windows.
 Its windows render with the box's GPU drivers, as the user's session does, and read GNOME's default settings, such as its 11-point interface font.
 So it measures rendering costs without the live display; `GDK_DEBUG=frames` prints each frame's timings, and `gnome-shell --virtual-monitor` takes a refresh, such as `2560x1440@144`.
 Scenes that drag or type [emulate input](../../crates/mimux-gui/src/dev_input.rs) through libei on Mutter's remote desktop: a Wayland window cannot learn its place on the monitor, so the scene first finds its window under the monitor's middle, then aims at points on its window.
@@ -20,7 +20,7 @@ Scenes that drag or type [emulate input](../../crates/mimux-gui/src/dev_input.rs
 ## Scenes and the renderer oracle
 
 `just oracle references` captures the [oracle fixtures](../../crates/mimux-terminal-oracle/fixtures/manifest.toml) against the Ghostty version its runner requires; `just oracle compare` renders them through Mimux and reports pixel differences with diff images.
-[The oracle recipe](../../just/oracle.justfile) owns the display, bus, scope limits, and software GL both sides draw with; [the oracle crate](../../crates/mimux-terminal-oracle/src/lib.rs) owns the capture procedure, tolerances, and artifact paths.
+[The oracle recipe](../../just/oracle.justfile) owns the display, bus, scope limits, and software GL both sides draw with, and the hardware bench's session; [the oracle crate](../../crates/mimux-terminal-oracle/src/lib.rs) owns the capture procedure, tolerances, and artifact paths.
 Renderer changes finish with `just oracle compare`; inspect a new or changed reference image before trusting it.
 Shader fixtures list invented `.glsl` files beside the manifest; `just oracle references` prints what Ghostty logged about them, since Ghostty draws a fixture whose shader it rejects without any shader.
 `just gui agents-preview` draws [invented Agents sidebar scenes](../../crates/mimux-gui/src/dev_agents.rs) in the private GNOME Shell at scale 2 into `.artifacts/agents-sidebar/`; inspect them after sidebar visual changes.

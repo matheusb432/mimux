@@ -21,6 +21,7 @@ anyhow = { workspace = true }
 # The engine and the native renderer build only on Linux, so the harness does too.
 [target.'cfg(target_os = "linux")'.dependencies]
 clap = { workspace = true }
+gio = "0.22.10"
 glow = { workspace = true }
 mimux-gui = { path = "../mimux-gui" }
 mimux-models = { workspace = true }
@@ -28,7 +29,7 @@ mimux-terminal-engine = { workspace = true }
 mimux-terminal-renderer = { workspace = true }
 mimux-wire = { workspace = true }
 png = "0.18.1"
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

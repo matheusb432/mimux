@@ -1,7 +1,8 @@
-//! Renderer benchmarks of terminal windows on the private display, run back to back.
+//! Renderer benchmarks of terminal windows on a private display, run back to back.
 //!
-//! Every measurement launches its windows through a [`TerminalLauncher`], so Ghostty and Mimux
-//! take the same measurements in one session: throughput is the time a program's output takes to
+//! Every measurement launches its windows through a [`TerminalLauncher`] on a [`BenchDisplay`],
+//! the oracle's Xvfb display or a private headless GNOME Shell, so Ghostty and Mimux take the same
+//! measurements in one session: throughput is the time a program's output takes to
 //! pass through the terminal, startup the time until the window maps and shows the program's
 //! output, idle CPU the terminal's CPU time while nothing changes, input latency the time from a
 //! synthetic key press to the next presented frame, and frame time the terminal's CPU time per
@@ -20,16 +21,15 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use mimux_terminal_engine::GridSize;
+use mimux_terminal_engine::{GridSize, SurfaceLayout};
 use serde::Serialize;
 
 use crate::{
     appearance::Appearance,
-    display_events::{DisplayEvents, OutputMarker, StartupTimes},
+    display_events::{OutputMarker, StartupTimes},
     fixture::Manifest,
     ghostty::write_script,
     stream::{StreamKind, throughput_stream},
-    window::{PrivateDisplay, TerminalWindow},
 };
 
 /// The benchmark grid, Ghostty's default window size.
@@ -50,8 +50,15 @@ const STARTUP_MARKER: OutputMarker = OutputMarker {
     blue: 86,
 };
 
-/// How each measurement is taken, recorded in the report beside its numbers.
-fn methods() -> Methods {
+/// How each measurement is taken on a display that sees frames and keys as `observation` says,
+/// recorded in the report beside its numbers.
+fn methods(observation: &Observation) -> Methods {
+    let Observation {
+        startup,
+        frames,
+        key_press,
+        next_frame,
+    } = observation;
     Methods {
         order: "each measurement runs every terminal before the next measurement starts; \
                 throughput runs and startup launches alternate which terminal goes first"
@@ -62,24 +69,20 @@ fn methods() -> Methods {
              after it; the time between the script's $EPOCHREALTIME stamps covers parsing \
              every byte"
         ),
-        startup: "from just before spawning the process to the MapNotify of its first \
-                  top-level window, and to the first Damage notification after which the \
-                  window's center pixel shows the background the program erased the screen to"
-            .to_owned(),
+        startup: (*startup).to_owned(),
         idle: format!(
             "a focused window showing a prompt waits {SETTLE:?}, then the scheduler's CPU time \
-             of all the terminal's threads and its Damage notifications are counted over the \
-             window"
+             of all the terminal's threads and its {frames} are counted over the window"
         ),
         input_latency: format!(
-            "an XTEST key press into cat, which the line discipline echoes, timed to the \
-             window's next Damage notification; samples are {LATENCY_SAMPLE_GAP:?} apart, and \
-             a background redraw landing inside a sample shortens it"
+            "{key_press} into cat, which the line discipline echoes, timed to {next_frame}; \
+             samples are {LATENCY_SAMPLE_GAP:?} apart, and a background redraw landing inside a \
+             sample shortens it"
         ),
         frame_time: format!(
             "a bash loop rewrites one line every {REDRAW_INTERVAL} s; the terminal's CPU time \
-             over the window divided by its Damage notifications, without and with an \
-             invented animated custom shader"
+             over the window divided by its {frames}, without and with an invented animated \
+             custom shader"
         ),
     }
 }
@@ -108,7 +111,7 @@ pub struct BenchOptions {
 /// One session's measurements of every terminal, taken under the same conditions.
 #[derive(Debug, Serialize)]
 pub struct BenchReport {
-    pub environment: &'static str,
+    pub environment: String,
     pub host_cpu: String,
     pub host_logical_cpus: usize,
     pub measured_at_unix_seconds: u64,
@@ -198,6 +201,71 @@ pub enum TerminalFeature {
     CustomShaders,
 }
 
+/// How a display sees what the measurements time, in the words of the report's methods.
+#[derive(Clone, Copy, Debug)]
+pub struct Observation {
+    /// From what startup is timed to what, for the methods' `startup`.
+    pub startup: &'static str,
+    /// What the display counts as presented frames, such as `Damage notifications`.
+    pub frames: &'static str,
+    /// How a key reaches the terminal, such as `an XTEST key press`.
+    pub key_press: &'static str,
+    /// What ends a key's latency, such as `the window's next Damage notification`.
+    pub next_frame: &'static str,
+}
+
+/// A launched terminal whose window a [`BenchDisplay`] shows; dropping it stops the terminal.
+pub trait BenchWindow {
+    fn pid(&self) -> u32;
+
+    /// Fails when the terminal has exited.
+    fn ensure_running(&mut self) -> Result<()>;
+}
+
+/// Where the benchmarks open terminal windows, and how they see their frames and type into them.
+pub trait BenchDisplay {
+    type Window: BenchWindow;
+    /// Reports one window's frames from its creation on.
+    type FrameWatch;
+
+    /// Where windows open and draw, for the report.
+    fn environment(&self) -> String;
+
+    fn observation(&self) -> Observation;
+
+    /// Starts `command` with its output in `log` and waits until its window shows.
+    fn launch(&mut self, command: &mut Command, log: &Path) -> Result<Self::Window>;
+
+    /// Starts `command`, whose program fills the terminal with `marker`, and times its window's
+    /// appearance and the first frame showing the marker, within `timeout`.
+    fn launch_timed(
+        &mut self,
+        command: &mut Command,
+        log: &Path,
+        marker: OutputMarker,
+        timeout: Duration,
+    ) -> Result<(Self::Window, StartupTimes)>;
+
+    /// Gives the terminal surface that fills `window`, laid out as `layout`, keyboard focus.
+    fn focus(&mut self, window: &Self::Window, layout: SurfaceLayout) -> Result<()>;
+
+    fn watch_frames(&mut self, window: &Self::Window) -> Result<Self::FrameWatch>;
+
+    /// Counts the watched window's frames during `duration`, which starts now.
+    fn count_frames(&mut self, watch: &Self::FrameWatch, duration: Duration) -> Result<u64>;
+
+    /// Presses and releases `a` in the focused window, returning the time from the press to
+    /// the watched window's next frame, or `None` when none came within `timeout`.
+    fn key_to_frame(
+        &mut self,
+        watch: &Self::FrameWatch,
+        timeout: Duration,
+    ) -> Result<Option<Duration>>;
+
+    /// Lets `duration` pass, handling what the display reports meanwhile.
+    fn pause(&mut self, duration: Duration) -> Result<()>;
+}
+
 /// Opens a terminal under test; Ghostty and Mimux implement it.
 pub trait TerminalLauncher {
     /// The terminal's name in reports, such as `Ghostty 1.4.0`.
@@ -236,7 +304,6 @@ struct Prepared {
 
 /// The benchmarks for some terminals, configured like the oracle fixtures on a [`GRID`] window.
 pub struct Bench<'a> {
-    pub display: &'a PrivateDisplay,
     /// Measured in this order, which alternates between runs where the method says so.
     pub terminals: &'a [&'a dyn TerminalLauncher],
     pub manifest: &'a Manifest,
@@ -245,8 +312,11 @@ pub struct Bench<'a> {
 }
 
 impl Bench<'_> {
-    pub fn run(&self, options: BenchOptions) -> Result<BenchReport> {
-        let mut events = DisplayEvents::connect(self.display)?;
+    pub fn run<D: BenchDisplay>(
+        &self,
+        display: &mut D,
+        options: BenchOptions,
+    ) -> Result<BenchReport> {
         let mut reports: Vec<TerminalReport> = self
             .terminals
             .iter()
@@ -262,14 +332,17 @@ impl Bench<'_> {
             .collect();
         for kind in StreamKind::ALL {
             println!("throughput: {}", kind.name());
-            for (report, result) in reports.iter_mut().zip(self.throughput(kind, options)?) {
+            for (report, result) in reports
+                .iter_mut()
+                .zip(self.throughput(display, kind, options)?)
+            {
                 report.throughput.push(result);
             }
         }
         println!("startup: {} launches", options.startup_launches);
         for (report, result) in reports
             .iter_mut()
-            .zip(self.startup(&mut events, options.startup_launches)?)
+            .zip(self.startup(display, options.startup_launches)?)
         {
             report.startup = result;
         }
@@ -280,7 +353,7 @@ impl Bench<'_> {
                     terminal.name(),
                     options.idle_window
                 );
-                let result = self.idle(&mut events, index, cursor, blink, options.idle_window)?;
+                let result = self.idle(display, index, cursor, blink, options.idle_window)?;
                 reports[index].idle.push(result);
             }
         }
@@ -299,7 +372,7 @@ impl Bench<'_> {
                 terminal.name()
             );
             report.input_latency =
-                Some(self.input_latency(&mut events, index, options.latency_samples)?);
+                Some(self.input_latency(display, index, options.latency_samples)?);
         }
         for (shader, source) in [("none", None), ("animated", Some(ANIMATED_SHADER))] {
             for (index, report) in reports.iter_mut().enumerate() {
@@ -307,11 +380,11 @@ impl Bench<'_> {
                     name: shader,
                     source,
                 };
-                self.record_frame_time(&mut events, report, index, shader, options.frame_window)?;
+                self.record_frame_time(display, report, index, shader, options.frame_window)?;
             }
         }
         Ok(BenchReport {
-            environment: "Xvfb private display with Mesa llvmpipe software GL in a bounded systemd scope",
+            environment: display.environment(),
             host_cpu: host_cpu(),
             host_logical_cpus: thread::available_parallelism().map_or(0, usize::from),
             measured_at_unix_seconds: SystemTime::now()
@@ -319,7 +392,7 @@ impl Bench<'_> {
                 .map_or(0, |elapsed| elapsed.as_secs()),
             columns: GRID.0,
             rows: GRID.1,
-            methods: methods(),
+            methods: methods(&display.observation()),
             terminals: reports,
         })
     }
@@ -359,12 +432,17 @@ impl Bench<'_> {
         })
     }
 
-    fn launch(&self, prepared: &mut Prepared) -> Result<TerminalWindow> {
-        TerminalWindow::launch(self.display, &mut prepared.command, &prepared.log)
+    fn launch<D: BenchDisplay>(display: &mut D, prepared: &mut Prepared) -> Result<D::Window> {
+        display.launch(&mut prepared.command, &prepared.log)
     }
 
     /// Times each terminal's runs of `cat` writing the stream; see [`Self::throughput_run`].
-    fn throughput(&self, kind: StreamKind, options: BenchOptions) -> Result<Vec<ThroughputResult>> {
+    fn throughput<D: BenchDisplay>(
+        &self,
+        display: &mut D,
+        kind: StreamKind,
+        options: BenchOptions,
+    ) -> Result<Vec<ThroughputResult>> {
         let stream = throughput_stream(kind, options.stream_bytes);
         let directory = self.work.join(format!("throughput-{}", kind.name()));
         fs::create_dir_all(&directory)?;
@@ -373,7 +451,13 @@ impl Bench<'_> {
         let mut seconds = vec![Vec::with_capacity(options.throughput_runs); self.terminals.len()];
         for run in 0..options.throughput_runs {
             for index in self.order(run) {
-                seconds[index].push(self.throughput_run(index, kind, &stream_path, run)?);
+                seconds[index].push(self.throughput_run(
+                    display,
+                    index,
+                    kind,
+                    &stream_path,
+                    run,
+                )?);
             }
         }
         #[expect(
@@ -394,8 +478,9 @@ impl Bench<'_> {
 
     /// Times terminal `index`'s `cat` of `stream` until it answers a cursor report queued after
     /// it, so the time covers parsing every byte; it starts once the window has settled.
-    fn throughput_run(
+    fn throughput_run<D: BenchDisplay>(
         &self,
+        display: &mut D,
         index: usize,
         kind: StreamKind,
         stream: &Path,
@@ -423,7 +508,7 @@ impl Bench<'_> {
             result = result.display(),
         );
         let mut prepared = self.prepare(index, &name, &[], &script)?;
-        let mut window = self.launch(&mut prepared)?;
+        let mut window = Self::launch(display, &mut prepared)?;
         thread::sleep(SETTLE);
         fs::write(&go, b"")?;
         let deadline = Instant::now() + THROUGHPUT_TIMEOUT;
@@ -442,7 +527,11 @@ impl Bench<'_> {
 
     /// Times each launch until the window maps and until a frame shows the program's output,
     /// a screen the program erases to [`STARTUP_MARKER`].
-    fn startup(&self, events: &mut DisplayEvents, launches: usize) -> Result<Vec<StartupResult>> {
+    fn startup<D: BenchDisplay>(
+        &self,
+        display: &mut D,
+        launches: usize,
+    ) -> Result<Vec<StartupResult>> {
         let OutputMarker { red, green, blue } = STARTUP_MARKER;
         let script = format!(
             "#!/bin/sh\nprintf '\\033[48;2;{red};{green};{blue}m\\033[2J'\nexec sleep 600\n"
@@ -456,7 +545,7 @@ impl Bench<'_> {
             for index in self.order(launch) {
                 let Prepared { command, log, .. } = &mut prepared[index];
                 let (window, times) =
-                    events.launch_timed(command, log, STARTUP_MARKER, LAUNCH_TIMEOUT)?;
+                    display.launch_timed(command, log, STARTUP_MARKER, LAUNCH_TIMEOUT)?;
                 samples[index].push(times);
                 drop(window);
             }
@@ -482,9 +571,9 @@ impl Bench<'_> {
             .collect())
     }
 
-    fn idle(
+    fn idle<D: BenchDisplay>(
         &self,
-        events: &mut DisplayEvents,
+        display: &mut D,
         index: usize,
         cursor: &'static str,
         blink: bool,
@@ -493,10 +582,10 @@ impl Bench<'_> {
         let lines = [format!("cursor-style-blink = {blink}")];
         let script = "#!/bin/sh\nprintf 'idle terminal\\r\\n$ '\nexec sleep 600\n";
         let mut prepared = self.prepare(index, &format!("idle-{cursor}"), &lines, script)?;
-        let window = self.launch(&mut prepared)?;
-        window.focus(prepared.appearance.layout)?;
+        let window = Self::launch(display, &mut prepared)?;
+        display.focus(&window, prepared.appearance.layout)?;
         thread::sleep(SETTLE);
-        let load = measure_load(events, &window, window_duration)?;
+        let load = measure_load(display, &window, window_duration)?;
         Ok(IdleResult {
             cursor,
             window_seconds: load.elapsed.as_secs_f64(),
@@ -506,17 +595,17 @@ impl Bench<'_> {
     }
 
     /// Types into `cat`, so the line discipline echoes each key, and times the next frame.
-    fn input_latency(
+    fn input_latency<D: BenchDisplay>(
         &self,
-        events: &mut DisplayEvents,
+        display: &mut D,
         index: usize,
         samples: usize,
     ) -> Result<LatencyResult> {
         let mut prepared = self.prepare(index, "latency", &[], "#!/bin/sh\nexec cat\n")?;
-        let window = self.launch(&mut prepared)?;
-        window.focus(prepared.appearance.layout)?;
+        let window = Self::launch(display, &mut prepared)?;
+        display.focus(&window, prepared.appearance.layout)?;
         thread::sleep(SETTLE);
-        let milliseconds = measure_input_latency(events, &window, samples)?;
+        let milliseconds = measure_input_latency(display, &window, samples)?;
         Ok(LatencyResult {
             median: median(&milliseconds),
             p95: percentile(&milliseconds, 0.95),
@@ -527,9 +616,9 @@ impl Bench<'_> {
 
     /// Measures terminal `index`'s frame time with `shader` into `report`, or records why it
     /// cannot draw the shader.
-    fn record_frame_time(
+    fn record_frame_time<D: BenchDisplay>(
         &self,
-        events: &mut DisplayEvents,
+        display: &mut D,
         report: &mut TerminalReport,
         index: usize,
         shader: FrameShader,
@@ -550,16 +639,16 @@ impl Bench<'_> {
             shader.name,
             terminal.name()
         );
-        let result = self.frame_time(events, index, shader, window_duration)?;
+        let result = self.frame_time(display, index, shader, window_duration)?;
         report.frame_time.push(result);
         Ok(())
     }
 
     /// Rewrites one line every [`REDRAW_INTERVAL`] seconds, faster than frames present, and
     /// divides the terminal's CPU time by the frames it presented.
-    fn frame_time(
+    fn frame_time<D: BenchDisplay>(
         &self,
-        events: &mut DisplayEvents,
+        display: &mut D,
         index: usize,
         shader: FrameShader,
         window_duration: Duration,
@@ -590,9 +679,9 @@ impl Bench<'_> {
             fifo = directory.join("wait").display(),
         );
         let mut prepared = self.prepare(index, &name, &lines, &script)?;
-        let window = self.launch(&mut prepared)?;
+        let window = Self::launch(display, &mut prepared)?;
         thread::sleep(SETTLE);
-        let load = measure_load(events, &window, window_duration)?;
+        let load = measure_load(display, &window, window_duration)?;
         ensure!(
             load.frames > 0,
             "{} presented no frames while redrawing",
@@ -623,15 +712,15 @@ pub struct WindowLoad {
 }
 
 /// Counts `window`'s presented frames and its process's CPU time over `duration`.
-pub fn measure_load(
-    events: &mut DisplayEvents,
-    window: &TerminalWindow,
+pub fn measure_load<D: BenchDisplay>(
+    display: &mut D,
+    window: &D::Window,
     duration: Duration,
 ) -> Result<WindowLoad> {
-    let watch = events.watch_frames(window.window())?;
+    let watch = display.watch_frames(window)?;
     let cpu_before = process_cpu_time(window.pid())?;
     let started = Instant::now();
-    let frames = events.count_frames(&watch, duration)?;
+    let frames = display.count_frames(&watch, duration)?;
     let elapsed = started.elapsed();
     let cpu = process_cpu_time(window.pid())?.saturating_sub(cpu_before);
     Ok(WindowLoad {
@@ -643,25 +732,19 @@ pub fn measure_load(
 
 /// Presses `a` `samples` times into `window`, which must have keyboard focus and show typed
 /// keys, and returns the milliseconds from each press to the next presented frame.
-pub fn measure_input_latency(
-    events: &mut DisplayEvents,
-    window: &TerminalWindow,
+pub fn measure_input_latency<D: BenchDisplay>(
+    display: &mut D,
+    window: &D::Window,
     samples: usize,
 ) -> Result<Vec<f64>> {
-    let watch = events.watch_frames(window.window())?;
-    let keycode = events.keycode(u32::from(b'a'))?;
+    let watch = display.watch_frames(window)?;
     let mut milliseconds = Vec::with_capacity(samples);
     for _ in 0..samples {
-        let pressed = events.press_key(keycode)?;
-        let frame = events.next_frame(&watch, pressed + FRAME_TIMEOUT);
-        let released = events.release_key(keycode);
-        let frame = frame?;
-        released?;
-        let Some(frame) = frame else {
+        let Some(latency) = display.key_to_frame(&watch, FRAME_TIMEOUT)? else {
             bail!("no frame followed a key press within {FRAME_TIMEOUT:?}");
         };
-        milliseconds.push((frame - pressed).as_secs_f64() * 1000.0);
-        events.discard_events(LATENCY_SAMPLE_GAP)?;
+        milliseconds.push(latency.as_secs_f64() * 1000.0);
+        display.pause(LATENCY_SAMPLE_GAP)?;
     }
     Ok(milliseconds)
 }
