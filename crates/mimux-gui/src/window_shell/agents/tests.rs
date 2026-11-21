@@ -377,6 +377,25 @@ fn rows_show_the_step_context_and_first_linked_task() {
 }
 
 #[test]
+fn a_code_mode_rows_line_names_its_script_by_description_and_its_wait_plainly() {
+    let code_mode = |tool: &str, summary: Option<&str>| {
+        let mut working = agent("atlas", AgentActivity::Working, 1);
+        working.step = Some(AgentStep {
+            tool: AgentToolName::from_text(tool).unwrap(),
+            summary: summary.and_then(AgentText::from_text),
+        });
+        let view = panel(vec![working], Vec::new()).view(at(1), &UsageDisplayChoices::default());
+        view.working[0].activity.clone()
+    };
+    assert_eq!(
+        code_mode("REPL", Some("Survey the readers")),
+        "Survey the readers"
+    );
+    assert_eq!(code_mode("REPL", None), "Running a script");
+    assert_eq!(code_mode("Poll", None), "Waiting for results");
+}
+
+#[test]
 fn a_rows_time_is_tinted_while_it_works_waits_or_failed_and_once_its_turn_finished() {
     let panel = panel(
         vec![

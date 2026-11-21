@@ -75,6 +75,9 @@ pub(super) fn request_kind_text(locale: Locale, activity: &AgentActivity) -> Opt
 
 /// A tool call as one line, such as `Bash just test`.
 pub(super) fn step_text(step: &AgentStep) -> String {
+    if let Some(line) = step.code_mode_line() {
+        return line;
+    }
     match &step.summary {
         Some(summary) => format!("{} {summary}", step.tool),
         None => step.tool.to_string(),

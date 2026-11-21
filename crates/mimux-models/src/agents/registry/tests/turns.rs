@@ -4,6 +4,63 @@
 use super::*;
 
 #[test]
+fn a_code_mode_script_keeps_the_line_through_its_wait_and_its_calls_until_the_next_script() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, started()));
+    registry.apply(report(2, AgentEvent::PromptSubmitted));
+    let shown = |registry: &AgentRegistry| registry.agents[&thread("main")].step.clone();
+    let wait = AgentStep {
+        tool: AgentToolName::from_text("Poll").unwrap(),
+        summary: None,
+    };
+    registry.apply(report(3, tool_started("wait-1", "Poll", None)));
+    assert_eq!(
+        shown(&registry).map(|step| step.tool),
+        Some(wait.tool.clone())
+    );
+    let survey = step("REPL", "Survey the readers");
+    for (at, event) in [
+        (
+            4,
+            AgentEvent::ToolStarted {
+                step: survey.clone(),
+                tool_use: tool_use("script-1"),
+                subagent: None,
+            },
+        ),
+        (5, tool_started("wait-2", "Poll", None)),
+        (6, tool_started("inner-1", "Bash", None)),
+        (7, tool_started("inner-2", "mcp__mimux__agent_find", None)),
+    ] {
+        registry.apply(report(at, event));
+        assert_eq!(shown(&registry), Some(survey.clone()));
+    }
+    let build = step("REPL", "Build the client");
+    registry.apply(report(
+        8,
+        AgentEvent::ToolStarted {
+            step: build.clone(),
+            tool_use: tool_use("script-2"),
+            subagent: None,
+        },
+    ));
+    assert_eq!(shown(&registry), Some(build));
+    let read = step("Read", "src/main.rs");
+    registry.apply(report(9, stopped()));
+    registry.apply(report(10, AgentEvent::PromptSubmitted));
+    registry.apply(report(
+        11,
+        AgentEvent::ToolStarted {
+            step: read.clone(),
+            tool_use: tool_use("read-1"),
+            subagent: None,
+        },
+    ));
+    registry.apply(report(12, tool_started("wait-3", "Poll", None)));
+    assert_eq!(shown(&registry), Some(read));
+}
+
+#[test]
 fn a_turn_works_waits_on_permission_and_finishes() {
     let mut registry = AgentRegistry::default();
     assert_eq!(

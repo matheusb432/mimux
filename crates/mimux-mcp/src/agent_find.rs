@@ -143,9 +143,10 @@ pub(crate) fn render_agent(
         let _ = write!(text, " tool={tool}");
     }
     if let Some(step) = &agent.step {
-        let step = match &step.summary {
-            Some(summary) => format!("{}: {summary}", step.tool),
-            None => step.tool.to_string(),
+        let step = match (step.code_mode_line(), &step.summary) {
+            (Some(line), _) => line,
+            (None, Some(summary)) => format!("{}: {summary}", step.tool),
+            (None, None) => step.tool.to_string(),
         };
         let _ = write!(text, " step={step:?}");
     }

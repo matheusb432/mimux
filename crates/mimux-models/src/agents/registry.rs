@@ -385,9 +385,12 @@ impl AgentRecord {
         if by_subagent && self.is_idle() {
             return (false, false);
         }
-        let step_changed = self.step.as_ref() != Some(&step);
+        let shown = step.replaces(self.step.as_ref());
+        let step_changed = shown && self.step.as_ref() != Some(&step);
         let calls_changed = !by_subagent && self.run_call(tool_use, &step.tool);
-        self.step = Some(step);
+        if shown {
+            self.step = Some(step);
+        }
         if self.turn_started_at.is_none() {
             self.turn_started_at = Some(at);
         }

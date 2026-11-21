@@ -391,6 +391,47 @@ pub struct AgentStep {
     pub summary: Option<AgentText>,
 }
 
+/// Claude Code's Code Mode tool that runs a script, which its `description` summarizes.
+const CODE_MODE_SCRIPT_TOOL: &str = "REPL";
+/// Code Mode's tool that waits for its scripts' results and other events.
+const CODE_MODE_WAIT_TOOL: &str = "Poll";
+
+impl AgentStep {
+    fn runs_script(&self) -> bool {
+        self.tool.as_ref() == CODE_MODE_SCRIPT_TOOL
+    }
+
+    fn waits(&self) -> bool {
+        self.tool.as_ref() == CODE_MODE_WAIT_TOOL
+    }
+
+    /// Whether this call's step takes the place of `shown` on the agent's line: a Code Mode
+    /// script keeps the line through its wait and the calls its code makes, until the next
+    /// script, and a wait leaves any other step shown.
+    #[must_use]
+    pub fn replaces(&self, shown: Option<&Self>) -> bool {
+        match shown {
+            None => true,
+            Some(shown) if shown.runs_script() => self.runs_script(),
+            Some(_) => !self.waits(),
+        }
+    }
+
+    /// How a line names a Code Mode step: a script by its description and a wait by what it
+    /// waits for; `None` for every other tool, which each client names its own way.
+    #[must_use]
+    pub fn code_mode_line(&self) -> Option<String> {
+        if self.runs_script() {
+            return Some(
+                self.summary
+                    .as_ref()
+                    .map_or_else(|| "Running a script".to_owned(), ToString::to_string),
+            );
+        }
+        self.waits().then(|| "Waiting for results".to_owned())
+    }
+}
+
 /// One question of an `AskUserQuestion` call.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentQuestion {

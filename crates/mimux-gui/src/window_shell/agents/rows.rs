@@ -335,10 +335,12 @@ fn activity_line(agent: &AgentStatus) -> String {
     match &agent.activity {
         AgentActivity::Waiting(_) => "Waiting for you".to_owned(),
         AgentActivity::Working => match &agent.step {
-            Some(step) => match &step.summary {
-                Some(summary) => format!("{}: {summary}", step.tool),
-                None => step.tool.to_string(),
-            },
+            Some(step) => step
+                .code_mode_line()
+                .unwrap_or_else(|| match &step.summary {
+                    Some(summary) => format!("{}: {summary}", step.tool),
+                    None => step.tool.to_string(),
+                }),
             None if agent.answering => "Writing".to_owned(),
             None => "Thinking".to_owned(),
         },
