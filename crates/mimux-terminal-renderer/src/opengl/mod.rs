@@ -10,12 +10,15 @@
 //! draw in turn, the last one into the frame's picture, and a frame's [glass strip](GlassStrip) and
 //! its [glass panes](GlassPane) are blurred there after them; Mimux adds the glass, which Ghostty
 //! lacks, and frames without it draw as Ghostty's do. The picture is the caller's framebuffer,
-//! which takes the shaders' values as Ghostty's copy of its target would, unless the cells blend
-//! linearly: then it is the offscreen target, which encodes its colors to sRGB, copied afterwards.
+//! which takes the shaders' values as Ghostty's copy of its target would. When the cells blend
+//! linearly, the picture must encode its colors to sRGB: a caller's framebuffer whose attachment
+//! is sRGB-encoded, as an `SRGB8_ALPHA8` view of an RGBA8 texture is, serves as it is, and any
+//! other draws through the offscreen target, copied afterwards.
 //! Kitty graphics images draw between those passes by layer, as Ghostty draws them; background
 //! images are not drawn. The cell passes' output stays until something they read changes, so a
 //! frame that changes only what the shaders read runs only the shaders, and a frame without shaders
-//! only copies the target.
+//! only copies the target. A custom shader that cannot discard a pixel draws without the clear and
+//! blending Ghostty runs each pass with, since it writes every pixel either way.
 //!
 //! # Context and lifetime
 //!
@@ -44,7 +47,7 @@ use thiserror::Error;
 use self::draw_probe::Unprobed;
 pub use self::{
     custom_programs::{CustomProgramBinary, link_custom_program_binary},
-    draw_probe::{DrawProbe, DrawStage},
+    draw_probe::{DrawProbe, DrawStage, GlassSlot, GlassStep},
     glass::{GLASS_PANES_MAX, GlassFilter, GlassPane, GlassRect, GlassStrip},
 };
 use crate::{
@@ -584,8 +587,12 @@ impl CellRenderer {
         // SAFETY: guaranteed by the caller.
         unsafe {
             // Without custom shaders the target keeps the cell passes' picture between frames;
-            // with them it holds the sRGB-encoded picture of cells that blend linearly.
-            let target = if self.custom_shaders.is_some() && !linear {
+            // with them it holds the sRGB-encoded picture of cells that blend linearly, unless the
+            // destination encodes to sRGB itself.
+            let target = if self.custom_shaders.is_some()
+                && (!linear
+                    || DestinationEncoding::read(gl, destination) == DestinationEncoding::Srgb)
+            {
                 self.drop_target(gl);
                 None
             } else {
@@ -633,14 +640,14 @@ impl CellRenderer {
                 passes.draw(
                     gl,
                     frame,
-                    self.cursor_motion.as_mut(),
+                    (self.cursor_motion.as_mut(), now),
                     picture,
                     self.full_screen_vertices,
-                    now,
+                    probe,
                 );
                 probe.stage_ended(gl, DrawStage::CustomShadersDrawn);
                 if frame.glass.is_some() || frame.glass_panes.iter().any(Option::is_some) {
-                    glass = self.draw_glass(gl, frame.glass, frame.glass_panes, picture);
+                    glass = self.draw_glass(gl, (frame.glass, frame.glass_panes), picture, probe);
                 }
             } else {
                 probe.stage_ended(gl, DrawStage::CustomShadersDrawn);
@@ -671,18 +678,19 @@ impl CellRenderer {
         }
     }
 
-    /// Blurs `strip` and `panes` of the shaders' output in `picture`, creating the glass
-    /// passes the first time. A failure is returned once; later frames draw without glass.
+    /// Blurs `glass`'s strip and panes of the shaders' output in `picture`, creating the glass
+    /// passes the first time, telling `probe` as each step ends. A failure is returned once;
+    /// later frames draw without glass.
     ///
     /// # Safety
     ///
     /// The renderer's context must be current, with the custom shaders drawn into `picture`.
-    unsafe fn draw_glass(
+    unsafe fn draw_glass<P: DrawProbe + ?Sized>(
         &mut self,
         gl: &glow::Context,
-        strip: Option<GlassStrip>,
-        panes: [Option<GlassPane>; GLASS_PANES_MAX],
+        glass: (Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
         picture: Picture,
+        probe: &mut P,
     ) -> Result<(), CellRendererError> {
         if matches!(self.glass, GlassState::Absent) {
             self.glass = match glass::GlassPasses::new(gl) {
@@ -697,7 +705,7 @@ impl CellRenderer {
             return Ok(());
         };
         // SAFETY: guaranteed by the caller.
-        let drawn = unsafe { passes.draw(gl, strip, panes, picture, self.full_screen_vertices) };
+        let drawn = unsafe { passes.draw(gl, glass, picture, self.full_screen_vertices, probe) };
         if drawn.is_err()
             && let GlassState::Ready(passes) =
                 std::mem::replace(&mut self.glass, GlassState::Failed)
@@ -740,8 +748,8 @@ impl CellRenderer {
             } else {
                 gl.disable(glow::FRAMEBUFFER_SRGB);
             }
-            gl.clear_color(0.0, 0.0, 0.0, 0.0);
-            gl.clear(glow::COLOR_BUFFER_BIT);
+            // The surface color's pass writes every pixel without blending, so nothing clears
+            // first.
             gl.bind_buffer_base(glow::UNIFORM_BUFFER, BINDING_GLOBALS, Some(self.globals));
             gl.bind_buffer_base(
                 glow::SHADER_STORAGE_BUFFER,
@@ -1222,6 +1230,52 @@ impl Picture {
                 gl.enable(glow::FRAMEBUFFER_SRGB);
             } else {
                 gl.disable(glow::FRAMEBUFFER_SRGB);
+            }
+        }
+    }
+}
+
+/// How the framebuffer a frame draws into stores its colors.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DestinationEncoding {
+    /// Writes store their values unchanged, as into an RGBA8 attachment.
+    Linear,
+    /// Writes with `GL_FRAMEBUFFER_SRGB` enabled encode to sRGB, as into an `SRGB8_ALPHA8`
+    /// attachment or view.
+    Srgb,
+}
+
+impl DestinationEncoding {
+    /// The encoding of `destination`'s first color attachment, bound for drawing; the default
+    /// framebuffer and a missing attachment count as linear.
+    ///
+    /// # Safety
+    ///
+    /// A context must be current, with `destination` bound for drawing.
+    unsafe fn read(gl: &glow::Context, destination: Option<glow::Framebuffer>) -> Self {
+        if destination.is_none() {
+            return Self::Linear;
+        }
+        // SAFETY: guaranteed by the caller; the encoding is asked only of an attachment that
+        // exists, since asking it of none is an error.
+        unsafe {
+            let attached = gl.get_framebuffer_attachment_parameter_i32(
+                glow::DRAW_FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
+            );
+            if attached == gl_enum(glow::NONE) {
+                return Self::Linear;
+            }
+            let encoding = gl.get_framebuffer_attachment_parameter_i32(
+                glow::DRAW_FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING,
+            );
+            if encoding == gl_enum(glow::SRGB) {
+                Self::Srgb
+            } else {
+                Self::Linear
             }
         }
     }

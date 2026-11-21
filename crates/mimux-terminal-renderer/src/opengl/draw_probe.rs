@@ -13,14 +13,39 @@ pub enum DrawStage {
     /// The surface color, images, cell backgrounds, and text were drawn, unless nothing they read
     /// changed.
     CellPassesDrawn,
+    /// The custom shader at `pass` in the chain, counted from zero, ran.
+    CustomShaderDrawn { pass: usize },
     /// The custom shaders ran, when the frame has any.
     CustomShadersDrawn,
+    /// One step of a glass strip's or pane's blur ended. A frame downscales and blurs each slot
+    /// in turn, then draws each one back.
+    GlassStepDrawn { slot: GlassSlot, step: GlassStep },
     /// The glass strip and panes were blurred, when the frame has any and runs custom shaders.
     GlassDrawn,
     /// The offscreen target was copied into the caller's framebuffer, when the frame drew into it.
     Copied,
     /// The caller's GL bindings were restored and the driver's errors read.
     Finished,
+}
+
+/// What a glass step blurred.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum GlassSlot {
+    /// The strip along the surface's left edge.
+    Strip,
+    /// The pane at `index` in the frame's glass panes.
+    Pane { index: usize },
+}
+
+/// A step of blurring one glass slot, in the order a slot's steps run.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum GlassStep {
+    /// The slot's area was copied out of the picture at half and then quarter size.
+    Downscaled,
+    /// The blur passes ran over the quarter-size copy.
+    Blurred,
+    /// The blur was drawn back over the slot's area of the picture.
+    DrawnBack,
 }
 
 /// Hears each [`DrawStage`] of a frame end, with the renderer's context current.

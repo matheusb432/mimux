@@ -14,7 +14,11 @@ use std::time::Instant;
 
 use glow::HasContext as _;
 
-use super::{BINDING_GLOBALS, CellFrame, CellRendererError, Picture, gl_enum, gl_length, gl_size};
+use super::{
+    BINDING_GLOBALS, CellFrame, CellRendererError, Picture,
+    draw_probe::{DrawProbe, DrawStage},
+    gl_enum, gl_length, gl_size,
+};
 use crate::shadertoy::{
     CustomShader,
     cursor_motion::CursorMotion,
@@ -29,7 +33,7 @@ const INTERMEDIATES_MAX: usize = 2;
 /// Custom shaders' programs, which the renderer's program cache owns, and the textures, sampler,
 /// and uniforms they draw with.
 pub(super) struct CustomShaderPasses {
-    programs: Vec<glow::Program>,
+    passes: Vec<ChainPass>,
     animated: bool,
     uniforms: glow::Buffer,
     sampler: glow::Sampler,
@@ -39,6 +43,16 @@ pub(super) struct CustomShaderPasses {
     state: ShaderUniformState,
     /// The screen last applied to the uniforms, so each change applies once.
     screen_applied: Option<(u64, u64)>,
+}
+
+/// One shader of the chain.
+#[derive(Clone, Copy, Debug)]
+struct ChainPass {
+    program: glow::Program,
+    /// Whether the shader may leave pixels unwritten, which the pass then clears first and
+    /// blends over, as Ghostty does for every pass. Others write every pixel, so they draw
+    /// without either, to the same result.
+    may_discard: bool,
 }
 
 /// The textures passes read from and draw into.
@@ -62,8 +76,16 @@ impl CustomShaderPasses {
     ) -> Result<Self, CellRendererError> {
         // SAFETY: a context is current; every object is freed if a later one fails.
         let (uniforms, sampler, framebuffer) = unsafe { Self::create_objects(gl) }?;
+        let passes = programs
+            .into_iter()
+            .zip(shaders)
+            .map(|(program, shader)| ChainPass {
+                program,
+                may_discard: shader.may_discard(),
+            })
+            .collect();
         Ok(Self {
-            programs,
+            passes,
             animated: shaders.iter().any(CustomShader::is_animated),
             uniforms,
             sampler,
@@ -149,26 +171,26 @@ impl CustomShaderPasses {
 
     /// Updates the uniforms for `frame` at `now`, with the cursor `cursor_motion` moves in place
     /// of the drawn one, and runs every shader over the cells' texture, the last one into
-    /// `picture`, with `full_screen_vertices` bound.
+    /// `picture`, with `full_screen_vertices` bound, telling `probe` as each pass ends.
     ///
     /// # Safety
     ///
     /// The passes' context must be current, and the cell passes must have drawn into
     /// [`Self::bind_cell_target`] at this frame's size.
-    pub(super) unsafe fn draw(
+    pub(super) unsafe fn draw<P: DrawProbe + ?Sized>(
         &mut self,
         gl: &glow::Context,
         frame: &CellFrame<'_>,
-        cursor_motion: Option<&mut CursorMotion>,
+        (cursor_motion, now): (Option<&mut CursorMotion>, Instant),
         picture: Picture,
         full_screen_vertices: glow::VertexArray,
-        now: Instant,
+        probe: &mut P,
     ) {
         self.update_uniforms(frame, cursor_motion, now);
         let Some(chain) = self.chain.as_ref() else {
             return;
         };
-        let last = self.programs.len().saturating_sub(1);
+        let last = self.passes.len().saturating_sub(1);
         // SAFETY: guaranteed by the caller; every object was created in this context.
         unsafe {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.uniforms));
@@ -180,14 +202,13 @@ impl CustomShaderPasses {
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
 
             gl.enable(glow::FRAMEBUFFER_SRGB);
-            gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.bind_vertex_array(Some(full_screen_vertices));
             gl.bind_buffer_base(glow::UNIFORM_BUFFER, BINDING_GLOBALS, Some(self.uniforms));
             gl.active_texture(glow::TEXTURE0 + CHANNEL_UNIT);
             gl.bind_sampler(CHANNEL_UNIT, Some(self.sampler));
             let mut input = chain.cells;
-            for (index, program) in self.programs.iter().enumerate() {
+            for (index, pass) in self.passes.iter().enumerate() {
                 let output =
                     (index != last).then(|| chain.intermediates[index % INTERMEDIATES_MAX]);
                 if let Some(output) = output {
@@ -202,12 +223,18 @@ impl CustomShaderPasses {
                 } else {
                     picture.bind_for_drawing(gl);
                 }
-                gl.clear_color(0.0, 0.0, 0.0, 0.0);
-                gl.clear(glow::COLOR_BUFFER_BIT);
-                gl.use_program(Some(*program));
+                if pass.may_discard {
+                    gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                    gl.clear(glow::COLOR_BUFFER_BIT);
+                    gl.enable(glow::BLEND);
+                } else {
+                    gl.disable(glow::BLEND);
+                }
+                gl.use_program(Some(pass.program));
                 gl.bind_texture(glow::TEXTURE_2D, Some(input));
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
                 input = output.unwrap_or(input);
+                probe.stage_ended(gl, DrawStage::CustomShaderDrawn { pass: index });
             }
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_sampler(CHANNEL_UNIT, None);
@@ -276,7 +303,7 @@ impl CustomShaderPasses {
         {
             return Ok(chain.cells);
         }
-        let intermediates = self.programs.len().saturating_sub(1).min(INTERMEDIATES_MAX);
+        let intermediates = self.passes.len().saturating_sub(1).min(INTERMEDIATES_MAX);
         // SAFETY: guaranteed by the caller.
         unsafe {
             if let Some(chain) = self.chain.take() {

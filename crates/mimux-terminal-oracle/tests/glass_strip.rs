@@ -40,45 +40,49 @@ const ROWS: u16 = 16;
 /// The grid starts past the strip, as mimux-gui insets it beside a column.
 const PADDING_LEFT: u32 = 160;
 const PADDING: u32 = 4;
-const STRIP_WIDTH: u32 = 120;
+pub(super) const STRIP_WIDTH: u32 = 120;
 /// Black and white stripes eight pixels wide over the whole surface, which the strip's blur
 /// turns into an even gray.
-const STRIPES: &str = "void mainImage(out vec4 color, in vec2 position) {
+pub(super) const STRIPES: &str = "void mainImage(out vec4 color, in vec2 position) {
     vec4 cells = texture(iChannel0, position / iResolution.xy);
     float stripe = step(0.5, fract(position.x / 16.0));
     color = vec4(mix(vec3(stripe), cells.rgb, 0.25), 1.0);
 }";
 /// Red over the surface's right half and green over its top half, whose blurred edges stay where
 /// the sharp ones lie.
-const QUADRANTS: &str = "void mainImage(out vec4 color, in vec2 position) {
+pub(super) const QUADRANTS: &str = "void mainImage(out vec4 color, in vec2 position) {
     color = vec4(step(iResolution.xy / 2.0, position), 0.0, 1.0);
 }";
 /// The pane tests' pane, below the text, where the picture is only the stripes.
-const PANE: GlassRect = GlassRect {
+pub(super) const PANE: GlassRect = GlassRect {
     x: 200,
     y: 120,
     width: 240,
     height: 120,
 };
-const PANE_CORNER_RADIUS: u32 = 24;
+pub(super) const PANE_CORNER_RADIUS: u32 = 24;
 const VIEW: CursorView = CursorView {
     focused: true,
     blink_visible: true,
 };
 
 /// A headless renderer drawing one generated screen.
-struct Scene<'gl> {
+pub(super) struct Scene<'gl> {
     gl: &'gl glow::Context,
     renderer: CellRenderer,
     target: OffscreenTarget,
     grid: FontGrid,
     builder: CellBuilder,
     cells: TerminalCells,
-    surface: SurfaceGeometry,
+    pub(super) surface: SurfaceGeometry,
 }
 
 impl<'gl> Scene<'gl> {
-    fn new(gl: &'gl glow::Context, shaders: &[&str], blending: AlphaBlending) -> Option<Self> {
+    pub(super) fn new(
+        gl: &'gl glow::Context,
+        shaders: &[&str],
+        blending: AlphaBlending,
+    ) -> Option<Self> {
         let mut config = FontGridConfig::new(FontSize::new(12.0, 96, 96).expect("valid size"));
         config.regular.families = vec![FAMILY.to_owned()];
         let mut grid = match FontGrid::new(&config) {
@@ -150,7 +154,11 @@ impl<'gl> Scene<'gl> {
     }
 
     /// Draws into the framebuffer bound for drawing.
-    fn render(&mut self, strip: Option<GlassStrip>, panes: [Option<GlassPane>; GLASS_PANES_MAX]) {
+    pub(super) fn render(
+        &mut self,
+        strip: Option<GlassStrip>,
+        panes: [Option<GlassPane>; GLASS_PANES_MAX],
+    ) {
         self.renderer
             .draw(
                 self.gl,
@@ -166,7 +174,7 @@ impl<'gl> Scene<'gl> {
             .expect("the frame draws");
     }
 
-    fn destroy(self) {
+    pub(super) fn destroy(self) {
         self.target.destroy(self.gl);
         self.renderer.destroy(self.gl);
     }
@@ -205,16 +213,16 @@ fn filter() -> GlassFilter {
     GlassFilter::new(12.0, 4, 1.0, 1.0)
 }
 
-fn strip(width: u32, strength: f32) -> GlassStrip {
+pub(super) fn strip(width: u32, strength: f32) -> GlassStrip {
     GlassStrip::new(width, filter(), strength)
 }
 
-fn pane(rect: GlassRect, corner_radius: u32, strength: f32) -> GlassPane {
+pub(super) fn pane(rect: GlassRect, corner_radius: u32, strength: f32) -> GlassPane {
     GlassPane::new(rect, corner_radius, filter(), strength)
 }
 
 /// The headless context, or `None` with a message on a host without EGL.
-fn headless() -> Option<HeadlessGl> {
+pub(super) fn headless() -> Option<HeadlessGl> {
     match HeadlessGl::new() {
         Err(HeadlessGlError::ContextUnavailable(reason)) => {
             eprintln!("skipping: {reason}");

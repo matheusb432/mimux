@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use mimux_models::{ghostty::config::TerminalColor, rgb_color::RgbColor};
 
 use super::{
-    CustomShader, CustomShaderError, GlslangStep, PRELUDE, glslang, spirv_cross,
+    CustomShader, CustomShaderError, GlslangStep, PRELUDE, glslang, spirv_cross, spirv_may_discard,
     uniforms::{
         CursorGlyph, ShaderScreen, ShaderSurface, ShaderUniformState, ShadertoyUniforms,
         TIME_AGE_MAX, TIME_AGE_REBASED, TIME_REBASE_IDLE_AGE_MIN, TIME_REBASE_IDLE_GAP_MIN,
@@ -41,6 +41,28 @@ fn a_shadertoy_file_becomes_glsl_430_reading_the_prelude_block_and_channel() {
         "{glsl}"
     );
     assert!(!shader.is_animated());
+}
+
+#[test]
+fn shaders_that_discard_or_demote_may_leave_pixels_unwritten() {
+    let discarding = "bool hidden(vec2 p) { return p.x < 4.0; }\n\
+        void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n\
+            if (hidden(fragCoord)) { discard; }\n\
+            fragColor = vec4(1.0);\n\
+        }\n";
+    assert!(translate(discarding).unwrap().may_discard());
+    assert!(!translate(PASS_THROUGH).unwrap().may_discard());
+    // The prelude precedes a file, so no file can enable demotion's extension; a module that
+    // demotes, ends one invocation, or breaks off mid-instruction counts too.
+    let header = [0x0723_0203, 0x0001_0500, 0, 8, 0];
+    let module = |instructions: &[u32]| [header.as_slice(), instructions].concat();
+    let op = |opcode: u32| (1 << 16) | opcode;
+    let nop = op(0);
+    assert!(spirv_may_discard(&module(&[nop, op(5380)])));
+    assert!(spirv_may_discard(&module(&[op(4416)])));
+    assert!(spirv_may_discard(&module(&[(3 << 16) | 1, 0])));
+    assert!(spirv_may_discard(&module(&[0])));
+    assert!(!spirv_may_discard(&module(&[nop, (2 << 16) | 1, 0])));
 }
 
 #[test]

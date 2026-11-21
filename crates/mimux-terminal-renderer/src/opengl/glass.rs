@@ -20,7 +20,10 @@ use std::ops::Range;
 use glow::HasContext as _;
 
 use super::{
-    CellRendererError, Picture, custom_shaders, gl_enum, gl_length, shaders::GlassPrograms,
+    CellRendererError, Picture, custom_shaders,
+    draw_probe::{DrawProbe, DrawStage, GlassSlot, GlassStep},
+    gl_enum, gl_length,
+    shaders::GlassPrograms,
 };
 
 /// How many panes a frame blurs beside its strip.
@@ -202,6 +205,14 @@ impl GlassPane {
     #[must_use]
     pub const fn strength(self) -> f32 {
         self.strength
+    }
+}
+
+/// The slot a probe names for the copies at `slot`: the strip's first, then each pane's.
+const fn glass_slot(slot: usize) -> GlassSlot {
+    match slot.checked_sub(1) {
+        None => GlassSlot::Strip,
+        Some(index) => GlassSlot::Pane { index },
     }
 }
 
@@ -465,18 +476,19 @@ impl GlassPasses {
 
     /// Blurs `strip` and `panes` of `picture` in place, each from what `picture` holds before
     /// any of them, then draws them back in order, with `full_screen_vertices` bound for
-    /// the passes, and leaves the viewport covering the picture.
+    /// the passes, and leaves the viewport covering the picture, telling `probe` as each step
+    /// ends.
     ///
     /// # Safety
     ///
     /// The passes' context must be current, and `picture` must hold the frame.
-    pub(super) unsafe fn draw(
+    pub(super) unsafe fn draw<P: DrawProbe + ?Sized>(
         &mut self,
         gl: &glow::Context,
-        strip: Option<GlassStrip>,
-        panes: [Option<GlassPane>; GLASS_PANES_MAX],
+        (strip, panes): (Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
         picture: Picture,
         full_screen_vertices: glow::VertexArray,
+        probe: &mut P,
     ) -> Result<(), CellRendererError> {
         let strip = strip.map(|strip| strip.pane(picture.height));
         let mut blurred = [None; 1 + GLASS_PANES_MAX];
@@ -487,12 +499,23 @@ impl GlassPasses {
         {
             if let Some(pane) = pane {
                 // SAFETY: guaranteed by the caller.
-                *blur = unsafe { self.blur_pane(gl, slot, pane, picture, full_screen_vertices)? };
+                *blur = unsafe {
+                    self.blur_pane(gl, slot, pane, (picture, full_screen_vertices), probe)?
+                };
             }
         }
-        for blur in blurred.into_iter().flatten() {
-            // SAFETY: guaranteed by the caller.
-            unsafe { self.composite_pane(gl, blur, picture, full_screen_vertices) };
+        for (slot, blur) in blurred.into_iter().enumerate() {
+            if let Some(blur) = blur {
+                // SAFETY: guaranteed by the caller.
+                unsafe { self.composite_pane(gl, blur, picture, full_screen_vertices) };
+                probe.stage_ended(
+                    gl,
+                    DrawStage::GlassStepDrawn {
+                        slot: glass_slot(slot),
+                        step: GlassStep::DrawnBack,
+                    },
+                );
+            }
         }
         // SAFETY: guaranteed by the caller.
         unsafe { gl.viewport(0, 0, gl_length(picture.width), gl_length(picture.height)) };
@@ -505,13 +528,13 @@ impl GlassPasses {
     /// # Safety
     ///
     /// The passes' context must be current, and `picture` must hold the frame.
-    unsafe fn blur_pane(
+    unsafe fn blur_pane<P: DrawProbe + ?Sized>(
         &mut self,
         gl: &glow::Context,
         slot: usize,
         pane: GlassPane,
-        picture: Picture,
-        full_screen_vertices: glow::VertexArray,
+        (picture, full_screen_vertices): (Picture, glow::VertexArray),
+        probe: &mut P,
     ) -> Result<Option<BlurredPane>, CellRendererError> {
         let Some(area) = GlassArea::new(pane, picture.width, picture.height) else {
             return Ok(None);
@@ -559,6 +582,13 @@ impl GlassPasses {
                 glow::COLOR_BUFFER_BIT,
                 glow::LINEAR,
             );
+            probe.stage_ended(
+                gl,
+                DrawStage::GlassStepDrawn {
+                    slot: glass_slot(slot),
+                    step: GlassStep::Downscaled,
+                },
+            );
 
             gl.enable(glow::FRAMEBUFFER_SRGB);
             gl.disable(glow::BLEND);
@@ -579,6 +609,13 @@ impl GlassPasses {
             }
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_sampler(SOURCE_UNIT, None);
+            probe.stage_ended(
+                gl,
+                DrawStage::GlassStepDrawn {
+                    slot: glass_slot(slot),
+                    step: GlassStep::Blurred,
+                },
+            );
             Ok(Some(BlurredPane {
                 area,
                 blur: quarters[read],

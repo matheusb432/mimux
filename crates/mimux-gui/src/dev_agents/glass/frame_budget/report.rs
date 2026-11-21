@@ -13,17 +13,18 @@
 //! presentation lies two or more refresh intervals after the previous presented cycle's.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
 };
 
-use mimux_terminal_renderer::opengl::DrawStage;
+use mimux_terminal_renderer::opengl::{DrawStage, GlassSlot, GlassStep};
 use serde::Serialize;
 
 use crate::frame_probe::RenderStage;
 
 pub(super) const SEGMENT_COUNT: usize = Segment::ALL.len();
-/// The stages a GL timestamp marks on the GPU; the GPU's spans run between consecutive ones.
+/// The stages a GL timestamp marks on the GPU in every draw; the GPU's spans run between
+/// consecutive ones. The [passes](GpuPass) within them are marked too.
 pub(super) const GPU_MARKS: [RenderStage; 6] = [
     RenderStage::TargetBound,
     RenderStage::Drawn(DrawStage::CellsUploaded),
@@ -113,8 +114,12 @@ impl Segment {
             RenderStage::Drawn(DrawStage::AtlasesSynced) => Self::AtlasUpload,
             RenderStage::Drawn(DrawStage::CellsUploaded) => Self::CellUpload,
             RenderStage::Drawn(DrawStage::CellPassesDrawn) => Self::CellPasses,
-            RenderStage::Drawn(DrawStage::CustomShadersDrawn) => Self::CustomShaders,
-            RenderStage::Drawn(DrawStage::GlassDrawn) => Self::Glass,
+            RenderStage::Drawn(
+                DrawStage::CustomShaderDrawn { .. } | DrawStage::CustomShadersDrawn,
+            ) => Self::CustomShaders,
+            RenderStage::Drawn(DrawStage::GlassStepDrawn { .. } | DrawStage::GlassDrawn) => {
+                Self::Glass
+            }
             RenderStage::Drawn(DrawStage::Copied) => Self::Copy,
             RenderStage::Drawn(DrawStage::Finished) => Self::DrawFinish,
             RenderStage::Rendered => Self::AfterRender,
@@ -149,6 +154,53 @@ impl Segment {
             .and_then(|value| value.as_str().map(str::to_owned))
             .unwrap_or_default()
     }
+}
+
+/// A pass within a GPU span whose own time a draw marks: one custom shader, or one step of a glass
+/// slot's blur.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum GpuPass {
+    CustomShader { pass: usize },
+    Glass { slot: GlassSlot, step: GlassStep },
+}
+
+impl GpuPass {
+    /// The pass that ends at `stage`; none for the stages that end the draw's spans.
+    pub(super) const fn ending_at(stage: RenderStage) -> Option<Self> {
+        match stage {
+            RenderStage::Drawn(DrawStage::CustomShaderDrawn { pass }) => {
+                Some(Self::CustomShader { pass })
+            }
+            RenderStage::Drawn(DrawStage::GlassStepDrawn { slot, step }) => {
+                Some(Self::Glass { slot, step })
+            }
+            _ => None,
+        }
+    }
+
+    /// Names the pass, as `custom_shader_0`, `glass_strip_blur`, or `glass_pane_2_draw_back`.
+    fn name(self) -> String {
+        match self {
+            Self::CustomShader { pass } => format!("custom_shader_{pass}"),
+            Self::Glass { slot, step } => {
+                let slot = match slot {
+                    GlassSlot::Strip => "strip".to_owned(),
+                    GlassSlot::Pane { index } => format!("pane_{index}"),
+                };
+                let step = match step {
+                    GlassStep::Downscaled => "downscale",
+                    GlassStep::Blurred => "blur",
+                    GlassStep::DrawnBack => "draw_back",
+                };
+                format!("glass_{slot}_{step}")
+            }
+        }
+    }
+}
+
+/// Whether a GL timestamp marks `stage` on the GPU.
+pub(super) fn marks_gpu(stage: RenderStage) -> bool {
+    GPU_MARKS.contains(&stage) || GpuPass::ending_at(stage).is_some()
 }
 
 /// The canvas taking a frame within one of GTK's snapshots, on the main thread.
@@ -197,9 +249,17 @@ pub(super) struct DrawRecord {
     pub(super) runqueue_us: u64,
     /// The probe's own wall time over the draw, which the segments leave out, in microseconds.
     pub(super) probe_us: u64,
-    /// The GPU's spans between the [`GPU_MARKS`], in nanoseconds, once the timer queries
-    /// answered.
-    pub(super) gpu_ns: Option<[u64; GPU_SPAN_COUNT]>,
+    /// The GPU's spans, once the timer queries answered.
+    pub(super) gpu_ns: Option<GpuDrawSpans>,
+}
+
+/// The GPU's time for one draw, in nanoseconds.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct GpuDrawSpans {
+    /// The spans between the [`GPU_MARKS`].
+    pub(super) stages: [u64; GPU_SPAN_COUNT],
+    /// Each pass the draw ran, in order, from the mark before it.
+    pub(super) passes: Vec<(GpuPass, u64)>,
 }
 
 impl DrawRecord {
@@ -228,17 +288,28 @@ impl DrawRecord {
     }
 }
 
-/// The GPU's spans between the [`GPU_MARKS`] from the timestamps `marks` holds, in
-/// nanoseconds; `None` unless it holds each mark once, in order.
-pub(super) fn gpu_spans(marks: &[(RenderStage, u64)]) -> Option<[u64; GPU_SPAN_COUNT]> {
-    let stages: Vec<RenderStage> = marks.iter().map(|(stage, _)| *stage).collect();
-    if stages != GPU_MARKS {
+/// The GPU's spans from the timestamps `marks` holds, in nanoseconds: those between the
+/// [`GPU_MARKS`], and each pass's from the mark before it; `None` unless `marks` holds each of
+/// the [`GPU_MARKS`] once, in order.
+pub(super) fn gpu_spans(marks: &[(RenderStage, u64)]) -> Option<GpuDrawSpans> {
+    let ends: Vec<(RenderStage, u64)> = marks
+        .iter()
+        .copied()
+        .filter(|(stage, _)| GPU_MARKS.contains(stage))
+        .collect();
+    if !ends.iter().map(|(stage, _)| *stage).eq(GPU_MARKS) {
         return None;
     }
-    let mut spans = [0; GPU_SPAN_COUNT];
-    for (span, pair) in spans.iter_mut().zip(marks.windows(2)) {
+    let mut spans = GpuDrawSpans::default();
+    for (span, pair) in spans.stages.iter_mut().zip(ends.windows(2)) {
         *span = pair[1].1.saturating_sub(pair[0].1);
     }
+    spans.passes = marks
+        .windows(2)
+        .filter_map(|pair| {
+            GpuPass::ending_at(pair[1].0).map(|pass| (pass, pair[1].1.saturating_sub(pair[0].1)))
+        })
+        .collect();
     Some(spans)
 }
 
@@ -403,11 +474,15 @@ pub(super) struct GpuSpans {
     pub(super) samples: usize,
     pub(super) total: Spread,
     pub(super) spans: Vec<GpuSpan>,
+    /// Each pass within the spans, over the draws that ran it.
+    pub(super) passes: Vec<GpuSpan>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
 pub(super) struct GpuSpan {
-    pub(super) name: &'static str,
+    pub(super) name: String,
+    /// Draws the span or pass is measured over.
+    pub(super) samples: usize,
     #[serde(flatten)]
     pub(super) spread: Spread,
 }
@@ -692,7 +767,10 @@ fn median_refresh(presentations: &[Presentation]) -> Option<u64> {
 }
 
 fn gpu_spreads(draws: &[DrawRecord]) -> Option<GpuSpans> {
-    let timed: Vec<[u64; GPU_SPAN_COUNT]> = draws.iter().filter_map(|draw| draw.gpu_ns).collect();
+    let timed: Vec<&GpuDrawSpans> = draws
+        .iter()
+        .filter_map(|draw| draw.gpu_ns.as_ref())
+        .collect();
     if timed.is_empty() {
         return None;
     }
@@ -701,19 +779,37 @@ fn gpu_spreads(draws: &[DrawRecord]) -> Option<GpuSpans> {
         .iter()
         .enumerate()
         .map(|(index, &name)| GpuSpan {
-            name,
-            spread: Spread::of(timed.iter().map(|spans| micros(spans[index])).collect()),
+            name: name.to_owned(),
+            samples: timed.len(),
+            spread: Spread::of(
+                timed
+                    .iter()
+                    .map(|spans| micros(spans.stages[index]))
+                    .collect(),
+            ),
         })
         .collect();
+    let mut passes: BTreeMap<GpuPass, Vec<u64>> = BTreeMap::new();
+    for (pass, nanoseconds) in timed.iter().flat_map(|spans| &spans.passes) {
+        passes.entry(*pass).or_default().push(micros(*nanoseconds));
+    }
     Some(GpuSpans {
         samples: timed.len(),
         total: Spread::of(
             timed
                 .iter()
-                .map(|spans| micros(spans.iter().sum()))
+                .map(|spans| micros(spans.stages.iter().sum()))
                 .collect(),
         ),
         spans,
+        passes: passes
+            .into_iter()
+            .map(|(pass, times)| GpuSpan {
+                name: pass.name(),
+                samples: times.len(),
+                spread: Spread::of(times),
+            })
+            .collect(),
     })
 }
 
@@ -883,7 +979,7 @@ pub(super) fn snapshots_table(recorded: &Recorded) -> String {
 
 /// The render thread's draws as tab-separated lines under a header: their wall, CPU, run-queue,
 /// blocked, and probe time, each segment's wall and CPU time, and the GPU's spans, all in
-/// microseconds.
+/// microseconds, then the GPU's passes as space-separated `name=microseconds` pairs.
 pub(super) fn draws_table(recorded: &Recorded) -> String {
     let mut header = ["wall_us", "cpu_us", "runqueue_us", "blocked_us", "probe_us"]
         .map(str::to_owned)
@@ -899,6 +995,7 @@ pub(super) fn draws_table(recorded: &Recorded) -> String {
             .map(|segment| format!("{}_cpu_us", segment.name())),
     );
     header.extend(GPU_SPAN_NAMES.iter().map(|name| format!("gpu_{name}_us")));
+    header.push("gpu_passes_us".to_owned());
     let mut table = header.join("\t");
     table.push('\n');
     for draw in &recorded.draws {
@@ -912,9 +1009,23 @@ pub(super) fn draws_table(recorded: &Recorded) -> String {
         row.extend(draw.segments_us.iter().map(ToString::to_string));
         row.extend(draw.segments_cpu_us.iter().map(ToString::to_string));
         row.extend((0..GPU_SPAN_COUNT).map(|index| {
-            draw.gpu_ns.map_or_else(String::new, |spans| {
-                (spans[index] / NANOSECONDS_PER_MICROSECOND).to_string()
+            draw.gpu_ns.as_ref().map_or_else(String::new, |spans| {
+                (spans.stages[index] / NANOSECONDS_PER_MICROSECOND).to_string()
             })
+        }));
+        row.push(draw.gpu_ns.as_ref().map_or_else(String::new, |spans| {
+            spans
+                .passes
+                .iter()
+                .map(|(pass, nanoseconds)| {
+                    format!(
+                        "{}={}",
+                        pass.name(),
+                        nanoseconds / NANOSECONDS_PER_MICROSECOND
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
         }));
         table.push_str(&row.join("\t"));
         table.push('\n');
@@ -1037,6 +1148,18 @@ mod tests {
         let ended: Vec<Segment> = stages.into_iter().filter_map(Segment::ending_at).collect();
         assert_eq!(ended, Segment::ALL);
         assert_eq!(Segment::ending_at(RenderStage::Started), None);
+        let passes = [
+            DrawStage::CustomShaderDrawn { pass: 0 },
+            DrawStage::GlassStepDrawn {
+                slot: GlassSlot::Strip,
+                step: GlassStep::Blurred,
+            },
+        ];
+        let within: Vec<Option<Segment>> = passes
+            .into_iter()
+            .map(|stage| Segment::ending_at(RenderStage::Drawn(stage)))
+            .collect();
+        assert_eq!(within, [Some(Segment::CustomShaders), Some(Segment::Glass)]);
         let record = draw(10);
         let parts = [
             DrawPart::Cells,
@@ -1054,8 +1177,52 @@ mod tests {
     fn gpu_spans_need_every_mark_in_order() {
         let marks: Vec<(RenderStage, u64)> =
             GPU_MARKS.into_iter().zip([0, 5, 15, 30, 50, 75]).collect();
-        assert_eq!(gpu_spans(&marks), Some([5, 10, 15, 20, 25]));
+        let spans = gpu_spans(&marks).unwrap();
+        assert_eq!(spans.stages, [5, 10, 15, 20, 25]);
+        assert_eq!(spans.passes, []);
         assert_eq!(gpu_spans(&marks[1..]), None);
+    }
+
+    #[test]
+    fn each_gpu_pass_spans_from_the_mark_before_it_within_its_stage() {
+        let shader = |pass| RenderStage::Drawn(DrawStage::CustomShaderDrawn { pass });
+        let glass = |step| {
+            RenderStage::Drawn(DrawStage::GlassStepDrawn {
+                slot: GlassSlot::Pane { index: 1 },
+                step,
+            })
+        };
+        let marks = [
+            (GPU_MARKS[0], 0),
+            (GPU_MARKS[1], 5),
+            (GPU_MARKS[2], 15),
+            (shader(0), 20),
+            (shader(1), 28),
+            (GPU_MARKS[3], 30),
+            (glass(GlassStep::Downscaled), 33),
+            (glass(GlassStep::Blurred), 40),
+            (glass(GlassStep::DrawnBack), 49),
+            (GPU_MARKS[4], 50),
+            (GPU_MARKS[5], 75),
+        ];
+        let spans = gpu_spans(&marks).unwrap();
+        assert_eq!(spans.stages, [5, 10, 15, 20, 25]);
+        let named: Vec<(String, u64)> = spans
+            .passes
+            .iter()
+            .map(|(pass, nanoseconds)| (pass.name(), *nanoseconds))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("custom_shader_0".to_owned(), 5),
+                ("custom_shader_1".to_owned(), 8),
+                ("glass_pane_1_downscale".to_owned(), 3),
+                ("glass_pane_1_blur".to_owned(), 7),
+                ("glass_pane_1_draw_back".to_owned(), 9),
+            ]
+        );
+        assert!(marks.iter().all(|(stage, _)| marks_gpu(*stage)));
     }
 
     #[test]

@@ -25,8 +25,8 @@ use rustix::time::{ClockId, clock_gettime};
 use serde::Serialize;
 
 use super::report::{
-    DrawRecord, FrameCycle, GPU_MARKS, Presentation, Recorded, SEGMENT_COUNT, Segment,
-    SnapshotRecord, gpu_spans,
+    DrawRecord, FrameCycle, Presentation, Recorded, SEGMENT_COUNT, Segment, SnapshotRecord,
+    gpu_spans, marks_gpu,
 };
 use crate::frame_probe::{FrameProbe, RenderStage, SnapshotStage};
 
@@ -241,7 +241,7 @@ impl Recorder {
             draw.segments_cpu_us[segment.index()] += micros(now_cpu.saturating_sub(draw.last_cpu));
         }
         if let Some(gpu) = self.gpu.as_mut()
-            && GPU_MARKS.contains(&stage)
+            && marks_gpu(stage)
             && let Some(query) = gpu.mark(gl)
         {
             draw.gpu.push((stage, query));

@@ -368,6 +368,11 @@ impl HeadlessGl {
     pub fn gl(&self) -> &glow::Context {
         &self.gl
     }
+
+    #[must_use]
+    pub const fn egl(&self) -> &Egl {
+        &self.egl
+    }
 }
 
 impl Drop for HeadlessGl {
@@ -376,6 +381,97 @@ impl Drop for HeadlessGl {
             let display = context.display();
             context.destroy(&self.egl);
             let _ = self.egl.terminate(display);
+        }
+    }
+}
+
+/// `glTextureView`, core since OpenGL 4.3, which glow does not wrap.
+#[derive(Clone, Copy)]
+pub struct TextureViewFunction(TextureViewFn);
+
+type TextureViewFn = unsafe extern "system" fn(u32, u32, u32, u32, u32, u32, u32, u32);
+
+impl TextureViewFunction {
+    /// The function of a context of `egl`; `None` when the driver lacks it.
+    #[must_use]
+    pub fn load(egl: &Egl) -> Option<Self> {
+        // SAFETY: `TextureViewFn` is `glTextureView`'s C signature.
+        unsafe { extension_function::<TextureViewFn>(egl, "glTextureView") }.map(Self)
+    }
+
+    /// An RGBA8 texture of `width × height` with immutable storage and an `SRGB8_ALPHA8` view of
+    /// it, filtered by `NEAREST` and clamped to its edges.
+    ///
+    /// # Safety
+    ///
+    /// The context this function was loaded for must be current, with no texture bound to
+    /// `GL_TEXTURE_2D` that the caller relies on.
+    pub unsafe fn srgb_viewed_texture(
+        self,
+        gl: &glow::Context,
+        width: i32,
+        height: i32,
+    ) -> Result<SrgbViewedTexture, String> {
+        // SAFETY: guaranteed by the caller; both textures are deleted on failure.
+        unsafe {
+            let texture = gl.create_texture()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::RGBA8, width, height);
+            for (parameter, value) in [
+                (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+            ] {
+                #[expect(clippy::cast_possible_wrap, reason = "GL enums fit in i32")]
+                gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
+            }
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            let view = match gl.create_texture() {
+                Ok(view) => view,
+                Err(error) => {
+                    gl.delete_texture(texture);
+                    return Err(error);
+                }
+            };
+            // A view's name must come from glGenTextures and never have been bound.
+            (self.0)(
+                view.0.get(),
+                glow::TEXTURE_2D,
+                texture.0.get(),
+                glow::SRGB8_ALPHA8,
+                0,
+                1,
+                0,
+                1,
+            );
+            let error = gl.get_error();
+            if error != glow::NO_ERROR {
+                gl.delete_texture(view);
+                gl.delete_texture(texture);
+                return Err(format!("the driver refused an sRGB view ({error:#x})"));
+            }
+            Ok(SrgbViewedTexture { texture, view })
+        }
+    }
+}
+
+/// An RGBA8 texture and an `SRGB8_ALPHA8` view of its storage. A framebuffer with the view
+/// attached encodes what it draws with `GL_FRAMEBUFFER_SRGB` enabled, as an sRGB attachment
+/// does, while the texture keeps those bytes as RGBA8 for exporting and reading back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SrgbViewedTexture {
+    pub texture: glow::Texture,
+    pub view: glow::Texture,
+}
+
+impl SrgbViewedTexture {
+    /// Frees the view and the texture; their context must be current.
+    pub fn delete(self, gl: &glow::Context) {
+        // SAFETY: the textures were created in the current context and are deleted once.
+        unsafe {
+            gl.delete_texture(self.view);
+            gl.delete_texture(self.texture);
         }
     }
 }

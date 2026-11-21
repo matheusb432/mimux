@@ -467,6 +467,8 @@ impl Gpu {
     fn clear(&self, [red, green, blue, alpha]: [f32; 4]) {
         // SAFETY: the render thread's context is current for the renderer's life.
         unsafe {
+            // The frame's attachment may be an sRGB view, which would encode the color again.
+            self.gl.disable(glow::FRAMEBUFFER_SRGB);
             self.gl.clear_color(red, green, blue, alpha);
             self.gl.clear(glow::COLOR_BUFFER_BIT);
         }

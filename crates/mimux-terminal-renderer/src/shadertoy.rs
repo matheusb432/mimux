@@ -29,6 +29,7 @@ const PRELUDE: &str = include_str!("shadertoy/prefix.glsl");
 pub struct CustomShader {
     glsl: String,
     animated: bool,
+    may_discard: bool,
 }
 
 /// What glslang was doing when it rejected a shader.
@@ -89,6 +90,7 @@ impl CustomShader {
         Ok(Self {
             glsl: compiled.glsl,
             animated: compiled.animated,
+            may_discard: spirv_may_discard(&spirv),
         })
     }
 
@@ -104,4 +106,38 @@ impl CustomShader {
     pub fn is_animated(&self) -> bool {
         self.animated
     }
+
+    /// Whether the shader can leave a pixel unwritten, through `discard` or a demotion to a
+    /// helper invocation.
+    #[must_use]
+    pub fn may_discard(&self) -> bool {
+        self.may_discard
+    }
+}
+
+/// The SPIR-V header's length in words.
+const SPIRV_HEADER_WORDS: usize = 5;
+/// `OpKill`, which GLSL's `discard` compiles to.
+const SPIRV_OP_KILL: u32 = 252;
+const SPIRV_OP_TERMINATE_INVOCATION: u32 = 4416;
+const SPIRV_OP_DEMOTE_TO_HELPER_INVOCATION: u32 = 5380;
+
+/// Whether the SPIR-V module `words` holds an instruction that ends or demotes a fragment
+/// invocation; a malformed instruction stream counts as one, since nothing proves otherwise.
+fn spirv_may_discard(words: &[u32]) -> bool {
+    let mut offset = SPIRV_HEADER_WORDS;
+    while let Some(&word) = words.get(offset) {
+        let word_count = (word >> 16) as usize;
+        if word_count == 0 {
+            return true;
+        }
+        if matches!(
+            word & 0xffff,
+            SPIRV_OP_KILL | SPIRV_OP_TERMINATE_INVOCATION | SPIRV_OP_DEMOTE_TO_HELPER_INVOCATION
+        ) {
+            return true;
+        }
+        offset += word_count;
+    }
+    offset != words.len()
 }

@@ -1,6 +1,6 @@
 //! What the render thread draws its frames into and how it hands them to the main thread: a
-//! framebuffer object, a pool of RGBA8 textures, and either a DMABUF of each texture or a CPU
-//! readback.
+//! framebuffer object, a pool of RGBA8 textures, each drawn into through an sRGB view of itself
+//! where the driver makes one, and either a DMABUF of each texture or a CPU readback.
 //!
 //! A texture lent as a DMABUF returns to the pool once its [lease](PoolLease) drops: when GTK
 //! releases the texture it built from it, or when a newer frame replaced it before the main thread
@@ -14,7 +14,7 @@ use std::{
 };
 
 use glow::HasContext as _;
-use mimux_gui::headless_gl::{self, Egl};
+use mimux_gui::headless_gl::{self, Egl, TextureViewFunction};
 
 use super::{
     context::CanvasContext,
@@ -114,11 +114,15 @@ impl FrameTarget {
                 .ok(),
         };
         let gpu_wait = GpuWait::new(&context);
+        let textures = TexturePool {
+            texture_views: TextureViewFunction::load(context.egl()),
+            ..TexturePool::default()
+        };
         Ok(Self {
             context,
             gl,
             framebuffer,
-            textures: TexturePool::default(),
+            textures,
             export,
             gpu_wait,
             frame_failed: false,
@@ -179,7 +183,7 @@ impl FrameTarget {
                 glow::FRAMEBUFFER,
                 glow::COLOR_ATTACHMENT0,
                 glow::TEXTURE_2D,
-                Some(texture.texture),
+                Some(texture.srgb_view.unwrap_or(texture.texture)),
                 0,
             );
             let status = self.gl.check_framebuffer_status(glow::FRAMEBUFFER);
@@ -277,6 +281,14 @@ impl FrameTarget {
         unsafe {
             self.gl
                 .bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.framebuffer));
+            // The texture itself, rather than its sRGB view, reads its bytes as they are.
+            self.gl.framebuffer_texture_2d(
+                glow::READ_FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(target.texture),
+                0,
+            );
             self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
             self.gl.read_pixels(
                 0,
@@ -333,6 +345,9 @@ impl TextureSize {
 /// A texture of the pool, with the DMABUF exported from it once a frame went out as one.
 pub(super) struct PooledTexture {
     texture: glow::Texture,
+    /// An sRGB view of the texture, which frames draw through, so the renderer's custom shaders
+    /// encode their linear colors straight into the texture; `None` where the driver made none.
+    srgb_view: Option<glow::Texture>,
     size: TextureSize,
     export: Option<ExportedTexture>,
 }
@@ -343,7 +358,12 @@ impl PooledTexture {
     /// The texture's context must be current.
     unsafe fn delete(self, gl: &glow::Context, context: &CanvasContext) {
         // SAFETY: guaranteed by the caller.
-        unsafe { gl.delete_texture(self.texture) };
+        unsafe {
+            if let Some(view) = self.srgb_view {
+                gl.delete_texture(view);
+            }
+            gl.delete_texture(self.texture);
+        }
         if let Some(export) = self.export {
             export.destroy(context.egl(), context.display());
         }
@@ -359,6 +379,8 @@ struct TexturePool {
     released: Arc<Mutex<Vec<glow::Texture>>>,
     /// The format of the first DMABUF exported, once one was.
     exported: Option<String>,
+    /// Makes new textures' sRGB views, until the driver refuses one.
+    texture_views: Option<TextureViewFunction>,
 }
 
 impl TexturePool {
@@ -398,6 +420,25 @@ impl TexturePool {
             if let Some(texture) = found {
                 return Ok(texture);
             }
+            if let Some(views) = self.texture_views {
+                match views.srgb_viewed_texture(gl, size.width, size.height) {
+                    Ok(viewed) => {
+                        return Ok(PooledTexture {
+                            texture: viewed.texture,
+                            srgb_view: Some(viewed.view),
+                            size,
+                            export: None,
+                        });
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "the terminal's frames draw without sRGB views from now on, so custom \
+                             shaders over linearly blended cells copy their picture: {error}"
+                        );
+                        self.texture_views = None;
+                    }
+                }
+            }
             let texture = gl.create_texture()?;
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             for (parameter, value) in [
@@ -424,6 +465,7 @@ impl TexturePool {
             gl.bind_texture(glow::TEXTURE_2D, None);
             Ok(PooledTexture {
                 texture,
+                srgb_view: None,
                 size,
                 export: None,
             })
