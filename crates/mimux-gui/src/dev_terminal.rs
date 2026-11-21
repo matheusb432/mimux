@@ -28,6 +28,7 @@ use mimux_gui::{
     },
     window_shell::TabStep,
 };
+use mimux_models::ghostty::config::ShaderFrameRate;
 use mimux_terminal_engine::{GridSize, SurfaceLayout};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -53,13 +54,25 @@ use crate::{
 const APPLICATION_ID: &str = "io.github.mimux.Gui.DevTerminal";
 /// Bounds the wait for the program's session to stop after the window closed.
 const STOP_DURATION_MAX: Duration = Duration::from_secs(3);
+const SPINNER_SIZE_PX: i32 = 32;
 
 /// The open window, the surface that draws the program's terminal, and its configuration's
 /// watch.
 struct DevWindow {
     window: gtk4::ApplicationWindow,
-    _surface: Rc<TerminalSurface<()>>,
+    surface: Rc<TerminalSurface<()>>,
     _reload: Rc<ConfigReload>,
+}
+
+impl DevWindow {
+    fn check_pacing(
+        &self,
+        rate: ShaderFrameRate,
+        duration: PacingCheckDuration,
+        verdict: &PacingVerdict,
+    ) {
+        dev_pacing::check(&self.window, self.surface.widget(), rate, duration, verdict);
+    }
 }
 
 pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
@@ -68,6 +81,7 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
         columns,
         rows,
         pacing_check_seconds,
+        pacing_spinner,
         command,
     } = arguments;
     let pacing_check = pacing_check_seconds.map(PacingCheckDuration::new);
@@ -127,10 +141,10 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
                     (source, &files, earlier),
                     &terminal,
                     events,
-                    size,
+                    (size, pacing_spinner),
                 );
                 if let Some(duration) = pacing_check {
-                    dev_pacing::check(&open.window, shader_rate, duration, &pacing_verdict);
+                    open.check_pacing(shader_rate, duration, &pacing_verdict);
                 }
                 window.replace(Some(open));
             }
@@ -196,15 +210,16 @@ fn close_on_signals(
     ));
 }
 
-/// Opens the window around `terminal`, answers its clipboard requests, reloads the configuration
-/// from `source` when one of `files` changes, and closes the window once the terminal ends.
+/// Opens the window around `terminal`, with a spinner turning over its corner when `spinner`,
+/// answers its clipboard requests, reloads the configuration from `source` when one of `files`
+/// changes, and closes the window once the terminal ends.
 fn open_window(
     application: &libadwaita::Application,
     config: TerminalConfig,
     (source, files, earlier): (ConfigSource, &[PathBuf], EarlierLoads),
     terminal: &Rc<TabTerminal>,
     events: TabTerminalEvents,
-    (width, height): (i32, i32),
+    ((width, height), spinner): ((i32, i32), bool),
 ) -> DevWindow {
     let colors = ChromeColors::from_config(&config.ghostty);
     let surface = Rc::new(TerminalSurface::new(config));
@@ -216,7 +231,7 @@ fn open_window(
         .decorated(false)
         .default_width(width)
         .default_height(height)
-        .child(surface.widget())
+        .child(&window_content(&surface, spinner))
         .build();
     let provider = style::load(&WidgetExt::display(&window), colors);
     style::show_window_background(&window, colors);
@@ -270,9 +285,32 @@ fn open_window(
     window.present();
     DevWindow {
         window,
-        _surface: surface,
+        surface,
         _reload: reload,
     }
+}
+
+/// The window's content: the surface's canvas, under a turning spinner when `spinner`, whose
+/// animation keeps the window's frame clock painting every refresh.
+fn window_content(surface: &TerminalSurface<()>, spinner: bool) -> gtk4::Widget {
+    if !spinner {
+        return surface.widget().clone().upcast();
+    }
+    if let Some(settings) = gtk4::Settings::default() {
+        settings.set_gtk_enable_animations(true);
+    }
+    let overlay = gtk4::Overlay::builder().child(surface.widget()).build();
+    overlay.add_overlay(
+        &gtk4::Spinner::builder()
+            .spinning(true)
+            .width_request(SPINNER_SIZE_PX)
+            .height_request(SPINNER_SIZE_PX)
+            .halign(gtk4::Align::End)
+            .valign(gtk4::Align::End)
+            .can_target(false)
+            .build(),
+    );
+    overlay.upcast()
 }
 
 /// Applies each reloaded configuration while the window lives.

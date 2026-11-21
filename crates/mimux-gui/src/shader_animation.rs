@@ -3,15 +3,27 @@
 //! `src/renderer/Thread.zig`), at the rate `custom-shader-fps` sets, and at each hop of a shader
 //! preview's synthetic cursor. Without either the render thread draws only when something changes.
 //!
-//! A capped rate sleeps until an absolute deadline a whole interval after the last frame's, so the
-//! rate holds without drift, and the interval spans a whole number of refreshes, so the frames'
-//! spacing on screen stays even. The render thread draws as the deadline passes and wakes the main
-//! thread, whose idle frame clock paints as soon as asked once its minimum frame gap has passed, so
-//! the wake decides which refresh a frame lands on. The wakes keep no phase with the refreshes:
-//! GTK 4.24's `gdk_frame_clock_get_refresh_info` reports a presentation time only once it is over
-//! 150 ms old, and wakes aligned to the presentation times in the frame clock's timings landed
-//! fewer frames on cadence in a private GNOME Shell. An uncapped rate draws once a refresh. The
-//! rate paces only these frames: anything else that changes the terminal draws at once, and a
+//! A capped rate's interval spans a whole number of refreshes, so the frames' spacing on screen
+//! stays even, and an uncapped rate draws once a refresh. A drawn frame wakes the main thread,
+//! whose canvas takes it in the next cycle of the window's frame clock; the main thread reports
+//! each cycle's start to the render thread through [`FrameClockTicks`]. How the render thread meets
+//! the rate depends on whether that clock paints on every refresh:
+//!
+//! - While it does, for the shader's own frames or for another animation in the window, a frame
+//!   whose wake reaches the main thread just after a cycle began shows a whole refresh later. So
+//!   the render thread draws each frame right after a cycle, for the next one, choosing the cycle
+//!   nearest the frame's due time, and counts the next due time from the cycle the frame shows in,
+//!   which keeps the spacing on the clock's own refreshes. A timer a refresh past the due time
+//!   draws the frame once the cycles stop.
+//! - Otherwise the clock is idle between frames and paints as soon as asked once its minimum frame
+//!   gap has passed, so the render thread sleeps until an absolute deadline a whole interval after
+//!   the last frame's, which holds the rate without drift, and its wake decides which refresh a
+//!   frame lands on. These wakes keep no phase with the refreshes: GTK 4.24's
+//!   `gdk_frame_clock_get_refresh_info` reports a presentation time only once it is over 150 ms
+//!   old, and wakes aligned to the presentation times in the frame clock's timings landed fewer
+//!   frames on cadence in a private GNOME Shell.
+//!
+//! The rate paces only these frames: anything else that changes the terminal draws at once, and a
 //! frame it draws counts as the shader's.
 //!
 //! The refresh the rate divides is that of the monitor showing the surface, which
@@ -63,17 +75,27 @@ pub(crate) fn shader_frame_interval(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct MonotonicTime(u64);
 
-/// When the frame after one drawn at `now` is due, `previous_due` being when that frame was due.
-/// A frame drawn early, as for a change to the terminal, counts from when it was drawn, and one
-/// late by up to half the interval from when it was due, so a draw or a wake that runs a little
-/// late keeps the rate. A later frame restarts the schedule from itself, as the next one would
-/// otherwise follow it too closely.
+impl MonotonicTime {
+    fn after(self, span: Duration) -> Self {
+        Self(self.0.saturating_add(duration_us(span)))
+    }
+}
+
+fn duration_us(span: Duration) -> u64 {
+    u64::try_from(span.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// When the frame after one drawn at `now` is due, `previous_due` being when that frame was due,
+/// while the frame clock is idle between frames. A frame drawn early, as for a change to the
+/// terminal, counts from when it was drawn, and one late by up to half the interval from when it
+/// was due, so a draw or a wake that runs a little late keeps the rate. A later frame restarts the
+/// schedule from itself, as the next one would otherwise follow it too closely.
 fn shader_frame_due(
     previous_due: Option<MonotonicTime>,
     now: MonotonicTime,
     interval: Duration,
 ) -> MonotonicTime {
-    let interval_us = u64::try_from(interval.as_micros()).unwrap_or(u64::MAX);
+    let interval_us = duration_us(interval);
     let drawn_for = previous_due.map_or(now, |previous| previous.min(now));
     let late_us = now.0 - drawn_for.0;
     let counted_from = if late_us <= interval_us / 2 {
@@ -81,7 +103,7 @@ fn shader_frame_due(
     } else {
         now
     };
-    MonotonicTime(counted_from.0.saturating_add(interval_us))
+    counted_from.after(interval)
 }
 
 /// How long to sleep from `now` until `wake`, in the whole milliseconds the render thread's
@@ -94,13 +116,81 @@ fn shader_frame_sleep(now: MonotonicTime, wake: MonotonicTime) -> Duration {
     )
 }
 
+/// How far apart a frame clock's cycles may begin, and how long ago its latest may have begun,
+/// for it to count as painting on every refresh: a refresh and a half, which a cycle that begins
+/// a little late stays within and a skipped refresh exceeds.
+fn clock_cycle_gap_max_us(refresh: Duration) -> u64 {
+    let refresh_us = duration_us(refresh);
+    refresh_us.saturating_add(refresh_us / 2)
+}
+
+/// Whether a frame clock whose last two cycles began at `previous` and `latest` paints on every
+/// refresh at `now`.
+fn clock_paints_every_refresh(
+    previous: MonotonicTime,
+    latest: MonotonicTime,
+    now: MonotonicTime,
+    refresh: Duration,
+) -> bool {
+    let gap_max_us = clock_cycle_gap_max_us(refresh);
+    latest.0.saturating_sub(previous.0) <= gap_max_us
+        && now.0.saturating_sub(latest.0) <= gap_max_us
+}
+
+/// The start of the cycle a frame drawn at `now` shows in, while the frame clock paints on every
+/// refresh and its latest cycle began at `latest`: the first a whole number of refreshes after
+/// `latest` that begins at or after `now`.
+fn shader_frame_shown_cycle(
+    latest: MonotonicTime,
+    now: MonotonicTime,
+    refresh: Duration,
+) -> MonotonicTime {
+    let refresh_us = duration_us(refresh).max(1);
+    let refreshes = now.0.saturating_sub(latest.0).div_ceil(refresh_us).max(1);
+    MonotonicTime(
+        latest
+            .0
+            .saturating_add(refreshes.saturating_mul(refresh_us)),
+    )
+}
+
+/// Whether a frame drawn just after a cycle that began at `latest`, which shows in the cycle after
+/// it, shows in the cycle nearest `due` or a later one.
+fn shader_frame_due_next_cycle(
+    due: MonotonicTime,
+    latest: MonotonicTime,
+    refresh: Duration,
+) -> bool {
+    let refresh_us = duration_us(refresh);
+    due.0
+        <= latest
+            .0
+            .saturating_add(refresh_us.saturating_add(refresh_us / 2))
+}
+
+/// The starts of the latest two cycles of a surface's frame clock, which the main thread reports
+/// and the render thread paces an animated shader by.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FrameClockTicks {
+    latest: Option<Instant>,
+    previous: Option<Instant>,
+}
+
+impl FrameClockTicks {
+    /// Follows a cycle that began at `started`.
+    pub(crate) fn cycle_started(&mut self, started: Instant) {
+        self.previous = self.latest.replace(started);
+    }
+}
+
 /// When the render thread draws an animated shader's next frame.
 pub(crate) struct ShaderPacing {
     /// The moment [`MonotonicTime`] counts from.
     epoch: Instant,
-    /// When the next capped frame is due.
+    /// When the next frame is due.
     due: Option<MonotonicTime>,
-    /// When the render thread wakes for it.
+    /// When the render thread wakes for it: at the due time while the frame clock is idle, and a
+    /// refresh after it while the clock's cycles decide.
     wake: Option<Instant>,
 }
 
@@ -113,14 +203,38 @@ impl ShaderPacing {
         }
     }
 
+    fn monotonic(&self, at: Instant) -> MonotonicTime {
+        MonotonicTime(duration_us(at.saturating_duration_since(self.epoch)))
+    }
+
+    fn instant(&self, at: MonotonicTime) -> Instant {
+        self.epoch + Duration::from_micros(at.0)
+    }
+
+    /// When the latest cycle in `ticks` began, while they show the frame clock painting on every
+    /// refresh at `now`.
+    fn latest_cycle(
+        &self,
+        ticks: FrameClockTicks,
+        now: MonotonicTime,
+        refresh: Duration,
+    ) -> Option<MonotonicTime> {
+        let (Some(latest), Some(previous)) = (ticks.latest, ticks.previous) else {
+            return None;
+        };
+        let (latest, previous) = (self.monotonic(latest), self.monotonic(previous));
+        clock_paints_every_refresh(previous, latest, now, refresh).then_some(latest)
+    }
+
     /// Follows a frame just drawn at `now`, whatever asked for it: schedules the shader's next
-    /// frame at `rate` on a monitor refreshing at `refresh_millihertz` while `animating`, or
-    /// stops.
+    /// frame at `rate` on a monitor refreshing at `refresh_millihertz`, whose frame clock's
+    /// cycles are `ticks`, while `animating`, or stops.
     pub(crate) fn frame_drawn(
         &mut self,
         animating: bool,
         rate: ShaderFrameRate,
         refresh_millihertz: Option<NonZeroU32>,
+        ticks: FrameClockTicks,
         now: Instant,
     ) {
         if !animating {
@@ -128,15 +242,24 @@ impl ShaderPacing {
             self.wake = None;
             return;
         }
-        let interval = shader_frame_interval(rate, refresh_millihertz)
-            .unwrap_or_else(|| refresh_interval(refresh_millihertz));
-        let monotonic = MonotonicTime(
-            u64::try_from(now.saturating_duration_since(self.epoch).as_micros())
-                .unwrap_or(u64::MAX),
-        );
-        let due = shader_frame_due(self.due, monotonic, interval);
-        self.due = Some(due);
-        self.wake = Some(now + shader_frame_sleep(monotonic, due));
+        let refresh = refresh_interval(refresh_millihertz);
+        let interval = shader_frame_interval(rate, refresh_millihertz).unwrap_or(refresh);
+        let monotonic = self.monotonic(now);
+        if let Some(latest) = self.latest_cycle(ticks, monotonic, refresh) {
+            let due = shader_frame_shown_cycle(latest, monotonic, refresh).after(interval);
+            self.due = Some(due);
+            self.wake = Some(self.instant(due.after(refresh)));
+        } else {
+            let due = shader_frame_due(self.due, monotonic, interval);
+            self.due = Some(due);
+            self.wake = Some(now + shader_frame_sleep(monotonic, due));
+        }
+    }
+
+    /// Whether the render thread hears the frame clock's cycles, which it does while the shader
+    /// animates.
+    pub(crate) const fn follows_cycles(&self) -> bool {
+        self.due.is_some()
     }
 
     /// When the render thread wakes for the next frame, while the shader animates.
@@ -151,6 +274,27 @@ impl ShaderPacing {
             self.wake = None;
         }
         due
+    }
+
+    /// Whether the next frame is due on the cycle after the latest in `ticks`, heard at `now`
+    /// on a monitor refreshing at `refresh_millihertz`; the wake is spent then.
+    pub(crate) fn take_due_next_cycle(
+        &mut self,
+        ticks: FrameClockTicks,
+        refresh_millihertz: Option<NonZeroU32>,
+        now: Instant,
+    ) -> bool {
+        let Some(due) = self.due else {
+            return false;
+        };
+        let refresh = refresh_interval(refresh_millihertz);
+        let due_next_cycle = self
+            .latest_cycle(ticks, self.monotonic(now), refresh)
+            .is_some_and(|latest| shader_frame_due_next_cycle(due, latest, refresh));
+        if due_next_cycle {
+            self.wake = None;
+        }
+        due_next_cycle
     }
 }
 
@@ -392,6 +536,199 @@ mod tests {
         assert_eq!(
             shader_frame_sleep(now, MonotonicTime(999_000)),
             Duration::ZERO
+        );
+    }
+
+    const REFRESH_60_HZ: Duration = Duration::from_micros(16_666);
+    const REFRESH_144_HZ: Duration = Duration::from_micros(6_944);
+
+    #[test]
+    fn the_clock_paints_every_refresh_while_its_cycles_begin_within_a_refresh_and_a_half() {
+        let refresh_us = microseconds(REFRESH_60_HZ);
+        let gap_max_us = refresh_us + refresh_us / 2;
+        let previous = MonotonicTime(1_000_000);
+        for (latest_after_us, now_after_latest_us, paints) in [
+            (refresh_us, 2_000, true),
+            (gap_max_us, 2_000, true),
+            (gap_max_us + 1, 2_000, false),
+            (2 * refresh_us, 2_000, false),
+            (refresh_us, gap_max_us, true),
+            (refresh_us, gap_max_us + 1, false),
+        ] {
+            let latest = MonotonicTime(previous.0 + latest_after_us);
+            let now = MonotonicTime(latest.0 + now_after_latest_us);
+            assert_eq!(
+                clock_paints_every_refresh(previous, latest, now, REFRESH_60_HZ),
+                paints,
+                "latest {latest_after_us} us after the previous, now {now_after_latest_us} us after it"
+            );
+        }
+    }
+
+    #[test]
+    fn a_frame_shows_in_the_first_cycle_that_begins_after_it_was_drawn() {
+        let refresh_us = microseconds(REFRESH_60_HZ);
+        let latest = MonotonicTime(1_000_000);
+        for (now, shown) in [
+            (latest.0 + 3_000, latest.0 + refresh_us),
+            (latest.0 + refresh_us, latest.0 + refresh_us),
+            (latest.0 + refresh_us + 1, latest.0 + 2 * refresh_us),
+            (latest.0 - 10, latest.0 + refresh_us),
+        ] {
+            assert_eq!(
+                shader_frame_shown_cycle(latest, MonotonicTime(now), REFRESH_60_HZ),
+                MonotonicTime(shown),
+                "drawn at {now}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_frame_is_due_on_the_cycle_nearest_its_due_time() {
+        let refresh_us = microseconds(REFRESH_144_HZ);
+        let latest = MonotonicTime(1_000_000);
+        let nearest_last = latest.0 + refresh_us + refresh_us / 2;
+        for (due, drawn_now) in [
+            (nearest_last, true),
+            (nearest_last + 1, false),
+            (latest.0 + refresh_us, true),
+            (latest.0 - refresh_us, true),
+        ] {
+            assert_eq!(
+                shader_frame_due_next_cycle(MonotonicTime(due), latest, REFRESH_144_HZ),
+                drawn_now,
+                "due at {due}"
+            );
+        }
+    }
+
+    /// Runs `pacing` through `cycles` of a frame clock painting every `period_us`, each beginning
+    /// up to a quarter refresh late, with frames drawn just after the cycles the render thread
+    /// hears them due on, and returns the cycles the frames show in.
+    fn cycles_showing_frames(
+        rate: ShaderFrameRate,
+        refresh_millihertz: Option<NonZeroU32>,
+        period_ns: u64,
+        cycles: u64,
+    ) -> Vec<u64> {
+        let refresh_us = microseconds(refresh_interval(refresh_millihertz));
+        let mut pacing = ShaderPacing::new();
+        let start = pacing.epoch + Duration::from_secs(1);
+        let mut ticks = FrameClockTicks::default();
+        let mut shown = Vec::new();
+        for cycle in 0..cycles {
+            let started = start
+                + Duration::from_nanos(cycle * period_ns)
+                + Duration::from_micros(spread(cycle, 1_009, refresh_us / 4));
+            ticks.cycle_started(started);
+            let heard = started + Duration::from_micros(1_000 + spread(cycle, 307, 1_000));
+            let due = cycle == 0 || pacing.take_due_next_cycle(ticks, refresh_millihertz, heard);
+            if due {
+                let drawn = heard + Duration::from_micros(spread(cycle, 2_017, refresh_us / 4));
+                pacing.frame_drawn(true, rate, refresh_millihertz, ticks, drawn);
+                shown.push(cycle + 1);
+            }
+        }
+        shown
+    }
+
+    #[test]
+    fn frames_on_a_clock_painting_every_refresh_lie_a_whole_number_of_refreshes_apart() {
+        for (rate, refresh, period_ns, refreshes_apart) in [
+            (target(60), millihertz(60_000), 16_666_667, 1),
+            // A refresh just off the one the monitor reports does not add up into the spacing.
+            (target(60), millihertz(60_000), 16_683_350, 1),
+            (target(60), millihertz(59_940), 16_666_667, 1),
+            (ShaderFrameRate::Uncapped, millihertz(60_000), 16_666_667, 1),
+            (target(60), millihertz(144_000), 6_944_444, 2),
+            (target(48), millihertz(144_000), 6_944_444, 3),
+            (target(30), millihertz(144_000), 6_944_444, 4),
+        ] {
+            let shown = cycles_showing_frames(rate, refresh, period_ns, 10_000);
+            let spacings: Vec<u64> = shown.windows(2).map(|pair| pair[1] - pair[0]).collect();
+            assert!(
+                spacings
+                    .iter()
+                    .skip(1)
+                    .all(|spacing| *spacing == refreshes_apart),
+                "{rate:?} at {refresh:?}: spacings {:?}",
+                &spacings[..spacings.len().min(20)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_frame_drawn_between_cycles_counts_as_the_shaders() {
+        let refresh = millihertz(144_000);
+        let refresh_us = microseconds(REFRESH_144_HZ);
+        let mut pacing = ShaderPacing::new();
+        let start = pacing.epoch + Duration::from_secs(1);
+        let cycle = |index: u64| start + Duration::from_micros(index * refresh_us);
+        let mut ticks = FrameClockTicks::default();
+        ticks.cycle_started(cycle(0));
+        ticks.cycle_started(cycle(1));
+        let typed = cycle(1) + Duration::from_micros(refresh_us / 3);
+        pacing.frame_drawn(true, target(60), refresh, ticks, typed);
+        ticks.cycle_started(cycle(2));
+        assert!(!pacing.take_due_next_cycle(ticks, refresh, cycle(2) + Duration::from_millis(1)));
+        ticks.cycle_started(cycle(3));
+        assert!(pacing.take_due_next_cycle(ticks, refresh, cycle(3) + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn the_cycles_of_an_idle_clock_leave_the_frames_to_the_timer() {
+        let refresh = millihertz(144_000);
+        let refresh_us = microseconds(REFRESH_144_HZ);
+        let interval = shader_frame_interval(target(60), refresh).unwrap();
+        let mut pacing = ShaderPacing::new();
+        let start = pacing.epoch + Duration::from_secs(1);
+        let mut ticks = FrameClockTicks::default();
+        // The clock paints only the shader's frames, two refreshes apart, each a little after
+        // the frame was drawn.
+        ticks.cycle_started(start);
+        let drawn = start + Duration::from_micros(2 * refresh_us);
+        let painted = drawn + Duration::from_micros(refresh_us / 2 + 500);
+        ticks.cycle_started(painted);
+        pacing.frame_drawn(true, target(60), refresh, ticks, drawn);
+        let drawn_us = microseconds(drawn - pacing.epoch);
+        assert_eq!(
+            pacing.wake(),
+            Some(
+                drawn
+                    + shader_frame_sleep(
+                        MonotonicTime(drawn_us),
+                        MonotonicTime(drawn_us).after(interval)
+                    )
+            )
+        );
+        assert!(!pacing.take_due_next_cycle(ticks, refresh, painted + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn once_the_cycles_stop_the_timer_draws_a_refresh_after_the_due_time() {
+        let refresh = millihertz(60_000);
+        let refresh_us = microseconds(refresh_interval(refresh));
+        let mut pacing = ShaderPacing::new();
+        let start = pacing.epoch + Duration::from_secs(1);
+        let mut ticks = FrameClockTicks::default();
+        ticks.cycle_started(start);
+        ticks.cycle_started(start + Duration::from_micros(refresh_us));
+        let drawn = start + Duration::from_micros(refresh_us + 2_000);
+        pacing.frame_drawn(true, target(60), refresh, ticks, drawn);
+        let shown = start + Duration::from_micros(2 * refresh_us);
+        let backstop = shown + Duration::from_micros(2 * refresh_us);
+        assert_eq!(pacing.wake(), Some(backstop));
+        assert!(!pacing.take_due(shown + Duration::from_micros(2 * refresh_us - 1)));
+        assert!(pacing.take_due(backstop));
+        pacing.frame_drawn(true, target(60), refresh, ticks, backstop);
+        assert_eq!(
+            pacing.wake(),
+            Some(
+                backstop
+                    + Duration::from_millis(
+                        microseconds(refresh_interval(refresh)).div_ceil(1_000)
+                    )
+            )
         );
     }
 

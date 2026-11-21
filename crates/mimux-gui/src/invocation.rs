@@ -493,6 +493,10 @@ pub(crate) struct DevTerminalArguments {
     /// meet `custom-shader-fps`, closes the window, and fails when they miss it.
     #[arg(long)]
     pub pacing_check_seconds: Option<NonZeroU64>,
+    /// Turns a spinner over the terminal's corner during the pacing check, which keeps the
+    /// window's frame clock painting every refresh.
+    #[arg(long, requires = "pacing_check_seconds")]
+    pub pacing_spinner: bool,
     /// The program to run and its arguments, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,

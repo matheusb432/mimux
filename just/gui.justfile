@@ -306,7 +306,7 @@ agents-drag *args:
     echo "$output/drag-end.png"
     echo "$output/drag.webm"
 
-# Run an animated custom shader paced by `custom-shader-fps` in a private headless GNOME Shell at 60 Hz and at 144 Hz, failing when its presented frames miss the rate and spacing its target gives on that refresh; each run's report goes into `.artifacts/shader-pacing/`.
+# Run an animated custom shader paced by `custom-shader-fps` in a private headless GNOME Shell at 60 Hz and at 144 Hz, alone and beside a spinner that keeps the window painting every refresh, failing when its presented terminal frames miss the rate and spacing its target gives on that refresh; each run's report goes into `.artifacts/shader-pacing/`.
 [linux]
 [script('bash')]
 shader-pacing seconds='5':
@@ -326,16 +326,20 @@ shader-pacing seconds='5':
     }
     GLSL
     status=0
-    # Each run is a monitor and the target that draws on every second or third of its refreshes.
-    for run in 1920x1080@60:30 1920x1080@144:48 1920x1080@144:60; do
-      monitor=${run%%:*}
-      cap=${run##*:}
-      name="${monitor//@/-}hz-cap$cap"
+    # Each run is a monitor, the target, which draws on every refresh or every second or third of
+    # them, and whether a spinner turns beside the terminal.
+    runs=(1920x1080@60:30 1920x1080@60:60 1920x1080@144:48 1920x1080@144:60
+      1920x1080@60:60:spinner 1920x1080@144:48:spinner 1920x1080@144:60:spinner)
+    for run in "${runs[@]}"; do
+      IFS=: read -r monitor cap spinner <<<"$run"
+      name="${monitor//@/-}hz-cap$cap${spinner:+-$spinner}"
+      spinner_flag=()
+      [[ -n $spinner ]] && spinner_flag=(--pacing-spinner)
       printf '%s\n' "custom-shader = $work/animated.glsl" "custom-shader-animation = always" \
         "custom-shader-fps = $cap" >"$work/$name.conf"
       if gnome-shell/harness/session.sh --monitor "$monitor" --runtime-max 120 --logs "$output/$name-logs" \
         -- "$gui" dev-terminal --config "$work/$name.conf" --columns 120 --rows 36 \
-        --pacing-check-seconds "{{ seconds }}" -- cat >"$output/$name.log" 2>&1; then
+        --pacing-check-seconds "{{ seconds }}" "${spinner_flag[@]}" -- cat >"$output/$name.log" 2>&1; then
         echo "ok   $name: $(grep ' fps ' "$output/$name.log" || true)"
       else
         status=1

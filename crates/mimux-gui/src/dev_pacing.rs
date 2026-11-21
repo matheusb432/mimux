@@ -1,7 +1,9 @@
 //! `mimux-gui dev-terminal --pacing-check-seconds`: measures how often an animated custom shader
-//! presents frames at its `custom-shader-fps` target, from the window's frame clock timings, and
-//! fails when the presented rate or the refreshes between frames miss the rate the target gives on
-//! the monitor's refresh.
+//! presents frames at its `custom-shader-fps` target, from the window's frame clock timings of the
+//! cycles whose terminal canvas took a new frame, and fails when the presented rate or the
+//! refreshes between frames miss the rate the target gives on the monitor's refresh. With
+//! `--pacing-spinner` a spinner beside the terminal keeps the frame clock painting every refresh,
+//! and only the cycles that showed a new terminal frame count.
 //!
 //! Single frames land a refresh early or late in a headless compositor, so the check holds the
 //! mean rate and the median spacing, and reports the share of spacings on the cadence without
@@ -9,15 +11,24 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::BTreeSet,
     num::{NonZeroU32, NonZeroU64},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use gtk4::{gdk, glib, prelude::*};
 use mimux_models::ghostty::config::ShaderFrameRate;
 
-use crate::shader_animation::shader_frame_interval;
+use crate::{
+    frame_probe::{FrameProbe, RenderStage, SnapshotStage},
+    shader_animation::shader_frame_interval,
+    terminal_canvas::TerminalCanvas,
+};
 
 /// Lets the window settle, its shader compile, and the clock's refresh estimate form.
 const SETTLE_DURATION: Duration = Duration::from_secs(1);
@@ -138,18 +149,20 @@ fn refreshes_in(interval_us: u64, refresh_us: u64) -> u64 {
     (interval_us + refresh_us / 2) / refresh_us.max(1)
 }
 
-/// Measures the window's presentations for `duration` once it settled, prints the report, records
-/// the verdict, and closes the window.
+/// Measures the presentations of the window's frames that showed a new frame of `canvas` for
+/// `duration` once it settled, prints the report, records the verdict, and closes the window.
 pub(crate) fn check(
     window: &gtk4::ApplicationWindow,
+    canvas: &TerminalCanvas,
     rate: ShaderFrameRate,
     duration: PacingCheckDuration,
     verdict: &PacingVerdict,
 ) {
     let verdict = verdict.clone();
     let window = window.downgrade();
+    let canvas = canvas.downgrade();
     glib::timeout_add_local_once(SETTLE_DURATION, move || {
-        let Some(window) = window.upgrade() else {
+        let (Some(window), Some(canvas)) = (window.upgrade(), canvas.upgrade()) else {
             return;
         };
         let Some(clock) = window.frame_clock() else {
@@ -158,23 +171,32 @@ pub(crate) fn check(
             window.close();
             return;
         };
-        let presentations = Rc::new(RefCell::new(Vec::new()));
-        let next_counter = Rc::new(Cell::new(clock.frame_counter() + 1));
+        let taken = Arc::new(AtomicBool::new(false));
+        canvas.set_frame_probe(Some(Arc::new(TakenFrameProbe(Arc::clone(&taken)))));
+        let recorder = Rc::new(RefCell::new(PresentationRecorder::new(
+            clock.frame_counter() + 1,
+        )));
         let handler = clock.connect_after_paint(glib::clone!(
             #[strong]
-            presentations,
-            move |clock| record_presentations(clock, &next_counter, &presentations)
+            recorder,
+            move |clock| {
+                recorder
+                    .borrow_mut()
+                    .cycle_ended(clock, taken.swap(false, Ordering::Relaxed));
+            }
         ));
         glib::timeout_add_local_once(duration.as_duration(), move || {
             clock.disconnect(handler);
-            let report = PacingReport::from_presentations(&presentations.borrow(), rate);
+            canvas.set_frame_probe(None);
+            let presentations = &recorder.borrow().presentations;
+            let report = PacingReport::from_presentations(presentations, rate);
             if let Some(report) = &report {
                 println!("{}", report.summary());
             } else {
                 println!(
-                    "the pacing check saw {} presented frames and no refresh estimate, or an \
-                     uncapped rate",
-                    presentations.borrow().len()
+                    "the pacing check saw {} presented terminal frames and no refresh estimate, \
+                     or an uncapped rate",
+                    presentations.len()
                 );
             }
             verdict.set(Some(report.as_ref().is_some_and(PacingReport::passes)));
@@ -183,36 +205,69 @@ pub(crate) fn check(
     });
 }
 
-/// Reads the timings of every frame since the last one read that the clock has completed.
-fn record_presentations(
-    clock: &gdk::FrameClock,
-    next_counter: &Cell<i64>,
-    presentations: &RefCell<Vec<Presentation>>,
-) {
-    let mut counter = next_counter.get().max(clock.history_start());
-    while counter <= clock.frame_counter() {
-        let Some(timings) = clock
-            .timings(counter)
-            .filter(gdk::FrameTimings::is_complete)
-        else {
-            break;
-        };
-        let presentation = (
-            u64::try_from(timings.presentation_time()),
-            u64::try_from(timings.refresh_interval()),
-        );
-        let mut presentations = presentations.borrow_mut();
-        if let (Ok(time_us @ 1..), Ok(refresh_us)) = presentation
-            && presentations.len() < PRESENTATIONS_MAX
-        {
-            presentations.push(Presentation {
-                time_us,
-                refresh_us,
-            });
+/// Hears whether the canvas's snapshot took a new terminal frame.
+struct TakenFrameProbe(Arc<AtomicBool>);
+
+impl FrameProbe for TakenFrameProbe {
+    fn render_stage_ended(&self, _gl: &glow::Context, _stage: RenderStage) {}
+
+    fn snapshot_stage_ended(&self, stage: SnapshotStage) {
+        if stage == SnapshotStage::Built {
+            self.0.store(true, Ordering::Relaxed);
         }
-        counter += 1;
     }
-    next_counter.set(counter);
+}
+
+/// The presentations of the frame clock's cycles that showed a new terminal frame.
+struct PresentationRecorder {
+    /// The first cycle whose timings are still to read.
+    next_counter: i64,
+    /// The cycles that showed a new terminal frame and whose timings are still to read.
+    terminal_cycles: BTreeSet<i64>,
+    presentations: Vec<Presentation>,
+}
+
+impl PresentationRecorder {
+    const fn new(first_counter: i64) -> Self {
+        Self {
+            next_counter: first_counter,
+            terminal_cycles: BTreeSet::new(),
+            presentations: Vec::new(),
+        }
+    }
+
+    /// Notes whether the cycle that just ended `showed_terminal_frame`, and reads the timings of
+    /// every cycle since the last one read that the clock has completed.
+    fn cycle_ended(&mut self, clock: &gdk::FrameClock, showed_terminal_frame: bool) {
+        if showed_terminal_frame && self.presentations.len() < PRESENTATIONS_MAX {
+            self.terminal_cycles.insert(clock.frame_counter());
+        }
+        let mut counter = self.next_counter.max(clock.history_start());
+        while counter <= clock.frame_counter() {
+            let Some(timings) = clock
+                .timings(counter)
+                .filter(gdk::FrameTimings::is_complete)
+            else {
+                break;
+            };
+            let presentation = (
+                u64::try_from(timings.presentation_time()),
+                u64::try_from(timings.refresh_interval()),
+            );
+            if self.terminal_cycles.remove(&counter)
+                && let (Ok(time_us @ 1..), Ok(refresh_us)) = presentation
+                && self.presentations.len() < PRESENTATIONS_MAX
+            {
+                self.presentations.push(Presentation {
+                    time_us,
+                    refresh_us,
+                });
+            }
+            counter += 1;
+        }
+        self.next_counter = counter;
+        self.terminal_cycles = self.terminal_cycles.split_off(&self.next_counter);
+    }
 }
 
 #[cfg(test)]

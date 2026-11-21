@@ -583,7 +583,8 @@ impl<Id: Copy + Eq + Hash + Send + Sync + 'static> SurfaceShared<Id> {
     }
 
     /// Follows how long each of the canvas's frame clock cycles works besides taking frames, which
-    /// bounds how long a snapshot can wait for a frame without the cycle overrunning the refresh.
+    /// bounds how long a snapshot can wait for a frame without the cycle overrunning the refresh,
+    /// and tells the render thread when each cycle began, which paces an animated shader.
     fn watch_cycles(self: &Rc<Self>, canvas: &TerminalCanvas) {
         let Some(clock) = canvas.frame_clock() else {
             return;
@@ -606,6 +607,7 @@ impl<Id: Copy + Eq + Hash + Send + Sync + 'static> SurfaceShared<Id> {
             let mut work = self.cycle_work.get();
             work.cycle_ended(started.elapsed().saturating_sub(taking));
             self.cycle_work.set(work);
+            self.link.frame_clock_cycled(started);
         }
     }
 

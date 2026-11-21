@@ -13,10 +13,11 @@
 //! The main thread tells the thread what to draw through a [`RenderView`] it edits in place, and
 //! the thread takes the newest view each time it wakes. It wakes on the view changing, on the
 //! shown tab's terminal publishing a frame, on the main thread taking a frame, on the cursor's
-//! blink, on an animated custom shader's [next frame](crate::shader_animation), and on the shader
-//! workshop's answers. Each wake that changed what a frame shows draws while the canvas shows,
-//! [waits for the GPU](gpu_wait) to finish, puts the frame in the [single slot](exchange) the main
-//! thread takes it from, and wakes the main thread to draw the canvas. The thread keeps at most
+//! blink, on an animated custom shader's [next frame](crate::shader_animation), on the canvas's
+//! frame clock cycles while such a shader animates, and on the shader workshop's answers. Each
+//! wake that changed what a frame shows draws while the canvas shows, [waits for the
+//! GPU](gpu_wait) to finish, puts the frame in the [single slot](exchange) the main thread takes it
+//! from, and wakes the main thread to draw the canvas. The thread keeps at most
 //! one finished frame ahead of the main thread: while the slot holds a frame the main thread has
 //! not taken, it holds its changes back, and once the main thread takes that frame it draws the
 //! newest state at once. A change of geometry draws at once, replacing an untaken frame of an
@@ -74,7 +75,7 @@ use self::{
 };
 use crate::{
     frame_probe::{self, RenderStage},
-    shader_animation::{CursorHops, ShaderPacing},
+    shader_animation::{CursorHops, FrameClockTicks, ShaderPacing},
 };
 
 /// Bounds the wait for a render thread to free its GPU objects and end.
@@ -90,6 +91,8 @@ pub(crate) struct RenderLink<Id> {
     status: Mutex<RenderStatus>,
     /// Wakes the main thread once a frame or a failure arrived.
     main_wake: watch::Sender<()>,
+    /// The canvas's frame clock cycles, which pace an animated shader.
+    clock_ticks: watch::Sender<FrameClockTicks>,
 }
 
 struct Inbox<Id> {
@@ -107,6 +110,7 @@ impl<Id: Copy> RenderLink<Id> {
             font: FontMetrics::default(),
             status: Mutex::default(),
             main_wake: watch::Sender::new(()),
+            clock_ticks: watch::Sender::new(FrameClockTicks::default()),
         })
     }
 
@@ -169,6 +173,13 @@ impl<Id: Copy> RenderLink<Id> {
     /// Changes each time a frame or a failure arrives for the main thread.
     pub(crate) fn main_wakes(&self) -> watch::Receiver<()> {
         self.main_wake.subscribe()
+    }
+
+    /// Tells the render thread that a cycle of the canvas's frame clock began at `started` and
+    /// ended.
+    pub(crate) fn frame_clock_cycled(&self, started: Instant) {
+        self.clock_ticks
+            .send_modify(|ticks| ticks.cycle_started(started));
     }
 
     fn report_failure(&self, failure: String) {
@@ -319,6 +330,8 @@ enum Wake {
     FramePublished(bool),
     /// The main thread took the frame the thread held a draw back for.
     FrameTaken,
+    /// A cycle of the canvas's frame clock ended, while an animated shader follows them.
+    ClockCycled,
     Timer,
     WorkshopAnswered,
 }
@@ -336,6 +349,7 @@ struct SurfaceRenderer<Id> {
     hops: CursorHops,
     /// The shown tab and its terminal's frame updates.
     updates: Option<(Id, watch::Receiver<()>)>,
+    clock_ticks: watch::Receiver<FrameClockTicks>,
     /// Whether something changed what a frame shows since the last one drawn.
     dirty: bool,
     /// The geometry of the last frame published.
@@ -363,6 +377,7 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
         blink.set_focused(view.focused, now);
         let mut hops = CursorHops::default();
         hops.set_hopping(view.cursor_motion.is_some(), now);
+        let clock_ticks = link.clock_ticks.subscribe();
         let mut renderer = Self {
             link,
             view,
@@ -373,6 +388,7 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
             shader: ShaderPacing::new(),
             hops,
             updates,
+            clock_ticks,
             dirty: true,
             drawn_generation: GeometryGeneration::default(),
             drawing_said: false,
@@ -438,7 +454,7 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
                 }
                 Wake::FramePublished(false) => self.updates = None,
                 Wake::WorkshopAnswered => self.dirty = true,
-                Wake::Asked | Wake::FrameTaken | Wake::Timer => {}
+                Wake::Asked | Wake::FrameTaken | Wake::ClockCycled | Wake::Timer => {}
             }
             if stop.requested() {
                 return;
@@ -447,6 +463,12 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
             if self.view.visible {
                 self.dirty |= self.blink.advance(now);
                 self.dirty |= self.shader.take_due(now);
+                self.dirty |= matches!(wake, Wake::ClockCycled)
+                    && self.shader.take_due_next_cycle(
+                        *self.clock_ticks.borrow(),
+                        self.view.refresh_millihertz,
+                        now,
+                    );
                 self.dirty |= self.hops.take_due(now);
             }
             if self.dirty && self.can_draw() {
@@ -459,9 +481,11 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
     async fn wait(&mut self, stop: &StopSignal) -> Wake {
         let timer = self.next_timer();
         let awaiting = self.drawing.links().awaiting();
+        let follows_cycles = self.view.visible && self.shader.follows_cycles();
         let Self {
             link,
             updates,
+            clock_ticks,
             drawing,
             ..
         } = self;
@@ -470,6 +494,7 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
             () = link.wake.notified() => Wake::Asked,
             () = link.frames.taken() => Wake::FrameTaken,
             published = next_update(updates) => Wake::FramePublished(published),
+            Ok(()) = clock_ticks.changed(), if follows_cycles => Wake::ClockCycled,
             () = sleep_until(timer) => Wake::Timer,
             () = drawing.links().hear_answer(), if awaiting => Wake::WorkshopAnswered,
         }
@@ -588,6 +613,7 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
             self.drawing.shader_animates(&self.view),
             self.view.config.ghostty.custom_shader_fps,
             self.view.refresh_millihertz,
+            *self.clock_ticks.borrow(),
             now,
         );
         frame_probe::mark_render(probe, target.gl(), RenderStage::Rendered);
