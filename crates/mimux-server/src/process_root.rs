@@ -56,9 +56,11 @@ pub async fn run() -> anyhow::Result<()> {
                 &std::env::current_dir()?,
                 cfg!(debug_assertions),
             );
+            let git_settings = git_settings(cli.serve.hermetic, data_root.as_path());
             crate::data::run(
                 command,
                 &mimux_infra::db::database_path_in(data_root.as_path()),
+                git_settings.path().as_deref(),
             )
             .await
         }
@@ -517,6 +519,20 @@ pub(crate) struct ModuleRoutes {
     pub(crate) tasks: Option<tonic::service::Routes>,
 }
 
+/// gtl's `config.toml`, which a hermetic server keeps beside the git module's data.
+fn git_settings(
+    hermetic: bool,
+    application_data_root: &std::path::Path,
+) -> gtl_server::GitSettings {
+    if hermetic {
+        let data_root =
+            crate::git_module::GitDataRoot::from_environment(hermetic, application_data_root);
+        gtl_server::GitSettings::File(data_root.as_path().join("config.toml"))
+    } else {
+        gtl_server::GitSettings::User
+    }
+}
+
 /// Starts the git module beside the application; the application serves on without it when it
 /// cannot start, such as while a legacy gtl-server still holds gtl's socket.
 async fn start_git_module(
@@ -530,11 +546,7 @@ async fn start_git_module(
 ) -> Option<crate::git_module::GitModuleHost> {
     let data_root =
         crate::git_module::GitDataRoot::from_environment(hermetic, application_data_root);
-    let settings = if hermetic {
-        gtl_server::GitSettings::File(data_root.as_path().join("config.toml"))
-    } else {
-        gtl_server::GitSettings::User
-    };
+    let settings = git_settings(hermetic, application_data_root);
     let catalogue = crate::git_module::CoreProjectCatalogue::start(state);
     let host = crate::git_module::GitModuleHost::start(
         database_path,

@@ -72,6 +72,33 @@ impl TaskSearchRanker for ConfiguredTaskSearchRanker {
         if candidates.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
+        let result = self
+            .rank_within_bounds(backend, query, candidates, limit)
+            .await;
+        if let Err(error) = &result {
+            let provider = match backend {
+                TaskSearchBackend::Claude { .. } => "claude",
+                TaskSearchBackend::OpenAiDecisions { .. } => "openai-decisions",
+            };
+            tracing::warn!(
+                provider,
+                candidates = candidates.len(),
+                %error,
+                "semantic task search fell back to local ranking"
+            );
+        }
+        result
+    }
+}
+
+impl ConfiguredTaskSearchRanker {
+    async fn rank_within_bounds(
+        &self,
+        backend: &TaskSearchBackend,
+        query: &str,
+        candidates: &[(&str, &str)],
+        limit: usize,
+    ) -> Result<Vec<String>, RankError> {
         let _permit = self.permits.try_acquire().map_err(|_| RankError::Busy)?;
         tokio::time::timeout(RANK_TIMEOUT, async {
             match backend {
@@ -94,8 +121,37 @@ impl TaskSearchRanker for ConfiguredTaskSearchRanker {
 mod tests {
     use super::*;
 
+    /// Collects formatted events from the current thread's subscriber.
+    #[derive(Clone, Default)]
+    struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl LogBuffer {
+        fn take(&self) -> String {
+            String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap())).unwrap()
+        }
+    }
+
     #[tokio::test]
-    async fn empty_searches_skip_credentials_and_busy_rankers_fall_back_immediately() {
+    async fn empty_searches_skip_credentials_and_fallbacks_log_their_reason() {
+        let logs = LogBuffer::default();
+        let writer = logs.clone();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
         let directory = tempfile::tempdir().unwrap();
         let backend = TaskSearchBackend::OpenAiDecisions {
             api_key_file: directory
@@ -111,6 +167,22 @@ mod tests {
             ranker.rank(&backend, "query", &[], 5).await.unwrap(),
             Vec::<String>::new()
         );
+        assert_eq!(logs.take(), "");
+        assert!(matches!(
+            ranker
+                .rank(&backend, "query", &[("SYN-0001", "task")], 5)
+                .await,
+            Err(RankError::ApiKeyRead(_))
+        ));
+        let logged = logs.take();
+        assert!(
+            logged.contains("WARN")
+                && logged.contains("semantic task search fell back to local ranking")
+                && logged.contains("provider=\"openai-decisions\"")
+                && logged.contains("candidates=1")
+                && logged.contains("could not read the OpenAI API key file"),
+            "{logged}"
+        );
         let _permits = ranker.permits.acquire_many(4).await.unwrap();
         assert!(matches!(
             ranker
@@ -118,6 +190,11 @@ mod tests {
                 .await,
             Err(RankError::Busy)
         ));
+        let logged = logs.take();
+        assert!(
+            logged.contains("four semantic task searches are already in progress"),
+            "{logged}"
+        );
     }
 
     #[tokio::test]
@@ -155,8 +232,17 @@ mod tests {
                 "SYN-0004".to_owned(),
                 "Show agent execution history".to_owned(),
             ),
+            (
+                "SYN-0005".to_owned(),
+                "notes: sort old travel photo album".to_owned(),
+            ),
+            ("SYN-0006".to_owned(), "docs: write setup guide".to_owned()),
+            (
+                "SYN-0007".to_owned(),
+                "alternative launcher with cli".to_owned(),
+            ),
         ];
-        candidates.extend((5..=400).map(|number| {
+        candidates.extend((8..=400).map(|number| {
             (
                 format!("SYN-{number:04}"),
                 format!("Align table columns in billing report {number}"),
@@ -186,6 +272,10 @@ mod tests {
             ),
             ("change terminal hotkeys", Some("SYN-0003")),
             ("bake a lemon cake", None),
+            ("Infallible", None),
+            ("DropGuard", None),
+            ("scopeguard", None),
+            ("freezedetect", None),
         ] {
             let started = std::time::Instant::now();
             let result = ranker.rank(backend, query, &offered[..32], 5).await;

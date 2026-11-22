@@ -20,6 +20,8 @@ const SNAPSHOT_FORMAT_VERSION: u32 = 1;
 const SNAPSHOT_APPLICATION: &str = "mimux";
 const SNAPSHOT_MANIFEST_FILE_NAME: &str = "manifest.json";
 const SNAPSHOT_DATABASE_FILE_NAME: &str = "mimux.db";
+/// gtl's `config.toml`, the git module's user settings, which hold no machine-local keys.
+const SNAPSHOT_GIT_SETTINGS_FILE_NAME: &str = "git-settings.toml";
 const STAGED_DATABASE_SUFFIX: &str = ".import";
 
 #[derive(Subcommand, Debug)]
@@ -74,15 +76,27 @@ impl DataSnapshotManifest {
     }
 }
 
-pub(crate) async fn run(command: DataCommand, database: &Path) -> anyhow::Result<()> {
+/// Runs `command` on `database`, carrying the git module's settings at `git_settings`, when it
+/// resolves, with the database.
+pub(crate) async fn run(
+    command: DataCommand,
+    database: &Path,
+    git_settings: Option<&Path>,
+) -> anyhow::Result<()> {
     match command {
-        DataCommand::Export { to } => export(database, &to).await,
-        DataCommand::StageImport { from, force } => stage_import(database, &from, force).await,
-        DataCommand::FinishImport => finish_import(database),
+        DataCommand::Export { to } => export(database, git_settings, &to).await,
+        DataCommand::StageImport { from, force } => {
+            stage_import(database, git_settings, &from, force).await
+        }
+        DataCommand::FinishImport => finish_import(database, git_settings),
     }
 }
 
-async fn export(database: &Path, snapshot_directory: &Path) -> anyhow::Result<()> {
+async fn export(
+    database: &Path,
+    git_settings: Option<&Path>,
+    snapshot_directory: &Path,
+) -> anyhow::Result<()> {
     fs::create_dir(snapshot_directory).with_context(|| {
         format!(
             "creating snapshot directory {}",
@@ -93,6 +107,13 @@ async fn export(database: &Path, snapshot_directory: &Path) -> anyhow::Result<()
         let _ = fs::remove_dir_all(directory);
     });
     let schema_version = write_snapshot(database, snapshot_directory).await?;
+    if let Some(git_settings) = git_settings {
+        copy_file_if_present(
+            git_settings,
+            &snapshot_directory.join(SNAPSHOT_GIT_SETTINGS_FILE_NAME),
+        )
+        .context("exporting gtl's settings")?;
+    }
     DropGuard::dismiss(partial_snapshot);
     eprintln!(
         "exported Mimux data at schema version {schema_version} to {}",
@@ -119,6 +140,7 @@ async fn write_snapshot(database: &Path, snapshot_directory: &Path) -> anyhow::R
 
 async fn stage_import(
     database: &Path,
+    git_settings: Option<&Path>,
     snapshot_directory: &Path,
     force: bool,
 ) -> anyhow::Result<()> {
@@ -135,12 +157,15 @@ async fn stage_import(
         )
     })?;
 
-    let staged = staged_database_path(database);
+    let staged = staged_path(database);
     remove_file_if_present(&staged)?;
     let partial_stage = DropGuard::new(&staged, |path| {
         let _ = fs::remove_file(path);
     });
     let staged_snapshot = stage_snapshot(snapshot_directory, &staged, database, replaced).await?;
+    if let Some(git_settings) = git_settings {
+        stage_git_settings(snapshot_directory, git_settings)?;
+    }
     DropGuard::dismiss(partial_stage);
     eprintln!(
         "staged Mimux data from {} and migrated schema version {} to {}",
@@ -208,20 +233,59 @@ async fn stage_snapshot(
     Ok(staged_snapshot)
 }
 
-fn finish_import(database: &Path) -> anyhow::Result<()> {
-    let staged = staged_database_path(database);
+/// Stages the snapshot's gtl settings beside this machine's, which a snapshot without them
+/// leaves as they are.
+fn stage_git_settings(snapshot_directory: &Path, git_settings: &Path) -> anyhow::Result<()> {
+    let staged = staged_path(git_settings);
+    remove_file_if_present(&staged)?;
+    let source = snapshot_directory.join(SNAPSHOT_GIT_SETTINGS_FILE_NAME);
+    if !source.is_file() {
+        return Ok(());
+    }
+    if let Some(parent) = git_settings
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("creating gtl's settings directory {}", parent.display()))?;
+    }
+    fs::copy(&source, &staged)
+        .with_context(|| format!("staging gtl's settings at {}", staged.display()))?;
+    Ok(())
+}
+
+fn finish_import(database: &Path, git_settings: Option<&Path>) -> anyhow::Result<()> {
+    let staged = staged_path(database);
     ensure!(
         staged.is_file(),
         "no staged Mimux import at {}",
         staged.display()
     );
-    snapshot::replace_database_file(&staged, database)
+    snapshot::replace_database_file(&staged, database)?;
+    let Some(git_settings) = git_settings else {
+        return Ok(());
+    };
+    let staged_settings = staged_path(git_settings);
+    if staged_settings.is_file() {
+        fs::rename(&staged_settings, git_settings)
+            .with_context(|| format!("replacing gtl's settings at {}", git_settings.display()))?;
+    }
+    Ok(())
 }
 
-fn staged_database_path(database: &Path) -> PathBuf {
-    let mut path = database.as_os_str().to_os_string();
+/// The path an import stages `destination`'s replacement at until it finishes.
+fn staged_path(destination: &Path) -> PathBuf {
+    let mut path = destination.as_os_str().to_os_string();
     path.push(STAGED_DATABASE_SUFFIX);
     path.into()
+}
+
+fn copy_file_if_present(source: &Path, destination: &Path) -> anyhow::Result<()> {
+    match fs::copy(source, destination) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("copying {}", source.display())),
+    }
 }
 
 fn remove_file_if_present(path: &Path) -> anyhow::Result<()> {
@@ -263,7 +327,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let source = database(&directory.path().join("source")).await;
         let snapshot_directory = directory.path().join("snapshot");
-        export(&source, &snapshot_directory).await.unwrap();
+        export(&source, None, &snapshot_directory).await.unwrap();
         let target = database(&directory.path().join("target")).await;
         let pool = mimux_infra::db::build_runtime_pool(&target).await.unwrap();
         sqlx::query(
@@ -274,7 +338,7 @@ mod tests {
         .unwrap();
         pool.close().await;
 
-        let refused = stage_import(&target, &snapshot_directory, false)
+        let refused = stage_import(&target, None, &snapshot_directory, false)
             .await
             .unwrap_err()
             .to_string();
@@ -282,13 +346,56 @@ mod tests {
             refused.contains("gus") && refused.contains("--force"),
             "{refused}"
         );
-        assert!(!staged_database_path(&target).exists());
+        assert!(!staged_path(&target).exists());
 
-        stage_import(&target, &snapshot_directory, true)
+        stage_import(&target, None, &snapshot_directory, true)
             .await
             .unwrap();
-        let staged = layout_shared_ids(&staged_database_path(&target)).await;
+        let staged = layout_shared_ids(&staged_path(&target)).await;
         assert_ne!(layout_shared_ids(&source).await, staged);
         assert_eq!(layout_shared_ids(&target).await, staged);
+    }
+
+    #[tokio::test]
+    async fn gtl_settings_replace_the_receiving_machines_only_when_the_snapshot_carries_them() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let source = database(&root.join("source")).await;
+        let source_settings = root.join("source-config/git-tools/config.toml");
+        fs::create_dir_all(source_settings.parent().unwrap()).unwrap();
+        fs::write(&source_settings, "[tui_push]\nconfirm = false\n").unwrap();
+        let target = database(&root.join("target")).await;
+        let target_settings = root.join("target-config/git-tools/config.toml");
+
+        let snapshot_directory = root.join("snapshot");
+        export(&source, Some(&source_settings), &snapshot_directory)
+            .await
+            .unwrap();
+        stage_import(&target, Some(&target_settings), &snapshot_directory, false)
+            .await
+            .unwrap();
+        assert!(!target_settings.exists(), "staging replaced the settings");
+        finish_import(&target, Some(&target_settings)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&target_settings).unwrap(),
+            "[tui_push]\nconfirm = false\n"
+        );
+        assert!(!staged_path(&target_settings).exists());
+
+        let bare_snapshot = root.join("bare-snapshot");
+        export(&source, Some(&root.join("missing.toml")), &bare_snapshot)
+            .await
+            .unwrap();
+        assert!(!bare_snapshot.join(SNAPSHOT_GIT_SETTINGS_FILE_NAME).exists());
+        fs::write(staged_path(&target_settings), "stale").unwrap();
+        stage_import(&target, Some(&target_settings), &bare_snapshot, false)
+            .await
+            .unwrap();
+        finish_import(&target, Some(&target_settings)).unwrap();
+        assert_eq!(
+            fs::read_to_string(&target_settings).unwrap(),
+            "[tui_push]\nconfirm = false\n"
+        );
+        assert!(!staged_path(&target_settings).exists());
     }
 }

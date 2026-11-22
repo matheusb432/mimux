@@ -32,6 +32,8 @@ fn query_uses_live_decisions_through_the_cli_and_resident_server() {
         ),
         ("SYN-0002", vec!["SYN-0002"]),
         ("bake a lemon cake", Vec::new()),
+        ("Infallible", Vec::new()),
+        ("DropGuard", Vec::new()),
     ] {
         let started = std::time::Instant::now();
         let results = fixture
@@ -531,7 +533,7 @@ fn query_searches_beyond_the_first_page_and_list_cap() {
         .unwrap();
         let query = ["task", "query", "unique", "-p", "FOO", "--long=json"];
         let ranked = fixture.database.command_args(&query).success_stdout();
-        assert_eq!(query_ids(&ranked), ["FOO-0007", "FOO-0001"]);
+        assert_eq!(query_ids(&ranked), ["FOO-0001", "FOO-0007"]);
         let offered = std::fs::read_to_string(&log).unwrap();
         assert!(offered.contains("FOO-0001 unique rank winner\n"));
         assert!(offered.contains("FOO-0007 sample 7\n"));
@@ -992,7 +994,7 @@ fn query_ranks_title_matches_then_newer_tasks_and_lets_a_configured_model_choose
     )
     .unwrap();
     let ranked = fixture.database.command_args(&query).success_stdout();
-    assert_eq!(query_ids(&ranked), ["FOO-0004", "FOO-0002", "FOO-0003"]);
+    assert_eq!(query_ids(&ranked), ["FOO-0002", "FOO-0003", "FOO-0004"]);
     let request = std::fs::read_to_string(&log).unwrap();
     assert!(
         request.starts_with("Query: session\nLimit: 4\nFOO-0003 Session warnings\n"),

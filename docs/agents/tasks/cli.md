@@ -115,8 +115,9 @@ The resident server offers IDs and titles for up to 400 tasks in scope, with loc
 Providers can select related tasks without the query words.
 Semantic matches supplement local matches in IDs and titles; a provider cannot remove a heading match.
 Body-only matches still require semantic relevance.
-Active tasks rank before backlog tasks, then completed and cancelled tasks.
-Provider relevance orders each status tier, followed by retained heading matches in local order.
+Heading matches rank before tasks only the provider selected, so provider selections cannot push a heading match past the limit.
+Within each of those two groups, active tasks rank before backlog tasks, then completed and cancelled tasks.
+Provider relevance orders each status tier, followed by heading matches the provider left out, in local order.
 The result limit applies after this merge and ordering; hidden-result counts include qualifying matches beyond it.
 Provider failures preserve local matches with the same status preference.
 Field-specific searches retain their local text ordering.
@@ -124,14 +125,17 @@ An exact task ID, ignoring ASCII case and surrounding whitespace, uses local ran
 
 Claude runs through `claude -p` with thinking disabled, no tools, MCP servers, settings files, or CLAUDE.md, and `crates/pwf-infra/src/task_search_ranker.md` as its whole system prompt.
 OpenAI Decisions sends one HTTP request with a relevance-score question per candidate, using a shared query and four levels from unrelated to exact match.
-Scores of at least 1.5 on the 0–3 scale qualify, ranked highest first; local candidate order breaks ties.
-Short queries name a topic, so tasks substantially about that topic qualify without requiring a specific requested action.
+A task qualifies when the answer's level probabilities make it more likely directly relevant or an exact match than unrelated or loosely related.
+The answer's score, the probability-weighted mean level, cannot decide this: an uncertain answer, spread evenly over the levels or split between unrelated and exact match, averages the middle of the scale.
+Qualifying tasks rank by that score, highest first; local candidate order breaks ties.
+Short queries name a topic, so tasks substantially about that topic qualify without requiring a specific requested action; a query naming something a task neither mentions nor clearly concerns makes it unrelated.
 The resident server reuses its HTTP client.
 A valid Decisions answer with no qualifying tasks adds no semantic matches; retained heading matches can still produce results.
 
 Provider errors, missing credentials, invalid or incomplete answers, and a 15-second deadline fall back to local ranking.
 Empty Claude output also falls back.
 At most four semantic searches run concurrently; excess requests use local ranking immediately.
+The server logs each fallback as a warning with the provider and its reason.
 `--on:title` and `--on:body` always use the server's text ranking.
 
 `--on:title` searches only titles, and `--on:body` searches only bodies.

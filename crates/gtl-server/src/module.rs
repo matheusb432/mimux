@@ -42,6 +42,17 @@ pub enum GitSettings {
 }
 
 impl GitSettings {
+    /// The settings file, unless gtl's usual one cannot be resolved for lack of a home directory.
+    #[must_use]
+    pub fn path(&self) -> Option<PathBuf> {
+        match self {
+            Self::User => TomlSettingsStore::from_environment()
+                .path()
+                .map(Path::to_path_buf),
+            Self::File(path) => Some(path.clone()),
+        }
+    }
+
     fn store(self) -> TomlSettingsStore {
         match self {
             Self::User => TomlSettingsStore::from_environment(),

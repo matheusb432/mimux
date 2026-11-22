@@ -274,9 +274,16 @@ async fn rerank(
     } else {
         false
     };
+    // Heading matches lead, so provider-only picks cannot push them past the limit. Within each
+    // of the two groups and each status tier, the provider's picks keep its order ahead of the
+    // heading matches it left out.
     candidates.sort_by_key(|candidate| {
         let status = candidate.value.1.summary.status;
-        (status.is_closed(), status != TaskStatus::Active)
+        (
+            semantic && !candidate.heading_matched,
+            status.is_closed(),
+            status != TaskStatus::Active,
+        )
     });
     semantic
 }

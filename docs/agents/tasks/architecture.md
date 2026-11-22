@@ -124,7 +124,7 @@ Grouping proposals cross the `TaskGroupingAdvisor` port; `pwf-infra::task_groupi
 Task text queries execute through `task::search_tasks` on the server.
 `pwf-search` prepares and ranks text without client, persistence, runtime, or subprocess dependencies.
 Each search document prepares its ID, title, and body once as sections of one joined text; field and heading queries target section ranges instead of separately prepared copies.
-The application owns scope, settings, limits, optional semantic ranking, heading-match retention, active-first ordering, fallback, and selected-result projection; infrastructure implements `TaskSearchReader` and `TaskSearchRanker`.
+The application owns scope, settings, limits, optional semantic ranking, heading-match retention and precedence, active-first ordering, fallback, and selected-result projection; infrastructure implements `TaskSearchReader` and `TaskSearchRanker`.
 The configured ranker selects a Claude subprocess or a pooled OpenAI Decisions HTTP client; provider payloads, credentials, response bounds, and relevance-score decoding stay in infrastructure.
 CLI and MCP frontends call `SearchTasks` and render its results; they must not depend on the search engine or text matcher.
 The server's existing task-file worker prepares search text on project discovery and refreshes retained text after watched changes; synchronous metadata reconciliation preserves immediate query visibility without waiting for its debounce.
