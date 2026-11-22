@@ -5,7 +5,8 @@
 //! the row's padding, so rows keep their height and the icon its place beside the first line.
 //! Around the ring, small marks of the agent's maker circle the icon, one for each running subagent
 //! up to five and the count at the icon's corner past them; they turn while the icon shows, at a
-//! [gentle rate](ORBIT_FRAME_INTERVAL), and hold still where GNOME turns animations off.
+//! [gentle rate](super::subagent_mark::ORBIT_FRAME_INTERVAL) on [one clock](super::orbit_clock),
+//! and hold still where GNOME turns animations off.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -14,7 +15,7 @@ use mimux_models::{ProjectColor, ProjectIcon};
 
 use super::{
     PROJECT_ICON_PX,
-    subagent_mark::{ORBIT_FRAME_INTERVAL, OrbitMarks},
+    subagent_mark::OrbitMarks,
     usage::{USAGE_CLASSES, usage_class},
 };
 use crate::project_icon::ProjectIconImage;
@@ -126,16 +127,16 @@ glib::wrapper! {
 }
 
 mod imp {
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
 
     use gtk4::{gdk, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
 
     use super::{
-        FRAC_PI_2, ORBIT_COUNT_FONT_PX, ORBIT_FRAME_INTERVAL, ORBIT_GAP_PX, ORBIT_MARK_PX,
-        OrbitMarks, RING_GAP_PX, RING_STROKE_PX, RING_TRACK_ALPHA, RingShare, TAU,
+        FRAC_PI_2, ORBIT_COUNT_FONT_PX, ORBIT_GAP_PX, ORBIT_MARK_PX, OrbitMarks, RING_GAP_PX,
+        RING_STROKE_PX, RING_TRACK_ALPHA, RingShare, TAU,
     };
     use crate::{
-        agents_panel::subagent_mark::orbit_phase,
+        agents_panel::{orbit_clock, subagent_mark::orbit_phase},
         harness_icon::{mark_color, snapshot_mark},
     };
 
@@ -143,8 +144,8 @@ mod imp {
     pub(super) struct RingedIcon {
         pub(super) share: Cell<Option<RingShare>>,
         pub(super) orbit: Cell<Option<OrbitMarks>>,
-        /// Redraws the circling marks while they turn.
-        turning: RefCell<Option<glib::SourceId>>,
+        /// Whether the shared orbit clock redraws the circling marks.
+        turning: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -201,17 +202,14 @@ mod imp {
                 self.stop_turning();
                 return;
             }
-            if self.turning.borrow().is_some() {
-                return;
+            if !self.turning.replace(true) {
+                orbit_clock::start_turning(ring.upcast_ref());
             }
-            let ring = ring.downgrade();
-            let source = glib::timeout_add_local(ORBIT_FRAME_INTERVAL, move || redraw_orbit(&ring));
-            self.turning.replace(Some(source));
         }
 
         fn stop_turning(&self) {
-            if let Some(source) = self.turning.take() {
-                source.remove();
+            if self.turning.replace(false) {
+                orbit_clock::stop_turning(self.obj().upcast_ref());
             }
         }
 
@@ -227,7 +225,7 @@ mod imp {
                 + RING_STROKE_PX
                 + ORBIT_GAP_PX
                 + ORBIT_MARK_PX / 2.0;
-            let phase = if self.turning.borrow().is_some() {
+            let phase = if self.turning.get() {
                 orbit_phase(glib::monotonic_time())
             } else {
                 0.0
@@ -300,21 +298,6 @@ mod imp {
                 );
             }
         }
-    }
-
-    /// Redraws a turning orbit, unless its window is minimized or hidden and draws nothing anyway.
-    fn redraw_orbit(ring: &glib::WeakRef<super::RingedIcon>) -> glib::ControlFlow {
-        let Some(ring) = ring.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        let suspended = ring
-            .root()
-            .and_downcast::<gtk4::Window>()
-            .is_some_and(|window| window.is_suspended());
-        if !suspended {
-            ring.queue_draw();
-        }
-        glib::ControlFlow::Continue
     }
 
     /// The arc clockwise from the top over `fraction` of the circle.
