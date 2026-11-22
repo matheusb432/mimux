@@ -5,7 +5,9 @@
 //! `src/renderer/generic.zig`. The render thread keeps at most one finished frame ahead of the
 //! main thread: while the slot holds a frame the main thread has not taken, it holds back its next
 //! draw, and the main thread taking the frame wakes it. A frame of a newer geometry replaces an
-//! untaken one, whose buffer goes straight back to the render thread's pool. The main thread takes
+//! untaken one, and so does a frame with the shown program's output when the untaken one shows
+//! none, as one a custom shader or the cursor's blink drew; the replaced frame's buffer goes
+//! straight back to the render thread's pool. The main thread takes
 //! the newest frame in the canvas's snapshot, waiting a bounded time for one of the geometry its
 //! widgets show while [such frames come in time](super::geometry_wait), and learns how that wait
 //! went as a [`GeometryWaitOutcome`].
@@ -69,6 +71,13 @@ pub(crate) struct GeometryArrival {
     pub(crate) budget: Duration,
     /// Whether this frame stopped snapshots waiting for frames of new geometries.
     pub(crate) stopped_the_wait: bool,
+}
+
+/// Whether the shown terminal has output that no drawn frame shows yet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ShownOutput {
+    Undrawn,
+    Drawn,
 }
 
 /// A frame put in the slot: the frame it replaced, which nobody took, and how the geometry wait
@@ -258,15 +267,17 @@ impl<Id> FrameExchange<Id> {
         self.published.notify_all();
     }
 
-    /// Whether the render thread holds back its next draw, drawn at `generation`: while the slot
-    /// holds a frame of that geometry or a newer one that the main thread has not taken. The main
-    /// thread taking that frame then wakes [`Self::taken`].
-    pub(super) fn holds_back(&self, generation: GeometryGeneration) -> bool {
+    /// Whether the render thread holds back its next draw, drawn at `generation` with `output`:
+    /// while the slot holds a frame of that geometry or a newer one that the main thread has not
+    /// taken, unless output waits and that frame shows none, so the output shows a refresh sooner.
+    /// A frame showing output is held, so output arriving faster than the refresh draws once a
+    /// snapshot. The main thread taking a held frame then wakes [`Self::taken`].
+    pub(super) fn holds_back(&self, generation: GeometryGeneration, output: ShownOutput) -> bool {
         let mut slot = self.lock();
-        let held = slot
-            .latest
-            .as_ref()
-            .is_some_and(|frame| frame.generation >= generation);
+        let held = slot.latest.as_ref().is_some_and(|frame| {
+            frame.generation >= generation
+                && !(output == ShownOutput::Undrawn && frame.output_of.is_none())
+        });
         slot.held = held;
         held
     }
@@ -468,6 +479,13 @@ mod tests {
         }
     }
 
+    fn output_frame(generation: GeometryGeneration) -> DrawnFrame<()> {
+        DrawnFrame {
+            output_of: Some(()),
+            ..frame(generation)
+        }
+    }
+
     fn drawing_exchange() -> FrameExchange<()> {
         let exchange = FrameExchange::default();
         exchange.set_drawing(true);
@@ -522,6 +540,25 @@ mod tests {
         let taken = exchange.take(generation.next(), WAIT_MAX, BUDGET);
         assert_eq!(taken.wait, GeometryWaitOutcome::Skipped);
         assert_eq!(taken.frame.map(|frame| frame.generation), Some(generation));
+    }
+
+    #[test]
+    fn an_untaken_frame_without_output_yields_to_undrawn_output() {
+        let exchange = drawing_exchange();
+        let generation = GeometryGeneration::default();
+        let _ = exchange.publish(frame(generation), None);
+        assert!(!exchange.holds_back(generation, ShownOutput::Undrawn));
+        assert!(exchange.holds_back(generation, ShownOutput::Drawn));
+    }
+
+    #[test]
+    fn an_untaken_frame_with_output_holds_back_further_output_until_taken() {
+        let exchange = drawing_exchange();
+        let generation = GeometryGeneration::default();
+        let _ = exchange.publish(output_frame(generation), None);
+        assert!(exchange.holds_back(generation, ShownOutput::Undrawn));
+        let _ = exchange.take(generation, WAIT_MAX, BUDGET);
+        assert!(!exchange.holds_back(generation, ShownOutput::Undrawn));
     }
 
     #[test]

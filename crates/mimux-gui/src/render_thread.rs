@@ -19,8 +19,9 @@
 //! off](gpu_wait), puts the frame in the [single slot](exchange) the main thread takes it from, and
 //! wakes the main thread to draw the canvas. The thread keeps at most one finished frame ahead of
 //! the main thread: while the slot holds a frame the main thread has not taken, it holds its
-//! changes back, and once the main thread takes that frame it draws the newest state at once. A
-//! change of geometry draws at once, replacing an untaken frame of an older geometry. When the geometry changes while the shown
+//! changes back, unless the shown program's output waits and that frame shows none, and once the
+//! main thread takes that frame it draws the newest state at once. A change of geometry draws at
+//! once, replacing an untaken frame of an older geometry. When the geometry changes while the shown
 //! terminal has a frame to rebuild, the thread first draws the new geometry with the cells it built
 //! before, since the main thread may wait a bounded time for that frame, then takes the newest
 //! view, drawing a geometry that changed meanwhile the same way first, and rebuilds the terminal's
@@ -69,7 +70,7 @@ use self::{
     context::{ContextCreation, ContextStartError},
     cursor_blink::CursorBlink,
     drawing::{Cells, SurfaceDrawing},
-    exchange::PublishedFont,
+    exchange::{PublishedFont, ShownOutput},
     frames::FrameTarget,
 };
 use crate::{
@@ -512,9 +513,19 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
     }
 
     /// Draws what changed, a new geometry first when it waits on the shown terminal's cells,
-    /// unless the main thread has yet to take a frame of the same geometry.
+    /// unless the frame slot [holds it back](FrameExchange::holds_back).
     fn draw_changes(&mut self) {
-        if self.link.frames.holds_back(self.view.generation) {
+        let output = if self
+            .view
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.slot.undrawn())
+        {
+            ShownOutput::Undrawn
+        } else {
+            ShownOutput::Drawn
+        };
+        if self.link.frames.holds_back(self.view.generation, output) {
             return;
         }
         if self.geometry_waits_on_cells() {
