@@ -646,6 +646,7 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
                 pixels: frame,
                 generation: self.view.generation,
                 output_of: drawn.output_of,
+                output_sequence: drawn.output_sequence,
             },
             geometry_latency,
         );
@@ -654,6 +655,7 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
         if let Some(arrival) = published.arrival {
             frame_probe::mark_arrival(probe, arrival);
         }
+        frame_probe::mark_output_drawn(probe, drawn.output_sequence);
         frame_probe::mark_render(probe, target.gl(), RenderStage::Published);
     }
 

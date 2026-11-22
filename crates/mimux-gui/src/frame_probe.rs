@@ -5,6 +5,9 @@
 //! and the glass scenes' drag one to check what that wait promises. Without a probe each thread
 //! only checks that it has none.
 
+pub(crate) mod drm_clients;
+
+use mimux_gui::tab_terminal::OutputSequence;
 use mimux_terminal_renderer::opengl::{DrawProbe, DrawStage};
 
 use crate::render_thread::{GeometryArrival, GeometryGeneration, GeometryWaitOutcome};
@@ -39,11 +42,12 @@ pub(crate) enum SnapshotStage {
     Started,
     /// The newest frame was taken, after waiting for one of the `wanted` geometry, the one the
     /// window shows, as `wait` says; the frame the canvas shows trails that geometry by `trail`
-    /// snapshots.
+    /// snapshots. A new frame shows the program's output up to `output_sequence`.
     Taken {
         trail: u32,
         wanted: GeometryGeneration,
         wait: GeometryWaitOutcome,
+        output_sequence: Option<OutputSequence>,
     },
     /// GSK has the frame's texture.
     Built,
@@ -60,6 +64,10 @@ pub(crate) trait FrameProbe: Send + Sync {
 
     /// Hears, on the render thread, the first frame of a new geometry arrive.
     fn geometry_frame_arrived(&self, _arrival: GeometryArrival) {}
+
+    /// Hears, on the render thread before [`RenderStage::Published`], which of the program's
+    /// output the published frame shows.
+    fn output_drawn(&self, _output_sequence: OutputSequence) {}
 }
 
 /// Tells `probe`, when there is one, that the render thread's `stage` ended.
@@ -73,6 +81,13 @@ pub(crate) fn mark_render(probe: Option<&dyn FrameProbe>, gl: &glow::Context, st
 pub(crate) fn mark_snapshot(probe: Option<&dyn FrameProbe>, stage: SnapshotStage) {
     if let Some(probe) = probe {
         probe.snapshot_stage_ended(stage);
+    }
+}
+
+/// Tells `probe`, when there is one, which of the program's output the frame it publishes shows.
+pub(crate) fn mark_output_drawn(probe: Option<&dyn FrameProbe>, output_sequence: OutputSequence) {
+    if let Some(probe) = probe {
+        probe.output_drawn(output_sequence);
     }
 }
 

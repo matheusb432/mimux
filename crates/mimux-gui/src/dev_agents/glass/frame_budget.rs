@@ -12,8 +12,13 @@
 //! terminal canvas and watches the window's frame clock for the requested time, then writes the
 //! [records and their report](report) into its output directory and prints the report's summary.
 //! [The recorder](recorder) says how it times each part; the probe's own work is left out of the
-//! draws' segment wall times but counts toward a draw's CPU time.
+//! draws' segment wall times but counts toward a draw's CPU time. Over the same window the scene
+//! reads [each DRM client's GPU time and the GPU's clock](gpu), and, when asked, [types
+//! keys](keys) and follows each [to the screen](input_latency).
 
+mod gpu;
+mod input_latency;
+mod keys;
 mod load;
 mod recorder;
 mod report;
@@ -30,16 +35,23 @@ use std::{
 use anyhow::Context as _;
 use clap::ValueEnum as _;
 use gtk4::{glib, prelude::*};
-use mimux_gui::{tab_terminal::TabTerminal, window_shell::agents::AgentsPanelView};
+use mimux_gui::{
+    tab_terminal::{ProgramTerminalProbe, TabTerminal},
+    window_shell::agents::AgentsPanelView,
+};
 use mimux_terminal_engine::{GridSize, SurfaceLayout};
+use rustix::process::Pid;
 use serde::Serialize;
 
 use self::{
+    gpu::{Frames, GpuReport, GpuWatch},
+    input_latency::{InputLatencyReport, OutputTrail},
+    keys::{TerminalTrace, Typed},
     recorder::{ClockWatch, Driver, Recorder, StageProbe, lock},
-    report::Report,
+    report::{Recorded, Report},
 };
 use super::{
-    CardKind, GRID_INITIAL, GlassScene, STOP_DURATION_MAX, ScenePanel,
+    CardKind, GRID_INITIAL, GlassScene, STOP_DURATION_MAX, ScenePanel, SceneShader,
     panels::{self, ChromeWindow},
     write_config,
 };
@@ -48,6 +60,7 @@ use crate::{
     backend::{Backend, terminal_settings},
     dev_glass_light::GlassLightPreset,
     dev_scene::{self, SceneExit},
+    frame_probe::drm_clients,
     glass_look::GlassLook,
     invocation::{DevFrameBudgetArguments, FrameLoad},
     session_window,
@@ -69,6 +82,12 @@ const SPINNER_MARGIN_PX: i32 = 24;
 const STALL_INTERVAL: Duration = Duration::from_secs(1);
 /// The refresh assumed when GDK estimated none, 60 Hz's.
 const REFRESH_FALLBACK_US: u64 = 16_667;
+/// How long before the recording ends the typing stops, so each key's frames reach the screen
+/// while the scene still records them.
+const TYPING_TAIL: Duration = Duration::from_millis(300);
+/// How long the scene waits past the recording for the typing to stop: a key's two harness
+/// calls, with room.
+const TYPING_STOP_DURATION_MAX: Duration = Duration::from_secs(3);
 
 /// What one run measures.
 #[derive(Clone)]
@@ -79,6 +98,8 @@ struct Measure {
     cpu_only: bool,
     /// How long the main thread blocks once a second, when the run checks that stalls count.
     stall: Option<Duration>,
+    /// How often the scene types a key, and what hears the program's terminal take the keys.
+    typing: Option<(Duration, Arc<TerminalTrace>)>,
 }
 
 pub(in crate::dev_agents) fn run(
@@ -93,11 +114,22 @@ pub(in crate::dev_agents) fn run(
         stall: arguments
             .stall_ms
             .map(|stall| Duration::from_millis(stall.get())),
+        typing: arguments.type_interval_ms.map(|interval| {
+            (
+                Duration::from_millis(interval.get()),
+                Arc::new(TerminalTrace::default()),
+            )
+        }),
     };
     std::fs::create_dir_all(&measure.output).context("making the output directory")?;
+    drm_clients::arm_render_thread_claim();
     let directory = tempfile::tempdir().context("making the scene's directory")?;
-    let shader = load::shader(measure.load);
-    let config_path = write_config(directory.path(), &shader)?;
+    let shader = if arguments.custom_shaders.is_empty() {
+        load::shader(measure.load)
+    } else {
+        SceneShader::Files(arguments.custom_shaders.clone())
+    };
+    let config_path = write_config(directory.path(), &shader, arguments.custom_shader_fps)?;
     let command = load::program(measure.load, directory.path(), arguments.seconds.get())?;
     let application = dev_scene::register(APPLICATION_ID)?;
     let loaded = ConfigSource::File(config_path)
@@ -105,6 +137,12 @@ pub(in crate::dev_agents) fn run(
         .context("measuring the terminal font")?;
     loaded.log();
     let config = loaded.config;
+    if let SceneShader::Files(files) = &shader {
+        anyhow::ensure!(
+            config.custom_shaders.len() == files.len(),
+            "the custom shaders did not load, as the log above says"
+        );
+    }
     let metrics = config.initial_metrics();
     let layout = SurfaceLayout {
         grid: GridSize::new(GRID_INITIAL.0, GRID_INITIAL.1),
@@ -112,8 +150,12 @@ pub(in crate::dev_agents) fn run(
         padding: metrics.padding,
     };
     let backend = Backend::new()?;
+    let probe = measure
+        .typing
+        .as_ref()
+        .map(|(_, trace)| Arc::clone(trace) as Arc<dyn ProgramTerminalProbe>);
     let (terminal, _events) = backend
-        .start_program(&command, &config.ghostty, layout)
+        .start_probed_program(&command, &config.ghostty, layout, probe)
         .context("starting the load's program")?;
     terminal.set_settings(terminal_settings(&config));
     let terminal = Rc::new(terminal);
@@ -296,7 +338,14 @@ struct Environment {
     stall_ms: Option<u128>,
     host: String,
     gtk: String,
+    /// The type of GTK's renderer for the window, such as `GskGLRenderer`.
+    gsk_renderer: Option<String>,
     gl: Option<Driver>,
+    /// The compositor's process and command, from the window's Wayland connection.
+    compositor_pid: Option<i32>,
+    compositor_command: Option<String>,
+    /// The ACPI platform profile, where the firmware has one.
+    platform_profile: Option<String>,
     /// The terminal's framebuffer in device pixels and its grid.
     width_px: u32,
     height_px: u32,
@@ -315,6 +364,10 @@ struct Environment {
 struct RunReport {
     environment: Environment,
     report: Report,
+    /// The GPU's time for each DRM client of this process and of the compositor, and its clock.
+    gpu: GpuReport,
+    /// The typed keys' time to the screen, when the run typed.
+    input_latency: Option<InputLatencyReport>,
 }
 
 /// Records the window for the measure's duration and writes what it recorded.
@@ -326,19 +379,122 @@ async fn measure(window: &BudgetWindow) -> anyhow::Result<()> {
         .window
         .frame_clock()
         .context("the window has no frame clock")?;
+    let compositor = gpu::compositor_pid(&canvas.display())
+        .inspect_err(|error| eprintln!("the compositor's process is unknown: {error:#}"))
+        .ok();
     let load_average_start = load_average();
+    let gpu_watch = GpuWatch::start(compositor);
     let recording = Arc::new(Mutex::new(Recorder::start(measure.cpu_only)));
     let watch = ClockWatch::new(&clock, &recording);
     canvas.set_frame_probe(Some(Arc::new(StageProbe(Arc::clone(&recording)))));
+    let typing = measure.typing.as_ref().map(|(interval, trace)| {
+        trace.set_recording(true);
+        glib::spawn_future_local(keys::type_keys(
+            *interval,
+            measure.duration.saturating_sub(TYPING_TAIL),
+        ))
+    });
     glib::timeout_future(measure.duration).await;
     lock(&recording).stop();
+    let gpu_recording = gpu_watch.stop();
     glib::timeout_future(DRAIN_DURATION).await;
+    let typed = match typing {
+        Some(typing) => Some(finish_typing(typing).await),
+        None => None,
+    };
     // The next draw reads the GPU timings that answered meanwhile.
     let _ = glib::future_with_timeout(DRAIN_DURATION, canvas.frame_drawn()).await;
     canvas.set_frame_probe(None);
     watch.stop();
     let recorded = lock(&recording).take();
     let report = Report::new(&recorded, REFRESH_FALLBACK_US);
+    let gpu = gpu_recording.report(Frames {
+        window: report.presented,
+        terminal: report.draws,
+    });
+    let environment =
+        describe_environment(window, &lock(&recording), (load_average_start, compositor))?;
+    let output = &measure.output;
+    write(output, "frames.tsv", &report::cycles_table(&recorded))?;
+    write(output, "snapshots.tsv", &report::snapshots_table(&recorded))?;
+    write(output, "draws.tsv", &report::draws_table(&recorded))?;
+    let input_latency = match (typed, measure.typing.as_ref()) {
+        (Some(typed), Some((_, trace))) => Some(follow_keys(
+            measure,
+            (typed, trace),
+            &recorded,
+            report.refresh_us,
+        )?),
+        _ => None,
+    };
+    let summary = summarize(&environment, &report, &gpu, input_latency.as_ref());
+    let run = RunReport {
+        environment,
+        report,
+        gpu,
+        input_latency,
+    };
+    let json = serde_json::to_string_pretty(&run).context("writing the report")?;
+    write(output, "report.json", &json)?;
+    println!("{summary}");
+    Ok(())
+}
+
+/// The keys the typing pressed, once it stopped; a typing that failed or did not stop in time
+/// pressed none.
+async fn finish_typing(typing: glib::JoinHandle<Typed>) -> Typed {
+    glib::future_with_timeout(TYPING_STOP_DURATION_MAX, typing)
+        .await
+        .map_err(|_| "the typing did not stop in time".to_owned())
+        .and_then(|typed| typed.map_err(|error| format!("the typing failed: {error}")))
+        .unwrap_or_else(|problem| Typed {
+            pressed_us: Vec::new(),
+            problem: Some(problem),
+        })
+}
+
+/// Follows each key `typed` to the screen through what `trace` heard and the run recorded,
+/// and writes the keys into the measure's output.
+fn follow_keys(
+    measure: &Measure,
+    (typed, trace): (Typed, &TerminalTrace),
+    recorded: &Recorded,
+    refresh_us: u64,
+) -> anyhow::Result<InputLatencyReport> {
+    trace.set_recording(false);
+    let terminal = trace.take();
+    let keys = input_latency::match_keys(
+        &typed.pressed_us,
+        OutputTrail {
+            writes: &terminal.writes,
+            echoes: &terminal.echoes,
+            drawn: &recorded.outputs_drawn,
+            taken: &recorded.outputs_taken,
+            presentations: &recorded.presentations,
+        },
+    );
+    write(
+        &measure.output,
+        "keys.tsv",
+        &input_latency::keys_table(&keys),
+    )?;
+    Ok(InputLatencyReport::new(
+        &keys,
+        refresh_us,
+        !load::writes_on_its_own(measure.load),
+        typed.problem,
+    ))
+}
+
+/// The environment `window` measured in, from `recorder`, the load average as the recording
+/// started, and the compositor's process.
+fn describe_environment(
+    window: &BudgetWindow,
+    recorder: &Recorder,
+    (load_average_start, compositor): (String, Option<Pid>),
+) -> anyhow::Result<Environment> {
+    let measure = &window.measure;
+    let chrome = &window.chrome;
     let pixels = chrome
         .surface
         .pixels()
@@ -347,8 +503,8 @@ async fn measure(window: &BudgetWindow) -> anyhow::Result<()> {
         .surface
         .layout(pixels, session_window::gtk_content_scale(pixels.scale))
         .grid;
-    let (dropped_records, timings_lost) = lock(&recording).losses();
-    let environment = Environment {
+    let (dropped_records, timings_lost) = recorder.losses();
+    Ok(Environment {
         load: measure
             .load
             .to_possible_value()
@@ -363,7 +519,14 @@ async fn measure(window: &BudgetWindow) -> anyhow::Result<()> {
             gtk4::minor_version(),
             gtk4::micro_version()
         ),
-        gl: lock(&recording).driver(),
+        gsk_renderer: chrome
+            .window
+            .renderer()
+            .map(|renderer| renderer.type_().name().to_owned()),
+        gl: recorder.driver(),
+        compositor_pid: compositor.map(|pid| pid.as_raw_nonzero().get()),
+        compositor_command: compositor.and_then(gpu::process_command),
+        platform_profile: gpu::platform_profile(),
         width_px: pixels.width,
         height_px: pixels.height,
         scale: pixels.scale.factor(),
@@ -372,13 +535,20 @@ async fn measure(window: &BudgetWindow) -> anyhow::Result<()> {
         load_average: [load_average_start, load_average()],
         dropped_records,
         timings_lost,
-    };
-    let output = &measure.output;
-    write(output, "frames.tsv", &report::cycles_table(&recorded))?;
-    write(output, "snapshots.tsv", &report::snapshots_table(&recorded))?;
-    write(output, "draws.tsv", &report::draws_table(&recorded))?;
-    let summary = format!(
-        "{} on {} at {}x{} px, scale {}, {}x{} cells: {}",
+    })
+}
+
+/// The run's line for its log.
+fn summarize(
+    environment: &Environment,
+    report: &Report,
+    gpu: &GpuReport,
+    input_latency: Option<&InputLatencyReport>,
+) -> String {
+    let typing =
+        input_latency.map_or_else(String::new, |latency| format!("; {}", latency.summary()));
+    format!(
+        "{} on {} at {}x{} px, scale {}, {}x{} cells: {}; {}{typing}",
         environment.load,
         environment
             .gl
@@ -390,15 +560,8 @@ async fn measure(window: &BudgetWindow) -> anyhow::Result<()> {
         environment.columns,
         environment.rows,
         report.summary(),
-    );
-    let run = RunReport {
-        environment,
-        report,
-    };
-    let json = serde_json::to_string_pretty(&run).context("writing the report")?;
-    write(output, "report.json", &json)?;
-    println!("{summary}");
-    Ok(())
+        gpu.summary(),
+    )
 }
 
 fn write(directory: &Path, name: &str, contents: &str) -> anyhow::Result<()> {

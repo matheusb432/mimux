@@ -42,7 +42,7 @@ use mimux_wire::terminal::{
     AttachedTerminal, TerminalData, TerminalDimensions, TerminalDimensionsError, TerminalRejection,
     TerminalVisibility,
 };
-pub use program::ProgramCommand;
+pub use program::{ProgramCommand, ProgramTerminalProbe};
 pub use reattachment::HiddenRemoteStream;
 pub use stream::{AttachError, TerminalStreamConnector};
 pub use terminal_thread::TerminalThreadError;
@@ -94,6 +94,40 @@ pub struct ProgramTerminalOptions {
     pub engine: EngineOptions,
     /// The configured colors and cursor the engine starts with and returns to on reset.
     pub defaults: TerminalDefaults,
+    /// Hears the program's terminal take input and give output, for a development probe.
+    pub probe: Option<Arc<dyn ProgramTerminalProbe>>,
+}
+
+/// How many chunks of the program's output the terminal's engine applied: output read later has
+/// a greater sequence, so a frame of sequence `n` shows every chunk up to the `n`th.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct OutputSequence(u64);
+
+impl OutputSequence {
+    #[must_use]
+    pub const fn new(chunks: u64) -> Self {
+        Self(chunks)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// The sequence once one more chunk is applied.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
+
+/// What [`FrameSlot::copy_changes_into`] copied.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CopiedFrame {
+    /// Whether the copy shows the program's output.
+    pub shows_output: bool,
+    /// The output the copy shows.
+    pub output_sequence: OutputSequence,
 }
 
 /// What feeds a tab terminal's engine.
@@ -228,6 +262,7 @@ struct PublishedFrame {
     frame: RenderFrame,
     /// Whether the terminal thread changed the frame since the renderer last copied it.
     undrawn: bool,
+    output_sequence: OutputSequence,
 }
 
 impl FrameSlot {
@@ -237,13 +272,15 @@ impl FrameSlot {
     }
 
     /// Copies the frame's changes since the last copy into `frame`, with
-    /// [`RenderFrame::take_changes_from`], and counts every change published so far as drawn;
-    /// returns whether the copy shows the program's output.
-    pub fn copy_changes_into(&self, frame: &mut RenderFrame) -> bool {
+    /// [`RenderFrame::take_changes_from`], and counts every change published so far as drawn.
+    pub fn copy_changes_into(&self, frame: &mut RenderFrame) -> CopiedFrame {
         let mut published = self.lock();
         frame.take_changes_from(&mut published.frame);
         published.undrawn = false;
-        self.output_published.get().is_some()
+        CopiedFrame {
+            shows_output: self.output_published.get().is_some(),
+            output_sequence: published.output_sequence,
+        }
     }
 
     /// Whether the terminal thread changed the frame since [`Self::copy_changes_into`] last ran, so
@@ -339,11 +376,15 @@ impl TabTerminal {
         command: &ProgramCommand,
         options: ProgramTerminalOptions,
     ) -> Result<(Self, TabTerminalEvents), StartTabTerminalError> {
-        let ProgramTerminalOptions { engine, defaults } = options;
+        let ProgramTerminalOptions {
+            engine,
+            defaults,
+            probe,
+        } = options;
         let dimensions = grid_dimensions(engine.layout)?;
         let program = {
             let _context = runtime.enter();
-            Program::spawn(command, dimensions).map_err(StartTabTerminalError::Program)?
+            Program::spawn(command, dimensions, probe).map_err(StartTabTerminalError::Program)?
         };
         let workers = Workers {
             engine,

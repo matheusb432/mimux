@@ -12,6 +12,8 @@ use std::{
 
 use mimux_gui::headless_gl::{self, Egl, HeadlessGlError, SurfacelessContext};
 
+use crate::frame_probe::drm_clients::DisplayScan;
+
 /// GDK's EGL display, which the main thread looks up and the render thread draws on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GdkEglDisplay(khronos_egl::Display);
@@ -82,12 +84,16 @@ unsafe impl Send for CreatedContext {}
 impl CreatedContext {
     /// Creates the context on `display`, or on Mesa's surfaceless display without one.
     fn new(display: Option<GdkEglDisplay>) -> Result<Self, HeadlessGlError> {
+        let scan = DisplayScan::before_display();
         let egl = headless_gl::load_egl()?;
         let egl_display = match display {
             Some(GdkEglDisplay(display)) => display,
             None => headless_gl::surfaceless_display(&egl)?,
         };
         let context = SurfacelessContext::new(&egl, egl_display)?;
+        if let Some(scan) = scan {
+            scan.after_display();
+        }
         Ok(Self { egl, context })
     }
 

@@ -44,6 +44,7 @@ impl WindowShell {
                 let options = ProgramTerminalOptions {
                     engine: self.launcher.engine,
                     defaults: self.launcher.defaults.clone(),
+                    probe: None,
                 };
                 TabTerminal::start_program(&self.launcher.runtime, &command, options)
                     .map_err(|error| format!("`{command}` did not start: {error}"))

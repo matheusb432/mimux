@@ -27,8 +27,9 @@ use mimux_gui::{
     session_files::SessionFiles,
     session_window_state::SessionWindowStateFile,
     tab_terminal::{
-        InputSettings, ProgramCommand, ProgramTerminalOptions, StartTabTerminalError, TabTerminal,
-        TabTerminalEvents, TerminalSettings, TerminalStreamConnector,
+        InputSettings, ProgramCommand, ProgramTerminalOptions, ProgramTerminalProbe,
+        StartTabTerminalError, TabTerminal, TabTerminalEvents, TerminalSettings,
+        TerminalStreamConnector,
     },
     terminal_cells::terminal_defaults,
     window_capabilities::WindowCapabilities,
@@ -437,9 +438,21 @@ impl Backend {
         config: &GhosttyConfig,
         layout: SurfaceLayout,
     ) -> Result<(TabTerminal, TabTerminalEvents), StartTabTerminalError> {
+        self.start_probed_program(command, config, layout, None)
+    }
+
+    /// Starts `command` as [`Self::start_program`] does, with `probe` hearing its terminal.
+    pub(crate) fn start_probed_program(
+        &self,
+        command: &ProgramCommand,
+        config: &GhosttyConfig,
+        layout: SurfaceLayout,
+        probe: Option<std::sync::Arc<dyn ProgramTerminalProbe>>,
+    ) -> Result<(TabTerminal, TabTerminalEvents), StartTabTerminalError> {
         let options = ProgramTerminalOptions {
             engine: engine_options(layout),
             defaults: terminal_defaults(config),
+            probe,
         };
         TabTerminal::start_program(self.runtime.handle(), command, options)
     }

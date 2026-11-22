@@ -21,12 +21,17 @@ use std::{
 
 use glow::HasContext as _;
 use gtk4::{gdk, glib, prelude::*};
+use mimux_gui::tab_terminal::OutputSequence;
 use rustix::time::{ClockId, clock_gettime};
 use serde::Serialize;
 
-use super::report::{
-    DrawRecord, FrameCycle, Presentation, Recorded, SEGMENT_COUNT, Segment, SnapshotRecord,
-    gpu_spans, marks_gpu,
+use super::{
+    input_latency::{OutputDrawn, OutputTaken},
+    keys::monotonic_us,
+    report::{
+        DrawRecord, FrameCycle, Presentation, Recorded, SEGMENT_COUNT, Segment, SnapshotRecord,
+        gpu_spans, marks_gpu,
+    },
 };
 use crate::frame_probe::{FrameProbe, RenderStage, SnapshotStage};
 
@@ -52,6 +57,8 @@ struct OpenSnapshot {
     taken: Option<(Instant, bool)>,
     /// How many snapshots the frame the canvas shows trails the window's geometry by.
     trail: u32,
+    /// The output the new frame shows and when it was taken, on `GLib`'s monotonic clock.
+    output: Option<(OutputSequence, u64)>,
 }
 
 /// A draw in progress.
@@ -91,6 +98,9 @@ pub(super) struct Recorder {
     draws: Vec<DrawRecord>,
     cycles: Vec<FrameCycle>,
     presentations: Vec<Presentation>,
+    /// The first frame drawn and the first taken showing each newer output.
+    outputs_drawn: Vec<OutputDrawn>,
+    outputs_taken: Vec<OutputTaken>,
     /// The next cycle whose timings to read.
     next_timings: Option<i64>,
     /// Cycles whose timings GDK dropped from its history before they completed.
@@ -116,6 +126,8 @@ impl Recorder {
             draws: Vec::new(),
             cycles: Vec::new(),
             presentations: Vec::new(),
+            outputs_drawn: Vec::new(),
+            outputs_taken: Vec::new(),
             next_timings: None,
             timings_lost: 0,
             gpu: (!cpu_only).then(GpuTimer::default),
@@ -151,6 +163,8 @@ impl Recorder {
             draws: std::mem::take(&mut self.draws),
             cycles: std::mem::take(&mut self.cycles),
             presentations: std::mem::take(&mut self.presentations),
+            outputs_drawn: std::mem::take(&mut self.outputs_drawn),
+            outputs_taken: std::mem::take(&mut self.outputs_taken),
             wall_us: micros(ended.saturating_duration_since(self.started)),
             main_cpu_us: micros(ended_cpu.saturating_sub(self.started_cpu)),
         }
@@ -167,12 +181,18 @@ impl Recorder {
                     started_cpu: thread_cpu(),
                     taken: None,
                     trail: 0,
+                    output: None,
                 });
             }
-            SnapshotStage::Taken { trail, .. } => {
+            SnapshotStage::Taken {
+                trail,
+                output_sequence,
+                ..
+            } => {
                 if let Some(snapshot) = self.snapshot.as_mut() {
                     snapshot.taken = Some((now, false));
                     snapshot.trail = trail;
+                    snapshot.output = output_sequence.map(|sequence| (sequence, monotonic_us()));
                 }
             }
             SnapshotStage::Built | SnapshotStage::Kept => {
@@ -193,6 +213,20 @@ impl Recorder {
         let Some((taken, took_frame)) = snapshot.taken else {
             return;
         };
+        if took_frame
+            && let Some((output_sequence, taken_us)) = snapshot.output
+            && self
+                .outputs_taken
+                .last()
+                .is_none_or(|last| output_sequence > last.output_sequence)
+            && self.outputs_taken.len() < RECORDS_MAX
+        {
+            self.outputs_taken.push(OutputTaken {
+                output_sequence,
+                taken_us,
+                frame: snapshot.frame,
+            });
+        }
         if self.snapshots.len() >= RECORDS_MAX {
             self.dropped += 1;
             return;
@@ -252,6 +286,22 @@ impl Recorder {
         draw.probe_us += micros(draw.last.saturating_duration_since(now));
         if stage == RenderStage::Published {
             self.finish_draw();
+        }
+    }
+
+    /// Records when the render thread published the first frame showing `output_sequence`.
+    fn output_drawn(&mut self, output_sequence: OutputSequence) {
+        if self.measuring
+            && self
+                .outputs_drawn
+                .last()
+                .is_none_or(|last| output_sequence > last.output_sequence)
+            && self.outputs_drawn.len() < RECORDS_MAX
+        {
+            self.outputs_drawn.push(OutputDrawn {
+                output_sequence,
+                drawn_us: monotonic_us(),
+            });
         }
     }
 
@@ -378,6 +428,10 @@ impl FrameProbe for StageProbe {
 
     fn snapshot_stage_ended(&self, stage: SnapshotStage) {
         lock(&self.0).snapshot_stage_ended(stage);
+    }
+
+    fn output_drawn(&self, output_sequence: OutputSequence) {
+        lock(&self.0).output_drawn(output_sequence);
     }
 }
 

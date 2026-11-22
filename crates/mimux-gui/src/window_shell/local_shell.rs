@@ -131,6 +131,7 @@ impl WindowShell {
         let options = ProgramTerminalOptions {
             engine: self.launcher.engine,
             defaults: self.launcher.defaults.clone(),
+            probe: None,
         };
         let started = TabTerminal::start_program(&self.launcher.runtime, &command, options)
             .map_err(|error| {

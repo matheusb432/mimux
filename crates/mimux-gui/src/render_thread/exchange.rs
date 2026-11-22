@@ -18,6 +18,7 @@ use std::{
 };
 
 use gtk4::{gdk, glib, prelude::*};
+use mimux_gui::tab_terminal::OutputSequence;
 use mimux_terminal_engine::CellPixelSize;
 use mimux_terminal_renderer::font::ContentScale;
 use tokio::sync::Notify;
@@ -35,6 +36,8 @@ pub(crate) struct DrawnFrame<Id> {
     pub(crate) generation: GeometryGeneration,
     /// The shown tab, when the frame shows its program's output.
     pub(crate) output_of: Option<Id>,
+    /// The program's output the frame shows.
+    pub(crate) output_sequence: OutputSequence,
 }
 
 /// A frame the main thread took, or none, and how its wait for the geometry it asked for went.
@@ -476,6 +479,7 @@ mod tests {
             },
             generation,
             output_of: None,
+            output_sequence: OutputSequence::default(),
         }
     }
 

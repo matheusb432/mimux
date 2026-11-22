@@ -18,7 +18,11 @@ use std::{collections::HashMap, hash::Hash, pin::Pin, rc::Rc, sync::Arc, time::I
 
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use glow::HasContext as _;
-use mimux_gui::{headless_gl::Egl, terminal_cells::CursorView};
+use mimux_gui::{
+    headless_gl::Egl,
+    tab_terminal::{CopiedFrame, OutputSequence},
+    terminal_cells::CursorView,
+};
 use mimux_models::ghostty::config::GhosttyConfig;
 use mimux_terminal_engine::RenderFrame;
 use mimux_terminal_renderer::{
@@ -50,6 +54,8 @@ pub(super) struct Drawn<Id> {
     pub(super) cursor_blinks: bool,
     /// The shown tab, when the frame drawn for it shows its program's output.
     pub(super) output_of: Option<Id>,
+    /// The program's output the frame drawn for the shown tab shows.
+    pub(super) output_sequence: OutputSequence,
     /// The cursor's cell in the drawn frame.
     pub(super) cursor: Option<DrawnCursor>,
 }
@@ -58,6 +64,7 @@ impl<Id> Drawn<Id> {
     const NOTHING: Self = Self {
         cursor_blinks: false,
         output_of: None,
+        output_sequence: OutputSequence::new(0),
         cursor: None,
     };
 }
@@ -350,22 +357,23 @@ fn rebuild_shown<Id: Copy>(
     tab: &mut TabCells,
     (cursor, preedit): (CursorView, Option<&Preedit>),
 ) -> Option<Drawn<Id>> {
-    let output_shown = shown.slot.copy_changes_into(&mut tab.frame);
+    let copied = shown.slot.copy_changes_into(&mut tab.frame);
     // The slot holds an empty frame until the terminal thread publishes one.
     if tab.frame.columns() == 0 {
         return None;
     }
     font.rebuild(&mut tab.cells, &tab.frame, cursor, preedit);
     tab.frame.clear_damage();
-    Some(drawn_from(&tab.frame, shown.id, output_shown))
+    Some(drawn_from(&tab.frame, shown.id, copied))
 }
 
-/// What drawing `frame` of tab `id` shows, `output_shown` saying whether it shows the program's
-/// output.
-fn drawn_from<Id>(frame: &RenderFrame, id: Id, output_shown: bool) -> Drawn<Id> {
+/// What drawing `frame` of tab `id` shows, `copied` saying which of the program's output it
+/// shows.
+fn drawn_from<Id>(frame: &RenderFrame, id: Id, copied: CopiedFrame) -> Drawn<Id> {
     Drawn {
         cursor_blinks: shows_blinking_cursor(frame),
-        output_of: output_shown.then_some(id),
+        output_of: copied.shows_output.then_some(id),
+        output_sequence: copied.output_sequence,
         cursor: frame.cursor().position.map(|position| DrawnCursor {
             column: position.column,
             row: position.row,

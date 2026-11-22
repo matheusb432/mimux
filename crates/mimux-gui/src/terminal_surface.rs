@@ -682,6 +682,7 @@ impl<Id: Copy + Eq + Hash + Send + Sync + 'static> FrameSource for SurfaceShared
                 trail,
                 wanted,
                 wait,
+                output_sequence: frame.as_ref().map(|frame| frame.output_sequence),
             },
         );
         let Some(frame) = frame else {

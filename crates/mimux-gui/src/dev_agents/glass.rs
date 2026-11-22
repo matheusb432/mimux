@@ -33,6 +33,7 @@ use mimux_gui::{
     tab_terminal::{ProgramCommand, TabTerminal},
     window_shell::agents::AgentsPanelView,
 };
+use mimux_models::ghostty::config::ShaderFrameRate;
 use mimux_terminal_engine::{GridSize, SurfaceLayout};
 
 use crate::{
@@ -133,7 +134,7 @@ pub(super) fn look(arguments: &DevAgentsArguments) -> anyhow::Result<GlassLook> 
 
 pub(super) fn run(scene: GlassScene) -> anyhow::Result<ExitCode> {
     let directory = tempfile::tempdir().context("making the scene's directory")?;
-    let config_path = write_config(directory.path(), &scene.shader)?;
+    let config_path = write_config(directory.path(), &scene.shader, None)?;
     let application = dev_scene::register(APPLICATION_ID)?;
     let loaded = ConfigSource::File(config_path)
         .load(application::expected_content_scale())
@@ -260,8 +261,12 @@ fn load_stylesheet(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A configuration that runs `shader` at all times.
-fn write_config(directory: &Path, shader: &SceneShader) -> anyhow::Result<PathBuf> {
+/// A configuration that runs `shader` at all times, at `shader_fps` when given.
+fn write_config(
+    directory: &Path,
+    shader: &SceneShader,
+    shader_fps: Option<ShaderFrameRate>,
+) -> anyhow::Result<PathBuf> {
     let mut config = String::from(
         "font-size = 11\nwindow-padding-x = 12\nwindow-padding-y = 10\n\
          background = 14101c\nforeground = ddd8e4\n",
@@ -286,6 +291,9 @@ fn write_config(directory: &Path, shader: &SceneShader) -> anyhow::Result<PathBu
     }
     if !shader_paths.is_empty() {
         config.push_str("custom-shader-animation = always\n");
+    }
+    if let Some(shader_fps) = shader_fps {
+        let _ = writeln!(config, "custom-shader-fps = {shader_fps}");
     }
     let config_path = directory.join("config");
     std::fs::write(&config_path, config).context("writing the scene's configuration")?;

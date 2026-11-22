@@ -43,6 +43,15 @@ pub(super) const fn shader(load: FrameLoad) -> SceneShader {
     }
 }
 
+/// Whether the terminal's program writes output on its own under `load`, beyond what it printed
+/// as it started.
+pub(super) const fn writes_on_its_own(load: FrameLoad) -> bool {
+    matches!(
+        load,
+        FrameLoad::Flood | FrameLoad::Combined | FrameLoad::Glyphs
+    )
+}
+
 /// Whether the Agents column and the palette open and close in turn under `load`.
 pub(super) const fn moves_glass(load: FrameLoad) -> bool {
     matches!(load, FrameLoad::Glass | FrameLoad::Combined)

@@ -348,7 +348,7 @@ shader-pacing seconds='5':
     done
     exit "$status"
 
-# Measure how long the GTK main thread spends on the terminal in each frame, how long its render thread draws each frame, and whether the window's frame clock misses refreshes while a spinner turns beside the terminal, under each load of `mimux-gui dev-frame-budget`, with a release build, in a private headless GNOME Shell on the box's GPU, on each monitor `WxH@R:scale` given after `output` and `seconds`, by default 2560x1440 at 60 Hz and 144 Hz at scales 1 and 2; each run's frame log, draw log, and report go into `output/<monitor>/<load>`, the host's busiest processes before and after into `output/host.txt`, and a table of the runs into `output/summary.tsv`.
+# Measure how long the GTK main thread spends on the terminal in each frame, how long its render thread draws each frame, and whether the window's frame clock misses refreshes while a spinner turns beside the terminal, under each load of `mimux-gui dev-frame-budget`, with a release build, in a private headless GNOME Shell on the box's GPU, on each monitor `WxH@R:scale` given after `output` and `seconds`, by default 2560x1440 at 60 Hz and 144 Hz at scales 1 and 2; each run's frame log, draw log, and report go into `output/<monitor>/<load>`, the host's busiest processes before and after into `output/host.txt`, and a table of the runs into `output/summary.tsv`. `MIMUX_FRAME_BUDGET_LOADS` names the loads to run, space-separated, all six by default, and `MIMUX_FRAME_BUDGET_ARGUMENTS` adds space-separated arguments to every `dev-frame-budget` run, such as `--type-interval-ms 150` or `--custom-shader /absolute/path.glsl`; the recipe reads both before it starts the session.
 [linux]
 [script('bash')]
 frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
@@ -359,15 +359,20 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
     mkdir -p "$output"
     monitors=("${@:3}")
     ((${#monitors[@]})) || monitors=(2560x1440@60:1 2560x1440@144:1 2560x1440@60:2 2560x1440@144:2)
-    loads=(idle flood shader glass glyphs combined)
+    read -ra loads <<<"${MIMUX_FRAME_BUDGET_LOADS:-idle flood shader glass glyphs combined}"
+    read -ra arguments <<<"${MIMUX_FRAME_BUDGET_ARGUMENTS-}"
     host() {
       echo "$1: $(date -Is) on $(hostname), load average $(cut -d' ' -f1-3 /proc/loadavg)"
       ps -eo pcpu,comm --sort=-pcpu | head -n 8
     }
     host before >"$output/host.txt"
     runs='status=0
-    for load in "${@:3}"; do
-      "$1" dev-frame-budget --load "$load" --seconds "$2" --output "$output/$load" || status=1
+    gui=$1 seconds=$2 count=$3
+    shift 3
+    arguments=("${@:1:count}")
+    shift "$count"
+    for load in "$@"; do
+      "$gui" dev-frame-budget --load "$load" --seconds "$seconds" --output "$output/$load" "${arguments[@]}" || status=1
     done
     exit "$status"'
     status=0
@@ -380,7 +385,7 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
       echo "$name:"
       gnome-shell/harness/session.sh --monitor "$mode" --scale "$scale" --runtime-max 900 \
         --logs "$output/$name/session" --env output="$output/$name" \
-        -- bash -c "$runs" bash "$gui" "{{ seconds }}" "${loads[@]}" || status=1
+        -- bash -c "$runs" bash "$gui" "{{ seconds }}" "${#arguments[@]}" "${arguments[@]}" "${loads[@]}" || status=1
     done
     host after >>"$output/host.txt"
     {
@@ -388,13 +393,18 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
         main_p99_ms main_max_ms main_p99_share main_take_p99_ms main_blocked_p99_ms draws draws_per_s draw_p50_ms \
         draw_p99_ms draw_max_ms cells_mean_ms gl_mean_ms gpu_wait_mean_ms handoff_mean_ms gpu_p50_ms gpu_p99_ms \
         cycle_p99_ms cycles_over_refresh over_by_terminal missed missed_by_terminal missed_by_frame_work \
-        missed_elsewhere trailed trailed_beyond_one trail_max window_fps terminal_fps main_busy_percent
+        missed_elsewhere trailed trailed_beyond_one trail_max window_fps terminal_fps main_busy_percent \
+        gpu_busy_render_thread_percent gpu_busy_gtk_percent gpu_busy_compositor_percent gpu_clock_mean_mhz \
+        key_to_photon_p50_ms key_to_photon_p99_ms key_match_exact
       echo load_average
       for name in "${names[@]}"; do
         for load in "${loads[@]}"; do
           report="$output/$name/$load/report.json"
           [[ -f $report ]] || continue
-          jq -r --arg monitor "$name" 'def ms: . / 10 | round / 100; .environment as $e | .report as $r |
+          jq -r --arg monitor "$name" 'def ms: . / 10 | round / 100; def tenths: . * 10 | round / 10;
+            def optional(format): if . == null then "" else format end;
+            .environment as $e | .report as $r | .gpu as $g | .input_latency as $k |
+            ($k != null and $k.matched > 0) as $typed |
             [$monitor, $e.load, ($e.gl.renderer // ""), "\($e.width_px)x\($e.height_px)", $e.scale,
              "\($e.columns)x\($e.rows)", ($r.refresh_us | ms), $r.frames_taken,
              ($r.frames_taken_per_second | round), ($r.main.p50 | ms), ($r.main.p95 | ms), ($r.main.p99 | ms),
@@ -407,6 +417,11 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
              $r.cycles_over_refresh, $r.cycles_over_refresh_by_terminal, $r.missed_refreshes,
              $r.missed_refreshes_by_terminal, $r.missed_refreshes_by_frame_work, $r.missed_refreshes_elsewhere,
              $r.geometry_trail.snapshots, $r.geometry_trail.beyond_one, $r.geometry_trail.max, ($r.window_fps | round), ($r.terminal_fps | round), ($r.main_thread_busy_percent | round),
+             ($g.busy_percent.render_thread | optional(tenths)), ($g.busy_percent.gtk | optional(tenths)),
+             ($g.busy_percent.compositor | optional(tenths)), ($g.frequency.mean_mhz // null | optional(round)),
+             (if $typed then $k.pressed_to_presented_ms.p50 | tenths else "" end),
+             (if $typed then $k.pressed_to_presented_ms.p99 | tenths else "" end),
+             (if $k == null then "" else $k.match_exact end),
              ($e.load_average | join("->"))] | @tsv' "$report"
         done
       done

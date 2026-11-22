@@ -12,7 +12,7 @@ use mimux_wire::terminal::{TERMINAL_DATA_BYTES_MAX, TerminalData, TerminalDimens
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
-    ClipboardRequest, ControlClickOwner, FrameSlot, ProgramState, TabTerminalEvent,
+    ClipboardRequest, ControlClickOwner, FrameSlot, OutputSequence, ProgramState, TabTerminalEvent,
     TerminalSettings, replace_if_changed,
     user_input::{InputEffects, SELECTION_AUTOSCROLL_INTERVAL, SurfaceInput, UserInput},
 };
@@ -98,7 +98,7 @@ impl TerminalThread {
 
     async fn serve(&mut self, engine: &mut TerminalEngine) -> Result<(), TerminalThreadError> {
         let mut frame_pending = true;
-        let mut output = OutputProgress::default();
+        let mut output = AppliedOutput::default();
         let mut layout_open = true;
         let mut visibility_open = true;
         let mut settings_open = true;
@@ -153,8 +153,8 @@ impl TerminalThread {
                             break;
                         };
                         if self.apply(engine, input) {
-                        output.applied();
-                    }
+                            output.applied();
+                        }
                     }
                     frame_pending = true;
                 }
@@ -306,11 +306,12 @@ impl TerminalThread {
 
     /// Copies changed rows into the shared frame unless the renderer holds it; returns whether
     /// the frame is current. Skipped damage stays in the engine for the next attempt.
-    /// The first frame that shows the program's output stamps the slot's `output_published`.
+    /// The first frame that shows the program's output stamps the slot's `output_published`, and
+    /// each frame published outside a render hold shows the output `output` applied.
     fn publish_frame(
         &self,
         engine: &mut TerminalEngine,
-        output: &mut OutputProgress,
+        output: &mut AppliedOutput,
     ) -> Result<bool, EngineError> {
         let mut published = match self.frame.frame.try_lock() {
             Ok(published) => published,
@@ -319,7 +320,10 @@ impl TerminalThread {
         };
         let changed = engine.update_frame(&mut published.frame)? != FrameDamage::Clean;
         published.undrawn |= changed;
-        if output.frame_published(engine.render_held()) {
+        if !engine.render_held() {
+            published.output_sequence = output.sequence;
+        }
+        if output.progress.frame_published(engine.render_held()) {
             self.frame
                 .output_published
                 .get_or_init(std::time::Instant::now);
@@ -329,6 +333,22 @@ impl TerminalThread {
             self.frame_updates.send_replace(());
         }
         Ok(true)
+    }
+}
+
+/// The program's output the engine applied: how far it reached the published frame, and how
+/// many chunks it applied. The program source hands over one chunk per read of its terminal, so
+/// the sequence counts as the reads do.
+#[derive(Debug, Default)]
+struct AppliedOutput {
+    progress: OutputProgress,
+    sequence: OutputSequence,
+}
+
+impl AppliedOutput {
+    fn applied(&mut self) {
+        self.progress.applied();
+        self.sequence = self.sequence.next();
     }
 }
 

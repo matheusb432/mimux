@@ -20,6 +20,7 @@ use std::{
 use mimux_terminal_renderer::opengl::{DrawStage, GlassSlot, GlassStep};
 use serde::Serialize;
 
+use super::input_latency::{OutputDrawn, OutputTaken};
 use crate::frame_probe::RenderStage;
 
 pub(super) const SEGMENT_COUNT: usize = Segment::ALL.len();
@@ -347,6 +348,9 @@ pub(super) struct Recorded {
     pub(super) draws: Vec<DrawRecord>,
     pub(super) cycles: Vec<FrameCycle>,
     pub(super) presentations: Vec<Presentation>,
+    /// The first frame drawn and the first taken showing each newer output of the program.
+    pub(super) outputs_drawn: Vec<OutputDrawn>,
+    pub(super) outputs_taken: Vec<OutputTaken>,
     /// How long the run measured, in microseconds.
     pub(super) wall_us: u64,
     /// The main thread's CPU time over the run, in microseconds.
@@ -364,7 +368,7 @@ pub(super) struct Spread {
 }
 
 impl Spread {
-    fn of(mut values: Vec<u64>) -> Self {
+    pub(super) fn of(mut values: Vec<u64>) -> Self {
         values.sort_unstable();
         let Some(&max) = values.last() else {
             return Self::default();
@@ -1255,6 +1259,7 @@ mod tests {
             ],
             wall_us: 2_000_000,
             main_cpu_us: 500_000,
+            ..Recorded::default()
         };
         let report = Report::new(&recorded, 6_944);
         assert_eq!(report.refresh_us, REFRESH_US);

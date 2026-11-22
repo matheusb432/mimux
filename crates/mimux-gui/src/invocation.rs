@@ -5,7 +5,10 @@ use std::{
 };
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use mimux_models::{HostSession, RemoteHost, SessionName, connections::ConfiguredServerPort};
+use mimux_models::{
+    HostSession, RemoteHost, SessionName, connections::ConfiguredServerPort,
+    ghostty::config::ShaderFrameRate,
+};
 
 use crate::{dev_glass_light::GlassLightPreset, dev_tab_glow::TabGlowPreset};
 
@@ -527,6 +530,18 @@ pub(crate) struct DevFrameBudgetArguments {
     /// the scene counts the refreshes a stall misses.
     #[arg(long)]
     pub stall_ms: Option<NonZeroU64>,
+    /// Runs this custom shader file over the terminal in place of the load's own shader, as the
+    /// window runs a `custom-shader` of its configuration; repeat it to chain several in order.
+    #[arg(long = "custom-shader", value_name = "PATH")]
+    pub custom_shaders: Vec<PathBuf>,
+    /// The custom shaders' `custom-shader-fps`: frames a second, or `off`.
+    #[arg(long, requires = "custom_shaders")]
+    pub custom_shader_fps: Option<ShaderFrameRate>,
+    /// Presses and releases a key through the private GNOME Shell's harness about every this
+    /// many milliseconds, up to a quarter earlier or later at random, while the scene records,
+    /// and reports each key's time to the screen.
+    #[arg(long)]
+    pub type_interval_ms: Option<NonZeroU64>,
 }
 
 /// What the terminal and the window do while `dev-frame-budget` measures.

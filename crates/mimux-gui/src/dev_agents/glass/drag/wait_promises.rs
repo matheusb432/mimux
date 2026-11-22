@@ -82,6 +82,7 @@ impl FrameProbe for WaitProbe {
             trail,
             wanted,
             wait,
+            ..
         } = stage
         {
             let mut records = self.lock();

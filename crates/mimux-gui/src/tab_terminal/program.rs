@@ -13,6 +13,10 @@ use std::{
     os::fd::{BorrowedFd, OwnedFd},
     path::PathBuf,
     process::{ExitStatus, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -27,7 +31,8 @@ use rustix::{
 use tokio::{io::unix::AsyncFd, process::Child, time::Instant};
 
 use super::{
-    AttachmentState, reattachment::Finish, stream::StreamChannels, terminal_thread::EngineInput,
+    AttachmentState, OutputSequence, reattachment::Finish, stream::StreamChannels,
+    terminal_thread::EngineInput,
 };
 
 /// Bounds one write of input or a terminal reply; a program that stops reading its terminal loses
@@ -98,6 +103,17 @@ impl fmt::Display for ProgramCommand {
     }
 }
 
+/// Hears a program's terminal, on the Tokio runtime that pumps it, for a development probe that
+/// times typing: the output sequence counts the terminal's reads, as the engine counts the chunks
+/// it applies.
+pub trait ProgramTerminalProbe: fmt::Debug + Send + Sync {
+    /// The terminal took the bytes of user input, after the reads up to `output_sequence`.
+    fn input_written(&self, output_sequence: OutputSequence);
+
+    /// The terminal gave the read of `output_sequence`.
+    fn output_read(&self, output_sequence: OutputSequence);
+}
+
 /// A started program: the leader of its session, and the terminal side the window keeps.
 pub(super) struct Program {
     child: Child,
@@ -106,12 +122,20 @@ pub(super) struct Program {
     terminal: Terminal,
 }
 
+/// Who wrote the bytes the program's terminal takes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InputOrigin {
+    User,
+    EngineReply,
+}
+
 impl Program {
     /// Opens a terminal of `dimensions` and starts `command` as its session leader. Call it inside
     /// the Tokio runtime that will run [`run`].
     pub(super) fn spawn(
         command: &ProgramCommand,
         dimensions: TerminalDimensions,
+        probe: Option<Arc<dyn ProgramTerminalProbe>>,
     ) -> io::Result<Self> {
         let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
         let controller = rustix::pty::openpt(flags)?;
@@ -163,7 +187,11 @@ impl Program {
         Ok(Self {
             child,
             group,
-            terminal: Terminal(AsyncFd::new(controller)?),
+            terminal: Terminal {
+                descriptor: AsyncFd::new(controller)?,
+                probe,
+                reads: AtomicU64::new(0),
+            },
         })
     }
 }
@@ -188,7 +216,7 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
     let mut terminal_closed_until: Option<Instant> = None;
     loop {
         let drain_until = exited.as_ref().map(|(_, until)| *until);
-        let input = tokio::select! {
+        let (input, origin) = tokio::select! {
             biased;
             () = channels.close.cancelled() => {
                 if exited.is_none() {
@@ -245,8 +273,8 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
                 terminal_closed_until = Some(Instant::now() + CLOSED_TERMINAL_EXIT_GRACE);
                 continue;
             }
-            Some(data) = channels.input.recv() => data,
-            Some(data) = channels.replies.recv() => data,
+            Some(data) = channels.input.recv() => (data, InputOrigin::User),
+            Some(data) = channels.replies.recv() => (data, InputOrigin::EngineReply),
             changed = channels.dimensions.changed(), if dimensions_open => {
                 if changed.is_err() {
                     dimensions_open = false;
@@ -266,7 +294,7 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
             written = tokio::time::timeout(WRITE_TIMEOUT, terminal.write_all(input.as_bytes())) => written,
         };
         match written {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => terminal.heard_write(origin),
             Ok(Err(error)) => tracing::warn!(%error, "writing to the program's terminal failed"),
             Err(_) => tracing::warn!("dropped input the program did not read in time"),
         }
@@ -333,20 +361,42 @@ fn winsize(dimensions: TerminalDimensions) -> Winsize {
 }
 
 /// The window's side of the program's pseudo-terminal, in non-blocking mode.
-struct Terminal(AsyncFd<OwnedFd>);
+struct Terminal {
+    descriptor: AsyncFd<OwnedFd>,
+    probe: Option<Arc<dyn ProgramTerminalProbe>>,
+    /// The reads of the program's output so far, which the probe hears as the output sequence.
+    reads: AtomicU64,
+}
 
 impl Terminal {
+    fn heard_read(&self) {
+        if let Some(probe) = &self.probe {
+            let reads = self.reads.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+            probe.output_read(OutputSequence::new(reads));
+        }
+    }
+
+    /// Tells the probe that the terminal took the bytes `origin` wrote.
+    fn heard_write(&self, origin: InputOrigin) {
+        if origin == InputOrigin::User
+            && let Some(probe) = &self.probe
+        {
+            probe.input_written(OutputSequence::new(self.reads.load(Ordering::Relaxed)));
+        }
+    }
+
     /// Reads the program's next output through `buffer`, which holds at most
     /// [`TERMINAL_DATA_BYTES_MAX`] bytes; `None` once no process holds the terminal open.
     async fn read(&self, buffer: &mut [u8]) -> io::Result<Option<TerminalData>> {
         loop {
-            let mut ready = self.0.readable().await?;
+            let mut ready = self.descriptor.readable().await?;
             let read = ready.try_io(|terminal| {
                 rustix::io::read(terminal.get_ref(), &mut *buffer).map_err(io::Error::from)
             });
             match read {
                 Ok(Ok(0)) => return Ok(None),
                 Ok(Ok(count)) => {
+                    self.heard_read();
                     let data = Bytes::copy_from_slice(&buffer[..count]);
                     return TerminalData::try_new(data)
                         .map(Some)
@@ -364,7 +414,7 @@ impl Terminal {
 
     async fn write_all(&self, mut bytes: &[u8]) -> io::Result<()> {
         while !bytes.is_empty() {
-            let mut ready = self.0.writable().await?;
+            let mut ready = self.descriptor.writable().await?;
             match ready.try_io(|terminal| {
                 rustix::io::write(terminal.get_ref(), bytes).map_err(io::Error::from)
             }) {
@@ -379,7 +429,7 @@ impl Terminal {
     /// Resizes the terminal, which signals the program's foreground process group.
     fn resize(&self, dimensions: TerminalDimensions) -> io::Result<()> {
         Ok(rustix::termios::tcsetwinsize(
-            self.0.get_ref(),
+            self.descriptor.get_ref(),
             winsize(dimensions),
         )?)
     }
@@ -458,6 +508,7 @@ mod tests {
                 scrollback_bytes_max: 0,
             },
             defaults: terminal_defaults(&GhosttyConfig::default()),
+            probe: None,
         };
         let (terminal, _events) =
             TabTerminal::start_program(runtime.handle(), &command, options).unwrap();
