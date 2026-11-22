@@ -689,7 +689,7 @@ impl<Id: Copy + Eq + Hash + Send + Sync + 'static> FrameSource for SurfaceShared
             frame_probe::mark_snapshot(probe, SnapshotStage::Kept);
             return None;
         };
-        let texture = match frame.pixels.into_texture(&canvas.display()) {
+        let texture = match frame.pixels.into_texture(&canvas.display(), frame.opacity) {
             Ok(texture) => texture,
             Err(reason) => {
                 eprintln!(

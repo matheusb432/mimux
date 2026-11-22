@@ -14,6 +14,7 @@ A server that refuses the quake only on one of its later attempts turns the pane
 
 Before GTK starts, the window keeps GDK from choosing OpenGL ES and, unless `GSK_RENDERER` names a renderer, turns GDK's Vulkan off, as Ghostty does, so GTK draws the window with desktop OpenGL; [GDK's environment](../../crates/mimux-gui/src/gdk_environment.rs) owns the variable it extends.
 The terminal draws on a thread of its own, in an OpenGL context of its own on the GPU GTK draws with, and hands GTK its frames as DMABUFs, GPU buffers GTK shows without a copy, or, when the driver or GTK cannot share them, as pictures read back into memory, which the log says once.
+While the terminal's background is opaque, its DMABUFs reach GTK [without an alpha channel](../../crates/mimux-gui/src/render_thread/exchange.rs), so GTK draws them into the window without blending them over what lies beneath.
 Programs the window runs itself, such as the Settings tab's picker, start without `GDK_DEBUG`, `GDK_DISABLE`, and `GSK_RENDERER`.
 A terminal without an OpenGL context or a working renderer shows the error in its place, and the [log](#logs-settings-and-launcher-entries) records it.
 

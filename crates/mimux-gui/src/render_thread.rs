@@ -59,8 +59,8 @@ use tokio::sync::{Notify, watch};
 pub(crate) use self::{
     context::GdkEglDisplay,
     exchange::{
-        DrawnFrame, FontMetrics, FrameExchange, GeometryArrival, GeometryWaitOutcome, RenderStatus,
-        RendererStart, TakenFrame,
+        DrawnFrame, FontMetrics, FrameExchange, FrameOpacity, GeometryArrival, GeometryWaitOutcome,
+        RenderStatus, RendererStart, TakenFrame,
     },
     frames::FrameHandoff,
     geometry_wait::{CycleWork, LATE_IN_A_ROW_TO_SKIP, SKIPPING_AFTER_LATE_MAX, refresh_interval},
@@ -647,6 +647,9 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
                 generation: self.view.generation,
                 output_of: drawn.output_of,
                 output_sequence: drawn.output_sequence,
+                opacity: FrameOpacity::from_background_opacity(
+                    self.view.config.ghostty.background_opacity,
+                ),
             },
             geometry_latency,
         );

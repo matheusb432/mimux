@@ -348,7 +348,7 @@ shader-pacing seconds='5':
     done
     exit "$status"
 
-# Measure how long the GTK main thread spends on the terminal in each frame, how long its render thread draws each frame, and whether the window's frame clock misses refreshes while a spinner turns beside the terminal, under each load of `mimux-gui dev-frame-budget`, with a release build, in a private headless GNOME Shell on the box's GPU, on each monitor `WxH@R:scale` given after `output` and `seconds`, by default 2560x1440 at 60 Hz and 144 Hz at scales 1 and 2; each run's frame log, draw log, and report go into `output/<monitor>/<load>`, the host's busiest processes before and after into `output/host.txt`, and a table of the runs into `output/summary.tsv`. `MIMUX_FRAME_BUDGET_LOADS` names the loads to run, space-separated, all six by default, and `MIMUX_FRAME_BUDGET_ARGUMENTS` adds space-separated arguments to every `dev-frame-budget` run, such as `--type-interval-ms 150` or `--custom-shader /absolute/path.glsl`; the recipe reads both before it starts the session.
+# Measure how long the GTK main thread spends on the terminal in each frame, how long its render thread draws each frame, and whether the window's frame clock misses refreshes while a spinner turns beside the terminal, under each load of `mimux-gui dev-frame-budget`, with a release build, in a private headless GNOME Shell on the box's GPU, on each monitor `WxH@R:scale` given after `output` and `seconds`, by default 2560x1440 at 60 Hz and 144 Hz at scales 1 and 2; each run's frame log, draw log, and report go into `output/<monitor>/<load>`, the host's busiest processes before and after into `output/host.txt`, and a table of the runs into `output/summary.tsv`. `MIMUX_FRAME_BUDGET_LOADS` names the loads to run, space-separated, all six by default, and `MIMUX_FRAME_BUDGET_ARGUMENTS` adds space-separated arguments to every `dev-frame-budget` run, such as `--type-interval-ms 150` or `--custom-shader /absolute/path.glsl`, and `MIMUX_FRAME_BUDGET_ENVIRONMENT` sets space-separated `NAME=VALUE` variables for the window, such as `GSK_RENDERER=vulkan`; the recipe reads all three before it starts the session.
 [linux]
 [script('bash')]
 frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
@@ -361,6 +361,10 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
     ((${#monitors[@]})) || monitors=(2560x1440@60:1 2560x1440@144:1 2560x1440@60:2 2560x1440@144:2)
     read -ra loads <<<"${MIMUX_FRAME_BUDGET_LOADS:-idle flood shader glass glyphs combined}"
     read -ra arguments <<<"${MIMUX_FRAME_BUDGET_ARGUMENTS-}"
+    session_environment=()
+    for assignment in ${MIMUX_FRAME_BUDGET_ENVIRONMENT-}; do
+      session_environment+=(--env "$assignment")
+    done
     host() {
       echo "$1: $(date -Is) on $(hostname), load average $(cut -d' ' -f1-3 /proc/loadavg)"
       ps -eo pcpu,comm --sort=-pcpu | head -n 8
@@ -384,7 +388,7 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
       names+=("$name")
       echo "$name:"
       gnome-shell/harness/session.sh --monitor "$mode" --scale "$scale" --runtime-max 900 \
-        --logs "$output/$name/session" --env output="$output/$name" \
+        --logs "$output/$name/session" --env output="$output/$name" "${session_environment[@]}" \
         -- bash -c "$runs" bash "$gui" "{{ seconds }}" "${#arguments[@]}" "${arguments[@]}" "${loads[@]}" || status=1
     done
     host after >>"$output/host.txt"

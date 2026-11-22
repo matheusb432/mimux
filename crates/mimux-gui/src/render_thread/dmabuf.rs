@@ -10,7 +10,7 @@ use std::{
 use gtk4::gdk;
 use mimux_gui::headless_gl::{self, Egl};
 
-use super::context::CanvasContext;
+use super::{context::CanvasContext, exchange::FrameOpacity};
 
 const EXPORT_EXTENSION: &str = "EGL_MESA_image_dma_buf_export";
 /// The planes a DMABUF has at most, as GDK takes them.
@@ -199,7 +199,8 @@ struct DmabufPlane {
 }
 
 impl Dmabuf {
-    /// Describes the DMABUF to GTK as a premultiplied texture of `width` by `height`.
+    /// Describes the DMABUF to GTK as a premultiplied texture of `width` by `height`, without
+    /// its alpha channel when `opacity` is opaque.
     ///
     /// # Safety
     ///
@@ -210,7 +211,12 @@ impl Dmabuf {
         display: &gdk::Display,
         width: u32,
         height: u32,
+        opacity: FrameOpacity,
     ) -> gdk::DmabufTextureBuilder {
+        let fourcc = match opacity {
+            FrameOpacity::Opaque => fourcc_without_alpha(self.fourcc),
+            FrameOpacity::Translucent => self.fourcc,
+        };
         #[expect(
             clippy::cast_possible_truncation,
             reason = "a DMABUF has at most four planes"
@@ -219,7 +225,7 @@ impl Dmabuf {
             .set_display(display)
             .set_width(width)
             .set_height(height)
-            .set_fourcc(self.fourcc)
+            .set_fourcc(fourcc)
             .set_modifier(self.modifier)
             .set_premultiplied(true)
             .set_n_planes(self.planes.len() as u32);
@@ -283,6 +289,21 @@ unsafe fn take_descriptors(fds: &[RawFd]) -> Result<Vec<OwnedFd>, String> {
     Ok(owned)
 }
 
+/// The DRM format with the same layout as `fourcc` whose alpha bits are padding, or `fourcc` when
+/// it has no such twin.
+fn fourcc_without_alpha(fourcc: u32) -> u32 {
+    let padded: &[u8; 4] = match &fourcc.to_le_bytes() {
+        b"AB24" => b"XB24",
+        b"AR24" => b"XR24",
+        b"AB30" => b"XB30",
+        b"AR30" => b"XR30",
+        b"AB4H" => b"XB4H",
+        b"AR4H" => b"XR4H",
+        _ => return fourcc,
+    };
+    u32::from_le_bytes(*padded)
+}
+
 pub(super) fn egl_error(egl: &Egl) -> String {
     egl.get_error()
         .map_or_else(|| "EGL gave no error".to_owned(), |error| error.to_string())
@@ -299,5 +320,14 @@ mod tests {
         assert!(plane_count_from_driver(0).is_err());
         assert!(plane_count_from_driver(5).is_err());
         assert!(plane_count_from_driver(-1).is_err());
+    }
+
+    #[test]
+    fn opaque_frames_name_the_format_whose_alpha_is_padding() {
+        let fourcc = |name: &[u8; 4]| u32::from_le_bytes(*name);
+        assert_eq!(fourcc_without_alpha(fourcc(b"AB24")), fourcc(b"XB24"));
+        assert_eq!(fourcc_without_alpha(fourcc(b"AR30")), fourcc(b"XR30"));
+        assert_eq!(fourcc_without_alpha(fourcc(b"XB24")), fourcc(b"XB24"));
+        assert_eq!(fourcc_without_alpha(fourcc(b"NV12")), fourcc(b"NV12"));
     }
 }

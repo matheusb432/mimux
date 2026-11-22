@@ -19,6 +19,7 @@ use std::{
 
 use gtk4::{gdk, glib, prelude::*};
 use mimux_gui::tab_terminal::OutputSequence;
+use mimux_models::ghostty::config::BackgroundOpacity;
 use mimux_terminal_engine::CellPixelSize;
 use mimux_terminal_renderer::font::ContentScale;
 use tokio::sync::Notify;
@@ -38,6 +39,26 @@ pub(crate) struct DrawnFrame<Id> {
     pub(crate) output_of: Option<Id>,
     /// The program's output the frame shows.
     pub(crate) output_sequence: OutputSequence,
+    pub(crate) opacity: FrameOpacity,
+}
+
+/// Whether a frame covers what lies beneath it, which lets GTK draw it without blending.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FrameOpacity {
+    Opaque,
+    Translucent,
+}
+
+impl FrameOpacity {
+    /// A frame is opaque at a `background-opacity` of 1, where Ghostty ignores the alpha custom
+    /// shaders write.
+    pub(crate) fn from_background_opacity(opacity: BackgroundOpacity) -> Self {
+        if opacity == BackgroundOpacity::OPAQUE {
+            Self::Opaque
+        } else {
+            Self::Translucent
+        }
+    }
 }
 
 /// A frame the main thread took, or none, and how its wait for the geometry it asked for went.
@@ -111,7 +132,11 @@ pub(crate) enum FramePixels {
 impl FramePixels {
     /// The texture GTK shows of the frame, built on the main thread; the reason when GTK did not
     /// take the frame's DMABUF.
-    pub(crate) fn into_texture(self, display: &gdk::Display) -> Result<gdk::Texture, String> {
+    pub(crate) fn into_texture(
+        self,
+        display: &gdk::Display,
+        opacity: FrameOpacity,
+    ) -> Result<gdk::Texture, String> {
         match self {
             Self::Dmabuf {
                 dmabuf,
@@ -120,7 +145,7 @@ impl FramePixels {
                 lease,
             } => {
                 // SAFETY: the release function holds the DMABUF until GTK releases the texture.
-                let builder = unsafe { dmabuf.builder(display, width, height) };
+                let builder = unsafe { dmabuf.builder(display, width, height, opacity) };
                 let held = Arc::clone(&dmabuf);
                 // SAFETY: the builder describes the DMABUF exported from the pooled texture, which
                 // the lease keeps out of drawing until the release function drops it.
@@ -480,6 +505,7 @@ mod tests {
             generation,
             output_of: None,
             output_sequence: OutputSequence::default(),
+            opacity: FrameOpacity::Opaque,
         }
     }
 
