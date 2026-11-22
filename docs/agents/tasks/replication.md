@@ -75,7 +75,7 @@ Each server's task-file worker imports the files a synchronizer delivers like an
 - Only the fleet's first box by name, among this box and its joined peers, resolves conflict copies at once.
   Other boxes leave a copy for two minutes after first seeing it, then resolve it themselves, which covers a resolver that is off or runs an older release; renumbering is deterministic and an earlier renumbering is detected, so a late second resolver removes the copy instead of creating a duplicate.
 - Each box files tasks into the [task folders](task.md#task-folders) their statuses name, whichever box changed the status.
-  Two boxes that move one task leave identical bytes at one path, and a box that sees the task in both folders mid-delivery reports a duplicate ID until the synchronizer finishes.
+  Two boxes that move one task leave identical bytes at one path, and a box that sees the task in both folders mid-delivery treats its ID as [duplicated](task.md#duplicated-task-ids), leaving the task out of reads, until the synchronizer finishes.
   Conflict copies are resolved in the folder that holds them, and a renumbered copy starts there.
 - The project snapshot worker renders each enabled project's snapshot deterministically from its task files and notes, leaves the file untouched when the bytes match, and removes Syncthing conflict copies of the snapshot, so servers on several boxes converge on one file.
 

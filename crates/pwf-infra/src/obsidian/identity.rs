@@ -29,11 +29,98 @@ pub(super) struct TaskFileIdentity {
     pub(super) path: PathBuf,
 }
 
+/// Task files that hold one frontmatter ID. Either could be the task, so reads leave the ID out
+/// and a read of that ID fails, naming the files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateTaskFiles {
+    pub id: TaskId,
+    /// Two or more, in path order.
+    pub paths: Vec<PathBuf>,
+}
+
+impl From<DuplicateTaskFiles> for ObsidianStoreError {
+    fn from(DuplicateTaskFiles { id, paths }: DuplicateTaskFiles) -> Self {
+        Self::DuplicateTaskId { id, paths }
+    }
+}
+
+/// A project's tasks whose ID one file holds, in ID order, and the IDs several files hold.
+pub(super) struct ProjectTaskFiles<T> {
+    pub(super) tasks: Vec<T>,
+    pub(super) duplicates: Vec<DuplicateTaskFiles>,
+}
+
+impl<T> Default for ProjectTaskFiles<T> {
+    fn default() -> Self {
+        Self {
+            tasks: Vec::new(),
+            duplicates: Vec::new(),
+        }
+    }
+}
+
+impl<T> ProjectTaskFiles<T> {
+    pub(super) fn map<U>(self, map: impl FnMut(T) -> U) -> ProjectTaskFiles<U> {
+        ProjectTaskFiles {
+            tasks: self.tasks.into_iter().map(map).collect(),
+            duplicates: self.duplicates,
+        }
+    }
+
+    /// Fails when several files hold `id`.
+    pub(super) fn reject_duplicate(&self, id: &TaskId) -> Result<(), ObsidianStoreError> {
+        match self.duplicates.iter().find(|duplicate| duplicate.id == *id) {
+            Some(duplicate) => Err(duplicate.clone().into()),
+            None => Ok(()),
+        }
+    }
+
+    pub(super) fn duplicate_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.duplicates
+            .iter()
+            .flat_map(|duplicate| duplicate.paths.iter())
+    }
+}
+
+impl ProjectTaskFiles<TaskFileIdentity> {
+    /// Finds the file holding `id`; fails when several files hold it.
+    pub(super) fn find(self, id: &TaskId) -> Result<Option<TaskFileIdentity>, ObsidianStoreError> {
+        self.reject_duplicate(id)?;
+        Ok(self.tasks.into_iter().find(|task| task.id == *id))
+    }
+}
+
 pub(super) struct TaskFile {
     pub(super) id: TaskId,
-    pub(super) path: PathBuf,
+    pub(super) location: TaskFileLocation,
     pub(super) summary: Option<Box<TaskSummaryRecord>>,
     pub(super) graph: Result<Arc<TaskGraphRecord>, Arc<ObsidianStoreError>>,
+}
+
+pub(super) enum TaskFileLocation {
+    Unique(PathBuf),
+    /// Several files hold the ID; the entry has no summary, and its graph record is the
+    /// duplicate-ID error.
+    Duplicated(Box<[PathBuf]>),
+}
+
+impl TaskFile {
+    fn duplicated(duplicate: DuplicateTaskFiles) -> Self {
+        Self {
+            id: duplicate.id.clone(),
+            location: TaskFileLocation::Duplicated(duplicate.paths.clone().into_boxed_slice()),
+            summary: None,
+            graph: Err(Arc::new(duplicate.into())),
+        }
+    }
+
+    /// Adds an entry for each duplicated ID, so lookups and graph reads can name its files.
+    pub(super) fn with_duplicates(files: ProjectTaskFiles<Self>) -> Vec<Self> {
+        let mut entries = files.tasks;
+        entries.extend(files.duplicates.into_iter().map(Self::duplicated));
+        entries.sort_by(|left, right| left.id.cmp(&right.id));
+        entries
+    }
 }
 
 pub struct TaskGraphFiles {
@@ -81,7 +168,7 @@ pub(super) fn map_project_task_files<T>(
         &MarkdownFile,
         &FrontmatterView<'_>,
     ) -> Result<T, ObsidianStoreError>,
-) -> Result<Vec<(T, MarkdownFile)>, ObsidianStoreError> {
+) -> Result<ProjectTaskFiles<(T, MarkdownFile)>, ObsidianStoreError> {
     #[cfg(test)]
     TASK_DIRECTORY_SCAN_COUNT.set(TASK_DIRECTORY_SCAN_COUNT.get() + 1);
     let mut tasks = Vec::new();
@@ -119,15 +206,20 @@ pub(super) fn map_project_task_files<T>(
         tasks.push((id, path, record.map(|metadata| (metadata, file))));
     }
     tasks.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
-    for pair in tasks.windows(2) {
-        if pair[0].0 == pair[1].0 {
-            return Err(ObsidianStoreError::DuplicateTaskId {
-                id: pair[0].0.clone(),
-                paths: vec![pair[0].1.clone(), pair[1].1.clone()],
-            });
+    let mut files = ProjectTaskFiles::default();
+    let mut entries = tasks.into_iter().peekable();
+    while let Some((id, path, record)) = entries.next() {
+        let mut paths = vec![path];
+        while let Some((_, path, _)) = entries.next_if(|next| next.0 == id) {
+            paths.push(path);
+        }
+        if paths.len() == 1 {
+            files.tasks.push(record?);
+        } else {
+            files.duplicates.push(DuplicateTaskFiles { id, paths });
         }
     }
-    tasks.into_iter().map(|(_, _, record)| record).collect()
+    Ok(files)
 }
 
 #[derive(Deserialize)]

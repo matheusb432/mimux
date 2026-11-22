@@ -50,11 +50,13 @@ impl TaskConflictCopies for ObsidianStore {
         if copies.is_empty() {
             return Ok(Vec::new());
         }
-        // Every task's source, read once, finds the original and any earlier renumbering.
+        // Every task's source, read once, finds the original and any earlier renumbering. A copy
+        // of an ID that several files hold has no original, so it stays for review.
         let tasks = self.map_task_files(project, TaskRead::Source, |id, _, file, _| {
             Ok((id, file.source().to_string()))
         })?;
         let tasks: Vec<(TaskId, String, MarkdownFile)> = tasks
+            .tasks
             .into_iter()
             .map(|((id, source), file)| (id, source, file))
             .collect();

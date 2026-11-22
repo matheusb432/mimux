@@ -47,7 +47,7 @@ Two transport outcomes have their own codes so that callers can decide whether a
 `pwf doctor` reports a status, detail, and recovery action for each check.
 `--json` writes only the report to stdout.
 Exit status 1 means at least one check failed; warnings alone return 0.
-Checks cover the executing CLI, the local endpoint, RPC health and version, and the tasks module's own checks, which `SettingsService.Diagnose` answers: user-settings validity, the boxes it replicates with, and task conflict copies left for review.
+Checks cover the executing CLI, the local endpoint, RPC health and version, and the tasks module's own checks, which `SettingsService.Diagnose` answers: user-settings validity, the boxes it replicates with, task conflict copies left for review, and [duplicated task IDs](task.md#duplicated-task-ids) with their files.
 `pwf server status` reports whether the module answers; `pwf server install`, `start`, `restart`, `stop`, and `uninstall` point at `mimux up` and `mimux down`, since mimux-server hosts the module.
 Normal connection failures point to `pwf doctor`; detailed transport causes remain in its report.
 

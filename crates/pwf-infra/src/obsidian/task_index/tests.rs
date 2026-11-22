@@ -7,6 +7,13 @@ use pwf_wire::task::RawTaskTags;
 
 use super::*;
 
+fn unique_path(file: &TaskFile) -> Option<&Path> {
+    match &file.location {
+        TaskFileLocation::Unique(path) => Some(path),
+        TaskFileLocation::Duplicated(_) => None,
+    }
+}
+
 fn directory(parent: &Path, name: &str) -> PathBuf {
     let directory = parent.join(name);
     fs::create_dir_all(&directory).unwrap();
@@ -17,7 +24,7 @@ fn task(directory: &Path, number: u16, title_bytes: usize) -> TaskFile {
     let raw_id = format!("FOO-{number:04}");
     let id = TaskId::try_new(raw_id.as_str()).unwrap();
     TaskFile {
-        path: directory.join(format!("{id}.md")).as_path().to_path_buf(),
+        location: TaskFileLocation::Unique(directory.join(format!("{id}.md"))),
         graph: Ok(Arc::new(TaskGraphRecord {
             title: String::new(),
             status: TaskStatus::Active,
@@ -393,7 +400,10 @@ fn identities_without_parsed_summaries_remain_cacheable() {
     assert!(Arc::ptr_eq(&first, &second));
     assert!(second[0].summary.is_none());
     assert_eq!(second[0].id.as_ref(), "FOO-0001");
-    assert_eq!(second[0].path, directory.join("FOO-0001.md"));
+    assert_eq!(
+        unique_path(&second[0]),
+        Some(directory.join("FOO-0001.md").as_path())
+    );
 }
 
 #[test]
@@ -801,7 +811,10 @@ fn canonical_events_refresh_an_alias_without_rewriting_its_locations() {
         .unwrap();
     assert_eq!(scans.get(), 1);
     assert!(!Arc::ptr_eq(&before, &after));
-    assert_eq!(after[0].path, alias.join("FOO-0001.md"));
+    assert_eq!(
+        unique_path(&after[0]),
+        Some(alias.join("FOO-0001.md").as_path())
+    );
     assert_eq!(
         after[0].summary.as_ref().unwrap().locator.as_path(),
         alias.join("FOO-0001.md")
@@ -838,7 +851,10 @@ fn canonical_and_alias_entries_observe_real_writes_and_share_watch_lifetimes() {
     for after in [&canonical_after, &alias_after] {
         assert_eq!(after[0].summary.as_ref().unwrap().title, "after");
     }
-    assert_eq!(alias_after[0].path, alias.join("FOO-0001.md"));
+    assert_eq!(
+        unique_path(&alias_after[0]),
+        Some(alias.join("FOO-0001.md").as_path())
+    );
     {
         let mut state = index.state.lock().unwrap();
         assert_eq!(state.watches.len(), 2);
@@ -919,7 +935,10 @@ fn canonical_parent_events_refresh_a_symlink_entry_under_an_aliased_parent() {
         .read(&original, || Ok(summaries(&original, 0)))
         .unwrap();
     assert!(!Arc::ptr_eq(&before, &after));
-    assert_eq!(after[0].path, original.join("FOO-0001.md"));
+    assert_eq!(
+        unique_path(&after[0]),
+        Some(original.join("FOO-0001.md").as_path())
+    );
     let state = index.state.lock().unwrap();
     assert_eq!(state.entries[0].watch_paths.directory.as_ref(), second);
     assert_eq!(watch_users(&state, &first), None);
@@ -949,7 +968,7 @@ fn a_canonical_snapshot_name_can_be_an_authoritative_task_through_an_alias() {
         .unwrap()["title"]
             .clone();
         summary.locator = pwf_wire::task::TaskFilePath::new(alias.join("canonical.md"));
-        files[0].path = alias.join("canonical.md");
+        files[0].location = TaskFileLocation::Unique(alias.join("canonical.md"));
         Ok(files)
     };
     let index = TaskIndex::new();
@@ -971,7 +990,10 @@ fn a_canonical_snapshot_name_can_be_an_authoritative_task_through_an_alias() {
     let after = index.read(&alias, read).unwrap();
     assert_eq!(after[0].summary.as_ref().unwrap().title, "after");
     assert!(!Arc::ptr_eq(&before, &after));
-    assert_eq!(after[0].path, alias.join("canonical.md"));
+    assert_eq!(
+        unique_path(&after[0]),
+        Some(alias.join("canonical.md").as_path())
+    );
     let canonical_after = index.read(&canonical, unexpected_scan).unwrap();
     assert!(Arc::ptr_eq(&canonical_before, &canonical_after));
 }

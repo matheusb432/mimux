@@ -12,8 +12,11 @@ use notify::{
 };
 
 use super::{
-    ObsidianStoreError, identity::TaskFile, project_snapshot_backup_path, project_snapshot_path,
-    sync_artifact::is_sync_temporary, task_folder::TaskFolder,
+    ObsidianStoreError,
+    identity::{TaskFile, TaskFileLocation},
+    project_snapshot_backup_path, project_snapshot_path,
+    sync_artifact::is_sync_temporary,
+    task_folder::TaskFolder,
 };
 
 const INDEX_BYTES_MAX: usize = 8 * 1024 * 1024;
@@ -558,7 +561,13 @@ fn entry_bytes(directory: &Path, notes: &[TaskFile]) -> usize {
         |bytes, note| {
             [
                 size_of::<TaskFile>(),
-                note.path.as_os_str().len(),
+                match &note.location {
+                    TaskFileLocation::Unique(path) => path.as_os_str().len(),
+                    TaskFileLocation::Duplicated(paths) => paths
+                        .iter()
+                        .map(|path| size_of::<PathBuf>() + path.as_os_str().len())
+                        .sum(),
+                },
                 note.id.as_ref().len(),
                 note.id.project_id().as_ref().len(),
                 graph_bytes(&note.graph),

@@ -82,7 +82,7 @@ Obsidian infrastructure parses typed frontmatter and preserves malformed relatio
 
 Task files alone define task existence and status.
 Task discovery reads the task directory's top level and its `done/` folder, as [Task folders](#task-folders) describes, uses frontmatter IDs, and excludes the generated `<task-directory-name>.md` snapshot and its one-off migration backup `<task-directory-name>.backup.md`.
-Task, note, search, and change-log scans also skip Syncthing artifacts: conflict copies named `*.sync-conflict-YYYYMMDD-HHMMSS-DEVICE.*` and in-progress downloads named `.syncthing.*.tmp` or `~syncthing~*.tmp`, so a synchronized directory never reports a duplicate task ID because of them.
+Task, note, search, and change-log scans also skip Syncthing artifacts: conflict copies named `*.sync-conflict-YYYYMMDD-HHMMSS-DEVICE.*` and in-progress downloads named `.syncthing.*.tmp` or `~syncthing~*.tmp`, so they never make a task ID [duplicated](#duplicated-task-ids).
 [`replication.md`](replication.md) describes how conflict copies are resolved.
 Checkboxes, link aliases, headings, and missing links in those files have no task semantics.
 A link without a task file is not a task.
@@ -169,7 +169,7 @@ Raw Markdown retains stored bytes; list projections can supply an effective defa
 A task directory files open tasks, active and backlogged, at its top level and done and cancelled tasks in its `done/` folder.
 `pwf-infra::obsidian::task_folder` owns the layout and the moves.
 
-- Every reader that finds tasks by ID reads both folders, and an ID held in both is a duplicate-ID error like two files at one level.
+- Every reader that finds tasks by ID reads both folders, and an ID held in both is [duplicated](#duplicated-task-ids) like two files at one level.
 - A task's companions are the entries in its folder named `<ID>`, such as its documents directory, or `<ID>.<anything>`, such as its plan, and Syncthing conflict copies of its task file; they move with it.
 - A committed status change that crosses folders moves the task file, then its companions, each with one rename that never replaces an existing entry, so the file stays readable in one folder; file names stay, so Obsidian wikilinks keep resolving.
   A move that fails after the status change committed leaves the task where it was.
@@ -178,6 +178,18 @@ A task directory files open tasks, active and backlogged, at its top level and d
 - Moves keep file bytes and revisions, so they record no task change.
 - A watched read whose indexed path no longer holds the task rescans both folders before reporting it missing, since an external move reaches the index only after its debounce.
 - Project notes and the generated snapshot stay at the top level.
+
+## Duplicated task IDs
+
+An ID that more than one task file holds, in either folder, is duplicated, as when a synchronizer brings back a stale copy of a task.
+Either file could be the task, so the files of that ID are left out and the project's other tasks keep working:
+
+- Lists, searches, dependency reads, and filing skip the ID; filing leaves its files where they are.
+- A read or write of the ID itself fails with an error that names every file holding it.
+- A task that lists the ID as a blocker reports that blocker unavailable with the same error.
+- [Task-ID allocation](#task-id-allocation) still counts the ID.
+
+`pwf doctor` lists duplicated IDs and their files ([`cli.md`](cli.md#server-diagnostics)); list and search responses carry no warning for them.
 
 ## Lifecycle
 
@@ -360,7 +372,7 @@ CLI and MCP use a 20-second total search deadline; optional Claude ranking has a
 At most four Claude rankings run concurrently; overload or ranker failure falls back to lexical results.
 
 Search caching checks retained directory identity and file metadata on each query, so freshness does not depend on watcher delivery or debounce.
-Changed files reload prepared text; malformed files or duplicate IDs fail rather than returning stale cached answers.
+Changed files reload prepared text; malformed files fail rather than returning stale cached answers, and [duplicated IDs](#duplicated-task-ids) are left out.
 Retention budgets cover prepared payload and per-query evaluations separately; in-flight snapshots and other caches are outside them.
 See `store/task_search.rs` for budgets, eviction, metadata-check concurrency, and query-evaluation invalidation.
 The task-file worker prepares decoding and search caches on the blocking pool.

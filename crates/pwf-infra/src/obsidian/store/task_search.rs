@@ -123,10 +123,11 @@ impl MetadataReader {
 impl SearchCache {
     #[cfg(test)]
     fn read(&self, path: &Path) -> Result<Vec<Arc<TaskSearchRecord>>, ObsidianStoreError> {
-        self.read_folder(path, TaskFolder::Open)
+        self.read_task_directory(path)
     }
 
-    /// Reads both task folders, each cached on its own, and rejects an ID present in both.
+    /// Reads both task folders, each cached on its own, and leaves out IDs that several files
+    /// hold, in either folder.
     fn read_task_directory(
         &self,
         task_directory: &Path,
@@ -135,8 +136,9 @@ impl SearchCache {
         let done = self.read_folder(&TaskFolder::Done.path(task_directory), TaskFolder::Done)?;
         if !done.is_empty() {
             records.extend(done);
-            order_records(&mut records)?;
+            order_records(&mut records);
         }
+        drop_duplicate_ids(&mut records);
         Ok(records)
     }
 
@@ -196,7 +198,7 @@ fn refresh(
             .values()
             .filter_map(|file| file.record.as_ref().map(Arc::clone))
             .collect();
-        order_records(&mut previous.records)?;
+        order_records(&mut previous.records);
         previous.bytes =
             directory_bytes(&previous.path, &previous.files, previous.records.capacity());
     }
@@ -317,7 +319,7 @@ fn scan(
         }
         files.insert(path, cached);
     }
-    order_records(&mut records)?;
+    order_records(&mut records);
     let bytes = directory_bytes(path, &files, records.capacity());
     let directory = Directory {
         path: path.to_path_buf(),
@@ -347,7 +349,7 @@ fn read_cached_file(
     })
 }
 
-fn order_records(records: &mut [Arc<TaskSearchRecord>]) -> Result<(), ObsidianStoreError> {
+fn order_records(records: &mut [Arc<TaskSearchRecord>]) {
     records.sort_unstable_by(|left, right| {
         left.summary().id.cmp(&right.summary().id).then_with(|| {
             left.summary()
@@ -356,18 +358,17 @@ fn order_records(records: &mut [Arc<TaskSearchRecord>]) -> Result<(), ObsidianSt
                 .cmp(right.summary().locator.as_path())
         })
     });
-    for pair in records.windows(2) {
-        if pair[0].summary().id == pair[1].summary().id {
-            return Err(ObsidianStoreError::DuplicateTaskId {
-                id: pair[0].summary().id.clone(),
-                paths: pair
-                    .iter()
-                    .map(|record| record.summary().locator.as_path().to_path_buf())
-                    .collect(),
-            });
-        }
-    }
-    Ok(())
+}
+
+/// Removes every record whose ID another record holds; `records` is in ID order.
+fn drop_duplicate_ids(records: &mut Vec<Arc<TaskSearchRecord>>) {
+    *records = records
+        .chunk_by(|left, right| left.summary().id == right.summary().id)
+        .filter_map(|group| match group {
+            [record] => Some(Arc::clone(record)),
+            _ => None,
+        })
+        .collect();
 }
 
 fn directory_bytes(
@@ -434,7 +435,8 @@ impl TaskSearchReader for ObsidianStore {
         }
         let mut records = scan(&path, TaskFolder::Open, None)?.1;
         records.extend(scan(&TaskFolder::Done.path(&path), TaskFolder::Done, None)?.1);
-        order_records(&mut records)?;
+        order_records(&mut records);
+        drop_duplicate_ids(&mut records);
         Ok(records)
     }
 }
@@ -502,10 +504,7 @@ mod tests {
             source("FOO-0003", "copy"),
         )
         .unwrap();
-        assert!(matches!(
-            cache.read(directory.path()),
-            Err(ObsidianStoreError::DuplicateTaskId { .. })
-        ));
+        assert!(cache.read(directory.path()).unwrap().is_empty());
         fs::remove_file(directory.path().join("duplicate.md")).unwrap();
         assert_eq!(cache.read(directory.path()).unwrap().len(), 1);
         fs::write(directory.path().join("added.md"), "---\nid: invalid\n---\n").unwrap();

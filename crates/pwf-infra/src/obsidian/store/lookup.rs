@@ -9,7 +9,10 @@ use super::{
 };
 use crate::obsidian::{
     FrontmatterView, MarkdownFile,
-    identity::{TaskFile, TaskFileIdentity, TaskRead, map_project_task_files},
+    identity::{
+        DuplicateTaskFiles, ProjectTaskFiles, TaskFile, TaskFileIdentity, TaskFileLocation,
+        TaskRead, map_project_task_files,
+    },
     note_frontmatter::parse_blocked_by,
     task_folder::read_task_folders,
 };
@@ -25,14 +28,14 @@ impl ObsidianStore {
             &MarkdownFile,
             &FrontmatterView<'_>,
         ) -> Result<T, ObsidianStoreError>,
-    ) -> Result<Vec<(T, MarkdownFile)>, ObsidianStoreError> {
+    ) -> Result<ProjectTaskFiles<(T, MarkdownFile)>, ObsidianStoreError> {
         let directory = self.tasks_path(project)?;
         if !directory
             .try_exists()
             .map_err(|source| ObsidianStoreError::ReadTaskFile { source })?
         {
             self.invalidate_task_index(&directory);
-            return Ok(Vec::new());
+            return Ok(ProjectTaskFiles::default());
         }
         map_project_task_files(&directory, read, map)
     }
@@ -53,7 +56,7 @@ impl ObsidianStore {
                         Ok(task_file_metadata(id, title, file, frontmatter))
                     },
                 )
-                .map(|notes| notes.into_iter().map(|(note, _)| note).collect())
+                .map(|files| TaskFile::with_duplicates(files.map(|(file, _)| file)))
             })
             .map(Some)
     }
@@ -71,40 +74,62 @@ impl ObsidianStore {
             self.invalidate_task_index(&directory);
             return Ok(None);
         }
-        if let Some(notes) = self.task_files_indexed(&directory)? {
-            return Ok(notes
-                .binary_search_by(|note| note.id.cmp(id))
-                .ok()
-                .map(|position| TaskFileIdentity {
-                    id: notes[position].id.clone(),
-                    path: notes[position].path.clone(),
-                }));
+        if let Some(files) = self.task_files_indexed(&directory)? {
+            let Ok(position) = files.binary_search_by(|file| file.id.cmp(id)) else {
+                return Ok(None);
+            };
+            let file = &files[position];
+            return match &file.location {
+                TaskFileLocation::Unique(path) => Ok(Some(TaskFileIdentity {
+                    id: file.id.clone(),
+                    path: path.clone(),
+                })),
+                TaskFileLocation::Duplicated(paths) => Err(DuplicateTaskFiles {
+                    id: file.id.clone(),
+                    paths: paths.to_vec(),
+                }
+                .into()),
+            };
         }
-        self.task_files_for_project(project)
-            .map(|notes| notes.into_iter().find(|note| &note.id == id))
+        self.task_files_for_project(project)?.find(id)
     }
 
     pub(super) fn task_files_for_project(
         &self,
         project: &Project,
-    ) -> Result<Vec<TaskFileIdentity>, ObsidianStoreError> {
+    ) -> Result<ProjectTaskFiles<TaskFileIdentity>, ObsidianStoreError> {
         self.map_task_files(project, TaskRead::Frontmatter, |id, _, file, _| {
             Ok(TaskFileIdentity {
                 id,
                 path: file.path().to_path_buf(),
             })
         })
-        .map(|notes| notes.into_iter().map(|(identity, _)| identity).collect())
+        .map(|files| files.map(|(identity, _)| identity))
+    }
+
+    /// Lists the IDs that several task files hold, which reads leave out.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the task directory or a task file's identity cannot be read.
+    pub fn list_duplicate_task_ids(
+        &self,
+        project: &Project,
+    ) -> Result<Vec<DuplicateTaskFiles>, ObsidianStoreError> {
+        self.map_task_files(project, TaskRead::Frontmatter, |_, _, _, _| Ok(()))
+            .map(|files| files.duplicates)
     }
 
     pub(super) fn highest_task_id(
         &self,
         project: &Project,
     ) -> Result<Option<TaskId>, ObsidianStoreError> {
-        Ok(self
-            .task_files_for_project(project)?
+        let files = self.task_files_for_project(project)?;
+        Ok(files
+            .tasks
             .into_iter()
             .map(|task| task.id)
+            .chain(files.duplicates.into_iter().map(|duplicate| duplicate.id))
             .max_by_key(TaskId::number))
     }
 
@@ -175,7 +200,7 @@ fn task_file_metadata(
         .map(Arc::new);
     TaskFile {
         id,
-        path: file.path().to_path_buf(),
+        location: TaskFileLocation::Unique(file.path().to_path_buf()),
         summary: summary.map(Box::new),
         graph,
     }

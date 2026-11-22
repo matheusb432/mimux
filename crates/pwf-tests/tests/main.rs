@@ -2,6 +2,7 @@
 
 mod support;
 mod module {
+    mod duplicate_task_ids;
     #[allow(dead_code)]
     mod server;
     mod task_changes;

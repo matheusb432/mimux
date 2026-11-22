@@ -316,7 +316,7 @@ async fn graph_ignores_cached_summary_errors_and_retains_graph_errors_by_identit
 }
 
 #[tokio::test]
-async fn snapshots_reject_duplicate_frontmatter_identity() {
+async fn snapshots_leave_out_a_duplicated_id_and_name_it_to_its_dependents() {
     let fixture = Fixture::new().await;
     let project = get_project::execute(
         pwf_wire::project::GetProject::new(
@@ -333,13 +333,15 @@ async fn snapshots_reject_duplicate_frontmatter_identity() {
         directory.join("different-name.md"),
     )
     .unwrap();
+    let dependencies = fixture.store.list_task_dependencies(&project).unwrap();
+    let mut ids: Vec<String> = dependencies.keys().map(ToString::to_string).collect();
+    ids.sort();
+    assert_eq!(ids, ["FOO-0002", "FOO-0003"]);
+    let snapshot = fixture.store.list_task_graph_records(&project).unwrap();
+    assert!(snapshot.get(&"FOO-0002".parse().unwrap()).unwrap().is_ok());
     assert!(matches!(
-        fixture.store.list_task_dependencies(&project),
-        Err(ObsidianStoreError::DuplicateTaskId { .. })
-    ));
-    assert!(matches!(
-        fixture.store.list_task_graph_records(&project),
-        Err(ObsidianStoreError::DuplicateTaskId { .. })
+        snapshot.get(&"FOO-0001".parse().unwrap()).unwrap(),
+        Err(error) if matches!(error.as_ref(), ObsidianStoreError::DuplicateTaskId { paths, .. } if paths.len() == 2)
     ));
     fixture.pool.close().await;
 }

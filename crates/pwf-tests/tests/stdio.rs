@@ -945,6 +945,47 @@ fn task_get_names_where_the_plan_and_documents_belong() -> anyhow::Result<()> {
 }
 
 #[test]
+fn a_duplicated_task_id_leaves_task_add_and_the_other_tasks_working() -> anyhow::Result<()> {
+    let fixture = Fixture::with_server()?;
+    let project = fixture.add_project("ALP", "Alpha")?;
+    let mut mcp = fixture.mcp(&project.source)?;
+    mcp.ok("task_add", &json!({"title": "First"}))?;
+    mcp.ok("task_add", &json!({"title": "Second"}))?;
+    let original = fixture.path("tasks/Alpha/ALP-0001.md");
+    let stale = fixture.path("tasks/Alpha/stale-copy.md");
+    fs::copy(&original, &stale)?;
+
+    let created = mcp.ok("task_add", &json!({"title": "Third"}))?;
+    assert_eq!(
+        created,
+        format!(
+            "ALP-0003 created: {}\n",
+            fixture.path("tasks/Alpha/ALP-0003.md").display()
+        )
+    );
+    let listed = mcp.ok("task_find", &json!({"flat": true}))?;
+    assert!(
+        listed.contains("ALP-0002") && listed.contains("ALP-0003") && !listed.contains("ALP-0001"),
+        "{listed}"
+    );
+    let found = mcp.ok("task_find", &json!({"query": "Second"}))?;
+    assert!(found.contains("ALP-0002"), "{found}");
+    let updated = mcp.ok(
+        "task_update",
+        &json!({"id": "ALP-0002", "title": "Second, renamed"}),
+    )?;
+    assert_eq!(updated, "ALP-0002 [active] Second, renamed\n");
+    let ambiguous = mcp.call("task_get", &json!({"id": "ALP-0001"}))?;
+    assert!(
+        ambiguous.is_error
+            && ambiguous.text.contains(&original.display().to_string())
+            && ambiguous.text.contains(&stale.display().to_string()),
+        "{ambiguous:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn malformed_task_metadata_keeps_paths_and_live_claims_readable() -> anyhow::Result<()> {
     let fixture = Fixture::with_server()?;
     let project = fixture.add_project("ALP", "Alpha")?;

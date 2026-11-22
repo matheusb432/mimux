@@ -204,22 +204,68 @@ fn watched_summaries_reuse_all_64_projects_within_metadata_budget() {
 }
 
 #[test]
-fn both_list_projections_reject_duplicate_frontmatter_ids() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = store_with_index_identity(directory.path());
-    for name in ["first.md", "second.md"] {
-        std::fs::write(
-            directory.path().join(name),
-            "---\nid: FOO-0001\ntitle: duplicate\n---\nbody\n",
-        )
-        .unwrap();
-    }
-    let project = foo_project(&store);
-    for error in [
-        TaskVault::list_tasks(&store, &project).unwrap_err(),
-        TaskVault::list_task_summaries(&store, &project).unwrap_err(),
-    ] {
-        assert_matches!(error, ObsidianStoreError::DuplicateTaskId { id, paths } if id.as_ref() == "FOO-0001" && paths.len() == 2);
+fn reads_leave_out_a_duplicated_id_and_keep_the_other_tasks() {
+    use pwf_application::ports::task_search::TaskSearchReader as _;
+
+    for watched in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = if watched {
+            ObsidianStore::with_watched_tasks(HomeDirectory::new(directory.path().to_path_buf()))
+        } else {
+            store_with_index_identity(directory.path())
+        };
+        for (name, id) in [
+            ("first.md", "FOO-0001"),
+            ("second.md", "FOO-0001"),
+            ("other.md", "FOO-0002"),
+        ] {
+            std::fs::write(
+                directory.path().join(name),
+                format!("---\nid: {id}\ntitle: task\nstatus: active\n---\nbody\n"),
+            )
+            .unwrap();
+        }
+        let project = foo_project(&store);
+
+        let listed: Vec<String> = TaskVault::list_tasks(&store, &project)
+            .unwrap()
+            .into_iter()
+            .map(|task| task.id.to_string())
+            .collect();
+        let summarized: Vec<String> = TaskVault::list_task_summaries(&store, &project)
+            .unwrap()
+            .into_iter()
+            .map(|task| task.id.to_string())
+            .collect();
+        let searched: Vec<String> = store
+            .read_search_records(&project)
+            .unwrap()
+            .iter()
+            .map(|task| task.summary().id.to_string())
+            .collect();
+        for ids in [listed, summarized, searched] {
+            assert_eq!(ids, ["FOO-0002"], "watched: {watched}");
+        }
+        assert_eq!(
+            get_record(&store, "FOO-0002").unwrap().locator.as_path(),
+            directory.path().join("other.md")
+        );
+        assert_matches!(
+            TaskVault::get_task_record(&store, &project, &TaskId::try_new("FOO-0001").unwrap()),
+            Err(ObsidianStoreError::DuplicateTaskId { id, paths })
+                if id.as_ref() == "FOO-0001"
+                    && paths == [directory.path().join("first.md"), directory.path().join("second.md")]
+        );
+        assert_eq!(
+            store.list_duplicate_task_ids(&project).unwrap(),
+            [crate::obsidian::DuplicateTaskFiles {
+                id: TaskId::try_new("FOO-0001").unwrap(),
+                paths: vec![
+                    directory.path().join("first.md"),
+                    directory.path().join("second.md")
+                ],
+            }]
+        );
     }
 }
 
@@ -2412,14 +2458,14 @@ fn finished_tasks_are_found_in_the_done_folder_and_count_for_allocation() {
     )
     .unwrap();
     assert_matches!(
-        TaskVault::list_tasks(&store, &project).unwrap_err(),
-        ObsidianStoreError::DuplicateTaskId { ref id, .. } if id.as_ref() == "FOO-0001"
+        TaskVault::get_task_record(&store, &project, &TaskId::try_new("FOO-0001").unwrap()),
+        Err(ObsidianStoreError::DuplicateTaskId { ref id, .. }) if id.as_ref() == "FOO-0001"
     );
-    assert_matches!(
-        store.file_tasks_by_status(&project).unwrap_err(),
-        ObsidianStoreError::DuplicateTaskId { .. }
-    );
+    assert_eq!(TaskVault::list_tasks(&store, &project).unwrap().len(), 1);
+    let filed = store.file_tasks_by_status(&project).unwrap();
+    assert!(filed.moved.is_empty() && filed.failed.is_empty());
     assert!(root.join("FOO-0001.md").exists());
+    assert!(root.join("done/FOO-0001.md").exists());
 }
 
 #[test]

@@ -4,16 +4,19 @@ use pwf_application::ports::{
     project_store::ProjectStore as _, task_conflict_copies::TaskConflictCopies as _,
     user_settings::UserSettingsReader as _,
 };
-use pwf_infra::obsidian::ObsidianStore;
+use pwf_infra::obsidian::{DuplicateTaskFiles, ObsidianStore};
+use pwf_models::project::Project;
 use pwf_wire::{doctor::Check, project::ProjectStatusFilter};
 
 use crate::AppState;
 
 /// Lists at most this many conflict copies; the count covers the rest.
 const CONFLICT_COPIES_LISTED_MAX: usize = 10;
+/// Lists at most this many duplicated task IDs; the count covers the rest.
+const DUPLICATE_TASK_IDS_LISTED_MAX: usize = 10;
 
 /// Checks the user settings, reports the boxes the module replicates with, and lists conflict
-/// copies left in the registered task directories.
+/// copies and task IDs that several files hold in the registered task directories.
 pub(crate) async fn inspect(state: &AppState) -> Vec<Check> {
     let mut checks = Vec::new();
     checks.push(match state.user_settings.load() {
@@ -42,28 +45,28 @@ pub(crate) async fn inspect(state: &AppState) -> Vec<Check> {
             )
         },
     ));
-    checks.push(inspect_conflict_copies(state).await);
-    checks
-}
-
-async fn inspect_conflict_copies(state: &AppState) -> Check {
-    let projects = match state
+    match state
         .projects
         .list_projects(ProjectStatusFilter::IncludingPaused)
         .await
     {
-        Ok(projects) => projects,
-        Err(error) => {
-            return Check::fail(
-                "conflict copies",
-                error.to_string(),
-                "Check the database; the registry lists the task directories to inspect.",
-            );
+        Ok(projects) => {
+            let store = ObsidianStore::new(state.home.clone());
+            checks.push(inspect_conflict_copies(&store, &projects));
+            checks.push(inspect_duplicate_task_ids(&store, &projects));
         }
-    };
-    let store = ObsidianStore::new(state.home.clone());
+        Err(error) => checks.push(Check::fail(
+            "task directories",
+            error.to_string(),
+            "Check the database; the registry lists the task directories to inspect.",
+        )),
+    }
+    checks
+}
+
+fn inspect_conflict_copies(store: &ObsidianStore, projects: &[Project]) -> Check {
     let mut copies = Vec::new();
-    for project in &projects {
+    for project in projects {
         // Unreadable directories are reported by task commands; this check only finds copies.
         if let Ok(found) = store.list_task_conflict_copies(project) {
             copies.extend(
@@ -88,5 +91,45 @@ async fn inspect_conflict_copies(state: &AppState) -> Check {
             format!("{total} task conflict copies: {listed}, and {more} more")
         },
         "Copies holding a different task are renumbered automatically; merge the edits of the others into their task file by hand, then delete the copy.",
+    )
+}
+
+fn inspect_duplicate_task_ids(store: &ObsidianStore, projects: &[Project]) -> Check {
+    // Unreadable directories are reported by task commands; this check only finds duplicates.
+    let duplicates: Vec<DuplicateTaskFiles> = projects
+        .iter()
+        .filter_map(|project| store.list_duplicate_task_ids(project).ok())
+        .flatten()
+        .collect();
+    if duplicates.is_empty() {
+        return Check::pass(
+            "duplicate task IDs",
+            "No task ID is held by more than one file",
+        );
+    }
+    let total = duplicates.len();
+    let listed = duplicates
+        .iter()
+        .take(DUPLICATE_TASK_IDS_LISTED_MAX)
+        .map(|duplicate| {
+            let paths = duplicate
+                .paths
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{} ({paths})", duplicate.id)
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let more = total.saturating_sub(DUPLICATE_TASK_IDS_LISTED_MAX);
+    Check::warning(
+        "duplicate task IDs",
+        if more == 0 {
+            format!("{total} task IDs held by more than one file: {listed}")
+        } else {
+            format!("{total} task IDs held by more than one file: {listed}; and {more} more")
+        },
+        "Task reads leave these IDs out until one file holds each: keep the file that holds the task and delete the others or give them a free ID.",
     )
 }

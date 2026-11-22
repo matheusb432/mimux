@@ -18,7 +18,7 @@ use crate::{
     file_transaction::content_revision,
     obsidian::{
         FrontmatterView, MarkdownFile, MarkdownFileError,
-        identity::{TaskFile, TaskGraphFiles, TaskRead, parse_task_metadata},
+        identity::{TaskFile, TaskFileLocation, TaskGraphFiles, TaskRead, parse_task_metadata},
         note_frontmatter::{
             activate_status, parse_blocked_by, set_blocked_by, set_commits, set_completed_at,
             set_effort, set_priority, set_status, set_tags,
@@ -194,11 +194,7 @@ fn get_task_record(
     }
     // The watched index can hold a path for a moment after an external move, such as a
     // synchronizer filing the task into its other folder.
-    match store
-        .task_files_for_project(project)?
-        .into_iter()
-        .find(|task| &task.id == id)
-    {
+    match store.task_files_for_project(project)?.find(id)? {
         Some(task) => read_task_record(id, &task.path),
         None => Ok(None),
     }
@@ -234,6 +230,7 @@ fn list_task_records(
 ) -> Result<Vec<TaskRecord>, ObsidianStoreError> {
     Ok(store
         .map_task_files(project, TaskRead::Source, task_file_metadata)?
+        .tasks
         .into_iter()
         .map(|(metadata, file)| metadata.into_record(file))
         .collect())
@@ -251,10 +248,11 @@ fn list_task_summaries(
         store.invalidate_task_index(&directory);
         return Ok(Vec::new());
     }
-    if let Some(notes) = store.task_files_indexed(&directory)?
-        && let Some(summaries) = notes
+    if let Some(files) = store.task_files_indexed(&directory)?
+        && let Some(summaries) = files
             .iter()
-            .map(|note| note.summary.as_deref().cloned())
+            .filter(|file| matches!(file.location, TaskFileLocation::Unique(_)))
+            .map(|file| file.summary.as_deref().cloned())
             .collect()
     {
         return Ok(summaries);
@@ -267,6 +265,7 @@ fn list_task_summaries(
                 task_summary_metadata(id, title, file, frontmatter).map(|(summary, _)| summary)
             },
         )?
+        .tasks
         .into_iter()
         .map(|(summary, _)| summary)
         .collect())
@@ -415,6 +414,7 @@ impl TaskVault for ObsidianStore {
             },
         )?;
         Ok(notes
+            .tasks
             .into_iter()
             .map(|(dependency, _)| dependency)
             .collect())
@@ -443,7 +443,7 @@ impl TaskVault for ObsidianStore {
             |id, title, file, frontmatter| {
                 Ok(TaskFile {
                     id,
-                    path: file.path().to_path_buf(),
+                    location: TaskFileLocation::Unique(file.path().to_path_buf()),
                     summary: None,
                     graph: task_graph_metadata(title, file, frontmatter)
                         .map(Arc::new)
@@ -452,7 +452,7 @@ impl TaskVault for ObsidianStore {
             },
         )?;
         Ok(TaskGraphFiles {
-            files: notes.into_iter().map(|(record, _)| record).collect(),
+            files: TaskFile::with_duplicates(notes.map(|(record, _)| record)).into(),
         })
     }
 

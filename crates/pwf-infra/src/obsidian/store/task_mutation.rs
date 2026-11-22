@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
 };
@@ -50,13 +50,26 @@ impl ObsidianStore {
         project: &Project,
         writes: TaskWriteSet,
     ) -> Result<(), TaskMutationError<ObsidianStoreError>> {
-        let task_paths: BTreeMap<_, _> = self
+        let files = self
             .task_files_for_project(project)
-            .map_err(TaskMutationError::Store)?
+            .map_err(TaskMutationError::Store)?;
+        let (expected, writes) = writes.into_parts();
+        for expectation in &expected {
+            files
+                .reject_duplicate(&expectation.id)
+                .map_err(TaskMutationError::Store)?;
+        }
+        let task_files: BTreeSet<PathBuf> = files
+            .tasks
+            .iter()
+            .map(|task| task.path.clone())
+            .chain(files.duplicate_paths().cloned())
+            .collect();
+        let task_paths: BTreeMap<_, _> = files
+            .tasks
             .into_iter()
             .map(|task| (task.id, task.path))
             .collect();
-        let (expected, writes) = writes.into_parts();
         let mut notes = BTreeMap::new();
         let mut expected_by_path = BTreeMap::new();
         let mut transaction = FileTransaction::new();
@@ -97,7 +110,7 @@ impl ObsidianStore {
         if !moved.is_empty() {
             // The status change already committed; a task left in the other folder is filed by
             // the next filing pass.
-            let _ = self.file_changed_tasks(&directory, &task_paths, &moved);
+            let _ = self.file_changed_tasks(&directory, &task_files, &moved);
         }
         Ok(())
     }
