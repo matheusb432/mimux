@@ -272,7 +272,7 @@ tab-drag output='.artifacts/tab-drag':
     just gui _contact-sheets "$output" "$started"
     exit "$status"
 
-# Record the shown tab's glow in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`: the session window, over a terminal running an animated shader, shows in turn invented project tabs and a tab outside every project, goes into the background behind another window and comes back, then a quake window shows a project tab and the tab outside every project; `dev-record` writes the video to `output/tab-glow.webm` and the scene its pictures of the rested glows beside it, with contact sheets of them. Arguments reach `mimux-gui dev-agents`, such as `--tab-glow bold` for a named look.
+# Record the shown tab's glow in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`: the session window, over a terminal running an animated shader, shows in turn invented project tabs and a tab outside every project, goes into the background behind another window and comes back, then a quake window shows a project tab and the tab outside every project; `dev-record` writes the video to `output/tab-glow.webm` and the scene its pictures of the rested glows beside it, with contact sheets of them. Arguments reach `mimux-gui dev-agents`, such as `--tab-glow bold` for a named look. A GPU-heavy check: docs/agents/verification.md#gpu-heavy-checks says when and how to run it.
 [linux]
 [script('bash')]
 tab-glow output='.artifacts/tab-glow' *args:
@@ -289,7 +289,7 @@ tab-glow output='.artifacts/tab-glow' *args:
     ls "$output"/tab-glow*
     just gui _contact-sheets "$output" "$started"
 
-# Drag the Agents column's edge with input emulated through libei in a private headless GNOME Shell, writing each drawn frame's pointer and edge positions, the final picture, and a video of the drag into `.artifacts/agents-sidebar-resize/`, failing if the edge strays from the pointer or the grid reflows other than once; arguments reach `mimux-gui dev-agents`.
+# Drag the Agents column's edge with input emulated through libei in a private headless GNOME Shell, writing each drawn frame's pointer and edge positions, the final picture, and a video of the drag into `.artifacts/agents-sidebar-resize/`, failing if the edge strays from the pointer or the grid reflows other than once; arguments reach `mimux-gui dev-agents`. A GPU-heavy check: docs/agents/verification.md#gpu-heavy-checks says when and how to run it.
 [linux]
 [script('bash')]
 agents-drag *args:
@@ -306,7 +306,7 @@ agents-drag *args:
     echo "$output/drag-end.png"
     echo "$output/drag.webm"
 
-# Run an animated custom shader paced by `custom-shader-fps` in a private headless GNOME Shell at 60 Hz and at 144 Hz, alone and beside a spinner that keeps the window painting every refresh, failing when its presented terminal frames miss the rate and spacing its target gives on that refresh; each run's report goes into `.artifacts/shader-pacing/`.
+# Run an animated custom shader paced by `custom-shader-fps` in a private headless GNOME Shell at 60 Hz and at 144 Hz, alone and beside a spinner that keeps the window painting every refresh, failing when its presented terminal frames miss the rate and spacing its target gives on that refresh; each run's report goes into `.artifacts/shader-pacing/`. A GPU-heavy check: docs/agents/verification.md#gpu-heavy-checks says when and how to run it.
 [linux]
 [script('bash')]
 shader-pacing seconds='5':
@@ -348,7 +348,7 @@ shader-pacing seconds='5':
     done
     exit "$status"
 
-# Measure how long the GTK main thread spends on the terminal in each frame, how long its render thread draws each frame, and whether the window's frame clock misses refreshes while a spinner turns beside the terminal, under each load of `mimux-gui dev-frame-budget`, with a release build, in a private headless GNOME Shell on the box's GPU, on each monitor `WxH@R:scale` given after `output` and `seconds`, by default 2560x1440 at 60 Hz and 144 Hz at scales 1 and 2; each run's frame log, draw log, and report go into `output/<monitor>/<load>`, the host's busiest processes before and after into `output/host.txt`, and a table of the runs into `output/summary.tsv`. `MIMUX_FRAME_BUDGET_LOADS` names the loads to run, space-separated, all six by default, and `MIMUX_FRAME_BUDGET_ARGUMENTS` adds space-separated arguments to every `dev-frame-budget` run, such as `--type-interval-ms 150` or `--custom-shader /absolute/path.glsl`, and `MIMUX_FRAME_BUDGET_ENVIRONMENT` sets space-separated `NAME=VALUE` variables for the window, such as `GSK_RENDERER=vulkan`; the recipe reads all three before it starts the session.
+# Measure how long the GTK main thread spends on the terminal in each frame, how long its render thread draws each frame, and whether the window's frame clock misses refreshes while a spinner turns beside the terminal, under each load of `mimux-gui dev-frame-budget`, with a release build, in a private headless GNOME Shell on the box's GPU, on each monitor `WxH@R:scale` given after `output` and `seconds`, by default 2560x1440 at 60 Hz and 144 Hz at scales 1 and 2; each run's frame log, draw log, and report go into `output/<monitor>/<load>`, the host's busiest processes before and after into `output/host.txt`, and a table of the runs into `output/summary.tsv`. `MIMUX_FRAME_BUDGET_LOADS` names the loads to run, space-separated, all six by default, and `MIMUX_FRAME_BUDGET_ARGUMENTS` adds space-separated arguments to every `dev-frame-budget` run, such as `--type-interval-ms 150` or `--custom-shader /absolute/path.glsl`, and `MIMUX_FRAME_BUDGET_ENVIRONMENT` sets space-separated `NAME=VALUE` variables for the window, such as `GSK_RENDERER=vulkan`; the recipe reads all three before it starts the session. A GPU-heavy check: docs/agents/verification.md#gpu-heavy-checks says when and how to run it.
 [linux]
 [script('bash')]
 frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:

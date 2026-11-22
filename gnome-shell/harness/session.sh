@@ -3,7 +3,7 @@
 #
 #   session.sh [option]... -- command [argument]...
 #
-#   --monitor WxH[@R]   the virtual monitor's size in pixels and refresh in Hz (default 1920x1080)
+#   --monitor WxH[@R]   the virtual monitor's size in pixels and refresh in Hz (default 1920x1080, at 60 Hz)
 #   --removable         plug the monitor in as a process the command can end, as a monitor switched
 #                       off, SESSION_MONITOR_PID, and start again with
 #                       `gjs -m "$SESSION_HARNESS/virtual-monitor.js" "$SESSION_MONITOR_SIZE"`;

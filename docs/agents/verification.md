@@ -92,6 +92,7 @@ Mimux's side is the [`mimux-gui dev-terminal` window](../../crates/mimux-gui/src
 [The runner](../../crates/mimux-terminal-oracle/src/bench.rs) owns the method, measurement order, options, and defaults, launches windows through a `TerminalLauncher` on a `BenchDisplay`, and reports a measurement as unsupported for a terminal that lacks its feature.
 Compare terminals within one report to limit run-to-run variance; llvmpipe measurements do not establish hardware GPU performance.
 `just oracle bench --hardware` takes the same measurements in the [private GNOME Shell](gui-checks.md#private-gnome-shell), on the box's GPU and with animations off, where [the session module](../../crates/mimux-terminal-oracle/src/gnome_session.rs) sees frames and types keys through the session extension; each report's `environment` and `methods` say which way it measured.
+It is a [GPU-heavy check](#gpu-heavy-checks): run it when the question is how a change runs on the box's GPU, after changing how mimux-gui's terminal reads output, starts its window, redraws while idle, as for its cursor's blink, turns a key into a frame, or draws a frame with or without a custom shader.
 There a frame is a compositor paint that showed damage the window committed, so frame rates stop at the virtual monitor's refresh, which [the recipe](../../just/oracle.justfile) sets, where Xvfb's Damage notifications count every redraw; a key goes through GNOME Shell's virtual keyboard and waits for the compositor's next frame, as real input does, and its latency ends at the window's next commit, before the compositor paints it.
 In both modes the CPU time is the terminal's process alone, without the compositor's or the GPU's work.
 [Browser benchmark support](../../benchmarks/browser/src/lib.rs) owns isolated server and browser processes for performance measurements, [the Heron check](apps.md#verification), [the tool tabs check](terminal/verification.md#verification), and [the task session check](client.md#git-and-tasks-modules).
@@ -103,3 +104,13 @@ Playwright remains a benchmark dependency; install its matching browsers with `j
 Read these owners when changing a runner instead of copying their formulas or defaults into docs.
 Keep fixture setup, assertions, persistence, and progress updates outside measured intervals.
 Simulated suspension and loopback network measurements do not establish phone or Tailscale performance.
+
+### GPU-heavy checks
+
+`just gui frame-budget`, `just gui shader-pacing`, `just gui agents-drag`, `just gui tab-glow`, and `just oracle bench --hardware` keep the box's GPU drawing for more than a few seconds, as does a hand-run [session runner](../../gnome-shell/harness/session.sh) whose window animates; the other scenes and checks paint as their windows change and close once they have captured or checked them.
+These checks run as a deliberate step when the change in hand affects what they measure, as each one's entry in [mimux-gui checks](gui-checks.md#scenes-and-the-renderer-oracle) or [above](#benchmarks) names, rather than as routine verification of other GUI changes.
+When one is called for:
+
+- Run the smallest set of loads and monitors that answers the question: name the loads in `MIMUX_FRAME_BUDGET_LOADS` and the monitors as arguments to `just gui frame-budget`, whose [recipe](../../just/gui.justfile) lists both and their defaults.
+- Give a monitor a refresh above the session runner's default 60 Hz only when the question is about that refresh, such as keeping up with a 240 Hz panel; scenes that check function rather than timing keep the default.
+- Run each build once for a question, a baseline and a candidate as above, and read the reports it wrote rather than running an unchanged build again.

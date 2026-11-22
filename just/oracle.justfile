@@ -25,7 +25,7 @@ references *args:
 compare *args:
     @just oracle _private compare "$@"
 
-# Measure Ghostty's and a release mimux-gui's throughput, startup, idle CPU, input latency, and frame time back to back, on a private Xvfb display with software GL, or with `--hardware` in a private headless GNOME Shell on the box's GPU; arguments such as `--terminal mimux` reach `terminal-oracle bench`.
+# Measure Ghostty's and a release mimux-gui's throughput, startup, idle CPU, input latency, and frame time back to back, on a private Xvfb display with software GL, or with `--hardware` in a private headless GNOME Shell on the box's GPU; arguments such as `--terminal mimux` reach `terminal-oracle bench`. With `--hardware` it is a GPU-heavy check: docs/agents/verification.md#gpu-heavy-checks says when and how to run it.
 [linux]
 [script('bash')]
 bench *args:
