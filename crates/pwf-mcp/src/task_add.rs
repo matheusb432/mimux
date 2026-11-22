@@ -52,15 +52,66 @@ pub(crate) async fn execute(
             fold_choice: parameters.followup.map(vocabulary::fold_choice),
         })
         .await?;
-    let record = client
+    let locator = client
         .task()
         .get_task_record(pb::GetTaskRecordRequest {
             id: created.id.clone(),
         })
-        .await?
-        .record
-        .ok_or(ToolError::UnexpectedResponse("task record omitted"))?;
-    let mut output = format!("{} created: {}\n", created.id, record.locator);
-    vocabulary::push_created_groups(&mut output, &created.created_groups);
-    Ok(output)
+        .await
+        .map_err(ToolError::from)
+        .and_then(|response| {
+            response
+                .record
+                .map(|record| record.locator)
+                .ok_or(ToolError::UnexpectedResponse("task record omitted"))
+        });
+    Ok(created_output(
+        &created.id,
+        locator,
+        &created.created_groups,
+    ))
+}
+
+/// Reports the created task even when reading its path failed, so the caller does not add it
+/// again.
+fn created_output(
+    id: &str,
+    locator: Result<String, ToolError>,
+    created_groups: &[String],
+) -> String {
+    let mut output = match locator {
+        Ok(locator) => format!("{id} created: {locator}\n"),
+        Err(error) => format!(
+            "{id} created\nwarning: the task was saved, but reading its path failed, so do not add it again: {error}\n"
+        ),
+    };
+    vocabulary::push_created_groups(&mut output, created_groups);
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::created_output;
+    use crate::ToolError;
+
+    #[test]
+    fn a_failed_path_read_still_reports_the_created_id_with_a_warning() {
+        let output = created_output(
+            "FOO-0003",
+            Err(ToolError::InvalidInput(
+                "cannot read the task directory".into(),
+            )),
+            &["release_prep".into()],
+        );
+
+        assert!(
+            output.starts_with("FOO-0003 created\nwarning: "),
+            "{output}"
+        );
+        assert!(
+            output.contains("do not add it again: cannot read the task directory\n"),
+            "{output}"
+        );
+        assert!(output.ends_with("created group release_prep\n"), "{output}");
+    }
 }

@@ -44,6 +44,7 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
 - `task_add` and `task_update` accept `group`, a name or path whose missing groups are created and reported as `created group path` lines, and `followup`, which stores the fold choice.
   An empty `group` on `task_update` removes membership.
   `task_get` reports `group:` and `fold:`, and `project` with an ID lists `group path (N open)` lines in tree order.
+- `task_add` reports `<ID> created: <path>`; when the task was saved but reading its path back fails, it reports `<ID> created` and a `warning:` line telling the agent not to add it again, rather than an error that invites a retry.
 - `task_update` applies metadata edits before a status change; when it also closes the task, it first reads the task's status, so a close that would be refused writes nothing and names the call that works.
   Without a status, `report` and `commits` amend a closed task through `UpdateTask`.
   Reopening a closed task accepts the activation confirmation because the agent requested it.
