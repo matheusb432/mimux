@@ -2,9 +2,9 @@
    rest, a soft fill with the tabs' rounded corners under the pointer, a deeper one while pressed
    and while the Agents toggle is on, and a coral fill under the pointer on close, the coral of
    Kill asking to confirm. The rules set every property a GTK theme paints buttons with in each
-   state, so a theme such as Sweet cannot repaint them; they read the glass light's custom
-   properties, which glass_light.rs defines above them. A window control's button spans the
-   header's height, so its image carries the fill, where libadwaita draws its circle. */
+   state, so a theme such as Sweet cannot repaint them; glass_light.rs fills in the glass light's
+   fill under the pointer. A window control's button spans the header's height, so its image
+   carries the fill, where libadwaita draws its circle. */
 
 .window-header windowcontrols > button,
 .window-header windowcontrols > button > image,
@@ -61,7 +61,7 @@
 .window-header button.header-button:hover,
 .window-header button.profile-button:hover {
   color: @mimux_text;
-  background-color: var(--glass-button-hover-fill);
+  background-color: {button_hover_fill};
 }
 
 .window-header windowcontrols > button:active > image,
@@ -69,11 +69,11 @@
 .window-header button.profile-button:active,
 .window-header button.header-button:checked {
   color: @mimux_text;
-  background-color: alpha(var(--glass-button-hover-fill), 1.6);
+  background-color: alpha({button_hover_fill}, 1.6);
 }
 
 .window-header button.header-button:checked:hover {
-  background-color: alpha(var(--glass-button-hover-fill), 2);
+  background-color: alpha({button_hover_fill}, 2);
 }
 
 .window-header windowcontrols > button.close:hover > image,

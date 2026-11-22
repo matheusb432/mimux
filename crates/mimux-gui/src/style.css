@@ -30,23 +30,15 @@
 
 /* The glass family, the top bar, the Agents sidebar, the overlay panels, and the cards over the
    stage, catches light after the MUX-0463 glass decisions: a hairline along its top edge, a sheen
-   fading down from it, the frost grain, and a lit edge toward the terminal, in the values
-   glass_light.rs defines as --glass-* custom properties. Where that stylesheet is not loaded, the
-   fallbacks leave the glass unlit. */
+   fading down from it, the frost grain, and a lit edge toward the terminal. glass_light/glass.css
+   holds those parts of each glass rule, its edges, background layers, and shadows, which
+   glass_light.rs fills with concrete values: unlit in this stylesheet, and lit in the glass light's
+   stylesheet, which outranks it. */
 
 /* The session window's top bar, after the Agents sidebar's glass: its header and tab row as one
    band of smoked glass over the terminal's top edge, which glass_look.rs tints, lit along its top
    and along its bottom edge, where a glow rises from the line above a shadow toward the
-   terminal. */
-.window-top-bar {
-  border-bottom: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.12));
-  background-image:
-    linear-gradient(to bottom, var(--glass-sheen, transparent), alpha(white, 0) var(--glass-sheen-height, 0px)),
-    linear-gradient(to top, var(--glass-edge-glow, transparent), alpha(white, 0) var(--glass-edge-glow-width, 0px)),
-    var(--glass-grain, image(transparent));
-  box-shadow: inset 0 1px 0 var(--glass-hairline, transparent), 0 1px 0 rgba(0, 0, 0, 0.3);
-}
-
+   terminal, all drawn by glass_light/glass.css. */
 .window-top-bar > .window-header,
 .window-top-bar > .tab-row {
   background: none;
@@ -337,15 +329,9 @@
 }
 
 .palette {
-  border: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.14));
   border-radius: 16px;
   color: white;
   background-color: rgb(22, 16, 38);
-  background-image:
-    linear-gradient(to bottom, var(--glass-sheen, transparent), alpha(white, 0) var(--glass-sheen-height, 0px)),
-    radial-gradient(circle 180px at 40px 28px, rgba(120, 174, 237, 0.14), transparent),
-    var(--glass-grain, image(transparent));
-  box-shadow: inset 0 1px 0 var(--glass-hairline, rgba(255, 255, 255, 0.16)), 0 24px 48px rgba(0, 0, 0, 0.5);
 }
 
 .palette.glass-backed {
@@ -1520,11 +1506,6 @@ button.lost-server-disclosure:hover {
    scale. The tuning audition picks the final strengths. */
 
 .agents-panel {
-  border-right: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.12));
-  background-image:
-    linear-gradient(to bottom, var(--glass-sheen, transparent), alpha(white, 0) var(--glass-sheen-height, 0px)),
-    linear-gradient(to left, var(--glass-edge-glow, transparent), alpha(white, 0) var(--glass-edge-glow-width, 0px)),
-    var(--glass-grain, image(transparent));
   box-shadow: 1px 0 0 rgba(0, 0, 0, 0.3);
   color: #ffffff;
 }
@@ -1914,15 +1895,9 @@ button.agent-answer.primary:disabled {
 .overlay-panel {
   min-width: 210px;
   padding: 6px;
-  border: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.14));
   border-radius: 16px;
   color: white;
   background-color: rgb(22, 16, 38);
-  background-image:
-    linear-gradient(to bottom, var(--glass-sheen, transparent), alpha(white, 0) var(--glass-sheen-height, 0px)),
-    radial-gradient(circle 110px at 26px 20px, rgba(120, 174, 237, 0.14), transparent),
-    var(--glass-grain, image(transparent));
-  box-shadow: inset 0 1px 0 var(--glass-hairline, rgba(255, 255, 255, 0.16)), 0 12px 30px rgba(0, 0, 0, 0.5);
 }
 
 .overlay-panel.glass-backed {
@@ -2529,14 +2504,9 @@ button.appearance-remove {
 
 .shader-strip {
   padding: 12px 14px 14px 14px;
-  border: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.14));
   border-radius: 16px;
   color: white;
   background-color: rgb(22, 16, 38);
-  background-image:
-    linear-gradient(to bottom, var(--glass-sheen, transparent), alpha(white, 0) var(--glass-sheen-height, 0px)),
-    var(--glass-grain, image(transparent));
-  box-shadow: inset 0 1px 0 var(--glass-hairline, rgba(255, 255, 255, 0.16)), 0 24px 48px rgba(0, 0, 0, 0.5);
 }
 
 .shader-strip.glass-backed {

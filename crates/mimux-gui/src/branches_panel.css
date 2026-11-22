@@ -8,10 +8,6 @@
 .branches-panel {
   color: #ffffff;
   background-color: rgb(20, 21, 31);
-  background-image:
-    linear-gradient(to bottom, var(--glass-sheen, transparent), alpha(white, 0) var(--glass-sheen-height, 0px)),
-    linear-gradient(to right, var(--glass-edge-glow, transparent), alpha(white, 0) var(--glass-edge-glow-width, 0px)),
-    var(--glass-grain, image(transparent));
 }
 
 .branches-rows {

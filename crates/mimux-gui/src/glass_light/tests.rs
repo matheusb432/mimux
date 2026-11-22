@@ -17,9 +17,8 @@ const SETTLE_DURATION_MAX: Duration = Duration::from_secs(5);
 /// Long enough for a restyled window to draw again.
 const RESTYLE_DURATION: Duration = Duration::from_millis(300);
 
-#[test]
-fn the_properties_carry_each_value_in_css_units() {
-    let light = GlassLight {
+fn light() -> GlassLight {
+    GlassLight {
         hairline_alpha: 0.25,
         sheen_alpha: 0.5,
         sheen_height_px: 30,
@@ -28,19 +27,80 @@ fn the_properties_carry_each_value_in_css_units() {
         edge_glow_width_px: 12,
         grain_alpha: 0.05,
         button_hover_fill_alpha: 1.0,
-    };
+    }
+}
+
+/// The rule for `selector` in `rules`, from its selector to its closing brace.
+fn rule<'a>(rules: &'a str, selector: &str) -> &'a str {
+    let start = rules.find(&format!("{selector} {{")).unwrap();
+    let end = start + rules[start..].find('}').unwrap() + 1;
+    &rules[start..end]
+}
+
+/// Whether `css` holds a placeholder the templates name, such as `{sheen}`.
+fn has_placeholder(css: &str) -> bool {
+    css.match_indices('{')
+        .any(|(index, _)| css[index + 1..].starts_with(|next: char| next.is_ascii_lowercase()))
+}
+
+#[test]
+fn the_lit_rules_carry_each_value_in_css_units() {
+    let rules = GlassPaint::lit(light(), "data:image/png;base64,AAAA".to_owned()).rules();
     assert_eq!(
-        light.properties("data:image/png;base64,AAAA"),
-        "window {\n  \
-         --glass-hairline: rgba(255, 255, 255, 0.25);\n  \
-         --glass-sheen: rgba(255, 255, 255, 0.5);\n  \
-         --glass-sheen-height: 30px;\n  \
-         --glass-edge: rgba(255, 255, 255, 0.125);\n  \
-         --glass-edge-glow: rgba(255, 255, 255, 0.75);\n  \
-         --glass-edge-glow-width: 12px;\n  \
-         --glass-button-hover-fill: rgba(255, 255, 255, 1);\n  \
-         --glass-grain: url(\"data:image/png;base64,AAAA\");\n\
-         }\n"
+        rule(&rules, ".window-top-bar"),
+        ".window-top-bar {\n  \
+         border-bottom: 1px solid rgba(255, 255, 255, 0.125);\n  \
+         background-image:\n    \
+         linear-gradient(to bottom, rgba(255, 255, 255, 0.5), alpha(white, 0) 30px),\n    \
+         linear-gradient(to top, rgba(255, 255, 255, 0.75), alpha(white, 0) 12px),\n    \
+         url(\"data:image/png;base64,AAAA\");\n  \
+         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 0 rgba(0, 0, 0, 0.3);\n\
+         }"
+    );
+    let palette = rule(&rules, ".palette");
+    assert!(palette.contains("border: 1px solid rgba(255, 255, 255, 0.125);"));
+    assert!(palette.contains("box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), "));
+}
+
+#[test]
+fn the_unlit_rules_draw_no_light_and_the_unlit_edges() {
+    let rules = unlit_stylesheet();
+    assert_eq!(
+        rule(&rules, ".window-top-bar"),
+        ".window-top-bar {\n  \
+         border-bottom: 1px solid rgba(255, 255, 255, 0.12);\n  \
+         background-image:\n    \
+         linear-gradient(to bottom, rgba(255, 255, 255, 0), alpha(white, 0) 0px),\n    \
+         linear-gradient(to top, rgba(255, 255, 255, 0), alpha(white, 0) 0px),\n    \
+         image(transparent);\n  \
+         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0), 0 1px 0 rgba(0, 0, 0, 0.3);\n\
+         }"
+    );
+    let palette = rule(&rules, ".palette");
+    assert!(palette.contains("border: 1px solid rgba(255, 255, 255, 0.14);"));
+    assert!(palette.contains("box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), "));
+}
+
+/// GTK parses a custom property's `var()` again each time it restyles a node, so the light's
+/// rules write every value out.
+#[test]
+fn the_glass_rules_and_header_buttons_write_every_value_out() {
+    let stylesheets = [
+        unlit_stylesheet(),
+        GlassPaint::lit(light(), "data:image/png;base64,AAAA".to_owned()).rules(),
+        light().header_buttons(),
+    ];
+    for css in stylesheets {
+        assert!(!has_placeholder(&css), "a placeholder is left in:\n{css}");
+        assert!(
+            !css.contains("var("),
+            "a custom property is read in:\n{css}"
+        );
+    }
+    assert!(
+        light()
+            .header_buttons()
+            .contains("alpha(rgba(255, 255, 255, 1), 1.6)")
     );
 }
 

@@ -8,7 +8,7 @@ use mimux_models::{
     rgb_color::RgbColor,
 };
 
-use crate::motion;
+use crate::{glass_light, motion};
 
 const STYLESHEET: &str = concat!(
     include_str!("style.css"),
@@ -140,8 +140,9 @@ pub(crate) fn set_colors(stylesheet: &Stylesheet, colors: ChromeColors) {
 
 fn css(colors: ChromeColors) -> String {
     format!(
-        "{}{STYLESHEET}\n{}",
+        "{}{STYLESHEET}\n{}\n{}",
         colors.named_colors(),
+        glass_light::unlit_stylesheet(),
         motion::stylesheet(),
     )
 }
@@ -188,6 +189,14 @@ mod tests {
                 "@define-color mimux_accent rgba(97, 175, 239, 1);",
             ]
         );
+    }
+
+    /// GTK parses a custom property's `var()` again each time it restyles a node, which made
+    /// every frame of a panel's motion parse the glass's gradients again.
+    #[test]
+    fn the_stylesheet_reads_no_custom_property() {
+        let css = css(ChromeColors::from_config(&atom_one_dark()));
+        assert!(!css.contains("var("));
     }
 
     #[test]

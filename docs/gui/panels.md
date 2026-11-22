@@ -27,7 +27,7 @@ A faint, still frost grain lies inside the glass, over its tint and under its co
 Light and grain keep the glass's smoked darkness and show the same whether or not the terminal runs custom shaders.
 The header's window controls and its own buttons, the Agents, profile selector, new tab, command palette, and Branches buttons, are flat icons on the glass: a soft fill with the tabs' rounded corners shows under the pointer, deepens while pressed and while the Agents sidebar or the Branches panel is open, and turns coral on close.
 The Ask window's window controls look the same, and the GTK theme leaves these buttons' look alone.
-[The glass light](../../crates/mimux-gui/src/glass_light.rs) owns the tuning and [its grain](../../crates/mimux-gui/src/glass_light/grain.rs), [the window's stylesheet](../../crates/mimux-gui/src/style.css) draws the glass with it, and [the header buttons' rules](../../crates/mimux-gui/src/glass_light.css) draw the buttons.
+[The glass light](../../crates/mimux-gui/src/glass_light.rs) owns the tuning and [its grain](../../crates/mimux-gui/src/glass_light/grain.rs), [the glass rules' lit parts](../../crates/mimux-gui/src/glass_light/glass.css) draw the glass with it, unlit in [the window's stylesheet](../../crates/mimux-gui/src/style.css) and lit in the light's own, and [the header buttons' rules](../../crates/mimux-gui/src/glass_light.css) draw the buttons.
 
 ## Motion
 
