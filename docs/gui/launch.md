@@ -39,6 +39,7 @@ Once a frame first paints the output of a session the window shows, the window l
 The window remembers its profile in `gui/<port>/desktop.json` there, whether its Agents panel is open, its width, its pinned sessions, whether its Closed list is open, and whether its Branches panel is open in `gui/<port>/window.json`, and the quake its sessions, the one it showed last, the session it started for each startup project, and its profile in `gui/<port>/quake.json`, which a quake reads while ignoring fields it does not know and reading those missing as empty.
 The Ask window keeps its conversations' sessions in `gui/<port>/ask.json` and their context pointers in `gui/<port>/ask/`, and the [task picker](task-picker.md#task-picker) its last options and recent values in `gui/<port>/task_picker.json`.
 Each launch keeps the previous launch's log as `main.log.1`, `quake.log.1`, or `ask.log.1`.
+Each Ask summon also appends its timings, as [a tab-separated row](../../crates/mimux-gui/src/ask.rs), to `gui/<port>/ask-summons.tsv`, which launches keep, so summons across days of use can be read back.
 A window launched without a terminal, as the application launcher, [Mimux Shell](quake.md#mimux-shell), and a keybinding launch it, shows a desktop notification with the error that stopped it from starting.
 
 The first launch registers the window with the application launcher under `$XDG_DATA_HOME/applications`, using the window's application id as the entry name, so GNOME Shell shows the role's logo and tracks the window as one pinnable app.

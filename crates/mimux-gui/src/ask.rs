@@ -86,6 +86,8 @@ pub struct AskTask {
     home: ProjectPath,
     /// Where each conversation's context pointer lives, named after its scratch session base.
     pointers: PathBuf,
+    /// Where each summon's timings accumulate across the window's launches.
+    summons: PathBuf,
     saved: AskSessionsFile,
     sessions: AskSessions,
     shown: Option<ShownConversation>,
@@ -126,6 +128,7 @@ impl AskTask {
         } = options;
         let home = ProjectPath::try_new(std::path::absolute(&home)?)?;
         let pointers = std::path::absolute(port_directory::path(&configuration, port).join("ask"))?;
+        let summons = port_directory::path(&configuration, port).join(SUMMONS_FILE);
         require_persistent_sessions::execute((), &client).await?;
         let saved = AskSessionsFile::new(&configuration, port);
         let local_sessions = client.local_sessions().await?;
@@ -143,6 +146,7 @@ impl AskTask {
             configuration,
             home,
             pointers,
+            summons,
             saved,
             sessions,
             shown: None,
@@ -306,15 +310,22 @@ impl AskTask {
         let showing = Instant::now();
         self.reconcile(renderer, replaced.as_deref()).await?;
         self.focus_shown(renderer).await?;
-        eprintln!(
-            "summoned {} in {} ms: lookups {} ms, {} {} ms, tab {} ms",
-            conversation.label(),
-            summoned.elapsed().as_millis(),
-            looked_up.as_millis(),
-            if started { "start" } else { "reuse" },
-            start.as_millis(),
-            showing.elapsed().as_millis(),
-        );
+        let timings = SummonTimings {
+            label: conversation.label(),
+            total: summoned.elapsed(),
+            lookups: looked_up,
+            started,
+            start,
+            tab: showing.elapsed(),
+        };
+        eprintln!("{}", timings.message());
+        if let Err(error) = append_summon(&self.summons, &timings.row(std::time::SystemTime::now()))
+        {
+            eprintln!(
+                "recording the summon in `{}` failed: {error}",
+                self.summons.display()
+            );
+        }
         Ok(())
     }
 
@@ -642,4 +653,112 @@ fn context_pointer(
 /// it.
 fn activity_subscriptions(viewed: Option<&HostSession>) -> TerminalActivitySubscriptions {
     TerminalActivitySubscriptions::from_sessions(viewed, viewed)
+}
+
+/// The summon log beside the window's own log, which a relaunch keeps.
+const SUMMONS_FILE: &str = "ask-summons.tsv";
+/// Past this size the summon log starts over, keeping the previous one as `<name>.1`.
+const SUMMONS_BYTES_MAX: u64 = 1 << 20;
+
+/// How long one summon took: finding the conversation and the sessions, starting or reusing its
+/// session, and showing its tab.
+struct SummonTimings {
+    label: String,
+    total: Duration,
+    lookups: Duration,
+    started: bool,
+    start: Duration,
+    tab: Duration,
+}
+
+impl SummonTimings {
+    fn message(&self) -> String {
+        format!(
+            "summoned {} in {} ms: lookups {} ms, {} {} ms, tab {} ms",
+            self.label,
+            self.total.as_millis(),
+            self.lookups.as_millis(),
+            self.start_kind(),
+            self.start.as_millis(),
+            self.tab.as_millis(),
+        )
+    }
+
+    /// A line of the summon log: seconds since the Unix epoch, the conversation, and the
+    /// timings in milliseconds, separated by tabs.
+    fn row(&self, at: std::time::SystemTime) -> String {
+        let seconds = at
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        format!(
+            "{seconds}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            self.label.replace(['\t', '\n'], " "),
+            self.total.as_millis(),
+            self.lookups.as_millis(),
+            self.start_kind(),
+            self.start.as_millis(),
+            self.tab.as_millis(),
+        )
+    }
+
+    const fn start_kind(&self) -> &'static str {
+        if self.started { "start" } else { "reuse" }
+    }
+}
+
+/// Appends `row` to the summon log at `path`, first moving a log that reached
+/// [`SUMMONS_BYTES_MAX`] to `<name>.1`.
+fn append_summon(path: &Path, row: &str) -> std::io::Result<()> {
+    if std::fs::metadata(path).is_ok_and(|metadata| metadata.len() >= SUMMONS_BYTES_MAX) {
+        let mut previous = path.as_os_str().to_owned();
+        previous.push(".1");
+        std::fs::rename(path, previous)?;
+    }
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    std::io::Write::write_all(&mut log, row.as_bytes())
+}
+
+#[cfg(test)]
+mod summon_log_tests {
+    use super::*;
+
+    fn timings(label: &str) -> SummonTimings {
+        SummonTimings {
+            label: label.to_owned(),
+            total: Duration::from_millis(1840),
+            lookups: Duration::from_millis(12),
+            started: true,
+            start: Duration::from_millis(1790),
+            tab: Duration::from_millis(38),
+        }
+    }
+
+    #[test]
+    fn a_row_holds_the_time_and_each_timing_in_milliseconds() {
+        let at = std::time::UNIX_EPOCH + Duration::from_secs(1_795_000_000);
+        assert_eq!(
+            timings("invented\tproject").row(at),
+            "1795000000\tinvented project\t1840\t12\tstart\t1790\t38\n"
+        );
+    }
+
+    #[test]
+    fn summons_accumulate_and_a_full_log_starts_over() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SUMMONS_FILE);
+        append_summon(&path, "first\n").unwrap();
+        append_summon(&path, "second\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\nsecond\n");
+        std::fs::write(
+            &path,
+            vec![b'x'; usize::try_from(SUMMONS_BYTES_MAX).unwrap()],
+        )
+        .unwrap();
+        append_summon(&path, "third\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "third\n");
+        assert!(directory.path().join(format!("{SUMMONS_FILE}.1")).exists());
+    }
 }
