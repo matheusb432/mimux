@@ -53,7 +53,8 @@ Its output goes to Mimux's standard error, which the service's journal keeps.
 
 ## What reaches the app
 
-Each opened app gets a private link that works only on the device that opened it, at the address it used, and expires after two idle hours or a day; revoking the device in Connections ends its app pages at once.
+Each opened app gets a private link that works only on the device that opened it, at the address it used, and expires after two idle hours or a day, or when Mimux restarts; revoking the device in Connections ends its app pages at once.
+An app that tells Mimux its link expired, as Heron does, opens again where it was under a new link.
 Pages run sandboxed, with no access to Mimux's cookies or storage.
 Mimux forwards only the request headers an app needs to serve pages, media ranges and event streams, and never forwards cookies, credentials, the referring page, forwarding or Tailscale identity headers.
 When you open an app from a project, Mimux tells it the project's folder in a `Mimux-Project-Path` header, so the app can show what belongs to that project.

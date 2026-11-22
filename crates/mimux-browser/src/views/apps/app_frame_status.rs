@@ -17,8 +17,10 @@ pub(crate) enum AppFrameNotice {
     Starting {
         command: String,
     },
-    /// The frame showed again past its grant's limits.
+    /// The frame's grant may have lapsed, or its page reported it expired.
     Reopening,
+    /// The page reported its grant expired again right after a remount gave it a new one.
+    ExpiredAgain,
     StartFailed,
     Stopped,
     Unreachable,
@@ -53,6 +55,10 @@ fn notice_text(locale: Locale, notice: &AppFrameNotice, name: &str) -> (String, 
         AppFrameNotice::Reopening => text(
             &td_string!(locale, apps.reopening, name = name),
             Some(td_string!(locale, apps.reopening_detail)),
+        ),
+        AppFrameNotice::ExpiredAgain => text(
+            &td_string!(locale, apps.expired_again, name = name),
+            Some(td_string!(locale, apps.expired_again_detail)),
         ),
         AppFrameNotice::StartFailed => text(
             &td_string!(locale, apps.start_failed, name = name),
@@ -95,7 +101,8 @@ pub(crate) fn AppFrameStatus(
     let retry = on_retry.filter(|_| {
         matches!(
             notice,
-            AppFrameNotice::StartFailed
+            AppFrameNotice::ExpiredAgain
+                | AppFrameNotice::StartFailed
                 | AppFrameNotice::Stopped
                 | AppFrameNotice::Unreachable
                 | AppFrameNotice::RequestFailed { .. }

@@ -30,16 +30,45 @@ use crate::{
 
 /// The message kind apps post to their parent to say where their frame is.
 const LOCATION_REPORT_KIND: &str = "location";
+/// The message kind apps post to their parent once a request answers `410`, their grant gone.
+const EXPIRY_REPORT_KIND: &str = "expired";
 /// Remounts this much before a grant could lapse, since the frame's own requests are unseen.
 const APP_GRANT_REMOUNT_MARGIN_MS: f64 = 5.0 * 60.0 * 1000.0;
+/// An expiry report this soon after the one that last remounted the frame shows it expired, with
+/// Retry, so a grant that keeps answering `410` doesn't remount in a loop.
+const APP_EXPIRY_REMOUNT_INTERVAL_MS: f64 = 60.0 * 1000.0;
 
-/// The link a location report names, when the message came from the frame's own window and
-/// carries a link mimux accepts.
-fn location_report(from_frame: bool, kind: Option<&str>, link: Option<&str>) -> Option<AppLink> {
-    if !from_frame || kind != Some(LOCATION_REPORT_KIND) {
+/// What the frame's own window reports to mimux.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AppFrameReport {
+    /// Where the frame is now.
+    Location(AppLink),
+    /// A request answered `410`, so the frame needs a new grant.
+    Expired,
+}
+
+/// The report a message carries, when it came from the frame's own window and holds a report
+/// mimux accepts.
+fn frame_report(
+    from_frame: bool,
+    kind: Option<&str>,
+    link: Option<&str>,
+) -> Option<AppFrameReport> {
+    if !from_frame {
         return None;
     }
-    AppLink::try_new(link?.to_owned()).ok()
+    match kind? {
+        LOCATION_REPORT_KIND => AppLink::try_new(link?.to_owned())
+            .ok()
+            .map(AppFrameReport::Location),
+        EXPIRY_REPORT_KIND => Some(AppFrameReport::Expired),
+        _ => None,
+    }
+}
+
+/// Whether an expiry report at `now_ms` remounts the frame, given when one last did.
+fn expiry_remounts(remounted_at_ms: Option<f64>, now_ms: f64) -> bool {
+    remounted_at_ms.is_none_or(|at_ms| now_ms - at_ms >= APP_EXPIRY_REMOUNT_INTERVAL_MS)
 }
 
 /// When a frame's grant was issued and when the user last saw the frame, in milliseconds since
@@ -109,6 +138,8 @@ struct AppFrameSignals {
     /// Where the frame is: where it opened, or the link it last reported.
     link: StoredValue<AppLink>,
     clock: StoredValue<AppGrantClock>,
+    /// When an expiry report last remounted the frame, in milliseconds since the epoch.
+    expiry_remounted_at_ms: StoredValue<Option<f64>>,
     /// Counts mounts, so a late answer to a replaced one is dropped.
     generation: StoredValue<u64>,
     key: StoredValue<AppFrameKey>,
@@ -123,6 +154,7 @@ impl AppFrameSignals {
             source: RwSignal::new(None),
             link: StoredValue::new(link),
             clock: StoredValue::new(AppGrantClock::new(js_sys::Date::now())),
+            expiry_remounted_at_ms: StoredValue::new(None),
             generation: StoredValue::new(0),
             key: StoredValue::new(key),
             gateway: expect_context::<Gateway>(),
@@ -252,11 +284,33 @@ fn remount_after_gateway_changes(frame: AppFrameSignals, mount: Callback<(AppLin
     });
 }
 
-/// Accepts the location reports the frame's own window posts.
-fn listen_for_location_reports(
+/// Remounts at the frame's last link when its page reports its grant expired, as after mimux
+/// restarts, unless an expiry report remounted it a moment ago.
+fn remount_on_expiry(frame: AppFrameSignals, mount: Callback<(AppLink, bool)>) {
+    let ready = frame
+        .state
+        .with_untracked(|state| matches!(state, AppFrameState::Ready { .. }));
+    if !ready {
+        return;
+    }
+    let now = js_sys::Date::now();
+    if expiry_remounts(frame.expiry_remounted_at_ms.get_value(), now) {
+        frame.expiry_remounted_at_ms.set_value(Some(now));
+        mount.run((frame.link.get_value(), true));
+    } else {
+        frame.source.set(None);
+        frame
+            .state
+            .set(AppFrameState::Failed(AppFrameNotice::ExpiredAgain));
+    }
+}
+
+/// Accepts the location and expiry reports the frame's own window posts.
+fn listen_for_frame_reports(
     frame: AppFrameSignals,
     frame_ref: NodeRef<leptos::html::Iframe>,
     on_location: Callback<AppLink>,
+    mount: Callback<(AppLink, bool)>,
 ) {
     let _ = use_event_listener(window(), leptos::ev::message, move |event| {
         let from_frame = frame_ref.get_untracked().is_some_and(|element| {
@@ -274,15 +328,18 @@ fn listen_for_location_reports(
                 .ok()
                 .and_then(|value| value.as_string())
         };
-        let Some(reported) = location_report(
+        match frame_report(
             from_frame,
             field("mimux").as_deref(),
             field("link").as_deref(),
-        ) else {
-            return;
-        };
-        frame.note_link(&reported);
-        on_location.run(reported);
+        ) {
+            Some(AppFrameReport::Location(reported)) => {
+                frame.note_link(&reported);
+                on_location.run(reported);
+            }
+            Some(AppFrameReport::Expired) => remount_on_expiry(frame, mount),
+            None => {}
+        }
     });
 }
 
@@ -349,7 +406,7 @@ pub(crate) fn AppFrame(
     follow_link(frame, link);
     remount_when_seen_late(frame, shown, mount);
     remount_after_gateway_changes(frame, mount);
-    listen_for_location_reports(frame, frame_ref, on_location);
+    listen_for_frame_reports(frame, frame_ref, on_location, mount);
     let notice = frame_notice(frame, listed);
     let retry = Callback::new(move |()| mount.run((frame.link.get_value(), false)));
 
@@ -390,14 +447,16 @@ mod tests {
 
     #[test]
     fn location_reports_count_only_from_the_frames_own_window_with_a_usable_link() {
-        let report = |from_frame, kind, link| location_report(from_frame, kind, link);
+        let report = |from_frame, kind, link| frame_report(from_frame, kind, link);
         assert_eq!(
             report(true, Some("location"), Some("rounds/dawn/2/")),
-            Some(AppLink::try_new("rounds/dawn/2/".to_owned()).unwrap())
+            Some(AppFrameReport::Location(
+                AppLink::try_new("rounds/dawn/2/".to_owned()).unwrap()
+            ))
         );
         assert_eq!(
             report(true, Some("location"), Some("")),
-            Some(AppLink::default()),
+            Some(AppFrameReport::Location(AppLink::default())),
             "the empty link is the app's root"
         );
         assert_eq!(
@@ -415,6 +474,26 @@ mod tests {
         }
         assert_eq!(report(true, Some("title"), Some("rounds/")), None);
         assert_eq!(report(true, None, Some("rounds/")), None);
+    }
+
+    #[test]
+    fn expiry_reports_count_only_from_the_frames_own_window() {
+        assert_eq!(
+            frame_report(true, Some("expired"), None),
+            Some(AppFrameReport::Expired)
+        );
+        assert_eq!(frame_report(false, Some("expired"), None), None);
+    }
+
+    #[test]
+    fn an_expiry_report_remounts_unless_one_did_a_moment_ago() {
+        let minute = 60_000.0;
+        assert!(expiry_remounts(None, 0.0), "the first report");
+        assert!(
+            !expiry_remounts(Some(10.0 * minute), 10.5 * minute),
+            "half a minute after the last remount"
+        );
+        assert!(expiry_remounts(Some(10.0 * minute), 11.0 * minute));
     }
 
     #[test]
