@@ -3,7 +3,7 @@
 //! that time goes, and whether the window's frame clock misses refreshes while a GTK animation runs
 //! beside the terminal. The window is the [panel
 //! scenes'](super::panels) session window chrome over a real terminal surface, maximized, with a
-//! spinning `GtkSpinner` over the terminal's corner, which keeps the frame clock turning on
+//! [dot circling](turning_dot) over the terminal's corner, which keeps the frame clock turning on
 //! every refresh; [`FrameLoad`] chooses what the terminal runs and whether the glass moves.
 //! `just gui frame-budget` runs each load on several monitors in the private headless GNOME
 //! Shell, on the box's GPU.
@@ -22,6 +22,7 @@ mod keys;
 mod load;
 mod recorder;
 mod report;
+mod turning_dot;
 
 use std::{
     cell::RefCell,
@@ -49,6 +50,7 @@ use self::{
     keys::{TerminalTrace, Typed},
     recorder::{ClockWatch, Driver, Recorder, StageProbe, lock},
     report::{Recorded, Report},
+    turning_dot::TurningDot,
 };
 use super::{
     CardKind, GRID_INITIAL, GlassScene, STOP_DURATION_MAX, ScenePanel, SceneShader,
@@ -77,8 +79,8 @@ const DRAIN_DURATION: Duration = Duration::from_millis(400);
 const GLASS_STEP_INTERVAL: Duration = Duration::from_millis(300);
 /// The Agents column's width, the panel scenes' default.
 const COLUMN_WIDTH_PX: u32 = 340;
-const SPINNER_SIZE_PX: i32 = 32;
-const SPINNER_MARGIN_PX: i32 = 24;
+const TURNING_DOT_SIZE_PX: i32 = 32;
+const TURNING_DOT_MARGIN_PX: i32 = 24;
 const STALL_INTERVAL: Duration = Duration::from_secs(1);
 /// The refresh assumed when GDK estimated none, 60 Hz's.
 const REFRESH_FALLBACK_US: u64 = 16_667;
@@ -204,7 +206,7 @@ struct BudgetWindow {
 }
 
 /// Opens the session window's chrome maximized over the terminal, with GTK's animations on and the
-/// spinner turning, and starts moving the glass under a load that moves it.
+/// dot circling, and starts moving the glass under a load that moves it.
 fn open(
     application: &libadwaita::Application,
     (config, terminal): (TerminalConfig, &Rc<TabTerminal>),
@@ -223,17 +225,12 @@ fn open(
         runtime.clone(),
     )?;
     chrome.window.maximize();
-    let spinner = gtk4::Spinner::builder()
-        .spinning(true)
-        .width_request(SPINNER_SIZE_PX)
-        .height_request(SPINNER_SIZE_PX)
-        .halign(gtk4::Align::End)
-        .valign(gtk4::Align::End)
-        .margin_end(SPINNER_MARGIN_PX)
-        .margin_bottom(SPINNER_MARGIN_PX)
-        .can_target(false)
-        .build();
-    chrome.stage.add_overlay(&spinner);
+    let turning_dot = TurningDot::new(TURNING_DOT_SIZE_PX);
+    turning_dot.set_halign(gtk4::Align::End);
+    turning_dot.set_valign(gtk4::Align::End);
+    turning_dot.set_margin_end(TURNING_DOT_MARGIN_PX);
+    turning_dot.set_margin_bottom(TURNING_DOT_MARGIN_PX);
+    chrome.stage.add_overlay(&turning_dot);
     let surface = Rc::downgrade(&chrome.surface);
     chrome.window.connect_is_active_notify(move |_| {
         if let Some(surface) = surface.upgrade() {
