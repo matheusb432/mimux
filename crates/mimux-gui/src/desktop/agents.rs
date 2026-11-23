@@ -9,7 +9,10 @@ use anyhow::Context as _;
 use mimux_client::{RpcError, host_request, request};
 use mimux_models::{
     HostSession, RemoteHostSessions, SessionName,
-    agents::{AgentResumedSession, AgentThreadKey},
+    agents::{
+        AGENT_CLOSED_THREADS_PAGE_DEFAULT, AgentClosedThreadsPage, AgentResumedSession,
+        AgentThreadKey,
+    },
     apps::{AppActivationToken, AppId, AppLink},
     terminal_activity::TerminalPaneId,
 };
@@ -81,8 +84,45 @@ pub(crate) fn answer_off_loop(
         AgentRequestKind::PushAll => {
             tokio::spawn(push_all(access, id, GitEffect::Apply, commands));
         }
+        AgentRequestKind::SearchClosed { query, page_token } => {
+            tokio::spawn(search_closed(access, id, query, page_token, commands));
+        }
     }
     None
+}
+
+/// Reads a page of the closed threads `query` finds and tells the window what it found.
+async fn search_closed(
+    access: ServerAccess,
+    id: AgentRequestId,
+    query: String,
+    page_token: Option<String>,
+    commands: mpsc::Sender<ShellCommand>,
+) {
+    let result = bounded(async {
+        let client = access.connect().await?;
+        let response = client
+            .agents()
+            .list_closed_agent_threads(request(pb::ListClosedAgentThreadsRequest {
+                // A default page is far below `u32::MAX`.
+                page_size: u32::try_from(AGENT_CLOSED_THREADS_PAGE_DEFAULT).unwrap_or(u32::MAX),
+                page_token,
+                query: Some(query),
+            }))
+            .await
+            .map_err(RpcError::from)?
+            .into_inner();
+        let next_page_token =
+            Some(response.next_page_token.clone()).filter(|token| !token.is_empty());
+        let page = AgentClosedThreadsPage::try_from(response)
+            .context("the server listed closed threads in a form this window can't read")?;
+        anyhow::Ok(AgentOutcome::ClosedFound {
+            listings: page.threads,
+            next_page_token,
+        })
+    })
+    .await;
+    reply(&commands, id, result).await;
 }
 
 /// Bounds a push, which waits on GitHub over the network.

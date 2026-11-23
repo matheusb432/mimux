@@ -74,6 +74,8 @@ impl SessionWindow {
                 AgentsPanelCommand::ToggleClosed => {
                     shell.toggle_agent_closed_list();
                 }
+                AgentsPanelCommand::SearchClosed(text) => shell.search_agent_closed(&text),
+                AgentsPanelCommand::MoreClosed => shell.more_agent_closed(),
             }
         }
         if remembered {

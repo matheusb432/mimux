@@ -167,6 +167,17 @@ impl WindowShell {
         self.open_side_panel(SidePanel::Agents);
     }
 
+    /// Searches every closed thread for the words in `text`, which the Closed list shows in place
+    /// of the newest.
+    pub fn search_agent_closed(&mut self, text: &str) {
+        self.send_agent_request(|agents| agents.search_closed(text));
+    }
+
+    /// Reads the next page of what the Closed list's search found.
+    pub fn more_agent_closed(&mut self) {
+        self.send_agent_request(AgentsPanel::more_closed);
+    }
+
     /// Opens the Agents sidebar's Closed list or folds it; returns whether it is open now.
     pub fn toggle_agent_closed_list(&mut self) -> bool {
         self.agents.toggle_closed()

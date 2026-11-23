@@ -11,16 +11,17 @@
 //!
 //! This module holds the panel's state: what it observed from the server, the pins, the Closed
 //! list's fold, and the counts the header shows. Its children own the rest: `requests` what the
-//! panel asks and how replies land, `resume` the Resume confirmation, `notices` why a request
-//! failed, `view` what the panel draws, and `window` the window's Agents actions.
+//! panel asks and how replies land, `resume` the Resume confirmation, `closed_search` the Closed
+//! list's search, `notices` why a request failed, `view` what the panel draws, and `window` the
+//! window's Agents actions.
 
 use std::{cell::OnceCell, collections::HashMap, sync::Arc, time::Duration};
 
 use mimux_models::{
     HostSession, SessionName,
     agents::{
-        AgentElapsed, AgentKey, AgentStatus, AgentThreadHistory, AgentThreadKey, AgentTime,
-        AgentsSnapshot, HostedAgent,
+        AgentElapsed, AgentKey, AgentStatus, AgentThreadHistory, AgentThreadKey,
+        AgentThreadListing, AgentTime, AgentsSnapshot, HostedAgent,
         thread_zones::{AgentThreadCounts, LocalReviews, ThreadZones, ZonedThread},
     },
     apps::{AppId, AppName, items::AppFeed},
@@ -32,6 +33,7 @@ use super::tab_menu::TabMenuAgent;
 
 pub mod app_items;
 mod branches;
+mod closed_search;
 pub mod desk_attention;
 pub mod inbox;
 mod jumps;
@@ -48,6 +50,7 @@ pub use branches::{
     BranchMark, BranchPush, BranchPushResult, BranchPushStatus, BranchRowView, BranchesView,
     ChipTone, PushAllResults, PushAllView, RemoteLabel, StatusChip, WorktreeLineView,
 };
+pub use closed_search::{ClosedSearchMore, ClosedSearchStatus, ClosedSearchView};
 pub use peek::PeekScreen;
 pub use requests::{
     AgentOutcome, AgentReply, AgentReplyEffect, AgentRequest, AgentRequestId, AgentRequestKind,
@@ -80,6 +83,8 @@ pub struct AgentsPanel {
     pinned: Vec<HostSession>,
     /// Whether the Closed list shows its rows.
     closed_open: bool,
+    /// The Closed list's search, which shows what it found in place of the newest closed threads.
+    closed_search: Option<closed_search::ClosedSearch>,
     next_request: u64,
     pending: HashMap<AgentRequestId, Pending>,
     /// At most one per target, oldest first.
@@ -212,6 +217,20 @@ impl AgentsPanel {
                 }
             })
             .collect()
+    }
+
+    /// The listing of `thread` in the thread history or among what the Closed list's search found.
+    fn listing(&self, thread: &AgentThreadKey) -> Option<&AgentThreadListing> {
+        self.threads
+            .as_ref()
+            .and_then(|history| {
+                history
+                    .unclosed
+                    .iter()
+                    .chain(&history.closed)
+                    .find(|listing| listing.thread.key == *thread)
+            })
+            .or_else(|| self.closed_search.as_ref()?.listing(thread))
     }
 
     /// Opens the Closed list when `key`'s thread sits there, so the panel shows its row.

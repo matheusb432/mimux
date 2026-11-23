@@ -35,7 +35,7 @@ use gtk4::{gdk, prelude::*};
 use mimux_gui::window_shell::agents::{
     ANSWER_TYPED_NOTE, AgentAskView, AgentElapsedTone, AgentLinkedTask, AgentReviewAction,
     AgentRowFreshness, AgentRowLines, AgentRowTitle, AgentRowView, AgentState, AgentTaskLine,
-    AgentZone, AgentsPanelView,
+    AgentZone, AgentsPanelView, ClosedSearchMore, ClosedSearchStatus, ClosedSearchView,
     app_items::{AppItemKey, AppItemRowView, NeedsYouRow},
 };
 use mimux_models::{
@@ -132,6 +132,10 @@ pub(crate) enum AgentsPanelCommand {
     CancelResume,
     /// Opens the Closed list or folds it.
     ToggleClosed,
+    /// Searches every closed thread for the words typed in the Closed list's search.
+    SearchClosed(String),
+    /// Reads the next page of what the Closed list's search found.
+    MoreClosed,
 }
 
 pub(crate) type AgentsPanelHandler = Rc<dyn Fn(AgentsPanelCommand)>;
@@ -255,7 +259,11 @@ impl AgentsPanel {
             .show(count_heading(view.to_review.len(), "to review"));
         self.working
             .show(count_heading(view.working.len(), "working"));
-        self.closed.show(view.closed.len(), view.closed_open);
+        self.closed.show(
+            view.closed.len(),
+            view.closed_open,
+            view.closed_search.as_ref(),
+        );
         self.empty.set_visible(view.active() == 0);
         if previous.is_none_or(|drawn| drawn.unreachable != view.unreachable) {
             self.unreachable.clear();
@@ -278,6 +286,7 @@ impl AgentsPanel {
             working: view.working.clone(),
             closed: view.closed.clone(),
             closed_open: view.closed_open,
+            closed_search: view.closed_search.clone(),
             unreachable: view.unreachable.clone(),
             notice: view.notice.clone(),
             resume: None,
@@ -409,6 +418,7 @@ fn panel_content(view: &AgentsPanelView) -> impl PartialEq + '_ {
         working,
         closed,
         closed_open,
+        closed_search,
         unreachable,
         notice,
         resume: _,
@@ -422,6 +432,7 @@ fn panel_content(view: &AgentsPanelView) -> impl PartialEq + '_ {
         working,
         closed,
         closed_open,
+        closed_search,
         unreachable,
         notice,
         agent_rows,
@@ -513,13 +524,18 @@ impl Zone {
     }
 }
 
-/// The newest closed threads, under a heading that counts them and opens or folds them.
+/// The newest closed threads, or what the search above them found, under a heading that counts
+/// them and opens or folds them.
 struct ClosedZone {
     root: gtk4::Box,
     disclosure: gtk4::Image,
     heading: gtk4::Label,
     revealer: gtk4::Revealer,
+    search: gtk4::SearchEntry,
+    /// Says that the search runs, found nothing, or failed.
+    status: gtk4::Label,
     rows: RowColumn,
+    more: gtk4::Button,
 }
 
 impl ClosedZone {
@@ -543,9 +559,39 @@ impl ClosedZone {
             .build();
         let toggled = handler.clone();
         toggle.connect_clicked(move |_| toggled(AgentsPanelCommand::ToggleClosed));
+        let search = gtk4::SearchEntry::builder()
+            .placeholder_text("Search closed threads")
+            .max_width_chars(1)
+            .css_classes(["agents-closed-search"])
+            .build();
+        let searched = handler.clone();
+        search.connect_search_changed(move |entry| {
+            searched(AgentsPanelCommand::SearchClosed(entry.text().to_string()));
+        });
+        let status = gtk4::Label::builder()
+            .wrap(true)
+            .xalign(0.0)
+            .visible(false)
+            .css_classes(["agents-closed-status"])
+            .build();
         let rows = RowColumn::new("agents-zone-rows");
+        let more = gtk4::Button::builder()
+            .label("Show more")
+            .halign(gtk4::Align::Center)
+            .visible(false)
+            .css_classes(["flat", "agents-closed-more"])
+            .build();
+        let asked = handler.clone();
+        more.connect_clicked(move |_| asked(AgentsPanelCommand::MoreClosed));
+        let list = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .build();
+        list.append(&search);
+        list.append(&status);
+        list.append(&rows);
+        list.append(&more);
         let revealer = gtk4::Revealer::builder()
-            .child(&rows)
+            .child(&list)
             .transition_type(gtk4::RevealerTransitionType::SlideDown)
             .transition_duration(duration_ms(ROW_MOTION_DURATION))
             .build();
@@ -561,13 +607,46 @@ impl ClosedZone {
             disclosure,
             heading,
             revealer,
+            search,
+            status,
             rows,
+            more,
         }
     }
 
-    fn show(&self, count: usize, open: bool) {
-        self.root.set_visible(count > 0);
-        self.heading.set_label(&format!("Closed ({count})"));
+    fn show(&self, count: usize, open: bool, search: Option<&ClosedSearchView>) {
+        self.root.set_visible(count > 0 || search.is_some());
+        self.heading.set_label(&match search {
+            None => format!("Closed ({count})"),
+            Some(_) => format!("Closed ({count} found)"),
+        });
+        // Typing leads the view, which takes the words only where the owner is not typing.
+        if let Some(search) = search
+            && !self.search.has_focus()
+            && self.search.text() != search.query
+        {
+            self.search.set_text(&search.query);
+        }
+        let status = search.map(|search| &search.status);
+        show_text(
+            &self.status,
+            match status {
+                None | Some(ClosedSearchStatus::Found { none: false, .. }) => None,
+                Some(ClosedSearchStatus::Searching) => Some("Searching…"),
+                Some(ClosedSearchStatus::Found { none: true, .. }) => {
+                    Some("No closed thread matches")
+                }
+                Some(ClosedSearchStatus::Failed(message)) => Some(message.as_str()),
+            },
+        );
+        let more = match status {
+            Some(ClosedSearchStatus::Found { more, .. }) => *more,
+            None | Some(ClosedSearchStatus::Searching | ClosedSearchStatus::Failed(_)) => {
+                ClosedSearchMore::None
+            }
+        };
+        self.more.set_visible(more != ClosedSearchMore::None);
+        self.more.set_sensitive(more == ClosedSearchMore::Available);
         self.disclosure.set_icon_name(Some(if open {
             "pan-down-symbolic"
         } else {

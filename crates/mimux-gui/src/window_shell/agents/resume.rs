@@ -55,15 +55,7 @@ impl AgentsPanel {
     /// returns whether the confirmation shows, which it does only for an ended thread with a
     /// directory to resume in. Its last session may still run, since the host starts another.
     pub fn ask_resume(&mut self, key: &AgentKey) -> bool {
-        let Some(history) = self.threads.as_ref() else {
-            return false;
-        };
-        let Some(listing) = history
-            .unclosed
-            .iter()
-            .chain(&history.closed)
-            .find(|listing| listing.thread.key == key.thread)
-        else {
+        let Some(listing) = self.listing(&key.thread) else {
             return false;
         };
         let thread = &listing.thread;

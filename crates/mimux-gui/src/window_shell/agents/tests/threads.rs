@@ -476,5 +476,6 @@ fn the_closed_list_starts_folded_and_keeps_what_the_owner_chose() {
     assert!(panel.closed_open());
 }
 
+mod closed_search;
 mod resume;
 mod reviews;

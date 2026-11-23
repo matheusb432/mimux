@@ -25,6 +25,7 @@ use gtk4::{glib, prelude::*};
 use mimux_gui::window_shell::agents::{
     AgentAnswerChoice, AgentAskView, AgentLinkedTask, AgentResumePromptView, AgentResumeStage,
     AgentRowFreshness, AgentRowSubagents, AgentRowView, AgentState, AgentZone, AgentsPanelView,
+    ClosedSearchMore, ClosedSearchStatus, ClosedSearchView,
     app_items::{AppItemKey, AppItemRowView, AppRevealFailure, NeedsYouRow},
     usage::UsageView,
 };
@@ -279,6 +280,7 @@ const fn glass_shader(scene: DevAgentsScene) -> Option<bool> {
         | DevAgentsScene::Calm
         | DevAgentsScene::Compact
         | DevAgentsScene::Review
+        | DevAgentsScene::ClosedSearch
         | DevAgentsScene::Stale
         | DevAgentsScene::Resume
         | DevAgentsScene::Busy
@@ -979,6 +981,7 @@ const fn usage_windows(scene: DevAgentsScene) -> SidebarUsageWindows {
         | DevAgentsScene::Calm
         | DevAgentsScene::Compact
         | DevAgentsScene::Review
+        | DevAgentsScene::ClosedSearch
         | DevAgentsScene::Stale
         | DevAgentsScene::Resume
         | DevAgentsScene::Reopen
@@ -1071,6 +1074,7 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
             closed_open: true,
             ..triage
         },
+        DevAgentsScene::ClosedSearch => closed_search_scene(triage)?,
         DevAgentsScene::Stale => {
             let (stale_working, stale_review) = stale_rows()?;
             AgentsPanelView {
@@ -1114,5 +1118,36 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
             usage: triage.usage,
             ..AgentsPanelView::default()
         },
+    })
+}
+
+/// The Closed list open on a search that found two older threads, one on another host, and has
+/// more to read.
+fn closed_search_scene(triage: AgentsPanelView) -> anyhow::Result<AgentsPanelView> {
+    Ok(AgentsPanelView {
+        needing_owner: Vec::new(),
+        to_review: Vec::new(),
+        working: calm_working()?.into_iter().take(1).collect(),
+        closed: vec![
+            closed(
+                HARBOR,
+                "harbor-1",
+                "12d 4h ago",
+                "Rework the sync worker's retries for flaky hosts",
+            )?,
+            remote(
+                "gus",
+                closed(HARBOR, "harbor-5", "31d 2h ago", "Sync worker backoff caps")?,
+            )?,
+        ],
+        closed_open: true,
+        closed_search: Some(ClosedSearchView {
+            query: "sync worker".to_owned(),
+            status: ClosedSearchStatus::Found {
+                none: false,
+                more: ClosedSearchMore::Available,
+            },
+        }),
+        ..triage
     })
 }

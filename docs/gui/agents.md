@@ -41,7 +41,8 @@ A [silent](../agents/terminal/agents.md) working agent's row says how long nothi
 A host that isn't connected keeps its last known threads, marked stale, among the working ones or those to review.
 
 Closed lists the newest closed threads, which [the thread history](../../crates/mimux-models/src/agents/thread_history.rs) bounds, most recently closed first, folded until you open its heading; the window remembers whether it is open.
-A closed row's menu offers Reopen, which returns the thread to review, and Resume… once its thread ended; a new turn returns it by itself, and `mimux agents history` lists older closed threads.
+Its search field finds closed threads older than those it lists: as you type, the [Closed list's search](../../crates/mimux-gui/src/window_shell/agents/closed_search.rs) asks the server for the closed threads whose session name, title, project, host, or linked task holds every word, and lists them in place of the newest, a page at a time behind Show more; clearing the field lists the newest again.
+A closed row's menu, found or not, offers Reopen, which returns the thread to review, and Resume… once its thread ended; a new turn returns it by itself, and `mimux agents history` lists older closed threads too.
 A row whose thread reported its working directory offers Open shell in working directory in its menu, which starts a shell in that directory on the thread's machine and shows it in the [quake window](quake.md#quake-window).
 
 Rows are Detailed or Compact, as the [settings picker's](configuration.md#settings-picker) Agent rows chooses, and the sidebar switches as soon as the picker saves; neither unfolds on hover.

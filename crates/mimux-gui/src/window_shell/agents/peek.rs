@@ -82,7 +82,8 @@ impl AgentsPanel {
             | AgentOutcome::RevealFailed(_)
             | AgentOutcome::OutsideEveryProject
             | AgentOutcome::Pushed(_)
-            | AgentOutcome::PushedAll(_) => return,
+            | AgentOutcome::PushedAll(_)
+            | AgentOutcome::ClosedFound { .. } => return,
         };
     }
 }

@@ -255,6 +255,8 @@ pub(crate) enum DevAgentsScene {
     Compact,
     /// Threads to review that ended, one offering Resume, and the Closed list open.
     Review,
+    /// The Closed list open on a search, showing the older threads it found and offering more.
+    ClosedSearch,
     /// A host that is not connected, whose last known threads are stale.
     Stale,
     /// The Resume confirmation over the stage.

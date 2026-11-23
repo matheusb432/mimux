@@ -1,19 +1,21 @@
 //! What the panel draws: its zones' rows built from the live agents and the thread history, what a
 //! waiting or failed agent asks, the unreachable hosts, and the usage at its foot.
 
+use std::collections::HashSet;
+
 use mimux_models::{
     HostSession, ProjectPath, RemoteHost, RemoteHostTime,
     agents::{
         AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerChoices, AgentHarness,
         AgentKey, AgentPending, AgentStatus, AgentTaskId, AgentThreadEndReason, AgentTime,
         AgentTurnEnding, HostedAgent,
-        thread_zones::{ThreadZones, ZonedThread},
+        thread_zones::{ClosedThread, LocalReview, ThreadZones, ZonedThread},
     },
     project::ProjectAppearance,
 };
 
 use super::{
-    AgentResumePromptView, AgentsPanel,
+    AgentResumePromptView, AgentsPanel, ClosedSearchView,
     app_items::{self, NeedsYouRow},
     notices::NoticeTarget,
     rows,
@@ -21,14 +23,9 @@ use super::{
 };
 
 impl AgentsPanel {
-    /// The folder the thread at `key` last reported working in, by the thread history.
+    /// The folder the thread at `key` last reported working in, by its listing.
     fn thread_working_directory(&self, key: &AgentKey) -> Option<ProjectPath> {
-        let history = self.threads.as_ref()?;
-        let listing = history
-            .unclosed
-            .iter()
-            .chain(&history.closed)
-            .find(|listing| listing.thread.key == key.thread)?;
+        let listing = self.listing(&key.thread)?;
         let directory = listing.thread.working_directory.as_ref()?;
         ProjectPath::try_new(directory.as_ref().into()).ok()
     }
@@ -129,15 +126,36 @@ impl AgentsPanel {
         };
         let to_review = self.lead_with_pins(thread_rows(&zones.to_review, AgentZone::ToReview));
         let working = self.lead_with_pins(thread_rows(&zones.working, AgentZone::Working));
-        let closed: Vec<AgentRowView> = zones
-            .closed
-            .iter()
-            .filter_map(|closed| {
-                let mut row = self.thread_row(&closed.thread, AgentZone::Closed, now)?;
-                row.elapsed = rows::closed_elapsed(closed.at, now);
-                Some(row)
-            })
-            .collect();
+        let closed_row = |closed: &ClosedThread<'_>| {
+            let mut row = self.thread_row(&closed.thread, AgentZone::Closed, now)?;
+            row.elapsed = rows::closed_elapsed(closed.at, now);
+            Some(row)
+        };
+        let (closed, closed_search) = match &self.closed_search {
+            None => (zones.closed.iter().filter_map(closed_row).collect(), None),
+            Some(search) => {
+                // A thread reopened since the search read it shows in its new zone instead.
+                let shown: HashSet<&AgentKey> = needing_owner
+                    .iter()
+                    .filter_map(NeedsYouRow::agent)
+                    .chain(&to_review)
+                    .chain(&working)
+                    .map(|row| &row.key)
+                    .collect();
+                let found: Vec<AgentRowView> = search
+                    .found
+                    .iter()
+                    .filter(|listing| {
+                        reviews.get(&listing.thread.key) != Some(LocalReview::Reopened)
+                    })
+                    .filter_map(|listing| ClosedThread::found(listing, self.threads.as_ref()))
+                    .filter_map(|closed| closed_row(&closed))
+                    .filter(|row| !shown.contains(&row.key))
+                    .collect();
+                let view = search.view(found.len());
+                (found, Some(view))
+            }
+        };
         let now_remote = RemoteHostTime::from_unix_millis(now.unix_micros().div_euclid(1000));
         let unreachable = self
             .snapshot
@@ -153,6 +171,7 @@ impl AgentsPanel {
             working,
             closed,
             closed_open: self.closed_open,
+            closed_search,
             unreachable,
             notice: self.notice_for(&NoticeTarget::Panel, now),
             resume: self.resume_prompt(),
@@ -177,6 +196,8 @@ pub struct AgentsPanelView {
     pub closed: Vec<AgentRowView>,
     /// Whether the Closed list shows its rows.
     pub closed_open: bool,
+    /// What the Closed list's search found, whose rows `closed` holds in place of the newest.
+    pub closed_search: Option<ClosedSearchView>,
     /// Brief notices for hosts that disconnected after reporting successfully.
     pub unreachable: Vec<(RemoteHost, String)>,
     /// Why opening a session failed.

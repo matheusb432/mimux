@@ -1564,6 +1564,42 @@ button.agents-closed-toggle:hover {
   color: rgba(255, 255, 255, 0.42);
 }
 
+entry.agents-closed-search {
+  min-height: 30px;
+  margin: 2px 8px 6px 8px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.06);
+  box-shadow: none;
+  color: white;
+}
+
+entry.agents-closed-search:focus-within {
+  border-color: rgba(156, 195, 255, 0.45);
+}
+
+entry.agents-closed-search > image {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+entry.agents-closed-search > text > placeholder {
+  color: rgba(255, 255, 255, 0.38);
+}
+
+.agents-closed-status {
+  margin: 2px 10px 8px 10px;
+  font-size: 0.85em;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+button.agents-closed-more {
+  margin: 2px 8px 6px 8px;
+  border-radius: 8px;
+  font-size: 0.85em;
+  color: rgba(255, 255, 255, 0.62);
+}
+
 .agent-row {
   margin-bottom: 4px;
   padding: 10px;

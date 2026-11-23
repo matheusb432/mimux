@@ -7,7 +7,7 @@ use mimux_models::{
     HostSession,
     agents::{
         AgentActivityRevision, AgentAnswer, AgentKey, AgentResumedSession, AgentResumedSessionKind,
-        AgentThreadKey, AgentTime,
+        AgentThreadKey, AgentThreadListing, AgentTime,
         thread_zones::{LocalReview, LocalReviews},
     },
     apps::{AppActivationToken, AppId, AppLink},
@@ -59,6 +59,11 @@ pub enum AgentRequestKind {
     PlanPushAll,
     /// Pushes every project's branch push-all exclusions leave in.
     PushAll,
+    /// Reads a page of the closed threads the words in `query` find, after `page_token`'s.
+    SearchClosed {
+        query: String,
+        page_token: Option<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -84,6 +89,11 @@ pub enum AgentOutcome {
     Pushed(super::BranchPushResult),
     /// What Push all did, or would do in its dry run.
     PushedAll(super::PushAllResults),
+    /// A page of the closed threads a search found, and the token of the page after it.
+    ClosedFound {
+        listings: Vec<AgentThreadListing>,
+        next_page_token: Option<String>,
+    },
 }
 
 /// What the window does once a reply landed.
@@ -119,6 +129,7 @@ pub(super) enum Pending {
     PushBranch(gtl_models::projects::catalogue::ProjectId),
     PlanPushAll,
     PushAll,
+    SearchClosed,
 }
 
 impl AgentsPanel {
@@ -240,6 +251,7 @@ impl AgentsPanel {
                 return AgentReplyEffect::OpenInQuake(session);
             }
             (Pending::Peek(key), outcome) => self.land_peek(&key, outcome),
+            (Pending::SearchClosed, outcome) => self.land_closed_search(reply.id, outcome),
             (
                 pending @ (Pending::PushBranch(_) | Pending::PlanPushAll | Pending::PushAll),
                 outcome,
@@ -275,7 +287,8 @@ impl AgentsPanel {
                 | AgentOutcome::OutsideEveryProject
                 | AgentOutcome::Peeked(_)
                 | AgentOutcome::Pushed(_)
-                | AgentOutcome::PushedAll(_),
+                | AgentOutcome::PushedAll(_)
+                | AgentOutcome::ClosedFound { .. },
             ) => {}
         }
         AgentReplyEffect::Nothing

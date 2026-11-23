@@ -82,7 +82,7 @@ agents-preview *args:
     output=$(realpath -m .artifacts/agents-sidebar)
     mkdir -p "$output"
     scenes='status=0
-    for scene in triage calm compact review stale resume busy empty reopen arrival restart restart-limit glass-triage glass-calm glass-compact glass-resume glass-plain glass-long session-window; do
+    for scene in triage calm compact review closed-search stale resume busy empty reopen arrival restart restart-limit glass-triage glass-calm glass-compact glass-resume glass-plain glass-long session-window; do
       "$1" dev-agents --scene "$scene" --output "$2/$scene.png" "${@:3}" || status=1
       echo "$2/$scene.png"
     done
