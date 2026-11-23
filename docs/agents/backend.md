@@ -91,7 +91,7 @@ A database lock serializes startup; each SQLx migration is transactional, and le
 The installed server migrates its database on startup; there is no separate installed migrator.
 
 Core's projects are the one project list, which the tasks and git modules read through their project catalogue ports and keep only their project settings beside.
-On the first start beside loom-server's stopped catalogue, [the loom import](../../crates/mimux-infra/src/projects/loom_import.rs) merges it into core's projects and profiles and renames the file; each module then registers in core the projects only it knew, from its `<module>_legacy_projects` table, through [the tasks catalogue](../../crates/mimux-server/src/tasks_module/catalogue.rs) and [the git catalogue](../../crates/mimux-server/src/git_module/catalogue.rs).
+On each start, each module registers in core the projects only it knew, from its `<module>_legacy_projects` table, through [the tasks catalogue](../../crates/mimux-server/src/tasks_module/catalogue.rs) and [the git catalogue](../../crates/mimux-server/src/git_module/catalogue.rs).
 
 ## Application database stores
 

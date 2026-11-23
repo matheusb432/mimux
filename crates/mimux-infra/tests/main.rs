@@ -2,7 +2,6 @@
 
 mod agent_threads;
 mod agent_transcripts;
-mod loom_import;
 mod database;
 mod directory_listing;
 #[cfg(target_os = "linux")]

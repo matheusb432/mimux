@@ -53,6 +53,7 @@ pub async fn run() -> anyhow::Result<()> {
             );
             crate::picker::run_pick(multiplexer.as_ref(), arguments.attach.as_ref())
         }
+        Some(Cmd::Deliver(arguments)) => crate::build_delivery::run(arguments),
         Some(Cmd::Data(command)) => {
             let data_root = application_data_root(
                 cli.serve.hermetic,
@@ -279,7 +280,6 @@ async fn serve(
         })?;
     adopt_local_machine_name(&pool, &local_machine).await?;
     open_replica_store(&mimux_infra::app_db::SqliteAppDb::new(pool.clone())).await?;
-    import_loom_catalogue(&pool, arguments.hermetic, data_root.as_path()).await?;
     let configured_lifecycle = saved_startup_lifecycle(&pool).await?;
     let active_lifecycle = resolve_terminal_shell_lifecycle(arguments.mux, configured_lifecycle);
     let terminal_adapter_lifecycle = (!arguments.hermetic).then_some(active_lifecycle);
@@ -677,52 +677,6 @@ async fn adopt_local_machine_name(
             machine_previous = %name_previous,
             "`remote.name` changed; saved tabs on the previous name now read as that machine's"
         );
-    }
-    Ok(())
-}
-
-/// Merges loom-server's catalogue into core's projects and profiles on the first start beside it,
-/// before anything reads the project list; a hermetic server reads only its own data root.
-async fn import_loom_catalogue(
-    pool: &sqlx::SqlitePool,
-    hermetic: bool,
-    data_root: &std::path::Path,
-) -> anyhow::Result<()> {
-    use mimux_infra::projects::loom_import::{LoomImport, LoomLegacyPaths, import_loom_database};
-    let home = resolved_home()?;
-    let loom_directory = if hermetic {
-        data_root.join("loom")
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .filter(|value| !value.is_empty())
-            .map_or_else(|| home.join(".local/share"), PathBuf::from)
-            .join("loom")
-    };
-    let paths = LoomLegacyPaths::from_data_directory(&loom_directory);
-    match import_loom_database(pool, &paths, &home)
-        .await
-        .context("importing loom-server's catalogue")?
-    {
-        LoomImport::Absent => {}
-        LoomImport::ServerRunning => tracing::warn!(
-            socket = %paths.socket.display(),
-            "loom-server still runs, so its catalogue imports on a start after it stops"
-        ),
-        LoomImport::Imported(counts) => {
-            tracing::info!(
-                projects_updated = counts.projects_updated,
-                projects_added = counts.projects_added,
-                profiles_added = counts.profiles_added,
-                profile_members_added = counts.profile_members_added,
-                "imported loom-server's catalogue into core's projects"
-            );
-            if !counts.projects_skipped.is_empty() {
-                tracing::warn!(
-                    projects = ?counts.projects_skipped,
-                    "loom projects whose title, directory or session name another project holds stayed out"
-                );
-            }
-        }
     }
     Ok(())
 }

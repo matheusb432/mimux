@@ -391,7 +391,6 @@ fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
         .env("XDG_RUNTIME_DIR", runtime)
         .env("DBUS_SYSTEM_BUS_ADDRESS", no_system_bus)
         .env("TMUX_TMPDIR", directory("tmux-tmpdir"))
-        .env("LOOM_DATA_DIR", directory("loom-data"))
         .env("MIMUX_CONFIG", root.join("config.toml"))
         .env("SHELL", "/bin/sh")
         .env("LANG", "C.UTF-8")
