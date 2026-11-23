@@ -402,6 +402,7 @@ impl XtermState {
         }
         let buffer = self.terminal.buffer().active();
         let viewport_at_bottom = buffer.viewport_y() == buffer.base_y();
+        let grid_before = (self.terminal.cols(), self.terminal.rows());
         if self.keeps_rows(rows, &host) {
             self.fit_columns();
         } else {
@@ -410,13 +411,26 @@ impl XtermState {
         }
         self.terminal.refresh(0, self.terminal.rows() - 1);
         if viewport_at_bottom {
-            self.terminal.scroll_to_bottom();
+            let grid_changed = grid_before != (self.terminal.cols(), self.terminal.rows());
+            self.scroll_to_bottom(grid_changed);
         }
         let fit_handler = self.fit_handler.borrow().clone();
         if let Some(fit_handler) = fit_handler {
             fit_handler(self.terminal.cols(), self.terminal.rows());
         }
         self.show_cursor_block();
+    }
+
+    /// After a resize that moves the last line, as fewer rows or narrower columns do, xterm 6.0
+    /// keeps its scroll area at the previous last line once anything has scrolled, and scrolls the
+    /// next gesture from there, a screen's worth of lines too far. Scrolling one line up first
+    /// makes xterm measure the scroll area again, so the scroll to the bottom lands on the new
+    /// last line.
+    fn scroll_to_bottom(&self, grid_changed: bool) {
+        if grid_changed {
+            self.terminal.scroll_lines(-1);
+        }
+        self.terminal.scroll_to_bottom();
     }
 
     fn keeps_rows(&self, rows: TerminalFitRows, host: &web_sys::Element) -> bool {

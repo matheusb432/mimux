@@ -90,5 +90,6 @@ A program on the alternate screen that hides its cursor outside a synchronized r
 herdr-core passes the program's switch to the alternate screen on to the browser, while tmux keeps its client on the alternate screen for every program, so under tmux a hidden cursor alone marks such a program.
 [The renderer host stylesheet](../../../crates/mimux-browser/src/views/terminal/terminal_session_renderer_host.scss) shifts a grid taller than its host so that block ends at the host's bottom edge; closing the keyboard reveals the covered rows.
 A session without a cursor block, or whose block outgrows the covered host, fills it until the keyboard hides, so full-screen programs such as task lists and editors lay out for the visible rows.
+A fit that leaves the view at the end of the history keeps xterm's scroll area there too, so after the terminal loses rows or columns the next swipe scrolls from the last line rather than from where that line was before.
 The server receives renderer dimensions only after a resize burst settles.
 After a handshake or a sent resize, the renderer holds its repaint with synchronized output until output goes quiet, its deadline passes, or the user types.
