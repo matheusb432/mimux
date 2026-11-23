@@ -1,11 +1,12 @@
 // The agents that need the owner, as the default quake's `Attention` lists them, on GNOME's
 // desktop: a count in the top bar with a menu of the waiting sessions, a notification per wait
 // with its answers, and a glow on the hidden quake's docked edge, which takes no input. Decisions
-// come from `policy/attention.js`; nothing here raises the quake or takes focus unless the owner
-// picks an entry or a notification's Open.
+// come from `policy/attention.js`; nothing here raises a window or takes focus unless the owner
+// picks an entry, clicks a notification, or chooses its Open.
 
 import Clutter from "gi://Clutter";
 import Gio from "gi://Gio";
+import GObject from "gi://GObject";
 import Pango from "gi://Pango";
 import St from "gi://St";
 
@@ -17,6 +18,8 @@ import * as PopupMenu from "resource:///org/gnome/shell/ui/popupMenu.js";
 import {
   AttentionMark,
   EMPTY_ATTENTION,
+  EntryTarget,
+  entryTarget,
   glowRect,
   glowView,
   hasNewWait,
@@ -47,6 +50,49 @@ function refusalReason(error) {
   return error?.message ?? "";
 }
 
+/** The pointer button that made `event`, or null for a key or no event. */
+function pointerButton(event) {
+  const type = event?.type();
+  return type === Clutter.EventType.BUTTON_PRESS ||
+    type === Clutter.EventType.BUTTON_RELEASE
+    ? event.get_button()
+    : null;
+}
+
+/** The secondary button's bit, which GNOME 51 names `SECONDARY` and earlier GNOME `THREE`. */
+const SECONDARY_BUTTON_MASK = St.ButtonMask.SECONDARY ?? St.ButtonMask.THREE;
+
+/**
+ * Calls `onClick` when the owner clicks one of the views GNOME Shell builds for `notification`,
+ * its banner and its row in the notification list, with the secondary button, in place of the
+ * view's own click, which activates the notification. GNOME Shell offers no hook for those views;
+ * each passes itself as the owner of the signals it connects on its notification, which is where
+ * this finds them, so a GNOME Shell that stops doing so leaves only the secondary click without
+ * effect.
+ */
+function addSecondaryClickToViews(notification, onClick) {
+  const connectObject = notification.connectObject;
+  const views = new WeakSet();
+  notification.connectObject = function (...args) {
+    const view = args.at(-1);
+    if (
+      view instanceof St.Button &&
+      view.notification === notification &&
+      !views.has(view)
+    ) {
+      views.add(view);
+      view.button_mask |= SECONDARY_BUTTON_MASK;
+      view.connect("clicked", (_view, button) => {
+        if (button === Clutter.BUTTON_SECONDARY) {
+          GObject.signal_stop_emission_by_name(view, "clicked");
+          onClick();
+        }
+      });
+    }
+    return connectObject.apply(this, args);
+  };
+}
+
 function markClass(mark) {
   return mark === AttentionMark.FAILED
     ? "mimux-attention-failed"
@@ -54,13 +100,14 @@ function markClass(mark) {
 }
 
 /**
- * Shows one quake's attention. `showEntry(id)` shows the quake on that entry's session, and
- * `answer(entry, key, refused)` answers it through the quake, calling `refused(error)` when the
- * quake did not.
+ * Shows one quake's attention. `openInSessionWindow(entry)` shows that entry's session in the
+ * session window, `showInQuake(id)` shows the quake on it, and `answer(entry, key, refused)`
+ * answers it through the quake, calling `refused(error)` when the quake did not.
  */
 export class AttentionPresenter {
   #settings;
-  #showEntry;
+  #openInSessionWindow;
+  #showInQuake;
   #answer;
   #attention = EMPTY_ATTENTION;
   #quake = { hidden: false, edge: "right", monitor: null };
@@ -78,9 +125,10 @@ export class AttentionPresenter {
   #settingsSignal = 0;
   #destroyed = false;
 
-  constructor({ settings, uuid, showEntry, answer }) {
+  constructor({ settings, uuid, openInSessionWindow, showInQuake, answer }) {
     this.#settings = settings;
-    this.#showEntry = showEntry;
+    this.#openInSessionWindow = openInSessionWindow;
+    this.#showInQuake = showInQuake;
     this.#answer = answer;
     this.#addButton(uuid);
     this.#settingsSignal = settings.connect(
@@ -141,6 +189,15 @@ export class AttentionPresenter {
     this.#renderGlow();
   }
 
+  /** Shows `entry`'s session in `target`, an `EntryTarget`. */
+  #show(entry, target) {
+    if (target === EntryTarget.QUAKE) {
+      this.#showInQuake(entry.id);
+    } else {
+      this.#openInSessionWindow(entry);
+    }
+  }
+
   #render() {
     this.#renderButton();
     this.#renderNotifications();
@@ -187,6 +244,9 @@ export class AttentionPresenter {
     const menu = button.menu;
     menu.removeAll();
     const rows = menuRows(this.#attention);
+    const entries = new Map(
+      this.#attention.entries.map((entry) => [entry.id, entry]),
+    );
     menu.addMenuItem(
       new PopupMenu.PopupMenuItem(
         rows.length === 0 ? "Nothing needs you" : countLabel(rows.length),
@@ -219,7 +279,9 @@ export class AttentionPresenter {
       ask.clutter_text.ellipsize = Pango.EllipsizeMode.END;
       lines.add_child(ask);
       item.add_child(lines);
-      item.connect("activate", () => this.#showEntry(row.id));
+      item.connect("activate", (_item, event) =>
+        this.#show(entries.get(row.id), entryTarget(pointerButton(event))),
+      );
       menu.addMenuItem(item);
     }
   }
@@ -276,7 +338,7 @@ export class AttentionPresenter {
       body: content.body,
     });
     this.#addActions(notification, entry, content.actions);
-    notification.connect("activated", () => this.#showEntry(entry.id));
+    this.#connectClicks(notification, entry);
     notification.connect("destroy", () => {
       if (this.#notifications.get(entry.id)?.notification === notification) {
         this.#notifications.delete(entry.id);
@@ -310,7 +372,7 @@ export class AttentionPresenter {
     for (const action of actions) {
       notification.addAction(action.label, () => {
         if (action.key === "open") {
-          this.#showEntry(entry.id);
+          this.#show(entry, EntryTarget.SESSION_WINDOW);
         } else {
           this.#answer(entry, action.key, (error) =>
             this.#answerRefused(entry, error),
@@ -336,8 +398,23 @@ export class AttentionPresenter {
       title: content.title,
       body: content.body,
     });
-    notification.connect("activated", () => this.#showEntry(entry.id));
+    this.#connectClicks(notification, entry);
     source.addNotification(notification);
+  }
+
+  /**
+   * A click on `notification` shows `entry`'s session in the session window, and a secondary
+   * click in the quake, which then dismisses it as a click does.
+   */
+  #connectClicks(notification, entry) {
+    notification.connect("activated", () =>
+      this.#show(entry, EntryTarget.SESSION_WINDOW),
+    );
+    addSecondaryClickToViews(notification, () => {
+      Main.panel.closeCalendar();
+      this.#show(entry, EntryTarget.QUAKE);
+      notification.destroy(MessageTray.NotificationDestroyedReason.DISMISSED);
+    });
   }
 
   #withdraw(id) {

@@ -838,6 +838,93 @@ function invoke(notification, label) {
   }
 }
 
+const SESSION_WINDOW_TITLE = "Stand-in session window";
+
+/** What the stand-in session window was launched with, oldest first. */
+function sessionWindowOpens() {
+  const path = `${output}/opens.jsonl`;
+  if (!GLib.file_test(path, GLib.FileTest.EXISTS)) {
+    return [];
+  }
+  const [, bytes] = GLib.file_get_contents(path);
+  return new TextDecoder()
+    .decode(bytes)
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line));
+}
+
+/** Waits for the launch after the first `count` and returns it. */
+function openAfter(what, count) {
+  return waitFor(what, () => sessionWindowOpens()[count] ?? null);
+}
+
+/** Expects `open` to show `session` with an activation token, as `mimux-gui open` takes it. */
+function expectOpens(open, ...session) {
+  const expected = JSON.stringify(["--port", `${PORT}`, "open", ...session]);
+  expect(
+    JSON.stringify(open.arguments) === expected,
+    `launched with ${JSON.stringify(open.arguments)}, not ${expected}`,
+  );
+  expect(open.token !== "", "launched with an activation token");
+}
+
+const sessionWindowFocused = () =>
+  global.display.focus_window?.get_title() === SESSION_WINDOW_TITLE;
+
+/** The mapped views GNOME Shell built for `notification` beneath `root`. */
+function viewsOf(notification, root) {
+  const found = [];
+  const visit = (actor) => {
+    if (actor.notification === notification && actor.mapped) {
+      found.push(actor);
+    }
+    for (const child of actor.get_children()) {
+      visit(child);
+    }
+  };
+  visit(root);
+  return found;
+}
+
+/** Clicks the middle of `actor` with `button`. */
+async function click(actor, button) {
+  const [x, y] = actor.get_transformed_position();
+  const [width, height] = actor.get_transformed_size();
+  const mouse = pointer();
+  mouse.notify_absolute_motion(now(), x + width / 2, y + height / 2);
+  await sleep(100);
+  mouse.notify_button(now(), button, Clutter.ButtonState.PRESSED);
+  await sleep(60);
+  mouse.notify_button(now(), button, Clutter.ButtonState.RELEASED);
+}
+
+/** The button labeled `label` beneath `actor`, or undefined. */
+function buttonLabeled(actor, label) {
+  if (actor === undefined) {
+    return undefined;
+  }
+  if (actor instanceof St.Button && actor.label === label) {
+    return actor;
+  }
+  for (const child of actor.get_children()) {
+    const found = buttonLabeled(child, label);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
+/** Waits for `notification`'s banner to finish sliding in, and returns it. */
+async function bannerOf(notification) {
+  const banner = await waitFor("its banner", () =>
+    viewsOf(notification, Main.messageTray).at(0),
+  );
+  await sleep(500);
+  return banner;
+}
+
 function glow() {
   return Main.layoutManager.uiGroup
     .get_children()
@@ -918,7 +1005,7 @@ async function attentionChecks(record, quakeWindow) {
   );
 
   await record(
-    "the top bar counts waiting agents, tinted, and its menu shows one",
+    "the top bar counts waiting agents, tinted, and its menu opens one in the session window and, on a secondary click, in the quake",
     async () => {
       await setAgents([]);
       await sleep(300);
@@ -939,11 +1026,31 @@ async function attentionChecks(record, quakeWindow) {
       await shoot("attention-menu");
       const items = indicator().menu._getMenuItems();
       expect(items.length === 4, `a header and three rows: ${items.length}`);
-      items[2].activate(null);
+      const opened = sessionWindowOpens().length;
+      await click(items[1], Clutter.BUTTON_PRIMARY);
+      expectOpens(
+        await openAfter("the session window asked for atlas", opened),
+        "atlas",
+        "--host",
+        "gus",
+      );
+      await waitFor("the session window to take focus", sessionWindowFocused);
+      expect(await hidden(), "a click on a row leaves the quake hidden");
+
+      indicator().menu.open();
+      await sleep(500);
+      await click(
+        indicator().menu._getMenuItems()[2],
+        Clutter.BUTTON_SECONDARY,
+      );
       await waitFor("the quake on quill", async () =>
         (await calls("ShowAgent")).some((call) => call.id === QUILL.id),
       );
       await waitFor("the quake to show", shown);
+      expect(
+        sessionWindowOpens().length === opened + 1,
+        "a secondary click on a row opens no session window",
+      );
       indicator().menu.close();
       await shell("Hide");
       await waitFor("the quake to hide", hidden);
@@ -1064,43 +1171,92 @@ async function attentionChecks(record, quakeWindow) {
   );
 
   await record(
-    "Open shows the quake on the agent, and a wait whose session shows is not notified",
+    "a notification's click and Open show the session window, and a secondary click on its banner or list row the quake",
     async () => {
-      const quill = { ...QUILL, revision: 14 };
-      await setAgents([quill]);
-      const [notification] = await waitFor("the notification", () => {
+      const only = () => {
         const posted = mimuxNotifications();
-        return posted.length === 1 ? posted : null;
-      });
-      const asked = (await calls("ShowAgent")).length;
-      invoke(notification, "Open");
-      await waitFor("the quake on quill", async () => {
+        return posted.length === 1 ? posted[0] : null;
+      };
+      const none = () => mimuxNotifications().length === 0;
+      const quakeOnQuill = (asked) => async () => {
         const shows = await calls("ShowAgent");
         return shows.length > asked && shows.at(-1).id === QUILL.id;
-      });
-      await waitFor("the quake to show", shown);
-      await setAgents([{ ...quill, shown: true }]);
+      };
+      const opened = sessionWindowOpens().length;
+      windowTitled(SESSION_WINDOW_TITLE).minimize();
       await waitFor(
-        "the shown session's notification to leave",
-        () => mimuxNotifications().length === 0,
+        "the session window to lose focus",
+        () => !sessionWindowFocused(),
       );
-      await setAgents([
-        { ...quill, shown: true },
-        { ...ATLAS, revision: 5, shown: true },
-      ]);
+
+      await setAgents([{ ...QUILL, revision: 14 }]);
+      // A banner shows its buttons once the pointer moves onto it.
+      const banner = await bannerOf(await waitFor("the notification", only));
+      const [bannerX, bannerY] = banner.get_transformed_position();
+      pointer().notify_absolute_motion(now(), bannerX + 20, bannerY + 20);
+      const open = await waitFor("its Open button", () => {
+        const button = buttonLabeled(banner, "Open");
+        return button?.mapped ? button : null;
+      });
       await sleep(500);
+      await shoot("attention-notification-open");
+      await click(open, Clutter.BUTTON_PRIMARY);
+      expectOpens(
+        await openAfter("Open to ask the session window for quill", opened),
+        "quill",
+      );
+      await waitFor(
+        "the running session window to come forward",
+        sessionWindowFocused,
+      );
+      await waitFor("the opened notification to leave", none);
+      expect(await hidden(), "Open leaves the quake hidden");
+
+      await setAgents([{ ...QUILL, revision: 15 }]);
+      let notification = await waitFor("the next notification", only);
+      await click(await bannerOf(notification), Clutter.BUTTON_PRIMARY);
+      expectOpens(
+        await openAfter("a click to ask for quill", opened + 1),
+        "quill",
+      );
+      await waitFor("the clicked notification to leave", none);
+
+      await setAgents([{ ...QUILL, revision: 16 }]);
+      notification = await waitFor("the next notification", only);
+      let asked = (await calls("ShowAgent")).length;
+      await click(await bannerOf(notification), Clutter.BUTTON_SECONDARY);
+      await waitFor("the quake on quill", quakeOnQuill(asked));
+      await waitFor("the quake to show", shown);
+      await waitFor("the secondary-clicked notification to leave", none);
       expect(
-        mimuxNotifications().length === 0,
-        "no notification for a wait that shows",
+        sessionWindowOpens().length === opened + 2,
+        "a secondary click opens no session window",
+      );
+
+      // The quake shows quill's session, which an older quake says; the wait notifies all the same.
+      await setAgents([{ ...QUILL, revision: 17, shown: true }]);
+      notification = await waitFor(
+        "a notification while the quake shows its session",
+        only,
       );
       await shell("Hide");
       await waitFor("the quake to hide", hidden);
-      await setAgents([quill, { ...ATLAS, revision: 5 }]);
-      await sleep(500);
-      expect(
-        mimuxNotifications().length === 0,
-        "a wait seen while it showed is not notified after",
+      const dateMenu = Main.panel.statusArea.dateMenu;
+      dateMenu.menu.open();
+      const row = await waitFor("its row in the notification list", () =>
+        viewsOf(notification, dateMenu.menu.actor).at(0),
       );
+      await sleep(500);
+      await shoot("attention-notification-list");
+      asked = (await calls("ShowAgent")).length;
+      await click(row, Clutter.BUTTON_SECONDARY);
+      await waitFor("the quake on quill from the list", quakeOnQuill(asked));
+      await waitFor("the quake to show", shown);
+      await waitFor("the list's notification to leave", none);
+      expect(!dateMenu.menu.isOpen, "the notification list closes");
+      await shell("Hide");
+      await waitFor("the quake to hide", hidden);
+      windowTitled(SESSION_WINDOW_TITLE)?.delete(global.get_current_time());
       await setAgents([]);
     },
   );

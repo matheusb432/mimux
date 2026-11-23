@@ -4,12 +4,15 @@ import {
   AttentionMark,
   decodeAttention,
   EMPTY_ATTENTION,
+  EntryTarget,
+  entryTarget,
   glowRect,
   glowView,
   hasNewWait,
   indicatorView,
   menuRows,
   notificationContent,
+  openSessionCommandline,
   planNotifications,
   refusalContent,
   SEEN_WAITS_MAX,
@@ -32,7 +35,6 @@ function entry(id, overrides = {}) {
       ["allow-once", "Allow once"],
       ["deny", "Deny"],
     ],
-    shown: false,
     ...overrides,
   };
 }
@@ -63,7 +65,6 @@ test("attention reads missing and malformed keys as defaults", () => {
       sinceMs: null,
       answers: [{ key: "retry", label: "Retry turn" }],
       answerTyped: false,
-      shown: false,
     },
   ]);
   expect(decodeAttention({ entries: [{ id: "b", kind: "failed" }] }).mark).toBe(
@@ -140,7 +141,7 @@ test("menu rows and notifications name the session, host, and what it asks", () 
   ).toEqual(["open"]);
 });
 
-test("each wait is notified once and withdrawn once it ends or its session shows", () => {
+test("each wait is notified once and withdrawn once it ends", () => {
   let notified = new Map();
   let seen = new Set();
   const apply = (entries) => {
@@ -164,21 +165,20 @@ test("each wait is notified once and withdrawn once it ends or its session shows
       withdraw: plan.withdraw,
     };
   };
+  // A quake that predates this extension still says whether it shows the session, which no
+  // longer holds a notification back or withdraws it.
   const a = [entry("a"), entry("b", { shown: true })];
-  expect(apply(a)).toEqual({ post: ["a@1"], withdraw: [] });
+  expect(apply(a)).toEqual({ post: ["a@1", "b@1"], withdraw: [] });
   expect(apply(a)).toEqual({ post: [], withdraw: [] });
 
-  const bHidden = [entry("a"), entry("b")];
-  expect(apply(bHidden)).toEqual({ post: [], withdraw: [] });
-
   const aShown = [entry("a", { shown: true }), entry("b")];
-  expect(apply(aShown)).toEqual({ post: [], withdraw: ["a"] });
+  expect(apply(aShown)).toEqual({ post: [], withdraw: [] });
 
   const aAgain = [entry("a", { revision: 2 }), entry("b")];
-  expect(apply(aAgain)).toEqual({ post: ["a@2"], withdraw: [] });
+  expect(apply(aAgain)).toEqual({ post: ["a@2"], withdraw: ["a"] });
 
   const aNext = [entry("a", { revision: 3 })];
-  expect(apply(aNext)).toEqual({ post: ["a@3"], withdraw: ["a"] });
+  expect(apply(aNext)).toEqual({ post: ["a@3"], withdraw: ["b", "a"] });
 
   expect(apply([])).toEqual({ post: [], withdraw: ["a"] });
   notified = new Map();
@@ -262,6 +262,27 @@ test("seen waits are capped, keeping the current ones and the most recent others
   expect([...seen].slice(-2)).toEqual(["a@1", "old-0@1"]);
   expect(seen.has("old-1@1")).toBe(false);
   expect(seen.has("old-2@1")).toBe(true);
+});
+
+test("a click shows the entry in the session window, and a secondary click in the quake", () => {
+  expect(entryTarget(1)).toBe(EntryTarget.SESSION_WINDOW);
+  expect(entryTarget(2)).toBe(EntryTarget.SESSION_WINDOW);
+  expect(entryTarget(null)).toBe(EntryTarget.SESSION_WINDOW);
+  expect(entryTarget(3)).toBe(EntryTarget.QUAKE);
+});
+
+test("opening a session names it and its host as single arguments past field codes", () => {
+  const launcher = "env MIMUX_CONFIG=/c.toml /bin/mimux-gui --port 7681";
+  const [here] = attention(entry("atlas")).entries;
+  expect(openSessionCommandline(launcher, here)).toBe(
+    `${launcher} open 'atlas'`,
+  );
+  const [there] = attention(
+    entry("x", { session: "it's 100% %U", host: "gus" }),
+  ).entries;
+  expect(openSessionCommandline(launcher, there)).toBe(
+    `${launcher} open 'it'\\''s 100%% %%U' --host 'gus'`,
+  );
 });
 
 test("a refused answer names the session and why", () => {

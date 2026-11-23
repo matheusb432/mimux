@@ -3,18 +3,26 @@
 // text to the clipboard, as an application's Ctrl+C does. With MIMUX_CHECK_ASK set, it stands in
 // for the Ask window under the stand-in quake's port, starting minimized as `mimux-gui ask
 // --background` does when the variable is `background`, and its `minimize` and `present` actions
-// do what mimux-gui's close button and `mimux-gui ask toggle` do without an activation token.
+// do what mimux-gui's close button and `mimux-gui ask toggle` do without an activation token. With
+// MIMUX_CHECK_SESSION_WINDOW set, it stands in for that port's session window: each launch appends
+// its arguments and activation token to `$CHECK_OUT/opens.jsonl`, and a launch while it runs
+// presents its window with the launch's token, as `mimux-gui open` raises the running window.
 
 import Gdk from "gi://Gdk?version=4.0";
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 import Gtk from "gi://Gtk?version=4.0";
+import system from "system";
 
 const copied = GLib.getenv("MIMUX_CHECK_COPY");
 const ask = GLib.getenv("MIMUX_CHECK_ASK") !== null;
 const background = GLib.getenv("MIMUX_CHECK_ASK") === "background";
+const sessionWindow = GLib.getenv("MIMUX_CHECK_SESSION_WINDOW") !== null;
 
 function identity() {
+  if (sessionWindow) {
+    return ["io.github.mimux.Gui.p7999", "Stand-in session window"];
+  }
   if (ask) {
     return ["io.github.mimux.Gui.Ask.p7999", "Stand-in Ask"];
   }
@@ -47,8 +55,38 @@ function presentThroughShell(window) {
     },
   );
 }
+/**
+ * Appends this launch's arguments and activation token, read from the environment the process
+ * started with, since GTK takes the token out of it as it initializes.
+ */
+function recordOpen() {
+  const [, environ] = GLib.file_get_contents("/proc/self/environ");
+  const token = new TextDecoder()
+    .decode(environ)
+    .split("\0")
+    .find((assignment) => assignment.startsWith("XDG_ACTIVATION_TOKEN="))
+    ?.slice("XDG_ACTIVATION_TOKEN=".length);
+  const line = JSON.stringify({
+    arguments: system.programArgs,
+    token: token ?? "",
+  });
+  const stream = Gio.File.new_for_path(
+    `${GLib.getenv("CHECK_OUT")}/opens.jsonl`,
+  ).append_to(Gio.FileCreateFlags.NONE, null);
+  stream.write_all(new TextEncoder().encode(`${line}\n`), null);
+  stream.close(null);
+}
+
+if (sessionWindow) {
+  recordOpen();
+}
 const application = new Gtk.Application({ application_id: applicationId });
 application.connect("activate", () => {
+  const running = application.get_active_window();
+  if (sessionWindow && running !== null) {
+    running.present();
+    return;
+  }
   const window = new Gtk.ApplicationWindow({
     application,
     title,

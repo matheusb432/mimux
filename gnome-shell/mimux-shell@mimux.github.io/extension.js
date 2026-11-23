@@ -15,7 +15,10 @@ import * as Main from "resource:///org/gnome/shell/ui/main.js";
 
 import { AskWindows } from "./ask.js";
 import { AttentionPresenter } from "./attention.js";
-import { UNAVAILABLE_ATTENTION } from "./policy/attention.js";
+import {
+  openSessionCommandline,
+  UNAVAILABLE_ATTENTION,
+} from "./policy/attention.js";
 import { delay, MonitorConnectors } from "./monitors.js";
 import { CopySelection, copyRequest } from "./policy/copy.js";
 import {
@@ -24,6 +27,7 @@ import {
   isAskApplicationId,
   QUAKE_ID_NAMESPACE,
   quakePort,
+  sessionWindowApplicationIdBeside,
 } from "./policy/quake-id.js";
 import { QuakeState } from "./policy/toggle.js";
 import { QuakeController } from "./quake.js";
@@ -81,7 +85,8 @@ export default class MimuxShell extends Extension {
     this._attention = new AttentionPresenter({
       settings: this._settings,
       uuid: this.uuid,
-      showEntry: (id) => this._defaultQuake()?.showAgent(id),
+      openInSessionWindow: (entry) => this._openInSessionWindow(entry),
+      showInQuake: (id) => this._defaultQuake()?.showAgent(id),
       answer: (entry, key, refused) =>
         this._defaultQuake()?.answerAgent(entry, key, refused),
     });
@@ -424,6 +429,45 @@ export default class MimuxShell extends Extension {
   }
 
   // The default quake's agents that need the owner.
+
+  /**
+   * Shows `entry`'s session in the session window on the default quake's port through
+   * `mimux-gui open`, launched from that window's entry with an activation token so the window
+   * comes forward; `mimux-gui open` shows a session outside every project in the quake instead.
+   * Without that entry, it shows the quake on the session.
+   */
+  _openInSessionWindow(entry) {
+    const applicationId = sessionWindowApplicationIdBeside(
+      this._defaultQuakeId(),
+    );
+    const info =
+      applicationId === null
+        ? null
+        : Shell.AppSystem.get_default()
+            .lookup_app(`${applicationId}.desktop`)
+            ?.get_app_info();
+    if (!info) {
+      console.warn(
+        `mimux-shell: no launcher entry for the session window ${applicationId}; showing ${entry.session} in the quake`,
+      );
+      this._defaultQuake()?.showAgent(entry.id);
+      return;
+    }
+    try {
+      Gio.AppInfo.create_from_commandline(
+        openSessionCommandline(info.get_commandline(), entry),
+        info.get_name(),
+        Gio.AppInfoCreateFlags.SUPPORTS_STARTUP_NOTIFICATION,
+      ).launch(
+        [],
+        global.create_app_launch_context(global.get_current_time(), -1),
+      );
+    } catch (error) {
+      console.warn(
+        `mimux-shell: opening ${entry.session} in ${applicationId}: ${error.message}`,
+      );
+    }
+  }
 
   _attentionChanged(quake) {
     if (quake.applicationId !== this._defaultQuakeId()) {

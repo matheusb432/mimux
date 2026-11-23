@@ -73,8 +73,6 @@ pub struct DeskAttentionEntry {
     /// An answer was typed into the question dialog, which stays open until its terminal
     /// finishes it, so the entry offers no answers.
     pub answer_typed: bool,
-    /// Whether the window shows the agent's session on screen now.
-    pub shown: bool,
 }
 
 /// The agents that need the owner, in the inbox's order, and the most urgent mark among them. The
@@ -127,7 +125,6 @@ impl WindowShell {
                 .map(|agent| (agent.key(), agent.since()))
                 .collect()
         };
-        let shown = self.shown_session_on_screen();
         let entries: Vec<DeskAttentionEntry> = self
             .agents
             .needs_you(current_agent_time())
@@ -156,7 +153,6 @@ impl WindowShell {
                 Some(DeskAttentionEntry {
                     id: DeskAttentionId::from_key(&agent.key),
                     revision: agent.revision,
-                    shown: shown.as_ref() == Some(&super::agent_tab_session(agent.session.clone())),
                     session: agent.session,
                     harness: agent.harness,
                     title: agent.title,
@@ -237,15 +233,6 @@ impl WindowShell {
                 NeedsYouRow::Agent(_) | NeedsYouRow::Item(_) => None,
             })
             .ok_or(DeskAttentionRefusal::Absent)
-    }
-
-    /// The session the shown tab holds while the window is on screen.
-    fn shown_session_on_screen(&self) -> Option<HostSession> {
-        self.tabs
-            .shown_in_row()
-            .and_then(|id| self.tabs.session(id))
-            .filter(|_| self.window_visible)
-            .map(|tab| tab.session().clone())
     }
 }
 

@@ -35,7 +35,7 @@ pub fn attention_variant(attention: &DeskAttention) -> glib::Variant {
 
 /// One entry: `id`, `revision`, `session`, `host` (empty on this machine), `maker`, `title`,
 /// `kind` (`permission`, `question`, or `failed`), `detail`, `since-ms` since the Unix epoch,
-/// `answers` as `a(ss)` of an answer's key and label, `answer-typed`, and `shown`.
+/// `answers` as `a(ss)` of an answer's key and label, and `answer-typed`.
 fn entry_variant(entry: &DeskAttentionEntry) -> glib::Variant {
     let dict = VariantDict::new(None);
     dict.insert("id", entry.id.as_str());
@@ -67,7 +67,6 @@ fn entry_variant(entry: &DeskAttentionEntry) -> glib::Variant {
         .collect();
     dict.insert_value("answers", &answers.to_variant());
     dict.insert("answer-typed", entry.answer_typed);
-    dict.insert("shown", entry.shown);
     dict.end()
 }
 
@@ -197,7 +196,6 @@ mod tests {
                     choice("Deny", AgentAnswer::Deny),
                 ],
                 answer_typed: false,
-                shown: false,
             }],
             available: true,
         };

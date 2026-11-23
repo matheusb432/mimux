@@ -5,7 +5,7 @@ set -euo pipefail
 harness="$(cd "$(dirname "$0")" && pwd)"
 output="$(realpath -m "$1")"
 mkdir -p "$output"
-rm -f "$output"/done "$output"/results.json "$output"/*.png "$output"/*.log
+rm -f "$output"/done "$output"/results.json "$output"/*.png "$output"/*.log "$output"/opens.jsonl
 entries="$(mktemp -d /tmp/mimux-shell-check.XXXXXX)"
 trap 'rm -rf "$entries"' EXIT
 cat >"$entries/io.github.mimux.Gui.Quake.p7999.desktop" <<ENTRY
@@ -20,6 +20,14 @@ Actions=background;
 [Desktop Action background]
 Name=Start hidden
 Exec=gjs -m $harness/stand-in-quake.js --background
+ENTRY
+cat >"$entries/io.github.mimux.Gui.p7999.desktop" <<ENTRY
+[Desktop Entry]
+Type=Application
+Name=Stand-in session window
+Exec=env MIMUX_CHECK_SESSION_WINDOW=1 gjs -m $harness/other-window.js --port 7999
+StartupNotify=true
+NoDisplay=true
 ENTRY
 cat >"$entries/io.github.mimux.Gui.Ask.p7999.desktop" <<ENTRY
 [Desktop Entry]
@@ -36,6 +44,7 @@ printf '[server]\nport = 7996\n' >"$output/config.toml"
   --extension "$harness/mimux-shell-check@mimux.github.io" \
   --application "$entries/io.github.mimux.Gui.Quake.p7999.desktop" \
   --application "$entries/io.github.mimux.Gui.Ask.p7999.desktop" \
+  --application "$entries/io.github.mimux.Gui.p7999.desktop" \
   --env CHECK_OUT="$output" --env CHECK_HARNESS="$harness" --env MIMUX_GUI="${MIMUX_GUI:-}" \
   -- bash -c 'for _ in $(seq 1 1500); do [[ -e $CHECK_OUT/done ]] && exit 0; sleep 0.1; done; exit 1' ||
   true

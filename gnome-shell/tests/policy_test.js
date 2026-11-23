@@ -34,6 +34,7 @@ import {
   defaultQuakeId,
   isAskApplicationId,
   quakePort,
+  sessionWindowApplicationIdBeside,
 } from "../mimux-shell@mimux.github.io/policy/quake-id.js";
 import {
   hideAction,
@@ -101,6 +102,10 @@ test("quake ids name a port, and the default quake prefers the configured port",
     "io.github.mimux.Gui.Ask.p7900",
   );
   expect(askApplicationIdBeside(null)).toBeNull();
+  expect(
+    sessionWindowApplicationIdBeside("io.github.mimux.Gui.Quake.p7900"),
+  ).toBe("io.github.mimux.Gui.p7900");
+  expect(sessionWindowApplicationIdBeside(null)).toBeNull();
 });
 
 test("Ask application ids name a port", () => {

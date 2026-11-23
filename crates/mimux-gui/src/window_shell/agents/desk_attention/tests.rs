@@ -149,8 +149,6 @@ fn entries_follow_the_inbox_order_with_their_kind_answers_and_whether_they_show(
             ),
         ]
     );
-    let shown: Vec<_> = attention.entries.iter().map(|entry| entry.shown).collect();
-    assert_eq!(shown, [true, false, false], "the quake shows atlas");
     assert_eq!(
         attention.entries[0].id,
         DeskAttentionId::from_request("/claude/conversation-atlas".to_owned()).unwrap()
@@ -178,13 +176,8 @@ fn entries_follow_the_inbox_order_with_their_kind_answers_and_whether_they_show(
 }
 
 #[test]
-fn a_hidden_quake_shows_no_entry_and_a_lost_server_publishes_none_unavailable() {
+fn a_lost_server_publishes_none_unavailable() {
     let mut window = quake(vec![agent("atlas", permission(), 10)]);
-    window.shell.set_window_visible(false);
-    assert!(!window.shell.desk_attention().entries[0].shown);
-    window.shell.set_window_visible(true);
-    assert!(window.shell.desk_attention().entries[0].shown);
-
     window.shell.set_server_reach(ServerReach::Lost {
         cause: "connection refused".to_owned(),
         retry_at: std::time::Instant::now(),
@@ -289,15 +282,11 @@ fn showing_an_entry_closes_the_sheet_and_shows_its_session() {
     let quill = id(&window, "quill");
     assert_eq!(window.shell.show_desk_attention(&quill), Ok(()));
     assert!(!window.shell.agents_inbox_strip().unwrap().open);
-    let shown: Vec<_> = window
+    let shown = window
         .shell
-        .desk_attention()
-        .entries
-        .iter()
-        .map(|entry| (entry.session.key(), entry.shown))
-        .collect();
-    assert_eq!(
-        shown,
-        [("atlas".to_owned(), false), ("quill".to_owned(), true)]
-    );
+        .tabs
+        .shown_in_row()
+        .and_then(|tab| window.shell.tabs.session(tab))
+        .map(|tab| tab.session().key());
+    assert_eq!(shown.as_deref(), Some("quill"));
 }

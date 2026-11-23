@@ -1,6 +1,7 @@
 // What Mimux Shell shows of the agents that need the owner, from the quake's `Attention`: the top
-// bar's count, tint, and menu, which notifications go out and which are withdrawn, and the glow on
-// the hidden quake's edge. `attention.js` carries these out.
+// bar's count, tint, and menu, which notifications go out and which are withdrawn, which window a
+// click on a row or notification shows the session in, and the glow on the hidden quake's edge.
+// `attention.js` carries these out.
 
 /** The most urgent mark among the entries, which tints the indicator and the glow. */
 export const AttentionMark = Object.freeze({
@@ -22,6 +23,15 @@ export const UNAVAILABLE_ATTENTION = Object.freeze({
   entries: Object.freeze([]),
   available: false,
 });
+
+/** Where choosing a menu row or notification shows its agent's session. */
+export const EntryTarget = Object.freeze({
+  SESSION_WINDOW: "session-window",
+  QUAKE: "quake",
+});
+
+/** The pointer button that shows an entry in the quake instead, as Clutter numbers it. */
+const QUAKE_BUTTON = 3;
 
 /** The answers a notification offers as buttons, besides Open. */
 const NOTIFIED_ANSWERS = ["allow-once", "deny", "retry"];
@@ -62,7 +72,6 @@ function decodeEntry(entry) {
     sinceMs: typeof entry["since-ms"] === "number" ? entry["since-ms"] : null,
     answers,
     answerTyped: entry["answer-typed"] === true,
-    shown: entry.shown === true,
   };
 }
 
@@ -139,8 +148,8 @@ export function menuRows(attention) {
 
 /**
  * A notification for `entry`: its title and body, and its buttons, each an answer the entry
- * offers among Allow once, Deny, and Retry, then Open, which shows its session in the quake. An
- * entry whose answer was typed into its still open dialog offers only Open.
+ * offers among Allow once, Deny, and Retry, then Open, which shows its session as clicking the
+ * notification does. An entry whose answer was typed into its still open dialog offers only Open.
  */
 export function notificationContent(entry) {
   const answers = entry.answerTyped
@@ -162,11 +171,11 @@ export function waitKey(entry) {
 /**
  * Which notifications to post, update, and withdraw, given `attention` now, `notified`, a map
  * from an entry's id to the `revision` and `answerTyped` its notification shows, and `seen`, the
- * waits already posted or passed over, oldest first. Each wait is notified at most once, unless
- * the quake shows its session when it arrives; a notification is withdrawn once its wait ended or
- * its session shows, and updated in place, without a new banner, once an answer was typed into
- * its wait's dialog, which usually closes within a second, so it stops offering answers. While the quake cannot say what needs the owner, nothing changes, so its return does not
- * notify again. Returns the waits to remember as seen: the current ones last, after the most
+ * waits already posted or passed over, oldest first. Each wait is notified once, whichever window
+ * shows its session; a notification is withdrawn once its wait ended, and updated in place,
+ * without a new banner, once an answer was typed into its wait's dialog, which usually closes
+ * within a second, so it stops offering answers. While the quake cannot say what needs the owner,
+ * nothing changes, so its return does not notify again. Returns the waits to remember as seen: the current ones last, after the most
  * recent others, up to `SEEN_WAITS_MAX` in all unless more are current.
  */
 export function planNotifications({ attention, notified, seen }) {
@@ -188,18 +197,14 @@ export function planNotifications({ attention, notified, seen }) {
   const current = new Map(entries.map((entry) => [entry.id, entry]));
   for (const [id, posted] of notified) {
     const entry = current.get(id);
-    if (
-      entry === undefined ||
-      entry.revision !== posted.revision ||
-      entry.shown
-    ) {
+    if (entry === undefined || entry.revision !== posted.revision) {
       withdraw.push(id);
     } else if (entry.answerTyped !== posted.answerTyped) {
       update.push(entry);
     }
   }
   for (const entry of entries) {
-    if (entry.shown || seen.has(waitKey(entry))) {
+    if (seen.has(waitKey(entry))) {
       continue;
     }
     post.push(entry);
@@ -221,6 +226,32 @@ export function glowView({ attention, quakeHidden, fullscreen, animations }) {
 /** Whether `attention` lists a wait that `earlier`, the wait keys listed before, did not. */
 export function hasNewWait(attention, earlier) {
   return attention.entries.some((entry) => !earlier.has(waitKey(entry)));
+}
+
+/**
+ * Where a click with pointer `button` shows an entry: the secondary button's shows the quake, and
+ * any other click, or a key with `button` null, the session window.
+ */
+export function entryTarget(button) {
+  return button === QUAKE_BUTTON
+    ? EntryTarget.QUAKE
+    : EntryTarget.SESSION_WINDOW;
+}
+
+/** Quotes `argument` as one argument in a desktop entry's command line, past its field codes. */
+function desktopArgument(argument) {
+  return `'${argument.replaceAll("%", "%%").replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * The command line that shows `entry`'s session through the session window's launcher command
+ * line, `windowCommandline`, as `mimux-gui open` does.
+ */
+export function openSessionCommandline(windowCommandline, entry) {
+  const open = `${windowCommandline} open ${desktopArgument(entry.session)}`;
+  return entry.host === ""
+    ? open
+    : `${open} --host ${desktopArgument(entry.host)}`;
 }
 
 /** What a notification says when the quake refused its answer to `entry`. */

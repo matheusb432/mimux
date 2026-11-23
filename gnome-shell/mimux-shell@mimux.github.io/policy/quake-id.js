@@ -1,6 +1,6 @@
 // The quake's names: its application id per server port, the D-Bus name and object path that
 // GApplication derives from it, and the window path GTK publishes for its windows; and the Ask
-// window's application id.
+// window's and the session window's application ids.
 
 const QUAKE_ID_PATTERN = /^io\.github\.mimux\.Gui\.Quake\.p([1-9][0-9]{0,4})$/;
 
@@ -32,6 +32,12 @@ export function isAskApplicationId(applicationId) {
 export function askApplicationIdBeside(quakeId) {
   const port = quakePort(quakeId);
   return port === null ? null : `io.github.mimux.Gui.Ask.p${port}`;
+}
+
+/** The application id of the session window on the port of the quake `quakeId`, or null. */
+export function sessionWindowApplicationIdBeside(quakeId) {
+  const port = quakePort(quakeId);
+  return port === null ? null : `io.github.mimux.Gui.p${port}`;
 }
 
 /** GApplication's object path for an application id. */
