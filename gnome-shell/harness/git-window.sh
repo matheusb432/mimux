@@ -28,6 +28,7 @@ mkdir -p "$XDG_CONFIG_HOME/mimux" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE
 export MIMUX_CONFIG=$XDG_CONFIG_HOME/mimux/config.toml
 printf '[remote]\nname = "drive"\n' >"$MIMUX_CONFIG"
 port=7791
+export MIMUX_PORT=$port
 
 make_repo() {
     local repo=$1 remote=$2
