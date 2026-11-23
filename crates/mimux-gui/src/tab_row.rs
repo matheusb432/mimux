@@ -50,6 +50,7 @@ use crate::{
     overlay_layer::{OverlayLayer, PanelSide},
     project_icon::ProjectIconImage,
     session_mark::{SessionMarkView, mark_class, mark_description},
+    symbolic_icon::SymbolicIconImage,
     tab_actions::TabAction,
     upload_feedback::UploadStatus,
     widget_parts::{HostMarker, MarkedMachine, set_class},
@@ -212,7 +213,7 @@ struct Tab {
     content: TabContent,
     mark: SessionMarkView,
     icon: ProjectIconImage,
-    glyph: gtk4::Image,
+    glyph: SymbolicIconImage,
     /// Holds the project icon or the scratch glyph, whichever shows.
     icon_slot: gtk4::Box,
     name: gtk4::Label,
@@ -230,15 +231,13 @@ impl Tab {
         let mark = SessionMarkView::new();
         let icon = ProjectIconImage::new(TAB_ICON_PX);
         icon.widget().set_visible(false);
-        let glyph = gtk4::Image::builder()
-            .pixel_size(TAB_ICON_PX)
-            .valign(gtk4::Align::Center)
-            .css_classes(["tab-glyph"])
-            .visible(false)
-            .build();
+        let glyph = SymbolicIconImage::new(TAB_ICON_PX);
+        glyph.widget().set_valign(gtk4::Align::Center);
+        glyph.widget().add_css_class("tab-glyph");
+        glyph.widget().set_visible(false);
         let icon_slot = gtk4::Box::builder().valign(gtk4::Align::Center).build();
         icon_slot.append(icon.widget());
-        icon_slot.append(&glyph);
+        icon_slot.append(glyph.widget());
         let name = gtk4::Label::builder()
             .xalign(0.0)
             .css_classes(["tab-name"])
@@ -312,16 +311,16 @@ impl Tab {
             }
             Some(_) => (false, false),
             None => {
-                self.glyph.set_icon_name(Some(match entry.key {
+                self.glyph.show(match entry.key {
                     TabRowKey::Settings => SETTINGS_GLYPH_ICON,
                     TabRowKey::LocalShell(_) => LOCAL_SHELL_GLYPH_ICON,
                     TabRowKey::Session(_) => SCRATCH_GLYPH_ICON,
-                }));
+                });
                 (false, true)
             }
         };
         self.icon.widget().set_visible(icon_shown);
-        self.glyph.set_visible(glyph_shown);
+        self.glyph.widget().set_visible(glyph_shown);
         self.icon_slot.set_visible(icon_shown || glyph_shown);
         let text_shown = tab_title.is_none_or(|(_, title)| title.shows_name());
         self.name.set_label(&entry.label.primary);

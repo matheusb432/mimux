@@ -155,6 +155,8 @@ mod surface_layout;
 #[cfg(target_os = "linux")]
 mod surface_status;
 #[cfg(target_os = "linux")]
+mod symbolic_icon;
+#[cfg(target_os = "linux")]
 mod tab_actions;
 #[cfg(target_os = "linux")]
 mod tab_row;
