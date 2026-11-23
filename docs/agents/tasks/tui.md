@@ -57,7 +57,8 @@ Keys follow the GUI's [task picker](../../gui/task-picker.md):
 - Enter hands back the marked tasks, or else the highlighted one, with the choices, and Esc or Ctrl-c leaves without dispatching; a click on a footer hint sends its key.
 
 A shaded band under the header shows the command line Enter runs, `pwf session` with the selection and the choices, and at its right a dot for each task a session can take, filled for each mark, so the command names marked tasks the search hides.
-Under the command, chips show the choices `pwf session`'s flags set, wrapping onto at most `CHOICE_ROWS_MAX` rows: the agent or agent:account, the model, the effort, each snippet with `w` first, and the pushed prompt.
+Under the command, the band lists the selection in its order, each task's ID beside its title cut to the width, on at most one row per `TASK_ROWS_HEIGHT_DIVISOR` terminal rows, the last of which counts the tasks left out.
+Under the tasks, chips show the choices `pwf session`'s flags set, wrapping onto at most `CHOICE_ROWS_MAX` rows: the agent or agent:account, the model, the effort, each snippet with `w` first, and the pushed prompt.
 A choice left to the session settings shows the value [the shared session options](../../../crates/pwf-models/src/session/options.rs) resolve it to, faint and marked `(default)` on a grey chip; a changed one shows bright on a warm chip, and a snippet that is on fills orange.
 The choices start as the flags give them; each choice the flags leave out starts as the last session the dispatcher started left it, whatever its project, while the settings still offer it, and the prompt starts empty.
 Starting a session, but not a dry run, records its agent, model, effort, and snippets, and puts its model and prompt first among the earlier values the fields walk, in [`<state>/pwf/session-dispatcher.toml`](../../../crates/pwf-client/src/session_dispatcher_state.rs); the model field then walks the models the settings name.

@@ -220,8 +220,10 @@ impl pwf_client::pb::session_service_server::SessionService for EndingSessionSer
             value: Some(pb::dispatch_session_response::Value::Preflight(
                 pb::SessionDispatchPreflight {
                     confirmation: Some(pb::DispatchConfirmation {
-                        task_ids: vec!["FOO-0001".to_string()],
-                        title: "do the thing".to_string(),
+                        tasks: vec![pb::SessionTaskHeading {
+                            id: "FOO-0001".to_string(),
+                            title: "do the thing".to_string(),
+                        }],
                         resolved_agent: Some(pb::ResolvedAgent {
                             agent: pb::Agent::Claude.into(),
                             program: "pwf-test-agent".to_string(),

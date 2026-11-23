@@ -21,7 +21,7 @@ use pwf_wire::task::{
     TaskHeading, TaskLaunch,
     session::{
         AgentLaunch, DispatchConfirmation, PlanSession, PreparedSessionDispatch,
-        PreparedTaskRevision, ResolvedAgent, SessionPlan,
+        PreparedTaskRevision, ResolvedAgent, SessionPlan, SessionTaskHeading,
     },
 };
 use thiserror::Error;
@@ -253,7 +253,13 @@ fn decide(
         command.task_ids.identity().to_string()
     };
     let confirmation = DispatchConfirmation {
-        title: first_task.heading.clone(),
+        tasks: std::iter::once(&first_task)
+            .chain(&other_tasks)
+            .map(|LaunchableTask { record, heading }| SessionTaskHeading {
+                id: record.id.clone(),
+                heading: heading.clone(),
+            })
+            .collect(),
         created: first_task
             .record
             .created_at

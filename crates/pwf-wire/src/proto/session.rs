@@ -162,15 +162,20 @@ impl From<session::SessionDispatchPreflight> for pb::SessionDispatchPreflight {
     fn from(preflight: session::SessionDispatchPreflight) -> Self {
         let session::SessionDispatchPreflight {
             resolved_agent: agent,
-            task_ids,
             worktree,
             confirmation,
             warnings,
         } = preflight;
         Self {
             confirmation: Some(pb::DispatchConfirmation {
-                task_ids: task_id_values(&task_ids),
-                title: confirmation.title.to_string(),
+                tasks: confirmation
+                    .tasks
+                    .into_iter()
+                    .map(|task| pb::SessionTaskHeading {
+                        id: task.id.to_string(),
+                        title: task.heading.to_string(),
+                    })
+                    .collect(),
                 created: confirmation.created.as_ref().map(ToString::to_string),
                 has_pushed_prompt: confirmation.has_pushed_prompt,
                 snippets: confirmation

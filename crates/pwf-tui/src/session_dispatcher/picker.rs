@@ -228,6 +228,21 @@ impl Picker {
         SessionTaskIds::try_new([id]).ok()
     }
 
+    /// The tasks of the session Enter starts, in its order.
+    pub(crate) fn selection_records(&self) -> Vec<&Record> {
+        let Some(selection) = self.selection() else {
+            return Vec::new();
+        };
+        selection
+            .iter()
+            .filter_map(|id| {
+                self.tasks
+                    .iter()
+                    .find(|record| record.id.task() == Some(id))
+            })
+            .collect()
+    }
+
     /// The `pwf session` command line Enter runs.
     pub(crate) fn command_line(&self) -> Option<String> {
         let task_ids = self
@@ -819,6 +834,61 @@ mod tests {
                     ..SessionChoices::default()
                 },
             }))
+        );
+    }
+
+    #[test]
+    fn the_band_lists_each_task_enter_starts_with_its_title_even_when_the_search_hides_it() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut picker = picker(vec![
+            task("FOO-0001", "first"),
+            task("FOO-0002", "second"),
+            task("FOO-0003", &"a long title ".repeat(8)),
+        ]);
+        let band = |picker: &mut Picker, height: u16| {
+            let mut terminal = Terminal::new(TestBackend::new(60, height)).unwrap();
+            terminal
+                .draw(|frame| crate::view::session_dispatcher::render(frame, picker))
+                .unwrap();
+            (2..5)
+                .map(|y| {
+                    (0..60)
+                        .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(band(&mut picker, 30)[0], " FOO-0001  first");
+
+        press(&mut picker, KeyCode::Down);
+        press(&mut picker, KeyCode::Down);
+        press(&mut picker, KeyCode::Tab);
+        press(&mut picker, KeyCode::Up);
+        press(&mut picker, KeyCode::Up);
+        press(&mut picker, KeyCode::Tab);
+        for character in "second".chars() {
+            press(&mut picker, KeyCode::Char(character));
+        }
+        press(&mut picker, KeyCode::Tab);
+
+        assert_eq!(listed(&picker), ["FOO-0002"]);
+        assert_eq!(
+            band(&mut picker, 30),
+            [
+                " FOO-0003  a long title a long title a long title a long t…".to_string(),
+                " FOO-0001  first".to_string(),
+                " FOO-0002  second".to_string(),
+            ]
+        );
+        assert_eq!(
+            band(&mut picker, 12)[..2],
+            [
+                " FOO-0003  a long title a long title a long title a long t…".to_string(),
+                " +2 more tasks".to_string(),
+            ]
         );
     }
 

@@ -1,5 +1,4 @@
 use pwf_client::pb::{DispatchConfirmation, ResolvedAgent};
-use pwf_models::session::SessionIdentity;
 
 use super::session::{agent_name, effort_name};
 use crate::render::{ConfirmationDefault, ConfirmationDialog, ConfirmationTone, Field};
@@ -10,21 +9,33 @@ const SNIPPET_DESCRIPTION_CHARS_MAX: usize = 120;
 pub(in crate::task) fn render_session_confirmation(
     confirmation: &DispatchConfirmation,
     resolved_agent: &ResolvedAgent,
-    identity: &SessionIdentity,
 ) -> ConfirmationDialog {
-    let is_compound = confirmation.task_ids.len() > 1;
-    let mut details = vec![Field::new(
-        if is_compound { "Tasks" } else { "Task" },
-        identity,
-    )];
+    let is_compound = confirmation.tasks.len() > 1;
+    let id_width = confirmation
+        .tasks
+        .iter()
+        .map(|task| task.id.chars().count())
+        .max()
+        .unwrap_or_default();
+    let mut details = confirmation
+        .tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| {
+            let label = match index {
+                0 if is_compound => "Tasks",
+                0 => "Task",
+                _ => "",
+            };
+            let row = format!("{:id_width$}  {}", task.id, task.title);
+            Field::single_line(label, row.trim_end())
+        })
+        .collect::<Vec<_>>();
     if !is_compound {
-        details.extend([
-            Field::new("Title", &confirmation.title),
-            Field::new(
-                "Created",
-                confirmation.created.as_deref().unwrap_or(UNKNOWN_CREATED),
-            ),
-        ]);
+        details.push(Field::new(
+            "Created",
+            confirmation.created.as_deref().unwrap_or(UNKNOWN_CREATED),
+        ));
     }
     details.push(Field::new("Agent", agent_name(resolved_agent.agent)));
     if let Some(account) = &resolved_agent.account {
@@ -76,15 +87,15 @@ fn yes_no(enabled: bool) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use pwf_client::pb::{Agent, SessionEffort};
-    use pwf_models::session::SessionTaskIds;
+    use pwf_client::pb::{Agent, SessionEffort, SessionTaskHeading};
 
     use super::*;
 
-    fn identity(ids: &[&str]) -> SessionIdentity {
-        SessionTaskIds::try_new(ids.iter().map(|id| id.parse().unwrap()))
-            .unwrap()
-            .identity()
+    fn task(id: &str, title: &str) -> SessionTaskHeading {
+        SessionTaskHeading {
+            id: id.to_string(),
+            title: title.to_string(),
+        }
     }
 
     fn resolved_agent(
@@ -105,8 +116,7 @@ mod tests {
     #[test]
     fn question_renders_dispatch_context_metadata_without_the_prompt_body() {
         let confirmation = DispatchConfirmation {
-            task_ids: vec!["FOO-0001".to_string()],
-            title: "dispatch me".to_string(),
+            tasks: vec![task("FOO-0001", "dispatch me")],
             created: Some("2026-07-01".to_string()),
             snippets: Vec::new(),
             has_pushed_prompt: true,
@@ -121,20 +131,22 @@ mod tests {
                 Some("custom-model"),
                 SessionEffort::Xhigh,
             ),
-            &identity(&["FOO-0001"]),
         )
         .render(false, None);
         assert_eq!(
             out,
-            "Confirm session dispatch\n\n  Task           FOO-0001\n  Title          dispatch me\n  Created        2026-07-01\n  Agent          codex\n  Model          custom-model\n  Effort         xhigh\n  Prompt prefix  yes"
+            "Confirm session dispatch\n\n  Task           FOO-0001  dispatch me\n  Created        2026-07-01\n  Agent          codex\n  Model          custom-model\n  Effort         xhigh\n  Prompt prefix  yes"
         );
     }
 
     #[test]
-    fn compound_confirmation_uses_the_sorted_session_identity() {
+    fn compound_confirmation_lists_each_task_with_its_title_in_session_order() {
         let confirmation = DispatchConfirmation {
-            task_ids: vec!["FOO-0023".to_string(), "FOO-0015".to_string()],
-            title: "first supplied task".to_string(),
+            tasks: vec![
+                task("FOO-0023", "marked first"),
+                task("FOO-0015", "marked second"),
+                task("BAR-0100", "a third"),
+            ],
             created: Some("2026-07-01".to_string()),
             snippets: Vec::new(),
             has_pushed_prompt: false,
@@ -145,13 +157,37 @@ mod tests {
         let out = render_session_confirmation(
             &confirmation,
             &resolved_agent(Agent::Codex, None, None, SessionEffort::High),
-            &identity(&["FOO-0023", "FOO-0015"]),
         )
         .render(false, None);
 
-        assert!(out.contains("Tasks          foo15,foo23"), "{out}");
-        assert!(out.contains("Model          agent configuration"), "{out}");
-        assert!(!out.contains("first supplied task"), "{out}");
+        assert_eq!(
+            out,
+            "Confirm session dispatch\n\n  Tasks          FOO-0023  marked first\n                 FOO-0015  marked second\n                 BAR-0100  a third\n  Agent          codex\n  Model          agent configuration\n  Effort         high\n  Prompt prefix  no"
+        );
+    }
+
+    #[test]
+    fn task_rows_keep_one_line_each_cut_to_the_terminal_width() {
+        let confirmation = DispatchConfirmation {
+            tasks: vec![
+                task("FOO-0001", &"long title ".repeat(10)),
+                task("FOO-0002", "short"),
+            ],
+            ..DispatchConfirmation::default()
+        };
+
+        let out = render_session_confirmation(
+            &confirmation,
+            &resolved_agent(Agent::Claude, None, None, SessionEffort::High),
+        )
+        .render(false, Some(40));
+
+        assert!(
+            out.contains(
+                "  Tasks          FOO-0001  long title l…\n                 FOO-0002  short\n"
+            ),
+            "{out}"
+        );
     }
 
     #[test]
@@ -161,8 +197,7 @@ mod tests {
             description: description.to_string(),
         };
         let confirmation = DispatchConfirmation {
-            task_ids: vec!["FOO-0001".to_string()],
-            title: "isolated work".to_string(),
+            tasks: vec![task("FOO-0001", "isolated work")],
             created: None,
             snippets: vec![
                 snippet("g", "grill me."),
@@ -185,7 +220,6 @@ mod tests {
                 Some("opus"),
                 SessionEffort::High,
             ),
-            &identity(&["FOO-0001"]),
         )
         .render(false, None);
 

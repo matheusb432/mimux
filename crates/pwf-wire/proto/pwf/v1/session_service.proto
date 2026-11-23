@@ -104,11 +104,10 @@ message PlanSessionResponse {
 }
 
 message DispatchConfirmation {
-  reserved 4, 5, 6, 8, 9, 10, 11, 14, 15;
-  reserved "agent", "model", "effort", "session_name", "snippet_ids", "account", "program";
-  repeated string task_ids = 1;
-  // Heading of the first task.
-  string title = 2;
+  reserved 1, 2, 4, 5, 6, 8, 9, 10, 11, 14, 15;
+  reserved "task_ids", "title", "agent", "model", "effort", "session_name", "snippet_ids", "account", "program";
+  // Every task of the session in its order, each with its heading.
+  repeated SessionTaskHeading tasks = 17;
   // Creation date of the first task.
   optional string created = 3;
   // Whether the user pushed a prompt; selected snippets are listed in snippets.
@@ -117,6 +116,11 @@ message DispatchConfirmation {
   // Selected snippets in order, each with the text it adds or the action it takes.
   repeated SessionSnippetSummary snippets = 13;
   ResolvedAgent resolved_agent = 16;
+}
+
+message SessionTaskHeading {
+  string id = 1;
+  string title = 2;
 }
 
 message SessionSnippetSummary {

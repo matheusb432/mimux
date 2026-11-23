@@ -285,7 +285,6 @@ pub(super) async fn run(
     let prompt = SessionPrompt {
         console,
         mode: console.confirmation_mode(assume_yes)?,
-        identity: identity.clone(),
     };
     let start = pb::DispatchSessionStart {
         session: Some(request),
@@ -434,7 +433,6 @@ fn dispatch_error(error: ConfirmedRequestError<SessionPromptError>) -> anyhow::E
 struct SessionPrompt {
     console: Console,
     mode: ConfirmationMode,
-    identity: SessionIdentity,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -467,7 +465,7 @@ impl SessionPrompt {
             SessionWorktree::try_from(worktree).map_err(SessionPromptError::Worktree)?;
         }
         Ok((self.mode == ConfirmationMode::Prompt)
-            .then(|| render_session_confirmation(confirmation, resolved_agent, &self.identity)))
+            .then(|| render_session_confirmation(confirmation, resolved_agent)))
     }
 }
 
@@ -605,12 +603,6 @@ mod tests {
     use super::{ConfirmationMode, SessionPrompt, SessionPromptError};
     use crate::console::Console;
 
-    fn identity() -> pwf_models::session::SessionIdentity {
-        pwf_models::session::SessionTaskIds::try_new(["FOO-0001".parse().unwrap()])
-            .unwrap()
-            .identity()
-    }
-
     fn parsed(arguments: &[&str]) -> super::Arguments {
         let cli = crate::command::parse_argv(arguments.iter().map(ToString::to_string).collect())
             .unwrap();
@@ -659,7 +651,6 @@ mod tests {
         let prompt = SessionPrompt {
             console: Console::plain(),
             mode: ConfirmationMode::AssumeYes,
-            identity: identity(),
         };
         for preflight in [
             pwf_client::pb::SessionDispatchPreflight::default(),
@@ -680,7 +671,6 @@ mod tests {
         let prompt = SessionPrompt {
             console: Console::plain(),
             mode: ConfirmationMode::Prompt,
-            identity: identity(),
         };
         let preflight = pwf_client::pb::SessionDispatchPreflight {
             confirmation: Some(pwf_client::pb::DispatchConfirmation {
