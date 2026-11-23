@@ -5,8 +5,7 @@ package mimux.v1;
 import "mimux/v1/app_service.proto";
 
 // Follows the items feeds of the configured apps, for Home's Details row and the Details screen.
-// While any watcher follows, and a minute after the last leaves, mimux reads each app's feed on
-// its socket, never starting an app for it.
+// mimux reads each app's feed on its socket while it runs, never starting an app for it.
 message WatchAppItemsRequest {
   // Responses carry only `WatchAppItemsResponse.summaries`, sent when they change.
   bool summary = 1;
@@ -14,6 +13,9 @@ message WatchAppItemsRequest {
   // client applied. When the first response would be that same one, the server sends one with
   // only `unchanged` set instead; servers that predate it send the whole first response.
   optional fixed64 held_summary_fingerprint = 2;
+  // The app whose tab the watcher shows while it watches, which holds back that app's item
+  // pushes; a watcher reopens the stream when it shows another. Servers that predate it ignore it.
+  optional string viewed_app_id = 3;
 }
 
 // Without `summary`, the first responses carry each configured app in configuration order, one
@@ -41,7 +43,7 @@ message AppItems {
 
 enum AppItemsFeedState {
   APP_ITEMS_FEED_STATE_UNSPECIFIED = 0;
-  // No connection has answered since watchers arrived.
+  // No connection has answered since the server started.
   APP_ITEMS_FEED_STATE_CONNECTING = 1;
   APP_ITEMS_FEED_STATE_FOLLOWING = 2;
   // The socket is missing or refuses, or the feed failed; mimux retries with backoff.

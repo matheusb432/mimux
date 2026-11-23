@@ -1,5 +1,5 @@
-//! Follows each configured app's items feed while a watcher wants it, files the items under
-//! projects, and keeps each app's last good icon.
+//! Follows each configured app's items feed while the server runs, files the items under
+//! projects, keeps each app's last good icon, and pushes the items that start needing the user.
 
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -11,22 +11,27 @@ use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use mimux_application::apps::get_app_project_paths::{self, GetAppProjectPaths};
 use mimux_models::apps::{
-    AppId, LocalApp, LocalApps,
+    AppId, AppLink, LocalApp, LocalApps,
     items::{AppFeed, AppFeedState, AppIcon, AppItems, AppProjectPaths},
 };
 use mimux_wire::apps::items_feed::{self, ItemsFeedEvent, ItemsFeedReader};
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    apps::socket,
-    demand::{self, Demand, Interest},
-    retry_delay::RetryDelay,
-    state::CommittedChange,
-};
+use crate::{apps::socket, retry_delay::RetryDelay, state::CommittedChange};
 
+mod push_gate;
+mod pushes;
 #[cfg(test)]
 mod tests;
+mod views;
+
+pub(crate) use pushes::AppItemPushDispatch;
+pub(crate) use views::AppView;
+use views::AppViews;
+
+/// How many reveals the push gate may fall behind on before it misses some.
+const REVEALS_PENDING_MAX: usize = 16;
 
 /// How long `ListApps` waits for an icon it has not read yet.
 const LISTING_ICON_TIMEOUT: Duration = Duration::from_secs(2);
@@ -34,9 +39,6 @@ const LISTING_ICON_TIMEOUT: Duration = Duration::from_secs(2);
 /// The waits that bound following a feed.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AppItemsTiming {
-    /// How long feeds stay open after their last watcher leaves, so a client that reloads finds
-    /// them current.
-    pub(crate) linger: Duration,
     /// How long a feed may send no bytes, keepalives included, before it counts as lost.
     pub(crate) idle: Duration,
     pub(crate) retry_delay_min: Duration,
@@ -45,7 +47,6 @@ pub(crate) struct AppItemsTiming {
 
 impl AppItemsTiming {
     pub(crate) const CONTRACT: Self = Self {
-        linger: Duration::from_mins(1),
         idle: Duration::from_secs(90),
         retry_delay_min: Duration::from_secs(1),
         retry_delay_max: Duration::from_mins(1),
@@ -55,15 +56,22 @@ impl AppItemsTiming {
 /// Every configured app's feed in configuration order.
 pub(crate) type AppFeeds = Vec<Arc<AppFeed>>;
 
+/// Each configured app's latest snapshot, filed under projects, in configuration order: `None`
+/// until its feed first sent one, and kept while the feed is lost, so a reconnect is no news.
+type AppSnapshots = Vec<Option<Arc<AppItems>>>;
+
 struct AppItemsMonitorInner {
     apps: Arc<LocalApps>,
     timing: AppItemsTiming,
-    demand: Demand,
     feeds: watch::Sender<AppFeeds>,
+    snapshots: watch::Sender<AppSnapshots>,
+    views: AppViews,
+    /// The item links clients asked an app to reveal in its own window.
+    reveals: broadcast::Sender<(AppId, AppLink)>,
     projects: Mutex<AppProjectPaths>,
 }
 
-/// Publishes the apps' items; [`AppItemsMonitor::run`] follows their feeds while watched.
+/// Publishes the apps' items; [`AppItemsMonitor::run`] follows their feeds.
 #[derive(Clone)]
 pub(crate) struct AppItemsMonitor(Arc<AppItemsMonitorInner>);
 
@@ -80,18 +88,33 @@ impl AppItemsMonitor {
                 })
             })
             .collect();
+        let snapshots = vec![None; apps.len()];
         Self(Arc::new(AppItemsMonitorInner {
             apps,
             timing,
-            demand: Demand::default(),
             feeds: watch::Sender::new(feeds),
+            snapshots: watch::Sender::new(snapshots),
+            views: AppViews::default(),
+            reveals: broadcast::Sender::new(REVEALS_PENDING_MAX),
             projects: Mutex::new(AppProjectPaths::default()),
         }))
     }
 
-    /// Follows every app's feed until the returned interest drops and the linger passes.
-    pub(crate) fn subscribe(&self) -> (watch::Receiver<AppFeeds>, Interest) {
-        (self.0.feeds.subscribe(), self.0.demand.register())
+    pub(crate) fn subscribe(&self) -> watch::Receiver<AppFeeds> {
+        self.0.feeds.subscribe()
+    }
+
+    /// Notes that a client shows `app`'s tab until the returned view drops, which holds back
+    /// the pushes of its items.
+    pub(crate) fn view(&self, app: Option<AppId>) -> AppView {
+        self.0.views.view(app)
+    }
+
+    /// Notes that a client asked `app` to show `link` in its own window, as viewing the items
+    /// there.
+    pub(crate) fn revealed(&self, app: AppId, link: AppLink) {
+        // Without a running push gate there is nobody to tell.
+        let _ = self.0.reveals.send((app, link));
     }
 
     /// The app's icon for a listing: the last good one, or, when none is known and its socket
@@ -144,17 +167,8 @@ impl AppItemsMonitor {
         changed
     }
 
-    fn reset_feeds(&self, state: AppFeedState) {
-        for index in 0..self.0.apps.len() {
-            self.update(index, |feed| {
-                feed.state = state;
-                feed.items = AppItems::default();
-            });
-        }
-    }
-
-    /// Follows the apps' feeds while watched, and files their items under `projects` as they
-    /// change, until cancelled.
+    /// Follows the apps' feeds, and files their items under `projects` as they change, until
+    /// cancelled.
     pub(crate) async fn run(
         self,
         projects: watch::Receiver<AppProjectPaths>,
@@ -163,7 +177,7 @@ impl AppItemsMonitor {
         tokio::select! {
             () = cancellation.cancelled() => {}
             () = self.match_projects(projects) => {}
-            () = self.follow_while_watched() => {}
+            () = self.follow_apps() => {}
         }
     }
 
@@ -174,19 +188,6 @@ impl AppItemsMonitor {
             if projects.changed().await.is_err() {
                 return std::future::pending().await;
             }
-        }
-    }
-
-    async fn follow_while_watched(&self) {
-        let mut watchers = self.0.demand.subscribe();
-        loop {
-            demand::arrived(&mut watchers).await;
-            tokio::select! {
-                () = self.follow_apps() => {}
-                () = demand::gone_for(&mut watchers, self.0.timing.linger) => {}
-            }
-            tracing::debug!("no watcher wants app items");
-            self.reset_feeds(AppFeedState::Connecting);
         }
     }
 
@@ -282,6 +283,10 @@ impl AppItemsMonitor {
             tracing::warn!(%app, %problem, "an app's items broke the feed's rules");
         }
         self.update(index, |feed| feed.items = decoded.items);
+        let filed = Arc::new(self.0.feeds.borrow()[index].items.clone());
+        self.0
+            .snapshots
+            .send_modify(|snapshots| snapshots[index] = Some(filed));
     }
 }
 

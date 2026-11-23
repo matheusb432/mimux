@@ -124,6 +124,7 @@ impl AppItemsWatch {
             pb::stream_open::Request::AppItems(pb::WatchAppItemsRequest {
                 held_summary_fingerprint: None,
                 summary: false,
+                viewed_app_id: None,
             }),
         )
         .await;

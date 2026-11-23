@@ -466,85 +466,6 @@ async fn direct_shell_does_not_inspect_tmux() {
     assert_eq!(scan_count(fixture.path()), 0);
 }
 
-type ReceivedPushes = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
-
-struct FakePushService {
-    received: ReceivedPushes,
-    port: u16,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl FakePushService {
-    async fn start() -> Self {
-        use axum::{extract::State, http::HeaderMap, routing::post};
-        let received = ReceivedPushes::default();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let router = axum::Router::new()
-            .route(
-                "/push/{device}",
-                post(
-                    |State(received): State<ReceivedPushes>,
-                     headers: HeaderMap,
-                     body: axum::body::Bytes| async move {
-                        let authorization = headers["authorization"].to_str().unwrap().to_owned();
-                        received
-                            .lock()
-                            .unwrap()
-                            .push((authorization, body.to_vec()));
-                        axum::http::StatusCode::CREATED
-                    },
-                ),
-            )
-            .with_state(received.clone());
-        let task = tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap();
-        });
-        Self {
-            received,
-            port,
-            task,
-        }
-    }
-
-    fn count(&self) -> usize {
-        self.received.lock().unwrap().len()
-    }
-
-    async fn wait_for(&self, count: usize, limit: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + limit;
-        while tokio::time::Instant::now() < deadline {
-            if self.count() >= count {
-                return true;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        self.count() >= count
-    }
-
-    fn payload(
-        &self,
-        index: usize,
-        device_secret: &web_push_native::p256::SecretKey,
-    ) -> serde_json::Value {
-        let (authorization, body) = self.received.lock().unwrap()[index].clone();
-        assert!(authorization.starts_with("vapid t="));
-        let decrypted = web_push_native::decrypt(
-            body,
-            device_secret,
-            &web_push_native::Auth::clone_from_slice(&[5; 16]),
-        )
-        .unwrap();
-        serde_json::from_slice(&decrypted).unwrap()
-    }
-}
-
-impl Drop for FakePushService {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
 async fn enable_project_push(port: u16, directory: &Path) {
     use mimux_wire::pb::{
         ProjectChanges, UpdateProjectRequest, project_service_client::ProjectServiceClient,
@@ -570,38 +491,14 @@ async fn enable_project_push(port: u16, directory: &Path) {
         .unwrap();
 }
 
-async fn register_device(port: u16, push_port: u16) -> web_push_native::p256::SecretKey {
-    use mimux_wire::pb::{
-        RegisterPushSubscriptionRequest,
-        push_notification_service_client::PushNotificationServiceClient,
-    };
-    use web_push_native::p256::elliptic_curve::{rand_core::OsRng, sec1::ToEncodedPoint as _};
-    let device_secret = web_push_native::p256::SecretKey::random(&mut OsRng);
-    let channel = support::connect(port).await;
-    PushNotificationServiceClient::new(channel)
-        .register_push_subscription(RegisterPushSubscriptionRequest {
-            endpoint: format!("http://127.0.0.1:{push_port}/push/phone"),
-            app_origin: "https://mimux.example".to_owned(),
-            p256dh: device_secret
-                .public_key()
-                .to_encoded_point(false)
-                .as_bytes()
-                .to_vec(),
-            auth: vec![5; 16],
-        })
-        .await
-        .unwrap();
-    device_secret
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn push_active_projects_notify_unviewed_attention_once_until_viewed() {
     let root = tempfile::tempdir().unwrap();
     let fixture = fixture();
-    let push_service = FakePushService::start().await;
+    let push_service = support::push::FakePushService::start().await;
     let server =
         support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
-    let device_secret = register_device(server.port(), push_service.port).await;
+    let device_secret = support::push::register_device(server.port(), push_service.port).await;
     assert_eq!(scan_count(fixture.path()), 0);
     enable_project_push(server.port(), root.path()).await;
 
@@ -664,10 +561,10 @@ async fn resuming_a_paused_project_restores_its_pushes() {
     };
     let root = tempfile::tempdir().unwrap();
     let fixture = fixture();
-    let push_service = FakePushService::start().await;
+    let push_service = support::push::FakePushService::start().await;
     let server =
         support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
-    register_device(server.port(), push_service.port).await;
+    support::push::register_device(server.port(), push_service.port).await;
     enable_project_push(server.port(), root.path()).await;
     wait_for_observer_starts(fixture.path(), "work", 1).await;
     let mut projects = ProjectServiceClient::new(support::connect(server.port()).await);
@@ -700,10 +597,10 @@ async fn push_reaches_indexed_sessions_discovered_from_tmux() {
     let root = tempfile::tempdir().unwrap();
     let fixture = fixture();
     write_panes(fixture.path(), "%0\twork\t1\tzsh\t\n%3\twork-7\t1\tzsh\t\n");
-    let push_service = FakePushService::start().await;
+    let push_service = support::push::FakePushService::start().await;
     let server =
         support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
-    let device_secret = register_device(server.port(), push_service.port).await;
+    let device_secret = support::push::register_device(server.port(), push_service.port).await;
     enable_project_push(server.port(), root.path()).await;
 
     wait_for_observer_starts(fixture.path(), "work-7", 1).await;
@@ -782,10 +679,10 @@ async fn an_active_desk_holds_an_agents_wait_until_the_screen_locks() {
     use mimux_wire::pb::DeskPresence;
     let root = tempfile::tempdir().unwrap();
     let fixture = fixture();
-    let push_service = FakePushService::start().await;
+    let push_service = support::push::FakePushService::start().await;
     let server =
         support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
-    register_device(server.port(), push_service.port).await;
+    support::push::register_device(server.port(), push_service.port).await;
     enable_project_push(server.port(), root.path()).await;
     wait_for_observer_starts(fixture.path(), "work", 1).await;
     wait_for_observer_starts(fixture.path(), "work-1", 1).await;

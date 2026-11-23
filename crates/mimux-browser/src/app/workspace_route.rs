@@ -325,6 +325,48 @@ mod tests {
     }
 
     #[test]
+    fn an_app_item_push_opens_the_items_project_on_the_apps_section_at_its_link() {
+        use mimux_models::{
+            ProjectId, PushNotification,
+            apps::{
+                AppName,
+                items::{AppItem, AppItemDetail, AppItemId, AppItemState, AppItemTitle},
+            },
+        };
+
+        let app = AppId::try_new("heron".to_owned()).unwrap();
+        let item = AppItem {
+            id: AppItemId::try_new("dawn/2".to_owned()).unwrap(),
+            title: AppItemTitle::try_new("Dawn, round 2".to_owned()).unwrap(),
+            detail: AppItemDetail::default(),
+            state: AppItemState::NeedsYou,
+            since: None,
+            path: None,
+            link: AppLink::try_new("rounds/dawn/2/?view=grid".to_owned()).unwrap(),
+            project: Some(ProjectId::try_new("MUX".to_owned()).unwrap()),
+        };
+        let pushed = PushNotification::for_app_item(
+            &app,
+            &AppName::try_new("Heron".to_owned()).unwrap(),
+            &item,
+        );
+        let (path, query) = pushed.navigate_path().split_once('?').unwrap();
+        let route = WorkspaceRoute::parse(path, query).unwrap();
+        assert_eq!(route.project, ProjectId::try_new("MUX".to_owned()).unwrap());
+        assert_eq!(route.section, ProjectSection::App(app));
+        assert_eq!(route.link, item.link);
+        assert_eq!(
+            route,
+            WorkspaceRoute {
+                section: route.section.clone(),
+                link: route.link.clone(),
+                ..WorkspaceRoute::first_session(route.project.clone(), ProjectSection::Terminal)
+            },
+            "it opens the project's first session on the box in use"
+        );
+    }
+
+    #[test]
     fn app_sections_carry_their_link_and_drop_an_unusable_one() {
         let route = WorkspaceRoute::parse(
             "/workspaces/projects/mux/2/apps/heron",

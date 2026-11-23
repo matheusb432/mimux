@@ -7,7 +7,10 @@ use futures_util::future::{AbortHandle, Abortable};
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use mimux_client::MimuxClient;
-use mimux_models::apps::items::{AppFeed, AppItemsSummary};
+use mimux_models::apps::{
+    AppId,
+    items::{AppFeed, AppItemsSummary},
+};
 use mimux_wire::{
     DecodeModelError,
     pb::{WatchAppItemsRequest, WatchAppItemsResponse, stream_open},
@@ -111,6 +114,9 @@ pub(crate) struct AppItemsContext {
     summaries: Memo<Option<Vec<AppItemsSummary>>>,
     /// How many mounted screens show each app's items.
     detail_screens: RwSignal<usize>,
+    /// The app whose tab the page shows, which the stream names so the server holds back that
+    /// app's item pushes.
+    shown_app: RwSignal<Option<AppId>>,
 }
 
 impl AppItemsContext {
@@ -124,6 +130,14 @@ impl AppItemsContext {
         on_cleanup(move || {
             self.detail_screens
                 .try_update(|screens| *screens = screens.saturating_sub(1));
+        });
+    }
+
+    /// Names `shown`'s app to the server while the calling component lives.
+    pub(crate) fn follow_shown_app(self, shown: Memo<Option<AppId>>) {
+        Effect::new(move |_| self.shown_app.set(shown.get()));
+        on_cleanup(move || {
+            self.shown_app.try_set(None);
         });
     }
 
@@ -145,14 +159,21 @@ enum AppItemsDetail {
 }
 
 impl AppItemsDetail {
-    /// The request, which names the counts the feed holds when it asks for counts.
-    fn request(self, held_summary: HeldFeed, client: &MimuxClient) -> WatchAppItemsRequest {
+    /// The request, which names the counts the feed holds when it asks for counts, and the app
+    /// whose tab the page shows.
+    fn request(
+        self,
+        held_summary: HeldFeed,
+        client: &MimuxClient,
+        shown_app: Option<&AppId>,
+    ) -> WatchAppItemsRequest {
         WatchAppItemsRequest {
             summary: matches!(self, Self::Summary),
             held_summary_fingerprint: match self {
                 Self::Summary => held_summary.request(client),
                 Self::Details => None,
             },
+            viewed_app_id: shown_app.map(ToString::to_string),
         }
     }
 }
@@ -173,10 +194,12 @@ pub(crate) fn provide_app_items_feed() {
     );
     let summaries = Memo::new(move |_| feed.with(AppItemsFeed::summaries));
     let detail_screens = RwSignal::new(0_usize);
+    let shown_app = RwSignal::new(None);
     provide_context(AppItemsContext {
         feed,
         summaries,
         detail_screens,
+        shown_app,
     });
     let detail = Memo::new(move |_| {
         if detail_screens.get() > 0 {
@@ -188,17 +211,24 @@ pub(crate) fn provide_app_items_feed() {
     let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
     let held_summary = HeldFeed::new();
     Effect::new(
-        move |previous: Option<(Option<ForegroundGeneration>, AppItemsDetail)>| {
+        move |previous: Option<(Option<ForegroundGeneration>, AppItemsDetail, Option<AppId>)>| {
             let generation = foreground.is_visible().then(|| foreground.generation());
             let detail = detail.get();
-            if previous == Some((generation, detail)) {
-                return (generation, detail);
+            let shown_app = shown_app.get();
+            if let Some(previous) = previous.as_ref()
+                && previous.0 == generation
+                && previous.1 == detail
+                && previous.2 == shown_app
+            {
+                return (generation, detail, shown_app);
             }
             abort_stream(abort_handle);
             // Known items stay on screen until the new stream's answers replace them, so
             // returning to the page or losing the server moves nothing; the connection status
             // reports what is stale.
-            if previous.is_none_or(|(previous, _)| previous != generation)
+            if previous
+                .as_ref()
+                .is_none_or(|(previous, _, _)| *previous != generation)
                 && !feed.with_untracked(AppItemsFeed::is_known)
             {
                 feed.set(AppItemsFeed::Loading);
@@ -210,6 +240,7 @@ pub(crate) fn provide_app_items_feed() {
                     grpc_client: grpc_client.clone(),
                     feed,
                     detail,
+                    shown_app: shown_app.clone(),
                     held_summary,
                     request_wire_contract_check: Rc::clone(&request_wire_contract_check),
                 };
@@ -217,7 +248,7 @@ pub(crate) fn provide_app_items_feed() {
                     let _ = Abortable::new(stream.follow(), registration).await;
                 });
             }
-            (generation, detail)
+            (generation, detail, shown_app)
         },
     );
     on_cleanup(move || abort_stream(abort_handle));
@@ -236,6 +267,7 @@ struct AppItemsStream {
     grpc_client: MimuxClient,
     feed: RwSignal<AppItemsFeed>,
     detail: AppItemsDetail,
+    shown_app: Option<AppId>,
     /// The counts response the feed shows, while it shows one.
     held_summary: HeldFeed,
     /// Asks whether the server was updated when a frame cannot be decoded, so a stale page
@@ -252,9 +284,11 @@ impl AppItemsStream {
         loop {
             let updates = Updates::<WatchAppItemsResponse>::open(
                 self.grpc_client.clone(),
-                stream_open::Request::AppItems(
-                    self.detail.request(self.held_summary, &self.grpc_client),
-                ),
+                stream_open::Request::AppItems(self.detail.request(
+                    self.held_summary,
+                    &self.grpc_client,
+                    self.shown_app.as_ref(),
+                )),
             )
             .await;
             let open_ms = match updates {

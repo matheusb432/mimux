@@ -24,6 +24,7 @@ use prost::Message as _;
 
 use crate::support;
 
+mod item_pushes;
 mod items;
 mod listing;
 mod proxy;
@@ -103,7 +104,7 @@ impl Requests {
 /// An app that records what it receives: `/events` streams one event and stays open,
 /// `/media` answers ranges of [`MEDIA_SIZE`] bytes, `/echo` returns the body it got,
 /// `/absolute` redirects to another site, and every other path answers a page with headers
-/// mimux must drop.
+/// mimux must drop; the items monitor's own requests get `404` and go unrecorded.
 struct StubApp {
     requests: Requests,
     task: tokio::task::JoinHandle<()>,
@@ -135,8 +136,22 @@ fn media() -> Vec<u8> {
         .collect()
 }
 
+/// Whether the server's items monitor sent `parts` rather than a frame: it reads the items feed
+/// and icon without the `Accept-Language` that frame requests to those paths here carry.
+fn from_items_monitor(parts: &axum::http::request::Parts) -> bool {
+    [
+        mimux_wire::apps::items_feed::ITEMS_FEED_PATH,
+        mimux_wire::apps::items_feed::ICON_PATH,
+    ]
+    .contains(&parts.uri.path())
+        && !parts.headers.contains_key(header::ACCEPT_LANGUAGE)
+}
+
 async fn stub_app(State(requests): State<Requests>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
+    if from_items_monitor(&parts) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let body = axum::body::to_bytes(body, 4 * 1024 * 1024)
         .await
         .unwrap_or_default();

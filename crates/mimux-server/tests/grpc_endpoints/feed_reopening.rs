@@ -56,6 +56,7 @@ async fn reopened_feeds_answer_unchanged_for_what_the_client_holds() {
         pb::stream_open::Request::AppItems(pb::WatchAppItemsRequest {
             summary: true,
             held_summary_fingerprint,
+            viewed_app_id: None,
         })
     };
 

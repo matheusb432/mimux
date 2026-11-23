@@ -1,3 +1,4 @@
+pub mod app_items;
 pub mod desk_presence;
 
 use thiserror::Error;

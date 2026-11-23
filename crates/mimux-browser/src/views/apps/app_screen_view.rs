@@ -41,6 +41,15 @@ pub(crate) fn app_screen_url(app: &AppId, link: &AppLink) -> String {
     format!("{path}?{query}")
 }
 
+/// The app whose standalone screen `path` names.
+pub(crate) fn screen_app(path: &str) -> Option<AppId> {
+    let id = path
+        .strip_prefix('/')?
+        .strip_prefix(APPS_SEGMENT)?
+        .strip_prefix('/')?;
+    AppId::try_new(id.trim_end_matches('/').to_owned()).ok()
+}
+
 /// Parses the screen's link query, opening the app's root when it is missing or unusable.
 fn screen_link(query: Option<String>) -> AppLink {
     query
@@ -144,6 +153,22 @@ fn AppScreenFrame(app: AppId, link: Memo<AppLink>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_screens_path_names_its_app() {
+        let heron = AppId::try_new("heron".to_owned()).unwrap();
+        assert_eq!(screen_app("/apps/heron"), Some(heron.clone()));
+        assert_eq!(screen_app("/apps/heron/"), Some(heron));
+        for path in [
+            "/apps",
+            "/apps/",
+            "/apps/Her on",
+            "/appsx/heron",
+            "/terminal",
+        ] {
+            assert_eq!(screen_app(path), None, "{path}");
+        }
+    }
 
     #[test]
     fn the_screen_url_carries_its_link_and_reads_it_back() {

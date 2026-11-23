@@ -61,12 +61,18 @@ When you open an app from a project, Mimux tells it the project's folder in a `M
 
 ## What the app reports
 
-While a device follows Home or Details, and for a minute after, Mimux reads each app's list of items on its socket, such as Heron's waiting rounds, and its icon, which marks the app.
+While Mimux runs, it reads each app's list of items on its socket, such as Heron's waiting rounds, and its icon, which marks the app.
 Each item with a folder goes under the project whose folder holds it most closely, or under Other; an app that is not running shows no items until Mimux reaches it again.
 
 Home's Details row says what needs you, such as "3 agents and 3 rounds need you", using the nouns the app counts its items with, and the Home button's dot lights while an item needs you.
 Details lists each project with its agents and its apps' items, the project that needs you most first and open; tapping an item opens it in its project's tab for that app, and an item under Other opens on the app's own screen.
 Each app's mark in Details' header opens everything the app lists, with a count of its items that need you.
+
+When an item starts needing you, or needs you again since a later moment, Mimux sends a push notification to the devices that turned notifications on in System settings, as it does for terminal sessions.
+The notification names the app, the item and its detail, and tapping it opens the item in its project's first tab for that app, or on the app's own screen for an item under Other.
+Each item notifies once until you see it: showing the app on any device, or clicking the item in the native terminal's Agents sidebar, lets it notify again, and while a device shows the app its items stay quiet.
+An item under a paused project, or under a project whose push notifications are off, sends none; an item under Other follows the device's setting.
+Items already waiting when Mimux starts send nothing again.
 
 On this computer, the native terminal's [Agents sidebar](gui/agents.md#agents-panel) lists the items that need you beside the agents waiting on you, and its Agents button counts them.
 Clicking one asks the app to show it in the app's own window, raising the window or opening it, for an app that has one, such as Heron; Mimux never starts the app for it.

@@ -509,6 +509,7 @@ const APP_ITEMS_REQUEST: pb::stream_open::Request =
     pb::stream_open::Request::AppItems(pb::WatchAppItemsRequest {
         held_summary_fingerprint: None,
         summary: false,
+        viewed_app_id: None,
     });
 
 /// The configured apps' items, which their stream sends one app per response.

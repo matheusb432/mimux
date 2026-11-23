@@ -1,16 +1,63 @@
 pub mod ensure_push_vapid_key;
+pub mod list_app_item_push_targets;
 pub mod list_push_targets;
 pub mod register_push_subscription;
+pub mod send_app_item_push;
 pub mod send_attention_push;
 pub mod unregister_push_subscription;
 
 use anyhow::Context as _;
-use mimux_models::{PushAppOrigin, PushSubscription, PushSubscriptionEndpoint, PushVapidKeyPair};
+use mimux_models::{
+    PushAppOrigin, PushNotification, PushSubscription, PushSubscriptionEndpoint, PushVapidKeyPair,
+};
 
 use crate::{
     database,
     ports::{PushGateway, PushGatewayError},
 };
+
+/// What sending one notification to every subscribed device did.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PushDelivery {
+    pub delivered: usize,
+    pub failed: usize,
+    /// Subscriptions the push service no longer knows, which were deleted.
+    pub forgotten: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SendPushError {
+    #[error(transparent)]
+    Key(#[from] EnsureVapidKeyPairError),
+    #[error(transparent)]
+    Unexpected(#[from] anyhow::Error),
+}
+
+/// Sends `notification` to every subscribed device, forgetting those the push service no longer
+/// knows.
+pub(crate) async fn send_to_subscribed_devices(
+    connection: &mut sqlx::SqliteConnection,
+    gateway: &impl PushGateway,
+    notification: &PushNotification,
+) -> Result<PushDelivery, SendPushError> {
+    let subscriptions = read_subscriptions(connection).await?;
+    let mut delivery = PushDelivery::default();
+    if subscriptions.is_empty() {
+        return Ok(delivery);
+    }
+    let key_pair = ensure_vapid_key_pair(connection, gateway).await?;
+    for subscription in &subscriptions {
+        match gateway.send(&key_pair, subscription, notification).await {
+            Ok(()) => delivery.delivered += 1,
+            Err(PushGatewayError::SubscriptionGone) => {
+                delete_subscription(connection, subscription.endpoint()).await?;
+                delivery.forgotten += 1;
+            }
+            Err(PushGatewayError::Delivery(_)) => delivery.failed += 1,
+        }
+    }
+    Ok(delivery)
+}
 
 pub(crate) async fn ensure_vapid_key_pair(
     connection: &mut sqlx::SqliteConnection,

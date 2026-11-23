@@ -7,11 +7,14 @@ use mimux_wire::pb::{
     terminal_session_service_client::TerminalSessionServiceClient,
 };
 
-use super::{
-    FakePushService, advanced_within, connect, enable_project_push, observed, register_device,
-    subscribe,
+use super::{advanced_within, connect, enable_project_push, observed, subscribe};
+use crate::{
+    support::{
+        self,
+        push::{FakePushService, register_device},
+    },
+    terminal_endpoints::herdr_core::HerdrCoreFixture,
 };
-use crate::{support, terminal_endpoints::herdr_core::HerdrCoreFixture};
 
 /// Types `line` into the session's terminal and presses Enter.
 fn send_line(fixture: &HerdrCoreFixture, session: &str, line: &str) {

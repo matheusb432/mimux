@@ -867,6 +867,43 @@ where
     })
 }
 
+/// Follows the apps' items, filed under the projects' paths, and pushes those that start needing
+/// the user.
+fn spawn_app_items(
+    state: &AppState,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> [(&'static str, tokio::task::JoinHandle<()>); 3] {
+    let (paths, paths_receiver) =
+        tokio::sync::watch::channel(mimux_models::apps::items::AppProjectPaths::default());
+    let paths_worker = tokio::spawn(crate::app_items::follow_project_paths(
+        state.db.clone(),
+        state.database.clone(),
+        state.committed_changes.subscribe(),
+        paths,
+        cancellation.clone(),
+    ));
+    let items_worker = tokio::spawn(
+        state
+            .app_items
+            .clone()
+            .run(paths_receiver, cancellation.clone()),
+    );
+    let pushes_worker = tokio::spawn(state.app_items.clone().push_items(
+        crate::app_items::AppItemPushDispatch {
+            database: state.database.clone(),
+            db: state.db.clone(),
+            gateway: state.push.clone(),
+            committed_changes: state.committed_changes.subscribe(),
+        },
+        cancellation.clone(),
+    ));
+    [
+        ("joining app items monitor", items_worker),
+        ("joining app item pushes", pushes_worker),
+        ("joining app project paths", paths_worker),
+    ]
+}
+
 async fn serve_application(
     state: AppState,
     listener: tokio::net::TcpListener,
@@ -897,21 +934,7 @@ async fn serve_application(
         let cancellation = spool_cancellation.clone();
         async move { agents.replay_spool_until(&cancellation).await }
     });
-    let (app_project_paths, app_project_paths_receiver) =
-        tokio::sync::watch::channel(mimux_models::apps::items::AppProjectPaths::default());
-    let app_project_paths_worker = tokio::spawn(crate::app_items::follow_project_paths(
-        state.db.clone(),
-        state.database.clone(),
-        state.committed_changes.subscribe(),
-        app_project_paths,
-        activity_cancellation.clone(),
-    ));
-    let app_items_worker = tokio::spawn(
-        state
-            .app_items
-            .clone()
-            .run(app_project_paths_receiver, activity_cancellation.clone()),
-    );
+    let app_items_workers = spawn_app_items(&state, &activity_cancellation);
     let workspace_store_worker = tokio::spawn(state.workspace.clone().follow_store(
         state.db.clone(),
         state.committed_changes.subscribe(),
@@ -959,8 +982,6 @@ async fn serve_application(
     workers.extend([
         ("joining remote host listings", remote_hosts_worker),
         ("joining agent monitor", agents_worker),
-        ("joining app items monitor", app_items_worker),
-        ("joining app project paths", app_project_paths_worker),
         (
             "joining the usage monitor and display follower",
             usage_worker,
@@ -970,6 +991,7 @@ async fn serve_application(
             workspace_store_worker,
         ),
     ]);
+    workers.extend(app_items_workers);
     let joined = join_workers(workers).await;
     replayed.and(joined)?;
     result
