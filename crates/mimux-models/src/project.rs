@@ -18,8 +18,7 @@ use std::{
 };
 
 use catalogue::{
-    ProjectAffiliation, ProjectBuildDelivery, ProjectGitRemote, ProjectGroups,
-    ProjectPauseSelector,
+    ProjectAffiliation, ProjectBuildDelivery, ProjectGitRemote, ProjectGroups, ProjectPauseSelector,
 };
 use quick_read::ProjectQuickReadMode;
 use thiserror::Error;

@@ -5,6 +5,7 @@ pub mod agent_processes;
 pub mod agent_transcripts;
 pub mod apps;
 pub mod autostart;
+pub mod build_delivery;
 mod child_process_log;
 pub mod claude_usage;
 pub mod connections;

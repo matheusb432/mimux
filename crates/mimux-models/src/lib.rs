@@ -4,6 +4,7 @@ pub mod agents;
 pub mod appearance_icons;
 pub mod apps;
 pub mod ask;
+pub mod build_delivery;
 pub mod caller_session_environment;
 pub mod claude_usage;
 pub mod cmd_palette;
@@ -68,17 +69,18 @@ pub use project::{
     ViewableFileExtensions, ViewableFileExtensionsError,
     catalogue::{
         PROJECT_GROUPS_MAX, ProjectAffiliation, ProjectAffiliationError, ProjectBuildDelivery,
-        ProjectBuildDeliveryError, ProjectGitRemote,
-        ProjectGitRemoteError, ProjectGroupName, ProjectGroupNameError, ProjectGroups,
-        ProjectGroupsError, ProjectPauseSelector, ProjectPauseSelectorError,
+        ProjectBuildDeliveryError, ProjectGitRemote, ProjectGitRemoteError, ProjectGroupName,
+        ProjectGroupNameError, ProjectGroups, ProjectGroupsError, ProjectPauseSelector,
+        ProjectPauseSelectorError,
     },
     changes::ProjectChanges,
     checkout::{
         PROJECT_EXPORT_DIRECTORY_NAME, ProjectArchiveCompressionLevel,
         ProjectArchiveCompressionLevelError, ProjectCheckoutSelection,
         ProjectCheckoutSelectionError, ProjectCloneStep, find_managed_project_containing,
-        full_export_file_name, full_export_member_name, project_archive_file_name,
-        select_clone_projects, select_full_export_projects, select_managed_project,
+        find_managed_project_for_directory, full_export_file_name, full_export_member_name,
+        project_archive_file_name, select_clone_projects, select_full_export_projects,
+        select_managed_project,
     },
     new_project::NewProject,
     quick_read::{ProjectQuickReadMode, ProjectQuickReadModeError, ProjectQuickReadPolicy},

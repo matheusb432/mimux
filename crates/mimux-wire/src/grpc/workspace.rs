@@ -1091,10 +1091,13 @@ mod tests {
         )
         .unwrap();
 
-        let WorkspaceRecordValue::Project(project) = decoded else {
-            panic!("decoded {decoded:?}");
-        };
-        assert_eq!(project.build_delivery, "on");
+        assert!(
+            matches!(
+                &decoded,
+                WorkspaceRecordValue::Project(project) if project.build_delivery == "on"
+            ),
+            "{decoded:?}"
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 pub mod agent_client;
 pub mod app_db;
 pub mod autostart_manager;
+pub mod build_delivery_boxes;
 pub mod claude_usage_client;
 pub mod file_name_indexes;
 pub mod file_system;
@@ -24,6 +25,9 @@ pub mod upload_staging;
 
 pub use agent_client::{AgentInputClient, RemoteAgentAnswerError, RemoteAgentClient};
 pub use autostart_manager::{AutostartManager, AutostartManagerError};
+pub use build_delivery_boxes::{
+    DeliverySource, DeliveryTargetError, DeliveryTargets, InstallBuild,
+};
 pub use claude_usage_client::{
     ClaudeCredentialsFingerprint, ClaudeRenewalFailure, ClaudeUsageClient, ClaudeUsageFailure,
     ClaudeUsageFetchError,

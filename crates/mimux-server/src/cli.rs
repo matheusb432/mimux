@@ -95,6 +95,9 @@ pub enum Cmd {
         about = "Runs a one-shot data snapshot operation for `mimux data`."
     )]
     Data(crate::data::DataCommand),
+    /// Delivers this box's build to the other boxes for `mimux project deliver`.
+    #[command(hide = true)]
+    Deliver(crate::build_delivery::DeliverArgs),
 }
 
 /// Flags for `up`.

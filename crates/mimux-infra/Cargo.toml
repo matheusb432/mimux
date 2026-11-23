@@ -28,7 +28,9 @@ mimux-models = { workspace = true }
 mimux-migrator = { workspace = true }
 mimux-native-service = { workspace = true }
 mimux-wire = { workspace = true }
+object = { workspace = true }
 thiserror = { workspace = true }
+wait-timeout = { workspace = true }
 portable-pty = "0.9"
 sqlx = { workspace = true }
 tempfile = { workspace = true }

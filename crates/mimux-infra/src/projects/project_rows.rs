@@ -2,9 +2,9 @@ use std::collections::HashMap;
 
 use anyhow::Context as _;
 use mimux_models::{
-    Project, ProjectAffiliation, ProjectAppearance, ProjectBuildDelivery, ProjectColor, ProjectGitRemote, ProjectGroups,
-    ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
-    ProjectPushNotifications, ProjectQuickReadMode,
+    Project, ProjectAffiliation, ProjectAppearance, ProjectBuildDelivery, ProjectColor,
+    ProjectGitRemote, ProjectGroups, ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName,
+    ProjectPath, ProjectPushNotifications, ProjectQuickReadMode,
     project::{
         terminal_tab_title::ProjectTerminalTabTitle,
         upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},

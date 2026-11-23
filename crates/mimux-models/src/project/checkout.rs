@@ -69,6 +69,34 @@ pub fn find_managed_project_containing<'project>(
         .max_by_key(|project| project.path().as_path().components().count())
 }
 
+/// The managed project of `directory`: the one containing it, or else the one containing its
+/// counterpart in a checkout when it lies in a worktree `<checkout>.<name>` beside that checkout.
+/// Each `.` in a component splits it, the innermost component and the longest checkout name first.
+#[must_use]
+pub fn find_managed_project_for_directory<'project>(
+    projects: &'project [Project],
+    directory: &Path,
+) -> Option<&'project Project> {
+    if let Some(project) = find_managed_project_containing(projects, directory) {
+        return Some(project);
+    }
+    let components = directory.components().collect::<Vec<_>>();
+    (0..components.len()).rev().find_map(|index| {
+        let name = components[index].as_os_str().to_str()?;
+        name.rmatch_indices('.')
+            .map(|(dot_index, _)| &name[..dot_index])
+            .filter(|checkout_name| !checkout_name.is_empty())
+            .find_map(|checkout_name| {
+                let mut checkout_root = components[..index].iter().collect::<PathBuf>();
+                checkout_root.push(checkout_name);
+                let mut checkout_directory = checkout_root.clone();
+                checkout_directory.extend(&components[index + 1..]);
+                find_managed_project_containing(projects, &checkout_directory)
+                    .filter(|project| project.path().as_path().starts_with(&checkout_root))
+            })
+    })
+}
+
 /// The projects a full export archives: active ones that include themselves in it.
 #[must_use]
 pub fn select_full_export_projects(projects: &[Project]) -> Vec<&Project> {
@@ -291,6 +319,31 @@ mod tests {
         assert_eq!(found("/home/u/projects/act/nested/src"), Some("NST".to_owned()));
         assert_eq!(found("/home/u/projects/active"), None);
         assert_eq!(found("/home/u/projects/off"), None);
+    }
+
+    #[test]
+    fn a_worktree_beside_a_checkout_belongs_to_the_checkout_project() {
+        let mut projects = catalogue();
+        projects.push(project(
+            "DOT",
+            "/home/u/projects/act.web",
+            ProjectStatus::Active,
+            None,
+        ));
+        let found = |path: &str| {
+            find_managed_project_for_directory(&projects, Path::new(path))
+                .map(|project| project.id().to_string())
+        };
+
+        assert_eq!(found("/home/u/projects/act.mux-12/src"), Some("ACT".to_owned()));
+        assert_eq!(
+            found("/home/u/projects/act.mux-12/nested/src"),
+            Some("NST".to_owned())
+        );
+        assert_eq!(found("/home/u/projects/act.web/src"), Some("DOT".to_owned()));
+        assert_eq!(found("/home/u/projects/act.web.mux-3"), Some("DOT".to_owned()));
+        assert_eq!(found("/home/u/projects/off.mux-1"), None);
+        assert_eq!(found("/home/u/other.mux-1"), None);
     }
 
     #[test]

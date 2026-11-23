@@ -7031,6 +7031,7 @@ dependencies = [
  "mimux-replica-infra",
  "mimux-replica-models",
  "mimux-wire",
+ "object",
  "portable-pty",
  "reqwest",
  "rustix 1.1.4",
@@ -7045,6 +7046,7 @@ dependencies = [
  "tokio",
  "toml_edit 0.25.13+spec-1.1.0",
  "tracing",
+ "wait-timeout",
  "web-push-native",
  "zbus",
 ]
@@ -7733,6 +7735,15 @@ checksum = "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15"
 dependencies = [
  "libc",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "object"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11dbdb66876026054e4ffc8d757d862bdf5df5aebd5c0b95a41f17832a94f7d2"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

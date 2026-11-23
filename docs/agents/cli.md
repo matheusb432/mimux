@@ -40,6 +40,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | The MCP server coding agents run as `mimux mcp` | [MCP crate](../../crates/mimux-mcp/src/lib.rs); [MCP](mcp.md) owns the contract |
 | Resource monitor recordings, reports, waits, and snapshots | [Monitor commands](../../crates/mimux-cli/src/monitor.rs); [Backend](backend.md#resource-monitors) owns the contract |
 | Requests another machine's server relays to this one, for files, terminal paths, terminal panes, and thread resumes | [Forward](../../crates/mimux-cli/src/forward.rs); [Files](files.md#browsing-and-uploads) owns the contract |
+| Delivering builds to the other boxes | [CLI command](../../crates/mimux-cli/src/project/deliver.rs), which checks the project's setting and runs the sibling [`mimux-server deliver`](../../crates/mimux-server/src/build_delivery.rs) over [the delivery operation](../../crates/mimux-application/src/build_delivery/deliver_build.rs) and [its Git, SSH, and `rsync` adapters](../../crates/mimux-infra/src/build_delivery.rs); [the CLI API map](../cli-api.md#delivering-builds-to-the-other-boxes) owns the contract |
 | Joining, leaving, and reporting workspace replication, backups, and the record stream for observing boxes | [Workspace commands](../../crates/mimux-cli/src/workspace.rs); [Backend](backend.md#replication) owns the contract |
 
 ## Implementation boundaries
@@ -47,7 +48,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 The `mimux` distribution crate supplies the installed binaries; Cargo owns binary installation and replacement.
 The CLI and server crates build `mimux-cli` and `mimux-dev` for checkout commands and integration tests; the distribution supplies the public `mimux` and `mimux-server` commands.
 On Linux, the [root update recipe](../../justfile) also installs `mimux-gui` from its own crate.
-Its other-box step sends this box's built files to the other box, gus or the tower, which installs them without compiling when it fast-forwards to the same commit and builds its own otherwise.
+Its other-box step runs [`mimux project deliver`](../cli-api.md#delivering-builds-to-the-other-boxes), which sends this box's built files to the other box, gus or the tower, where the recipe installs them without compiling.
 The [distribution](../../crates/mimux/Cargo.toml) and [CLI](../../crates/mimux-cli/Cargo.toml) manifests own install features.
 The [settings picker](../gui/configuration.md#settings-picker) reads and changes server-owned resources, such as profile membership, through `mimux-client` as the PWA does.
 It asks mimux-gui's session window over [the settings bus](../../crates/mimux-wire/src/ghostty/desktop_bus.rs) only for desktop-local state and actions, such as open tabs, previews, and catalog refreshes; [the bus client](../../crates/mimux-client/src/desktop_bus.rs) fails a call the window leaves unanswered past the window's own reply timeout.
@@ -56,7 +57,7 @@ Its Pet section uses the [local pet control boundary](../../crates/mimux-client/
 The picker requires terminal input and output; redirected invocations fail before loading catalogs or enabling terminal modes.
 Its request scheduler keeps remote effects outside input and rendering, coalesces refreshes and previews, and serializes mutations.
 Quitting cancels reads and waits for an active mutation; completions preserve newer drafts and cannot reopen a dismissed editor.
-Connection management and portable-data commands delegate to the sibling `mimux-server` executable; device pairing exchanges call the authenticated RPC directly.
+Connection management, portable-data, and build delivery commands delegate to the sibling `mimux-server` executable; device pairing exchanges call the authenticated RPC directly.
 Commands that another host's server runs over SSH with machine-made input, `forward`, `agents answer`, `agents watch`, `terminal activity watch`, and `terminal relay`, stay out of help and keep their syntax, since hosts of different versions run each other's.
 The terminal session verbs take `--host` for a configured host, which the server reaches through that host's own Mimux or, for `list` and `check`, answers from its latest listing.
 

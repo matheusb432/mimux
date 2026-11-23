@@ -559,7 +559,7 @@ fn forward_failure(host: &RemoteHost, code: Option<i32>, stderr: &str) -> HostFo
 }
 
 /// Single-quotes each word for the remote login shell.
-fn remote_command(words: &[&str]) -> String {
+pub(crate) fn remote_command(words: &[&str]) -> String {
     words
         .iter()
         .map(|word| format!("'{}'", word.replace('\'', r"'\''")))

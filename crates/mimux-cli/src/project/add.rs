@@ -3,9 +3,9 @@ use std::str::FromStr;
 use clap::Args;
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
-    NewProject, ProfileId, ProjectAffiliation, ProjectBuildDelivery, ProjectColor, ProjectFileIgnoreMode,
-    ProjectGitRemote, ProjectGroups, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
-    ProjectPushNotifications, ProjectStatus, ViewableFileExtensions,
+    NewProject, ProfileId, ProjectAffiliation, ProjectBuildDelivery, ProjectColor,
+    ProjectFileIgnoreMode, ProjectGitRemote, ProjectGroups, ProjectId, ProjectMuxSessionName,
+    ProjectName, ProjectPath, ProjectPushNotifications, ProjectStatus, ViewableFileExtensions,
     project::{
         quick_read::ProjectQuickReadMode,
         upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},

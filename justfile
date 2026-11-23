@@ -186,7 +186,7 @@ fetch-ghostty-vt:
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, the desktop pet, gtl, and pwf with its Neovim and MCP children on Linux, retiring gtl-server and pwf-server, whose git and tasks modules the server now hosts, loom-server and its profile reconciler, whose catalogue core's projects now hold, and gtl-viewer, whose diffs the native terminal's git window shows, restarting a running server on its new build and a running Clawd, stopping a running quake and Ask window, and starting an Ask window that ran in GNOME again minimized, then on the other box, gus or the tower, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
+# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, the desktop pet, gtl, and pwf with its Neovim and MCP children on Linux, retiring gtl-server and pwf-server, whose git and tasks modules the server now hosts, and gtl-viewer, whose diffs the native terminal's git window shows, restarting a running server on its new build and a running Clawd, stopping a running quake and Ask window, and starting an Ask window that ran in GNOME again minimized, then, while the server runs, on the other box, gus or the tower, through `mimux project deliver`, which installs this box's built files there without compiling when that box fast-forwards to this commit and can run them; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -202,8 +202,8 @@ update *args:
     MIMUX_BUILD_COMMIT=$(git rev-parse --short=8 HEAD)
     MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=$(git log -1 --format=%ct)
     export MIMUX_BUILD_COMMIT MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS
-    if [[ -n ${LOOM_BOX_UPDATE_PREBUILT:-} ]]; then
-        # Loom copied the other box's build of this commit here.
+    if [[ -n ${MIMUX_BUILD_DELIVERY_PREBUILT:-} ]]; then
+        # `mimux project deliver` on the other box copied its build of this commit here.
         :
     elif [[ $(uname -s) == Linux ]]; then
         just infra migrate-dev
@@ -250,18 +250,6 @@ update *args:
         fi
         rm -f "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/pwf-server" "$HOME/.local/bin/pwf-server" \
             "${XDG_CONFIG_HOME:-$HOME/.config}/pwf/replication.toml"
-        # Likewise loom-server, whose catalogue, profiles and replicated state core's projects
-        # import on the server's next start, and the profile reconciler that applied loom's profiles.
-        # The loom CLI stays for `loom box update`, which needs no server.
-        for unit in loom-profile-reconcile.service loom-server.service; do
-            if systemctl --user cat "$unit" >/dev/null 2>&1; then
-                systemctl --user disable --now "$unit"
-                rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
-                systemctl --user daemon-reload
-            fi
-        done
-        rm -f "$HOME/.local/bin/loom-server" "$HOME/.local/bin/loom-mux-style" \
-            "${XDG_CONFIG_HOME:-$HOME/.config}/loom/replication.toml" "${XDG_CONFIG_HOME:-$HOME/.config}/loom/client.toml"
     fi
     # A running quake or Ask window keeps the build it started from, so it stops; the quake's
     # extension starts the new build hidden, and so does this recipe for an Ask window that ran in
@@ -287,19 +275,25 @@ update *args:
     # Setup stops it and registers the service from this install, which a `just ship` deployment
     # would otherwise keep running.
     mimux="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/mimux"
+    server_running=
     if "$mimux" status >/dev/null 2>&1; then
         "$mimux" setup
         "$mimux" up
+        server_running=1
     fi
     # Only GNOME keeps a window minimized from its first frame; elsewhere it would show.
     if (( ${#ask_environment[@]} )) && printf '%s\n' "${ask_environment[@]}" | grep -q '^XDG_CURRENT_DESKTOP=.*GNOME'; then
         env -i "${ask_environment[@]}" setsid -f "$gui" ask --background >/dev/null 2>&1 </dev/null \
             || echo "The Ask window did not start again in the background; its keybinding starts it." >&2
     fi
-    if command -v loom >/dev/null; then
-        loom box update --to gus --to tower "${box_arguments[@]}" --artifact "$build/mimux" --artifact "$build/mimux-server" \
+    # Delivery reads the project's setting from the server, so a box without a running server
+    # leaves the other box's build alone.
+    if [[ $(uname -s) == Linux && -n $server_running ]]; then
+        "$mimux" project deliver "${box_arguments[@]}" --artifact "$build/mimux" --artifact "$build/mimux-server" \
             --artifact "$build/mimux-gui" --artifact "$build/mimux-pet" --artifact "$build/git-tools" \
             --artifact "$build/pwf" --artifact "$build/pwf-nvim" --artifact "$build/pwf-mcp"
+    elif [[ $(uname -s) == Linux ]]; then
+        echo "The server is not running, so the other box keeps its build; start it with \`mimux up\` and run \`just update\` again." >&2
     fi
 
 # Run the hot-reloading hermetic development server.

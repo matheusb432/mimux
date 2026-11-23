@@ -6,8 +6,9 @@ use mimux_application::projects::{
     set_project_appearance::SetProjectAppearance,
 };
 use mimux_models::{
-    NewProject, PatchField, Project, ProjectAffiliation, ProjectBuildDelivery, ProjectChanges, ProjectFileIgnoreMode,
-    ProjectGitRemote, ProjectId, ProjectStatus, project::upload_directory::ProjectUploadDirectory,
+    NewProject, PatchField, Project, ProjectAffiliation, ProjectBuildDelivery, ProjectChanges,
+    ProjectFileIgnoreMode, ProjectGitRemote, ProjectId, ProjectStatus,
+    project::upload_directory::ProjectUploadDirectory,
 };
 
 use super::{

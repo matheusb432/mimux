@@ -7,6 +7,7 @@ mod agents;
 #[path = "../../../tests/application/mod.rs"]
 mod application;
 mod apps;
+mod build_delivery;
 mod claude_usage;
 mod connection_access;
 mod file_previews;

@@ -4,6 +4,7 @@
 
 pub mod agents;
 pub mod apps;
+pub mod build_delivery;
 pub mod claude_usage;
 pub mod connections;
 mod database;

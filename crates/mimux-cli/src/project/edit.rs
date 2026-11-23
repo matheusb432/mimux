@@ -1,8 +1,8 @@
 use clap::{Args, ValueEnum};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
-    ProjectAffiliation, ProjectBuildDelivery, ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon,
-    ProjectId, ProjectPushNotifications,
+    ProjectAffiliation, ProjectBuildDelivery, ProjectChanges, ProjectColor, ProjectFileIgnoreMode,
+    ProjectIcon, ProjectId, ProjectPushNotifications,
     project::{
         quick_read::ProjectQuickReadMode,
         terminal_tab_title::ProjectTerminalTabTitle,

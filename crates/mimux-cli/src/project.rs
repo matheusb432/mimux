@@ -23,6 +23,7 @@ use crate::{
 pub(crate) mod add;
 mod archive;
 pub(crate) mod clone;
+pub(crate) mod deliver;
 pub(crate) mod edit;
 pub(crate) mod export;
 
@@ -89,6 +90,11 @@ impl ProjectListing {
 }
 
 pub async fn run(port: ConfiguredServerPort, command: ProjectCommand) -> Result<Outcome, Error> {
+    if matches!(command, ProjectCommand::Deliver(_))
+        && let Some(outcome) = deliver::nested_delivery()
+    {
+        return Ok(outcome);
+    }
     let client = crate::rpc::connect(port).await?;
 
     match command {
@@ -153,6 +159,7 @@ pub async fn run(port: ConfiguredServerPort, command: ProjectCommand) -> Result<
         }
         ProjectCommand::Clone(arguments) => clone::run(&client, arguments).await,
         ProjectCommand::Export(arguments) => export::run(&client, *arguments).await,
+        ProjectCommand::Deliver(arguments) => deliver::run(&client, *arguments).await,
         ProjectCommand::List { json } => list(&client, json).await,
         ProjectCommand::Ls { profile } => ls(&client, ProjectListing::parse(profile)?).await,
         ProjectCommand::Get { project_id, field } => get(&client, project_id, field).await,

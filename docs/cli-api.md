@@ -43,7 +43,7 @@ All resource API commands support the global `--port` option.
 
 `project groups ID [GROUP]...` replaces the project's groups through `UpdateProject`; no groups clears them.
 Inspect with `project list --json` and `project get ID`; `project get ID --field NAME` prints one value, and `project ls [--profile [NAME]]` prints `directory<TAB>ID<TAB>display name` for each active project, in ID order, or in a profile's order, this box's active profile without a name, for pickers such as Harbor's.
-Project records carry `git_remote`, `affiliation`, `groups` in name order, `include_in_full_export`, and `paused_by` (`id`, `affiliation`, or null); `status` is `active`, `paused`, or `unmanaged`, which an unmanaged project shows whatever its pause.
+Project records carry `git_remote`, `affiliation`, `groups` in name order, `include_in_full_export`, `build_delivery` (`on` or `off`, which [build delivery](#delivering-builds-to-the-other-boxes) reads), and `paused_by` (`id`, `affiliation`, or null); `status` is `active`, `paused`, or `unmanaged`, which an unmanaged project shows whatever its pause.
 `project clone (ID | --all)` and `project export [ID | --all]` read the catalogue through `ListProjects` and do their Git and archive work in the CLI process, on the server's machine, without a database write.
 Clone runs `git clone -- REMOTE DIRECTORY` for each selected managed project, paused ones included, whose directory is missing, and reports each as cloned, present, without a remote, or failed, exiting nonzero when one failed.
 Export writes a project's working tree, honoring its ignore files and with its `.git` unless `--no-git`, as tar+zstd, refusing a tree larger than `--max-size` without `--force`; without an ID it exports the managed project holding the current directory.
@@ -68,6 +68,31 @@ Directory and mux-session renames require the server's explicit warning acknowle
 A rejected edit prints the required values without committing any changes.
 Supply `--acknowledge directory_renamed`, `--acknowledge mux_session_renamed`, or both comma-separated when accepting their consequences.
 The [update operation](../crates/mimux-application/src/projects/update_project.rs) owns which changes close saved tabs and how warning acknowledgements are checked.
+
+### Delivering builds to the other boxes
+
+`project deliver [--artifact PATH]... [--force] [--build-there] [--dry-run] [-- COMMAND...]` brings this box's commit of the checkout holding the current directory to the same checkout on each host `remote.hosts` lists, and installs this box's build of it there; [Connections](connections.md) describes `remote.hosts` and `remote.name`.
+Projects' `just update` recipes run it after installing locally.
+The project's `build_delivery` setting switches it: while it is `off` for the managed project holding the current directory, or holding its counterpart when the directory is in a worktree `<checkout>.<name>` beside the checkout, the command says so and exits 0 without contacting another box.
+It reads the setting from the running server, so it fails while the server is unreachable.
+
+Each other box fetches this box's `HEAD` through the SSH alias named after this box, fast-forwards its checkout, receives each `--artifact` file, given relative to the checkout root, at the same path through `rsync`, runs the install command there, `just update` or the words after `--`, and records the commit as `mimux.installedcommit` in the checkout's Git configuration.
+The install command runs with `MIMUX_BUILD_DELIVERY_PREBUILT=1` when this box's files are in place, with `MIMUX_BUILD_DELIVERY_SOURCE` naming this box, which makes a `project deliver` it runs change no other box, and with `XDG_RUNTIME_DIR` set for user services; its output streams to this terminal.
+A box that already installed this commit is left alone, and a listed file missing here fails before any box changes.
+
+A box receives the files only when it can run them, whatever its distribution or glibc release: this box reads each file's ELF program interpreter, `NEEDED` libraries, and the symbol versions it requires of them, and asks the box in one SSH command for its kernel and architecture and whether its linker cache has those libraries with those versions.
+Weak version requirements are not checked, a file that requires `GLIBC_PRIVATE` goes to no box, and files that are not ELF need nothing; [the compatibility rules](../crates/mimux-models/src/build_delivery/compatibility.rs) and [the probe](../crates/mimux-infra/src/build_delivery/platform_probe.rs) own the details.
+A box that cannot run the files, or gets none because no `--artifact` was given or this checkout has tracked changes, is reported and left unchanged; `--build-there` lets it build the commit itself instead.
+
+A box keeps its build when its checkout is detached, on another branch, has tracked changes, or has commits this box lacks, or when its recorded build has commits this box lacks; `--force` then installs this box's build from a temporary detached worktree `<checkout>.delivery-*` beside its checkout and removes it afterwards, leaving the checkout untouched.
+`--dry-run` reports what each box would do, including the checks above, and changes no box.
+An unreachable box, or one without the checkout, is reported and skipped; a failed install exits 1.
+[The delivery plan](../crates/mimux-models/src/build_delivery/checkout.rs) owns these decisions.
+
+```sh
+mimux project edit MUX '{"build_delivery":"off"}'
+mimux project deliver --dry-run --artifact target/install/release/mimux
+```
 
 ## Profiles and saved tabs: thirteen database mutations
 

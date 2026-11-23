@@ -4,6 +4,7 @@ mod agent_transcripts;
 mod agents;
 mod app_items;
 mod apps;
+mod build_delivery;
 mod catalog_revisions;
 mod claude_usage;
 pub mod cli;

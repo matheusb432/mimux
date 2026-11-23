@@ -215,6 +215,9 @@ pub enum ProjectCommand {
     /// Archive a managed project's working tree as tar+zstd, honoring its ignore files, or every
     /// active project that includes itself in full exports into one tar.
     Export(Box<crate::project::export::Arguments>),
+    /// Deliver this box's build of the checkout holding the current directory to the other boxes
+    /// `remote.hosts` lists, unless the project's build delivery is off.
+    Deliver(Box<crate::project::deliver::Arguments>),
     /// List all projects, including paused and unmanaged projects, in project-ID order.
     List {
         /// Emit complete project records as JSON.
