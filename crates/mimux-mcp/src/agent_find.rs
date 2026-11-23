@@ -56,6 +56,7 @@ pub(crate) async fn execute(
                 // The limit is at most a page, far below `u32::MAX`.
                 page_size: u32::try_from(limit).unwrap_or(u32::MAX),
                 page_token: None,
+                query: None,
             }))
             .await
             .map_err(ToolError::rpc)?

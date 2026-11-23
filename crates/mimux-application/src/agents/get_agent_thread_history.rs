@@ -40,7 +40,7 @@ pub async fn execute(
         .unclosed_threads(now, AGENT_THREADS_UNCLOSED_SHOWN_MAX, &mut read)
         .await?;
     let mut closed = store
-        .closed_threads(now, None, AGENT_THREADS_CLOSED_SHOWN + 1, &mut read)
+        .closed_threads(now, None, None, AGENT_THREADS_CLOSED_SHOWN + 1, &mut read)
         .await?;
     let unlisted = closed.split_off(closed.len().min(AGENT_THREADS_CLOSED_SHOWN));
     let next_change_at = store.next_settles_at(now, &mut read).await?;

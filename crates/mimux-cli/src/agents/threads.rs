@@ -127,6 +127,7 @@ pub(super) async fn history(
             // The parser keeps the limit within a page, far below `u32::MAX`.
             page_size: u32::try_from(arguments.limit).unwrap_or(u32::MAX),
             page_token: arguments.before,
+            query: None,
         }))
         .await
         .map_err(|status| rpc::error(&status))?

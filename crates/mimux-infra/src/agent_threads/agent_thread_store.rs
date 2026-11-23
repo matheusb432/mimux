@@ -7,7 +7,7 @@ use mimux_models::agents::{
     AgentActivityRevision, AgentClosedThreadsCursor, AgentConversationId, AgentHostName,
     AgentOwnerEpoch, AgentReviewEpoch, AgentStoreIncarnation, AgentSyncCursor, AgentSyncRevision,
     AgentThread, AgentThreadEnd, AgentThreadKey, AgentThreadOwnership, AgentThreadReview,
-    AgentThreadReviewDecision, AgentThreadVersion, AgentTime,
+    AgentThreadReviewDecision, AgentThreadSearch, AgentThreadVersion, AgentTime,
 };
 
 use super::agent_thread_encoding::{
@@ -143,6 +143,28 @@ const fn decode_incarnation(raw: i64) -> AgentStoreIncarnation {
 
 fn encode_limit(limit: usize) -> i64 {
     i64::try_from(limit).unwrap_or(i64::MAX)
+}
+
+/// The search's words as a JSON array of `LIKE` patterns escaped with `\`, each matching text
+/// that contains the word; an empty array matches every thread.
+fn encode_search(search: Option<&AgentThreadSearch>) -> String {
+    let patterns: Vec<String> = search
+        .map_or_default(AgentThreadSearch::words)
+        .iter()
+        .map(|word| {
+            let mut pattern = String::with_capacity(word.len() + 2);
+            pattern.push('%');
+            for character in word.chars() {
+                if matches!(character, '\\' | '%' | '_') {
+                    pattern.push('\\');
+                }
+                pattern.push(character);
+            }
+            pattern.push('%');
+            pattern
+        })
+        .collect();
+    serde_json::Value::from(patterns).to_string()
 }
 
 /// A thread's columns joined with its review's, as the listing reads select them.
@@ -446,71 +468,17 @@ impl AgentThreadReadStore<SqliteAppDbRead> for SqliteAgentThreadStore {
     async fn closed_threads(
         &self,
         now: AgentTime,
+        search: Option<&AgentThreadSearch>,
         after: Option<&AgentClosedThreadsCursor>,
         limit: usize,
         read: &mut SqliteAppDbRead,
     ) -> anyhow::Result<Vec<ClosedAgentThread>> {
         let now = now.unix_micros();
+        let search = encode_search(search);
         let limit = encode_limit(limit);
         let rows = match after {
-            None => {
-                sqlx::query_as!(
-                    ListedRow,
-                    r#"SELECT thread.harness, thread.conversation_id, thread.owner_host,
-                              thread.owner_epoch, thread.activity_revision, thread.ended_at,
-                              thread.state, thread.settles_at,
-                              review.author_host AS "author_host?",
-                              review.review_epoch AS "review_epoch?",
-                              review.decision AS "decision?",
-                              review.owner_epoch AS "review_owner_epoch?",
-                              review.activity_revision AS "review_activity_revision?",
-                              review.decided_at AS "decided_at?"
-                       FROM agent_thread AS thread
-                       LEFT JOIN agent_thread_review AS review
-                         ON review.harness = thread.harness
-                        AND review.conversation_id = thread.conversation_id
-                       WHERE thread.settles_at <= ?1
-                       ORDER BY thread.settles_at DESC, thread.harness, thread.conversation_id
-                       LIMIT ?2"#,
-                    now,
-                    limit,
-                )
-                .fetch_all(read.connection())
-                .await
-            }
-            Some(after) => {
-                let closed_at = after.closed_at.unix_micros();
-                let harness = encode_harness(after.key.harness);
-                let conversation = after.key.conversation.as_ref();
-                sqlx::query_as!(
-                    ListedRow,
-                    r#"SELECT thread.harness, thread.conversation_id, thread.owner_host,
-                              thread.owner_epoch, thread.activity_revision, thread.ended_at,
-                              thread.state, thread.settles_at,
-                              review.author_host AS "author_host?",
-                              review.review_epoch AS "review_epoch?",
-                              review.decision AS "decision?",
-                              review.owner_epoch AS "review_owner_epoch?",
-                              review.activity_revision AS "review_activity_revision?",
-                              review.decided_at AS "decided_at?"
-                       FROM agent_thread AS thread
-                       LEFT JOIN agent_thread_review AS review
-                         ON review.harness = thread.harness
-                        AND review.conversation_id = thread.conversation_id
-                       WHERE thread.settles_at <= ?1 AND thread.settles_at <= ?2
-                         AND (thread.settles_at < ?2
-                              OR (thread.harness, thread.conversation_id) > (?3, ?4))
-                       ORDER BY thread.settles_at DESC, thread.harness, thread.conversation_id
-                       LIMIT ?5"#,
-                    now,
-                    closed_at,
-                    harness,
-                    conversation,
-                    limit,
-                )
-                .fetch_all(read.connection())
-                .await
-            }
+            None => newest_closed_rows(now, &search, limit, read).await,
+            Some(after) => closed_rows_after(now, after, &search, limit, read).await,
         }
         .context("reading closed agent threads")?;
         rows.into_iter().map(ListedRow::decode_closed).collect()
@@ -927,4 +895,138 @@ impl AgentThreadWriteStore<SqliteAppDbTransaction> for SqliteAgentThreadStore {
         .context("storing an agent thread's review")?;
         Ok(())
     }
+}
+
+/// The newest closed threads `search`, a JSON array of `LIKE` patterns, finds, at most `limit`.
+async fn newest_closed_rows(
+    now: i64,
+    search: &str,
+    limit: i64,
+    read: &mut SqliteAppDbRead,
+) -> Result<Vec<ListedRow>, sqlx::Error> {
+    sqlx::query_as!(
+        ListedRow,
+        r#"SELECT thread.harness, thread.conversation_id, thread.owner_host,
+              thread.owner_epoch, thread.activity_revision, thread.ended_at,
+              thread.state, thread.settles_at,
+              review.author_host AS "author_host?",
+              review.review_epoch AS "review_epoch?",
+              review.decision AS "decision?",
+              review.owner_epoch AS "review_owner_epoch?",
+              review.activity_revision AS "review_activity_revision?",
+              review.decided_at AS "decided_at?"
+       FROM agent_thread AS thread
+       LEFT JOIN agent_thread_review AS review
+         ON review.harness = thread.harness
+        AND review.conversation_id = thread.conversation_id
+       WHERE thread.settles_at <= ?1
+       AND NOT EXISTS (
+           SELECT 1 FROM json_each(?2) AS word
+           WHERE NOT (
+               thread.owner_host LIKE word.value ESCAPE '\'
+               OR coalesce(json_extract(thread.state, '$.session'), '')
+                  LIKE word.value ESCAPE '\'
+               OR coalesce(json_extract(thread.state, '$.title'), '')
+                  LIKE word.value ESCAPE '\'
+               OR EXISTS (
+                   SELECT 1 FROM json_each(thread.state, '$.tasks') AS task
+                   WHERE task.value LIKE word.value ESCAPE '\'
+               )
+               OR EXISTS (
+                   SELECT 1 FROM project
+                   WHERE project.display_name LIKE word.value ESCAPE '\'
+                     AND (json_extract(thread.state, '$.session')
+                              = project.mux_session_name
+                          OR (substr(json_extract(thread.state, '$.session'),
+                                     1, length(project.mux_session_name) + 1)
+                                  = project.mux_session_name || '-'
+                              AND substr(json_extract(thread.state, '$.session'),
+                                         length(project.mux_session_name) + 2)
+                                  GLOB '[1-9]*'
+                              AND substr(json_extract(thread.state, '$.session'),
+                                         length(project.mux_session_name) + 2)
+                                  NOT GLOB '*[^0-9]*'))
+               )
+           )
+       )
+       ORDER BY thread.settles_at DESC, thread.harness, thread.conversation_id
+       LIMIT ?3"#,
+        now,
+        search,
+        limit,
+    )
+    .fetch_all(read.connection())
+    .await
+}
+
+/// The closed threads `search` finds after `after` in the closed threads' order, at most
+/// `limit`.
+async fn closed_rows_after(
+    now: i64,
+    after: &AgentClosedThreadsCursor,
+    search: &str,
+    limit: i64,
+    read: &mut SqliteAppDbRead,
+) -> Result<Vec<ListedRow>, sqlx::Error> {
+    let closed_at = after.closed_at.unix_micros();
+    let harness = encode_harness(after.key.harness);
+    let conversation = after.key.conversation.as_ref();
+    sqlx::query_as!(
+        ListedRow,
+        r#"SELECT thread.harness, thread.conversation_id, thread.owner_host,
+              thread.owner_epoch, thread.activity_revision, thread.ended_at,
+              thread.state, thread.settles_at,
+              review.author_host AS "author_host?",
+              review.review_epoch AS "review_epoch?",
+              review.decision AS "decision?",
+              review.owner_epoch AS "review_owner_epoch?",
+              review.activity_revision AS "review_activity_revision?",
+              review.decided_at AS "decided_at?"
+       FROM agent_thread AS thread
+       LEFT JOIN agent_thread_review AS review
+         ON review.harness = thread.harness
+        AND review.conversation_id = thread.conversation_id
+       WHERE thread.settles_at <= ?1 AND thread.settles_at <= ?2
+         AND (thread.settles_at < ?2
+              OR (thread.harness, thread.conversation_id) > (?3, ?4))
+       AND NOT EXISTS (
+           SELECT 1 FROM json_each(?5) AS word
+           WHERE NOT (
+               thread.owner_host LIKE word.value ESCAPE '\'
+               OR coalesce(json_extract(thread.state, '$.session'), '')
+                  LIKE word.value ESCAPE '\'
+               OR coalesce(json_extract(thread.state, '$.title'), '')
+                  LIKE word.value ESCAPE '\'
+               OR EXISTS (
+                   SELECT 1 FROM json_each(thread.state, '$.tasks') AS task
+                   WHERE task.value LIKE word.value ESCAPE '\'
+               )
+               OR EXISTS (
+                   SELECT 1 FROM project
+                   WHERE project.display_name LIKE word.value ESCAPE '\'
+                     AND (json_extract(thread.state, '$.session')
+                              = project.mux_session_name
+                          OR (substr(json_extract(thread.state, '$.session'),
+                                     1, length(project.mux_session_name) + 1)
+                                  = project.mux_session_name || '-'
+                              AND substr(json_extract(thread.state, '$.session'),
+                                         length(project.mux_session_name) + 2)
+                                  GLOB '[1-9]*'
+                              AND substr(json_extract(thread.state, '$.session'),
+                                         length(project.mux_session_name) + 2)
+                                  NOT GLOB '*[^0-9]*'))
+               )
+           )
+       )
+       ORDER BY thread.settles_at DESC, thread.harness, thread.conversation_id
+       LIMIT ?6"#,
+        now,
+        closed_at,
+        harness,
+        conversation,
+        search,
+        limit,
+    )
+    .fetch_all(read.connection())
+    .await
 }

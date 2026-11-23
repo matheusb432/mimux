@@ -37,8 +37,8 @@ use mimux_models::{
         AgentSubagentType, AgentSubagents, AgentSyncCursor, AgentSyncRevision, AgentSyncRow,
         AgentSyncRowContent, AgentSyncRows, AgentTaskId, AgentTaskIds, AgentText, AgentThread,
         AgentThreadEnd, AgentThreadEndReason, AgentThreadKey, AgentThreadPeers, AgentThreadReview,
-        AgentThreadReviewDecision, AgentThreadReviewState, AgentThreadVersion, AgentTime,
-        AgentWorkingDirectory, ClaudeHome,
+        AgentThreadReviewDecision, AgentThreadReviewState, AgentThreadSearch, AgentThreadVersion,
+        AgentTime, AgentWorkingDirectory, ClaudeHome,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -760,6 +760,7 @@ async fn closed_history_pages_stay_put_while_threads_close() {
         list_closed_agent_threads::execute(
             ListClosedAgentThreads {
                 peers: peers.clone(),
+                search: None,
                 after,
                 limit: 2,
                 now: at(1_000),
@@ -798,6 +799,112 @@ async fn closed_history_pages_stay_put_while_threads_close() {
     assert_eq!(history.history.hosts[1].host, host("gus"));
     assert!(!history.history.hosts[1].closed_unlisted);
     assert_eq!(history.next_change_at, None);
+}
+
+/// A closed thread of `owner`'s in `session`, titled `title`, linking `tasks`.
+fn closed_described(
+    owner: &str,
+    conversation: &str,
+    closed_at: i64,
+    (session, title, tasks): (&str, &str, &[&str]),
+) -> Vec<(u64, AgentSyncRowContent)> {
+    let mut rows = closed_thread(owner, conversation, closed_at);
+    let AgentSyncRowContent::Thread(thread) = &mut rows[0].1 else {
+        return rows;
+    };
+    thread.session = Some(SessionName::try_new(session.to_owned()).unwrap());
+    thread.title = Some(AgentText::try_new(title.to_owned()).unwrap());
+    thread.tasks = AgentTaskIds::try_new(
+        tasks
+            .iter()
+            .map(|task| AgentTaskId::try_new((*task).to_owned()).unwrap())
+            .collect(),
+    )
+    .unwrap();
+    rows
+}
+
+#[tokio::test]
+async fn a_search_finds_closed_threads_by_session_title_project_host_and_task_and_pages_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let (db, pool) = database(directory.path()).await;
+    open(&db, "tower", 1).await;
+    sqlx::query(
+        "INSERT INTO project (project_id, display_name, directory, mux_session_name) \
+         VALUES ('ORC', 'Orchard', '/projects/orchard', 'orchard')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (conversation, closed_at, described) in [
+        ("a", 10, ("orchard", "prune 100 hedges", &["MUX-0101"][..])),
+        ("b", 20, ("orchard-2", "water 100% of trees", &[][..])),
+        ("c", 30, ("scratch", "fix_the gate", &["PWF-0007"][..])),
+        ("d", 40, ("orchard-02", "nothing", &[][..])),
+    ] {
+        merge(
+            &db,
+            "gus",
+            closed_described("gus", conversation, closed_at, described),
+            2,
+        )
+        .await;
+    }
+    merge(
+        &db,
+        "atlas",
+        closed_described("atlas", "e", 50, ("misc", "notes", &[])),
+        2,
+    )
+    .await;
+    merge(&db, "gus", closed_thread("gus", "untitled", 5), 2).await;
+    let peers = AgentThreadPeers {
+        host: host("tower"),
+        peers: Vec::new(),
+    };
+    let found = |text: &str, after: Option<AgentClosedThreadsCursor>| {
+        let peers = peers.clone();
+        let db = &db;
+        let search = AgentThreadSearch::parse(text).unwrap();
+        async move {
+            let page = list_closed_agent_threads::execute(
+                ListClosedAgentThreads {
+                    peers,
+                    search,
+                    after,
+                    limit: 2,
+                    now: at(1_000),
+                },
+                db,
+            )
+            .await
+            .unwrap();
+            let names: Vec<_> = page
+                .threads
+                .iter()
+                .map(|listing| listing.thread.key.conversation.to_string())
+                .collect();
+            (names, page.next)
+        }
+    };
+
+    assert_eq!(found("SCRATCH", None).await.0, ["c"]);
+    assert_eq!(found("hedges", None).await.0, ["a"]);
+    assert_eq!(found("atlas", None).await.0, ["e"]);
+    assert_eq!(found("pwf-0007", None).await.0, ["c"]);
+    // The project owns its canonical session and its indexed ones, not a zero-padded index.
+    let (orchard, next) = found("orch", None).await;
+    assert_eq!(orchard, ["d", "b"]);
+    assert_eq!(found("orchard", next).await.0, ["a"]);
+    let (project_only, _) = found("Orchard gus", None).await;
+    assert_eq!(project_only, ["d", "b"]);
+    // Every word must be found, and LIKE wildcards match only themselves.
+    assert_eq!(found("orchard hedges", None).await.0, ["a"]);
+    assert_eq!(found("gus nowhere", None).await.0, Vec::<String>::new());
+    assert_eq!(found("100%", None).await.0, ["b"]);
+    assert_eq!(found("f_x", None).await.0, Vec::<String>::new());
+    assert_eq!(found("fix_", None).await.0, ["c"]);
+    assert_eq!(found("", None).await.0, ["e", "d"]);
 }
 
 #[tokio::test]
@@ -949,14 +1056,20 @@ async fn a_read_keeps_listing_a_thread_unclosed_while_a_review_closes_it() {
     )
     .await
     .unwrap();
-    let closed = store.closed_threads(now, None, 8, &mut read).await.unwrap();
+    let closed = store
+        .closed_threads(now, None, None, 8, &mut read)
+        .await
+        .unwrap();
     read.end().await.unwrap();
     assert_eq!(listed(unclosed), ["a"]);
     assert_eq!(closed, []);
 
     let mut read = db.begin_read().await.unwrap();
     let unclosed = store.unclosed_threads(now, 8, &mut read).await.unwrap();
-    let closed = store.closed_threads(now, None, 8, &mut read).await.unwrap();
+    let closed = store
+        .closed_threads(now, None, None, 8, &mut read)
+        .await
+        .unwrap();
     read.end().await.unwrap();
     assert_eq!(listed(unclosed), Vec::<String>::new());
     assert_eq!(

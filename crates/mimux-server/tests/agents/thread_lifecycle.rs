@@ -5,10 +5,10 @@
 use mimux_models::{
     SessionName,
     agents::{
-        AGENT_THREADS_CLOSED_SHOWN, AgentConversationId, AgentEvent, AgentHarness, AgentReport,
-        AgentResumedSession, AgentResumedSessionKind, AgentSessionEndReason,
-        AgentSessionStartSource, AgentTaskIds, AgentThreadKey, AgentThreadListing,
-        AgentThreadReviewState, AgentTime, AgentWorkingDirectory, ClaudeHome,
+        AGENT_THREAD_SEARCH_WORDS_MAX, AGENT_THREADS_CLOSED_SHOWN, AgentConversationId, AgentEvent,
+        AgentHarness, AgentReport, AgentResumedSession, AgentResumedSessionKind,
+        AgentSessionEndReason, AgentSessionStartSource, AgentTaskIds, AgentThreadKey,
+        AgentThreadListing, AgentThreadReviewState, AgentTime, AgentWorkingDirectory, ClaudeHome,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -206,6 +206,31 @@ async fn the_history_lists_the_newest_closed_threads_and_marks_older_ones_unlist
     assert_eq!(history.unclosed, []);
     // Closed one after the other, the first is the one left unlisted.
     assert_eq!(state_of(&history.closed, &threads[0]), None);
+
+    let search = |query: String| {
+        let mut agents = fixture.agents();
+        async move {
+            agents
+                .list_closed_agent_threads(pb::ListClosedAgentThreadsRequest {
+                    page_size: 0,
+                    page_token: None,
+                    query: Some(query),
+                })
+                .await
+        }
+    };
+    let host = history.hosts[0].host.to_string();
+    let found = search(host.to_uppercase()).await.unwrap().into_inner();
+    assert_eq!(found.threads.len(), threads.len());
+    let missed = search(format!("{host} elsewhere"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(missed.threads, []);
+    let refused = search("w ".repeat(AGENT_THREAD_SEARCH_WORDS_MAX + 1))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::InvalidArgument);
 }
 
 /// Asks to resume the fixture thread once its agent shows and the store committed its row,

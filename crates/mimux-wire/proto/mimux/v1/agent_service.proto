@@ -318,12 +318,18 @@ enum AgentResumedSessionKind {
 
 // Pages the threads that count as closed, this machine's and replicated ones, latest closed first,
 // then by harness and conversation. Threads that close while a client pages do not move later
-// pages. INVALID_ARGUMENT for a page token this server did not issue.
+// pages. INVALID_ARGUMENT for a page token this server did not issue, or a query over 128
+// characters or 8 words.
 message ListClosedAgentThreadsRequest {
   // At most 50; zero asks for 25.
   uint32 page_size = 1;
-  // The `next_page_token` of the page before, absent for the newest.
+  // The `next_page_token` of the page before, absent for the newest. It continues the query of
+  // the request that returned it.
   optional string page_token = 2;
+  // Whitespace-separated words, each found, ignoring ASCII case, in the thread's session name,
+  // title, project name, owner host, or a linked task; every word must be found. Absent or blank
+  // lists every closed thread.
+  optional string query = 3;
 }
 
 message ListClosedAgentThreadsResponse {

@@ -11,6 +11,7 @@ mod thread;
 mod thread_history;
 mod thread_resume;
 mod thread_review;
+mod thread_search;
 mod thread_sync;
 pub mod thread_zones;
 pub mod transcripts;
@@ -52,6 +53,10 @@ pub use thread_resume::{AgentResumeCommand, AgentResumedSession, AgentResumedSes
 pub use thread_review::{
     AGENT_THREAD_SETTLE_AFTER, AgentReviewEpoch, AgentThreadReview, AgentThreadReviewDecision,
     AgentThreadReviewState,
+};
+pub use thread_search::{
+    AGENT_THREAD_SEARCH_CHARS_MAX, AGENT_THREAD_SEARCH_WORDS_MAX, AgentThreadSearch,
+    AgentThreadSearchError,
 };
 pub use thread_sync::{
     AgentSyncAnnouncement, AgentSyncCursor, AgentSyncRow, AgentSyncRowContent, AgentSyncRows,

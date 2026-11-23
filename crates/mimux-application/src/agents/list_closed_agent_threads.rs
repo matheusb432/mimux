@@ -1,6 +1,6 @@
 use mimux_models::agents::{
     AGENT_CLOSED_THREADS_PAGE_MAX, AgentClosedThreadsCursor, AgentClosedThreadsPage,
-    AgentThreadPeers, AgentTime,
+    AgentThreadPeers, AgentThreadSearch, AgentTime,
 };
 
 use crate::{
@@ -11,6 +11,9 @@ use crate::{
 #[derive(Debug)]
 pub struct ListClosedAgentThreads {
     pub peers: AgentThreadPeers,
+    /// Lists only the threads it finds, or every closed thread without one. A page continues
+    /// the search its cursor came from.
+    pub search: Option<AgentThreadSearch>,
     /// Where an earlier page ended, or `None` for the newest.
     pub after: Option<AgentClosedThreadsCursor>,
     /// At most [`AGENT_CLOSED_THREADS_PAGE_MAX`], and at least one.
@@ -30,7 +33,13 @@ pub async fn execute(
     let mut read = db.begin_read().await?;
     let mut closed = db
         .agent_threads()
-        .closed_threads(query.now, query.after.as_ref(), limit + 1, &mut read)
+        .closed_threads(
+            query.now,
+            query.search.as_ref(),
+            query.after.as_ref(),
+            limit + 1,
+            &mut read,
+        )
         .await?;
     read.end().await?;
     let more = closed.len() > limit;

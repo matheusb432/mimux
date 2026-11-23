@@ -18,7 +18,8 @@ use mimux_models::{
     RemoteHost, SessionName,
     agents::{
         AgentClosedThreadsCursor, AgentClosedThreadsPage, AgentHostName, AgentHostSync,
-        AgentThreadHistory, AgentThreadKey, AgentThreadPeers, AgentThreadVersion, AgentTime,
+        AgentThreadHistory, AgentThreadKey, AgentThreadPeers, AgentThreadSearch,
+        AgentThreadVersion, AgentTime,
     },
 };
 use tokio::sync::watch;
@@ -175,9 +176,10 @@ impl AgentMonitor {
         Ok(())
     }
 
-    /// A page of the closed threads after `after`, at most `limit`.
+    /// A page of the closed threads `search` finds after `after`, at most `limit`.
     pub(crate) async fn closed_threads(
         &self,
+        search: Option<AgentThreadSearch>,
         after: Option<AgentClosedThreadsCursor>,
         limit: usize,
     ) -> anyhow::Result<AgentClosedThreadsPage> {
@@ -190,6 +192,7 @@ impl AgentMonitor {
         list_closed_agent_threads::execute(
             ListClosedAgentThreads {
                 peers: self.peers(&writer.host),
+                search,
                 after,
                 limit,
                 now: now(),

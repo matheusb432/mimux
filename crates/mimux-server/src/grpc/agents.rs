@@ -9,6 +9,7 @@ use mimux_application::agents::{
 };
 use mimux_models::agents::{
     AGENT_CLOSED_THREADS_PAGE_DEFAULT, AGENT_CLOSED_THREADS_PAGE_MAX, AgentThreadKey,
+    AgentThreadSearch,
     transcripts::{
         TRANSCRIPT_SEARCH_HITS_PAGE_DEFAULT, TRANSCRIPT_SEARCH_HITS_PAGE_MAX,
         TRANSCRIPT_SESSIONS_PAGE_DEFAULT, TRANSCRIPT_SESSIONS_PAGE_MAX,
@@ -90,7 +91,7 @@ fn page_size(requested: u32, default: usize, max: usize) -> usize {
 }
 
 /// An invalid request whose message names what is wrong with it.
-fn invalid_transcript_request(error: &impl std::fmt::Display) -> Status {
+fn invalid_request_described(error: &impl std::fmt::Display) -> Status {
     Status::with_details(
         Code::InvalidArgument,
         error.to_string(),
@@ -111,7 +112,7 @@ fn transcript_index_failed(error: &anyhow::Error) -> Status {
 }
 
 fn transcript_filter_status(error: &TranscriptFilterError) -> Status {
-    invalid_transcript_request(error)
+    invalid_request_described(error)
 }
 
 #[tonic::async_trait]
@@ -220,6 +221,8 @@ impl AgentService for AgentApi {
             .map(|token| decode_page_token(&token))
             .transpose()
             .map_err(|error| invalid_argument(error.field()))?;
+        let search = AgentThreadSearch::parse(request.query.as_deref().unwrap_or_default())
+            .map_err(|error| invalid_request_described(&error))?;
         let limit = match request.page_size {
             0 => AGENT_CLOSED_THREADS_PAGE_DEFAULT,
             size => usize::try_from(size)
@@ -229,7 +232,7 @@ impl AgentService for AgentApi {
         let page = self
             .state
             .agents
-            .closed_threads(after, limit)
+            .closed_threads(search, after, limit)
             .await
             .map_err(|error| {
                 logged_status(
@@ -365,7 +368,7 @@ impl AgentService for AgentApi {
         let request = request.into_inner();
         let transcripts = self.transcripts()?;
         let id = TranscriptSessionIdPrefix::try_new(request.session_id)
-            .map_err(|error| invalid_transcript_request(&error))?;
+            .map_err(|error| invalid_request_described(&error))?;
         let backlog = transcripts.catch_up().await;
         let detail = get_agent_transcript::execute(
             GetAgentTranscript {
@@ -398,16 +401,16 @@ impl AgentService for AgentApi {
 fn list_agent_transcripts_status(error: &ListAgentTranscriptsError) -> Status {
     match error {
         ListAgentTranscriptsError::Filter(error) => transcript_filter_status(error),
-        ListAgentTranscriptsError::PageToken(error) => invalid_transcript_request(error),
+        ListAgentTranscriptsError::PageToken(error) => invalid_request_described(error),
         ListAgentTranscriptsError::Unexpected(error) => transcript_index_failed(error),
     }
 }
 
 fn search_agent_transcripts_status(error: &SearchAgentTranscriptsError) -> Status {
     match error {
-        SearchAgentTranscriptsError::Query(error) => invalid_transcript_request(error),
+        SearchAgentTranscriptsError::Query(error) => invalid_request_described(error),
         SearchAgentTranscriptsError::Filter(error) => transcript_filter_status(error),
-        SearchAgentTranscriptsError::PageToken(error) => invalid_transcript_request(error),
+        SearchAgentTranscriptsError::PageToken(error) => invalid_request_described(error),
         SearchAgentTranscriptsError::Unexpected(error) => transcript_index_failed(error),
     }
 }
@@ -419,7 +422,7 @@ fn get_agent_transcript_status(error: &GetAgentTranscriptError) -> Status {
             error.to_string(),
             error_detail(ErrorReason::NotFound).encode_to_vec().into(),
         ),
-        GetAgentTranscriptError::Ambiguous { .. } => invalid_transcript_request(error),
+        GetAgentTranscriptError::Ambiguous { .. } => invalid_request_described(error),
         GetAgentTranscriptError::Unexpected(error) => transcript_index_failed(error),
     }
 }

@@ -3,7 +3,7 @@
 use mimux_models::agents::{
     AgentClosedThreadsCursor, AgentHostName, AgentStoreIncarnation, AgentSyncCursor,
     AgentSyncRevision, AgentThread, AgentThreadKey, AgentThreadOwnership, AgentThreadReview,
-    AgentTime,
+    AgentThreadSearch, AgentTime,
 };
 
 /// This database's host, its incarnation, and the last sync revision its own rows took.
@@ -103,11 +103,12 @@ pub trait AgentThreadReadStore<Read>: Send + Sync {
         read: &mut Read,
     ) -> anyhow::Result<Vec<StoredAgentThread>>;
 
-    /// The threads that count as closed at `now`, latest closed first, then by key, after
-    /// `after` in that order, at most `limit`.
+    /// The threads that count as closed at `now` and match `search`, latest closed first, then
+    /// by key, after `after` in that order, at most `limit`.
     async fn closed_threads(
         &self,
         now: AgentTime,
+        search: Option<&AgentThreadSearch>,
         after: Option<&AgentClosedThreadsCursor>,
         limit: usize,
         read: &mut Read,
