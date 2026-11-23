@@ -1,8 +1,11 @@
 use mermaid_text::{Direction, Edge, Graph, Node, NodeShape};
 use pwf_client::task::{TaskDag, TaskDagNode};
-use pwf_models::{settings::TaskStatusColors, task::TaskStatus};
+use pwf_models::settings::TaskStatusColors;
 
-use super::NodeFieldChoice;
+use super::{
+    NodeFieldChoice,
+    label::{DEPTH_LIMIT_LABEL, annotated_label, task_label},
+};
 use crate::task::render::render_domain_task_identifier;
 
 pub(super) fn render(
@@ -81,7 +84,7 @@ pub(super) fn prepare(task_dag: TaskDag, node_field: Option<NodeFieldChoice>) ->
                 annotated_label(id.into_string(), "unavailable"),
                 NodeShape::Rectangle,
             ),
-            TaskDagNode::DepthLimit => ("... [depth limit]".to_string(), NodeShape::Rectangle),
+            TaskDagNode::DepthLimit => (DEPTH_LIMIT_LABEL.to_string(), NodeShape::Rectangle),
         };
         graph
             .nodes
@@ -131,34 +134,6 @@ impl TaskDagColoring {
         }
         output
     }
-}
-
-fn task_label(
-    identifier: String,
-    status: TaskStatus,
-    title: &str,
-    node_field: Option<NodeFieldChoice>,
-) -> String {
-    match node_field {
-        None => identifier,
-        Some(NodeFieldChoice::Title) if title.is_empty() => identifier,
-        Some(NodeFieldChoice::Title) => {
-            let mut label = identifier;
-            label.reserve(1 + title.len());
-            label.push(' ');
-            label.push_str(title);
-            label
-        }
-        Some(NodeFieldChoice::Status) => annotated_label(identifier, status.as_str()),
-    }
-}
-
-fn annotated_label(mut label: String, annotation: &str) -> String {
-    label.reserve(3 + annotation.len());
-    label.push_str(" [");
-    label.push_str(annotation);
-    label.push(']');
-    label
 }
 
 fn node_key(node_index: impl std::fmt::Display) -> String {

@@ -1,13 +1,15 @@
-use clap::{Args, ValueEnum};
+use clap::{Args, FromArgMatches, Subcommand, ValueEnum};
 use pwf_client::{
     pb::{GetTaskDagRequest, TaskDagMode},
-    task::TaskClient,
+    task::{TaskClient, TaskDag},
 };
 use pwf_models::settings::TaskStatusColors;
 
 use super::{Identifier, StatusChoice};
 use crate::console::Console;
 
+mod artifact;
+mod label;
 mod output;
 
 pub(super) fn render(task_dag: pwf_client::task::TaskDag, color_on: bool) -> String {
@@ -50,8 +52,9 @@ enum NodeFieldChoice {
     Status,
 }
 
+/// Selects the graph query shared by the terminal graph and its artifacts.
 #[derive(Args, Debug)]
-pub struct Arguments {
+struct DagQueryArguments {
     #[command(flatten)]
     identifier: Identifier,
     /// Limit traversal to N dependency edges from the selected task.
@@ -68,26 +71,108 @@ pub struct Arguments {
     node_field: Option<NodeFieldChoice>,
 }
 
+impl DagQueryArguments {
+    fn request(&self) -> GetTaskDagRequest {
+        GetTaskDagRequest {
+            id: self.identifier.id().to_string(),
+            depth: self.depth,
+            status: self.status.filter() as i32,
+            mode: self.mode.wire_value() as i32,
+        }
+    }
+
+    const fn node_field(&self) -> Option<NodeFieldChoice> {
+        self.node_field
+    }
+
+    async fn fetch(&self, client: &TaskClient) -> anyhow::Result<TaskDag> {
+        client
+            .get_task_dag(self.request())
+            .await
+            .map_err(crate::rpc_error)
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum DagCommand {
+    /// Write the dependency graph as an Excalidraw scene
+    Artifact(artifact::Arguments),
+}
+
+/// Shows the terminal graph for a task, or runs a graph noun such as `artifact`.
+///
+/// The query arguments and the nouns share one command level, so `Args` and `FromArgMatches`
+/// are written by hand: a derived `Option<DagCommand>` beside a flattened [`Identifier`] would
+/// still parse the identifier when a noun is chosen and fail with "a task ID is required".
+#[derive(Debug)]
+pub struct Arguments {
+    choice: DagChoice,
+}
+
+#[derive(Debug)]
+enum DagChoice {
+    Graph(DagQueryArguments),
+    Noun(DagCommand),
+}
+
+impl Arguments {
+    fn configure(command: clap::Command) -> clap::Command {
+        command
+            .args_conflicts_with_subcommands(true)
+            .subcommand_negates_reqs(true)
+            .subcommand_required(false)
+            .disable_help_subcommand(true)
+    }
+}
+
+impl FromArgMatches for Arguments {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        let choice = if matches.subcommand().is_some() {
+            DagCommand::from_arg_matches(matches).map(DagChoice::Noun)
+        } else {
+            DagQueryArguments::from_arg_matches(matches).map(DagChoice::Graph)
+        }?;
+        Ok(Self { choice })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl Args for Arguments {
+    fn augment_args(command: clap::Command) -> clap::Command {
+        Self::configure(DagCommand::augment_subcommands(
+            DagQueryArguments::augment_args(command),
+        ))
+    }
+
+    fn augment_args_for_update(command: clap::Command) -> clap::Command {
+        Self::configure(DagCommand::augment_subcommands_for_update(
+            DagQueryArguments::augment_args_for_update(command),
+        ))
+    }
+}
+
 pub(super) async fn run(
     arguments: &Arguments,
     console: Console,
     task_status_colors: TaskStatusColors,
     client: &TaskClient,
 ) -> anyhow::Result<String> {
-    let id = arguments.identifier.id();
-    let graph = client
-        .get_task_dag(GetTaskDagRequest {
-            id: id.to_string(),
-            depth: arguments.depth,
-            status: arguments.status.filter() as i32,
-            mode: arguments.mode.wire_value() as i32,
-        })
-        .await
-        .map_err(crate::rpc_error)?;
-    Ok(output::render(
-        graph,
-        arguments.node_field,
-        task_status_colors,
-        console.color(),
-    ))
+    match &arguments.choice {
+        DagChoice::Graph(query) => {
+            let task_dag = query.fetch(client).await?;
+            Ok(output::render(
+                task_dag,
+                query.node_field(),
+                task_status_colors,
+                console.color(),
+            ))
+        }
+        DagChoice::Noun(DagCommand::Artifact(arguments)) => {
+            artifact::run(arguments, task_status_colors, client).await
+        }
+    }
 }

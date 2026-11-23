@@ -284,7 +284,7 @@ Unknown actions, invalid keys, and one key bound to two actions reject the file;
 - `pwf-client` owns authenticated transport for the settings operation.
 - `pwf-cli` decodes one snapshot and supplies scoped colors to task, project-list, and note-list renderers.
 
-Configured lifecycle colors apply to task identifiers and visible status labels in task lists, dependency graphs, and mutation confirmations.
+Configured lifecycle colors apply to task identifiers and visible status labels in task lists, dependency graphs, and mutation confirmations, and to the outlines and fills of task boxes in `pwf task dag artifact` scenes.
 Successful task mutations print one line: `<past-tense-verb> task: <id><separator><title>`, with ` :: ` as the default separator.
 Repeated activation or backlogging reports `Already active task: ...` or `Already backlogged task: ...`.
 The identifier uses the resulting status color; removal retains the deleted task's status color.

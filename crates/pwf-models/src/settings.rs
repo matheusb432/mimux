@@ -13,7 +13,7 @@ use crate::{
         Agent, AgentAccount, AgentAccountName, AgentExecutable, AgentModel, PushedPrompt,
         SessionEffort, SessionSnippetId, WorktreeSetupCommand,
     },
-    task::{PriorityTier, TaskListLimit, order::OrderSpec},
+    task::{PriorityTier, TaskListLimit, TaskStatus, order::OrderSpec},
 };
 
 /// Exact text between a task identifier and title, including surrounding spaces.
@@ -200,6 +200,16 @@ impl TaskStatusColors {
     #[must_use]
     pub const fn running(self) -> RgbColor {
         self.running
+    }
+
+    #[must_use]
+    pub const fn color_by_status(self, status: TaskStatus) -> RgbColor {
+        match status {
+            TaskStatus::Active => self.active,
+            TaskStatus::Done => self.done,
+            TaskStatus::Cancelled => self.cancelled,
+            TaskStatus::Backlog => self.backlog,
+        }
     }
 }
 
