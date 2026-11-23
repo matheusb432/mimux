@@ -11,6 +11,7 @@ pub(crate) mod agent_thread_row;
 pub(crate) mod agent_threads;
 pub(crate) mod agents_feed;
 mod api;
+pub(crate) mod closed_thread_search;
 mod harness_mark;
 pub(crate) mod resume_confirmation;
 pub(crate) mod thread_review;

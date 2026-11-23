@@ -34,13 +34,21 @@ pub(crate) fn DetailsZone(
 
 const CLOSED_OPEN: BrowserStorageKey<bool> = BrowserStorageKey::new("mimux.details.closed-open");
 
+/// The closed threads under a heading that opens them, with `search` above them; while
+/// `searching`, the rows are what it found rather than the newest.
 #[component]
-pub(crate) fn ClosedThreadList(count: Signal<usize>, children: ChildrenFn) -> impl IntoView {
+pub(crate) fn ClosedThreadList(
+    count: Signal<usize>,
+    searching: Signal<bool>,
+    search: ViewFn,
+    children: ChildrenFn,
+) -> impl IntoView {
     let i18n = use_i18n();
     let (open, set_open) = CLOSED_OPEN.use_value();
     let children = StoredValue::new(children);
+    let search = StoredValue::new(search);
     view! {
-        <Show when=move || { count.get() > 0 }>
+        <Show when=move || { count.get() > 0 || searching.get() }>
             <section class="details-closed">
                 <ListRow
                     on_click=Callback::new(move |()| set_open.update(bool::toggle))
@@ -53,15 +61,18 @@ pub(crate) fn ClosedThreadList(count: Signal<usize>, children: ChildrenFn) -> im
                         <LucideIcon icon=icondata::LuChevronDown size=18 />
                     </span>
                 </ListRow>
-                <Show when=move || open.get()>
-                    <p class="details-closed-note">
-                        {move || {
-                            t_string!(
-                                i18n, details.closed_limit, shown = AGENT_THREADS_CLOSED_SHOWN
-                            )
-                        }}
-                    </p>
-                    {children.with_value(|children| children())}
+                <Show when=move || {
+                    open.get()
+                }>
+                    {search.with_value(ViewFn::run)} <Show when=move || !searching.get()>
+                        <p class="details-closed-note">
+                            {move || {
+                                t_string!(
+                                    i18n, details.closed_limit, shown = AGENT_THREADS_CLOSED_SHOWN
+                                )
+                            }}
+                        </p>
+                    </Show> {children.with_value(|children| children())}
                 </Show>
             </section>
         </Show>

@@ -4,7 +4,7 @@ use mimux_models::{
     agents::{
         AgentActivity, AgentActivityRevision, AgentKey, AgentStatus, AgentTask, AgentThread,
         AgentThreadHistory, AgentThreadListing, AgentTime, AgentsSnapshot, HostedAgent,
-        thread_zones::{LocalReviews, ThreadZones, ZonedThread, turn_since},
+        thread_zones::{ClosedThread, LocalReviews, ThreadZones, ZonedThread, turn_since},
     },
     details::DetailsUrgency,
 };
@@ -76,6 +76,15 @@ impl ListedThread {
                     listing.thread.last_activity_at()
                 }),
         }
+    }
+
+    /// The row of a closed thread a search found, keyed as `history`'s rows are.
+    pub(crate) fn found_closed(
+        listing: &AgentThreadListing,
+        history: Option<&AgentThreadHistory>,
+    ) -> Option<Self> {
+        let closed = ClosedThread::found(listing, history)?;
+        Self::zoned(&closed.thread, ThreadZone::Closed { at: closed.at })
     }
 
     fn live(agent: HostedAgent<'_>, zone: ThreadZone) -> Self {

@@ -373,6 +373,13 @@ e2e-task-session:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin task_session_check
 
+# Check, in headless Chromium at phone size, that the Details screen's Closed list finds a closed thread older than the newest it lists, reopens it from its row, and says when nothing matches, writing screenshots under `.artifacts/closed-search-check/`.
+[group('quality')]
+e2e-closed-search:
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin closed_thread_search_check
+
 # Check, in headless Chromium at phone size, that a swipe scrolls a terminal's history by the same lines after the terminal loses rows as before.
 [group('quality')]
 e2e-terminal-scroll:

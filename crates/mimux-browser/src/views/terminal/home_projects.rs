@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
 use mimux_models::{
-    agents::{AgentElapsed, AgentTime},
+    agents::{AGENT_THREAD_SEARCH_CHARS_MAX, AgentElapsed, AgentTime},
     apps::{AppId, AppLink, items::AppItemId},
     details::DetailsUrgency,
 };
@@ -21,9 +21,11 @@ use super::{
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::ui::{
+        button::{Button, ButtonSize, ButtonVariant},
         icon_tile::{IconTile, IconTileSize, IconTileTone},
         lucide_icon::LucideIcon,
         status_state::{StatusState, StatusStateVariant},
+        text_input::{TextInput, TextInputType},
     },
     views::{
         agents::{
@@ -33,6 +35,9 @@ use crate::{
             agent_thread_row::{AgentThreadRow, ThreadReviewActions},
             agent_threads::{ListedThread, ThreadZone},
             agents_feed::{AgentsContext, AgentsFeed},
+            closed_thread_search::{
+                ClosedSearchResults, ClosedThreadSearch, use_closed_thread_search,
+            },
             thread_review::use_threads,
         },
         apps::api::list_apps::use_listed_apps,
@@ -143,7 +148,7 @@ pub(super) fn HomeProjectList() -> impl IntoView {
                 <DetailsGroupBlock key blocks tabs />
             </For>
         </div>
-        <ClosedThreads blocks />
+        <ClosedThreads blocks feed=home.agents_feed />
         <ReconnectingHosts feed=home.agents_feed />
         <AgentResumeDialog
             selected=home.resume_thread
@@ -442,9 +447,8 @@ fn ThreadListRow(
     move || {
         let thread = thread.get()?;
         let project_label = closed.then(|| {
-            projects.with(|projects| projects.as_ref().and_then(|result| result.as_ref().ok())
-                .and_then(|projects| crate::views::terminal::terminal_model::project_sessions::project_for_session(projects, &thread.agent().hosted().session()))
-                .map_or_else(|| t_string!(i18n, details.other).to_owned(), |project| project.display_name().to_string()))
+            closed_project_name(projects, &thread)
+                .unwrap_or_else(|| t_string!(i18n, details.other).to_owned())
         });
         Some(view! {
             <AgentThreadRow
@@ -458,8 +462,28 @@ fn ThreadListRow(
     }
 }
 
+/// The name of the project whose session grammar owns a closed thread's session.
+fn closed_project_name(
+    projects: crate::views::projects::api::query::ProjectCatalog,
+    thread: &ListedThread,
+) -> Option<String> {
+    projects.with(|projects| {
+        projects
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|projects| {
+                crate::views::terminal::terminal_model::project_sessions::project_for_session(
+                    projects,
+                    &thread.agent().hosted().session(),
+                )
+            })
+            .map(|project| project.display_name().to_string())
+    })
+}
+
 #[component]
-fn ClosedThreads(blocks: DetailsBlocks) -> impl IntoView {
+fn ClosedThreads(blocks: DetailsBlocks, feed: ReadSignal<AgentsFeed>) -> impl IntoView {
+    let search = use_closed_thread_search();
     let keys = Memo::new(move |_| {
         blocks.threads.with(|threads| {
             threads
@@ -469,12 +493,154 @@ fn ClosedThreads(blocks: DetailsBlocks) -> impl IntoView {
                 .collect::<Vec<_>>()
         })
     });
+    let searching = Memo::new(move |_| {
+        search
+            .results
+            .with(|results| *results != ClosedSearchResults::Idle)
+    });
+    // What the search found, except threads reopened since, which their zone now shows.
+    let found = Memo::new(move |_| {
+        search.results.with(|results| {
+            let ClosedSearchResults::Found { listings, .. } = results else {
+                return Vec::new();
+            };
+            feed.with(|feed| {
+                let history = match feed {
+                    AgentsFeed::Known { history, .. } => history.as_ref(),
+                    _ => None,
+                };
+                blocks.threads.with(|threads| {
+                    listings
+                        .iter()
+                        .filter_map(|listing| ListedThread::found_closed(listing, history))
+                        .filter(|found| {
+                            !threads.iter().any(|thread| {
+                                thread.key() == found.key()
+                                    && !matches!(thread.zone(), ThreadZone::Closed { .. })
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+        })
+    });
     view! {
-        <ClosedThreadList count=Signal::derive(move || keys.with(Vec::len))>
-            <For each=move || keys.get() key=Clone::clone let:key>
-                <ThreadListRow key blocks closed=true />
-            </For>
+        <ClosedThreadList
+            count=Signal::derive(move || {
+                if searching.get() { found.with(Vec::len) } else { keys.with(Vec::len) }
+            })
+            searching=searching.into()
+            search=ViewFn::from(move || view! { <ClosedSearchField search /> })
+        >
+            <Show
+                when=move || !searching.get()
+                fallback=move || view! { <FoundClosedThreads search found blocks /> }
+            >
+                <For each=move || keys.get() key=Clone::clone let:key>
+                    <ThreadListRow key blocks closed=true />
+                </For>
+            </Show>
         </ClosedThreadList>
+    }
+}
+
+#[component]
+fn ClosedSearchField(search: ClosedThreadSearch) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <div class="details-closed-search">
+            <TextInput
+                value=search.query
+                on_input=Callback::new(move |value| search.query.set(value))
+                placeholder=t_string!(i18n, details.closed_search).to_owned()
+                aria_label=t_string!(i18n, details.closed_search).to_owned()
+                input_type=TextInputType::Search
+                max_length=AGENT_THREAD_SEARCH_CHARS_MAX
+                test_id="details-closed-search"
+                leading=Box::new(|| {
+                    view! { <LucideIcon icon=icondata::LuSearch size=18 /> }.into_any()
+                })
+            />
+        </div>
+    }
+}
+
+/// The closed threads the search found, and what the search says beside them.
+#[component]
+fn FoundClosedThreads(
+    search: ClosedThreadSearch,
+    found: Memo<Vec<ListedThread>>,
+    blocks: DetailsBlocks,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let projects = use_list_projects();
+    let status = move || {
+        search.results.with(|results| match results {
+            ClosedSearchResults::Searching => {
+                Some(t_string!(i18n, details.closed_search_running).to_owned())
+            }
+            ClosedSearchResults::Found { .. } if found.with(Vec::is_empty) => {
+                Some(t_string!(i18n, details.closed_search_none).to_owned())
+            }
+            ClosedSearchResults::Idle | ClosedSearchResults::Found { .. } => None,
+            ClosedSearchResults::Failed(message) => Some(message.clone()),
+        })
+    };
+    let more = Signal::derive(move || {
+        search.results.with(|results| match results {
+            ClosedSearchResults::Found {
+                next_page_token: Some(_),
+                loading_more,
+                ..
+            } => Some(*loading_more),
+            _ => None,
+        })
+    });
+    view! {
+        {move || {
+            status()
+                .map(|status| {
+                    view! {
+                        <p class="details-closed-note" role="status">
+                            {status}
+                        </p>
+                    }
+                })
+        }}
+        <For each=move || found.get() key=ListedThread::key let:thread>
+            {
+                let project_label = Some(
+                    closed_project_name(projects, &thread)
+                        .unwrap_or_else(|| t_string!(i18n, details.other).to_owned()),
+                );
+                view! {
+                    <AgentThreadRow
+                        thread
+                        rows=blocks.agents
+                        review=blocks.review
+                        on_resume=blocks.resume
+                        project_label
+                    />
+                }
+            }
+        </For>
+        {move || {
+            more.get()
+                .map(|loading| {
+                    view! {
+                        <div class="details-closed-more">
+                            <Button
+                                variant=ButtonVariant::Ghost
+                                size=ButtonSize::Compact
+                                loading=loading
+                                on_click=search.more
+                            >
+                                {t_string!(i18n, details.closed_search_more)}
+                            </Button>
+                        </div>
+                    }
+                })
+        }}
     }
 }
 

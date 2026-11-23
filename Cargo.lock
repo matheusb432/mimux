@@ -6830,6 +6830,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
+ "mimux-application",
  "mimux-benchmarks",
  "mimux-client",
  "mimux-infra",

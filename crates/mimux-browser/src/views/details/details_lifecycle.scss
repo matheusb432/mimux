@@ -23,6 +23,16 @@
     @include ui.type(caption);
   }
 
+  .details-closed-search {
+    margin: 0 ui.space(3) ui.space(2);
+  }
+
+  .details-closed-more {
+    display: flex;
+    justify-content: center;
+    margin: ui.space(2) ui.space(3) ui.space(3);
+  }
+
   .details-closed-note {
     margin: 0 ui.space(3) ui.space(3);
     color: var(--faint);

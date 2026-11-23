@@ -47,7 +47,9 @@ impl LocalReviews {
         self.reviews.push((thread, review));
     }
 
-    fn get(&self, thread: &AgentThreadKey) -> Option<LocalReview> {
+    /// The review this client wrote of `thread`, until the server's listing settles it.
+    #[must_use]
+    pub fn get(&self, thread: &AgentThreadKey) -> Option<LocalReview> {
         self.reviews
             .iter()
             .find(|(held, _)| held == thread)
@@ -114,6 +116,27 @@ pub enum ZonedThread<'a> {
 pub struct ClosedThread<'a> {
     pub thread: ZonedThread<'a>,
     pub at: AgentTime,
+}
+
+impl<'a> ClosedThread<'a> {
+    /// The row of a closed thread a search found, keyed as the zones key `history`'s listings;
+    /// `None` for a listing that is not closed or names no session.
+    #[must_use]
+    pub fn found(
+        listing: &'a AgentThreadListing,
+        history: Option<&AgentThreadHistory>,
+    ) -> Option<Self> {
+        let AgentThreadReviewState::Closed { at } = listing.state else {
+            return None;
+        };
+        listing.thread.session.as_ref()?;
+        let local_host = history.and_then(|history| history.hosts.first().map(|host| &host.host));
+        let key = listing_key(listing, local_host)?;
+        Some(Self {
+            thread: ZonedThread::Listed { listing, key },
+            at,
+        })
+    }
 }
 
 /// Every thread a client shows, by zone.
@@ -461,6 +484,38 @@ mod tests {
         };
         let zones = ThreadZones::new(&snapshot, Some(&history), &LocalReviews::default());
         assert_eq!(names(&zones.to_review), ["unprompted"]);
+    }
+
+    #[test]
+    fn a_found_closed_listing_keys_like_the_history_and_skips_open_or_unnamed_threads() {
+        let history = history();
+        let closed = AgentThreadReviewState::Closed { at: at(40) };
+        let local = listing("local", "fixture-local", closed);
+        let found = ClosedThread::found(&local, Some(&history)).unwrap();
+        assert_eq!(found.at, at(40));
+        assert!(matches!(
+            found.thread,
+            ZonedThread::Listed {
+                key: AgentKey { host: None, .. },
+                ..
+            }
+        ));
+        let remote = listing("remote", "fixture-remote", closed);
+        let found = ClosedThread::found(&remote, Some(&history)).unwrap();
+        assert!(matches!(
+            found.thread,
+            ZonedThread::Listed { key: AgentKey { host: Some(host), .. }, .. }
+                if host.as_ref() == "fixture-remote"
+        ));
+        let open = listing(
+            "open",
+            "fixture-local",
+            AgentThreadReviewState::AwaitingReview,
+        );
+        assert!(ClosedThread::found(&open, Some(&history)).is_none());
+        let mut unnamed = listing("unnamed", "fixture-local", closed);
+        unnamed.thread.session = None;
+        assert!(ClosedThread::found(&unnamed, Some(&history)).is_none());
     }
 
     #[test]
