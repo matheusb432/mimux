@@ -49,7 +49,8 @@ pub struct ServerOptions {
     pub profile: Option<ProfileSeed>,
     /// The `config.toml` the server reads through `MIMUX_CONFIG`, such as its `[[apps]]`.
     pub config: Option<String>,
-    /// Variables the server gets after the harness's own, such as a private runtime directory.
+    /// Variables the server gets after the harness's own, such as a multiplexer fixture's runtime
+    /// directory in place of the harness's private one.
     pub environment: Vec<(String, std::ffi::OsString)>,
 }
 
@@ -387,6 +388,21 @@ pub fn built_app_missing_reason() -> Option<String> {
     None
 }
 
+/// A runtime directory inside `data_home`, so the server's local socket and anything else it
+/// keeps there stay away from the live session's `XDG_RUNTIME_DIR`; fixtures that run their own
+/// multiplexer pass theirs through `ServerOptions::environment`, which applies after it.
+fn private_runtime_directory(data_home: &Path) -> Result<PathBuf> {
+    let runtime = data_home.join("runtime");
+    std::fs::create_dir_all(&runtime).context("creating the server's runtime directory")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700))
+            .context("keeping the server's runtime directory private")?;
+    }
+    Ok(runtime)
+}
+
 /// Chooses an available loopback TCP port.
 ///
 /// # Errors
@@ -436,6 +452,10 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
         .args(["--interface", "127.0.0.1", "--port", &port.to_string()])
         .env("XDG_DATA_HOME", data_home.path())
         .env("XDG_STATE_HOME", data_home.path())
+        .env(
+            "XDG_RUNTIME_DIR",
+            private_runtime_directory(data_home.path())?,
+        )
         .env("XDG_CONFIG_HOME", autostart.config_home())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
