@@ -67,6 +67,7 @@ pub(super) async fn gather(
         std::iter::once(&first_task)
             .chain(&other_tasks)
             .map(|task| &task.record),
+        task_ids,
         store,
         project_store,
     )
@@ -132,6 +133,7 @@ fn read_launchable_task(
 /// task's blockers in order.
 async fn blocker_warnings(
     records: impl Iterator<Item = &TaskRecord> + Clone,
+    task_ids: &SessionTaskIds,
     store: &impl TaskVault,
     project_store: &impl ProjectStore,
 ) -> Vec<SessionWarning> {
@@ -149,12 +151,13 @@ async fn blocker_warnings(
         get_projects::execute(&project_ids, project_store).await
     };
     records
-        .flat_map(|record| record_blocker_warnings(record, &projects, store))
+        .flat_map(|record| record_blocker_warnings(record, task_ids, &projects, store))
         .collect()
 }
 
 fn record_blocker_warnings(
     record: &TaskRecord,
+    task_ids: &SessionTaskIds,
     projects: &Result<Vec<Project>, GetProjectError>,
     store: &impl TaskVault,
 ) -> Vec<SessionWarning> {
@@ -184,9 +187,19 @@ fn record_blocker_warnings(
             })
             .collect(),
     };
+    blocker_status_warnings(statuses, task_ids)
+}
+
+/// Warns for unresolved blockers outside the session: a blocker among the session's own tasks is
+/// work the session itself does.
+fn blocker_status_warnings(
+    statuses: Vec<BlockedByStatus>,
+    task_ids: &SessionTaskIds,
+) -> Vec<SessionWarning> {
     statuses
         .into_iter()
         .filter(|status| status.resolution.is_warning())
+        .filter(|status| !task_ids.iter().any(|task_id| *task_id == status.id))
         .map(SessionWarning::BlockedBy)
         .collect()
 }
@@ -319,9 +332,38 @@ mod tests {
     #[cfg(unix)]
     use std::{ffi::OsString, os::unix::ffi::OsStringExt};
 
-    use pwf_models::project::{HomeDirectory, ProjectId, ProjectSourceValue};
+    use pwf_models::{
+        project::{HomeDirectory, ProjectId, ProjectSourceValue},
+        session::SessionTaskIds,
+        task::{TaskId, TaskStatus},
+    };
+    use pwf_wire::task::{BlockedByResolution, BlockedByStatus, session::SessionWarning};
 
-    use super::{PrepareSessionError, SessionProjectPathError, resolve_project_path};
+    use super::{
+        PrepareSessionError, SessionProjectPathError, blocker_status_warnings, resolve_project_path,
+    };
+
+    fn active_blocker(id: &str) -> BlockedByStatus {
+        BlockedByStatus {
+            id: TaskId::try_new(id).unwrap(),
+            title: None,
+            resolution: BlockedByResolution::Found(TaskStatus::Active),
+        }
+    }
+
+    #[test]
+    fn blocker_warnings_skip_blockers_the_session_carries_and_keep_outside_ones() {
+        let task_ids = SessionTaskIds::try_new(
+            ["MUX-0559", "MUX-0562"].map(|id| TaskId::try_new(id).unwrap()),
+        )
+        .unwrap();
+        let outside = active_blocker("MUX-0001");
+
+        let warnings =
+            blocker_status_warnings(vec![active_blocker("MUX-0562"), outside.clone()], &task_ids);
+
+        assert_eq!(warnings, [SessionWarning::BlockedBy(outside)]);
+    }
 
     #[cfg(unix)]
     #[test]

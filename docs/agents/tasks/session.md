@@ -100,7 +100,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 - Blocker inspection is informative and never changes launch eligibility.
   Warn for direct active, backlogged, or cancelled blockers, missing references, malformed metadata, and unavailable reads.
   Missing references are not blockers.
-  Omit done blockers from session warnings because they are satisfied lineage.
+  Omit done blockers from session warnings because they are satisfied lineage, and blockers among the session's own tasks because the session works on them.
   Do not traverse transitive blockers or inject computed status into the task body.
 - Convert CLI values into bounded `SessionTaskIds` before constructing the generated `SessionRequest`, and validate them again into `PlanSession` on the server; keep the collection typed through planning and dispatch.
   Session protobuf messages carry repeated task IDs directly.
