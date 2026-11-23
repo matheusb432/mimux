@@ -199,6 +199,11 @@ Active IDs default to cornflower blue, done IDs to lime green, cancelled IDs to 
 `--mode` accepts `blocked-by`, `blocks`, or `full` and defaults to `blocked-by`; `--status` accepts one task status or `all` and defaults to `all`; `--depth N` accepts values of at least one and is unbounded when omitted.
 Missing and unavailable references are rendered as graph nodes instead of duplicated on stderr.
 
+`pwf task dag artifact ID` sends the same request with the same query flags and prints an Excalidraw scene (`.excalidraw` JSON) of the graph, laid out left to right with blockers on the left; `-o PATH` writes the scene to `PATH` instead, replacing an existing file, and prints the path.
+The query flags follow the noun: `pwf task dag --mode full artifact ID` reads `artifact` as a task ID and fails.
+The same graph and settings give byte-identical output, whatever order the server returns nodes and edges in, and `NO_COLOR` or `--color` do not change it.
+Task boxes take their status color as the outline and a light tint of it as the fill, the root box is rounded, and missing, unavailable, and depth-limit boxes are dashed and uncolored; [`scene.rs`](../../../crates/pwf-cli/src/task/dag/artifact/scene.rs) owns the sizes and colors, and [`layout.rs`](../../../crates/pwf-cli/src/task/dag/artifact/layout.rs) the placement.
+
 ## Task listing
 
 Short task lists left-align identifiers in a nine-character column before the configured title separator.

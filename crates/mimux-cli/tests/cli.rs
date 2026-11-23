@@ -670,6 +670,27 @@ fn server_status_reports_stopped_as_structured_nonzero_state() -> TestResult {
 }
 
 #[test]
+fn agents_quiet_fails_while_no_server_answers() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+
+    let output = fixture.run(&[
+        "--port",
+        &port.to_string(),
+        "agents",
+        "quiet",
+        "--minutes",
+        "60",
+    ])?;
+
+    assert_eq!(output.status.code(), Some(5), "stderr: {}", stderr(&output));
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    Ok(())
+}
+
+#[test]
 fn server_status_rejects_a_foreign_loopback_listener() -> TestResult {
     let fixture = CliFixture::new()?;
     let listener = TcpListener::bind("127.0.0.1:0")?;

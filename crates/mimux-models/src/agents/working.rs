@@ -1,6 +1,6 @@
-use std::{fmt, num::NonZeroUsize};
+use std::{fmt, num::NonZeroUsize, time::Duration};
 
-use super::AgentStatuses;
+use super::{AgentStatuses, AgentTime};
 
 /// How many of a machine's agents are working, when any are.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -33,6 +33,51 @@ impl fmt::Display for AgentsWorking {
         match self.0.get() {
             1 => formatter.write_str("1 agent working"),
             count => write!(formatter, "{count} agents working"),
+        }
+    }
+}
+
+/// Whether a machine's agents work, or else when the last of them was active, so an idle machine
+/// can wait until they have rested for a while before it sleeps.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentsActivity {
+    Working(AgentsWorking),
+    /// No agent works. `last_active_at` is the latest moment an agent's activity changed or, for
+    /// a silent one, it last reported; absent when the machine has no agent.
+    Resting {
+        last_active_at: Option<AgentTime>,
+    },
+}
+
+impl AgentsActivity {
+    #[must_use]
+    pub fn from_statuses(agents: &AgentStatuses) -> Self {
+        if let Some(working) = AgentsWorking::from_statuses(agents) {
+            return Self::Working(working);
+        }
+        let last_active_at = agents
+            .as_slice()
+            .iter()
+            .map(|agent| {
+                agent
+                    .silent_since
+                    .map_or(agent.activity_changed_at, |since| {
+                        since.max(agent.activity_changed_at)
+                    })
+            })
+            .max();
+        Self::Resting { last_active_at }
+    }
+
+    /// Whether no agent has been active within `rest` before `now`; an activity later than
+    /// `now`, as a clock set back leaves, counts as recent.
+    #[must_use]
+    pub fn rested_for(self, rest: Duration, now: AgentTime) -> bool {
+        match self {
+            Self::Working(_) => false,
+            Self::Resting { last_active_at } => {
+                last_active_at.is_none_or(|at| at.saturating_add(rest) <= now)
+            }
         }
     }
 }
@@ -101,6 +146,45 @@ mod tests {
             working(vec![status("turn", AgentActivity::Working)]),
             Some("1 agent working".to_owned())
         );
+    }
+
+    fn at_minute(minute: i64) -> AgentTime {
+        AgentTime::from_unix_micros(minute * 60_000_000)
+    }
+
+    fn activity(agents: Vec<AgentStatus>) -> AgentsActivity {
+        AgentsActivity::from_statuses(&AgentStatuses::try_new(agents).unwrap())
+    }
+
+    #[test]
+    fn a_working_agent_never_counts_as_rested() {
+        let activity = activity(vec![status("turn", AgentActivity::Working)]);
+        assert!(!activity.rested_for(Duration::from_mins(60), at_minute(10_000)));
+    }
+
+    #[test]
+    fn rest_counts_from_the_latest_activity_change_or_silent_report() {
+        let mut done = status("done", AgentActivity::Done(None));
+        done.activity_changed_at = at_minute(30);
+        let mut silent = status("silent", AgentActivity::Working);
+        silent.activity_changed_at = at_minute(10);
+        silent.silent_since = Some(at_minute(40));
+        let activity = activity(vec![done, silent]);
+
+        assert_eq!(
+            activity,
+            AgentsActivity::Resting {
+                last_active_at: Some(at_minute(40))
+            }
+        );
+        assert!(!activity.rested_for(Duration::from_mins(60), at_minute(99)));
+        assert!(activity.rested_for(Duration::from_mins(60), at_minute(100)));
+        assert!(!activity.rested_for(Duration::from_mins(60), at_minute(20)));
+    }
+
+    #[test]
+    fn a_machine_without_agents_has_rested() {
+        assert!(activity(Vec::new()).rested_for(Duration::from_mins(60), at_minute(0)));
     }
 
     #[test]

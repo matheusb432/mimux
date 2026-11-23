@@ -4,6 +4,7 @@
 mod claude_session;
 mod codex_client;
 mod install;
+mod quiet;
 mod spool;
 mod threads;
 mod transcripts;
@@ -105,6 +106,14 @@ enum AgentsCommand {
     /// first, 5 when the server cannot be reached or ends the agent stream, as a server restart
     /// does, and 6 when this machine runs no session of one of the names.
     Wait(wait::WaitArguments),
+    /// Tell whether no agent of this machine has been active for the given minutes, and print
+    /// how many work and when the last was active as JSON.
+    ///
+    /// An agent is active while it works, when its activity last changed, and, once silent, when
+    /// it last reported. Exits 0 when none has been active for the minutes, 3 when one works or
+    /// was active since, and 5 when the server cannot be reached or does not send the agents in
+    /// time, so a caller that acts only on 0 waits whenever Mimux cannot tell.
+    Quiet(quiet::QuietArguments),
     /// Answer a waiting or failed agent on this machine, at the activity revision it was chosen
     /// for, as another host's Mimux relays an answer here. A refusal names its reason on stdout,
     /// as `ErrorReason`'s Protobuf name, for that host to report.
@@ -201,6 +210,7 @@ pub(crate) async fn run(
         AgentsCommand::History(arguments) => threads::history(port, arguments).await,
         AgentsCommand::Transcripts(arguments) => transcripts::run(port, arguments).await,
         AgentsCommand::Wait(arguments) => wait::wait(port, arguments).await,
+        AgentsCommand::Quiet(arguments) => quiet::quiet(port, arguments).await,
         AgentsCommand::Install { home } => {
             let installed = install::install(&install::settings_path(home)?)?;
             Ok(Outcome {

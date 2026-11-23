@@ -107,7 +107,7 @@ impl Fixture {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("PWF_DATABASE_PATH", self.path("projects.sqlite3"))
-            .env("PWF_RUNTIME_DIR", self.path("runtime"))
+            .env("MIMUX_RUNTIME_DIR", self.path("runtime"))
             .env("HOME", self.path("home"))
             .env("USERPROFILE", self.path("home"))
             .env("XDG_CONFIG_HOME", self.path("home/.config"))

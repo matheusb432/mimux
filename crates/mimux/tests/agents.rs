@@ -1,5 +1,5 @@
-//! `mimux agents wait` against an isolated server, whose agents report as Claude Code hooks in
-//! private tmux panes would.
+//! `mimux agents wait` and `mimux agents quiet` against an isolated server, whose agents report as
+//! Claude Code hooks in private tmux panes would.
 
 use std::{process::Output, thread, time::Duration};
 
@@ -13,6 +13,7 @@ const STEP_WAIT_MAX: Duration = Duration::from_secs(15);
 const WAIT_STARTED_DELAY: Duration = Duration::from_millis(500);
 const TIMEOUT_EXIT_CODE: i32 = 3;
 const NOT_FOUND_EXIT_CODE: i32 = 6;
+const NOT_QUIET_EXIT_CODE: i32 = 3;
 
 /// The agent of `conversation` in a new session named `session`, reported the way its Claude
 /// Code hooks would.
@@ -228,5 +229,42 @@ fn seen_agents_keep_the_wait_until_another_settles_or_they_change() -> TestResul
     )?;
     assert_eq!(work_again["outcome"], "settled");
     assert_ne!(token(session_agent(&work_again, "work")?)?, work_done);
+    Ok(())
+}
+
+/// Runs `mimux agents quiet --minutes 1` to its end.
+fn quiet(fixture: &Fixture, tmux: &TmuxServer) -> TestResult<Output> {
+    fixture.mimux(tmux.server.port, &["agents", "quiet", "--minutes", "1"])
+}
+
+/// Waits until `mimux agents quiet` counts `working` agents working, and returns its output.
+fn quiet_counting(fixture: &Fixture, tmux: &TmuxServer, working: u64) -> TestResult<Output> {
+    eventually(STEP_WAIT_MAX, || {
+        let output = quiet(fixture, tmux)?;
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        Ok((report["agents_working"] == working).then_some(output))
+    })
+}
+
+#[test]
+fn quiet_holds_while_an_agent_works_and_until_its_rest_passes() -> TestResult {
+    let fixture = Fixture::new()?;
+    let Some(tmux) = fixture.start_tmux_server()? else {
+        return Ok(());
+    };
+
+    let without_agents = report(&quiet(&fixture, &tmux)?, 0)?;
+    assert_eq!(without_agents["schema_version"], 1);
+    assert_eq!(without_agents["quiet"], true);
+    assert_eq!(without_agents["last_active_at"], Value::Null);
+
+    let agent = Agent::start(&fixture, &tmux, "work", "c-quiet")?;
+    let working = report(&quiet_counting(&fixture, &tmux, 1)?, NOT_QUIET_EXIT_CODE)?;
+    assert_eq!(working["quiet"], false);
+
+    agent.report("Stop")?;
+    let resting = report(&quiet_counting(&fixture, &tmux, 0)?, NOT_QUIET_EXIT_CODE)?;
+    assert_eq!(resting["quiet"], false);
+    assert!(resting["last_active_at"].is_string(), "{resting}");
     Ok(())
 }

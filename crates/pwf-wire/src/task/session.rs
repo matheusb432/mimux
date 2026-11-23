@@ -171,7 +171,6 @@ pub struct PreparedSessionDispatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionDispatchPreflight {
     pub resolved_agent: ResolvedAgent,
-    pub task_ids: SessionTaskIds,
     pub worktree: Option<PlannedWorktree>,
     pub confirmation: DispatchConfirmation,
     pub warnings: Vec<SessionWarning>,
@@ -209,13 +208,20 @@ pub enum DispatchedSession {
 /// Contains what only the confirmation shows; the preflight supplies the rest of its context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchConfirmation {
-    /// Heading of the first task.
-    pub title: TaskHeading,
+    /// Every task of the session in its order.
+    pub tasks: Vec<SessionTaskHeading>,
     /// Creation date of the first task.
     pub created: Option<AppDate>,
     /// Whether the user pushed a prompt; selected snippets are listed separately.
     pub has_pushed_prompt: bool,
     pub snippets: Vec<SessionSnippetSummary>,
+}
+
+/// A task of the session with the heading the confirmation shows beside its ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTaskHeading {
+    pub id: TaskId,
+    pub heading: TaskHeading,
 }
 
 /// A selected snippet with the text it adds or, for built-ins, the action it takes.

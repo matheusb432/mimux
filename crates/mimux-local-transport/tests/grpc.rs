@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use pwf_local_transport::{LocalEndpoint, LocalListener};
+use mimux_local_transport::{LocalEndpoint, LocalListener};
 use tonic_health::pb::{HealthCheckRequest, health_client::HealthClient};
 
 #[tokio::test]

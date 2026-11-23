@@ -159,12 +159,12 @@ mod tests {
     #[test]
     fn configured_socket_and_box_name_are_validated() {
         let config =
-            parse("socket_path = \"/run/user/1000/remote/pwf.sock\"\nbox_name = \"laptop\"\n")
+            parse("socket_path = \"/run/user/1000/remote/mimux.sock\"\nbox_name = \"laptop\"\n")
                 .unwrap();
 
         assert_eq!(
             config.socket_path.as_deref(),
-            Some(Path::new("/run/user/1000/remote/pwf.sock"))
+            Some(Path::new("/run/user/1000/remote/mimux.sock"))
         );
         assert_eq!(config.box_name.unwrap().as_ref(), "laptop");
         for (source, key) in [

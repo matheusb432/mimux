@@ -177,6 +177,15 @@ fn AuthenticatedAppShell() -> impl IntoView {
     provide_terminal_navigation();
     workspace_resume::provide_workspace_resume();
     let location = use_location();
+    let shown_app_location = location.clone();
+    let shown_app = Memo::new(move |_| {
+        if workspace.target.get().is_some() {
+            return workspace.section.get().app().cloned();
+        }
+        crate::views::apps::app_screen_view::screen_app(&shown_app_location.pathname.get())
+    });
+    expect_context::<crate::views::details::app_items_feed::AppItemsContext>()
+        .follow_shown_app(shown_app);
     let route_location = location.clone();
     let workspace_route = Memo::new(move |_| {
         route_location.pathname.get() == application_router::AppRoute::TerminalSession.path()

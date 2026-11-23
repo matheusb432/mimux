@@ -50,7 +50,6 @@ pub async fn execute(
     } = prepare_session::execute(command, store, project_store, home, clients).await?;
     let preflight = SessionDispatchPreflight {
         resolved_agent: plan.launch.resolved_agent.clone(),
-        task_ids: plan.launch.task_ids.clone(),
         worktree: plan.worktree.clone(),
         confirmation: details,
         warnings,

@@ -1,6 +1,9 @@
 //! Shared summaries, labeled fields, and confirmation presentation.
 
-use std::fmt::{self, Write as _};
+use std::{
+    borrow::Cow,
+    fmt::{self, Write as _},
+};
 
 use anstyle::{AnsiColor, Color};
 use dialoguer::{
@@ -77,7 +80,13 @@ pub(crate) fn render_fields(fields: &[Field], color: bool, columns: Option<usize
             field.label,
             " ".repeat(label_width - measure_text_width(field.label))
         );
-        let lines = field_lines(&field.value, width);
+        let lines = match field.overflow {
+            FieldOverflow::Wrap => field_lines(&field.value, width)
+                .into_iter()
+                .map(Cow::Borrowed)
+                .collect(),
+            FieldOverflow::Cut => vec![cut_line(&field.value, width)],
+        };
         for (index, line) in lines.into_iter().enumerate() {
             if !output.is_empty() {
                 output.push('\n');
@@ -94,6 +103,25 @@ pub(crate) fn render_fields(fields: &[Field], color: bool, columns: Option<usize
         }
     }
     output
+}
+
+fn cut_line(value: &str, width: Option<usize>) -> Cow<'_, str> {
+    let Some(width) = width.filter(|&width| measure_text_width(value) > width) else {
+        return Cow::Borrowed(value);
+    };
+    let mut line = String::new();
+    let mut line_width = 0;
+    for character in value.chars() {
+        let mut buffer = [0; 4];
+        let character_width = measure_text_width(character.encode_utf8(&mut buffer));
+        if line_width + character_width + 1 > width {
+            break;
+        }
+        line.push(character);
+        line_width += character_width;
+    }
+    line.push('…');
+    Cow::Owned(line)
 }
 
 fn field_lines(value: &str, width: Option<usize>) -> Vec<&str> {
@@ -152,14 +180,37 @@ impl ConfirmationTone {
 pub(crate) struct Field {
     label: &'static str,
     value: String,
+    overflow: FieldOverflow,
+}
+
+/// What a value wider than the terminal does.
+#[derive(Clone, Copy)]
+enum FieldOverflow {
+    Wrap,
+    /// Keeps one line, ending in `…` where it is cut.
+    Cut,
 }
 
 impl Field {
     pub(crate) fn new(label: &'static str, value: impl fmt::Display) -> Self {
+        Self::with_overflow(label, value, FieldOverflow::Wrap)
+    }
+
+    /// A field whose value stays on one line, cut to the terminal's width.
+    pub(crate) fn single_line(label: &'static str, value: impl fmt::Display) -> Self {
+        Self::with_overflow(label, value, FieldOverflow::Cut)
+    }
+
+    fn with_overflow(
+        label: &'static str,
+        value: impl fmt::Display,
+        overflow: FieldOverflow,
+    ) -> Self {
         let value = value.to_string();
         Self {
             label,
             value: flatten(&value),
+            overflow,
         }
     }
 }
@@ -454,6 +505,27 @@ mod tests {
             "  Path  /abcde\n        fghijk\n  Tags  日本語\n        界"
         );
         assert!(output.lines().all(|line| measure_text_width(line) <= 14));
+    }
+
+    #[test]
+    fn single_line_fields_end_in_an_ellipsis_where_the_terminal_cuts_them() {
+        let fields = [
+            Field::single_line("Task", "FOO-1  日本語界"),
+            Field::single_line("", "FOO-2  a"),
+        ];
+
+        let output = render_fields(&fields, false, Some(16));
+
+        assert_eq!(
+            output,
+            "  Task  FOO-1  …
+        FOO-2  a"
+        );
+        assert_eq!(
+            render_fields(&fields, false, None),
+            "  Task  FOO-1  日本語界
+        FOO-2  a"
+        );
     }
 
     #[test]

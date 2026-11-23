@@ -29,7 +29,7 @@ Push delivery covers this machine's sessions.
 [Push targets](../../../crates/mimux-application/src/push_notifications/list_push_targets.rs) require a registered device subscription and exclude paused projects.
 Project settings can follow the device, enable, or disable delivery; the monitor reloads targets after committed project and subscription changes, including with no connected client.
 [The push gate](../../../crates/mimux-server/src/terminal_activity/push_gate.rs) admits one push per session per unviewed stretch; viewing from any client clears outstanding attention and suppresses delivery.
-[Delivery](../../../crates/mimux-application/src/push_notifications/send_attention_push.rs) and [the adapter](../../../crates/mimux-infra/src/web_push.rs) use the server's VAPID key and forget dead subscriptions on 404 or 410.
+[Delivery](../../../crates/mimux-application/src/push_notifications.rs) and [the adapter](../../../crates/mimux-infra/src/web_push.rs) use the server's VAPID key and forget dead subscriptions on 404 or 410; apps' items push through the same delivery, as [Apps](../apps.md#item-pushes) describes.
 Push payloads carry project/session identity and attention text; browser activity frames carry versions only.
 [Device registration](../../../crates/mimux-browser/src/views/settings/push_device.rs) and [the service worker](../../../crates/mimux-browser/pwa/sw.js) own subscription and nondeclarative browser delivery.
 

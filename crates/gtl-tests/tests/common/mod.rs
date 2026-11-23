@@ -67,6 +67,7 @@ impl ServerHarness {
         // process-wide variables are established before either the server thread or CLI child.
         unsafe {
             std::env::set_var("GIT_TOOLS_DATA_DIR", data_root.path());
+            std::env::set_var("MIMUX_RUNTIME_DIR", data_root.path().join("runtime"));
             std::env::set_var("GIT_TOOLS_CONFIG", settings_path);
         }
         let (failure_tx, failure_rx) = std::sync::mpsc::sync_channel(1);
@@ -120,7 +121,7 @@ fn wait_for_server_endpoint(
     data_root: &Path,
     failure: &std::sync::mpsc::Receiver<String>,
 ) -> Result<()> {
-    let endpoint = gtl_local_transport::LocalEndpoint::from_root(data_root)?;
+    let endpoint = mimux_local_transport::LocalEndpoint::from_root(data_root.join("runtime"))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

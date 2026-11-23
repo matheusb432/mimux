@@ -61,7 +61,6 @@ fn serve_stub(
 }
 
 const TIMING: AppItemsTiming = AppItemsTiming {
-    linger: Duration::from_millis(400),
     idle: Duration::from_secs(90),
     retry_delay_min: Duration::from_millis(50),
     retry_delay_max: Duration::from_millis(200),
@@ -82,7 +81,7 @@ async fn feed_where(
 }
 
 #[tokio::test]
-async fn feeds_open_with_their_first_watcher_and_close_a_linger_after_their_last() {
+async fn feeds_open_while_the_monitor_runs_without_a_watcher_and_close_when_it_stops() {
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("app.sock");
     let (mut stub, _server) = serve_stub(&socket);
@@ -98,26 +97,25 @@ async fn feeds_open_with_their_first_watcher_and_close_a_linger_after_their_last
     let cancellation = CancellationToken::new();
     let running = tokio::spawn(monitor.clone().run(projects, cancellation.clone()));
 
-    let (mut feeds, interest) = monitor.subscribe();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), stub.recv())
+            .await
+            .unwrap(),
+        Some("opened")
+    );
+    let mut feeds = monitor.subscribe();
     let followed = feed_where(&mut feeds, |feed| !feed.items.as_slice().is_empty()).await;
     assert_eq!(followed.state, AppFeedState::Following);
     assert_eq!(followed.items.as_slice()[0].title.as_ref(), "Round a");
-    assert_eq!(stub.recv().await, Some("opened"));
 
-    drop(interest);
-    let left = tokio::time::Instant::now();
+    cancellation.cancel();
+    running.await.unwrap();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), stub.recv())
             .await
             .unwrap(),
         Some("closed")
     );
-    assert!(left.elapsed() >= TIMING.linger, "closed before the linger");
-    let reset = feed_where(&mut feeds, |feed| feed.state == AppFeedState::Connecting).await;
-    assert_eq!(reset.items.as_slice(), []);
-
-    cancellation.cancel();
-    running.await.unwrap();
 }
 
 #[tokio::test]
@@ -127,6 +125,6 @@ async fn following_no_apps_waits_rather_than_ending() {
         tokio::time::timeout(Duration::from_millis(50), monitor.follow_apps())
             .await
             .is_err(),
-        "an empty follower that ends restarts at once while watchers remain"
+        "an empty follower that ends would end the monitor"
     );
 }

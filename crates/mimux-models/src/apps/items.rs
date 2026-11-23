@@ -239,34 +239,56 @@ impl AppProjectPaths {
     /// first.
     #[must_use]
     pub fn new(catalog: &[Project], home_order: &[ProjectId]) -> Self {
-        let mut paths: Vec<_> = catalog
+        let active = catalog
             .iter()
-            .filter(|project| project.status() == ProjectStatus::Active)
-            .filter_map(|project| {
-                let path = AppPath::normalize(project.path().as_path().to_str()?).ok()?;
-                Some((project.id().clone(), path))
-            })
-            .collect();
-        paths.sort_by_key(|(id, _)| {
-            home_order
-                .iter()
-                .position(|home| home == id)
-                .unwrap_or(usize::MAX)
-        });
-        Self(paths)
+            .filter(|project| project.status() == ProjectStatus::Active);
+        Self(project_paths(active, home_order, |project| {
+            project.id().clone()
+        }))
     }
 
     /// The deepest project whose path is `path` or holds it; among equal paths, the first.
     #[must_use]
     pub fn project_for(&self, path: &AppPath) -> Option<&ProjectId> {
-        let mut deepest: Option<&(ProjectId, AppPath)> = None;
-        for candidate in self.0.iter().filter(|(_, project)| project.contains(path)) {
-            if deepest.is_none_or(|(_, deepest)| candidate.1.depth() > deepest.depth()) {
-                deepest = Some(candidate);
-            }
-        }
-        deepest.map(|(id, _)| id)
+        deepest_holder(&self.0, path)
     }
+}
+
+/// What `describe` says of each of `projects` whose path apps can compare, beside that path, those
+/// in `home_order` first and the rest in the order given.
+pub(crate) fn project_paths<'a, T>(
+    projects: impl Iterator<Item = &'a Project>,
+    home_order: &[ProjectId],
+    describe: impl Fn(&Project) -> T,
+) -> Vec<(T, AppPath)> {
+    let mut paths: Vec<_> = projects
+        .filter_map(|project| {
+            let path = AppPath::normalize(project.path().as_path().to_str()?).ok()?;
+            Some((project, path))
+        })
+        .collect();
+    paths.sort_by_key(|(project, _)| {
+        home_order
+            .iter()
+            .position(|home| home == project.id())
+            .unwrap_or(usize::MAX)
+    });
+    paths
+        .into_iter()
+        .map(|(project, path)| (describe(project), path))
+        .collect()
+}
+
+/// What `paths` holds for the deepest path that is `path` or holds it; among equal paths, the
+/// first.
+pub(crate) fn deepest_holder<'a, T>(paths: &'a [(T, AppPath)], path: &AppPath) -> Option<&'a T> {
+    let mut deepest: Option<&(T, AppPath)> = None;
+    for candidate in paths.iter().filter(|(_, holder)| holder.contains(path)) {
+        if deepest.is_none_or(|(_, deepest)| candidate.1.depth() > deepest.depth()) {
+            deepest = Some(candidate);
+        }
+    }
+    deepest.map(|(value, _)| value)
 }
 
 /// An app's mark: a PNG or an SVG of at most [`AppIcon::BYTES_MAX`], which clients show only as
@@ -328,7 +350,7 @@ impl AppIcon {
 /// Whether mimux follows an app's items feed.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AppFeedState {
-    /// No connection has answered since watchers arrived.
+    /// No connection has answered since the server started.
     Connecting,
     Following,
     /// The socket is missing, refuses, or the feed failed; mimux retries with backoff and never

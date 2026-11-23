@@ -5,15 +5,12 @@ fn machine(name: &str) -> MachineName {
 }
 
 #[test]
-fn a_hermetic_server_keeps_pwf_beside_its_data_and_ignores_pwf_variables() {
+fn a_hermetic_server_keeps_pwf_beside_its_data() {
     let paths = TasksPaths::resolve(
         true,
         Path::new("/repo/.run/data"),
-        Some("/run/user/1000/pwf".into()),
-        "/run/user/1000/pwf".into(),
         Some("/home/u/.local/share/pwf/pwf.sqlite3".into()),
     );
-    assert_eq!(paths.runtime, Path::new("/repo/.run/data/pwf/runtime"));
     assert_eq!(
         paths.settings,
         TasksSettings::File("/repo/.run/data/pwf/config.toml".into())
@@ -25,22 +22,15 @@ fn a_hermetic_server_keeps_pwf_beside_its_data_and_ignores_pwf_variables() {
 }
 
 #[test]
-fn the_installed_server_takes_pwfs_socket_and_settings() {
-    for (variable, runtime) in [
-        (Some("/srv/pwf"), "/srv/pwf"),
-        (Some("relative"), "/run/user/1000/pwf"),
-        (None, "/run/user/1000/pwf"),
-    ] {
-        let paths = TasksPaths::resolve(
-            false,
-            Path::new("/home/u/.local/share"),
-            variable.map(PathBuf::from),
-            "/run/user/1000/pwf".into(),
-            Some("/home/u/.local/share/pwf/pwf.sqlite3".into()),
-        );
-        assert_eq!(paths.runtime, Path::new(runtime));
-        assert_eq!(paths.settings, TasksSettings::User);
-    }
+fn the_installed_server_takes_pwfs_settings_and_legacy_database() {
+    let legacy_database = Path::new("/home/u/.local/share/pwf/pwf.sqlite3");
+    let paths = TasksPaths::resolve(
+        false,
+        Path::new("/home/u/.local/share"),
+        Some(legacy_database.to_path_buf()),
+    );
+    assert_eq!(paths.settings, TasksSettings::User);
+    assert_eq!(paths.legacy_database.as_deref(), Some(legacy_database));
 }
 
 #[test]

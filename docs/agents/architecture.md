@@ -19,6 +19,7 @@
 | pwf's installed commands: the CLI and terminal UI, the Neovim plugin's child, and the MCP server | [pwf distribution](../../crates/pwf-app/Cargo.toml) |
 | Replication between boxes, which every module replicates its records through: versions, envelopes, applying and parking, joins, the change sequence, and the record kind port | Replica module: [models](../../crates/mimux-replica-models/src/lib.rs), [operations](../../crates/mimux-replica-application/src/lib.rs), and [store](../../crates/mimux-replica-infra/src/lib.rs); [Backend](backend.md#replication) owns the contract |
 | Process composition, endpoints, embedded assets, and stream lifecycles | [Server](../../crates/mimux-server/src/main.rs) |
+| The local socket, which serves core and every module that started to this user's own clients, such as pwf's and gtl's: its endpoint, private directory, and listener | [Local transport](../../crates/mimux-local-transport/src/lib.rs) and [its host](../../crates/mimux-server/src/local_socket.rs); [Backend](backend.md#local-socket) owns its contract |
 | Installed command parsing, output, and process composition | [CLI](../../crates/mimux-cli/src/lib.rs) |
 | Model Context Protocol server that `mimux mcp` runs for coding agents, a frontend over the client library | [MCP server](../../crates/mimux-mcp/src/lib.rs); [MCP](mcp.md) owns its contracts |
 | CLI and server binary packaging | [Distribution manifest](../../crates/mimux/Cargo.toml) |
@@ -43,7 +44,7 @@
 [Crate instructions](../../crates/AGENTS.md) own shared boundaries; [application](../../crates/mimux-application/AGENTS.md) and [model](../../crates/mimux-models/AGENTS.md) instructions own their internal rules.
 [Backend](backend.md), [CLI](cli.md), and [Client](client.md) map their runtime contracts.
 The gate checks dependency edges; review file placement, operation boundaries, and purity separately.
-Across modules, only process roots and clients depend on another module's crates, apart from the replica module's, which modules reach through their own layers, and the exceptions the gate's `CROSS_MODULE_EDGES` lists with their reasons; only mimux-server depends on a module's server library.
+Across modules, only process roots and clients depend on another module's crates, apart from the replica module's, which modules reach through their own layers, the local transport, which a module's server library and clients reach, and the exceptions the gate's `CROSS_MODULE_EDGES` lists with their reasons; only mimux-server depends on a module's server library.
 Automation stays independent of product and test crates so invoking xtask does not rebuild them before a task starts.
 
 ## Native terminal boundaries

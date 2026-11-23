@@ -89,4 +89,6 @@ Link a new task to direct blockers with `--blocked-by`:
 pwf task add app "ship feature" --blocked-by app1
 # Directed Acyclic Graph (DAG) view of the task's blockers and what is blocks:
 pwf task dag app2
+# The same graph as an Excalidraw scene:
+pwf task dag artifact app2 -o app2.excalidraw
 ```

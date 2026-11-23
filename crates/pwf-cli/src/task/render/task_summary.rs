@@ -131,30 +131,26 @@ fn task_status_color(status: pb::TaskStatus, task_status_colors: TaskStatusColor
 
 fn lifecycle_status_color(status: LifecycleStatus, task_status_colors: TaskStatusColors) -> Color {
     match status {
-        LifecycleStatus::Active => rgb_color(task_status_colors.active()).into(),
-        LifecycleStatus::Done => rgb_color(task_status_colors.done()).into(),
-        LifecycleStatus::Backlog => rgb_color(task_status_colors.backlog()).into(),
-        LifecycleStatus::Cancelled => rgb_color(task_status_colors.cancelled()).into(),
+        LifecycleStatus::Known(status) => {
+            rgb_color(task_status_colors.color_by_status(status)).into()
+        }
         LifecycleStatus::Unspecified => AnsiColor::Yellow.into(),
     }
 }
 
 #[derive(Clone, Copy)]
 enum LifecycleStatus {
-    Active,
-    Done,
-    Backlog,
-    Cancelled,
+    Known(TaskStatus),
     Unspecified,
 }
 
 impl From<pb::TaskStatus> for LifecycleStatus {
     fn from(status: pb::TaskStatus) -> Self {
         match status {
-            pb::TaskStatus::Active => Self::Active,
-            pb::TaskStatus::Done => Self::Done,
-            pb::TaskStatus::Backlog => Self::Backlog,
-            pb::TaskStatus::Cancelled => Self::Cancelled,
+            pb::TaskStatus::Active => Self::Known(TaskStatus::Active),
+            pb::TaskStatus::Done => Self::Known(TaskStatus::Done),
+            pb::TaskStatus::Backlog => Self::Known(TaskStatus::Backlog),
+            pb::TaskStatus::Cancelled => Self::Known(TaskStatus::Cancelled),
             pb::TaskStatus::Unspecified => Self::Unspecified,
         }
     }
@@ -162,11 +158,6 @@ impl From<pb::TaskStatus> for LifecycleStatus {
 
 impl From<TaskStatus> for LifecycleStatus {
     fn from(status: TaskStatus) -> Self {
-        match status {
-            TaskStatus::Active => Self::Active,
-            TaskStatus::Done => Self::Done,
-            TaskStatus::Backlog => Self::Backlog,
-            TaskStatus::Cancelled => Self::Cancelled,
-        }
+        Self::Known(status)
     }
 }

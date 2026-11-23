@@ -11,7 +11,7 @@ fn unknown_root_commands_use_clap_diagnostics_without_connecting() {
         ("doctr", Some("tip: a similar subcommand exists: 'doctor'")),
     ] {
         let output = command()
-            .env("PWF_RUNTIME_DIR", runtime.path())
+            .env("MIMUX_RUNTIME_DIR", runtime.path())
             .arg(word)
             .output()
             .unwrap();
@@ -38,7 +38,7 @@ fn runtime_errors_use_clap_with_the_selected_command_context() {
     let runtime = tempfile::tempdir().unwrap();
     let output = command()
         .env_remove("NO_COLOR")
-        .env("PWF_RUNTIME_DIR", runtime.path())
+        .env("MIMUX_RUNTIME_DIR", runtime.path())
         .args(["task", "list"])
         .output()
         .unwrap();
@@ -70,7 +70,7 @@ fn client_config_socket_path_reaches_a_forwarded_endpoint() {
     std::os::unix::fs::symlink(fixture.database.server_socket_path(), &socket).unwrap();
     let mut command = fixture.database.command();
     command
-        .env_remove("PWF_RUNTIME_DIR")
+        .env_remove("MIMUX_RUNTIME_DIR")
         .env("XDG_RUNTIME_DIR", forward.path().join("isolated-runtime"))
         .args(["task", "add", "fwd", "created through the forward"]);
     let missing_forward = command.output().unwrap();

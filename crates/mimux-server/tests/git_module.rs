@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, reason = "test setup and assertions")]
 
-//! The git module mimux-server hosts: gtl's local socket for gtl's own clients, its services on
-//! the application's authenticated listener, and the import of gtl-server's own database.
+//! The git module mimux-server hosts: its services on the local socket for gtl's own clients and
+//! on the application's authenticated listener, and the import of gtl-server's own database.
 
 use std::{path::Path, process::Stdio, time::Duration};
 
@@ -39,12 +39,7 @@ fn hermetic_server(root: &Path) -> support::ServerProcess {
 }
 
 async fn local_projects(root: &Path) -> ProjectServiceClient<tonic::transport::Channel> {
-    let endpoint = gtl_server::LocalEndpoint::from_root(git_data_root(root)).unwrap();
-    let channel = endpoint
-        .connect(Duration::from_secs(5), Duration::from_secs(30))
-        .await
-        .unwrap();
-    ProjectServiceClient::new(channel)
+    ProjectServiceClient::new(support::connect_local(&root.join(".run/dev-state/data")).await)
 }
 
 fn project_request(id: &str, title: &str, directory: &Path) -> v1::CreateProjectRequest {
@@ -66,7 +61,8 @@ fn project_request(id: &str, title: &str, directory: &Path) -> v1::CreateProject
 }
 
 #[tokio::test]
-async fn gtl_clients_reach_the_module_on_their_socket_and_the_listener_serves_it_authenticated() {
+async fn gtl_clients_reach_the_module_on_the_local_socket_and_the_listener_serves_it_authenticated()
+{
     let root = tempfile::tempdir().unwrap();
     let server = hermetic_server(root.path());
     let project_directory = root.path().join("project");

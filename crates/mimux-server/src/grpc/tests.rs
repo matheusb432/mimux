@@ -124,7 +124,7 @@ impl TestServer {
         .await?
         .with_connections(security, lan, transport, state.local_machine.clone())
         .await;
-        let (router, health) = grpc_api.into_parts();
+        let (router, _local_router, health) = grpc_api.into_parts();
         let (shutdown, shutdown_receiver) = oneshot::channel();
         let task = tokio::spawn(async move {
             let result = serve(

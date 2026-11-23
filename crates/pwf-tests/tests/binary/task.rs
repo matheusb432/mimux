@@ -712,6 +712,57 @@ fn task_dag_renders_exact_compact_title_status_and_colored_output() {
         .stderr(include_bytes!("../fixtures/task_dag/empty.stderr").as_slice());
 }
 
+#[test]
+fn task_dag_artifact_writes_one_excalidraw_scene_to_stdout_or_a_file() {
+    let fixture = task_dag_render_fixture();
+    let scene = include_bytes!("../fixtures/task_dag/artifact.excalidraw").as_slice();
+
+    fixture
+        .database
+        .command()
+        .env("NO_COLOR", "1")
+        .args(["task", "dag", "artifact", "FOO-0003"])
+        .assert()
+        .success()
+        .stdout(scene)
+        .stderr(include_bytes!("../fixtures/task_dag/empty.stderr").as_slice());
+    fixture
+        .database
+        .command()
+        .color()
+        .args(["task", "dag", "artifact", "FOO-0003"])
+        .assert()
+        .success()
+        .stdout(scene);
+
+    let directory = tempfile::tempdir().unwrap();
+    let scene_path = directory.path().join("graph.excalidraw");
+    fixture
+        .database
+        .command()
+        .args(["task", "dag", "artifact", "FOO-0003", "-o"])
+        .arg(&scene_path)
+        .assert()
+        .success()
+        .stdout(format!("{}\n", scene_path.display()));
+    assert_eq!(std::fs::read(&scene_path).unwrap(), scene);
+}
+
+#[test]
+fn task_dag_artifact_takes_query_flags_after_the_noun() {
+    let output = command()
+        .args(["task", "dag", "--mode", "full", "artifact", "FOO-0003"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("invalid value 'artifact-FOO-0003'"),
+        "{stderr}"
+    );
+}
+
 fn task_dag_render_fixture() -> ManagedProject {
     let fixture = ManagedProject::new(&project_id("FOO").unwrap(), "foo-bar").unwrap();
     fixture

@@ -1,7 +1,7 @@
 # Git module
 
 The git module is gtl's server role inside mimux-server: its gRPC services, project and worktree status watches, and the launch of the window that shows its diffs.
-`gtl` and its terminal UI reach it on gtl's own socket; mimux's clients, mimux-gui's [git window](../../gui/git.md) among them, reach the same services on mimux-server's authenticated listener.
+`gtl` and its terminal UI reach it on [mimux-server's local socket](../backend.md#local-socket); mimux's clients, mimux-gui's [git window](../../gui/git.md) among them, reach the same services on mimux-server's authenticated listener.
 [Architecture](../architecture.md#crate-owners) places the module's crates; this guide owns their boundaries.
 
 ## Crates
@@ -11,8 +11,7 @@ CLI syntax is owned by Clap comments in `crates/gtl-cli/src/cli.rs`.
 | Crate | Responsibility |
 | --- | --- |
 | `gtl-cli` | Parse CLI intent, prompt, build terminal UI launches, format output, and choose exit status |
-| `gtl-client` | Adapt native gRPC over gtl's socket; decode typed failures |
-| `gtl-local-transport` | The private per-user socket or named pipe and its connection policy |
+| `gtl-client` | Adapt native gRPC over mimux-server's local socket; decode typed failures |
 | `gtl-application` | Git use cases, viewer sessions, cache, diff projection, and their SQL |
 | `gtl-models` | Pure domain values and typed failure vocabulary |
 | `gtl-parser` | Pure diff classification and optional syntax tokens |
@@ -32,15 +31,15 @@ It performs no filesystem, process, network, clock, or global mutable work.
 
 ## Hosting
 
-[The host](../../../crates/mimux-server/src/git_module.rs) resolves gtl's data root, binds gtl's socket, starts [the module](../../../crates/gtl-server/src/module.rs), and serves the socket until shutdown; the application serves on without the module when the socket stays taken.
-gtl's data root is `git-tools` beside the application's data root, or `GIT_TOOLS_DATA_DIR` outside hermetic mode; it holds the socket, artifacts, diffs, and the legacy `gtl.db`.
+[The host](../../../crates/mimux-server/src/git_module.rs) resolves gtl's data root and starts [the module](../../../crates/gtl-server/src/module.rs); the application serves on without the module when it cannot start.
+gtl's data root is `git-tools` beside the application's data root, or `GIT_TOOLS_DATA_DIR` outside hermetic mode; it holds artifacts, diffs, and the legacy `gtl.db`.
 The host passes the module core's project list as [its project catalogue](../../../crates/mimux-server/src/git_module/catalogue.rs); [managed projects](projects.md) owns what the module keeps beside it.
 The module's tables live in mimux's database under the git catalog, `crates/mimux-migrator/migrations_git/`, whose names start with `git_`; [Backend](../backend.md#database-lifecycle) owns catalogs and ledgers.
 The module reaches them through SQLx on [one pooled connection of its own](../../../crates/gtl-infra/src/app_state/state.rs), which serializes its statements; gtl-application owns the SQL, and code on a blocking thread, such as the status watches and the sync port adapters, waits on it through the state's `block_on`.
-[The legacy import](../../../crates/gtl-infra/src/app_state/legacy_import.rs) moves gtl-server's own database into those tables on the first start that owns gtl's socket and renames it `gtl.db.imported`.
+[The legacy import](../../../crates/gtl-infra/src/app_state/legacy_import.rs) moves gtl-server's own database into those tables on the module's first start and renames it `gtl.db.imported`.
 `config.toml` stays gtl's settings file, apart from the `[[projects]]` entries it ignores; a hermetic server keeps its own beside its data.
 
-`gtl server status` and `gtl doctor` reach the module through gtl's socket; `gtl server`'s lifecycle verbs point at `mimux up` and `mimux down`.
+`gtl server status` and `gtl doctor` reach the module through the local socket; `gtl server`'s lifecycle verbs point at `mimux up` and `mimux down`.
 The git window speaks the module's viewer services through `gtl-client`'s `ViewerClient`, and `VIEWER_PROTOCOL_VERSION` in `crates/gtl-wire/src/viewer.rs` refuses a window and a module built from different viewer contracts.
 [The host](../../../crates/mimux-server/src/git_module.rs) gives the module the command that starts the window for a diff, and a hermetic server gives none, so its diffs render as artifacts.
 

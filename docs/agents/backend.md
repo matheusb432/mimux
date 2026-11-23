@@ -8,6 +8,14 @@ This guide covers adapters and shared runtime contracts.
 [Server instructions](../../crates/mimux-server/AGENTS.md) own endpoint, event, and lifecycle rules; [infrastructure instructions](../../crates/mimux-infra/AGENTS.md) own adapters and store coordination.
 [The client build](../../xtask/src/verbs/client.rs) precompresses [eligible files](../../xtask/src/verbs/client/precompress.rs) to brotli and zstd; [the asset handler](../../crates/mimux-server/src/http/assets.rs) embeds and negotiates them without runtime compression.
 
+## Local socket
+
+mimux-server serves gRPC on two listeners: the loopback TCP listener, behind bearer authentication and with gRPC-Web, for mimux's own clients and the browser, and [the local socket](../../crates/mimux-server/src/local_socket.rs) for this user's clients of the modules, such as `pwf`, `pwf-nvim`, `pwf-mcp`, `gtl` and gtl's terminal UI.
+The socket serves core's services and those of every module that started, with health and reflection; its private directory and socket permissions admit only this user, so its requests act as this computer's own, without a credential.
+[The local transport](../../crates/mimux-local-transport/src/lib.rs) owns the endpoint: `mimux.sock` in `MIMUX_RUNTIME_DIR`, else `mimux` in the user's runtime directory, or a per-user named pipe on Windows. A hermetic server binds it under `runtime` in its data root and ignores the variable.
+[The gRPC composition](../../crates/mimux-server/src/grpc.rs) builds each listener's routes with admission limits of their own, so the modules' long-lived streams on one listener leave the other its own, and stamps the socket's health answers with pwf's release, which pwf's clients require.
+When the socket cannot be bound, such as while another server holds it, the server serves on the loopback listener alone and logs why.
+
 ## Diagnostics
 
 [Observability](../../crates/mimux-server/src/observability.rs) owns the server subscriber, JSONL output, stderr routing, and `MIMUX_LOG` filter.
@@ -35,7 +43,7 @@ Hermetic mode uses [the null adapter](../../crates/mimux-infra/src/hermetic.rs).
 Each call goes through the module's own handler for the matching pwf request, so adds keep pwf's mutation guard, request replay, and change log: the active tasks of every project come from `ListTasks` a bounded number of pages at a time, the choices `pwf session` accepts from pwf's session settings through the [session options](../../crates/pwf-models/src/session/options.rs) `pwf session-options` lists, an add from `CreateTask` with the client's request ID, so a retry returns the first task instead of adding another, and a draft from `RenderTaskShorthand`, which adds nothing.
 [The task model](../../crates/mimux-models/src/task_tracker.rs) owns the shorthand and request ID rules the server checks first, and cuts each body, a draft's included, to its preview bound on a character boundary.
 A listed task whose fields do not parse is left out and counted, and the options leave out agents and efforts mimux does not know.
-While the tasks module has not started, as when another process holds pwf's socket, every call fails as unreachable; an added task the module cannot read back fails as unconfirmed, and a retry with the same request ID returns it.
+While the tasks module has not started, every call fails as unreachable; an added task the module cannot read back fails as unconfirmed, and a retry with the same request ID returns it.
 
 ## Resource monitors
 

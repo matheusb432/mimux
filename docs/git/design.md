@@ -12,7 +12,7 @@ project catalogue, settings and diff history so the CLI, terminal UI and mimux-g
 
 `gtl-cli` is the frontend process root: it translates terminal input into client requests and presents results; mimux-gui's git window does the same over mimux-server's authenticated listener.
 `gtl-server` is the git module mimux-server hosts: it wires concrete adapters, serves requests, and executes application operations.
-The CLI reaches it through private local gRPC on gtl's socket.
+The CLI reaches it through private local gRPC on mimux-server's local socket.
 
 ```mermaid
 flowchart TB

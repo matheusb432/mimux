@@ -368,6 +368,19 @@ pub async fn connect(port: u16) -> Channel {
     Channel::new(channel, TestAuthorization)
 }
 
+/// A channel to the local socket of the hermetic server whose data home is `data_home`, which
+/// needs no credential.
+pub async fn connect_local(data_home: &Path) -> tonic::transport::Channel {
+    mimux_local_transport::LocalEndpoint::from_root(data_home.join("runtime"))
+        .unwrap()
+        .connect(
+            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(30),
+        )
+        .await
+        .unwrap()
+}
+
 pub async fn stream_bootstrap(port: u16) -> mimux_wire::pb::OpenStreamConnectionResponse {
     let mut request = tonic::Request::new(mimux_wire::pb::OpenStreamConnectionRequest {});
     request.metadata_mut().insert(
@@ -420,4 +433,5 @@ pub fn create_project_request(
     }
 }
 
+pub mod push;
 pub mod streaming;

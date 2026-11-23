@@ -88,11 +88,11 @@ In `~/.codex/config.toml`, forward the runtime and client-configuration location
 ```toml
 [mcp_servers.pwf]
 command = "pwf-mcp"
-env_vars = ["PWF_SESSION", "PWF_RUNTIME_DIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME"]
+env_vars = ["PWF_SESSION", "MIMUX_RUNTIME_DIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME"]
 ```
 
 On Linux, dropping `XDG_RUNTIME_DIR` makes the child use the temporary-directory fallback instead of the running server's socket, so MCP calls fail even when `pwf doctor` succeeds in the shell.
-`PWF_RUNTIME_DIR` preserves explicit endpoint overrides, and `XDG_CONFIG_HOME` preserves the location of `pwf/client.toml`, including forwarded sockets.
+`MIMUX_RUNTIME_DIR` preserves explicit endpoint overrides, and `XDG_CONFIG_HOME` preserves the location of `pwf/client.toml`, including forwarded sockets.
 Restart the Codex session after changing the registration and verify a read through the `project` or `task_get` MCP tool; a CLI check does not exercise the MCP child's environment.
 
 Claude Code passes its own environment to MCP servers and needs no extra configuration.

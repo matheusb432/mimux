@@ -11,8 +11,8 @@ use std::{
     time::Duration,
 };
 
+use mimux_local_transport::{LocalEndpoint, LocalListener};
 use pwf_client::{ClientError, PwfClient, pb};
-use pwf_local_transport::{LocalEndpoint, LocalListener};
 use tonic::{body::Body, codegen::http, server::NamedService, transport::Server};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);

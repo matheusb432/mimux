@@ -4,7 +4,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use futures_util::stream;
-use mimux_models::apps::items::AppFeed;
+use mimux_models::apps::{AppId, items::AppFeed};
 use mimux_wire::pb;
 
 use super::Updates;
@@ -14,15 +14,20 @@ pub(super) fn watch(
     state: &AppState,
     request: pb::WatchAppItemsRequest,
 ) -> Updates<pb::WatchAppItemsResponse> {
-    let (mut receiver, interest) = state.app_items.subscribe();
+    let mut receiver = state.app_items.subscribe();
     receiver.mark_changed();
+    // A name no app has holds back no pushes, as no view at all.
+    let viewed = request
+        .viewed_app_id
+        .and_then(|app| AppId::try_new(app).ok());
+    let view = state.app_items.view(viewed);
     let responses = AppItemsResponses::new(request.summary);
     Box::pin(stream::unfold(
-        (receiver, interest, responses, VecDeque::new()),
-        |(mut receiver, interest, mut responses, mut pending)| async move {
+        (receiver, view, responses, VecDeque::new()),
+        |(mut receiver, view, mut responses, mut pending)| async move {
             loop {
                 if let Some(response) = pending.pop_front() {
-                    return Some((Ok(response), (receiver, interest, responses, pending)));
+                    return Some((Ok(response), (receiver, view, responses, pending)));
                 }
                 receiver.changed().await.ok()?;
                 let feeds = receiver.borrow_and_update().clone();

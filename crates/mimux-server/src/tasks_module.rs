@@ -1,6 +1,6 @@
-//! Hosts the tasks module: pwf's server role, served on pwf's local socket for pwf's own clients
-//! and on this server's listener beside the application's services, replicating through the
-//! replica layer with this box's live claims as its presence list.
+//! Hosts the tasks module: pwf's server role, served beside the application's services on this
+//! server's listeners, replicating through the replica layer with this box's live claims as its
+//! presence list.
 
 use std::{
     collections::BTreeMap,
@@ -14,9 +14,7 @@ use mimux_models::MachineName;
 use mimux_replica_application::get_replica_peers;
 use mimux_replica_models::{PresenceEntry, PresenceList, ReplicaModuleName};
 use pwf_models::{change::BoxName, project::HomeDirectory};
-use pwf_server::{
-    Fleet, LegacyImport, LocalEndpoint, LocalListener, TasksModule, TasksModuleStart, TasksSettings,
-};
+use pwf_server::{Fleet, LegacyImport, TasksModule, TasksModuleStart, TasksSettings};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -28,15 +26,8 @@ mod tracker;
 pub(crate) use catalogue::CoreProjectCatalogue;
 pub(crate) use tracker::ModuleTaskTracker;
 
-/// pwf's clients find the module's socket in this directory, as they found pwf-server's.
-const RUNTIME_DIRECTORY_VARIABLE: &str = "PWF_RUNTIME_DIR";
 /// The replica layer carries the module's live claims under this name.
 const PRESENCE_MODULE: &str = "tasks";
-const LISTENER_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-/// A pwf-server this one replaces can still hold pwf's socket for a moment after it was told to
-/// stop.
-const LISTENER_BIND_ATTEMPTS: u32 = 10;
-const LISTENER_BIND_RETRY: Duration = Duration::from_millis(500);
 /// How often the fleet follows the joined peers, beside each joined peer's stream.
 const FLEET_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -47,52 +38,38 @@ pub(crate) fn user_home() -> anyhow::Result<HomeDirectory> {
         .context("resolving the home directory for the tasks module's projects")
 }
 
-/// Where the module keeps pwf's socket, settings and the legacy database it imports.
+/// Where the module keeps pwf's settings and the legacy database it imports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TasksPaths {
-    runtime: PathBuf,
     settings: TasksSettings,
     legacy_database: Option<PathBuf>,
 }
 
 impl TasksPaths {
-    /// pwf's usual places, unless the server is hermetic, which keeps all three under the
-    /// application data root.
+    /// pwf's usual places, unless the server is hermetic, which keeps both under the application
+    /// data root.
     pub(crate) fn resolve(
         hermetic: bool,
         application_data_root: &Path,
-        runtime_directory_variable: Option<PathBuf>,
-        default_runtime: PathBuf,
         legacy_database: Option<PathBuf>,
     ) -> Self {
         if hermetic {
             let root = application_data_root.join("pwf");
             return Self {
-                runtime: root.join("runtime"),
                 settings: TasksSettings::File(root.join("config.toml")),
                 legacy_database: Some(root.join("pwf.sqlite3")),
             };
         }
         Self {
-            runtime: runtime_directory_variable
-                .filter(|directory| directory.is_absolute())
-                .unwrap_or(default_runtime),
             settings: TasksSettings::User,
             legacy_database,
         }
     }
 
     pub(crate) fn from_environment(hermetic: bool, application_data_root: &Path) -> Self {
-        let default_runtime = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|directory| directory.is_absolute())
-            .unwrap_or_else(std::env::temp_dir)
-            .join("pwf");
         Self::resolve(
             hermetic,
             application_data_root,
-            std::env::var_os(RUNTIME_DIRECTORY_VARIABLE).map(PathBuf::from),
-            default_runtime,
             pwf_server::legacy_database_path().ok(),
         )
     }
@@ -112,30 +89,25 @@ impl TasksSlot {
     }
 }
 
-/// The started tasks module and its listener's and followers' tasks.
+/// The started tasks module and its followers' tasks.
 pub(crate) struct TasksModuleHost {
     module: Arc<TasksModule>,
-    local_listener: tokio::task::JoinHandle<anyhow::Result<()>>,
     followers: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl TasksModuleHost {
-    /// Binds pwf's local socket, then starts the module on the application database, importing
-    /// pwf-server's database when one sits where pwf kept it, and serves the socket until
-    /// `shutdown` is cancelled.
+    /// Starts the module on the application database, importing pwf-server's database when one
+    /// sits where pwf kept it, and closes the module's long-lived streams once `shutdown` is
+    /// cancelled, so the listeners can drain.
     ///
-    /// Owning the socket first keeps a legacy pwf-server from writing the database the module
-    /// imports. When the socket stays taken or the module cannot start, the error explains why
-    /// and the application serves without the tasks module.
+    /// When the module cannot start, the error explains why and the application serves without
+    /// the tasks module.
     pub(crate) async fn start(
         state: &AppState,
         paths: &TasksPaths,
         fleet: watch::Receiver<Fleet>,
         shutdown: &CancellationToken,
     ) -> anyhow::Result<Self> {
-        let endpoint = LocalEndpoint::from_root(&paths.runtime)
-            .with_context(|| format!("locating pwf's socket under {}", paths.runtime.display()))?;
-        let listener = bind_listener(&endpoint).await?;
         let catalogue = CoreProjectCatalogue::new(state.clone());
         let catalogue_follower = catalogue.follow_changes(shutdown.clone());
         let catalogue_for_registration = catalogue.clone();
@@ -167,22 +139,17 @@ impl TasksModuleHost {
             tracing::warn!(error = %format!("{error:#}"), "registering the tasks module's legacy projects in core failed");
         }
         let module = Arc::new(module);
-        let local_listener = tokio::spawn(module.serve_local(listener, {
+        let streams_closing = tokio::spawn({
             let shutdown = shutdown.clone();
             let module = Arc::clone(&module);
             async move {
                 shutdown.cancelled().await;
                 module.close_streams();
             }
-        }));
-        tracing::info!(
-            socket = %endpoint.path().display(),
-            "tasks module serving pwf's local socket"
-        );
+        });
         Ok(Self {
             module,
-            local_listener,
-            followers: vec![catalogue_follower],
+            followers: vec![catalogue_follower, streams_closing],
         })
     }
 
@@ -212,42 +179,14 @@ impl TasksModuleHost {
         )));
     }
 
-    /// Waits for the local listener and the followers, which end once shutdown was cancelled,
-    /// then stops the module.
-    pub(crate) async fn stop(self) -> anyhow::Result<()> {
-        let served = self
-            .local_listener
-            .await
-            .context("joining the tasks module's local listener");
+    /// Waits for the followers, which end once shutdown was cancelled, then stops the module.
+    pub(crate) async fn stop(self) {
         for follower in self.followers {
             let _ = follower.await;
         }
         match Arc::try_unwrap(self.module) {
             Ok(module) => module.stop().await,
             Err(module) => module.close_streams(),
-        }
-        served?
-    }
-}
-
-async fn bind_listener(endpoint: &LocalEndpoint) -> anyhow::Result<LocalListener> {
-    let mut attempt = 1;
-    loop {
-        match LocalListener::bind(endpoint, LISTENER_PROBE_TIMEOUT).await {
-            Ok(listener) => return Ok(listener),
-            Err(error) if attempt < LISTENER_BIND_ATTEMPTS => {
-                tracing::debug!(%error, attempt, "pwf's socket is not free yet");
-                attempt += 1;
-                tokio::time::sleep(LISTENER_BIND_RETRY).await;
-            }
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "binding pwf's socket {}; stop pwf-server, which mimux-server replaces",
-                        endpoint.path().display()
-                    )
-                });
-            }
         }
     }
 }

@@ -19,6 +19,7 @@ members = [
     "crates/mimux-i18n",
     "crates/mimux-ui-contracts",
     "crates/mimux-browser",
+    "crates/mimux-local-transport",
     "crates/mimux-transport",
     "crates/mimux-client",
     "crates/mimux-mcp",
@@ -34,7 +35,6 @@ members = [
     "crates/gtl-stage-trace",
     "crates/gtl-application",
     "crates/gtl-infra",
-    "crates/gtl-local-transport",
     "crates/gtl-client",
     "crates/gtl-server",
     "crates/gtl-tui",
@@ -47,7 +47,6 @@ members = [
     "crates/pwf-search",
     "crates/pwf-application",
     "crates/pwf-infra",
-    "crates/pwf-local-transport",
     "crates/pwf-client",
     "crates/pwf-server",
     "crates/pwf-land",
@@ -81,6 +80,7 @@ default-members = [
     "crates/mimux-client",
     "crates/mimux-mcp",
     "crates/mimux-ui-contracts",
+    "crates/mimux-local-transport",
     "crates/mimux-transport",
     "crates/mimux-gui",
     "crates/mimux-terminal-renderer",
@@ -90,7 +90,6 @@ default-members = [
     "crates/gtl-stage-trace",
     "crates/gtl-application",
     "crates/gtl-infra",
-    "crates/gtl-local-transport",
     "crates/gtl-client",
     "crates/gtl-server",
     "crates/gtl-tui",
@@ -102,7 +101,6 @@ default-members = [
     "crates/pwf-search",
     "crates/pwf-application",
     "crates/pwf-infra",
-    "crates/pwf-local-transport",
     "crates/pwf-client",
     "crates/pwf-server",
     "crates/pwf-land",
@@ -225,6 +223,7 @@ mimux-server = { version = "=0.1.0", path = "crates/mimux-server" }
 mimux-cli = { version = "=0.1.0", path = "crates/mimux-cli", default-features = false }
 mimux-client = { version = "=0.1.0", path = "crates/mimux-client" }
 mimux-mcp = { version = "=0.1.0", path = "crates/mimux-mcp" }
+mimux-local-transport = { version = "=0.1.0", path = "crates/mimux-local-transport" }
 mimux-transport = { version = "=0.1.0", path = "crates/mimux-transport" }
 mimux-terminal-engine = { version = "=0.1.0", path = "crates/mimux-terminal-engine" }
 mimux-ui-contracts = { version = "=0.1.0", path = "crates/mimux-ui-contracts" }
@@ -285,7 +284,6 @@ gtl-application = { path = "crates/gtl-application" }
 gtl-cli = { path = "crates/gtl-cli" }
 gtl-client = { path = "crates/gtl-client" }
 gtl-infra = { path = "crates/gtl-infra" }
-gtl-local-transport = { path = "crates/gtl-local-transport" }
 gtl-models = { path = "crates/gtl-models" }
 gtl-parser = { path = "crates/gtl-parser", default-features = false }
 gtl-server = { path = "crates/gtl-server" }
@@ -299,7 +297,6 @@ pwf-text-query = { path = "crates/pwf-text-query" }
 pwf-search = { path = "crates/pwf-search" }
 pwf-application = { path = "crates/pwf-application" }
 pwf-infra = { path = "crates/pwf-infra" }
-pwf-local-transport = { path = "crates/pwf-local-transport" }
 pwf-client = { path = "crates/pwf-client" }
 pwf-server = { path = "crates/pwf-server" }
 pwf-land = { path = "crates/pwf-land" }

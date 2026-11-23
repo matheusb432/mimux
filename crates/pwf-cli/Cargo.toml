@@ -30,6 +30,7 @@ dialoguer = { workspace = true }
 mermaid-text = { workspace = true }
 anstyle = { workspace = true }
 toml = { workspace = true }
+unicode-width = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "process", "sync", "time", "io-util"] }
 
 [target.'cfg(unix)'.dependencies]

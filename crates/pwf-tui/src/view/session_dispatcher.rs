@@ -47,6 +47,8 @@ const ID_WIDTH: usize = 9;
 /// The mark bar, the running dot, and a space precede the identifier.
 const ID_COLUMN: u16 = 3;
 const BAND_WARNING_ROWS: u16 = 2;
+/// The band lists the session's tasks on at most one row per this many terminal rows.
+const TASK_ROWS_HEIGHT_DIVISOR: u16 = 5;
 /// Shorter terminals keep one warning row and drop the row under the band.
 const ROOMY_HEIGHT_MIN: u16 = 20;
 
@@ -59,7 +61,9 @@ pub(crate) fn render(frame: &mut Frame, picker: &mut Picker) {
     let roomy = area.height >= ROOMY_HEIGHT_MIN;
     let warning_rows = if roomy { BAND_WARNING_ROWS } else { 1 };
     let choice_rows = choice_rows(picker, usize::from(area.width.saturating_sub(2)));
-    let band_height = 1 + u16::try_from(choice_rows.len()).unwrap_or(0) + warning_rows;
+    let task_rows = task_rows(picker, area.height);
+    let band_height =
+        1 + u16::try_from(task_rows.len() + choice_rows.len()).unwrap_or(0) + warning_rows;
     let band = Rect::new(area.x, area.y + 1, area.width, band_height);
     let body_top = band.bottom() + u16::from(roomy);
     let footer = Rect::new(area.x, area.bottom() - 1, area.width, 1);
@@ -92,7 +96,7 @@ pub(crate) fn render(frame: &mut Frame, picker: &mut Picker) {
         list,
         tiers,
     );
-    render_band(frame, band, picker, &choice_rows);
+    render_band(frame, band, picker, &task_rows, &choice_rows);
     let highlighted_row = render_list(frame, list, picker, tiers);
     if let Some(preview) = preview {
         for row in list.y..list.bottom() {
@@ -181,8 +185,15 @@ fn render_header(frame: &mut Frame, area: Rect, picker: &Picker, list: Rect, tie
     }
 }
 
-/// The command Enter runs with the room left for marks, the choices, then the plan's warnings.
-fn render_band(frame: &mut Frame, area: Rect, picker: &mut Picker, choice_rows: &[Vec<Chip>]) {
+/// The command Enter runs with the room left for marks, its tasks with their titles, the
+/// choices, then the plan's warnings.
+fn render_band(
+    frame: &mut Frame,
+    area: Rect,
+    picker: &mut Picker,
+    task_rows: &[Line<'static>],
+    choice_rows: &[Vec<Chip>],
+) {
     frame
         .buffer_mut()
         .set_style(area, Style::new().bg(COLOR_BAND));
@@ -220,6 +231,10 @@ fn render_band(frame: &mut Frame, area: Rect, picker: &mut Picker, choice_rows: 
             .set_line(inner.right() - slots_width, inner.y, &slots, slots_width);
     }
     let mut y = inner.y + 1;
+    for row in task_rows {
+        set_cut_line(frame, inner.x, y, row, inner.width);
+        y += 1;
+    }
     for row in choice_rows {
         render_chips(frame, inner.x, y, inner.width, picker, row);
         y += 1;
@@ -229,6 +244,33 @@ fn render_band(frame: &mut Frame, area: Rect, picker: &mut Picker, choice_rows: 
         let y = y + u16::try_from(offset).unwrap_or(u16::MAX);
         set_cut_line(frame, inner.x, y, line, inner.width);
     }
+}
+
+/// The tasks Enter starts, each ID with its title, on at most a fifth of the terminal's `height`
+/// and one row; when they do not fit, the last row says how many more there are.
+fn task_rows(picker: &Picker, height: u16) -> Vec<Line<'static>> {
+    let records = picker.selection_records();
+    let rows_max = usize::from(height / TASK_ROWS_HEIGHT_DIVISOR).max(1);
+    let shown = if records.len() > rows_max {
+        rows_max - 1
+    } else {
+        records.len()
+    };
+    let mut rows = records[..shown]
+        .iter()
+        .map(|record| {
+            Line::from(vec![
+                format!("{:<ID_WIDTH$} ", record.id.as_str()).fg(record_color(record)),
+                Span::raw(clean(&record.title)),
+            ])
+        })
+        .collect::<Vec<_>>();
+    if shown < records.len() {
+        rows.push(Line::from(
+            format!("+{} more tasks", records.len() - shown).fg(COLOR_MUTED),
+        ));
+    }
+    rows
 }
 
 /// One choice in the band: what it shows, the choice a click changes, and, for the field taking

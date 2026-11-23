@@ -4,7 +4,7 @@
 use std::{future::Future, time::Duration};
 
 use anyhow::Context as _;
-use pwf_local_transport::LocalListener;
+use mimux_local_transport::LocalListener;
 use pwf_wire::{FILE_DESCRIPTOR_SET, pb};
 use tonic::{server::NamedService, transport::Server};
 use tower_http::{

@@ -3,7 +3,7 @@
 use std::{path::Path, time::Duration};
 
 use config::{ClientConfig, ClientConfigError};
-use pwf_local_transport::LocalEndpoint;
+use mimux_local_transport::LocalEndpoint;
 use pwf_wire::change::{BOX_NAME_METADATA_KEY, BoxName, RequestId};
 pub use pwf_wire::proto::task::{
     DecodeGetTaskDagResponseError, DecodeGetTaskInspectionResponseError,
@@ -60,20 +60,24 @@ pub(crate) type PolicyChannel = InterceptedService<release::ReleaseChannel, Requ
 /// Reports a failure before any request was sent, so nothing was written.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
-    #[error("could not resolve the local pwf-server endpoint")]
+    #[error("could not resolve mimux-server's local endpoint")]
     LocalEndpoint(#[from] std::io::Error),
     #[error(transparent)]
     Config(#[from] ClientConfigError),
     #[error("client configuration `socket_path` is supported only on Unix")]
     UnsupportedSocketPath,
     #[error(transparent)]
-    Transport(#[from] pwf_local_transport::ConnectError),
+    Transport(#[from] mimux_local_transport::ConnectError),
 }
 
-/// Applies `PWF_RUNTIME_DIR`, then the configured `socket_path`, then the platform default.
+/// Applies `MIMUX_RUNTIME_DIR`, then the configured `socket_path`, then the platform default.
 fn local_endpoint(config: &ClientConfig) -> Result<LocalEndpoint, ConnectError> {
     match &config.socket_path {
-        Some(path) if std::env::var_os("PWF_RUNTIME_DIR").is_none() => configured_endpoint(path),
+        Some(path)
+            if std::env::var_os(mimux_local_transport::RUNTIME_DIRECTORY_VARIABLE).is_none() =>
+        {
+            configured_endpoint(path)
+        }
         _ => Ok(LocalEndpoint::from_environment()?),
     }
 }

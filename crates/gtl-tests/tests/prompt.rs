@@ -93,21 +93,21 @@ fn prints_nothing_when_gtl_server_is_missing_or_does_not_answer() -> Result<()> 
 
     let missing = tempfile::tempdir()?;
     prompt(repository.path())
-        .env("GIT_TOOLS_DATA_DIR", missing.path())
+        .env("MIMUX_RUNTIME_DIR", missing.path())
         .assert()
         .code(4)
         .stdout("")
         .stderr("");
 
     let hung = tempfile::tempdir()?;
-    let server = hung.path().join("server");
-    fs::DirBuilder::new().mode(0o700).create(&server)?;
-    let _listener = std::os::unix::net::UnixListener::bind(server.join("native-grpc.sock"))?;
+    let runtime = hung.path().join("runtime");
+    fs::DirBuilder::new().mode(0o700).create(&runtime)?;
+    let _listener = std::os::unix::net::UnixListener::bind(runtime.join("mimux.sock"))?;
     let started = Instant::now();
     Command::new(common::cli_binary())
         .args(["prompt", "--deadline-ms", "100"])
         .current_dir(repository.path())
-        .env("GIT_TOOLS_DATA_DIR", hung.path())
+        .env("MIMUX_RUNTIME_DIR", &runtime)
         .assert()
         .code(4)
         .stdout("")

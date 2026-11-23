@@ -1,6 +1,6 @@
 # Local apps
 
-Mimux proxies configured local apps' Unix-socket HTTP through device-bound grants into opaque-origin sandboxed frames and follows their items feeds for activity.
+Mimux proxies configured local apps' Unix-socket HTTP through device-bound grants into opaque-origin sandboxed frames and follows their items feeds for activity and push notifications.
 [The user guide](../apps.md) describes configuration and visible behavior; this guide covers implementation boundaries.
 
 ## Source owners
@@ -13,6 +13,7 @@ Mimux proxies configured local apps' Unix-socket HTTP through device-bound grant
 | RPC translation and CLI listing | [Server RPCs](../../crates/mimux-server/src/grpc/apps.rs), [protobuf](../../crates/mimux-wire/proto/mimux/v1/app_service.proto), and [CLI](../../crates/mimux-cli/src/apps.rs) |
 | Grants and proxy security | [Grant store](../../crates/mimux-server/src/connections/app_grants.rs), [authentication](../../crates/mimux-server/src/connections.rs), [proxy](../../crates/mimux-server/src/http/apps.rs), and [wire encoding](../../crates/mimux-wire/src/apps.rs) |
 | Feed decoding, monitoring, and publication | [Decoder](../../crates/mimux-wire/src/apps/items_feed.rs), [monitor](../../crates/mimux-server/src/app_items.rs), [socket requests](../../crates/mimux-server/src/apps/socket.rs), and [stream](../../crates/mimux-server/src/webtransport/app_items.rs) |
+| Item pushes | [Targets and notification](../../crates/mimux-models/src/push_notifications/app_items.rs), [gate](../../crates/mimux-server/src/app_items/push_gate.rs), [dispatch](../../crates/mimux-server/src/app_items/pushes.rs), [shown apps](../../crates/mimux-server/src/app_items/views.rs), [target query](../../crates/mimux-application/src/push_notifications/list_app_item_push_targets.rs), and [delivery](../../crates/mimux-application/src/push_notifications/send_app_item_push.rs) |
 | Browser frame, eviction, and routing | [Frame](../../crates/mimux-browser/src/views/apps/app_frame.rs), [frame owner](../../crates/mimux-browser/src/views/apps/app_frames.rs), [workspace](../../crates/mimux-browser/src/app/project_workspace.rs), [routes](../../crates/mimux-browser/src/app/workspace_route.rs), and [service worker](../../crates/mimux-browser/pwa/sw.js) |
 | Native activity and reveal | [Server updates](../../crates/mimux-gui/src/desktop/server_updates.rs), [panel model](../../crates/mimux-gui/src/window_shell/agents/app_items.rs), [rows](../../crates/mimux-gui/src/agents_panel/app_item_row.rs), and [desktop requests](../../crates/mimux-gui/src/desktop/agents.rs) |
 | Browser activity | [Feed](../../crates/mimux-browser/src/views/details/app_items_feed.rs), [grouping](../../crates/mimux-browser/src/views/details/details_groups.rs), and [app shortcuts](../../crates/mimux-browser/src/views/details/details_app_buttons.rs) |
@@ -74,7 +75,7 @@ Opening an item matched to a project shows that project's most recently shown co
 
 ## Items feeds
 
-[The app items monitor](../../crates/mimux-server/src/app_items.rs) follows every app's items feed while a watcher of the app items stream holds interest, and for a linger after the last leaves, as other hosts' agents are followed; it never starts an app, so a missing or refusing socket shows the app unreachable without items, retried with the shared retry delays.
+[The app items monitor](../../crates/mimux-server/src/app_items.rs) follows every app's items feed while the server runs, so item pushes need no watcher; it never starts an app, so a missing or refusing socket shows the app unreachable without items, retried with the shared retry delays.
 Each connection also reads the app's icon, and the last good icon stays in memory while the app is unreachable; `ListApps` carries it, reading it within a short bound when none is known and the socket answers.
 A feed silent past its idle bound counts as lost, and an item that breaks the contract's rules is dropped and logged once per connection while the rest of its snapshot stays.
 
@@ -84,6 +85,15 @@ A committed change to the catalog or to profiles reloads [those paths](../../cra
 
 Detail responses carry one app per frame: the initial set covers configured apps and subsequent frames replace changed apps.
 This keeps each bounded snapshot and icon within the frame limit; summary responses carry the apps' counts and follow count changes.
+
+## Item pushes
+
+[The dispatch](../../crates/mimux-server/src/app_items/pushes.rs) reads each app's latest snapshot, which the monitor keeps through a lost feed so a reconnect is no news, and [the gate](../../crates/mimux-server/src/app_items/push_gate.rs) decides which items push: one whose ID newly needs the user, or whose `since` advanced, once per stretch that neither it nor its app's tab is shown.
+An app's first snapshot after the server starts takes items that needed the user before the start, or that carry no `since`, as known, so a restart pushes nothing again.
+[The targets](../../crates/mimux-models/src/push_notifications/app_items.rs) file each item under the deepest managed project holding its path, paused ones included, which pushes only while active and its setting allows; an item under none follows the device, and nothing pushes without a subscription; they reload on committed catalog, profile and subscription changes.
+A watcher of the app items stream names the app whose tab its page shows in `viewed_app_id`, reopening the stream when that changes, and holds [a view](../../crates/mimux-server/src/app_items/views.rs) while the stream lives; the browser's [feed](../../crates/mimux-browser/src/views/details/app_items_feed.rs) follows only while the page is visible, so a hidden page shows nothing.
+Showing an app clears its items' pushes, and a successful `RevealApp` clears the items at its link.
+The notification names the app and the item's title, carries its detail, and opens [the item's link](../../crates/mimux-models/src/push_notifications/app_items.rs) in its project's first session on the box in use, or on the app's screen; [delivery](../../crates/mimux-application/src/push_notifications.rs) is the sessions' delivery, described in [activity](terminal/activity.md).
 
 ## Revealing items
 
@@ -112,7 +122,7 @@ Items open through the app navigation's item destination; Home's app buttons ope
 
 [Server tests](../../crates/mimux-server/tests/apps.rs) exercise the real server against temporary socket apps and a stub starter; [distribution tests](../../crates/mimux/tests/installation/running_server.rs) cover `mimux apps list`.
 Test grant lifetime/authority, proxy headers and body bounds, feed recovery, start ownership, matching, and frame eviction at their owning modules.
-[Monitor tests](../../crates/mimux-server/src/app_items/tests.rs) shorten linger; [native integration](../../crates/mimux-gui-tests/tests/app_items.rs) follows and reveals a waiting item through a real server.
+[Monitor tests](../../crates/mimux-server/src/app_items/tests.rs) shorten retry delays, [push tests](../../crates/mimux-server/tests/apps/item_pushes.rs) follow a changing feed to a stand-in push service; [native integration](../../crates/mimux-gui-tests/tests/app_items.rs) follows and reveals a waiting item through a real server.
 Use `just gui agents-preview` for the native needs-you zone.
 Check mounted frames against a stub app using [workspace runtime isolation](verification.md#client-and-browser-changes).
 

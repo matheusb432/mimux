@@ -5,7 +5,7 @@ fn redirected_tui_rejects_before_connecting_or_writing_terminal_escapes() {
     let root = tempfile::tempdir().unwrap();
     let output = command()
         .arg("tui")
-        .env("PWF_RUNTIME_DIR", root.path())
+        .env("MIMUX_RUNTIME_DIR", root.path())
         .output()
         .unwrap();
     assert_failure(output, &["interactive terminal", "pwf task list"]).unwrap();

@@ -57,7 +57,7 @@ pub use thread_sync::{
     AgentSyncAnnouncement, AgentSyncCursor, AgentSyncRow, AgentSyncRowContent, AgentSyncRows,
     AgentSyncRowsError,
 };
-pub use working::AgentsWorking;
+pub use working::{AgentsActivity, AgentsWorking};
 
 use crate::{
     RemoteHost, SessionName,

@@ -21,7 +21,10 @@ use pwf_models::{
     session::{Agent, SessionEffort, SessionTaskIds},
     task::TaskId,
 };
-use pwf_wire::task::session::{DispatchedSession, PlanSession, SessionDispatchPreflight};
+use pwf_wire::task::{
+    TaskRecord,
+    session::{DispatchedSession, PlanSession, SessionDispatchPreflight},
+};
 
 use crate::support::{
     ExistingProjectDirectory, InMemoryStore, insert_project, project, task_record,
@@ -87,6 +90,76 @@ impl ConfirmationClient for Accept {
     ) -> futures::future::BoxFuture<'_, Result<bool, ConfirmationClientError>> {
         Box::pin(futures::future::ready(Ok(true)))
     }
+}
+
+/// Keeps the preflight it is shown and declines it.
+#[derive(Default)]
+struct RecordThenDecline {
+    preflight: Option<SessionDispatchPreflight>,
+}
+
+impl ConfirmationClient for RecordThenDecline {
+    type Confirmation = SessionDispatchPreflight;
+
+    fn confirm(
+        &mut self,
+        confirmation: SessionDispatchPreflight,
+    ) -> futures::future::BoxFuture<'_, Result<bool, ConfirmationClientError>> {
+        self.preflight = Some(confirmation);
+        Box::pin(futures::future::ready(Ok(false)))
+    }
+}
+
+#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
+async fn confirmation_shows_every_task_with_its_heading_in_session_order(
+    pool: sqlx::SqlitePool,
+) -> anyhow::Result<()> {
+    insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
+    let titled = |id: &str, title: &str| TaskRecord {
+        title: title.to_string(),
+        ..task_record(id)
+    };
+    let store = InMemoryStore::default().with_project(
+        "foo",
+        vec![
+            titled("FOO-0001", "first written"),
+            titled("FOO-0002", "marked first"),
+        ],
+    );
+    let clients = SessionPlanningClients::new(
+        ExistingProjectDirectory,
+        TomlSettingsStore::new(None),
+        Arc::default(),
+        FixedCheckout,
+    );
+    let mut confirmation = RecordThenDecline::default();
+
+    let dispatched = dispatch_confirmed_session::execute(
+        &command(["FOO-0002", "FOO-0001"]),
+        &store,
+        &crate::support::project_store(&pool),
+        &HomeDirectory::new("/home/dev".into()),
+        &clients,
+        &"3f9c2e".parse()?,
+        &mut confirmation,
+    )
+    .await?;
+
+    assert_eq!(dispatched, DispatchedSession::Aborted);
+    let tasks = confirmation
+        .preflight
+        .map_or_default(|preflight| preflight.confirmation.tasks)
+        .into_iter()
+        .map(|task| (task.id.to_string(), task.heading.to_string()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tasks,
+        [
+            ("FOO-0002".to_string(), "marked first".to_string()),
+            ("FOO-0001".to_string(), "first written".to_string()),
+        ]
+    );
+    Ok(())
 }
 
 #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]

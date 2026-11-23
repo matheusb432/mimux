@@ -85,7 +85,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 - Retain one opaque adapter-issued revision per selected task in the prepared dispatch.
   After acceptance, validate the complete set in one expectation-only task write set before returning the inline launch.
   Any changed task aborts the entire dispatch.
-- Retain supplied task order for prompt blocks.
+- Retain supplied task order for prompt blocks and the confirmation, which lists every task on its own line, its ID beside its title, cut to the terminal's width with a trailing `…`, and a single task's creation date.
   For more than one task, derive the session identity by sorting IDs ascending and joining compact lowercase forms with commas, such as `pwf125,pwf154`.
   Singleton identity remains the canonical task ID.
   Singleton session titles use the personal task-title separator from [`settings.md`](settings.md).

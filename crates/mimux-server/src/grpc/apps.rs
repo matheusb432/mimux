@@ -137,7 +137,10 @@ impl AppService for AppApi {
             .map_err(|_| invalid_argument("activation_token"))?;
         let app = self.state.apps.get(&id).ok_or_else(app_not_found)?;
         match socket::reveal(&app.socket, &link, activation_token.as_ref()).await {
-            Ok(RevealAnswer::Revealed) => Ok(Response::new(pb::RevealAppResponse {})),
+            Ok(RevealAnswer::Revealed) => {
+                self.state.app_items.revealed(id, link);
+                Ok(Response::new(pb::RevealAppResponse {}))
+            }
             Ok(RevealAnswer::LinkNotFound) => Err(status(
                 Code::NotFound,
                 "the app cannot show that link",

@@ -9,7 +9,14 @@ publish.workspace = true
 [features]
 stage-trace = ["gtl-stage-trace/enabled"]
 # The test harness that serves the module on a local endpoint, for other packages' tests.
-testing = ["gtl-application/testing", "gtl-infra/testing"]
+testing = [
+    "gtl-application/testing",
+    "gtl-infra/testing",
+    "dep:mimux-local-transport",
+    "dep:tonic-health",
+    "dep:tonic-reflection",
+    "dep:tower-http",
+]
 
 [dependencies]
 anyhow.workspace = true
@@ -17,11 +24,11 @@ directories.workspace = true
 futures-util.workspace = true
 gtl-application.workspace = true
 gtl-infra.workspace = true
-gtl-local-transport.workspace = true
 gtl-models.workspace = true
 gtl-stage-trace.workspace = true
 gtl-wire = { workspace = true, features = ["grpc"] }
 libc.workspace = true
+mimux-local-transport = { workspace = true, optional = true }
 prost.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
@@ -34,19 +41,23 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 tonic = { workspace = true, features = ["router", "transport"] }
-tonic-health.workspace = true
-tonic-reflection.workspace = true
+tonic-health = { workspace = true, optional = true }
+tonic-reflection = { workspace = true, optional = true }
 tokio-stream.workspace = true
-tower-http = { workspace = true, features = ["trace"] }
+tower-http = { workspace = true, features = ["trace"], optional = true }
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 gtl-application = { workspace = true, features = ["testing"] }
 gtl-infra = { workspace = true, features = ["testing"] }
+mimux-local-transport.workspace = true
 prost-types.workspace = true
 serial_test.workspace = true
 tempfile.workspace = true
+tonic-health.workspace = true
+tonic-reflection.workspace = true
+tower-http = { workspace = true, features = ["trace"] }
 tracing-subscriber.workspace = true
 
 [lints]
