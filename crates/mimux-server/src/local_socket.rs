@@ -1,27 +1,21 @@
 //! Serves core and every module that started on mimux-server's local socket, which the socket's
 //! file permissions keep to this user: pwf's and gtl's clients reach their modules there.
 
-use std::{future::Future, path::Path, time::Duration};
+use std::{future::Future, time::Duration};
 
 use anyhow::Context as _;
-use mimux_local_transport::{LocalEndpoint, LocalListener};
+use mimux_local_transport::{ConfiguredServerPort, LocalEndpoint, LocalListener};
 
 const LISTENER_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 /// A server this one replaces can still hold the socket for a moment after it was told to stop.
 const LISTENER_BIND_ATTEMPTS: u32 = 10;
 const LISTENER_BIND_RETRY: Duration = Duration::from_millis(500);
-/// The directory in a hermetic server's data root that holds its socket.
-const HERMETIC_RUNTIME_DIRECTORY_NAME: &str = "runtime";
-
-/// The socket's location: the user's runtime directory, or `MIMUX_RUNTIME_DIR`, unless the
-/// server is hermetic, which keeps it in its data root and ignores the variable.
-pub(crate) fn endpoint(hermetic: bool, data_root: &Path) -> anyhow::Result<LocalEndpoint> {
-    let endpoint = if hermetic {
-        LocalEndpoint::from_root(data_root.join(HERMETIC_RUNTIME_DIRECTORY_NAME))
-    } else {
-        LocalEndpoint::from_environment()
-    };
-    endpoint.context("locating mimux-server's local socket")
+/// The socket of the instance the loopback listener's bound `port` names, hermetic servers
+/// included.
+pub(crate) fn endpoint(port: u16) -> anyhow::Result<LocalEndpoint> {
+    let port = ConfiguredServerPort::try_new(port)
+        .context("naming mimux-server's instance by its listener port")?;
+    LocalEndpoint::for_port(port).context("locating mimux-server's local socket")
 }
 
 /// Binds the socket, waiting a bounded while for a server this one replaces to let it go.
@@ -78,19 +72,4 @@ pub(crate) async fn serve(
         }
     };
     result.context("serving mimux-server's local socket")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_hermetic_server_keeps_its_socket_in_its_data_root() {
-        let data_root = Path::new("/repo/.run/dev-state/data");
-
-        assert_eq!(
-            endpoint(true, data_root).unwrap().path(),
-            Path::new("/repo/.run/dev-state/data/runtime/mimux.sock")
-        );
-    }
 }

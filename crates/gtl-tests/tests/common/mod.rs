@@ -68,6 +68,10 @@ impl ServerHarness {
         unsafe {
             std::env::set_var("GIT_TOOLS_DATA_DIR", data_root.path());
             std::env::set_var("MIMUX_RUNTIME_DIR", data_root.path().join("runtime"));
+            std::env::set_var(
+                "MIMUX_PORT",
+                mimux_local_transport::ConfiguredServerPort::DEFAULT.to_string(),
+            );
             std::env::set_var("GIT_TOOLS_CONFIG", settings_path);
         }
         let (failure_tx, failure_rx) = std::sync::mpsc::sync_channel(1);
@@ -121,7 +125,10 @@ fn wait_for_server_endpoint(
     data_root: &Path,
     failure: &std::sync::mpsc::Receiver<String>,
 ) -> Result<()> {
-    let endpoint = mimux_local_transport::LocalEndpoint::from_root(data_root.join("runtime"))?;
+    let endpoint = mimux_local_transport::LocalEndpoint::from_runtime_directory(
+        data_root.join("runtime"),
+        mimux_local_transport::ConfiguredServerPort::DEFAULT,
+    )?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

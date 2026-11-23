@@ -281,8 +281,11 @@ fn serve_ending_session_service(runtime_directory: std::path::PathBuf) -> anyhow
             .build()
             .unwrap();
         runtime.block_on(async move {
-            let endpoint =
-                mimux_local_transport::LocalEndpoint::from_root(runtime_directory).unwrap();
+            let endpoint = mimux_local_transport::LocalEndpoint::from_runtime_directory(
+                runtime_directory,
+                crate::support::SERVER_PORT,
+            )
+            .unwrap();
             let listener = mimux_local_transport::LocalListener::bind(
                 &endpoint,
                 std::time::Duration::from_secs(5),

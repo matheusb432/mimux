@@ -34,6 +34,7 @@ web-sys = { workspace = true, optional = true, features = [
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 bytes = { workspace = true, optional = true }
 directories = { workspace = true, optional = true }
+mimux-local-transport = { workspace = true, optional = true }
 futures-util = { version = "0.3.34", features = ["sink"], optional = true }
 tokio = { workspace = true, features = ["time", "io-util"], optional = true }
 tokio-util = { workspace = true, features = ["codec"], optional = true }
@@ -62,7 +63,7 @@ grpc-web = [
   "dep:js-sys", "dep:num-traits", "dep:tonic-web-wasm-client", "dep:wasm-bindgen", "dep:wasm-bindgen-futures",
   "dep:web-sys",
 ]
-local-server = ["dep:directories", "dep:serde", "dep:serde_json", "dep:toml_edit"]
+local-server = ["dep:directories", "dep:mimux-local-transport", "dep:serde", "dep:serde_json", "dep:toml_edit"]
 native-streaming = ["dep:wtransport", "dep:tokio", "dep:tokio-util", "dep:bytes", "dep:futures-util"]
 # The settings bus that mimux-gui serves on Linux; elsewhere it enables nothing.
 desktop-bus = ["dep:zbus", "dep:serde_json"]

@@ -12,6 +12,7 @@ Project registrations live in mimux's database. Tasks and study notes stay in th
 | Variable | Use |
 | -- | -- |
 | `PWF_DATABASE_PATH` | pwf-server's former database, which mimux-server imports once; defaults to `pwf/pwf.sqlite3` under the platform local data directory |
-| `MIMUX_RUNTIME_DIR` | absolute runtime namespace shared by the CLI and Mimux's server |
+| `MIMUX_PORT` | port of the Mimux server instance the CLI reaches without `--port`, as [connections](../connections.md) describes |
+| `MIMUX_RUNTIME_DIR` | absolute runtime namespace, holding each Mimux server instance's socket, shared by the CLI and Mimux's server |
 
 User settings live in `pwf/config.toml` under the platform config directory. On Linux this is usually `~/.config/pwf/config.toml`. See [config.example.toml](../../config/tasks/config.example.toml) for the current settings.

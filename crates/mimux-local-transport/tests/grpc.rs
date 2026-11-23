@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use mimux_local_transport::{LocalEndpoint, LocalListener};
+use mimux_local_transport::{ConfiguredServerPort, LocalEndpoint, LocalListener};
 use tonic_health::pb::{HealthCheckRequest, health_client::HealthClient};
 
 #[tokio::test]
@@ -11,7 +11,10 @@ async fn tonic_serves_multiple_clients_over_the_native_transport()
 
 async fn multiple_clients() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
-    let endpoint = LocalEndpoint::from_root(root.path().join("runtime"))?;
+    let endpoint = LocalEndpoint::from_runtime_directory(
+        root.path().join("runtime"),
+        ConfiguredServerPort::DEFAULT,
+    )?;
     let listener = LocalListener::bind(&endpoint, Duration::from_millis(100)).await?;
     let (reporter, health) = tonic_health::server::health_reporter();
     reporter

@@ -14,7 +14,7 @@ use gtl_wire::v1::{
     settings_service_client::SettingsServiceClient, tag_service_client::TagServiceClient,
     viewer_service_client::ViewerServiceClient,
 };
-pub use mimux_local_transport::LocalEndpoint;
+pub use mimux_local_transport::{ConfiguredServerPort, LocalEndpoint, instance};
 pub use request_failure::RequestFailure;
 use tonic::{Request, Status, transport::Channel};
 use tonic_health::pb::{HealthCheckRequest, health_client::HealthClient};
@@ -27,6 +27,8 @@ const MAX_REQUEST_MESSAGE_SIZE: usize = 64 * 1024;
 const MAX_RESPONSE_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
+    #[error(transparent)]
+    InstanceSelection(#[from] instance::InstanceSelectionError),
     #[error("could not connect to the git module on gtl's local endpoint")]
     Transport(#[from] mimux_local_transport::ConnectError),
     #[error("the git module's health check failed")]
@@ -39,7 +41,7 @@ impl ConnectError {
     pub const fn status(&self) -> Option<&Status> {
         match self {
             Self::Health(status) => Some(status),
-            Self::Transport(_) => None,
+            Self::InstanceSelection(_) | Self::Transport(_) => None,
         }
     }
 
@@ -48,7 +50,7 @@ impl ConnectError {
     pub fn failure(&self) -> RequestFailure {
         match self {
             Self::Health(status) => RequestFailure::from_status(status),
-            Self::Transport(_) => RequestFailure::Disconnected,
+            Self::InstanceSelection(_) | Self::Transport(_) => RequestFailure::Disconnected,
         }
     }
 }
@@ -143,10 +145,12 @@ pub struct GtlClient {
 }
 
 impl GtlClient {
-    /// Resolves and connects to the OS-managed local server.
+    /// Connects to the instance this process selects, as [`instance::port_from_environment`]
+    /// selects it.
     pub async fn connect_local() -> Result<Self, ConnectError> {
+        let port = instance::port_from_environment(None)?;
         let endpoint =
-            LocalEndpoint::from_environment().map_err(mimux_local_transport::ConnectError::from)?;
+            LocalEndpoint::for_port(port).map_err(mimux_local_transport::ConnectError::from)?;
         Self::connect(&endpoint).await
     }
 

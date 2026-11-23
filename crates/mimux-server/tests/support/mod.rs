@@ -43,11 +43,11 @@ pub const HOST_NAME: &str = "test-host";
 
 /// Prepares `program` to run in `root` with an environment built from scratch, so it can reach
 /// no user state through the environment: its home, configuration, data, state, cache, runtime,
-/// Loom, and tmux directories live under `root`, and `PATH` searches `executables` before the
-/// inherited tool path. Windows resolves known folders without the environment, so servers there
-/// stay hermetic only through `--hermetic`. `MIMUX_CONFIG` names a configuration that names the
-/// machine [`HOST_NAME`], unless the test wrote its own there first; a test that names its own
-/// configuration must name the machine too.
+/// local socket, Loom, and tmux directories live under `root`, and `PATH` searches `executables`
+/// before the inherited tool path. Windows resolves known folders without the environment, so
+/// servers there stay hermetic only through `--hermetic`. `MIMUX_CONFIG` names a configuration that
+/// names the machine [`HOST_NAME`], unless the test wrote its own there first; a test that names
+/// its own configuration must name the machine too.
 pub fn isolated_command(program: &Path, root: &Path, executables: &[&Path]) -> Command {
     let directory = |name: &str| {
         let path = root.join(name);
@@ -83,6 +83,7 @@ pub fn isolated_command(program: &Path, root: &Path, executables: &[&Path]) -> C
         .env("TMUX_TMPDIR", directory("tmux-tmpdir"))
         .env("LOOM_DATA_DIR", directory("loom-data"))
         .env("MIMUX_CONFIG", configuration)
+        .env("MIMUX_RUNTIME_DIR", runtime_directory(root))
         .current_dir(root);
     #[cfg(unix)]
     {
@@ -368,10 +369,17 @@ pub async fn connect(port: u16) -> Channel {
     Channel::new(channel, TestAuthorization)
 }
 
-/// A channel to the local socket of the hermetic server whose data home is `data_home`, which
-/// needs no credential.
-pub async fn connect_local(data_home: &Path) -> tonic::transport::Channel {
-    mimux_local_transport::LocalEndpoint::from_root(data_home.join("runtime"))
+/// The directory [`isolated_command`] names in `MIMUX_RUNTIME_DIR`, which holds the local socket
+/// of each server it starts in `root`.
+pub fn runtime_directory(root: &Path) -> std::path::PathBuf {
+    root.join("mimux-runtime")
+}
+
+/// A channel to the local socket of the server in `root` that listens on `port`, which needs no
+/// credential.
+pub async fn connect_local(root: &Path, port: u16) -> tonic::transport::Channel {
+    let port = mimux_local_transport::ConfiguredServerPort::try_new(port).unwrap();
+    mimux_local_transport::LocalEndpoint::from_runtime_directory(runtime_directory(root), port)
         .unwrap()
         .connect(
             std::time::Duration::from_secs(5),

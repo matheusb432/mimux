@@ -67,6 +67,10 @@ impl Fixture {
             .env("XDG_CONFIG_HOME", &self.xdg_config_home)
             .env("XDG_DATA_HOME", &self.data_home)
             .env("XDG_STATE_HOME", self.directory.path().join("state"))
+            .env(
+                "MIMUX_RUNTIME_DIR",
+                self.directory.path().join("mimux-runtime"),
+            )
             .env_remove("MIMUX_PORT");
         Ok(command)
     }

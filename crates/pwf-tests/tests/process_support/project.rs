@@ -158,6 +158,7 @@ pub fn run_server_with_database(database_path: &Path) -> std::io::Result<Output>
     Command::new(super::binary_path("pwf-test-server"))
         .env("PWF_DATABASE_PATH", database_path)
         .env("MIMUX_RUNTIME_DIR", root.join("server-data"))
+        .env("MIMUX_PORT", super::SERVER_PORT.to_string())
         .env("XDG_STATE_HOME", root.join("state"))
         .env("XDG_DATA_HOME", root.join("data"))
         .env("HOME", root.join("home"))

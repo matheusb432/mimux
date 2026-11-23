@@ -101,13 +101,21 @@ fn prints_nothing_when_gtl_server_is_missing_or_does_not_answer() -> Result<()> 
 
     let hung = tempfile::tempdir()?;
     let runtime = hung.path().join("runtime");
-    fs::DirBuilder::new().mode(0o700).create(&runtime)?;
-    let _listener = std::os::unix::net::UnixListener::bind(runtime.join("mimux.sock"))?;
+    let port = mimux_local_transport::ConfiguredServerPort::DEFAULT;
+    let socket = mimux_local_transport::LocalEndpoint::from_runtime_directory(&runtime, port)?;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(
+        socket
+            .path()
+            .parent()
+            .context("the socket has a directory")?,
+    )?;
+    let _listener = std::os::unix::net::UnixListener::bind(socket.path())?;
     let started = Instant::now();
     Command::new(common::cli_binary())
         .args(["prompt", "--deadline-ms", "100"])
         .current_dir(repository.path())
         .env("MIMUX_RUNTIME_DIR", &runtime)
+        .env("MIMUX_PORT", port.to_string())
         .assert()
         .code(4)
         .stdout("")

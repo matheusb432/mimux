@@ -379,7 +379,7 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
             "models and native-service adapters may not depend on workspace crates"
         }
         (Role::BackendLibrary, _) => "backend libraries may depend only on backend libraries",
-        (Role::LocalTransport, _) => "local transport may not depend on workspace crates",
+        (Role::LocalTransport, _) => "local transport may depend only on models",
         (Role::Instrumentation, _) => "instrumentation may not depend on workspace crates",
         (Role::Wire, _) => "wire may depend only on models",
         (Role::Application, _) => {
@@ -478,11 +478,12 @@ fn allowed(source: Role, target: Role) -> bool {
         Role::Models
         | Role::NativeService
         | Role::Migrator
-        | Role::LocalTransport
         | Role::Instrumentation
         | Role::Unclassified => false,
         Role::BackendLibrary => target == Role::BackendLibrary,
-        Role::Wire | Role::TerminalEngine | Role::Renderer => target == Role::Models,
+        Role::LocalTransport | Role::Wire | Role::TerminalEngine | Role::Renderer => {
+            target == Role::Models
+        }
         Role::Application => matches!(target, Role::Models | Role::Wire | Role::BackendLibrary),
         Role::Infra => matches!(
             target,
@@ -813,16 +814,19 @@ mod tests {
     }
 
     #[test]
-    fn local_transport_serves_servers_and_clients_and_depends_on_nothing() {
+    fn local_transport_serves_servers_and_clients_and_depends_only_on_models() {
         for source in [Role::Server, Role::ModuleServer, Role::RpcClient] {
             assert!(forbidden_rule(source, Role::LocalTransport).is_none());
         }
         for source in [Role::Application, Role::Infra, Role::Frontend] {
             assert!(forbidden_rule(source, Role::LocalTransport).is_some());
         }
-        for target in [Role::Models, Role::Wire] {
+        assert!(forbidden_rule(Role::LocalTransport, Role::Models).is_none());
+        for target in [Role::Wire, Role::Application, Role::RpcClient] {
             assert!(forbidden_rule(Role::LocalTransport, target).is_some());
         }
+        assert!(edge("mimux-local-transport", "mimux-models").is_none());
+        assert!(edge("mimux-local-transport", "pwf-models").is_some());
     }
 
     #[test]

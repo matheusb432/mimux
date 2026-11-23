@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use mimux_models::connections::ConfiguredServerPort;
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer},
@@ -22,15 +23,26 @@ pub struct LocalEndpoint {
 }
 
 impl LocalEndpoint {
-    pub fn from_environment() -> io::Result<Self> {
+    /// The pipe of the instance `port` names: in the namespace `MIMUX_RUNTIME_DIR` names, else
+    /// in the user's own.
+    pub fn for_port(port: ConfiguredServerPort) -> io::Result<Self> {
         if let Some(root) = std::env::var_os(crate::RUNTIME_DIRECTORY_VARIABLE) {
-            return Self::from_root(Path::new(&root));
+            return Self::from_runtime_directory(Path::new(&root), port);
         }
         let user_sid = security::current_user_sid()?;
         Ok(Self {
-            name: format!(r"\\.\pipe\mimux-{user_sid}"),
+            name: format!(r"\\.\pipe\mimux-{user_sid}-{port}"),
             user_sid,
         })
+    }
+
+    /// The pipe of the instance `port` names in the namespace an absolute `runtime_directory`
+    /// names.
+    pub fn from_runtime_directory(
+        runtime_directory: impl AsRef<Path>,
+        port: ConfiguredServerPort,
+    ) -> io::Result<Self> {
+        Self::from_root(runtime_directory.as_ref().join(port.to_string()))
     }
 
     /// Uses an absolute runtime namespace to isolate server instances without creating files.

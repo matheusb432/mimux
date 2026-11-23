@@ -39,8 +39,7 @@ async fn terminal_pages_bound_initial_content_and_read_immutable_source_on_deman
     }
     repository.write("z.txt", &large);
     let server = ServerHarness::start(data.path(), None).await?;
-    let endpoint = mimux_local_transport::LocalEndpoint::from_root(data.path().join("runtime"))?;
-    let client = gtl_client::GtlClient::connect(&endpoint).await?;
+    let client = gtl_client::GtlClient::connect(server.endpoint()).await?;
     let request = ReadTerminalDiff::Repository {
         working_directory: repository.path().into(),
         target: DiffTarget::Base(gtl_models::git::GitRevision::head()),
@@ -147,8 +146,7 @@ async fn terminal_pages_open_many_files_without_exhausting_transport_framing() -
         repository.write(&format!("file_{file:04}.txt"), format!("source {file}\n"));
     }
     let server = ServerHarness::start(data.path(), None).await?;
-    let endpoint = mimux_local_transport::LocalEndpoint::from_root(data.path().join("runtime"))?;
-    let client = gtl_client::GtlClient::connect(&endpoint).await?;
+    let client = gtl_client::GtlClient::connect(server.endpoint()).await?;
     let mut opened = client
         .open_terminal_pages(
             &ReadTerminalDiff::Repository {

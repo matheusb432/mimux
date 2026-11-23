@@ -57,7 +57,7 @@ mimux lan disable
 
 Select an address reported by `mimux lan status`. A requested occupied port fails without changing the primary listener. Disable LAN before deliberately changing its port; changing an address requires pairing at the new origin.
 
-The global `--port` selects the existing loopback service, while `--listen-port` selects the independent LAN listener. Existing port precedence remains `--port`, `MIMUX_PORT`, user configuration, then 7681. Run `mimux setup` to update a registered service after changing its loopback port.
+A port names one whole server instance: its loopback listener and its [local socket](agents/backend.md#local-socket) both follow the port, so another port means another complete server. The global `--port` of `mimux`, `pwf` and `gtl` selects the instance they reach, while `--listen-port` selects the independent LAN listener. Port precedence is `--port`, `MIMUX_PORT`, `server.port` in the user configuration, then 7681. Run `mimux setup` to update a registered service after changing its loopback port; its data and configuration stay where they are.
 
 Connection JSON output uses `schema_version: 1`. LAN status distinguishes the running listener (`enabled`) from the saved restart preference (`configured_enabled`) and includes LAN IP addresses and the last activation problem as a stable `issue` code: `port_unavailable` or `restart_setting_unsaved`. Control commands require the matching installed server binary and its current-user state directory. They never infer authority from a local TCP connection.
 

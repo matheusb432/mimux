@@ -412,8 +412,10 @@ impl ViewerClient {
 
     /// Resolves the local server and connects through its private native endpoint.
     pub async fn connect_local() -> Result<Self, ViewerClientError> {
-        let endpoint =
-            LocalEndpoint::from_environment().map_err(|_| ViewerClientError::Disconnected)?;
+        let endpoint = mimux_local_transport::instance::port_from_environment(None)
+            .ok()
+            .and_then(|port| LocalEndpoint::for_port(port).ok())
+            .ok_or(ViewerClientError::Disconnected)?;
         Self::connect(&endpoint).await
     }
 

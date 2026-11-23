@@ -37,11 +37,7 @@ impl CommandFailure {
                 };
             }
             if let Some(failure) = source.downcast_ref::<gtl_client::ConnectError>() {
-                let detail = match failure {
-                    gtl_client::ConnectError::Transport(transport) => chain_text(transport),
-                    gtl_client::ConnectError::Health(status) => status.message().to_owned(),
-                };
-                return Self::from_request(failure.failure(), &detail);
+                return Self::from_connect(failure);
             }
             if let Some((server_info, failure)) = source
                 .downcast_ref::<gtl_client::ViewerServerInfoError>()
@@ -62,6 +58,21 @@ impl CommandFailure {
             diagnostic: None,
             exit: ExitCode::Failed,
         }
+    }
+
+    fn from_connect(failure: &gtl_client::ConnectError) -> Self {
+        let detail = match failure {
+            gtl_client::ConnectError::InstanceSelection(selection) => {
+                return Self {
+                    message: selection.to_string(),
+                    diagnostic: None,
+                    exit: ExitCode::Usage,
+                };
+            }
+            gtl_client::ConnectError::Transport(transport) => chain_text(transport),
+            gtl_client::ConnectError::Health(status) => status.message().to_owned(),
+        };
+        Self::from_request(failure.failure(), &detail)
     }
 
     /// Presents a request failure; `transport_detail` explains a lost connection.

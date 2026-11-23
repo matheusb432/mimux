@@ -52,6 +52,16 @@ impl fmt::Display for CommandName {
 pub struct Cli {
     pub command: RootCommand,
     pub(crate) context: clap::Command,
+    pub port: Option<pwf_client::ConfiguredServerPort>,
+}
+
+impl Cli {
+    fn inheriting_port(self, port: Option<pwf_client::ConfiguredServerPort>) -> Self {
+        Self {
+            port: self.port.or(port),
+            ..self
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -77,6 +87,10 @@ pub enum RootCommand {
     styles = clap_cargo::style::CLAP_STYLING
 )]
 struct ParsedCli {
+    /// Port of the mimux-server instance to reach, for this command and the processes it starts.
+    /// Defaults to `MIMUX_PORT`, then `server.port` in Mimux's configuration, then 7681.
+    #[arg(long, global = true, value_name = "PORT")]
+    port: Option<pwf_client::ConfiguredServerPort>,
     #[command(subcommand)]
     command: ParsedRootCommand,
 }
@@ -151,6 +165,7 @@ fn parse_normalized_argv(argv: Vec<String>) -> Result<Cli, clap::Error> {
         error.format(&mut selected_command)
     })?;
     let context = selected_command(&command, &matches).clone();
+    let port = parsed.port;
     let command = match parsed.command {
         ParsedRootCommand::Tui(arguments) => RootCommand::Tui(arguments),
         ParsedRootCommand::Doctor(arguments) => RootCommand::Doctor(arguments),
@@ -160,10 +175,18 @@ fn parse_normalized_argv(argv: Vec<String>) -> Result<Cli, clap::Error> {
         ParsedRootCommand::Task(command) => RootCommand::Task(command),
         ParsedRootCommand::Group(arguments) => RootCommand::Group(arguments),
         ParsedRootCommand::SessionSetup(arguments) => RootCommand::SessionSetup(arguments),
-        ParsedRootCommand::Note(arguments) => return parse_note_arguments(arguments, context),
-        ParsedRootCommand::Shorthand(arguments) => return parse_task_or_route(&arguments),
+        ParsedRootCommand::Note(arguments) => {
+            return parse_note_arguments(arguments, context).map(|cli| cli.inheriting_port(port));
+        }
+        ParsedRootCommand::Shorthand(arguments) => {
+            return parse_task_or_route(&arguments).map(|cli| cli.inheriting_port(port));
+        }
     };
-    Ok(Cli { command, context })
+    Ok(Cli {
+        command,
+        context,
+        port,
+    })
 }
 
 fn selected_command<'a>(
@@ -187,6 +210,7 @@ fn parse_note_arguments(
         ParsedNoteCommand::Explicit(command) => Ok(Cli {
             command: RootCommand::Note(note::Arguments { command }),
             context,
+            port: None,
         }),
         ParsedNoteCommand::ImplicitList(arguments) => parse_note_list(arguments),
     }

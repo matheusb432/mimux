@@ -58,9 +58,9 @@ impl tonic::service::Interceptor for PwfRelease {
 type ProjectClient =
     pb::project_service_client::ProjectServiceClient<InterceptedService<Channel, PwfRelease>>;
 
-async fn projects(data_home: &Path) -> ProjectClient {
+async fn projects(root: &Path, server: &support::ServerProcess) -> ProjectClient {
     pb::project_service_client::ProjectServiceClient::with_interceptor(
-        support::connect_local(data_home).await,
+        support::connect_local(root, server.port()).await,
         PwfRelease,
     )
 }
@@ -85,10 +85,10 @@ async fn pwfs_clients_reach_the_tasks_module_on_the_local_socket() {
         &root.path().join("tasks"),
         &[("ALP-0001", "draw the chart")],
     );
-    let _server = spawn(root.path());
+    let server = spawn(root.path());
 
     let health = tonic_health::pb::health_client::HealthClient::new(
-        support::connect_local(&data_home).await,
+        support::connect_local(root.path(), server.port()).await,
     )
     .check(tonic_health::pb::HealthCheckRequest {
         service: String::new(),
@@ -103,7 +103,7 @@ async fn pwfs_clients_reach_the_tasks_module_on_the_local_socket() {
         health.into_inner().status,
         tonic_health::pb::health_check_response::ServingStatus::Serving as i32
     );
-    let mut client = projects(&data_home).await;
+    let mut client = projects(root.path(), &server).await;
     let projects = client
         .list_projects(pb::ListProjectsRequest {
             status: pb::ProjectStatusFilter::IncludingPaused as i32,
@@ -139,8 +139,8 @@ async fn the_first_start_imports_pwf_servers_database_with_its_versions() {
         .await
         .unwrap();
     pool.close().await;
-    let _server = spawn(root.path());
-    let listed = projects(&data_home)
+    let server = spawn(root.path());
+    let listed = projects(root.path(), &server)
         .await
         .list_projects(pb::ListProjectsRequest {
             status: pb::ProjectStatusFilter::IncludingPaused as i32,
@@ -212,7 +212,7 @@ async fn the_browser_stream_follows_task_changes() {
     );
 
     let created = pb::task_service_client::TaskServiceClient::with_interceptor(
-        support::connect_local(&data_home).await,
+        support::connect_local(root.path(), server.port()).await,
         PwfRelease,
     )
     .create_task(pb::CreateTaskRequest {

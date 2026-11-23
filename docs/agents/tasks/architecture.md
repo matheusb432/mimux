@@ -139,7 +139,7 @@ Live claims travel as the module's presence list.
 
 `pwf-client` exposes one method per RPC.
 Most methods use generated values re-exported under `pwf_client::pb`; semantic task and DAG retrieval decode their responses through `pwf-wire` and return validated native values.
-The client reads the box-local `client.toml` described in [`settings.md`](settings.md), resolves its endpoint from `MIMUX_RUNTIME_DIR`, then the configured `socket_path`, then the platform default, applies message and deadline limits, sends the client release version and any configured box name with each product request, and delegates to generated Tonic clients.
+The client reads the box-local `client.toml` described in [`settings.md`](settings.md), resolves its endpoint from `MIMUX_RUNTIME_DIR`, then the configured `socket_path`, then the platform default, the first and last for the instance its port selects, applies message and deadline limits, sends the client release version and any configured box name with each product request, and delegates to generated Tonic clients.
 A configured socket, such as a forward of another box's server socket, must sit in a directory owned by the current user with mode 0700.
 Boxes normally run their own servers, which replicate as [`replication.md`](replication.md) describes.
 `pwf server` lifecycle checks use the resident endpoint and ignore `socket_path`.
@@ -197,10 +197,10 @@ External editors do not participate in this mutex, so infrastructure rechecks ev
 ## Local transport and installation
 
 pwf's clients reach the module on [mimux-server's local socket](../backend.md#local-socket), a Unix domain socket under `cfg(unix)` or a Windows named pipe under `cfg(windows)`, which `mimux-local-transport` owns.
-Unix uses a deterministic `mimux.sock` inside a mode-0700 directory and a mode-0600 socket, with ownership checks, bounded stale-socket probing, and identity-guarded cleanup.
+Unix uses a deterministic `<port>/mimux.sock` inside a mode-0700 directory and a mode-0600 socket, with ownership checks, bounded stale-socket probing, and identity-guarded cleanup.
 Windows scopes pipe names to the current user's SID, restricts the pipe DACL to that user, rejects remote clients, and reserves the first pipe instance before accepting connections.
-`MIMUX_RUNTIME_DIR` selects an absolute isolated runtime namespace for the clients and the server.
-Unix defaults to `mimux` in the platform runtime directory, then in the user's own logind directory `/run/user/<uid>` when `XDG_RUNTIME_DIR` is unset, then a per-user temporary directory; Windows defaults to a per-user pipe name.
+`MIMUX_RUNTIME_DIR` selects an absolute isolated runtime namespace, holding each instance's endpoint, for the clients and the servers.
+Unix defaults to `mimux` in the platform runtime directory, then in the user's own logind directory `/run/user/<uid>` when `XDG_RUNTIME_DIR` is unset, then a per-user temporary directory; Windows defaults to a per-user pipe name carrying the port.
 Health, reflection, and product services share the OS access boundary.
 Requests, responses, concurrency, deadlines, and shutdown are bounded.
 Before draining, the server publishes `NOT_SERVING`.

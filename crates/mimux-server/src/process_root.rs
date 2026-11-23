@@ -424,7 +424,8 @@ async fn serve_connections(
     let connections_shutdown = tokio_util::sync::CancellationToken::new();
     let connection_workers =
         spawn_connection_workers(&state, security, listeners.transport, &connections_shutdown);
-    let local_socket = spawn_local_socket(hermetic, data_root, local_application, &shutdown).await;
+    let local_socket =
+        spawn_local_socket(listeners.bound_address.port(), local_application, &shutdown).await;
     report_ready(listeners.bound_address, data_root.as_path(), hermetic);
     let db = state.db.clone();
     let result = serve_until_signal(
@@ -587,17 +588,16 @@ async fn start_git_module(
     Some(host)
 }
 
-/// Binds the local socket and serves `application` on it until `shutdown` is cancelled; the
-/// loopback listener serves on alone when the socket cannot be bound, such as while another
-/// mimux-server holds it.
+/// Binds the local socket of the instance the loopback listener's `port` names and serves
+/// `application` on it until `shutdown` is cancelled; the loopback listener serves on alone when
+/// the socket cannot be bound, such as while another mimux-server holds it.
 async fn spawn_local_socket(
-    hermetic: bool,
-    data_root: &crate::paths::DataRoot,
+    port: u16,
     application: axum::Router,
     shutdown: &tokio_util::sync::CancellationToken,
 ) -> Option<tokio::task::JoinHandle<anyhow::Result<()>>> {
     let bound = async {
-        let endpoint = crate::local_socket::endpoint(hermetic, data_root.as_path())?;
+        let endpoint = crate::local_socket::endpoint(port)?;
         let listener = crate::local_socket::bind(&endpoint).await?;
         Ok::<_, anyhow::Error>((endpoint, listener))
     }

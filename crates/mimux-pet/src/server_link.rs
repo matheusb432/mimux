@@ -163,13 +163,7 @@ struct Connected {
 
 /// Finds the port as mimux-gui does, rereading the configuration on each attempt.
 async fn connect() -> anyhow::Result<Connected> {
-    let configuration = local_server::configuration_path()?;
-    let document = local_server::read_configuration(&configuration)?;
-    let port = local_server::resolve_port(
-        None,
-        std::env::var("MIMUX_PORT").ok().as_deref(),
-        local_server::configured_port(&document, &configuration)?,
-    )?;
+    let port = local_server::port_from_environment(None)?;
     let client = local_server::connect(port).await?;
     let bootstrap = client
         .connections()

@@ -34,7 +34,7 @@ pub(crate) async fn inspect() -> DoctorReport {
         Err(error) => checks.push(Check::fail(
             "client endpoint",
             error.to_string(),
-            "Correct MIMUX_RUNTIME_DIR, the client.toml socket_path, and the endpoint directory permissions.",
+            "Correct --port, MIMUX_PORT, `server.port` in Mimux's configuration, MIMUX_RUNTIME_DIR, the client.toml socket_path, and the endpoint directory permissions.",
         )),
     }
     let health = tokio::time::timeout(std::time::Duration::from_secs(6), async {

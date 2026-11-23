@@ -9,7 +9,6 @@ use gtl_wire::{
         ViewerShell,
     },
 };
-use mimux_local_transport::LocalEndpoint;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
@@ -245,8 +244,8 @@ async fn long_lines_cross_grpc_as_previews_but_copy_reads_complete_source() -> T
 
 #[tokio::test(flavor = "multi_thread")]
 async fn native_windows_reuse_one_session_and_release_it_on_disconnect() -> TestResult {
-    let (directory, server, mut client, view) = fixture().await?;
-    let endpoint = LocalEndpoint::from_root(directory.path().join("runtime"))?;
+    let (_directory, server, mut client, view) = fixture().await?;
+    let endpoint = server.endpoint().clone();
     let mut native = gtl_client::ViewerClient::connect(&endpoint).await?;
     for index in 0..25 {
         let count = receive_native(&mut native, demand(&view, index * 16, 512)?).await?;
@@ -306,8 +305,8 @@ async fn row_sessions_supersede_demand_recover_from_range_errors_and_close_with_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn native_session_eviction_preserves_tabs_and_reopens_their_streams() -> TestResult {
-    let (directory, server, mut client, _) = fixture_tabs(12).await?;
-    let endpoint = LocalEndpoint::from_root(directory.path().join("runtime"))?;
+    let (_directory, server, mut client, _) = fixture_tabs(12).await?;
+    let endpoint = server.endpoint().clone();
     let mut native = gtl_client::ViewerClient::connect(&endpoint).await?;
     let shell = native.get_shell().await?;
     assert_eq!(shell.tabs.len(), 12);

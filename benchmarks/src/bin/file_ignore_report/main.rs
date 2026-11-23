@@ -87,6 +87,10 @@ impl ServerProcess {
             ])
             .env("HOME", home_directory.path())
             .env("MIMUX_CONFIG", config_path)
+            .env(
+                "MIMUX_RUNTIME_DIR",
+                state_directory.path().join("mimux-runtime"),
+            )
             .current_dir(state_directory.path())
             .stdout(Stdio::from(
                 log.try_clone().context("cloning the server log handle")?,

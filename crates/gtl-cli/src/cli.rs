@@ -70,6 +70,10 @@ Exit status:
     styles = clap_cargo::style::CLAP_STYLING
 )]
 pub struct Cli {
+    /// Port of the mimux-server instance to reach, for this command and the processes it starts.
+    /// Defaults to `MIMUX_PORT`, then `server.port` in Mimux's configuration, then 7681.
+    #[arg(long, global = true, value_name = "PORT")]
+    pub port: Option<gtl_client::ConfiguredServerPort>,
     #[command(subcommand)]
     pub command: Command,
 }

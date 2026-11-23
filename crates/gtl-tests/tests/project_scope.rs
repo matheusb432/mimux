@@ -184,7 +184,9 @@ fn assert_help_describes_the_scope() {
         .assert()
         .success()
         .stderr("")
-        .stdout(contains("Usage: git-tools project scope <COMMAND>"))
+        .stdout(contains(
+            "Usage: git-tools project scope [OPTIONS] <COMMAND>",
+        ))
         .stdout(contains("`mimux profile activate`"));
     command(&["project", "push", "--help"])
         .assert()

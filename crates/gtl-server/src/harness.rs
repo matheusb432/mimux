@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context as _, anyhow};
 use gtl_application::ports::{InMemoryProjectCatalogue, SharedPeerCheckouts};
 use gtl_infra::{testing::LocalPeerCheckouts, user_config::TomlSettingsStore};
-use mimux_local_transport::{LocalEndpoint, LocalListener};
+use mimux_local_transport::{ConfiguredServerPort, LocalEndpoint, LocalListener};
 use tokio::{sync::oneshot, task::JoinHandle};
 use tonic::transport::Channel;
 
@@ -16,8 +16,9 @@ use crate::{module::GitModule, server::serve};
 const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_millis(250);
 
 /// The git module served on a local endpoint in a data root of a test's own, with its database
-/// beside it, as a hermetic mimux-server serves it: the socket sits in the data root's `runtime`
-/// directory, which gtl's clients find through `MIMUX_RUNTIME_DIR`.
+/// beside it, as a hermetic mimux-server serves it: the socket of the instance on
+/// [`ConfiguredServerPort::DEFAULT`] in the data root's `runtime` directory, which gtl's clients
+/// find when `MIMUX_RUNTIME_DIR` names that directory and they select that port.
 pub struct ServerHarness {
     #[cfg(feature = "testing")]
     endpoint: LocalEndpoint,
@@ -70,7 +71,10 @@ impl ServerHarness {
         peer_checkouts: SharedPeerCheckouts,
         catalogue: Arc<InMemoryProjectCatalogue>,
     ) -> anyhow::Result<Self> {
-        let endpoint = LocalEndpoint::from_root(data_root.join("runtime"))?;
+        let endpoint = LocalEndpoint::from_runtime_directory(
+            data_root.join("runtime"),
+            ConfiguredServerPort::DEFAULT,
+        )?;
         let listener = LocalListener::bind(&endpoint, Duration::from_secs(1)).await?;
         let database_path = data_root.join("mimux.db");
         if !database_path.exists() {

@@ -1,12 +1,12 @@
-//! Runs the tasks module alone, as pwf's process suites need it: on mimux-server's socket, over the
-//! database `PWF_DATABASE_PATH` names, as a box that replicates with nobody, and with the project
-//! catalogue kept in that database in place of core's. mimux-server hosts the module in
-//! production.
+//! Runs the tasks module alone, as pwf's process suites need it: on the socket of the instance
+//! `MIMUX_RUNTIME_DIR` and `MIMUX_PORT` select, over the database `PWF_DATABASE_PATH` names, as a
+//! box that replicates with nobody, and with the project catalogue kept in that database in place
+//! of core's. mimux-server hosts the module in production.
 
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Context as _;
-use mimux_local_transport::{LocalEndpoint, LocalListener};
+use mimux_local_transport::{LocalEndpoint, LocalListener, instance::port_from_environment};
 use pwf_infra::{project_catalogue_fake::FakeProjectCatalogue, user_settings::TomlSettingsStore};
 use pwf_models::{change::BoxName, fleet::Fleet, project::HomeDirectory};
 use pwf_server::{AppState, ServerLifecycle, serve_alone};
@@ -33,7 +33,7 @@ async fn main() -> anyhow::Result<()> {
         fleet,
         catalogue,
     );
-    let endpoint = LocalEndpoint::from_environment()?;
+    let endpoint = LocalEndpoint::for_port(port_from_environment(None)?)?;
     let listener = LocalListener::bind(&endpoint, Duration::from_secs(1)).await?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("installing the SIGTERM handler")?;

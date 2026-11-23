@@ -4,6 +4,7 @@ use std::{path::Path, time::Duration};
 
 use config::{ClientConfig, ClientConfigError};
 use mimux_local_transport::LocalEndpoint;
+pub use mimux_local_transport::{ConfiguredServerPort, instance};
 use pwf_wire::change::{BOX_NAME_METADATA_KEY, BoxName, RequestId};
 pub use pwf_wire::proto::task::{
     DecodeGetTaskDagResponseError, DecodeGetTaskInspectionResponseError,
@@ -43,9 +44,10 @@ pub fn generate_request_id() -> Result<RequestId, change::AttributionValueError>
     RequestId::try_new(uuid::Uuid::new_v4().simple().to_string())
 }
 
-/// Resolves this box's own server endpoint, ignoring a configured `socket_path`.
+/// Resolves the endpoint of the instance this process selects on this box, ignoring a configured
+/// `socket_path`.
 pub fn resident_endpoint_path() -> Result<std::path::PathBuf, ConnectError> {
-    Ok(LocalEndpoint::from_environment()?.path().to_path_buf())
+    Ok(resident_endpoint()?.path().to_path_buf())
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
@@ -60,6 +62,8 @@ pub(crate) type PolicyChannel = InterceptedService<release::ReleaseChannel, Requ
 /// Reports a failure before any request was sent, so nothing was written.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
+    #[error(transparent)]
+    InstanceSelection(#[from] instance::InstanceSelectionError),
     #[error("could not resolve mimux-server's local endpoint")]
     LocalEndpoint(#[from] std::io::Error),
     #[error(transparent)]
@@ -70,7 +74,8 @@ pub enum ConnectError {
     Transport(#[from] mimux_local_transport::ConnectError),
 }
 
-/// Applies `MIMUX_RUNTIME_DIR`, then the configured `socket_path`, then the platform default.
+/// Applies `MIMUX_RUNTIME_DIR`, then the configured `socket_path`, then the platform default; the
+/// first and last select the instance by its port.
 fn local_endpoint(config: &ClientConfig) -> Result<LocalEndpoint, ConnectError> {
     match &config.socket_path {
         Some(path)
@@ -78,8 +83,14 @@ fn local_endpoint(config: &ClientConfig) -> Result<LocalEndpoint, ConnectError> 
         {
             configured_endpoint(path)
         }
-        _ => Ok(LocalEndpoint::from_environment()?),
+        _ => resident_endpoint(),
     }
+}
+
+fn resident_endpoint() -> Result<LocalEndpoint, ConnectError> {
+    Ok(LocalEndpoint::for_port(instance::port_from_environment(
+        None,
+    )?)?)
 }
 
 #[cfg(unix)]
@@ -90,6 +101,20 @@ fn configured_endpoint(path: &Path) -> Result<LocalEndpoint, ConnectError> {
 #[cfg(not(unix))]
 fn configured_endpoint(_path: &Path) -> Result<LocalEndpoint, ConnectError> {
     Err(ConnectError::UnsupportedSocketPath)
+}
+
+impl ConnectError {
+    /// Whether no server listens at the selected endpoint, which the message then names.
+    #[must_use]
+    pub const fn is_server_missing(&self) -> bool {
+        matches!(
+            self,
+            Self::Transport(
+                mimux_local_transport::ConnectError::NoServerOnPort { .. }
+                    | mimux_local_transport::ConnectError::NoServerAt { .. }
+            )
+        )
+    }
 }
 
 pub struct PwfClient {
@@ -116,10 +141,10 @@ impl PwfClient {
         })
     }
 
-    /// Connects to this box's own server for lifecycle checks, ignoring a configured
-    /// `socket_path`.
+    /// Connects to the instance this process selects on this box for lifecycle checks, ignoring
+    /// a configured `socket_path`.
     pub async fn connect_resident() -> Result<Self, ConnectError> {
-        Self::connect(&LocalEndpoint::from_environment()?).await
+        Self::connect(&resident_endpoint()?).await
     }
 
     pub async fn connect(endpoint: &LocalEndpoint) -> Result<Self, ConnectError> {

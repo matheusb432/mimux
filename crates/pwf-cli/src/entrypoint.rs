@@ -10,7 +10,13 @@ pub async fn run() {
     let command::Cli {
         command,
         mut context,
+        port,
     } = parsed;
+    if let Some(port) = port {
+        // SAFETY: pwf runs on a current-thread runtime and has started no other thread yet, so
+        // none reads the environment meanwhile.
+        unsafe { std::env::set_var(pwf_client::instance::PORT_VARIABLE, port.to_string()) };
+    }
     match dispatch(command, console).await {
         Ok((output, success)) => {
             print_output(&output);
@@ -126,8 +132,13 @@ async fn dispatch(
 
 async fn connect() -> anyhow::Result<PwfClient> {
     PwfClient::connect_local().await.map_err(|error| {
-        if let pwf_client::ConnectError::Config(error) = error {
-            return anyhow::Error::new(error);
+        match error {
+            pwf_client::ConnectError::Config(error) => return anyhow::Error::new(error),
+            pwf_client::ConnectError::InstanceSelection(error) => return anyhow::Error::new(error),
+            error if error.is_server_missing() => {
+                return anyhow::Error::new(crate::error::ServerUnreachable::new(error.to_string()));
+            }
+            _ => {}
         }
         let endpoint = pwf_client::local_endpoint_path().map_or_else(
             |_| "the configured endpoint".to_string(),

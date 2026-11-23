@@ -38,8 +38,11 @@ fn hermetic_server(root: &Path) -> support::ServerProcess {
     })
 }
 
-async fn local_projects(root: &Path) -> ProjectServiceClient<tonic::transport::Channel> {
-    ProjectServiceClient::new(support::connect_local(&root.join(".run/dev-state/data")).await)
+async fn local_projects(
+    root: &Path,
+    server: &support::ServerProcess,
+) -> ProjectServiceClient<tonic::transport::Channel> {
+    ProjectServiceClient::new(support::connect_local(root, server.port()).await)
 }
 
 fn project_request(id: &str, title: &str, directory: &Path) -> v1::CreateProjectRequest {
@@ -68,7 +71,7 @@ async fn gtl_clients_reach_the_module_on_the_local_socket_and_the_listener_serve
     let project_directory = root.path().join("project");
     std::fs::create_dir(&project_directory).unwrap();
 
-    local_projects(root.path())
+    local_projects(root.path(), &server)
         .await
         .create_project(project_request("EX", "Example", &project_directory))
         .await
@@ -126,7 +129,7 @@ async fn the_browser_stream_follows_the_branch_state_of_the_modules_projects() {
     let server = hermetic_server(root.path());
     let project_directory = root.path().join("project");
     std::fs::create_dir(&project_directory).unwrap();
-    local_projects(root.path())
+    local_projects(root.path(), &server)
         .await
         .create_project(project_request("EX", "Example", &project_directory))
         .await
@@ -188,9 +191,9 @@ async fn the_first_start_imports_gtl_servers_database_and_keeps_it_renamed() {
     .unwrap();
     legacy.close().await;
 
-    let _server = hermetic_server(root.path());
+    let server = hermetic_server(root.path());
 
-    let listed = local_projects(root.path())
+    let listed = local_projects(root.path(), &server)
         .await
         .list_active_projects(v1::ListActiveProjectsRequest {})
         .await

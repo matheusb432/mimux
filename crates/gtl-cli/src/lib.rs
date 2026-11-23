@@ -47,7 +47,14 @@ pub enum ExitCode {
 pub fn run(args: &[String]) -> ExitCode {
     let args = preprocess::normalize(args.to_vec());
     match Cli::parse_args(&args) {
-        Ok(cli) => dispatch(cli.command),
+        Ok(cli) => {
+            if let Some(port) = cli.port {
+                // SAFETY: gtl starts its runtimes and threads after parsing its arguments, so no
+                // other thread reads the environment yet.
+                unsafe { std::env::set_var(gtl_client::instance::PORT_VARIABLE, port.to_string()) };
+            }
+            dispatch(cli.command)
+        }
         Err(error) => render_clap_error(&error),
     }
 }

@@ -5,28 +5,45 @@ use std::{
     time::Duration,
 };
 
+use mimux_models::connections::ConfiguredServerPort;
 use tonic::transport::{Channel, Endpoint};
 
 pub mod listener;
 
 const SOCKET_FILE_NAME: &str = "mimux.sock";
-/// The directory mimux-server's socket sits in, under the user's runtime directory.
+/// The directory that holds each instance's socket directory, under the user's runtime directory.
 const RUNTIME_DIRECTORY_NAME: &str = "mimux";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalEndpoint {
     root: PathBuf,
     path: String,
+    port: Option<ConfiguredServerPort>,
 }
 
 impl LocalEndpoint {
-    pub fn from_environment() -> io::Result<Self> {
-        let root = std::env::var_os(crate::RUNTIME_DIRECTORY_VARIABLE)
+    /// The socket of the instance `port` names: `<port>/mimux.sock` in `MIMUX_RUNTIME_DIR`, else in
+    /// `mimux` under the user's runtime directory.
+    pub fn for_port(port: ConfiguredServerPort) -> io::Result<Self> {
+        let runtime_directory = std::env::var_os(crate::RUNTIME_DIRECTORY_VARIABLE)
             .map_or_else(default_runtime_root, PathBuf::from);
-        Self::from_root(root)
+        Self::from_runtime_directory(runtime_directory, port)
     }
 
-    /// Validates an absolute runtime directory and the platform socket-path capacity.
+    /// The socket of the instance `port` names in `runtime_directory`, which holds one directory
+    /// per port.
+    pub fn from_runtime_directory(
+        runtime_directory: impl AsRef<Path>,
+        port: ConfiguredServerPort,
+    ) -> io::Result<Self> {
+        let endpoint = Self::from_root(runtime_directory.as_ref().join(port.to_string()))?;
+        Ok(Self {
+            port: Some(port),
+            ..endpoint
+        })
+    }
+
+    /// Validates an absolute socket directory and the platform socket-path capacity.
     pub fn from_root(root: impl AsRef<Path>) -> io::Result<Self> {
         let root = root.as_ref();
         if !root.is_absolute() {
@@ -69,6 +86,7 @@ impl LocalEndpoint {
         Ok(Self {
             root: root.to_path_buf(),
             path,
+            port: None,
         })
     }
 
@@ -82,7 +100,18 @@ impl LocalEndpoint {
         timeout: Duration,
         request_timeout: Duration,
     ) -> Result<Channel, crate::ConnectError> {
-        inspect_directory(self.directory())?;
+        match inspect_directory(self.directory()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(self.server_missing());
+            }
+            result => result?,
+        }
+        match std::fs::symlink_metadata(self.path()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(self.server_missing());
+            }
+            result => result?,
+        };
         let channel = Endpoint::from_shared(format!("unix:{}", self.path))?
             .connect_timeout(timeout)
             .timeout(request_timeout)
@@ -93,6 +122,14 @@ impl LocalEndpoint {
 
     fn directory(&self) -> &Path {
         &self.root
+    }
+
+    fn server_missing(&self) -> crate::ConnectError {
+        let path = self.path().to_path_buf();
+        match self.port {
+            Some(port) => crate::ConnectError::NoServerOnPort { port, path },
+            None => crate::ConnectError::NoServerAt { path },
+        }
     }
 
     fn prepare_directory(&self) -> io::Result<()> {
@@ -194,6 +231,42 @@ mod tests {
         assert_eq!(
             LocalEndpoint::from_socket_path(&forwarded).unwrap().path(),
             forwarded
+        );
+    }
+
+    #[tokio::test]
+    async fn a_port_selects_only_its_own_instance_and_names_itself_when_absent() {
+        let directory = tempfile::tempdir().unwrap();
+        let installed = ConfiguredServerPort::DEFAULT;
+        let development = ConfiguredServerPort::try_new(7683).unwrap();
+        let installed_endpoint =
+            LocalEndpoint::from_runtime_directory(directory.path(), installed).unwrap();
+        let _installed_listener =
+            listener::LocalListener::bind(&installed_endpoint, Duration::from_millis(100))
+                .await
+                .unwrap();
+        let development_endpoint =
+            LocalEndpoint::from_runtime_directory(directory.path(), development).unwrap();
+
+        let error = development_endpoint
+            .connect(Duration::from_millis(100), Duration::from_millis(100))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            installed_endpoint.path(),
+            directory.path().join("7681").join(SOCKET_FILE_NAME)
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "no mimux server on port 7683: {} does not exist",
+                directory
+                    .path()
+                    .join("7683")
+                    .join(SOCKET_FILE_NAME)
+                    .display()
+            )
         );
     }
 

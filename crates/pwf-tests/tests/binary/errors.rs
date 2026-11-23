@@ -25,7 +25,7 @@ fn unknown_root_commands_use_clap_diagnostics_without_connecting() {
         if let Some(tip) = tip {
             assert!(error.contains(tip), "{error}");
         }
-        assert!(error.contains("Usage: pwf <COMMAND>"), "{error}");
+        assert!(error.contains("Usage: pwf [OPTIONS] <COMMAND>"), "{error}");
         assert!(
             error.contains("For more information, try '--help'."),
             "{error}"
@@ -46,7 +46,10 @@ fn runtime_errors_use_clap_with_the_selected_command_context() {
     assert_eq!(output.stdout, b"");
     let error = String::from_utf8(output.stderr).unwrap();
     assert!(
-        error.starts_with("error: Cannot connect to pwf-server at "),
+        error.starts_with(&format!(
+            "error: no mimux server on port 7681: {} does not exist",
+            runtime.path().join("7681").join("mimux.sock").display()
+        )),
         "{error}"
     );
     assert!(error.contains("the server wrote nothing"), "{error}");
@@ -59,6 +62,36 @@ fn runtime_errors_use_clap_with_the_selected_command_context() {
 }
 
 #[test]
+fn the_port_flag_reaches_only_the_instance_it_names() {
+    let fixture = ManagedProject::new(&project_id("PRT").unwrap(), "ports").unwrap();
+    let served = fixture
+        .database
+        .command()
+        .args(["project", "ls"])
+        .output()
+        .unwrap();
+    assert!(
+        served.status.success(),
+        "{}",
+        String::from_utf8_lossy(&served.stderr)
+    );
+
+    let other = fixture
+        .database
+        .command()
+        .args(["--port", "7683", "project", "ls"])
+        .output()
+        .unwrap();
+
+    assert_eq!(other.status.code(), Some(69));
+    let error = String::from_utf8(other.stderr).unwrap();
+    assert!(
+        error.starts_with("error: no mimux server on port 7683: "),
+        "{error}"
+    );
+}
+
+#[test]
 #[cfg(unix)]
 fn client_config_socket_path_reaches_a_forwarded_endpoint() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -67,7 +100,7 @@ fn client_config_socket_path_reaches_a_forwarded_endpoint() {
     let forward = tempfile::tempdir().unwrap();
     std::fs::set_permissions(forward.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = forward.path().join("remote.sock");
-    std::os::unix::fs::symlink(fixture.database.server_socket_path(), &socket).unwrap();
+    std::os::unix::fs::symlink(fixture.database.server_socket_path().unwrap(), &socket).unwrap();
     let mut command = fixture.database.command();
     command
         .env_remove("MIMUX_RUNTIME_DIR")

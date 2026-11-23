@@ -108,6 +108,10 @@ impl Fixture {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("PWF_DATABASE_PATH", self.path("projects.sqlite3"))
             .env("MIMUX_RUNTIME_DIR", self.path("runtime"))
+            .env(
+                "MIMUX_PORT",
+                mimux_local_transport::ConfiguredServerPort::DEFAULT.to_string(),
+            )
             .env("HOME", self.path("home"))
             .env("USERPROFILE", self.path("home"))
             .env("XDG_CONFIG_HOME", self.path("home/.config"))

@@ -47,7 +47,9 @@ fn lifecycle_verbs_point_at_mimux() -> Result<()> {
 #[test]
 fn status_and_doctor_report_the_git_module_through_its_socket() -> Result<()> {
     let _server = common::ServerHarness::start(None, None)?;
-    let endpoint = mimux_local_transport::LocalEndpoint::from_environment()?;
+    let endpoint = mimux_local_transport::LocalEndpoint::for_port(
+        mimux_local_transport::ConfiguredServerPort::DEFAULT,
+    )?;
     gtl(&["server", "status"])
         .assert()
         .success()
@@ -72,6 +74,19 @@ fn status_and_doctor_report_the_git_module_through_its_socket() -> Result<()> {
         .find(|check| check.name == "git module")
         .ok_or_else(|| anyhow::anyhow!("doctor reports no git module"))?;
     assert_eq!(module.status, CheckStatus::Pass, "{report:?}");
+    Ok(())
+}
+
+#[test]
+fn the_port_flag_reaches_only_the_instance_it_names() -> Result<()> {
+    let _server = common::ServerHarness::start(None, None)?;
+    gtl(&["--port", "7683", "server", "status"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("health: unavailable")
+                .and(predicate::str::contains("no mimux server on port 7683: ")),
+        );
     Ok(())
 }
 

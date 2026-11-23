@@ -467,12 +467,7 @@ fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::Exit
         "`--profile` applies only when opening the window"
     );
     let configuration = local_server::configuration_path()?;
-    let document = local_server::read_configuration(&configuration)?;
-    let port = local_server::resolve_port(
-        invocation.port,
-        std::env::var("MIMUX_PORT").ok().as_deref(),
-        local_server::configured_port(&document, &configuration)?,
-    )?;
+    let port = local_server::port_from_environment(invocation.port)?;
     let (role, session) = match request {
         RoleRequest::Instance(role, command) => {
             command(role, port)?;

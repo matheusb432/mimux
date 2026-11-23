@@ -1,4 +1,4 @@
-use mimux_client::local_server::LocalServerError;
+use mimux_client::local_server::{InstanceSelectionError, LocalServerError};
 
 use crate::output::ExitCode;
 
@@ -34,12 +34,18 @@ impl From<LocalServerError> for Error {
     fn from(error: LocalServerError) -> Self {
         let message = error.to_string();
         match error {
-            LocalServerError::ConfigurationOverrideEmpty
-            | LocalServerError::ConfigurationInvalid { .. }
-            | LocalServerError::ConfiguredPortInvalid { .. }
-            | LocalServerError::EnvironmentPortInvalid => Self::InvalidInvocation(message),
-            LocalServerError::ConfigurationUnreadable { .. } => Self::Unexpected(message),
-            LocalServerError::ConfigurationDirectoryUnavailable
+            LocalServerError::InstanceSelection(
+                InstanceSelectionError::ConfigurationOverrideEmpty
+                | InstanceSelectionError::ConfigurationInvalid { .. }
+                | InstanceSelectionError::ConfiguredPortInvalid { .. }
+                | InstanceSelectionError::EnvironmentPortInvalid,
+            ) => Self::InvalidInvocation(message),
+            LocalServerError::InstanceSelection(
+                InstanceSelectionError::ConfigurationUnreadable { .. },
+            ) => Self::Unexpected(message),
+            LocalServerError::InstanceSelection(
+                InstanceSelectionError::ConfigurationDirectoryUnavailable,
+            )
             | LocalServerError::DataDirectoryUnavailable
             | LocalServerError::DatabaseDirectoryUnavailable
             | LocalServerError::StateDirectoryUnavailable

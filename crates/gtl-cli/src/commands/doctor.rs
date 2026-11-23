@@ -1,4 +1,4 @@
-use gtl_client::LocalEndpoint;
+use gtl_client::{LocalEndpoint, instance};
 use gtl_wire::doctor::{Check, CheckStatus, DoctorReport};
 
 use super::server_ctl;
@@ -35,12 +35,15 @@ async fn inspect() -> DoctorReport {
             "Check this installation's executable path.",
         ),
     });
-    checks.push(match LocalEndpoint::from_environment() {
+    let endpoint = instance::port_from_environment(None)
+        .map_err(|error| error.to_string())
+        .and_then(|port| LocalEndpoint::for_port(port).map_err(|error| error.to_string()));
+    checks.push(match endpoint {
         Ok(endpoint) => Check::pass("client endpoint", endpoint.path().display().to_string()),
         Err(error) => Check::fail(
             "client endpoint",
-            error.to_string(),
-            "Correct MIMUX_RUNTIME_DIR and the endpoint directory permissions.",
+            error,
+            "Correct --port, MIMUX_PORT, `server.port` in Mimux's configuration, MIMUX_RUNTIME_DIR, and the endpoint directory permissions.",
         ),
     });
     checks.push(match server_ctl::probe_rpc().await {

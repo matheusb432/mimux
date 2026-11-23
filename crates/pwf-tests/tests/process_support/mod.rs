@@ -27,6 +27,10 @@ use serde_json::{Value, json};
 pub use session::SessionFixture;
 use tempfile::TempDir;
 
+/// The port whose instance every process fixture serves and selects, in its own runtime directory.
+pub const SERVER_PORT: mimux_local_transport::ConfiguredServerPort =
+    mimux_local_transport::ConfiguredServerPort::DEFAULT;
+
 fn binary_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -38,6 +42,7 @@ fn binary_path(name: &str) -> PathBuf {
 pub fn command() -> Command {
     let mut command = Command::new(binary_path("pwf"));
     command
+        .env("MIMUX_PORT", SERVER_PORT.to_string())
         .env("NO_COLOR", "1")
         .env_remove("CLICOLOR_FORCE")
         .env_remove("FORCE_COLOR");
@@ -124,12 +129,12 @@ impl DatabaseFixture {
     }
 
     /// Names the fixture server's socket, as an SSH forward on another box would target it.
-    pub fn server_socket_path(&self) -> PathBuf {
-        self.server.data_root.join("mimux.sock")
+    pub fn server_socket_path(&self) -> anyhow::Result<PathBuf> {
+        Ok(self.server.endpoint()?.path().to_path_buf())
     }
 
     pub async fn claim_task(&self, id: &str) -> anyhow::Result<pwf_client::task::TaskClaimStream> {
-        let endpoint = mimux_local_transport::LocalEndpoint::from_root(&self.server.data_root)?;
+        let endpoint = self.server.endpoint()?;
         let client = pwf_client::PwfClient::connect(&endpoint)
             .await?
             .with_box_name("desktop".parse()?);
@@ -156,7 +161,7 @@ impl DatabaseFixture {
         &self,
         id: &str,
     ) -> anyhow::Result<Option<pwf_client::pb::SessionSetup>> {
-        let endpoint = mimux_local_transport::LocalEndpoint::from_root(&self.server.data_root)?;
+        let endpoint = self.server.endpoint()?;
         let response = pwf_client::PwfClient::connect(&endpoint)
             .await?
             .task()
@@ -170,7 +175,7 @@ impl DatabaseFixture {
 
     /// Records a setup as a frontend would, for driving the hidden supervisor directly.
     pub async fn start_session_setup(&self, id: &str, log_path: &Path) -> anyhow::Result<String> {
-        let endpoint = mimux_local_transport::LocalEndpoint::from_root(&self.server.data_root)?;
+        let endpoint = self.server.endpoint()?;
         let response = pwf_client::PwfClient::connect(&endpoint)
             .await?
             .task()
@@ -223,6 +228,10 @@ struct ServerProcess {
 }
 
 impl ServerProcess {
+    fn endpoint(&self) -> std::io::Result<mimux_local_transport::LocalEndpoint> {
+        mimux_local_transport::LocalEndpoint::from_runtime_directory(&self.data_root, SERVER_PORT)
+    }
+
     fn start(
         database_path: &Path,
         home: &Path,
@@ -303,6 +312,7 @@ fn configure_command(command: &mut Command, database_path: &Path, home: &Path, d
     command
         .env("PWF_DATABASE_PATH", database_path)
         .env("MIMUX_RUNTIME_DIR", data_root)
+        .env("MIMUX_PORT", SERVER_PORT.to_string())
         .env("HOME", home)
         .env("USERPROFILE", home);
     #[cfg(unix)]

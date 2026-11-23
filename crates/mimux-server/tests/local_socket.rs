@@ -33,9 +33,9 @@ fn hermetic_server(root: &Path) -> support::ServerProcess {
 async fn one_socket_serves_core_and_every_module_without_a_credential() {
     let root = tempfile::tempdir().unwrap();
     let data_home = root.path().join(".run/dev-state/data");
-    let _server = hermetic_server(root.path());
+    let server = hermetic_server(root.path());
 
-    let channel = support::connect_local(&data_home).await;
+    let channel = support::connect_local(root.path(), server.port()).await;
     let mut health = HealthClient::new(channel.clone());
     for service in [
         "mimux.v1.ProjectService",

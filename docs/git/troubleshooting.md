@@ -27,7 +27,8 @@ socket.
 
 The CLI and Mimux's server need the same data directory. If you've set
 `GIT_TOOLS_DATA_DIR`, `GIT_TOOLS_CONFIG` or `MIMUX_RUNTIME_DIR`, Mimux's server needs the same
-values in its environment.
+values in its environment. The CLI reaches the server on the port `--port` or `MIMUX_PORT`
+selects, else the configured one, and reports which port has no server.
 
 ## Git window and settings
 

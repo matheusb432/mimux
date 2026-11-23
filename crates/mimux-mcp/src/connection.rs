@@ -45,20 +45,7 @@ impl Server {
     /// Applies the CLI's port precedence: the `--port` flag, `MIMUX_PORT`, the configuration,
     /// then the default. The configuration is read again on each call until one connects.
     pub(crate) fn port(&self) -> Result<ConfiguredServerPort, ToolError> {
-        if let Some(port) = self.port_flag {
-            return Ok(port);
-        }
-        let environment = std::env::var("MIMUX_PORT").ok();
-        let configured = if environment.is_some() {
-            None
-        } else {
-            let path = local_server::configuration_path().map_err(ToolError::Configuration)?;
-            let document =
-                local_server::read_configuration(&path).map_err(ToolError::Configuration)?;
-            local_server::configured_port(&document, &path).map_err(ToolError::Configuration)?
-        };
-        local_server::resolve_port(None, environment.as_deref(), configured)
-            .map_err(ToolError::Configuration)
+        local_server::port_from_environment(self.port_flag).map_err(ToolError::Configuration)
     }
 
     pub(crate) async fn connect(&self) -> Result<Connection, ToolError> {
