@@ -17,7 +17,8 @@ use mimux_gui::window_shell::lost_server::{LostServerView, retry_countdown};
 use crate::{
     motion::Motion,
     server_start::StartNotice,
-    widget_parts::{polyline, set_class, stroked_icon},
+    snapshot_area::SnapshotArea,
+    widget_parts::{IconPen, icon_path, set_class, stroked_icon, stroked_icon_choosing},
 };
 
 const CARD_WIDTH: i32 = 500;
@@ -25,8 +26,8 @@ const CARD_MARGIN: i32 = 16;
 const ICON_PX: i32 = 16;
 const ICON_TILE_PX: i32 = 36;
 const CHEVRON_PX: i32 = 12;
-const CHEVRON_RIGHT: [(f64, f64); 3] = [(6.0, 3.5), (10.5, 8.0), (6.0, 12.5)];
-const CHEVRON_DOWN: [(f64, f64); 3] = [(3.5, 6.0), (8.0, 10.5), (12.5, 6.0)];
+const CHEVRON_RIGHT: [(f32, f32); 3] = [(6.0, 3.5), (10.5, 8.0), (6.0, 12.5)];
+const CHEVRON_DOWN: [(f32, f32); 3] = [(3.5, 6.0), (8.0, 10.5), (12.5, 6.0)];
 /// Redraws the countdown often enough that whole seconds change on time.
 const COUNTDOWN_TICK: Duration = Duration::from_millis(250);
 
@@ -58,7 +59,7 @@ pub(crate) struct LostServerPanel {
     start: gtk4::Button,
     local_shell: gtk4::Button,
     notice: gtk4::Label,
-    details_chevron: gtk4::DrawingArea,
+    details_chevron: SnapshotArea,
     details_shown: Rc<Cell<bool>>,
     details: gtk4::Label,
     retry_at: Cell<Option<Instant>>,
@@ -270,7 +271,7 @@ struct Actions {
     start: gtk4::Button,
     local_shell: gtk4::Button,
     details: gtk4::Button,
-    details_chevron: gtk4::DrawingArea,
+    details_chevron: SnapshotArea,
     details_shown: Rc<Cell<bool>>,
 }
 
@@ -285,15 +286,14 @@ impl Actions {
         local_shell.set_visible(false);
         let details_shown = Rc::new(Cell::new(false));
         let shown = Rc::clone(&details_shown);
-        let details_chevron = stroked_icon(CHEVRON_PX, CHEVRON_PX, move |context| {
-            polyline(
-                context,
-                if shown.get() {
-                    &CHEVRON_DOWN
-                } else {
-                    &CHEVRON_RIGHT
-                },
-            );
+        let chevron_down = icon_path(CHEVRON_PX, |pen| pen.polyline(&CHEVRON_DOWN));
+        let chevron_right = icon_path(CHEVRON_PX, |pen| pen.polyline(&CHEVRON_RIGHT));
+        let details_chevron = stroked_icon_choosing(CHEVRON_PX, CHEVRON_PX, move || {
+            if shown.get() {
+                chevron_down.clone()
+            } else {
+                chevron_right.clone()
+            }
         });
         details_chevron.set_valign(gtk4::Align::Center);
         let disclosure = gtk4::Box::builder()
@@ -342,11 +342,12 @@ fn button(label: &str, classes: &[&str]) -> gtk4::Button {
 }
 
 /// The mockup's plug: its prongs, the body rounding into the cord, and the cord.
-fn plug(context: &gtk4::cairo::Context) {
-    polyline(context, &[(5.5, 1.75), (5.5, 4.75)]);
-    polyline(context, &[(10.5, 1.75), (10.5, 4.75)]);
-    polyline(context, &[(3.5, 4.75), (12.5, 4.75), (12.5, 7.25)]);
-    context.arc(8.0, 7.25, 4.5, 0.0, std::f64::consts::PI);
-    context.close_path();
-    polyline(context, &[(8.0, 11.75), (8.0, 14.25)]);
+fn plug(pen: &IconPen) {
+    pen.polyline(&[(5.5, 1.75), (5.5, 4.75)]);
+    pen.polyline(&[(10.5, 1.75), (10.5, 4.75)]);
+    pen.polyline(&[(3.5, 4.75), (12.5, 4.75), (12.5, 7.25)]);
+    pen.quarter_arc((12.5, 11.75), (8.0, 11.75));
+    pen.quarter_arc((3.5, 11.75), (3.5, 7.25));
+    pen.close();
+    pen.polyline(&[(8.0, 11.75), (8.0, 14.25)]);
 }

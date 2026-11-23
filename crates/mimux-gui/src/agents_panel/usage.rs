@@ -4,11 +4,10 @@
 
 use std::{
     cell::{Cell, RefCell},
-    f64::consts::FRAC_PI_2,
     rc::Rc,
 };
 
-use gtk4::prelude::*;
+use gtk4::{gdk, graphene, prelude::*};
 use mimux_gui::window_shell::agents::usage::{
     UsageAccountState, UsageAccountView, UsageView, UsageWindowView,
 };
@@ -18,6 +17,7 @@ use super::beside_sidebar;
 use crate::{
     harness_icon::harness_icon,
     overlay_layer::{OverlayLayer, OverlayPanel},
+    snapshot_area::{SnapshotArea, append_rounded_color},
     widget_parts::set_class,
 };
 
@@ -29,7 +29,7 @@ const USAGE_PERCENT_HIGH: u8 = 85;
 pub(super) const USAGE_CLASSES: [&str; 3] = ["usage-low", "usage-mid", "usage-high"];
 const USAGE_METER_WIDTH_MIN_PX: i32 = 50;
 const METER_HEIGHT_PX: i32 = 3;
-const METER_TROUGH_ALPHA: f64 = 0.09;
+const METER_TROUGH: gdk::RGBA = gdk::RGBA::new(1.0, 1.0, 1.0, 0.09);
 
 /// The sidebar's foot: each account's lead window as its tagged share and a meter, which together
 /// open both windows and their resets beside the sidebar.
@@ -564,40 +564,34 @@ fn details_label(text: &str, class: &str) -> gtk4::Label {
 
 /// A rounded bar filled to a window's share in its usage color; empty without a share.
 struct UsageMeter {
-    area: gtk4::DrawingArea,
-    share: Rc<Cell<f64>>,
+    area: SnapshotArea,
+    share: Rc<Cell<f32>>,
     percent: Cell<Option<u8>>,
 }
 
 impl UsageMeter {
     fn new() -> Self {
-        let area = gtk4::DrawingArea::builder()
-            .content_width(USAGE_METER_WIDTH_MIN_PX)
-            .content_height(METER_HEIGHT_PX)
-            .hexpand(true)
-            .valign(gtk4::Align::Center)
-            .css_classes(["usage-meter"])
-            .build();
-        let share: Rc<Cell<f64>> = Rc::default();
+        let share: Rc<Cell<f32>> = Rc::default();
         let drawn = Rc::clone(&share);
-        area.set_draw_func(move |area, context, width, height| {
-            let (width, height) = (f64::from(width), f64::from(height));
-            let color = area.color();
-            context.set_source_rgba(1.0, 1.0, 1.0, METER_TROUGH_ALPHA);
-            rounded_bar(context, width, height);
-            report_draw(context.fill());
-            let share = drawn.get();
-            if share > 0.0 {
-                context.set_source_rgba(
-                    f64::from(color.red()),
-                    f64::from(color.green()),
-                    f64::from(color.blue()),
-                    f64::from(color.alpha()),
-                );
-                rounded_bar(context, (width * share).max(height), height);
-                report_draw(context.fill());
-            }
-        });
+        let area = SnapshotArea::new(
+            USAGE_METER_WIDTH_MIN_PX,
+            METER_HEIGHT_PX,
+            move |snapshot, size, color| {
+                let (width, height) = (size.width(), size.height());
+                let bar = |end: f32, color: &gdk::RGBA| {
+                    let bounds = graphene::Rect::new(0.0, 0.0, end, height);
+                    append_rounded_color(snapshot, bounds, height / 2.0, color);
+                };
+                bar(width, &METER_TROUGH);
+                let share = drawn.get();
+                if share > 0.0 {
+                    bar((width * share).max(height), color);
+                }
+            },
+        );
+        area.set_hexpand(true);
+        area.set_valign(gtk4::Align::Center);
+        area.add_css_class("usage-meter");
         Self {
             area,
             share,
@@ -616,21 +610,7 @@ impl UsageMeter {
             self.area.add_css_class(usage_class(percent));
         }
         self.share
-            .set(f64::from(percent.unwrap_or_default().min(100)) / 100.0);
+            .set(f32::from(percent.unwrap_or_default().min(100)) / 100.0);
         self.area.queue_draw();
-    }
-}
-
-fn rounded_bar(context: &gtk4::cairo::Context, width: f64, height: f64) {
-    let radius = height / 2.0;
-    context.new_sub_path();
-    context.arc(width - radius, radius, radius, -FRAC_PI_2, FRAC_PI_2);
-    context.arc(radius, radius, radius, FRAC_PI_2, 3.0 * FRAC_PI_2);
-    context.close_path();
-}
-
-fn report_draw(result: Result<(), gtk4::cairo::Error>) {
-    if let Err(error) = result {
-        eprintln!("drawing the Agents sidebar: {error}");
     }
 }

@@ -8,12 +8,11 @@
 
 use std::{
     cell::{Cell, RefCell},
-    f64::consts::{FRAC_PI_2, PI, TAU},
     path::PathBuf,
     rc::Rc,
 };
 
-use gtk4::{gdk, glib, prelude::*};
+use gtk4::{gdk, glib, graphene, prelude::*};
 use mimux_gui::window_shell::{
     host_monogram::HostMonograms,
     uploads::{DropCardView, UploadStatusState, UploadStatusView},
@@ -22,7 +21,8 @@ use mimux_models::rgb_color::RgbColor;
 
 use crate::{
     motion::Motion,
-    widget_parts::{HostMarker, MarkedMachine, color_dot, polyline, set_class, stroked_icon},
+    snapshot_area::{SnapshotArea, append_rounded_color},
+    widget_parts::{HostMarker, IconPen, MarkedMachine, color_dot, set_class, stroked_icon},
 };
 
 const CARD_WIDTH: i32 = 520;
@@ -37,9 +37,9 @@ const STATUS_SPACING_PX: i32 = 9;
 const STATUS_WIDTH_CHARS_MAX: i32 = 40;
 const METER_WIDTH_PX: i32 = 64;
 const METER_HEIGHT_PX: i32 = 4;
-const METER_TROUGH_ALPHA: f64 = 0.14;
+const METER_TROUGH: gdk::RGBA = gdk::RGBA::new(1.0, 1.0, 1.0, 0.14);
 /// The mockup's accent, which fills the meter.
-const METER_FILL: [f64; 3] = [120.0 / 255.0, 174.0 / 255.0, 237.0 / 255.0];
+const METER_FILL: gdk::RGBA = gdk::RGBA::new(120.0 / 255.0, 174.0 / 255.0, 237.0 / 255.0, 1.0);
 
 /// What a drag over the terminal does, which the window shell answers with whether the shown
 /// terminal takes the files.
@@ -105,8 +105,8 @@ pub(crate) struct DropCard {
     /// Fades the scrim while the card rises.
     motion: Motion,
     well: gtk4::Box,
-    upload_icon: gtk4::DrawingArea,
-    refused_icon: gtk4::DrawingArea,
+    upload_icon: SnapshotArea,
+    refused_icon: SnapshotArea,
     title: gtk4::Label,
     place: gtk4::Box,
     folder: gtk4::Label,
@@ -294,11 +294,11 @@ impl DropCard {
 pub(crate) struct UploadStatus {
     chip: gtk4::Box,
     motion: Motion,
-    upload_icon: gtk4::DrawingArea,
-    done_icon: gtk4::DrawingArea,
-    failed_icon: gtk4::DrawingArea,
+    upload_icon: SnapshotArea,
+    done_icon: SnapshotArea,
+    failed_icon: SnapshotArea,
     text: gtk4::Label,
-    meter: gtk4::DrawingArea,
+    meter: SnapshotArea,
     percent: gtk4::Label,
     meter_percent: Rc<Cell<u8>>,
     shown: RefCell<Option<UploadStatusView>>,
@@ -315,15 +315,11 @@ impl UploadStatus {
             .max_width_chars(STATUS_WIDTH_CHARS_MAX)
             .build();
         let meter_percent = Rc::new(Cell::new(0));
-        let meter = gtk4::DrawingArea::builder()
-            .content_width(METER_WIDTH_PX)
-            .content_height(METER_HEIGHT_PX)
-            .valign(gtk4::Align::Center)
-            .build();
         let drawn = Rc::clone(&meter_percent);
-        meter.set_draw_func(move |_, context, width, height| {
-            draw_meter(context, drawn.get(), f64::from(width), f64::from(height));
+        let meter = SnapshotArea::new(METER_WIDTH_PX, METER_HEIGHT_PX, move |snapshot, size, _| {
+            draw_meter(snapshot, drawn.get(), size);
         });
+        meter.set_valign(gtk4::Align::Center);
         let percent = gtk4::Label::builder()
             .css_classes(["upload-status-percent"])
             .build();
@@ -413,57 +409,38 @@ impl UploadStatus {
 }
 
 /// A rounded trough filled to `percent` in the accent.
-fn draw_meter(context: &gtk4::cairo::Context, percent: u8, width: f64, height: f64) {
-    let radius = height / 2.0;
-    let bar = |end: f64| {
-        context.new_path();
-        context.arc(radius, radius, radius, FRAC_PI_2, 3.0 * FRAC_PI_2);
-        context.arc(
-            (end - radius).max(radius),
-            radius,
-            radius,
-            -FRAC_PI_2,
-            FRAC_PI_2,
-        );
-        context.close_path();
+fn draw_meter(snapshot: &gtk4::Snapshot, percent: u8, size: graphene::Size) {
+    let (width, height) = (size.width(), size.height());
+    let bar = |end: f32, color: &gdk::RGBA| {
+        let bounds = graphene::Rect::new(0.0, 0.0, end.max(height), height);
+        append_rounded_color(snapshot, bounds, height / 2.0, color);
     };
-    context.set_source_rgba(1.0, 1.0, 1.0, METER_TROUGH_ALPHA);
-    bar(width);
-    let filled = width * f64::from(percent.min(100)) / 100.0;
-    let drawn = context.fill().and_then(|()| {
-        if filled < height {
-            return Ok(());
-        }
-        let [red, green, blue] = METER_FILL;
-        context.set_source_rgb(red, green, blue);
-        bar(filled);
-        context.fill()
-    });
-    if let Err(error) = drawn {
-        eprintln!("drawing the upload meter: {error}");
+    bar(width, &METER_TROUGH);
+    let filled = width * f32::from(percent.min(100)) / 100.0;
+    if filled >= height {
+        bar(filled, &METER_FILL);
     }
 }
 
 /// The mockup's upload: an arrow rising out of a tray.
-fn upload_arrow(context: &gtk4::cairo::Context) {
-    polyline(context, &[(8.0, 10.5), (8.0, 2.5)]);
-    polyline(context, &[(4.75, 5.75), (8.0, 2.5), (11.25, 5.75)]);
-    context.move_to(2.25, 10.5);
-    context.line_to(2.25, 12.75);
-    context.arc_negative(3.25, 12.75, 1.0, PI, FRAC_PI_2);
-    context.line_to(12.75, 13.75);
-    context.arc_negative(12.75, 12.75, 1.0, FRAC_PI_2, 0.0);
-    context.line_to(13.75, 10.5);
+fn upload_arrow(pen: &IconPen) {
+    pen.polyline(&[(8.0, 10.5), (8.0, 2.5)]);
+    pen.polyline(&[(4.75, 5.75), (8.0, 2.5), (11.25, 5.75)]);
+    pen.move_to(2.25, 10.5);
+    pen.line_to(2.25, 12.75);
+    pen.quarter_arc((2.25, 13.75), (3.25, 13.75));
+    pen.line_to(12.75, 13.75);
+    pen.quarter_arc((13.75, 13.75), (13.75, 12.75));
+    pen.line_to(13.75, 10.5);
 }
 
 /// The mockup's refusal: a circle struck through.
-fn refused_circle(context: &gtk4::cairo::Context) {
-    context.new_sub_path();
-    context.arc(8.0, 8.0, 6.0, 0.0, TAU);
-    polyline(context, &[(3.75, 12.25), (12.25, 3.75)]);
+fn refused_circle(pen: &IconPen) {
+    pen.circle((8.0, 8.0), 6.0);
+    pen.polyline(&[(3.75, 12.25), (12.25, 3.75)]);
 }
 
 /// The mockup's check mark.
-fn check(context: &gtk4::cairo::Context) {
-    polyline(context, &[(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)]);
+fn check(pen: &IconPen) {
+    pen.polyline(&[(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)]);
 }

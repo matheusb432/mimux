@@ -1,13 +1,18 @@
 //! A theme's swatch chip, after the MUX-0287 grouped list pick: an "Aa" sample in the theme's
 //! foreground on its background, then its palette's red through cyan.
 
-use gtk4::prelude::*;
+use gtk4::{gdk, graphene, gsk, prelude::*};
 use mimux_models::{ghostty::ThemeSwatch, rgb_color::RgbColor};
+
+use crate::snapshot_area::{SnapshotArea, opaque_rgba};
 
 const SAMPLE_WIDTH_PX: i32 = 26;
 const ACCENT_WIDTH_PX: i32 = 7;
 const HEIGHT_PX: i32 = 18;
-const CORNER_RADIUS_PX: f64 = 4.0;
+const CORNER_RADIUS_PX: f32 = 4.0;
+/// The chip's darker edge inside its corners.
+const BORDER_PX: f32 = 1.0;
+const BORDER: gdk::RGBA = gdk::RGBA::new(0.0, 0.0, 0.0, 0.35);
 /// Stands in for a palette color the theme leaves to the terminal's default palette.
 const ACCENT_UNSET: RgbColor = RgbColor::from_rgb(0x55, 0x55, 0x5c);
 
@@ -15,28 +20,29 @@ const ACCENT_UNSET: RgbColor = RgbColor::from_rgb(0x55, 0x55, 0x5c);
 pub(super) fn theme_swatch(swatch: &ThemeSwatch) -> gtk4::Overlay {
     let accents = swatch.accents.map(|accent| accent.unwrap_or(ACCENT_UNSET));
     let background = swatch.background;
-    let area = gtk4::DrawingArea::builder()
-        .content_width(
-            SAMPLE_WIDTH_PX + ACCENT_WIDTH_PX * i32::try_from(accents.len()).unwrap_or(0),
-        )
-        .content_height(HEIGHT_PX)
-        .build();
-    area.set_draw_func(move |_, context, width, height| {
-        let (width, height) = (f64::from(width), f64::from(height));
-        rounded_rectangle(context, width, height, CORNER_RADIUS_PX);
-        context.clip();
-        fill(context, background, 0.0, f64::from(SAMPLE_WIDTH_PX), height);
-        for (position, accent) in accents.iter().enumerate() {
-            let left = f64::from(SAMPLE_WIDTH_PX)
-                + f64::from(ACCENT_WIDTH_PX) * f64::from(u8::try_from(position).unwrap_or(0));
-            fill(context, *accent, left, f64::from(ACCENT_WIDTH_PX), height);
+    let width_px = SAMPLE_WIDTH_PX + ACCENT_WIDTH_PX * i32::try_from(accents.len()).unwrap_or(0);
+    let area = SnapshotArea::new(width_px, HEIGHT_PX, move |snapshot, size, _| {
+        let chip = gsk::RoundedRect::from_rect(
+            graphene::Rect::new(0.0, 0.0, size.width(), size.height()),
+            CORNER_RADIUS_PX,
+        );
+        snapshot.push_rounded_clip(&chip);
+        // Chip widths are a few dozen pixels, well within f32.
+        #[allow(clippy::cast_precision_loss)]
+        let (sample, accent) = (SAMPLE_WIDTH_PX as f32, ACCENT_WIDTH_PX as f32);
+        snapshot.append_color(
+            &opaque_rgba(background),
+            &graphene::Rect::new(0.0, 0.0, sample, size.height()),
+        );
+        for (position, color) in accents.iter().enumerate() {
+            let left = accent.mul_add(f32::from(u8::try_from(position).unwrap_or(0)), sample);
+            snapshot.append_color(
+                &opaque_rgba(*color),
+                &graphene::Rect::new(left, 0.0, accent, size.height()),
+            );
         }
-        rounded_rectangle(context, width, height, CORNER_RADIUS_PX);
-        context.set_source_rgba(0.0, 0.0, 0.0, 0.35);
-        context.set_line_width(2.0);
-        if let Err(error) = context.stroke() {
-            eprintln!("drawing a theme swatch: {error}");
-        }
+        snapshot.pop();
+        snapshot.append_border(&chip, &[BORDER_PX; 4], &[BORDER; 4]);
     });
     let sample = gtk4::Label::builder()
         .use_markup(true)
@@ -56,29 +62,6 @@ pub(super) fn theme_swatch(swatch: &ThemeSwatch) -> gtk4::Overlay {
         .build();
     overlay.add_overlay(&sample);
     overlay
-}
-
-fn fill(context: &gtk4::cairo::Context, color: RgbColor, left: f64, width: f64, height: f64) {
-    let [red, green, blue] = color.components();
-    context.set_source_rgb(
-        f64::from(red) / 255.0,
-        f64::from(green) / 255.0,
-        f64::from(blue) / 255.0,
-    );
-    context.rectangle(left, 0.0, width, height);
-    if let Err(error) = context.fill() {
-        eprintln!("drawing a theme swatch: {error}");
-    }
-}
-
-fn rounded_rectangle(context: &gtk4::cairo::Context, width: f64, height: f64, radius: f64) {
-    use std::f64::consts::{FRAC_PI_2, PI};
-    context.new_sub_path();
-    context.arc(width - radius, radius, radius, -FRAC_PI_2, 0.0);
-    context.arc(width - radius, height - radius, radius, 0.0, FRAC_PI_2);
-    context.arc(radius, height - radius, radius, FRAC_PI_2, PI);
-    context.arc(radius, radius, radius, PI, 3.0 * FRAC_PI_2);
-    context.close_path();
 }
 
 fn hex(color: RgbColor) -> String {

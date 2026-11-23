@@ -127,7 +127,7 @@ glib::wrapper! {
 }
 
 mod imp {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use gtk4::{gdk, glib, graphene, gsk, pango, prelude::*, subclass::prelude::*};
 
@@ -146,6 +146,16 @@ mod imp {
         pub(super) orbit: Cell<Option<OrbitMarks>>,
         /// Whether the shared orbit clock redraws the circling marks.
         turning: Cell<bool>,
+        /// The ring's paths for the size and share they were built for. GTK keeps a path's stroke
+        /// rasterized while the same path draws it, and the orbit clock redraws the ring often.
+        ring_paths: RefCell<Option<RingPaths>>,
+    }
+
+    struct RingPaths {
+        /// The widget's width and height and the share's percent the paths were built for.
+        key: (i32, i32, u8),
+        track: gsk::Path,
+        arc: Option<gsk::Path>,
     }
 
     #[glib::object_subclass]
@@ -279,23 +289,31 @@ mod imp {
             // Widget sizes are whole pixels, well within f32.
             #[allow(clippy::cast_precision_loss)]
             let (width, height) = (ring.width() as f32, ring.height() as f32);
-            let center = graphene::Point::new(width / 2.0, height / 2.0);
-            let radius = width.min(height) / 2.0 + RING_GAP_PX + RING_STROKE_PX / 2.0;
+            let key = (ring.width(), ring.height(), share.percent);
+            let mut paths = self.ring_paths.borrow_mut();
+            if paths.as_ref().is_none_or(|paths| paths.key != key) {
+                let center = graphene::Point::new(width / 2.0, height / 2.0);
+                let radius = width.min(height) / 2.0 + RING_GAP_PX + RING_STROKE_PX / 2.0;
+                let track = gsk::PathBuilder::new();
+                track.add_circle(&center, radius);
+                *paths = Some(RingPaths {
+                    key,
+                    track: track.to_path(),
+                    arc: (share.fraction > 0.0).then(|| arc_path(center, radius, share.fraction)),
+                });
+            }
+            let Some(paths) = paths.as_ref() else {
+                return;
+            };
             let stroke = gsk::Stroke::new(RING_STROKE_PX);
-            let track = gsk::PathBuilder::new();
-            track.add_circle(&center, radius);
             snapshot.append_stroke(
-                &track.to_path(),
+                &paths.track,
                 &stroke,
                 &gdk::RGBA::new(1.0, 1.0, 1.0, RING_TRACK_ALPHA),
             );
-            if share.fraction > 0.0 {
+            if let Some(arc) = &paths.arc {
                 stroke.set_line_cap(gsk::LineCap::Round);
-                snapshot.append_stroke(
-                    &arc_path(center, radius, share.fraction),
-                    &stroke,
-                    &ring.color(),
-                );
+                snapshot.append_stroke(arc, &stroke, &ring.color());
             }
         }
     }
