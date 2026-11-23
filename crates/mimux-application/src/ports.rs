@@ -14,6 +14,7 @@ pub mod project_file_visibility;
 pub mod push_gateway;
 pub mod remote_host_client;
 pub mod resource_reader;
+pub mod sleep_inhibitor;
 pub mod task_tracker;
 pub mod terminal_activity_client;
 pub mod terminal_client;
@@ -42,6 +43,7 @@ pub use remote_host_client::{
     RemoteHostClient, RemoteProjectUploadError, RemoteScratchSessionError, RemoteTerminalClient,
 };
 pub use resource_reader::{ResourceReadError, ResourceReader};
+pub use sleep_inhibitor::{SleepInhibitor, SleepInhibitorError};
 pub use task_tracker::{TaskTracker, TaskTrackerError, TrackedTaskSummary};
 pub use terminal_client::{
     TerminalClient, TerminalClientError, TerminalInput, TerminalIo, TerminalSession,

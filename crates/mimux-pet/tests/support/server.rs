@@ -111,6 +111,10 @@ impl MimuxServer {
             .env("XDG_STATE_HOME", directory)
             .env("XDG_CACHE_HOME", directory)
             .env("XDG_RUNTIME_DIR", directory)
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!("unix:path={}", directory.join("no-system-bus").display()),
+            )
             .env("TMUX_TMPDIR", &tmux_directory)
             .env("SHELL", "/bin/sh")
             .env("LANG", "C.UTF-8")

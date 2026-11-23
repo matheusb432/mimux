@@ -5,6 +5,8 @@ mod agent_transcripts;
 mod loom_import;
 mod database;
 mod directory_listing;
+#[cfg(target_os = "linux")]
+mod logind_sleep_inhibitor;
 mod replica_upgrade;
 mod snapshot;
 mod tool_launchers;

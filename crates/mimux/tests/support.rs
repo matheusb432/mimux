@@ -152,6 +152,10 @@ impl Fixture {
                 "DBUS_SESSION_BUS_ADDRESS",
                 format!("unix:path={}", self.path("no-session-bus").display()),
             )
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!("unix:path={}", self.path("no-system-bus").display()),
+            )
             .env("MIMUX_CONFIG", self.configuration())
             .env("MIMUX_DATABASE_PATH", self.path("xdg-data/mimux/mimux.db"))
             .env("SHELL", "/bin/sh")

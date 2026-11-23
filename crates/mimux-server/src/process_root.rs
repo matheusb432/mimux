@@ -919,6 +919,7 @@ async fn serve_application(
     ));
     let usage_worker = spawn_usage(&state, &activity_cancellation);
     let transcripts_worker = spawn_agent_transcripts(&state, &activity_cancellation);
+    let sleep_hold_worker = spawn_sleep_hold(&state, &activity_cancellation);
     let activity_worker = spawn_activity_monitor(
         LocalActivity {
             monitor: state.terminal_activity,
@@ -954,6 +955,7 @@ async fn serve_application(
         workers.push(("joining terminal activity monitor", worker));
     }
     workers.extend(transcripts_worker.map(|worker| ("joining the transcript index", worker)));
+    workers.extend(sleep_hold_worker.map(|worker| ("joining the sleep hold", worker)));
     workers.extend([
         ("joining remote host listings", remote_hosts_worker),
         ("joining agent monitor", agents_worker),
@@ -985,6 +987,31 @@ fn spawn_usage(
     tokio::spawn(async move {
         tokio::join!(usage, display);
     })
+}
+
+/// Holds this machine's sleep off through logind while its agents work, until `cancellation`.
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "other platforms have no sleep hold to spawn"
+)]
+fn spawn_sleep_hold(
+    state: &AppState,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
+    Some(tokio::spawn(crate::sleep_hold::follow_agents(
+        mimux_infra::logind_sleep_inhibitor::LogindSleepInhibitor::system(),
+        state.agents.subscribe_local(),
+        cancellation.clone(),
+    )))
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn spawn_sleep_hold(
+    _state: &AppState,
+    _cancellation: &tokio_util::sync::CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
+    None
 }
 
 /// Keeps the transcript index caught up until `cancellation`.

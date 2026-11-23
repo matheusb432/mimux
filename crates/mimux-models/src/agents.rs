@@ -14,6 +14,7 @@ mod thread_review;
 mod thread_sync;
 pub mod thread_zones;
 pub mod transcripts;
+mod working;
 
 use std::{fmt, time::Duration};
 
@@ -56,6 +57,7 @@ pub use thread_sync::{
     AgentSyncAnnouncement, AgentSyncCursor, AgentSyncRow, AgentSyncRowContent, AgentSyncRows,
     AgentSyncRowsError,
 };
+pub use working::AgentsWorking;
 
 use crate::{
     RemoteHost, SessionName,
@@ -969,6 +971,13 @@ pub struct AgentStatus {
 }
 
 impl AgentStatus {
+    /// Whether a turn runs and keeps reporting, or subagents still work for the agent.
+    #[must_use]
+    pub const fn is_working(&self) -> bool {
+        (matches!(self.activity, AgentActivity::Working) && self.silent_since.is_none())
+            || self.is_delegating()
+    }
+
     /// A done agent whose subagents still work for it, which clients show as working.
     #[must_use]
     pub const fn is_delegating(&self) -> bool {

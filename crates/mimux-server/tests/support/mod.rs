@@ -90,8 +90,10 @@ pub fn isolated_command(program: &Path, root: &Path, executables: &[&Path]) -> C
 
         let runtime = directory("xdg-runtime");
         std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let no_system_bus = format!("unix:path={}", runtime.join("no-system-bus").display());
         command
             .env("XDG_RUNTIME_DIR", runtime)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", no_system_bus)
             .env("SHELL", "/bin/sh")
             .env("LANG", "C.UTF-8");
     }

@@ -360,6 +360,7 @@ fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
     };
     let runtime = directory("xdg-runtime");
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let no_system_bus = format!("unix:path={}", runtime.join("no-system-bus").display());
     let path = std::env::join_paths(
         [executables.to_path_buf(), root.join("stand-ins")]
             .into_iter()
@@ -388,6 +389,7 @@ fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
         .env("XDG_STATE_HOME", directory("xdg-state"))
         .env("XDG_CACHE_HOME", directory("xdg-cache"))
         .env("XDG_RUNTIME_DIR", runtime)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", no_system_bus)
         .env("TMUX_TMPDIR", directory("tmux-tmpdir"))
         .env("LOOM_DATA_DIR", directory("loom-data"))
         .env("MIMUX_CONFIG", root.join("config.toml"))

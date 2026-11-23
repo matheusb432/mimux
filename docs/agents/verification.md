@@ -57,6 +57,7 @@ Verify the resource boundary before starting the workload; private displays, ses
 Tear down the fixture process group, including daemonized helpers.
 Do not open windows on the user's live displays.
 Give a fixture a whole environment of its own, a disposable `HOME` with its `XDG_*` directories beneath it, and stand-ins for agent harnesses.
+A fixture server gets a `DBUS_SYSTEM_BUS_ADDRESS` with no bus behind it, so its agents hold no sleep inhibitor on the box.
 Claude Code started with the user's `HOME` and a redirected `XDG_DATA_HOME` installs itself into that directory and repoints the user's `~/.local/bin/claude` at the copy, which breaks `claude` in every shell once the directory is deleted.
 A check that needs a real harness runs it with the user's environment unchanged apart from Mimux's own variables.
 Xvfb's software OpenGL does not establish hardware-driver behavior, and a private headless compositor has none of the user's monitors, scales, or settings; changes to OpenGL setup also need a user-authorized check in a real session.
