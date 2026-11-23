@@ -390,6 +390,16 @@ e2e-version-notice:
     PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     MIMUX_BROWSER=chromium MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin version_notice_check
 
+# Check in headless Chromium that Update app installs the client of another box the app uses and keeps it once the box that served the app answers with an older one, against a client and server built with a fixed build identity.
+[group('quality')]
+e2e-app-update:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export MIMUX_BUILD_COMMIT=7bdf1ff8 MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=1795244820
+    just build
+    PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS=1 MIMUX_BROWSER=chromium MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin app_update_check
+
 # Collect Nextest and doctest coverage, then remove the isolated coverage target.
 [group('quality')]
 coverage *args: _check-setup

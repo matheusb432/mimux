@@ -45,6 +45,7 @@ Keep local RPC and remote snapshot generations separate so late reads cannot und
 It holds the newest shell any box returned, ordered by the build [the server](../../crates/mimux-server/src/http/assets.rs) names on each shell, and starts it in place of a server shell of an older build.
 A window started from that fallback reloads once the server returns a different shell that is not older.
 [Its tests](../../crates/mimux-browser/pwa/tests/sw_test.js) run it against an in-memory cache and network under `bun test`, which `just test` runs.
+After changes to Update app or to how the worker keeps shells, run `just e2e-app-update`: [the runner](../../benchmarks/browser/src/bin/app_update_check.rs) moves the app at phone size in headless Chromium from a debug server built with a fixed build identity to a second box that exists only in the browser, whose client it serves through Playwright's experimental service worker routing, takes that box's newer client with Update app, checks that the app at the server's address starts it over the server's older shell, and leaves a failure's screenshot and the server log under `.artifacts/app-update-check/`.
 Service-worker activation finishes after cache cleanup; it must not await page navigation, whose fetches wait for activation.
 
 ## Workspace navigation
