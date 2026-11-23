@@ -136,7 +136,7 @@ async fn tmux_stops_drawing_a_withheld_terminal_and_redraws_it_once_shown() {
 }
 
 #[tokio::test]
-async fn herdr_core_closes_a_withheld_terminal_and_paints_it_once_shown() {
+async fn herdr_core_stops_sending_a_withheld_terminal_and_paints_it_once_shown() {
     let Some(fixture) = HerdrCoreFixture::new() else {
         return;
     };
@@ -144,6 +144,50 @@ async fn herdr_core_closes_a_withheld_terminal_and_paints_it_once_shown() {
     let mut ws = open_counter(server.port(), COUNTER).await;
 
     withheld_output_resumes_with_the_current_screen(&mut ws).await;
+}
+
+/// herdr-core gives a terminal no viewer sizes its own unattended size; a page that steps away for
+/// a moment must not resize the program twice, which makes agents such as Claude Code draw their
+/// conversation again on each return.
+#[tokio::test]
+async fn herdr_core_keeps_a_withheld_terminal_at_its_viewers_size() {
+    let Some(fixture) = HerdrCoreFixture::new() else {
+        return;
+    };
+    let server = support::spawn_on_free_port(|port| fixture.spawn_server(port));
+    let mut ws = open_counter(server.port(), COUNTER).await;
+    receive_until(&mut ws, Duration::from_secs(10), |received| {
+        received.count_max().is_some_and(|count| count >= 3)
+    })
+    .await;
+    let shown_size = terminal_size(&fixture, "counter");
+
+    send_client_frame(
+        &mut ws,
+        &TerminalClientFrame::Visibility(TerminalView::Withheld),
+    )
+    .await;
+    receive_until(&mut ws, VIEW_SETTLE, |_| false).await;
+
+    assert_eq!(
+        terminal_size(&fixture, "counter"),
+        shown_size,
+        "withholding the view resized the terminal"
+    );
+}
+
+/// The columns and rows herdr-core gives `terminal`.
+fn terminal_size(fixture: &HerdrCoreFixture, terminal: &str) -> (u64, u64) {
+    let record = fixture
+        .hc()
+        .args(["get", terminal, "--json"])
+        .output()
+        .unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&record.stdout).unwrap();
+    (
+        record["cols"].as_u64().unwrap(),
+        record["rows"].as_u64().unwrap(),
+    )
 }
 
 /// Counts up about seven times a second, as the spinner of a coding agent at work redraws.

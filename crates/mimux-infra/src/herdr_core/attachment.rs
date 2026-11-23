@@ -841,16 +841,16 @@ impl TerminalSession for HerdrCoreAttachment {
     }
 }
 
-/// Lets a hidden attachment leave its terminal's size to shown ones, and a withheld one close its
-/// channel until a later view attaches its terminal again with its current screen.
+/// Lets a hidden attachment leave its terminal's size to shown ones, and a withheld one keep its
+/// channel, and with it the terminal's size, until a later view attaches its terminal again with
+/// its current screen.
 struct AttachmentVisibility {
     shared: Arc<Shared>,
 }
 
 /// What a view change does to the attachment's channel.
 enum ChannelChange {
-    Close(Option<FrameChannel>),
-    Reopen(AttachedTerminal),
+    Reopen(AttachedTerminal, Option<FrameChannel>),
     Keep(Option<(FrameChannel, TerminalDimensions)>),
 }
 
@@ -865,12 +865,14 @@ impl TerminalVisibilityControl for AttachmentVisibility {
             let was_withheld = std::mem::replace(&mut stream.withheld, withheld);
             match (withheld, was_withheld) {
                 _ if stream.relay.is_none() || flips.stopping => return Ok(()),
-                (true, false) => {
-                    // Output the core sent before the close belongs to an earlier flip.
+                // The channel stays open, so the terminal keeps this viewer's size instead of
+                // herdr-core's unattended one; the bridge drops its output until the view returns.
+                (true, false) => ChannelChange::Keep(None),
+                (false, true) => {
+                    // Output the core sent before the reattach belongs to an earlier flip.
                     stream.flip += 1;
-                    ChannelChange::Close(stream.channel.take())
+                    ChannelChange::Reopen(stream.attached, stream.channel.take())
                 }
-                (false, true) => ChannelChange::Reopen(stream.attached),
                 _ => ChannelChange::Keep(
                     (view == TerminalView::Shown)
                         .then_some(stream.channel.map(|channel| (channel, stream.dimensions)))
@@ -879,14 +881,14 @@ impl TerminalVisibilityControl for AttachmentVisibility {
             }
         };
         match change {
-            ChannelChange::Close(channel) => {
-                if let Some(channel) = channel {
-                    let _ = shared.link.send(channel, FrameKind::Close, &[]);
-                }
-            }
-            ChannelChange::Reopen(attached) => {
+            ChannelChange::Reopen(attached, previous) => {
                 shared.relay(VIEWER_RESET.to_vec());
-                match shared.attach(attached, 0) {
+                let attaching = shared.attach(attached, 0);
+                // Closed only once the new channel holds the size, so the terminal never resizes.
+                if let Some(previous) = previous {
+                    let _ = shared.link.send(previous, FrameKind::Close, &[]);
+                }
+                match attaching {
                     Ok(()) => {}
                     Err(CallError::Refused(refusal)) => {
                         tracing::info!(
