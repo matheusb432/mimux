@@ -10,7 +10,10 @@
 //! picture beyond the pane's rounded corners. Every pane is copied and blurred before any is drawn
 //! back, the strip first and then the panes in order, so panes that meet or overlap, as the
 //! column does the top bar, each blur the shaders' picture rather than another's blur. The strip
-//! and each pane's index keep separate copies, so a frame that blurs several reuses each. The
+//! and each pane's index keep separate copies, so a frame that blurs several reuses each. A frame
+//! that blurs the shaders' [held output](super::held_output) keeps each slot's blur, and a later
+//! frame blurring the same output reuses it where the slot keeps its area and blur, drawing back
+//! only the strength and tint that changed. The
 //! copies share the picture's encoding, and the passes encode into sRGB copies and pictures as the
 //! custom shader chain does, so the blur mixes the colors the shaders see: linear ones when the
 //! cells blend linearly, gamma-encoded ones otherwise. Colors stay premultiplied.
@@ -23,6 +26,7 @@ use super::{
     CellRendererError, Picture, custom_shaders,
     draw_probe::{DrawProbe, DrawStage, GlassSlot, GlassStep},
     gl_enum, gl_length,
+    held_output::{HeldPicture, HeldRevision},
     shaders::GlassPrograms,
 };
 
@@ -404,6 +408,57 @@ pub(super) struct GlassPasses {
     textures: [Option<GlassTextures>; 1 + GLASS_PANES_MAX],
 }
 
+/// The picture a frame's glass copies its strip and panes from.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum GlassSource {
+    /// The frame's own picture, whose blurs no later frame reuses.
+    Picture,
+    /// The custom shaders' held output, whose blurs a later frame that blurs the same output
+    /// reuses for each slot that keeps its area and blur.
+    Held(HeldPicture),
+}
+
+impl GlassSource {
+    /// The picture a slot copies `copied` from to blur it with `filter`, the frame's own being
+    /// `picture`, and what that blur is taken from when a later frame may reuse it.
+    fn copied(
+        self,
+        copied: PictureRect,
+        filter: GlassFilter,
+        picture: Picture,
+    ) -> (Picture, Option<BlurSource>) {
+        match self {
+            Self::Picture => (picture, None),
+            Self::Held(held) => (
+                held.picture,
+                Some(BlurSource {
+                    revision: held.revision,
+                    copied,
+                    blur_radius: filter.blur_radius,
+                    blur_passes: filter.blur_passes,
+                }),
+            ),
+        }
+    }
+}
+
+/// What a slot's blur was taken from: a drawing of the held output, an area of it, and a blur.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BlurSource {
+    revision: HeldRevision,
+    copied: PictureRect,
+    blur_radius: f32,
+    blur_passes: u8,
+}
+
+/// A blur a slot's copies keep for a later frame.
+#[derive(Clone, Copy, Debug)]
+struct KeptBlur {
+    source: BlurSource,
+    /// The quarter-size copy holding the blur.
+    quarter: usize,
+}
+
 /// A pane blurred into its slot's copies, waiting to be drawn back over the picture.
 #[derive(Clone, Copy, Debug)]
 struct BlurredPane {
@@ -422,6 +477,7 @@ struct GlassTextures {
     quarters: [glow::Texture; 2],
     copied: (u32, u32),
     linear: bool,
+    kept: Option<KeptBlur>,
 }
 
 impl GlassPasses {
@@ -474,18 +530,20 @@ impl GlassPasses {
         }
     }
 
-    /// Blurs `strip` and `panes` of `picture` in place, each from what `picture` holds before
-    /// any of them, then draws them back in order, with `full_screen_vertices` bound for
-    /// the passes, and leaves the viewport covering the picture, telling `probe` as each step
-    /// ends.
+    /// Blurs `strip` and `panes` of `source`, each from what `picture` holds before any of them
+    /// when `source` is the picture itself, then draws them back over `picture` in order, with
+    /// `full_screen_vertices` bound for the passes, and leaves the viewport covering the picture,
+    /// telling `probe` as each step ends.
     ///
     /// # Safety
     ///
-    /// The passes' context must be current, and `picture` must hold the frame.
+    /// The passes' context must be current, `picture` must hold the frame, and a held `source`
+    /// what the frame's shaders drew, at the picture's size and encoding.
     pub(super) unsafe fn draw<P: DrawProbe + ?Sized>(
         &mut self,
         gl: &glow::Context,
         (strip, panes): (Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
+        source: GlassSource,
         picture: Picture,
         full_screen_vertices: glow::VertexArray,
         probe: &mut P,
@@ -500,7 +558,14 @@ impl GlassPasses {
             if let Some(pane) = pane {
                 // SAFETY: guaranteed by the caller.
                 *blur = unsafe {
-                    self.blur_pane(gl, slot, pane, (picture, full_screen_vertices), probe)?
+                    self.blur_pane(
+                        gl,
+                        slot,
+                        pane,
+                        source,
+                        (picture, full_screen_vertices),
+                        probe,
+                    )?
                 };
             }
         }
@@ -522,23 +587,36 @@ impl GlassPasses {
         Ok(())
     }
 
-    /// Copies `pane`'s area of `picture` into `self.textures[slot]` and blurs it there, leaving
-    /// `picture` as it was; `None` when the pane shows nothing of its blur.
+    /// Copies `pane`'s area of `source` into `self.textures[slot]` and blurs it there, leaving
+    /// `source` as it was, or takes the blur the slot kept from the same held output; `None`
+    /// when the pane shows nothing of its blur.
     ///
     /// # Safety
     ///
-    /// The passes' context must be current, and `picture` must hold the frame.
+    /// The passes' context must be current, and `source` must hold the frame's shader output at
+    /// `picture`'s size and encoding.
     unsafe fn blur_pane<P: DrawProbe + ?Sized>(
         &mut self,
         gl: &glow::Context,
         slot: usize,
         pane: GlassPane,
+        source: GlassSource,
         (picture, full_screen_vertices): (Picture, glow::VertexArray),
         probe: &mut P,
     ) -> Result<Option<BlurredPane>, CellRendererError> {
         let Some(area) = GlassArea::new(pane, picture.width, picture.height) else {
             return Ok(None);
         };
+        let filter = pane.filter;
+        let (copied_from, blur_source) = source.copied(area.copied, filter, picture);
+        if let Some(blur) = self.kept_blur(slot, blur_source) {
+            return Ok(Some(BlurredPane {
+                area,
+                blur,
+                filter,
+                strength: pane.strength,
+            }));
+        }
         // SAFETY: guaranteed by the caller; every object was created in this context.
         unsafe {
             let (half, quarters) = self.textures_for(gl, slot, area.copied, picture.linear)?;
@@ -554,7 +632,7 @@ impl GlassPasses {
 
             // The copies take the picture's bytes unchanged, as the frame presents them.
             gl.disable(glow::FRAMEBUFFER_SRGB);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, picture.framebuffer);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, copied_from.framebuffer);
             self.attach_drawn(gl, half);
             gl.blit_framebuffer(
                 length(copied_x),
@@ -598,7 +676,6 @@ impl GlassPasses {
             gl.viewport(0, 0, length(quarter_width), length(quarter_height));
             gl.use_program(Some(self.programs.kawase));
             let mut read = 0;
-            let filter = pane.filter;
             for offset in kawase_offsets(filter.blur_radius, filter.blur_passes) {
                 let drawn = 1 - read;
                 self.attach_drawn(gl, quarters[drawn]);
@@ -616,6 +693,12 @@ impl GlassPasses {
                     step: GlassStep::Blurred,
                 },
             );
+            if let Some(textures) = self.textures[slot].as_mut() {
+                textures.kept = blur_source.map(|source| KeptBlur {
+                    source,
+                    quarter: read,
+                });
+            }
             Ok(Some(BlurredPane {
                 area,
                 blur: quarters[read],
@@ -623,6 +706,15 @@ impl GlassPasses {
                 strength: pane.strength,
             }))
         }
+    }
+
+    /// The quarter-size copy holding the blur `slot` kept of `wanted`.
+    fn kept_blur(&self, slot: usize, wanted: Option<BlurSource>) -> Option<glow::Texture> {
+        let textures = self.textures[slot].as_ref()?;
+        textures
+            .kept
+            .filter(|kept| Some(kept.source) == wanted)
+            .map(|kept| textures.quarters[kept.quarter])
     }
 
     /// Draws `blurred`, which [`Self::blur_pane`] left in its slot's copies, back over its area
@@ -817,6 +909,7 @@ impl GlassTextures {
                     quarters: [first, second],
                     copied: (copied.width, copied.height),
                     linear,
+                    kept: None,
                 }),
                 Err(error) => {
                     gl.delete_texture(first);

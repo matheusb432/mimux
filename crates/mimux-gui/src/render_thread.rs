@@ -614,13 +614,20 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
             return;
         };
         frame_probe::mark_render(probe, target.gl(), RenderStage::TargetBound);
-        let drawn = self
-            .drawing
-            .render(&self.view, pixels, (self.blink.view(), cells), probe);
+        let animates = self.drawing.shader_animates(&self.view);
+        let drawn = self.drawing.render(
+            &self.view,
+            pixels,
+            (self.blink.view(), cells, self.shader.clock(animates)),
+            probe,
+        );
         let now = Instant::now();
         self.blink.set_blinking(drawn.cursor_blinks, now);
         self.shader.frame_drawn(
-            self.drawing.shader_animates(&self.view),
+            (
+                self.drawing.shader_animates(&self.view),
+                drawn.shader_output,
+            ),
             self.view.config.ghostty.custom_shader_fps,
             self.view.refresh_millihertz,
             *self.clock_ticks.borrow(),

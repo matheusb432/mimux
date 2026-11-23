@@ -25,7 +25,7 @@ use mimux_terminal_renderer::{
     cells::{CellBuilder, CellSettings, TerminalCells},
     font::{ContentScale, FontGrid, FontGridConfig},
     opengl::{
-        CellFrame, CellRenderer, CellRendererError, GLASS_PANES_MAX, SurfaceGeometry,
+        CellFrame, CellRenderer, CellRendererError, GLASS_PANES_MAX, ShaderClock, SurfaceGeometry,
         SurfacePadding, link_custom_program_binary,
     },
     shadertoy::{CustomShader, cursor_motion::CursorMotion},
@@ -272,6 +272,7 @@ impl Studio {
             surface: self.surface,
             glass: None,
             glass_panes: [None; GLASS_PANES_MAX],
+            shader_clock: ShaderClock::Advance,
         };
         for moment in PICTURE_MOMENTS {
             self.renderer

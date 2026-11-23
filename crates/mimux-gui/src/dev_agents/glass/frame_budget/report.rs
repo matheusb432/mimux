@@ -119,7 +119,9 @@ impl Segment {
             RenderStage::Drawn(DrawStage::CellsUploaded) => Self::CellUpload,
             RenderStage::Drawn(DrawStage::CellPassesDrawn) => Self::CellPasses,
             RenderStage::Drawn(
-                DrawStage::CustomShaderDrawn { .. } | DrawStage::CustomShadersDrawn,
+                DrawStage::CustomShaderDrawn { .. }
+                | DrawStage::ShaderOutputCopied
+                | DrawStage::CustomShadersDrawn,
             ) => Self::CustomShaders,
             RenderStage::Drawn(DrawStage::GlassStepDrawn { .. } | DrawStage::GlassDrawn) => {
                 Self::Glass
@@ -160,11 +162,12 @@ impl Segment {
     }
 }
 
-/// A pass within a GPU span whose own time a draw marks: one custom shader, or one step of a glass
-/// slot's blur.
+/// A pass within a GPU span whose own time a draw marks: one custom shader, the copy of the
+/// shaders' held output, or one step of a glass slot's blur.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum GpuPass {
     CustomShader { pass: usize },
+    HeldShaderOutputCopy,
     Glass { slot: GlassSlot, step: GlassStep },
 }
 
@@ -175,6 +178,7 @@ impl GpuPass {
             RenderStage::Drawn(DrawStage::CustomShaderDrawn { pass }) => {
                 Some(Self::CustomShader { pass })
             }
+            RenderStage::Drawn(DrawStage::ShaderOutputCopied) => Some(Self::HeldShaderOutputCopy),
             RenderStage::Drawn(DrawStage::GlassStepDrawn { slot, step }) => {
                 Some(Self::Glass { slot, step })
             }
@@ -182,10 +186,12 @@ impl GpuPass {
         }
     }
 
-    /// Names the pass, as `custom_shader_0`, `glass_strip_blur`, or `glass_pane_2_draw_back`.
+    /// Names the pass, as `custom_shader_0`, `held_shader_output_copy`, `glass_strip_blur`, or
+    /// `glass_pane_2_draw_back`.
     fn name(self) -> String {
         match self {
             Self::CustomShader { pass } => format!("custom_shader_{pass}"),
+            Self::HeldShaderOutputCopy => "held_shader_output_copy".to_owned(),
             Self::Glass { slot, step } => {
                 let slot = match slot {
                     GlassSlot::Strip => "strip".to_owned(),

@@ -1,7 +1,8 @@
 //! Ghostty's custom shader passes: the cell passes draw into a texture, then each custom shader
 //! draws a full-screen triangle that reads the previous output as `iChannel0`, the last one into
-//! the frame's picture. The cells' texture outlives the frame, so a frame whose cells did not
-//! change runs only the shaders.
+//! the picture the renderer gives it, the frame's or, while the glass moves, the [held
+//! output](super::held_output). The cells' texture outlives the frame, so a frame whose cells did
+//! not change runs only the shaders.
 //!
 //! Ported from the custom shader steps of `drawFrame` and `CustomShaderState` in Ghostty
 //! 1.4.0's `src/renderer/generic.zig` and the texture, sampler, and pass options of

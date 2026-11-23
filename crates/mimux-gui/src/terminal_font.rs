@@ -7,7 +7,7 @@ use mimux_terminal_engine::{CellPixelSize, RenderFrame};
 use mimux_terminal_renderer::{
     cells::{CellBuilder, CellSettings, Preedit, TerminalCells},
     font::{ContentScale, FontGrid, FontGridConfig, FontSize},
-    opengl::{CellFrame, GLASS_PANES_MAX, GlassPane, GlassStrip, SurfaceGeometry},
+    opengl::{CellFrame, GLASS_PANES_MAX, GlassPane, GlassStrip, ShaderClock, SurfaceGeometry},
     shape::{FontFeature, Shaper},
 };
 
@@ -155,13 +155,13 @@ impl TerminalFont {
     }
 
     /// What drawing `cells`, last rebuilt with this font, on `surface` with the glass strip `glass`
-    /// and the glass panes `glass_panes` reads.
+    /// and the glass panes `glass_panes`, with the custom shaders' clock `shader_clock`, reads.
     pub(crate) fn cell_frame<'a>(
         &'a self,
         cells: &'a TerminalCells,
         surface: SurfaceGeometry,
-        glass: Option<GlassStrip>,
-        glass_panes: [Option<GlassPane>; GLASS_PANES_MAX],
+        (glass, glass_panes): (Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
+        shader_clock: ShaderClock,
     ) -> CellFrame<'a> {
         CellFrame {
             cells,
@@ -170,6 +170,7 @@ impl TerminalFont {
             surface,
             glass,
             glass_panes,
+            shader_clock,
         }
     }
 }

@@ -9,7 +9,9 @@
 //! shaders](CellRenderer::set_custom_shaders), the cell passes draw into a texture and the shaders
 //! draw in turn, the last one into the frame's picture, and a frame's [glass strip](GlassStrip) and
 //! its [glass panes](GlassPane) are blurred there after them; Mimux adds the glass, which Ghostty
-//! lacks, and frames without it draw as Ghostty's do. The picture is the caller's framebuffer,
+//! lacks, and frames without it draw as Ghostty's do. While the glass moves, the shaders' output is
+//! [held](held_output) between their frames, so a frame that changes only the glass copies it
+//! instead of running them. The picture is the caller's framebuffer,
 //! which takes the shaders' values as Ghostty's copy of its target would. When the cells blend
 //! linearly, the picture must encode its colors to sRGB: a caller's framebuffer whose attachment
 //! is sRGB-encoded, as an `SRGB8_ALPHA8` view of an RGBA8 texture is, serves as it is, and any
@@ -35,6 +37,7 @@ mod custom_programs;
 mod custom_shaders;
 mod draw_probe;
 mod glass;
+mod held_output;
 mod images;
 mod shaders;
 
@@ -44,11 +47,16 @@ use bytemuck::{Pod, Zeroable};
 use glow::HasContext as _;
 use thiserror::Error;
 
-use self::draw_probe::Unprobed;
 pub use self::{
     custom_programs::{CustomProgramBinary, link_custom_program_binary},
     draw_probe::{DrawProbe, DrawStage, GlassSlot, GlassStep},
     glass::{GLASS_PANES_MAX, GlassFilter, GlassPane, GlassRect, GlassStrip},
+    held_output::{CustomShaderOutput, ShaderClock},
+};
+use self::{
+    draw_probe::Unprobed,
+    glass::GlassSource,
+    held_output::{GlassMotion, HeldShaderOutput, ShaderInputs, ShaderOutputPlan},
 };
 use crate::{
     cells::{CellSettings, CellText, TerminalCells},
@@ -178,6 +186,8 @@ pub struct CellFrame<'a> {
     /// index keeps its own copies between frames, so a pane that keeps its index and size reuses
     /// them. Frames without custom shaders draw them unchanged.
     pub glass_panes: [Option<GlassPane>; GLASS_PANES_MAX],
+    /// Whether the frame runs the custom shaders at its time or may show their held output.
+    pub shader_clock: ShaderClock,
 }
 
 /// Everything the cell passes read that a frame can change.
@@ -239,6 +249,9 @@ pub struct CellRenderer {
     cursor_motion: Option<CursorMotion>,
     images: images::ImagePass,
     glass: GlassState,
+    held: HeldShaderOutput,
+    /// The strip and panes of the frame drawn last, which tell whether the glass moves.
+    glass_drawn: (Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
 }
 
 /// Whether the glass programs exist; they compile once a frame first asks for glass.
@@ -293,6 +306,8 @@ impl CellRenderer {
                 cursor_motion: None,
                 images,
                 glass: GlassState::Absent,
+                held: HeldShaderOutput::new(),
+                glass_drawn: (None, [None; GLASS_PANES_MAX]),
             }),
             Err(error) => {
                 objects.destroy(gl);
@@ -469,6 +484,8 @@ impl CellRenderer {
         passes: Option<custom_shaders::CustomShaderPasses>,
     ) {
         self.cell_passes_drawn = None;
+        // SAFETY: the caller keeps this renderer's context current (see the module docs).
+        unsafe { self.held.release(gl) };
         if let Some(passes) = std::mem::replace(&mut self.custom_shaders, passes) {
             passes.destroy(gl);
         }
@@ -513,14 +530,14 @@ impl CellRenderer {
     }
 
     /// Draws `frame` into the framebuffer bound for drawing when called, covering its
-    /// `frame.surface` rectangle from the origin, and restores the bindings it changed. Glass
-    /// reads that framebuffer back, so it is the default framebuffer or one with a color
-    /// attachment.
+    /// `frame.surface` rectangle from the origin, and restores the bindings it changed; says
+    /// whether the custom shaders ran. Glass reads that framebuffer back, so it is the default
+    /// framebuffer or one with a color attachment.
     pub fn draw(
         &mut self,
         gl: &glow::Context,
         frame: &CellFrame<'_>,
-    ) -> Result<(), CellRendererError> {
+    ) -> Result<CustomShaderOutput, CellRendererError> {
         self.draw_at(gl, frame, Instant::now())
     }
 
@@ -530,7 +547,7 @@ impl CellRenderer {
         gl: &glow::Context,
         frame: &CellFrame<'_>,
         probe: &mut dyn DrawProbe,
-    ) -> Result<(), CellRendererError> {
+    ) -> Result<CustomShaderOutput, CellRendererError> {
         self.draw_with(gl, frame, Instant::now(), probe)
     }
 
@@ -541,7 +558,7 @@ impl CellRenderer {
         gl: &glow::Context,
         frame: &CellFrame<'_>,
         now: Instant,
-    ) -> Result<(), CellRendererError> {
+    ) -> Result<CustomShaderOutput, CellRendererError> {
         self.draw_with(gl, frame, now, &mut Unprobed)
     }
 
@@ -551,10 +568,10 @@ impl CellRenderer {
         frame: &CellFrame<'_>,
         now: Instant,
         probe: &mut P,
-    ) -> Result<(), CellRendererError> {
+    ) -> Result<CustomShaderOutput, CellRendererError> {
         let SurfaceGeometry { width, height, .. } = frame.surface;
         if width == 0 || height == 0 {
-            return Ok(());
+            return Ok(CustomShaderOutput::Drawn);
         }
         let linear = frame.settings.alpha_blending.is_linear();
         // SAFETY: the caller keeps this renderer's context current (see the module docs);
@@ -563,10 +580,11 @@ impl CellRenderer {
             let saved = SavedState::read(gl);
             let result = self.draw_current(gl, frame, (linear, saved.draw_framebuffer), now, probe);
             saved.restore(gl);
-            let result = result.and_then(|()| first_gl_error(gl));
+            let result = result.and_then(|output| first_gl_error(gl).map(|()| output));
             probe.stage_ended(gl, DrawStage::Finished);
             if result.is_err() {
                 self.cell_passes_drawn = None;
+                self.held.forget();
             }
             result
         }
@@ -582,8 +600,9 @@ impl CellRenderer {
         (linear, destination): (bool, Option<glow::Framebuffer>),
         now: Instant,
         probe: &mut P,
-    ) -> Result<(), CellRendererError> {
+    ) -> Result<CustomShaderOutput, CellRendererError> {
         let SurfaceGeometry { width, height, .. } = frame.surface;
+        let glass_motion = self.glass_motion((frame.glass, frame.glass_panes));
         // SAFETY: guaranteed by the caller.
         unsafe {
             // Without custom shaders the target keeps the cell passes' picture between frames;
@@ -635,23 +654,19 @@ impl CellRenderer {
             }
             probe.stage_ended(gl, DrawStage::CellPassesDrawn);
 
-            let mut glass = Ok(());
-            if let Some(passes) = self.custom_shaders.as_mut() {
-                passes.draw(
-                    gl,
-                    frame,
-                    (self.cursor_motion.as_mut(), now),
-                    picture,
-                    self.full_screen_vertices,
-                    probe,
-                );
-                probe.stage_ended(gl, DrawStage::CustomShadersDrawn);
-                if frame.glass.is_some() || frame.glass_panes.iter().any(Option::is_some) {
-                    glass = self.draw_glass(gl, (frame.glass, frame.glass_panes), picture, probe);
-                }
+            let (output, source) = self.draw_custom_shaders(
+                gl,
+                frame,
+                (&inputs, glass_motion),
+                (picture, now),
+                probe,
+            )?;
+            probe.stage_ended(gl, DrawStage::CustomShadersDrawn);
+            let glass = if glass_motion == GlassMotion::Absent {
+                Ok(())
             } else {
-                probe.stage_ended(gl, DrawStage::CustomShadersDrawn);
-            }
+                self.draw_glass(gl, (frame.glass, frame.glass_panes), source, picture, probe)
+            };
             probe.stage_ended(gl, DrawStage::GlassDrawn);
 
             if let Some(target) = target {
@@ -674,21 +689,106 @@ impl CellRenderer {
                 );
             }
             probe.stage_ended(gl, DrawStage::Copied);
-            glass
+            glass.map(|()| output)
         }
     }
 
-    /// Blurs `glass`'s strip and panes of the shaders' output in `picture`, creating the glass
-    /// passes the first time, telling `probe` as each step ends. A failure is returned once;
-    /// later frames draw without glass.
+    /// Runs the custom shaders for `frame` at `now` into `picture`, or copies their held output
+    /// there, as the frame's clock, `cells`, the cell passes' inputs, and `glass_motion` allow;
+    /// says which, and what the frame's glass blurs.
     ///
     /// # Safety
     ///
-    /// The renderer's context must be current, with the custom shaders drawn into `picture`.
+    /// The renderer's context must be current, with the frame's cell passes drawn.
+    unsafe fn draw_custom_shaders<P: DrawProbe + ?Sized>(
+        &mut self,
+        gl: &glow::Context,
+        frame: &CellFrame<'_>,
+        (cells, glass_motion): (&CellPassInputs, GlassMotion),
+        (picture, now): (Picture, Instant),
+        probe: &mut P,
+    ) -> Result<(CustomShaderOutput, GlassSource), CellRendererError> {
+        let Some(passes) = self.custom_shaders.as_mut() else {
+            return Ok((CustomShaderOutput::Drawn, GlassSource::Picture));
+        };
+        let inputs = self.cursor_motion.is_none().then(|| ShaderInputs {
+            cells: *cells,
+            screen: frame.cells.shader_screen().map(|(_, key)| key),
+            focused: frame.cells.focused(),
+            surface: frame.surface,
+        });
+        let plan = self
+            .held
+            .plan(inputs.as_ref(), frame.shader_clock, glass_motion);
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            let (output, held) = match (plan, self.held.current()) {
+                (ShaderOutputPlan::CopyHeld, Some(held)) => (CustomShaderOutput::Held, held),
+                (ShaderOutputPlan::CopyHeld | ShaderOutputPlan::RunIntoHeld, _) => {
+                    let held = self.held.redraw(gl, picture, inputs.as_ref())?;
+                    passes.draw(
+                        gl,
+                        frame,
+                        (self.cursor_motion.as_mut(), now),
+                        held.picture,
+                        self.full_screen_vertices,
+                        probe,
+                    );
+                    (CustomShaderOutput::Drawn, held)
+                }
+                (ShaderOutputPlan::RunIntoPicture, _) => {
+                    if glass_motion == GlassMotion::Absent {
+                        self.held.release(gl);
+                    } else {
+                        self.held.forget();
+                    }
+                    passes.draw(
+                        gl,
+                        frame,
+                        (self.cursor_motion.as_mut(), now),
+                        picture,
+                        self.full_screen_vertices,
+                        probe,
+                    );
+                    return Ok((CustomShaderOutput::Drawn, GlassSource::Picture));
+                }
+            };
+            HeldShaderOutput::copy_into(gl, held, picture);
+            probe.stage_ended(gl, DrawStage::ShaderOutputCopied);
+            Ok((output, GlassSource::Held(held)))
+        }
+    }
+
+    /// How `glass`, the strip and panes of the frame about to draw, compares with the frame
+    /// drawn before's, which it replaces; absent when the frame blurs no glass.
+    fn glass_motion(
+        &mut self,
+        glass: (Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
+    ) -> GlassMotion {
+        let before = std::mem::replace(&mut self.glass_drawn, glass);
+        let (strip, panes) = glass;
+        if !self.draws_glass() || (strip.is_none() && panes.iter().all(Option::is_none)) {
+            GlassMotion::Absent
+        } else if before == glass {
+            GlassMotion::Resting
+        } else {
+            GlassMotion::Moving
+        }
+    }
+
+    /// Blurs `glass`'s strip and panes of the shaders' output in `source` and draws them back
+    /// over `picture`, creating the glass passes the first time, telling `probe` as each step
+    /// ends. A failure is returned once; later frames draw without glass.
+    ///
+    /// # Safety
+    ///
+    /// The renderer's context must be current, with the custom shaders' output in `picture` and
+    /// `source`.
     unsafe fn draw_glass<P: DrawProbe + ?Sized>(
         &mut self,
         gl: &glow::Context,
         glass: (Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
+        source: GlassSource,
         picture: Picture,
         probe: &mut P,
     ) -> Result<(), CellRendererError> {
@@ -705,7 +805,8 @@ impl CellRenderer {
             return Ok(());
         };
         // SAFETY: guaranteed by the caller.
-        let drawn = unsafe { passes.draw(gl, glass, picture, self.full_screen_vertices, probe) };
+        let drawn =
+            unsafe { passes.draw(gl, glass, source, picture, self.full_screen_vertices, probe) };
         if drawn.is_err()
             && let GlassState::Ready(passes) =
                 std::mem::replace(&mut self.glass, GlassState::Failed)
@@ -891,6 +992,7 @@ impl CellRenderer {
             }
             self.images.destroy(gl);
         }
+        self.held.destroy(gl);
         if let Some(passes) = self.custom_shaders {
             passes.destroy(gl);
         }

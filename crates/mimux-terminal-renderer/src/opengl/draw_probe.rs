@@ -15,6 +15,9 @@ pub enum DrawStage {
     CellPassesDrawn,
     /// The custom shader at `pass` in the chain, counted from zero, ran.
     CustomShaderDrawn { pass: usize },
+    /// The custom shaders' held output was copied into the frame's picture, after the shaders
+    /// ran into it or in place of running them, while the frame's glass moves.
+    ShaderOutputCopied,
     /// The custom shaders ran, when the frame has any.
     CustomShadersDrawn,
     /// One step of a glass strip's or pane's blur ended. A frame downscales and blurs each slot

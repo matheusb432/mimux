@@ -28,8 +28,8 @@ use mimux_terminal_engine::RenderFrame;
 use mimux_terminal_renderer::{
     cells::{Preedit, TerminalCells},
     opengl::{
-        CellFrame, CellRenderer, CellRendererError, CustomProgramBinary, SurfaceGeometry,
-        SurfacePadding,
+        CellFrame, CellRenderer, CellRendererError, CustomProgramBinary, CustomShaderOutput,
+        ShaderClock, SurfaceGeometry, SurfacePadding,
     },
     shadertoy::{CustomShader, cursor_motion::CursorMotion},
 };
@@ -58,6 +58,8 @@ pub(super) struct Drawn<Id> {
     pub(super) output_sequence: OutputSequence,
     /// The cursor's cell in the drawn frame.
     pub(super) cursor: Option<DrawnCursor>,
+    /// Whether the custom shaders ran in the frame or it showed their held output.
+    pub(super) shader_output: CustomShaderOutput,
 }
 
 impl<Id> Drawn<Id> {
@@ -66,6 +68,7 @@ impl<Id> Drawn<Id> {
         output_of: None,
         output_sequence: OutputSequence::new(0),
         cursor: None,
+        shader_output: CustomShaderOutput::Drawn,
     };
 }
 
@@ -263,13 +266,14 @@ impl<Id: Copy + Eq + Hash> SurfaceDrawing<Id> {
     }
 
     /// Draws the shown tab of `view` into the bound framebuffer of `pixels`, its cursor as
-    /// `cursor` shows it and the input method's text at it, or the configured background without
-    /// a tab, telling `probe` as its stages end.
+    /// `cursor` shows it and the input method's text at it, with the custom shaders' clock
+    /// `shader_clock`, or the configured background without a tab, telling `probe` as its
+    /// stages end.
     pub(super) fn render(
         &mut self,
         view: &RenderView<Id>,
         pixels: SurfacePixels,
-        (cursor, cells_wanted): (CursorView, Cells),
+        (cursor, cells_wanted, shader_clock): (CursorView, Cells, ShaderClock),
         probe: Option<&dyn FrameProbe>,
     ) -> Drawn<Id> {
         let reused = (cells_wanted == Cells::Reused)
@@ -332,8 +336,14 @@ impl<Id: Copy + Eq + Hash> SurfaceDrawing<Id> {
                 left: padding.left,
             },
         };
-        gpu.draw(&font.cell_frame(&tab.cells, surface, glass, panes), probe);
-        drawn
+        let shader_output = gpu.draw(
+            &font.cell_frame(&tab.cells, surface, (glass, panes), shader_clock),
+            probe,
+        );
+        Drawn {
+            shader_output,
+            ..drawn
+        }
     }
 }
 
@@ -378,6 +388,7 @@ fn drawn_from<Id>(frame: &RenderFrame, id: Id, copied: CopiedFrame) -> Drawn<Id>
             column: position.column,
             row: position.row,
         }),
+        shader_output: CustomShaderOutput::Drawn,
     }
 }
 
@@ -457,19 +468,25 @@ impl Gpu {
         }
     }
 
-    /// Draws into the bound framebuffer, telling `probe` as the renderer's stages end.
-    fn draw(&mut self, frame: &CellFrame<'_>, probe: Option<&dyn FrameProbe>) {
+    /// Draws into the bound framebuffer, telling `probe` as the renderer's stages end; whether
+    /// the custom shaders ran, which a failed draw counts as.
+    fn draw(
+        &mut self,
+        frame: &CellFrame<'_>,
+        probe: Option<&dyn FrameProbe>,
+    ) -> CustomShaderOutput {
         let drawn = match probe {
             Some(probe) => self
                 .renderer
                 .draw_probed(&self.gl, frame, &mut DrawRelay(probe)),
             None => self.renderer.draw(&self.gl, frame),
         };
-        if let Err(error) = drawn
-            && !std::mem::replace(&mut self.draw_failed, true)
-        {
-            eprintln!("drawing the terminal failed, and later failures go unreported: {error}");
-        }
+        drawn.unwrap_or_else(|error| {
+            if !std::mem::replace(&mut self.draw_failed, true) {
+                eprintln!("drawing the terminal failed, and later failures go unreported: {error}");
+            }
+            CustomShaderOutput::Drawn
+        })
     }
 
     fn clear(&self, [red, green, blue, alpha]: [f32; 4]) {

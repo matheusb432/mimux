@@ -24,7 +24,10 @@
 //!   frames on cadence in a private GNOME Shell.
 //!
 //! The rate paces only these frames: anything else that changes the terminal draws at once, and a
-//! frame it draws counts as the shader's.
+//! frame it draws counts as the shader's when the shaders ran in it. A frame drawn between the
+//! shader's frames only to move the glass shows the shaders' [held
+//! output](mimux_terminal_renderer::opengl::ShaderClock::Hold) and leaves the shader's next frame
+//! where it was.
 //!
 //! The refresh the rate divides is that of the monitor showing the surface, which
 //! [`MonitorRefresh`] follows through the surface's monitor enter and leave signals.
@@ -36,7 +39,10 @@ use std::{
 
 use gtk4::{gdk, glib, prelude::*};
 use mimux_models::ghostty::config::{CustomShaderAnimation, ShaderFrameRate};
-use mimux_terminal_renderer::shadertoy::cursor_motion::CursorMotion;
+use mimux_terminal_renderer::{
+    opengl::{CustomShaderOutput, ShaderClock},
+    shadertoy::cursor_motion::CursorMotion,
+};
 
 const MILLIHERTZ_PER_HERTZ: u64 = 1_000;
 const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
@@ -192,6 +198,8 @@ pub(crate) struct ShaderPacing {
     /// When the render thread wakes for it: at the due time while the frame clock is idle, and a
     /// refresh after it while the clock's cycles decide.
     wake: Option<Instant>,
+    /// Whether the next frame was found due and not drawn yet.
+    owed: bool,
 }
 
 impl ShaderPacing {
@@ -200,6 +208,7 @@ impl ShaderPacing {
             epoch: Instant::now(),
             due: None,
             wake: None,
+            owed: false,
         }
     }
 
@@ -226,12 +235,24 @@ impl ShaderPacing {
         clock_paints_every_refresh(previous, latest, now, refresh).then_some(latest)
     }
 
-    /// Follows a frame just drawn at `now`, whatever asked for it: schedules the shader's next
-    /// frame at `rate` on a monitor refreshing at `refresh_millihertz`, whose frame clock's
-    /// cycles are `ticks`, while `animating`, or stops.
+    /// The clock of the next frame drawn: one that advances the shader for a frame found due, or
+    /// the first while `animating` before the pacing follows the animation, and one that holds it
+    /// for others, which may show the shaders' held output.
+    pub(crate) const fn clock(&self, animating: bool) -> ShaderClock {
+        if self.owed || (animating && self.due.is_none()) {
+            ShaderClock::Advance
+        } else {
+            ShaderClock::Hold
+        }
+    }
+
+    /// Follows a frame just drawn at `now`, whatever asked for it, which showed `output` of the
+    /// shaders: schedules the shader's next frame at `rate` on a monitor refreshing at
+    /// `refresh_millihertz`, whose frame clock's cycles are `ticks`, while `animating`, or
+    /// stops. A frame that showed the held output keeps the next frame where it was.
     pub(crate) fn frame_drawn(
         &mut self,
-        animating: bool,
+        (animating, output): (bool, CustomShaderOutput),
         rate: ShaderFrameRate,
         refresh_millihertz: Option<NonZeroU32>,
         ticks: FrameClockTicks,
@@ -240,8 +261,13 @@ impl ShaderPacing {
         if !animating {
             self.due = None;
             self.wake = None;
+            self.owed = false;
             return;
         }
+        if output == CustomShaderOutput::Held {
+            return;
+        }
+        self.owed = false;
         let refresh = refresh_interval(refresh_millihertz);
         let interval = shader_frame_interval(rate, refresh_millihertz).unwrap_or(refresh);
         let monotonic = self.monotonic(now);
@@ -272,6 +298,7 @@ impl ShaderPacing {
         let due = self.wake.is_some_and(|wake| wake <= now);
         if due {
             self.wake = None;
+            self.owed = true;
         }
         due
     }
@@ -293,6 +320,7 @@ impl ShaderPacing {
             .is_some_and(|latest| shader_frame_due_next_cycle(due, latest, refresh));
         if due_next_cycle {
             self.wake = None;
+            self.owed = true;
         }
         due_next_cycle
     }
@@ -625,7 +653,13 @@ mod tests {
             let due = cycle == 0 || pacing.take_due_next_cycle(ticks, refresh_millihertz, heard);
             if due {
                 let drawn = heard + Duration::from_micros(spread(cycle, 2_017, refresh_us / 4));
-                pacing.frame_drawn(true, rate, refresh_millihertz, ticks, drawn);
+                pacing.frame_drawn(
+                    (true, CustomShaderOutput::Drawn),
+                    rate,
+                    refresh_millihertz,
+                    ticks,
+                    drawn,
+                );
                 shown.push(cycle + 1);
             }
         }
@@ -668,7 +702,13 @@ mod tests {
         ticks.cycle_started(cycle(0));
         ticks.cycle_started(cycle(1));
         let typed = cycle(1) + Duration::from_micros(refresh_us / 3);
-        pacing.frame_drawn(true, target(60), refresh, ticks, typed);
+        pacing.frame_drawn(
+            (true, CustomShaderOutput::Drawn),
+            target(60),
+            refresh,
+            ticks,
+            typed,
+        );
         ticks.cycle_started(cycle(2));
         assert!(!pacing.take_due_next_cycle(ticks, refresh, cycle(2) + Duration::from_millis(1)));
         ticks.cycle_started(cycle(3));
@@ -689,7 +729,13 @@ mod tests {
         let drawn = start + Duration::from_micros(2 * refresh_us);
         let painted = drawn + Duration::from_micros(refresh_us / 2 + 500);
         ticks.cycle_started(painted);
-        pacing.frame_drawn(true, target(60), refresh, ticks, drawn);
+        pacing.frame_drawn(
+            (true, CustomShaderOutput::Drawn),
+            target(60),
+            refresh,
+            ticks,
+            drawn,
+        );
         let drawn_us = microseconds(drawn - pacing.epoch);
         assert_eq!(
             pacing.wake(),
@@ -714,13 +760,25 @@ mod tests {
         ticks.cycle_started(start);
         ticks.cycle_started(start + Duration::from_micros(refresh_us));
         let drawn = start + Duration::from_micros(refresh_us + 2_000);
-        pacing.frame_drawn(true, target(60), refresh, ticks, drawn);
+        pacing.frame_drawn(
+            (true, CustomShaderOutput::Drawn),
+            target(60),
+            refresh,
+            ticks,
+            drawn,
+        );
         let shown = start + Duration::from_micros(2 * refresh_us);
         let backstop = shown + Duration::from_micros(2 * refresh_us);
         assert_eq!(pacing.wake(), Some(backstop));
         assert!(!pacing.take_due(shown + Duration::from_micros(2 * refresh_us - 1)));
         assert!(pacing.take_due(backstop));
-        pacing.frame_drawn(true, target(60), refresh, ticks, backstop);
+        pacing.frame_drawn(
+            (true, CustomShaderOutput::Drawn),
+            target(60),
+            refresh,
+            ticks,
+            backstop,
+        );
         assert_eq!(
             pacing.wake(),
             Some(
@@ -730,6 +788,85 @@ mod tests {
                     )
             )
         );
+    }
+
+    #[test]
+    fn a_frame_showing_the_held_output_leaves_the_next_shader_frame_where_it_was() {
+        let refresh = millihertz(144_000);
+        let mut pacing = ShaderPacing::new();
+        let drawn = pacing.epoch + Duration::from_secs(1);
+        let idle = FrameClockTicks::default();
+        pacing.frame_drawn(
+            (true, CustomShaderOutput::Drawn),
+            target(60),
+            refresh,
+            idle,
+            drawn,
+        );
+        let wake = pacing.wake();
+        for after_ms in [3, 9, 14] {
+            pacing.frame_drawn(
+                (true, CustomShaderOutput::Held),
+                target(60),
+                refresh,
+                idle,
+                drawn + Duration::from_millis(after_ms),
+            );
+            assert_eq!(
+                pacing.wake(),
+                wake,
+                "{after_ms} ms after the shader's frame"
+            );
+        }
+        assert_eq!(pacing.clock(true), ShaderClock::Hold);
+        assert!(pacing.take_due(wake.unwrap()));
+        assert_eq!(pacing.clock(true), ShaderClock::Advance);
+    }
+
+    #[test]
+    fn the_clock_advances_for_a_frame_found_due_and_for_the_first_of_an_animation() {
+        let refresh = millihertz(60_000);
+        let refresh_us = microseconds(refresh_interval(refresh));
+        let mut pacing = ShaderPacing::new();
+        assert_eq!(pacing.clock(true), ShaderClock::Advance);
+        assert_eq!(pacing.clock(false), ShaderClock::Hold);
+
+        let start = pacing.epoch + Duration::from_secs(1);
+        let mut ticks = FrameClockTicks::default();
+        ticks.cycle_started(start);
+        ticks.cycle_started(start + Duration::from_micros(refresh_us));
+        let drawn = start + Duration::from_micros(refresh_us + 2_000);
+        pacing.frame_drawn(
+            (true, CustomShaderOutput::Drawn),
+            target(30),
+            refresh,
+            ticks,
+            drawn,
+        );
+        assert_eq!(pacing.clock(true), ShaderClock::Hold);
+        ticks.cycle_started(start + Duration::from_micros(2 * refresh_us));
+        ticks.cycle_started(start + Duration::from_micros(3 * refresh_us));
+        let heard = start + Duration::from_micros(3 * refresh_us + 1_000);
+        assert!(pacing.take_due_next_cycle(ticks, refresh, heard));
+        assert_eq!(pacing.clock(true), ShaderClock::Advance);
+        pacing.frame_drawn(
+            (true, CustomShaderOutput::Drawn),
+            target(30),
+            refresh,
+            ticks,
+            heard,
+        );
+        assert_eq!(pacing.clock(true), ShaderClock::Hold);
+
+        pacing.frame_drawn(
+            (false, CustomShaderOutput::Drawn),
+            target(30),
+            refresh,
+            ticks,
+            heard,
+        );
+        assert_eq!(pacing.clock(false), ShaderClock::Hold);
+        assert_eq!(pacing.clock(true), ShaderClock::Advance);
     }
 
     #[test]

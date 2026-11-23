@@ -12,6 +12,7 @@
 use std::{
     num::{NonZeroU16, NonZeroU32},
     ops::Range,
+    time::Instant,
 };
 
 use glow::HasContext as _;
@@ -20,7 +21,8 @@ use mimux_gui::{
     terminal_cells::{CursorView, rebuild_cells},
 };
 use mimux_terminal_engine::{
-    CellPixelSize, EngineOptions, GridSize, Padding, RenderFrame, SurfaceLayout, TerminalEngine,
+    CellPixelSize, EngineOptions, GridSize, Padding, RenderFrame, SurfaceLayout, TerminalDefaults,
+    TerminalEngine,
 };
 use mimux_terminal_oracle::{image::RgbaImage, offscreen::read_image};
 use mimux_terminal_renderer::{
@@ -28,7 +30,7 @@ use mimux_terminal_renderer::{
     font::{FontGrid, FontGridConfig, FontSize},
     opengl::{
         CellFrame, CellRenderer, GLASS_PANES_MAX, GlassFilter, GlassPane, GlassRect, GlassStrip,
-        SurfaceGeometry, SurfacePadding,
+        ShaderClock, SurfaceGeometry, SurfacePadding,
     },
     shadertoy::CustomShader,
     shape::Shaper,
@@ -121,7 +123,7 @@ impl<'gl> Scene<'gl> {
             Shaper::new(&[]),
         );
         let mut cells = TerminalCells::new();
-        let frame = generated_frame(&grid);
+        let frame = generated_frame(&grid, b"", None);
         rebuild_cells(&mut cells, &mut builder, &mut grid, &frame, VIEW);
         Some(Self {
             gl,
@@ -153,6 +155,64 @@ impl<'gl> Scene<'gl> {
         read_image(&self.target, self.gl).expect("the frame reads back")
     }
 
+    /// Draws `strip` and `panes` into this scene's target with the custom shaders' clock at `now`
+    /// and `clock`, and reads the frame back.
+    pub(super) fn draw_at(
+        &mut self,
+        (strip, panes): (Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
+        clock: ShaderClock,
+        now: Instant,
+    ) -> RgbaImage {
+        self.target.bind(self.gl);
+        self.renderer
+            .draw_at(
+                self.gl,
+                &CellFrame {
+                    cells: &self.cells,
+                    grid: &self.grid,
+                    settings: self.builder.settings(),
+                    surface: self.surface,
+                    glass: strip,
+                    glass_panes: panes,
+                    shader_clock: clock,
+                },
+                now,
+            )
+            .expect("the frame draws");
+        read_image(&self.target, self.gl).expect("the frame reads back")
+    }
+
+    /// Shows the generated screen followed by `more`, as after the program wrote it.
+    pub(super) fn show_output(&mut self, more: &[u8]) {
+        self.show(&generated_frame(&self.grid, more, None));
+    }
+
+    /// Shows the generated screen in the colors `defaults` give it, as after a theme change.
+    pub(super) fn show_theme(&mut self, defaults: &TerminalDefaults) {
+        self.show(&generated_frame(&self.grid, b"", Some(defaults)));
+    }
+
+    fn show(&mut self, frame: &RenderFrame) {
+        rebuild_cells(
+            &mut self.cells,
+            &mut self.builder,
+            &mut self.grid,
+            frame,
+            VIEW,
+        );
+    }
+
+    /// Runs `shaders` from the next frame on.
+    pub(super) fn set_shaders(&mut self, shaders: &[&str]) {
+        let shaders: Vec<CustomShader> = shaders
+            .iter()
+            .map(|source| CustomShader::from_source(source.as_bytes()).expect("shader translates"))
+            .collect();
+        self.renderer
+            .set_custom_shaders(self.gl, &shaders)
+            .expect("the driver accepts the shaders");
+    }
+
     /// Draws into the framebuffer bound for drawing.
     pub(super) fn render(
         &mut self,
@@ -169,6 +229,7 @@ impl<'gl> Scene<'gl> {
                     surface: self.surface,
                     glass: strip,
                     glass_panes: panes,
+                    shader_clock: ShaderClock::Advance,
                 },
             )
             .expect("the frame draws");
@@ -180,7 +241,13 @@ impl<'gl> Scene<'gl> {
     }
 }
 
-fn generated_frame(grid: &FontGrid) -> RenderFrame {
+/// The generated screen, followed by `more`, in the colors `defaults` give it or the built-in
+/// ones.
+fn generated_frame(
+    grid: &FontGrid,
+    more: &[u8],
+    defaults: Option<&TerminalDefaults>,
+) -> RenderFrame {
     let metrics = grid.metrics();
     let mut engine = TerminalEngine::new(EngineOptions {
         layout: SurfaceLayout {
@@ -202,7 +269,11 @@ fn generated_frame(grid: &FontGrid) -> RenderFrame {
         scrollback_bytes_max: 0,
     })
     .unwrap();
+    if let Some(defaults) = defaults {
+        engine.set_defaults(defaults).unwrap();
+    }
     engine.feed(b"\x1b[32mglass\x1b[0m strip over a generated screen\r\n\x1b[44m  \x1b[0m blue");
+    engine.feed(more);
     let mut frame = RenderFrame::default();
     engine.update_frame(&mut frame).unwrap();
     frame

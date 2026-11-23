@@ -5,3 +5,4 @@
 mod frame_destination;
 mod frame_traffic;
 mod glass_strip;
+mod held_shader_output;

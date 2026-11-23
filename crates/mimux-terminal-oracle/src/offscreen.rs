@@ -19,7 +19,7 @@ use mimux_terminal_renderer::{
     cells::{CellBuilder, CellSettings, TerminalCells},
     font::{ContentScale, FontGrid, FontGridConfig, FontGridError},
     opengl::{
-        CellFrame, CellRenderer, CellRendererError, GLASS_PANES_MAX, SurfaceGeometry,
+        CellFrame, CellRenderer, CellRendererError, GLASS_PANES_MAX, ShaderClock, SurfaceGeometry,
         SurfacePadding,
     },
     shadertoy::CustomShader,
@@ -131,11 +131,12 @@ pub fn render_offscreen(scene: &OffscreenScene<'_>) -> Result<RgbaImage, Offscre
             surface,
             glass: None,
             glass_panes: [None; GLASS_PANES_MAX],
+            shader_clock: ShaderClock::Advance,
         },
     );
     let image = drawn
         .map_err(OffscreenRenderError::from)
-        .and_then(|()| read_image(&target, gl));
+        .and_then(|_| read_image(&target, gl));
     target.destroy(gl);
     renderer.destroy(gl);
     image
@@ -449,6 +450,7 @@ mod tests {
                         surface,
                         glass: None,
                         glass_panes: [None; GLASS_PANES_MAX],
+                        shader_clock: ShaderClock::Advance,
                     },
                 )
                 .unwrap();

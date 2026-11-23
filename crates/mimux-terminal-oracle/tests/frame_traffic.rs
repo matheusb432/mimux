@@ -31,7 +31,9 @@ use mimux_terminal_engine::{
 use mimux_terminal_renderer::{
     cells::{CellBuilder, CellSettings, Preedit, PreeditCell, TerminalCells},
     font::{FontGrid, FontGridConfig, FontSize},
-    opengl::{CellFrame, CellRenderer, GLASS_PANES_MAX, SurfaceGeometry, SurfacePadding},
+    opengl::{
+        CellFrame, CellRenderer, GLASS_PANES_MAX, ShaderClock, SurfaceGeometry, SurfacePadding,
+    },
     shadertoy::CustomShader,
     shape::Shaper,
 };
@@ -478,6 +480,7 @@ impl<'gl> Window<'gl> {
                     surface: self.surface,
                     glass: None,
                     glass_panes: [None; GLASS_PANES_MAX],
+                    shader_clock: ShaderClock::Advance,
                 },
             )
             .expect("the frame draws");
@@ -500,6 +503,7 @@ impl<'gl> Window<'gl> {
                         surface: self.surface,
                         glass: None,
                         glass_panes: [None; GLASS_PANES_MAX],
+                        shader_clock: ShaderClock::Advance,
                     },
                 )
                 .expect("the frame draws");
