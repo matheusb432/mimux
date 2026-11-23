@@ -349,15 +349,19 @@ pub(super) async fn ensure_tool_session(
         }
         return Ok(response);
     }
-    let project =
-        ProjectId::try_new(request.project_id).map_err(|_| invalid_argument("project_id"))?;
+    let session =
+        SessionName::try_new(request.session_name).map_err(|_| invalid_argument("session_name"))?;
     let tool = decode_tool(request.tool).ok_or_else(|| invalid_argument("tool"))?;
     let EnsureTerminalToolSessionOk {
         session_name,
         created,
         start,
     } = ensure_terminal_tool_session::execute(
-        EnsureTerminalToolSession { project, tool },
+        EnsureTerminalToolSession {
+            session,
+            tool,
+            lifecycle: state.active_terminal_shell_lifecycle,
+        },
         &state.db,
         state.terminal.clone(),
         &state.local_panes,
@@ -380,17 +384,16 @@ pub(super) async fn ensure_tool_session(
 
 fn ensure_tool_session_status(error: &EnsureTerminalToolSessionError) -> Status {
     match error {
-        EnsureTerminalToolSessionError::ProjectNotFound(project) => described_status(
+        EnsureTerminalToolSessionError::SessionOutsideProjects(session) => described_status(
             Code::NotFound,
             error,
             &ErrorDetail {
-                project_id: Some(project.to_string()),
+                session_name: Some(session.to_string()),
                 ..error_detail(ErrorReason::ProjectNotFound)
             },
         ),
         EnsureTerminalToolSessionError::UnsupportedLifecycle
-        | EnsureTerminalToolSessionError::ProjectPaused(_)
-        | EnsureTerminalToolSessionError::SessionNameTaken { .. }
+        | EnsureTerminalToolSessionError::SessionIsCompanion(_)
         | EnsureTerminalToolSessionError::UntypableDirectory { .. } => {
             Status::failed_precondition(error.to_string())
         }
@@ -404,7 +407,7 @@ fn ensure_tool_session_status(error: &EnsureTerminalToolSessionError) -> Status 
         ),
         EnsureTerminalToolSessionError::StartedUntyped { session, .. } => {
             tracing::warn!(
-                context = "typing a tool's command into its new tab failed",
+                context = "typing a tool's command into its new companion failed",
                 error = %causes(error),
                 "gRPC request failed"
             );
@@ -420,17 +423,17 @@ fn ensure_tool_session_status(error: &EnsureTerminalToolSessionError) -> Status 
         EnsureTerminalToolSessionError::DirectoryUnreadable { .. }
         | EnsureTerminalToolSessionError::GitProjects { .. }
         | EnsureTerminalToolSessionError::Unexpected(_) => logged_status(
-            "opening a tool's tab failed",
+            "opening a tool's companion failed",
             &causes(error),
             Code::Internal,
-            "the tool's tab could not be opened",
+            "the tool's companion could not be opened",
             error_detail(ErrorReason::Unexpected),
         ),
         EnsureTerminalToolSessionError::Terminal(_)
         | EnsureTerminalToolSessionError::Worker(_)
         | EnsureTerminalToolSessionError::Panes(_)
         | EnsureTerminalToolSessionError::Typing { .. } => {
-            unavailable("opening a tool's tab", error)
+            unavailable("opening a tool's companion", error)
         }
     }
 }

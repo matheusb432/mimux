@@ -5,7 +5,7 @@ use std::fmt::{self, Display, Formatter};
 pub use mimux_replica_models::{MachineName, RemoteHost, RemoteHostError};
 use thiserror::Error;
 
-use super::{SessionName, scratch_companion_base_name, scratch_companion_name};
+use super::{SessionCompanion, SessionName};
 
 /// A multiplexer session together with the host that runs it; no host means this machine.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -63,22 +63,23 @@ impl HostSession {
         }
     }
 
-    /// The session's scratch companion on the same host, or none when the session is itself one.
+    /// The session's `companion` on the same host, or none when the session is itself in the
+    /// companion namespace.
     #[must_use]
-    pub fn scratch_companion(&self) -> Option<Self> {
+    pub fn companion(&self, companion: SessionCompanion) -> Option<Self> {
         Some(Self {
             host: self.host.clone(),
-            name: scratch_companion_name(&self.name)?,
+            name: companion.name_for(&self.name)?,
         })
     }
 
-    /// The session on the same host that this scratch companion accompanies, or none when it is no
+    /// The session on the same host that this companion accompanies, or none when it is no
     /// companion.
     #[must_use]
-    pub fn scratch_companion_base(&self) -> Option<Self> {
+    pub fn companion_base(&self) -> Option<Self> {
         Some(Self {
             host: self.host.clone(),
-            name: scratch_companion_base_name(&self.name)?,
+            name: SessionCompanion::parse(&self.name)?.1,
         })
     }
 
@@ -490,28 +491,26 @@ mod tests {
     }
 
     #[test]
-    fn a_scratch_companion_stays_on_its_sessions_host() {
+    fn a_companion_stays_on_its_sessions_host() {
         let gus = RemoteHost::try_new("gus".to_owned()).unwrap();
         let name = |text: &str| SessionName::try_new(text.to_owned()).unwrap();
+        let pwf = SessionCompanion::Tool(crate::terminal_activity::TerminalTool::Pwf);
         assert_eq!(
-            HostSession::local(name("work")).scratch_companion(),
+            HostSession::local(name("work")).companion(SessionCompanion::Scratch),
             Some(HostSession::local(name("scratch-work")))
         );
         assert_eq!(
-            HostSession::remote(gus.clone(), name("work")).scratch_companion(),
-            Some(HostSession::remote(gus.clone(), name("scratch-work")))
+            HostSession::remote(gus.clone(), name("work")).companion(pwf),
+            Some(HostSession::remote(gus.clone(), name("pwf-work")))
         );
         assert_eq!(
-            HostSession::local(name("scratch-work")).scratch_companion(),
+            HostSession::local(name("scratch-work")).companion(pwf),
             None
         );
         assert_eq!(
-            HostSession::remote(gus.clone(), name("scratch-work")).scratch_companion_base(),
+            HostSession::remote(gus.clone(), name("gtl-work")).companion_base(),
             Some(HostSession::remote(gus, name("work")))
         );
-        assert_eq!(
-            HostSession::local(name("work")).scratch_companion_base(),
-            None
-        );
+        assert_eq!(HostSession::local(name("work")).companion_base(), None);
     }
 }

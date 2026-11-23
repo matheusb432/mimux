@@ -1,7 +1,7 @@
 # Terminal UI
 
 `pwf tui [PROJECT|TASK]` starts the Ratatui task and note frontend; `pwf session` without task IDs starts the [session dispatcher](#session-dispatcher).
-Mimux's phone app opens it on a project in [the project's pwf tab](../terminal/browser-controls.md#tool-tabs).
+Mimux's phone app opens it on a project in [a session's pwf companion](../terminal/browser-controls.md#tool-companions).
 A task ID, such as `PWF-0001` or `pwf1`, browses its project with the task's status filter and edits that task inline once the records load; a task the server cannot find is reported and the project loads without editing.
 Every other start opens in browsing mode with an empty search; `/` opens the search prompt.
 An explicit project wins; otherwise startup selects the active project whose registered task or session/source directory contains the working directory.

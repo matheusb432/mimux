@@ -8,7 +8,7 @@ use futures_util::future::{join_all, select};
 use gloo_timers::future::TimeoutFuture;
 use js_sys::Uint8Array;
 use leptos::prelude::*;
-use mimux_models::HostSession;
+use mimux_models::{HostSession, terminal::AttachedTerminal};
 use mimux_transport::client::{ConnState, ResumeStrategy};
 use mimux_wire::{
     pb,
@@ -712,8 +712,17 @@ pub(in crate::views::terminal) fn mount_terminal_session(
             as Rc<dyn Fn() -> bool>;
     let retry_connection = connection.clone();
     let resume_connection = connection.clone();
+    let show_connection = connection.clone();
+    let show = Rc::new(move |attached| {
+        if terminal_sessions_ctx.is_generation_active_untracked(generation)
+            && connection_state.get_untracked() == ConnState::Connected
+        {
+            show_connection.send_frame(&TerminalClientFrame::Show(attached));
+        }
+    }) as Rc<dyn Fn(AttachedTerminal)>;
     let mounted_capabilities = MountedTerminalCapabilities {
         send: Rc::clone(&guarded_send),
+        show,
         focus,
         blur,
         paste,

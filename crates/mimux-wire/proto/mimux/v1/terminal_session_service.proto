@@ -60,7 +60,7 @@ message EnsureTerminalSessionResponse {}
 // configured host, in `directory` there or else the home directory there. The session takes the
 // first of `name_base`, then `name_base-1`, `name_base-2`, and so on that is neither running
 // there nor an active project's session name. Saved tabs are unaffected. A base that would name
-// tmux scratch companions (`scratch` or `scratch-*`), an invalid name, or a relative
+// session companions (`scratch`, `pwf`, or `gtl`, alone or followed by `-`), an invalid name, or a relative
 // `directory` returns INVALID_ARGUMENT; a base an active project owns returns
 // FAILED_PRECONDITION, as do a `directory` that is not an existing directory, with reason
 // NOT_DIRECTORY on this machine, a host's refusal, a host without a Mimux that starts it, with
@@ -320,38 +320,45 @@ message RunTerminalCommandResponse {
   bool created = 3;
 }
 
-// Finds or starts an active project's tab for `tool`, on this machine or through a configured
-// host's own Mimux, and types the tool's command into it unless the tool or another program is
-// in front there. The tab is the session named after the project's canonical session and the
-// tool, such as `work-pwf`, which lists among the project's sessions after its numbered ones; a
-// new one starts in the project's directory. pwf starts as `pwf tui <project>`, and gtl as
-// `git-tools tui --id <project>` for a project the git module manages, else as `git-tools tui`.
-// An unspecified or unknown tool or an invalid project ID returns INVALID_ARGUMENT. An unknown
-// project (reason PROJECT_NOT_FOUND) returns NOT_FOUND. A paused project, a tab name that another
-// project's canonical session takes, a project directory that does not exist (reason
-// NOT_DIRECTORY), and the direct-shell lifecycle return FAILED_PRECONDITION. ABORTED with reason
-// TERMINAL_COMMAND_NOT_TYPED and `session_name` means the request started the tab but typing into
-// it failed; repeating the request types the command there.
+// Finds or starts the companion of `session_name` for `tool`, on this machine or through a
+// configured host's own Mimux, and types the tool's command into it unless the tool or another
+// program is in front there. The companion is the session named after the tool and
+// `session_name`, such as `pwf-work-2`, which a stream of `session_name` shows in its place
+// after a TerminalShowAttached frame and which session lists leave out; a new one starts in the
+// directory of the project that owns `session_name`. pwf starts as `exec pwf tui <project>`,
+// and gtl as `exec git-tools tui --id <project>` for a project the git module manages, else as
+// `exec git-tools tui` in the project's directory, so the companion ends when the tool quits.
+// An unspecified or unknown tool or an invalid session name returns INVALID_ARGUMENT. A session
+// no active project owns (reason PROJECT_NOT_FOUND) returns NOT_FOUND. A paused project, a
+// session that is itself a companion, a project directory that does not exist (reason
+// NOT_DIRECTORY), and lifecycles whose attachments keep no companions, the direct shell and tmux,
+// return FAILED_PRECONDITION. ABORTED with reason TERMINAL_COMMAND_NOT_TYPED and `session_name`
+// means the request started the companion but typing into it failed; repeating the request types
+// the command there.
 message EnsureTerminalToolSessionRequest {
+  reserved 2;
+  reserved "project_id";
+
   // A configured SSH host, absent for this machine.
   optional string host = 1;
-  string project_id = 2;
   TerminalTool tool = 3;
+  string session_name = 4;
 }
 
 message EnsureTerminalToolSessionResponse {
+  // The companion's session name.
   string session_name = 1;
-  // Whether the request started the session.
+  // Whether the request started the companion.
   bool created = 2;
   TerminalToolStart start = 3;
 }
 
-// What the request found in front of a tool's tab.
+// What the request found in front of a tool's companion.
 enum TerminalToolStart {
   TERMINAL_TOOL_START_UNSPECIFIED = 0;
   // The tool was already in front; nothing was typed.
   TERMINAL_TOOL_START_RUNNING = 1;
-  // The tab waited at its shell or had just started, and the tool's command was typed there.
+  // The companion waited at its shell or had just started, and the tool's command was typed there.
   TERMINAL_TOOL_START_STARTED = 2;
   // Another program was in front; nothing was typed.
   TERMINAL_TOOL_START_OTHER_PROGRAM_IN_FRONT = 3;

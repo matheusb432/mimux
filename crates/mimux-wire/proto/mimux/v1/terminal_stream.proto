@@ -11,6 +11,7 @@ message TerminalClientFrame {
     TerminalResize resize = 3;
     TerminalResumeProbe resume_probe = 5;
     TerminalVisibilityChange visibility = 7;
+    TerminalShowAttached show = 8;
   }
 }
 
@@ -57,6 +58,13 @@ enum TerminalVisibility {
   TERMINAL_VISIBILITY_HIDDEN = 2;
 }
 
+// Asks the stream to show one of its session's terminals in place of the shown one, as Alt+w does
+// for the scratch; a companion that does not run leaves the stream as it was. Servers whose
+// attachments keep no companions, and servers that predate it, ignore it.
+message TerminalShowAttached {
+  TerminalAttached attached = 1;
+}
+
 message TerminalVisibilityChange {
   TerminalVisibility visibility = 1;
   // With HIDDEN, the client takes none of the terminal's output until it changes the visibility
@@ -84,13 +92,15 @@ message TerminalServerFrame {
   }
 }
 
-// The terminal the stream shows from here on: its session's own, or the session's scratch
-// companion, which Alt+w toggles on lifecycles whose attachments keep one. A stream starts on its
-// session's own terminal.
+// One of a session's terminals: its own, or one of its companions, its scratch, which Alt+w
+// toggles, or pwf's or gtl's terminal UI, on lifecycles whose attachments keep them. A stream
+// starts on its session's own terminal.
 enum TerminalAttached {
   TERMINAL_ATTACHED_UNSPECIFIED = 0;
   TERMINAL_ATTACHED_SESSION = 1;
   TERMINAL_ATTACHED_SCRATCH = 2;
+  TERMINAL_ATTACHED_PWF = 3;
+  TERMINAL_ATTACHED_GTL = 4;
 }
 
 message TerminalAttachedChange {

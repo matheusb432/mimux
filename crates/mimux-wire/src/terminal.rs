@@ -13,11 +13,11 @@ pub use compression::{
 };
 #[cfg(feature = "grpc")]
 pub use protobuf::{
-    AttachedTerminal, DecodeTerminalFrameError, TERMINAL_DATA_BYTES_MAX, TerminalClientFrame,
-    TerminalData, TerminalDataError, TerminalDimensions, TerminalDimensionsError, TerminalHello,
-    TerminalOutputCadence, TerminalRecentFilesUpdate, TerminalReconnectPolicy, TerminalRejection,
-    TerminalServerFrame, TerminalStreamState, TerminalTarget, TerminalView, TerminalVisibility,
-    decode_terminal_client_frame, decode_terminal_hello, decode_terminal_server_frame,
-    encode_terminal_client_frame, encode_terminal_hello, encode_terminal_server_frame,
-    recent_files_fingerprint,
+    AttachedTerminal, DecodeTerminalFrameError, SessionCompanion, TERMINAL_DATA_BYTES_MAX,
+    TerminalClientFrame, TerminalData, TerminalDataError, TerminalDimensions,
+    TerminalDimensionsError, TerminalHello, TerminalOutputCadence, TerminalRecentFilesUpdate,
+    TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame, TerminalStreamState,
+    TerminalTarget, TerminalView, TerminalVisibility, decode_terminal_client_frame,
+    decode_terminal_hello, decode_terminal_server_frame, encode_terminal_client_frame,
+    encode_terminal_hello, encode_terminal_server_frame, recent_files_fingerprint,
 };

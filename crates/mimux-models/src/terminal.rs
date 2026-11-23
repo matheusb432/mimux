@@ -12,6 +12,7 @@ mod quit_key;
 mod remote_host;
 mod scratch_session;
 mod scratch_toggle_key;
+mod session_companion;
 mod session_name;
 mod shell_word;
 mod tool_launch;
@@ -41,11 +42,9 @@ pub use remote_host::{
     RemoteHostConnectionError, RemoteHostError, RemoteHostListing, RemoteHostSessions,
     RemoteHostTime,
 };
-pub use scratch_session::{
-    ScratchSessionBase, ScratchSessionBaseError, scratch_companion_base_name,
-    scratch_companion_name,
-};
+pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError};
 pub use scratch_toggle_key::ScratchToggleInput;
+pub use session_companion::{SessionCompanion, is_companion};
 pub use session_name::{SessionName, SessionNameError};
 pub use shell_word::{shell_word, shell_words};
 pub use tool_launch::TerminalToolLaunch;

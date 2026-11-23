@@ -2,7 +2,7 @@
 
 use mimux_application::ghostty::move_desktop_tabs::MoveDesktopTabs;
 use mimux_models::{agents::AgentsSnapshot, ghostty::config::keybind::CloseTabMode};
-use mimux_wire::terminal::AttachedTerminal;
+use mimux_wire::terminal::{AttachedTerminal, SessionCompanion};
 
 use super::*;
 use crate::tab_terminal::TabTerminalEnd;
@@ -18,7 +18,7 @@ fn a_tab_marks_and_frames_its_scratch_until_its_session_shows_again_or_its_termi
             .iter()
             .map(|entry| {
                 assert_eq!(
-                    window.shell.shows_scratch(entry.id),
+                    window.shell.shown_companion(entry.id) == Some(SessionCompanion::Scratch),
                     entry.scratch,
                     "the terminal's frame follows the tab's pill"
                 );
@@ -30,7 +30,7 @@ fn a_tab_marks_and_frames_its_scratch_until_its_session_shows_again_or_its_termi
 
     window
         .shell
-        .terminal_notice(TerminalNotice::Attached(alpha, AttachedTerminal::Scratch));
+        .terminal_notice(TerminalNotice::Attached(alpha, AttachedTerminal::SCRATCH));
     assert_eq!(scratch(&window), [true, false]);
     window
         .shell
@@ -39,7 +39,7 @@ fn a_tab_marks_and_frames_its_scratch_until_its_session_shows_again_or_its_termi
 
     window
         .shell
-        .terminal_notice(TerminalNotice::Attached(beta, AttachedTerminal::Scratch));
+        .terminal_notice(TerminalNotice::Attached(beta, AttachedTerminal::SCRATCH));
     window
         .shell
         .terminal_notice(TerminalNotice::Finished(beta, TabTerminalEnd::SessionEnded));
@@ -55,7 +55,7 @@ fn the_shown_terminals_session_is_the_scratch_while_the_shown_tab_shows_it() {
 
     window
         .shell
-        .terminal_notice(TerminalNotice::Attached(alpha, AttachedTerminal::Scratch));
+        .terminal_notice(TerminalNotice::Attached(alpha, AttachedTerminal::SCRATCH));
     assert_eq!(shown(&window), Some((alpha, local("scratch-alpha"))));
     window.shell.select(beta);
     assert_eq!(shown(&window), Some((beta, local("beta"))));

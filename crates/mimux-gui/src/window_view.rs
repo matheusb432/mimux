@@ -174,7 +174,8 @@ impl WindowView {
             }),
             Page::Empty => None,
         };
-        let scratch_frame = matches!(page, Page::Terminal(id) if shell.shows_scratch(id));
+        let scratch_frame =
+            matches!(page, Page::Terminal(id) if shell.shown_companion(id).is_some());
         let lost_server = shell.lost_server(&glib::host_name());
         let server_lost = shell.server_lost();
         // The quake's sessions and their list wait for the server.

@@ -1,10 +1,11 @@
-//! Isolated server and browser support for performance benchmarks and the Heron, tool tabs, and
-//! task session checks.
+//! Isolated server and browser support for performance benchmarks and the Heron, tool companions,
+//! and task session checks.
 pub mod app;
 pub mod browser;
 pub mod console;
 pub mod fixtures;
 pub mod handles;
+pub mod herdr_project;
 pub mod pointer;
 pub mod profile_projects;
 pub mod terminal;

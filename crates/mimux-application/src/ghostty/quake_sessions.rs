@@ -5,7 +5,7 @@
 use anyhow::Context as _;
 use mimux_models::{
     HostSession, Project, ProjectId, RemoteHost, RemoteHostListing, RemoteHostSessions,
-    ScratchSessionBase, SessionName, terminal_catalog::TerminalCatalog,
+    SessionName, terminal::is_companion, terminal_catalog::TerminalCatalog,
 };
 
 /// A saved session runs when its machine lists it: this machine's current sessions, or a
@@ -51,14 +51,14 @@ pub fn host_listing<'a>(
 }
 
 /// Sessions that run on this machine or, by their latest listing, on a configured host, and that
-/// belong to no project `catalog` knows and are no scratch companion.
+/// belong to no project `catalog` knows and are no session's companion.
 #[must_use]
 pub fn sessions_outside_projects(
     local_sessions: &[SessionName],
     catalog: &TerminalCatalog,
 ) -> Vec<HostSession> {
     let outside = |session: &HostSession| {
-        !ScratchSessionBase::is_companion(session.name())
+        !is_companion(session.name())
             && !catalog
                 .sessions
                 .iter()

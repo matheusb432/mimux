@@ -49,11 +49,9 @@ impl<'a> QuakeContext<'a> {
                     mark: entry.mark,
                     selected: entry.selected,
                     stopped: entry.stopped,
-                    attached: if shell.shows_scratch(entry.id) {
-                        AttachedTerminal::Scratch
-                    } else {
-                        AttachedTerminal::Session
-                    },
+                    attached: shell
+                        .shown_companion(entry.id)
+                        .map_or(AttachedTerminal::Session, AttachedTerminal::Companion),
                     project: entry.project,
                 }),
                 TabRowKey::LocalShell(_) | TabRowKey::Settings => None,

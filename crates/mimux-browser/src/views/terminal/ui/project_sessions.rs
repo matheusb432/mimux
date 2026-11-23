@@ -9,9 +9,7 @@ use leptos::{
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::use_i18n;
-use mimux_models::{
-    HostSession, Project, ProjectId, ProjectSessionSlot, terminal_activity::TerminalTool,
-};
+use mimux_models::{HostSession, Project, ProjectId, ProjectSessionIndex};
 use mimux_ui_contracts::test_ids;
 
 use self::session_tab_feedback::SessionTabFeedback;
@@ -586,7 +584,7 @@ fn OtherHostsTab(
 fn ProjectContextTab(
     name: HostSession,
     /// Where the session sits among the project's: its number, or the tool whose tab it is.
-    place: ProjectSessionSlot,
+    place: ProjectSessionIndex,
     controls: Disclosure,
     pending: RwSignal<bool>,
     feedback: RwSignal<Option<SessionTabFeedback>>,
@@ -694,17 +692,7 @@ fn ProjectContextTab(
                     {move || {
                         let icon = if represented.get() {
                             match workspace.section_for.run(name.get_value()) {
-                                ProjectSection::Terminal => {
-                                    match place {
-                                        ProjectSessionSlot::Indexed(_) => icondata::LuSquareTerminal,
-                                        ProjectSessionSlot::Tool(TerminalTool::Pwf) => {
-                                            icondata::LuListChecks
-                                        }
-                                        ProjectSessionSlot::Tool(TerminalTool::Gtl) => {
-                                            icondata::LuGitBranch
-                                        }
-                                    }
-                                }
+                                ProjectSection::Terminal => icondata::LuSquareTerminal,
                                 ProjectSection::Files => icondata::LuFolder,
                                 ProjectSection::Settings => icondata::LuSettings,
                                 ProjectSection::App(app) => {
@@ -726,12 +714,7 @@ fn ProjectContextTab(
                     <span>
                         {move || {
                             name.with_value(|name| {
-                                let label = match place {
-                                    ProjectSessionSlot::Indexed(index) => {
-                                        (u64::from(index.get()) + 1).to_string()
-                                    }
-                                    ProjectSessionSlot::Tool(tool) => tool.as_str().to_owned(),
-                                };
+                                let label = (u64::from(place.get()) + 1).to_string();
                                 gateway
                                     .machine()
                                     .relative_host(name.host())

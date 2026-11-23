@@ -280,8 +280,8 @@ impl WindowShell {
 }
 
 /// The session whose tab shows an agent running in `session`: the session itself, or the session
-/// a scratch companion accompanies, since a companion shows in its session's tab.
+/// a companion accompanies, since a companion shows in its session's tab.
 #[must_use]
 pub fn agent_tab_session(session: HostSession) -> HostSession {
-    session.scratch_companion_base().unwrap_or(session)
+    session.companion_base().unwrap_or(session)
 }

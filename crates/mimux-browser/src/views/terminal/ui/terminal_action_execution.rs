@@ -4,7 +4,8 @@ use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::td_string;
 use mimux_client::MimuxClient;
 use mimux_models::{
-    TerminalAction, TerminalActionDefinition, TerminalBuiltInAction, TerminalNamedKey,
+    HostSession, TerminalAction, TerminalActionDefinition, TerminalBuiltInAction, TerminalNamedKey,
+    terminal::{AttachedTerminal, SessionCompanion},
     terminal_activity::TerminalTool,
 };
 use mimux_wire::terminal::input::{
@@ -13,11 +14,8 @@ use mimux_wire::terminal::input::{
 
 use super::{
     super::{
-        api::ensure_terminal_tool_session::{EnsuredToolTab, ensure_terminal_tool_session},
-        terminal_model::{
-            terminal_input::terminal_arrow_key,
-            tool_tabs::{ToolTabOrigins, ToolTabStep, shows_tool_tab, tool_tab_step},
-        },
+        api::ensure_terminal_tool_session::ensure_terminal_tool_session,
+        terminal_model::terminal_input::terminal_arrow_key,
         terminal_state::TerminalSessionsContext,
     },
     terminal_floating_control_visibility::TerminalFloatingControlInteraction,
@@ -51,14 +49,13 @@ struct TerminalActionExecution {
     workspace: ProjectWorkspaceNavigation,
     paste_interaction: StoredValue<TerminalPasteInteraction>,
     selection_interaction: StoredValue<TerminalSelectionInteraction>,
-    tool_tabs: ToolTabRequests,
+    tool_companions: ToolCompanionRequests,
 }
 
-/// Opening tools' tabs: the tab each was opened from, and whether a request is on its way, so a
-/// second tap cannot type the tool's command into its tab again.
+/// Opening sessions' tool companions: whether a request is on its way, so a second tap cannot
+/// type the tool's command into its companion again.
 #[derive(Clone, Copy)]
-struct ToolTabRequests {
-    origins: StoredValue<ToolTabOrigins>,
+struct ToolCompanionRequests {
     pending: RwSignal<bool>,
     client: StoredValue<MimuxClient>,
     toasts: ToastContext,
@@ -84,8 +81,7 @@ impl TerminalActionExecution {
             selection_interaction: StoredValue::new(
                 expect_context::<TerminalSelectionInteraction>(),
             ),
-            tool_tabs: ToolTabRequests {
-                origins: StoredValue::new(ToolTabOrigins::default()),
+            tool_companions: ToolCompanionRequests {
                 pending: RwSignal::new(false),
                 client: StoredValue::new(expect_context()),
                 toasts: expect_context(),
@@ -115,7 +111,9 @@ impl TerminalActionExecution {
             }
             TerminalActionDefinition::BuiltIn(
                 action @ (TerminalBuiltInAction::TogglePwf | TerminalBuiltInAction::ToggleGtl),
-            ) => action.toggled_tool().map(|tool| self.shows_tool_tab(tool)),
+            ) => action
+                .toggled_tool()
+                .map(|tool| self.shown_companion() == Some(SessionCompanion::Tool(tool))),
             TerminalActionDefinition::BuiltIn(_)
             | TerminalActionDefinition::KeyCombination(_)
             | TerminalActionDefinition::Text(_) => None,
@@ -143,7 +141,7 @@ impl TerminalActionExecution {
             TerminalBuiltInAction::QuickUpload => self.quick_upload.0.is_available(),
             TerminalBuiltInAction::ToggleTasks => self.workspace.project.get().is_some(),
             TerminalBuiltInAction::TogglePwf | TerminalBuiltInAction::ToggleGtl => {
-                self.workspace.project.get().is_some() && !self.tool_tabs.pending.get()
+                self.workspace.project.get().is_some() && !self.tool_companions.pending.get()
             }
             TerminalBuiltInAction::OpenTerminalPicker
             | TerminalBuiltInAction::OpenSettings
@@ -298,78 +296,73 @@ impl TerminalActionExecution {
     }
 }
 
-impl ToolTabRequests {
-    /// Shows the tool's tab once the server found or started it, remembering `shown` as the tab
-    /// to return to.
+impl ToolCompanionRequests {
+    /// Shows the tool's companion in `session`'s stream once the server found or started it, while
+    /// `session` is still the shown tab.
     fn settle(
         self,
         tool: TerminalTool,
-        shown: mimux_models::HostSession,
-        ensured: Result<EnsuredToolTab, tonic::Status>,
-        navigation: crate::app::application_navigation::TerminalNavigation,
+        session: &HostSession,
+        ensured: Result<(), tonic::Status>,
+        execution: &TerminalActionExecution,
     ) {
         self.pending.try_set(false);
-        let tab = match ensured {
-            Ok(tab) => tab,
-            Err(status) => {
-                let reason = module_status_message(self.locale, &status);
-                self.toasts.error(td_string!(
-                    self.locale,
-                    terminal_actions.tool_open_failed,
-                    tool = tool.as_str(),
-                    reason = reason
-                ));
-                return;
-            }
-        };
-        self.origins
-            .update_value(|origins| origins.remember(tab.session.clone(), shown));
-        if tab.created {
-            navigation.created(tab.session);
-        } else {
-            navigation.terminal(tab.session);
+        if let Err(status) = ensured {
+            let reason = module_status_message(self.locale, &status);
+            self.toasts.error(td_string!(
+                self.locale,
+                terminal_actions.tool_open_failed,
+                tool = tool.as_str(),
+                reason = reason
+            ));
+            return;
+        }
+        if execution.workspace.target.get_untracked().as_ref() == Some(session) {
+            execution.show(AttachedTerminal::Companion(SessionCompanion::Tool(tool)));
         }
     }
 }
 
 impl TerminalActionExecution {
-    fn shows_tool_tab(self, tool: TerminalTool) -> bool {
-        let Some(shown) = self.workspace.target.get() else {
-            return false;
-        };
-        self.workspace.project.with(|project| {
-            project
-                .as_ref()
-                .is_some_and(|project| shows_tool_tab(project, &shown, tool))
-        })
+    /// The companion the shown tab's stream shows in place of its session, if any.
+    fn shown_companion(self) -> Option<SessionCompanion> {
+        let shown = self.workspace.target.get()?;
+        self.terminal_sessions
+            .sessions
+            .with(|sessions| sessions.shown_companion(&shown))
     }
 
-    /// Opens the shown tab's project's tab for `tool`, or returns from it.
+    fn show(self, attached: AttachedTerminal) {
+        self.terminal_sessions
+            .try_with_active_capabilities_untracked(|capabilities| (capabilities.show)(attached));
+    }
+
+    /// Shows the shown session's companion for `tool` in its tab, starting it as needed, or the
+    /// session again from that companion.
     fn toggle_tool(self, tool: TerminalTool) -> bool {
-        let (Some(project), Some(shown)) = (
-            self.workspace.project.get_untracked(),
-            self.workspace.target.get_untracked(),
-        ) else {
+        let Some(shown) = self.workspace.target.get_untracked() else {
             return false;
         };
-        let step = self
-            .tool_tabs
-            .origins
-            .with_value(|origins| tool_tab_step(&project, &shown, tool, origins));
-        if let ToolTabStep::Return(origin) = step {
-            self.app_navigation.terminal.terminal(origin);
+        if self.workspace.project.with_untracked(Option::is_none) {
+            return false;
+        }
+        let shown_companion = self
+            .terminal_sessions
+            .sessions
+            .with_untracked(|sessions| sessions.shown_companion(&shown));
+        if shown_companion == Some(SessionCompanion::Tool(tool)) {
+            self.show(AttachedTerminal::Session);
             return true;
         }
-        let requests = self.tool_tabs;
+        let requests = self.tool_companions;
         if requests.pending.get_untracked() {
             return false;
         }
         requests.pending.set(true);
         let client = requests.client.get_value();
-        let navigation = self.app_navigation.terminal;
         spawn_local(async move {
-            let ensured = ensure_terminal_tool_session(&client, &shown, project.id(), tool).await;
-            requests.settle(tool, shown, ensured, navigation);
+            let ensured = ensure_terminal_tool_session(&client, &shown, tool).await;
+            requests.settle(tool, &shown, ensured, &self);
         });
         true
     }

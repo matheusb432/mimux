@@ -1,4 +1,4 @@
-//! What a project's tool tab types to start its tool.
+//! What a session's tool companion types to start its tool.
 
 use crate::{
     ProjectId, ProjectPath,
@@ -26,8 +26,8 @@ impl TerminalToolLaunch {
         }
     }
 
-    /// The line a shell runs; gtl without a project changes into the project's directory first,
-    /// since the tab's shell may have left it.
+    /// The line a shell runs, which replaces the shell with the tool, so the tool's terminal ends
+    /// when the tool quits; gtl without a project changes into the project's directory first.
     ///
     /// # Errors
     ///
@@ -36,18 +36,20 @@ impl TerminalToolLaunch {
     pub fn command_line(&self) -> Result<TerminalCommandLine, TerminalCommandLineError> {
         match self {
             Self::Pwf { project } => Ok(TerminalCommandLine::from_plain_words(&[
+                "exec",
                 "pwf",
                 "tui",
                 project.as_ref(),
             ])),
             Self::GtlProject { project } => Ok(TerminalCommandLine::from_plain_words(&[
+                "exec",
                 "git-tools",
                 "tui",
                 "--id",
                 project.as_ref(),
             ])),
             Self::GtlDirectory { directory } => TerminalCommandLine::try_new(format!(
-                "cd {} && git-tools tui",
+                "cd {} && exec git-tools tui",
                 shell_word(&directory.to_string())
             )),
         }
@@ -73,19 +75,19 @@ mod tests {
                 TerminalToolLaunch::Pwf {
                     project: project.clone(),
                 },
-                "pwf tui MUX",
+                "exec pwf tui MUX",
                 TerminalTool::Pwf,
             ),
             (
                 TerminalToolLaunch::GtlProject { project },
-                "git-tools tui --id MUX",
+                "exec git-tools tui --id MUX",
                 TerminalTool::Gtl,
             ),
             (
                 TerminalToolLaunch::GtlDirectory {
                     directory: directory("/home/ana/my notes"),
                 },
-                "cd '/home/ana/my notes' && git-tools tui",
+                "cd '/home/ana/my notes' && exec git-tools tui",
                 TerminalTool::Gtl,
             ),
         ] {

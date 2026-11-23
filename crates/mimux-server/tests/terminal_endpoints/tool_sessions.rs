@@ -1,36 +1,107 @@
-//! Opens projects' tool tabs in a real tmux server, starting stand-ins for pwf and git-tools.
+//! Starts sessions' pwf and gtl companions on a real herdr-core, with stand-ins for pwf and
+//! git-tools, and shows them in their session's stream.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use mimux_wire::pb::{
-    self, project_service_client::ProjectServiceClient, run_terminal_command_request::Target,
+use mimux_models::{terminal::SessionCompanion, terminal_activity::TerminalTool};
+use mimux_wire::{
+    pb::{
+        self, DeleteTerminalSessionRequest, StartScratchTerminalSessionRequest,
+        project_service_client::ProjectServiceClient,
+        terminal_session_service_client::TerminalSessionServiceClient,
+    },
+    terminal::{AttachedTerminal, TerminalClientFrame},
 };
 use tonic::Code;
 
 use super::{
-    panes::{PaneFixture, eventually, pane_fixture, run_request, shown_pane},
-    support,
+    herdr_core::{HerdrCoreFixture, attached_until, output_until},
+    open_named_terminal,
+    panes::{eventually, find_on_path, pane_fixture, shown_pane},
+    send_client_frame, send_terminal_input, support,
 };
 
-fn ensure_request(project: &str, tool: pb::TerminalTool) -> pb::EnsureTerminalToolSessionRequest {
+type TerminalClient = TerminalSessionServiceClient<support::Channel>;
+
+/// A server on herdr-core running the session `work` of project WRK, whose directory is `work`.
+struct CompanionFixture {
+    terminal: TerminalClient,
+    work: PathBuf,
+    server: support::ServerProcess,
+    _fixture: HerdrCoreFixture,
+}
+
+async fn companion_fixture() -> Option<CompanionFixture> {
+    let (Some(bash), Some(sleep)) = (find_on_path("bash"), find_on_path("sleep")) else {
+        eprintln!("skipping tool companions: bash or sleep is not installed");
+        return None;
+    };
+    let fixture = HerdrCoreFixture::new()?;
+    for tool in ["pwf", "git-tools"] {
+        fixture.install_tool(tool, &tool_stand_in(tool, &bash, &sleep));
+    }
+    let server = support::spawn_on_free_port(|port| fixture.spawn_server(port));
+    let channel = support::connect(server.port()).await;
+    let mut terminal = TerminalSessionServiceClient::new(channel.clone());
+    // Started before the project claims its name.
+    terminal
+        .start_scratch_terminal_session(StartScratchTerminalSessionRequest {
+            name_base: "work".to_owned(),
+            host: None,
+            directory: None,
+        })
+        .await
+        .unwrap();
+    let work = fixture.cwd.path().join("WRK");
+    std::fs::create_dir(&work).unwrap();
+    ProjectServiceClient::new(channel)
+        .create_project(support::create_project_request(&support::new_project(
+            "WRK", "WRK", &work, "work",
+        )))
+        .await
+        .unwrap();
+    Some(CompanionFixture {
+        terminal,
+        work,
+        server,
+        _fixture: fixture,
+    })
+}
+
+/// A stand-in for `name` that records its arguments in its directory's `<name>-runs`, then runs
+/// as a process named `name`, as herdr-core names a terminal's foreground program, until
+/// interrupted.
+fn tool_stand_in(name: &str, bash: &Path, sleep: &Path) -> String {
+    format!(
+        "#!{}\nprintf '%s\\n' \"$*\" >> \"$PWD/{name}-runs\"\nwhile :; do '{}' 1; done\n",
+        bash.display(),
+        sleep.display()
+    )
+}
+
+fn ensure_request(session: &str, tool: pb::TerminalTool) -> pb::EnsureTerminalToolSessionRequest {
     pb::EnsureTerminalToolSessionRequest {
         host: None,
-        project_id: project.to_owned(),
+        session_name: session.to_owned(),
         tool: tool.into(),
     }
 }
 
 async fn ensure(
-    fixture: &PaneFixture,
+    terminal: &TerminalClient,
     tool: pb::TerminalTool,
-) -> pb::EnsureTerminalToolSessionResponse {
-    fixture
-        .terminal
+) -> (String, bool, pb::TerminalToolStart) {
+    let response = terminal
         .clone()
-        .ensure_terminal_tool_session(ensure_request("WRK", tool))
+        .ensure_terminal_tool_session(ensure_request("work", tool))
         .await
         .unwrap()
-        .into_inner()
+        .into_inner();
+    (
+        response.session_name,
+        response.created,
+        pb::TerminalToolStart::try_from(response.start).unwrap(),
+    )
 }
 
 /// The arguments each run of the stand-in `tool` received in `directory`, once `count` ran.
@@ -47,127 +118,88 @@ async fn runs(directory: &Path, tool: &str, count: usize) -> Vec<String> {
     .await
 }
 
-/// Waits until the tab's shown pane runs `command`, or a shell when it is `None`.
-async fn wait_for_foreground(fixture: &PaneFixture, session: &str, command: Option<&str>) {
+async fn wait_for_foreground(terminal: &TerminalClient, session: &str, command: &str) {
     eventually(|| async {
-        let pane = shown_pane(&fixture.terminal, session).await?;
-        match command {
-            Some(command) => pane.foreground_command == command,
-            None => pane.foreground_shell,
-        }
-        .then_some(())
+        (shown_pane(terminal, session).await?.foreground_command == command).then_some(())
     })
     .await;
 }
 
-fn interrupt(fixture: &PaneFixture, session: &str) {
-    let target = format!("={session}:");
-    let status = fixture
-        .tmux(&["send-keys", "-t", &target, "C-c"])
-        .unwrap()
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
-fn start(response: &pb::EnsureTerminalToolSessionResponse) -> pb::TerminalToolStart {
-    pb::TerminalToolStart::try_from(response.start).unwrap()
-}
+const PWF: AttachedTerminal =
+    AttachedTerminal::Companion(SessionCompanion::Tool(TerminalTool::Pwf));
 
 #[tokio::test]
-async fn a_tool_tab_starts_its_tool_once_and_again_after_it_exits() {
-    let Some(fixture) = pane_fixture().await else {
+async fn a_sessions_pwf_companion_shows_in_its_stream_until_pwf_quits() {
+    let Some(fixture) = companion_fixture().await else {
         return;
     };
-    let opened = ensure(&fixture, pb::TerminalTool::Pwf).await;
+    let terminal = &fixture.terminal;
     assert_eq!(
-        (opened.session_name.as_str(), opened.created, start(&opened)),
-        ("work-pwf", true, pb::TerminalToolStart::Started)
+        ensure(terminal, pb::TerminalTool::Pwf).await,
+        ("pwf-work".to_owned(), true, pb::TerminalToolStart::Started)
     );
     assert_eq!(runs(&fixture.work, "pwf", 1).await, ["tui WRK"]);
-    wait_for_foreground(&fixture, "work-pwf", Some("pwf")).await;
-    let pane = shown_pane(&fixture.terminal, "work-pwf").await.unwrap();
+    wait_for_foreground(terminal, "pwf-work", "pwf").await;
+    let pane = shown_pane(terminal, "pwf-work").await.unwrap();
     assert_eq!(pane.current_directory.as_deref(), fixture.work.to_str());
-
-    let reopened = ensure(&fixture, pb::TerminalTool::Pwf).await;
     assert_eq!(
-        (
-            reopened.session_name.as_str(),
-            reopened.created,
-            start(&reopened)
-        ),
-        ("work-pwf", false, pb::TerminalToolStart::Running)
+        ensure(terminal, pb::TerminalTool::Pwf).await,
+        ("pwf-work".to_owned(), false, pb::TerminalToolStart::Running)
     );
 
-    interrupt(&fixture, "work-pwf");
-    wait_for_foreground(&fixture, "work-pwf", None).await;
-    let restarted = ensure(&fixture, pb::TerminalTool::Pwf).await;
+    let mut ws = open_named_terminal(fixture.server.port(), "work").await;
+    send_terminal_input(&mut ws, b"echo session-$((6 * 7))\r".to_vec()).await;
+    output_until(&mut ws, "session-42").await;
+    send_client_frame(&mut ws, &TerminalClientFrame::Show(PWF)).await;
+    attached_until(&mut ws, PWF).await;
+
+    // Quitting pwf ends its companion, which typed it with `exec`, and the session shows again.
+    send_terminal_input(&mut ws, b"\x03".to_vec()).await;
+    attached_until(&mut ws, AttachedTerminal::Session).await;
     assert_eq!(
-        (restarted.created, start(&restarted)),
-        (false, pb::TerminalToolStart::Started)
+        ensure(terminal, pb::TerminalTool::Pwf).await,
+        ("pwf-work".to_owned(), true, pb::TerminalToolStart::Started)
     );
     assert_eq!(runs(&fixture.work, "pwf", 2).await, ["tui WRK", "tui WRK"]);
 
-    wait_for_foreground(&fixture, "work-pwf", Some("pwf")).await;
-    interrupt(&fixture, "work-pwf");
-    wait_for_foreground(&fixture, "work-pwf", None).await;
-    fixture
-        .terminal
-        .clone()
-        .run_terminal_command(run_request(
-            Target::SessionName("work-pwf".to_owned()),
-            "sleep 30",
-        ))
-        .await
-        .unwrap();
-    wait_for_foreground(&fixture, "work-pwf", Some("sleep")).await;
-    let busy = ensure(&fixture, pb::TerminalTool::Pwf).await;
-    assert_eq!(start(&busy), pb::TerminalToolStart::OtherProgramInFront);
-    assert_eq!(
-        runs(&fixture.work, "pwf", 2).await.len(),
-        2,
-        "nothing typed"
-    );
+    send_client_frame(&mut ws, &TerminalClientFrame::Show(PWF)).await;
+    attached_until(&mut ws, PWF).await;
+    send_client_frame(
+        &mut ws,
+        &TerminalClientFrame::Show(AttachedTerminal::Session),
+    )
+    .await;
+    attached_until(&mut ws, AttachedTerminal::Session).await;
+    wait_for_foreground(terminal, "pwf-work", "pwf").await;
+}
+
+#[tokio::test]
+async fn a_show_frame_for_a_companion_that_does_not_run_leaves_the_session_shown() {
+    let Some(fixture) = companion_fixture().await else {
+        return;
+    };
+    let mut ws = open_named_terminal(fixture.server.port(), "work").await;
+    send_client_frame(&mut ws, &TerminalClientFrame::Show(PWF)).await;
+    send_terminal_input(&mut ws, b"echo still-$((6 * 7))\r".to_vec()).await;
+    let shown = output_until(&mut ws, "still-42").await;
+    assert!(!shown.contains("\x1b[3J"), "the stream flipped: {shown:?}");
 }
 
 #[tokio::test]
 async fn gtl_opens_a_project_it_manages_by_id_and_others_in_their_directory() {
-    let Some(fixture) = pane_fixture().await else {
+    let Some(fixture) = companion_fixture().await else {
         return;
     };
-    let opened = ensure(&fixture, pb::TerminalTool::Gtl).await;
+    let terminal = &fixture.terminal;
     assert_eq!(
-        (opened.session_name.as_str(), start(&opened)),
-        ("work-gtl", pb::TerminalToolStart::Started)
+        ensure(terminal, pb::TerminalTool::Gtl).await,
+        ("gtl-work".to_owned(), true, pb::TerminalToolStart::Started)
     );
     assert_eq!(runs(&fixture.work, "git-tools", 1).await, ["tui"]);
-
-    wait_for_foreground(&fixture, "work-gtl", Some("git-tools")).await;
-    interrupt(&fixture, "work-gtl");
-    wait_for_foreground(&fixture, "work-gtl", None).await;
-    let elsewhere = fixture.work.with_file_name("elsewhere");
-    std::fs::create_dir(&elsewhere).unwrap();
-    fixture
-        .terminal
-        .clone()
-        .run_terminal_command(run_request(
-            Target::SessionName("work-gtl".to_owned()),
-            &format!("cd {}", elsewhere.display()),
-        ))
-        .await
-        .unwrap();
-    eventually(|| async {
-        let pane = shown_pane(&fixture.terminal, "work-gtl").await?;
-        (pane.current_directory.as_deref() == elsewhere.to_str()).then_some(())
-    })
-    .await;
-    let reopened = ensure(&fixture, pb::TerminalTool::Gtl).await;
-    assert_eq!(start(&reopened), pb::TerminalToolStart::Started);
-    assert_eq!(runs(&fixture.work, "git-tools", 2).await, ["tui", "tui"]);
-    assert!(!elsewhere.join("git-tools-runs").exists());
+    wait_for_foreground(terminal, "gtl-work", "git-tools").await;
 
     gtl_wire::v1::project_service_client::ProjectServiceClient::new(
-        support::connect(fixture.port()).await,
+        support::connect(fixture.server.port()).await,
     )
     .create_project(gtl_wire::v1::CreateProjectRequest {
         project_id: "WRK".into(),
@@ -188,45 +220,51 @@ async fn gtl_opens_a_project_it_manages_by_id_and_others_in_their_directory() {
     })
     .await
     .unwrap();
-    wait_for_foreground(&fixture, "work-gtl", Some("git-tools")).await;
-    interrupt(&fixture, "work-gtl");
-    wait_for_foreground(&fixture, "work-gtl", None).await;
-    ensure(&fixture, pb::TerminalTool::Gtl).await;
+    terminal
+        .clone()
+        .delete_terminal_session(DeleteTerminalSessionRequest {
+            session_name: "gtl-work".to_owned(),
+            ..DeleteTerminalSessionRequest::default()
+        })
+        .await
+        .unwrap();
+    ensure(terminal, pb::TerminalTool::Gtl).await;
     assert_eq!(
-        runs(&fixture.work, "git-tools", 3).await,
-        ["tui", "tui", "tui --id WRK"]
+        runs(&fixture.work, "git-tools", 2).await,
+        ["tui", "tui --id WRK"]
     );
 }
 
 #[tokio::test]
-async fn tool_tabs_refuse_unknown_tools_and_projects_and_names_another_project_owns() {
-    let Some(fixture) = pane_fixture().await else {
+async fn tool_companions_refuse_unknown_tools_sessions_outside_projects_and_companions() {
+    let Some(fixture) = companion_fixture().await else {
         return;
     };
     let mut terminal = fixture.terminal.clone();
-    let refused = terminal
-        .ensure_terminal_tool_session(ensure_request("WRK", pb::TerminalTool::Unspecified))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code(), Code::InvalidArgument, "{refused:?}");
-    let refused = terminal
-        .ensure_terminal_tool_session(ensure_request("NOP", pb::TerminalTool::Pwf))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code(), Code::NotFound, "{refused:?}");
+    for (session, tool, code) in [
+        ("work", pb::TerminalTool::Unspecified, Code::InvalidArgument),
+        ("loose", pb::TerminalTool::Pwf, Code::NotFound),
+        ("pwf-work", pb::TerminalTool::Gtl, Code::FailedPrecondition),
+    ] {
+        let refused = terminal
+            .ensure_terminal_tool_session(ensure_request(session, tool))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code(), code, "{session}: {refused:?}");
+    }
+    assert!(!fixture.work.join("pwf-runs").exists());
+}
 
-    let other = fixture.work.with_file_name("other");
-    std::fs::create_dir(&other).unwrap();
-    ProjectServiceClient::new(support::connect(fixture.port()).await)
-        .create_project(support::create_project_request(&support::new_project(
-            "WRP", "WRP", &other, "work-pwf",
-        )))
-        .await
-        .unwrap();
-    let refused = terminal
-        .ensure_terminal_tool_session(ensure_request("WRK", pb::TerminalTool::Pwf))
+#[tokio::test]
+async fn tool_companions_need_herdr_core() {
+    let Some(fixture) = pane_fixture().await else {
+        return;
+    };
+    let refused = fixture
+        .terminal
+        .clone()
+        .ensure_terminal_tool_session(ensure_request("work", pb::TerminalTool::Pwf))
         .await
         .unwrap_err();
     assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
-    assert!(!fixture.work.join("pwf-runs").exists());
 }

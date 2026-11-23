@@ -1,17 +1,19 @@
-//! Checks the phone app's pwf tab in headless Chromium against an isolated server whose project
-//! `work` runs in a private tmux with stand-ins for pwf and git-tools, and whose own layout is the
-//! seeded gtl layout, so the controls change visibly when pwf's layout replaces it.
+//! Checks the phone app's pwf companion in headless Chromium against an isolated server whose
+//! project `work` runs on a private herdr-core with stand-ins for pwf and git-tools, and whose own
+//! layout is the seeded gtl layout, so the controls change visibly when pwf's layout replaces it.
 //!
-//! From the project's second tab, the pwf action in the command palette opens the project's pwf
-//! tab and starts pwf there: the controls swap to pwf's layout once pwf is in front, its action
-//! shows pressed, the drawer lists the tab, and the action returns to the second tab. pwf's
-//! layout's Escape ends pwf, and the project's layout returns while the pwf tab stays shown;
-//! after a reload, the action returns to the project's main tab instead. Opening the tab again
-//! starts pwf again; clearing pwf's layout in the layouts screen's Tools dialog, on a second
-//! page, gives the running pwf the project's layout, and choosing pwf's layout again restores it.
+//! On the project's second tab, the pwf action in the command palette starts the session's pwf
+//! companion and shows it in the tab: the controls swap to pwf's layout, its action shows
+//! pressed, the tab carries pwf's mark, the page stays on the tab, and the drawer lists no pwf
+//! session; the action shows the session again. Showing the companion again finds pwf running;
+//! pwf's layout's Escape ends pwf, and the session and the project's layout return in the tab.
+//! After a reload the tab shows its session, and the action starts pwf again; clearing pwf's
+//! layout in the layouts screen's Tools dialog, on a second page, gives the shown pwf the
+//! project's layout, and choosing pwf's layout again restores it.
 //!
-//! `just e2e-tool-tabs` builds the debug application and runs it; a failure leaves a screenshot,
-//! the page's accessibility tree, and the server log under `.artifacts/tool-tabs-check/`.
+//! `just e2e-tool-companions` builds the debug application and runs it; a failure leaves a
+//! screenshot, the page's accessibility tree, and the server log under
+//! `.artifacts/tool-companions-check/`.
 
 use std::{
     fs,
@@ -25,11 +27,13 @@ use mimux_browser_benchmarks::{
     app::{self, ServerProcess},
     browser::{self, Engine},
     handles,
-    tmux_project::{PROJECT_ID, TmuxProjectFixture},
+    herdr_project::HerdrProjectFixture,
+    tmux_project::PROJECT_ID,
 };
 use mimux_client::request;
 use mimux_wire::pb::{
-    GetTerminalLayoutsRequest, ProjectChanges, ProjectTerminalLayout, UpdateProjectRequest,
+    EnsureTerminalSessionRequest, GetTerminalLayoutsRequest, ProjectChanges, ProjectTerminalLayout,
+    UpdateProjectRequest,
 };
 use parking_lot::Mutex;
 use playwright_rs::{
@@ -38,16 +42,15 @@ use playwright_rs::{
 };
 
 const SECOND_TAB_PATH: &str = "/workspaces/projects/wrk/2/terminal";
-const MAIN_TAB_PATH: &str = "/workspaces/projects/wrk/1/terminal";
-const PWF_TAB_PATH: &str = "/workspaces/projects/wrk/pwf/terminal";
-const PWF_TAB_SESSION: &str = "work-pwf";
+/// The project's sessions the check starts: its main session and the second tab's.
+const SESSIONS: [&str; 2] = ["work", "work-1"];
+const PWF_COMPANION: &str = "pwf-work-1";
 const LAYOUTS_PATH: &str = "/settings/terminal/layout";
 /// The layout the project shows, whose keybar starts with gtl's action rather than pwf's.
 const PROJECT_LAYOUT_TITLE: &str = "gtl";
 const PWF_LAYOUT_TITLE: &str = "pwf";
-/// Covers the request that opens the tab, which waits for a new session's shell to draw.
-const NAVIGATION_TIMEOUT: Duration = Duration::from_secs(15);
-/// Covers the periodic pane scan that notices the tool in front and the frame that reports it.
+/// Covers the request that starts the companion, which waits for its shell to draw, and the flip
+/// that shows it.
 const SWAP_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[tokio::main]
@@ -60,21 +63,23 @@ async fn main() -> Result<()> {
         "the check needs Chromium: activity, which tells the controls a tool is in front, rides WebTransport"
     );
     let started = Instant::now();
-    let artifacts = custom_report::workspace_root()?.join(".artifacts/tool-tabs-check");
+    let artifacts = custom_report::workspace_root()?.join(".artifacts/tool-companions-check");
     if artifacts.exists() {
         fs::remove_dir_all(&artifacts)?;
     }
     fs::create_dir_all(&artifacts)?;
 
-    let (fixture, mut options) = TmuxProjectFixture::create("mimux-tool-tabs-")?;
+    let (fixture, mut options) = HerdrProjectFixture::create("mimux-tool-companions-")?;
     options.log_path = Some(artifacts.join("server.log"));
     let server = app::start(options).await?;
+    start_sessions(&server).await?;
     show_layout_in_project(&server, PROJECT_LAYOUT_TITLE).await?;
     let session = browser::open().await?;
     let check = Check {
         server: &server,
         page: &session.page,
         context: &session.context,
+        fixture: &fixture,
     };
     let outcome = check.run().await;
     if outcome.is_err() {
@@ -92,9 +97,24 @@ async fn main() -> Result<()> {
     outcome?;
     closed?;
     println!(
-        "the pwf tab opened, returned, and swapped controls in {:.1?}",
+        "the pwf companion showed, returned, and swapped controls in {:.1?}",
         started.elapsed()
     );
+    Ok(())
+}
+
+async fn start_sessions(server: &ServerProcess) -> Result<()> {
+    let client = server.client().await?;
+    for session in SESSIONS {
+        client
+            .terminal_sessions()
+            .ensure_terminal_session(request(EnsureTerminalSessionRequest {
+                session_name: session.to_owned(),
+                host: None,
+            }))
+            .await
+            .with_context(|| format!("starting {session}"))?;
+    }
     Ok(())
 }
 
@@ -136,6 +156,7 @@ struct Check<'run> {
     server: &'run ServerProcess,
     page: &'run Page,
     context: &'run BrowserContext,
+    fixture: &'run HerdrProjectFixture,
 }
 
 impl Check<'_> {
@@ -156,78 +177,89 @@ impl Check<'_> {
             .await
             .context("the project's tab shows the project's layout")?;
 
-        self.pwf_opens_and_returns().await?;
-        self.pwf_exit_restores_the_project_layout().await?;
-        self.reload_returns_to_the_main_tab().await?;
+        self.pwf_shows_in_the_tab_and_returns().await?;
+        self.pwf_exit_returns_to_the_session().await?;
+        self.reload_shows_the_session().await?;
         self.tools_dialog_clears_and_sets_pwf_layout().await?;
+        ensure!(
+            self.fixture
+                .stand_in_invocations("pwf")?
+                .iter()
+                .all(|arguments| arguments == &["tui", PROJECT_ID]),
+            "pwf started on the project"
+        );
 
         let errors = page_errors.lock().clone();
         ensure!(errors.is_empty(), "the page threw: {errors:?}");
         Ok(())
     }
 
-    /// pwf's action opens the project's pwf tab with pwf in front and its layout shown, the
-    /// drawer lists the tab, and the action returns to the tab it opened from.
-    async fn pwf_opens_and_returns(&self) -> Result<()> {
+    /// pwf's action shows the session's pwf companion in its tab with pwf's layout and mark,
+    /// lists no pwf session in the drawer, and shows the session again.
+    async fn pwf_shows_in_the_tab_and_returns(&self) -> Result<()> {
         self.palette_action("pwf").await?;
-        self.expect_workspace_url(PWF_TAB_PATH).await?;
         self.expect_pwf_layout()
             .await
-            .context("pwf's layout replaces the project's once pwf is in front")?;
+            .context("pwf's layout replaces the project's once its companion shows")?;
+        expect(self.companion_mark())
+            .to_have_text("pwf")
+            .await
+            .context("the tab carries pwf's mark")?;
+        self.expect_workspace_url(SECOND_TAB_PATH).await?;
 
         let drawer = self.page.locator(".ui-tab-rail-drawer-trigger");
         drawer.click(None).await?;
-        let pwf_tab = self.page.locator(format!(
-            r#".terminal-project-sessions :is([data-tab-name="{PWF_TAB_SESSION}"], [data-tab-name$=": {PWF_TAB_SESSION}"])"#
+        let companion = self.page.locator(format!(
+            r#".terminal-project-sessions :is([data-tab-name="{PWF_COMPANION}"], [data-tab-name$=": {PWF_COMPANION}"])"#
         ));
-        expect(pwf_tab.clone())
-            .to_contain_text("pwf")
+        expect(companion)
+            .to_have_count(0)
             .await
-            .context("the drawer lists the pwf tab under the tool's name")?;
+            .context("the drawer lists no pwf session")?;
         drawer.click(None).await?;
 
         self.keybar_button("pwf").click(None).await?;
-        self.expect_workspace_url(SECOND_TAB_PATH)
+        self.expect_project_layout()
             .await
-            .context("pwf's action returns to the tab it opened from")?;
-        self.expect_project_layout().await
+            .context("pwf's action shows the session again")?;
+        expect(self.companion_mark()).to_have_count(0).await?;
+        Ok(())
     }
 
-    /// Opening the tab again finds pwf running; its layout's Escape ends it, and the project's
-    /// layout returns while the pwf tab stays shown.
-    async fn pwf_exit_restores_the_project_layout(&self) -> Result<()> {
+    /// Showing the companion again finds pwf running; its layout's Escape ends it, and the
+    /// session and the project's layout return in the tab.
+    async fn pwf_exit_returns_to_the_session(&self) -> Result<()> {
         self.palette_action("pwf").await?;
-        self.expect_workspace_url(PWF_TAB_PATH).await?;
         self.expect_pwf_layout().await?;
+        ensure!(
+            self.fixture.stand_in_invocations("pwf")?.len() == 1,
+            "showing the companion again starts no second pwf"
+        );
         self.keybar_button("pwf escape").click(None).await?;
         expect(self.keybar_button(PROJECT_LAYOUT_TITLE))
             .with_timeout(SWAP_TIMEOUT)
             .to_be_visible()
             .await
             .context("the project's layout returns once pwf exits")?;
-        self.expect_workspace_url(PWF_TAB_PATH).await
+        expect(self.companion_mark()).to_have_count(0).await?;
+        self.expect_workspace_url(SECOND_TAB_PATH).await
     }
 
-    /// After a reload the page no longer knows which tab opened the pwf tab, so pwf's action
-    /// returns to the project's main tab.
-    async fn reload_returns_to_the_main_tab(&self) -> Result<()> {
+    /// After a reload the tab shows its session, and pwf's action starts pwf again.
+    async fn reload_shows_the_session(&self) -> Result<()> {
         self.page.reload(None).await?;
         self.expect_project_layout().await?;
         self.palette_action("pwf").await?;
-        self.expect_workspace_url(MAIN_TAB_PATH)
-            .await
-            .context("after a reload, pwf's action returns to the project's main tab")
-    }
-
-    /// With pwf running in its tab, clearing pwf's layout in the Tools dialog of another page
-    /// gives the tab the project's layout, and choosing pwf's layout again restores it.
-    async fn tools_dialog_clears_and_sets_pwf_layout(&self) -> Result<()> {
-        self.palette_action("pwf").await?;
-        self.expect_workspace_url(PWF_TAB_PATH).await?;
         self.expect_pwf_layout()
             .await
-            .context("opening the tab starts pwf again after it exited")?;
+            .context("the action starts pwf again after it exited")?;
+        self.expect_pwf_runs(2).await.context("pwf started again")?;
+        Ok(())
+    }
 
+    /// With pwf's companion shown, clearing pwf's layout in the Tools dialog of another page gives
+    /// the tab the project's layout, and choosing pwf's layout again restores it.
+    async fn tools_dialog_clears_and_sets_pwf_layout(&self) -> Result<()> {
         let layouts = self.context.new_page().await?;
         layouts.goto(&self.server.url(LAYOUTS_PATH), None).await?;
         layouts
@@ -243,7 +275,7 @@ impl Check<'_> {
             .with_timeout(SWAP_TIMEOUT)
             .to_be_visible()
             .await
-            .context("without a layout of its own, running pwf shows the project's layout")?;
+            .context("without a layout of its own, the shown pwf shows the project's layout")?;
 
         layouts.bring_to_front().await?;
         pwf_layout
@@ -252,7 +284,7 @@ impl Check<'_> {
         self.page.bring_to_front().await?;
         self.expect_pwf_layout()
             .await
-            .context("choosing pwf's layout again shows it while pwf runs")?;
+            .context("choosing pwf's layout again shows it while pwf shows")?;
         layouts.close().await?;
         Ok(())
     }
@@ -271,6 +303,26 @@ impl Check<'_> {
         Ok(())
     }
 
+    /// Waits until pwf's stand-in has run `count` times.
+    async fn expect_pwf_runs(&self, count: usize) -> Result<()> {
+        let deadline = Instant::now() + SWAP_TIMEOUT;
+        loop {
+            let runs = self.fixture.stand_in_invocations("pwf")?.len();
+            if runs == count {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                bail!("pwf ran {runs} times rather than {count}");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The tabs' marks for the companions they show; only the second tab shows one here.
+    fn companion_mark(&self) -> Locator {
+        self.page.locator(".terminal-tab-scratch")
+    }
+
     fn keybar_button(&self, name: &str) -> Locator {
         self.page
             .get_by_test_id(handles::TERMINAL_KEYBAR.value())
@@ -286,7 +338,7 @@ impl Check<'_> {
         Ok(())
     }
 
-    /// pwf's layout, whose keybar starts with pwf's action, pressed while its tab shows.
+    /// pwf's layout, whose keybar starts with pwf's action, pressed while its companion shows.
     async fn expect_pwf_layout(&self) -> Result<()> {
         expect(self.keybar_button("pwf"))
             .with_timeout(SWAP_TIMEOUT)
@@ -302,7 +354,7 @@ impl Check<'_> {
             self.server.url(path),
             self.server.url(&machine_slot_path(path)),
         ];
-        let deadline = Instant::now() + NAVIGATION_TIMEOUT;
+        let deadline = Instant::now() + SWAP_TIMEOUT;
         loop {
             let url = self.page.url();
             if accepted.contains(&url) {
@@ -320,7 +372,7 @@ fn named(name: &str) -> GetByRoleOptions {
     GetByRoleOptions::default().name(name).exact(true)
 }
 
-/// `path` with its workspace slot naming the server's machine, such as `benchmark-host:pwf`.
+/// `path` with its workspace slot naming the server's machine, such as `benchmark-host:2`.
 fn machine_slot_path(path: &str) -> String {
     let mut segments: Vec<String> = path.split('/').map(str::to_owned).collect();
     if let Some(slot) = segments.get_mut(4) {

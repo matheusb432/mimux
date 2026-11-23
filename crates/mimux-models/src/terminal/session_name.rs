@@ -51,13 +51,6 @@ impl SessionName {
         Self(format!("{canonical_session_name}-{index}"))
     }
 
-    pub(crate) fn from_project_tool_suffix(
-        canonical_session_name: &crate::ProjectMuxSessionName,
-        tool: crate::terminal_activity::TerminalTool,
-    ) -> Self {
-        Self(format!("{canonical_session_name}-{tool}"))
-    }
-
     pub(crate) fn from_scratch_suffix(base: &Self, index: u32) -> Self {
         Self(format!("{base}-{index}"))
     }

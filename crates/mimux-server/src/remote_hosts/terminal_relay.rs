@@ -10,8 +10,8 @@ use std::{
 
 use bytes::Bytes;
 use mimux_application::ports::{
-    RemoteTerminalClient, TerminalClientError, TerminalIo, TerminalSession,
-    TerminalVisibilityControl,
+    RemoteTerminalClient, TerminalClientError, TerminalCompanionControl, TerminalIo,
+    TerminalSession, TerminalVisibilityControl,
 };
 use mimux_infra::ssh::{
     SshRemoteHosts, SshTerminalRelay, SshTerminalRelayInput, SshTerminalRelayOutput,
@@ -302,6 +302,12 @@ impl TerminalSession for RelayedTerminal {
         Some(self.attached.clone())
     }
 
+    fn companion_control(&self) -> Option<Arc<dyn TerminalCompanionControl>> {
+        Some(Arc::new(RelayedCompanions {
+            input: Arc::clone(&self.input),
+        }))
+    }
+
     fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
         let frame = encode_terminal_client_frame(&TerminalClientFrame::Resize(dimensions));
         Ok(write_frame(&self.input, &frame)?)
@@ -311,6 +317,19 @@ impl TerminalSession for RelayedTerminal {
         if let Some(process) = self.process.take() {
             process.shutdown();
         }
+    }
+}
+
+/// Passes a viewer's show requests to the host's Mimux, whose own attachment shows the terminal
+/// when it keeps companions and ignores them otherwise.
+struct RelayedCompanions {
+    input: Arc<Mutex<SshTerminalRelayInput>>,
+}
+
+impl TerminalCompanionControl for RelayedCompanions {
+    fn show(&self, attached: AttachedTerminal) -> anyhow::Result<()> {
+        let frame = encode_terminal_client_frame(&TerminalClientFrame::Show(attached));
+        Ok(write_frame(&self.input, &frame)?)
     }
 }
 

@@ -580,7 +580,7 @@ mod tests {
             receive(&mut decoder, Some(Ok(sent))).unwrap()
         };
 
-        for attached in [AttachedTerminal::Scratch, AttachedTerminal::Session] {
+        for attached in [AttachedTerminal::SCRATCH, AttachedTerminal::Session] {
             assert_eq!(
                 receive_frame(TerminalServerFrame::Attached(attached)),
                 Received::Attached(attached)

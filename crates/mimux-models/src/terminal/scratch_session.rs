@@ -3,42 +3,30 @@
 
 use thiserror::Error;
 
-use super::SessionName;
+use super::{SessionName, is_companion};
 use crate::{ProjectMuxSessionName, ProjectSessionIndex, find_project_session_owner};
 
-/// The prefix of the scratch companions that each session `<name>` may have as `scratch-<name>`;
-/// scratch session names stay out of it.
-const COMPANION_PREFIX: &str = "scratch-";
-
-/// The base of a family of scratch session names, which stay out of the `scratch-<name>`
-/// companion namespace.
+/// The base of a family of scratch session names, which stay out of the [companion
+/// namespace](is_companion).
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ScratchSessionBase(SessionName);
 
 impl ScratchSessionBase {
     pub fn try_new(base: SessionName) -> Result<Self, ScratchSessionBaseError> {
-        if Self::is_companion(&base) {
+        if is_companion(&base) {
             return Err(ScratchSessionBaseError);
         }
         Ok(Self(base))
     }
 
     /// The base `name`, or `name-<project>` for a project's family beside the project's own
-    /// sessions. Callers pass a fixed `name` of session-name characters other than `scratch`, which
-    /// keeps every such base outside the companion namespace.
+    /// sessions. Callers pass a fixed `name` of session-name characters outside the companion
+    /// namespace, which keeps every such base outside it.
     pub(crate) fn from_fixed_name(
         name: &'static str,
         project: Option<&ProjectMuxSessionName>,
     ) -> Self {
         Self(SessionName::from_fixed_name(name, project))
-    }
-
-    /// Whether `session` lies in the namespace of the `scratch-<name>` companions, which belong to
-    /// the sessions they accompany rather than standing on their own.
-    #[must_use]
-    pub fn is_companion(session: &SessionName) -> bool {
-        let companion_prefix = COMPANION_PREFIX.trim_end_matches('-');
-        session.as_ref() == companion_prefix || session.as_ref().starts_with(COMPANION_PREFIX)
     }
 
     #[must_use]
@@ -101,28 +89,6 @@ impl ScratchSessionBase {
     }
 }
 
-/// The scratch companion `scratch-<session>` that Alt+w shows in place of `session`, or none when
-/// `session` is itself a companion.
-#[must_use]
-pub fn scratch_companion_name(session: &SessionName) -> Option<SessionName> {
-    if ScratchSessionBase::is_companion(session) {
-        return None;
-    }
-    Some(SessionName::from_companion_prefix(
-        COMPANION_PREFIX,
-        session,
-    ))
-}
-
-/// The session `companion` accompanies as its `scratch-<session>`, or none when `companion` is no
-/// session's scratch companion.
-#[must_use]
-pub fn scratch_companion_base_name(companion: &SessionName) -> Option<SessionName> {
-    let base = companion.as_ref().strip_prefix(COMPANION_PREFIX)?;
-    let base = SessionName::try_new(base.to_owned()).ok()?;
-    (!ScratchSessionBase::is_companion(&base)).then_some(base)
-}
-
 impl std::fmt::Display for ScratchSessionBase {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
@@ -131,7 +97,7 @@ impl std::fmt::Display for ScratchSessionBase {
 
 #[derive(Debug, Error)]
 #[error(
-    "a scratch session base cannot be `scratch` or start with `scratch-`, which scratch companions use"
+    "a scratch session base cannot be `scratch`, `pwf`, or `gtl`, or start with one of them and `-`, which session companions use"
 )]
 pub struct ScratchSessionBaseError;
 
@@ -144,43 +110,8 @@ mod tests {
     }
 
     #[test]
-    fn a_sessions_companion_is_its_name_after_the_companion_prefix() {
-        assert_eq!(
-            scratch_companion_name(&session("mimux-2")),
-            Some(session("scratch-mimux-2"))
-        );
-        for companion in ["scratch", "scratch-mimux"] {
-            assert_eq!(
-                scratch_companion_name(&session(companion)),
-                None,
-                "{companion}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_companion_belongs_to_the_session_after_its_prefix() {
-        for session_name in ["mimux-2", "work"] {
-            let companion = scratch_companion_name(&session(session_name)).unwrap();
-            assert_eq!(
-                scratch_companion_base_name(&companion),
-                Some(session(session_name))
-            );
-        }
-        for name in [
-            "scratch",
-            "scratch-",
-            "scratch-scratch-work",
-            "work",
-            "my-scratch-work",
-        ] {
-            assert_eq!(scratch_companion_base_name(&session(name)), None, "{name}");
-        }
-    }
-
-    #[test]
     fn bases_stay_out_of_the_companion_namespace() {
-        for base in ["scratch", "scratch-work"] {
+        for base in ["scratch", "scratch-work", "pwf", "gtl-work"] {
             assert!(
                 ScratchSessionBase::try_new(session(base)).is_err(),
                 "{base}"

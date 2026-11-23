@@ -102,6 +102,13 @@ impl HerdrCoreFixture {
             .unwrap()
     }
 
+    /// Installs an executable `name` with `contents` where the server finds its tools.
+    pub(crate) fn install_tool(&self, name: &str, contents: &str) {
+        let path = self.tools.path().join(name);
+        std::fs::write(&path, contents).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     /// An `hc` command on the server's core.
     pub(crate) fn hc(&self) -> std::process::Command {
         support::isolated_command(&self.hc, self.cwd.path(), &[])
@@ -129,7 +136,7 @@ async fn session_names(
         .session_names
 }
 
-async fn output_until(ws: &mut TestWebTransport, expected: &str) -> String {
+pub(super) async fn output_until(ws: &mut TestWebTransport, expected: &str) -> String {
     let output = collect_terminal_output(
         ws,
         Duration::from_secs(10),
@@ -204,7 +211,10 @@ async fn sessions_keep_running_across_a_server_restart_and_reattach_with_their_s
 
 /// Waits until the stream reports that it shows `expected`, returning the output it passed
 /// over, which can hold the start of the shown terminal's paint.
-async fn attached_until(ws: &mut TestWebTransport, expected: AttachedTerminal) -> Vec<u8> {
+pub(super) async fn attached_until(
+    ws: &mut TestWebTransport,
+    expected: AttachedTerminal,
+) -> Vec<u8> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut passed = Vec::new();
     loop {
@@ -261,7 +271,7 @@ async fn alt_w_shows_the_sessions_scratch_and_tells_the_viewer() {
     output_until(&mut ws, "session-42").await;
 
     send_terminal_input(&mut ws, b"\x1bw".to_vec()).await;
-    attached_until(&mut ws, AttachedTerminal::Scratch).await;
+    attached_until(&mut ws, AttachedTerminal::SCRATCH).await;
     send_terminal_input(&mut ws, b"pwd; echo scratch-$((6 * 7))\r".to_vec()).await;
     let shown = output_until(&mut ws, "scratch-42").await;
     assert!(shows_directory(&shown, &fixture.home()), "{shown:?}");

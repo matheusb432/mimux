@@ -5,7 +5,7 @@ use leptos_i18n::td_string;
 use mimux_i18n::{Locale, terminal_rejection_message};
 use mimux_models::{
     HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RecentFiles,
-    terminal::AttachedTerminal,
+    terminal::{AttachedTerminal, SessionCompanion},
 };
 use mimux_transport::{
     client::ConnState,
@@ -73,6 +73,8 @@ type BeginTerminalWheelGesture = Rc<dyn Fn() -> TerminalWheelGesture>;
 /// Browser-local operations published atomically for one mounted renderer.
 pub(in crate::views::terminal) struct MountedTerminalCapabilities {
     pub send: TerminalSendFunction,
+    /// Asks the stream to show one of its session's terminals.
+    pub show: Rc<dyn Fn(AttachedTerminal)>,
     pub focus: Rc<dyn Fn()>,
     pub blur: Rc<dyn Fn()>,
     pub paste: Rc<dyn Fn(&str)>,
@@ -394,11 +396,11 @@ impl TerminalSessions {
         true
     }
 
-    /// Whether the session's stream shows the session's scratch companion.
+    /// The companion of the session that the session's stream shows in its place, if any.
     #[must_use]
-    pub fn shows_scratch(&self, name: &HostSession) -> bool {
+    pub fn shown_companion(&self, name: &HostSession) -> Option<SessionCompanion> {
         self.find(name)
-            .is_some_and(|session| session.attached == AttachedTerminal::Scratch)
+            .and_then(|session| session.attached.companion())
     }
 
     pub fn set_failure(
@@ -851,6 +853,7 @@ mod tests {
     ) -> MountedTerminalCapabilities {
         MountedTerminalCapabilities {
             send: Rc::new(|_: &[u8]| {}),
+            show: Rc::new(|_| {}),
             focus: recorded_action(events, focus_event),
             blur: recorded_action(events, blur_event),
             paste: Rc::new(|_: &str| {}),
@@ -912,27 +915,30 @@ mod tests {
     }
 
     #[test]
-    fn a_session_shows_its_scratch_until_its_stream_says_otherwise_or_is_replaced() {
+    fn a_session_shows_its_companion_until_its_stream_says_otherwise_or_is_replaced() {
         let name = self::name("work");
         let mut sessions = TerminalSessions::default();
         sessions.open(name.clone()).unwrap();
         let generation = sessions.find(&name).unwrap().generation;
         sessions.set_connection(&name, generation, ConnState::Connected);
-        assert!(!sessions.shows_scratch(&name));
+        assert!(sessions.shown_companion(&name).is_none());
 
-        assert!(!sessions.set_attached(&name, SessionGeneration(999), AttachedTerminal::Scratch));
-        assert!(!sessions.shows_scratch(&name));
-        assert!(sessions.set_attached(&name, generation, AttachedTerminal::Scratch));
-        assert!(sessions.shows_scratch(&name));
+        assert!(!sessions.set_attached(&name, SessionGeneration(999), AttachedTerminal::SCRATCH));
+        assert!(sessions.shown_companion(&name).is_none());
+        assert!(sessions.set_attached(&name, generation, AttachedTerminal::SCRATCH));
+        assert!(sessions.shown_companion(&name).is_some());
         sessions.set_connection(&name, generation, ConnState::Connected);
         assert!(
-            sessions.shows_scratch(&name),
+            sessions.shown_companion(&name).is_some(),
             "a resumed stream keeps its scratch"
         );
+        let pwf = SessionCompanion::Tool(mimux_models::terminal_activity::TerminalTool::Pwf);
+        sessions.set_attached(&name, generation, AttachedTerminal::Companion(pwf));
+        assert_eq!(sessions.shown_companion(&name), Some(pwf));
         sessions.set_attached(&name, generation, AttachedTerminal::Session);
-        assert!(!sessions.shows_scratch(&name));
+        assert!(sessions.shown_companion(&name).is_none());
 
-        sessions.set_attached(&name, generation, AttachedTerminal::Scratch);
+        sessions.set_attached(&name, generation, AttachedTerminal::SCRATCH);
         sessions.set_connection(
             &name,
             generation,
@@ -941,7 +947,7 @@ mod tests {
             },
         );
         assert!(
-            !sessions.shows_scratch(&name),
+            sessions.shown_companion(&name).is_none(),
             "a replacement stream starts on the session"
         );
     }

@@ -2,7 +2,9 @@
 //! derives from its tabs, the latest catalog, and the tabs' bells and agents.
 
 use mimux_application::ghostty::ports::NativeTabProject;
-use mimux_models::{HostSession, ProjectId, RemoteHost, agents::SessionMark};
+use mimux_models::{
+    HostSession, ProjectId, RemoteHost, agents::SessionMark, terminal::SessionCompanion,
+};
 
 use super::{
     WindowShell,
@@ -184,7 +186,7 @@ impl WindowShell {
                     mark: self.mark(tab.id(), tab.session()),
                     selected: selected == Some(tab.id()),
                     stopped: self.stop(tab.id()).is_some(),
-                    scratch: self.scratch_shown.contains(&tab.id()),
+                    scratch: self.shown_companion(tab.id()) == Some(SessionCompanion::Scratch),
                 }
             })
             .chain(local_shells)

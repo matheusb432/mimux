@@ -4,8 +4,11 @@ use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::use_i18n;
 use mimux_models::{
-    HostSession, ProjectId, agents::SessionMark, apps::items::AppIcon,
-    project::terminal_tab_title::ProjectTerminalTabTitle, terminal::AttachedTerminal,
+    HostSession, ProjectId,
+    agents::SessionMark,
+    apps::items::AppIcon,
+    project::terminal_tab_title::ProjectTerminalTabTitle,
+    terminal::{AttachedTerminal, SessionCompanion},
 };
 use mimux_ui_contracts::test_ids;
 
@@ -23,8 +26,8 @@ use super::{
         profile_terminal_tabs::ProfileTerminalTabsContext,
         terminal_activity::TerminalActivityContext,
         terminal_model::terminal_tabs::{
-            SCRATCH_MARK_GLYPH, SCRATCH_MARK_LABEL, VisibleTerminalTab, attached_terminal_identity,
-            cycle_tab_session, terminal_tab_accessible_name, visible_tabs,
+            SCRATCH_MARK_GLYPH, VisibleTerminalTab, attached_terminal_identity, cycle_tab_session,
+            terminal_tab_accessible_name, visible_tabs,
         },
         terminal_state::{TerminalSessions, TerminalSessionsContext, terminal_status_label},
     },
@@ -367,30 +370,37 @@ fn TerminalTabTitle(
                     },
                 )
         }}
-        <TerminalTabScratchMark session_name=scratch_session />
+        <TerminalTabCompanionMark session_name=scratch_session />
     }
 }
 
-/// Marks a tab whose stream shows its session's scratch companion; the tab's accessible name
-/// carries the same word.
+/// Marks a tab whose stream shows one of its session's companions with the companion's word,
+/// after a pencil for the scratch; the tab's accessible name carries the same word.
 #[component]
-fn TerminalTabScratchMark(session_name: HostSession) -> impl IntoView {
+fn TerminalTabCompanionMark(session_name: HostSession) -> impl IntoView {
     let terminal = expect_context::<TerminalSessionsContext>();
-    let shows_scratch = Memo::new(move |_| {
+    let shown_companion = Memo::new(move |_| {
         terminal
             .sessions
-            .with(|sessions| sessions.shows_scratch(&session_name))
+            .with(|sessions| sessions.shown_companion(&session_name))
     });
 
-    view! {
-        <Show when=move || shows_scratch.get()>
-            <span class="terminal-tab-scratch" aria-hidden="true">
-                <span class="terminal-tab-scratch-glyph">
-                    {request_text_presentation(SCRATCH_MARK_GLYPH)}
+    move || {
+        shown_companion.get().map(|companion| {
+            view! {
+                <span class="terminal-tab-scratch" aria-hidden="true">
+                    {(companion == SessionCompanion::Scratch)
+                        .then(|| {
+                            view! {
+                                <span class="terminal-tab-scratch-glyph">
+                                    {request_text_presentation(SCRATCH_MARK_GLYPH)}
+                                </span>
+                            }
+                        })}
+                    {companion.as_str()}
                 </span>
-                {SCRATCH_MARK_LABEL}
-            </span>
-        </Show>
+            }
+        })
     }
 }
 

@@ -7,6 +7,7 @@ mod database;
 mod directory_listing;
 #[cfg(target_os = "linux")]
 mod logind_sleep_inhibitor;
+mod project_tool_tabs;
 mod replica_upgrade;
 mod snapshot;
 mod tool_launchers;

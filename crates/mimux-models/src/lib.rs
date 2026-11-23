@@ -82,7 +82,7 @@ pub use project::{
     new_project::NewProject,
     quick_read::{ProjectQuickReadMode, ProjectQuickReadModeError, ProjectQuickReadPolicy},
     reference::{ProjectReference, ProjectReferenceError},
-    session_index::{ProjectSessionIndex, ProjectSessionSlot, find_project_session_owner},
+    session_index::{ProjectSessionIndex, find_project_session_owner},
     update_warnings::{ProjectUpdateWarning, ProjectUpdateWarnings},
 };
 pub use push_notifications::{

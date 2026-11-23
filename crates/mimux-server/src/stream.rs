@@ -9,7 +9,10 @@ use std::{
 
 use futures_util::StreamExt;
 use mimux_application::{
-    ports::{TerminalInput, TerminalSession, TerminalVisibilityControl, TerminalWorkingDirectory},
+    ports::{
+        TerminalCompanionControl, TerminalInput, TerminalSession, TerminalVisibilityControl,
+        TerminalWorkingDirectory,
+    },
     terminal::quick_read::TerminalQuickReadUpdates,
 };
 use mimux_infra::pty::{ChildSpec, PtyProcess};
@@ -266,6 +269,7 @@ pub(crate) async fn bridge(
     );
     let (visibility, output_gate, visibility_worker) =
         start_visibility_worker(visibility_control, &stop);
+    let (shown, show_worker) = start_show_worker(session.companion_control(), &stop);
     let (control_sender, control_receiver) =
         tokio::sync::mpsc::channel(limits::CONTROL_CHANNEL_DEPTH);
     let (input_last_at, output_policy) = OutputPolicy::new(output_cadence, output_gate);
@@ -291,6 +295,7 @@ pub(crate) async fn bridge(
                 let mut peer_state = PeerState {
                     session: session.as_mut(),
                     visibility: &visibility,
+                    shown: shown.as_ref(),
                     input: &input,
                     input_last_at: &input_last_at,
                     control: &control_sender,
@@ -320,6 +325,7 @@ pub(crate) async fn bridge(
 
     stop.cancel();
     let _ = visibility_worker.await;
+    let _ = show_worker.await;
     drop(control_sender);
     drop(input);
     // A finished output task has already dropped its writer, and its handle cannot be polled again.
@@ -340,6 +346,9 @@ struct PeerState<'bridge> {
     session: &'bridge mut dyn TerminalSession,
     /// The peer's latest view, which [`apply_visibility`] applies.
     visibility: &'bridge watch::Sender<Option<TerminalView>>,
+    /// The terminal the peer last asked to show, which [`apply_shown`] shows; none for
+    /// attachments that show no companions.
+    shown: Option<&'bridge watch::Sender<Option<AttachedTerminal>>>,
     input: &'bridge TerminalInput,
     /// When the peer last sent input, which the output task's cadence reads.
     input_last_at: &'bridge watch::Sender<Option<tokio::time::Instant>>,
@@ -387,6 +396,17 @@ impl PeerState<'_> {
             }
             Ok(TerminalClientFrame::Visibility(view)) => {
                 self.visibility.send_replace(Some(view));
+                None
+            }
+            Ok(TerminalClientFrame::Show(attached)) => {
+                if let Some(shown) = self.shown {
+                    shown.send_replace(Some(attached));
+                } else {
+                    tracing::debug!(
+                        ?attached,
+                        "the attachment shows no companions, so it ignores a show frame"
+                    );
+                }
                 None
             }
             Err(error) => {
@@ -489,6 +509,64 @@ async fn apply_visibility(
                 ),
                 Err(error) => tracing::warn!(%error, "terminal repaint worker failed"),
             }
+        }
+    }
+}
+
+/// The sender of the peer's show requests, none for attachments that show no companions, and the
+/// worker that applies them.
+fn start_show_worker(
+    control: Option<Arc<dyn TerminalCompanionControl>>,
+    stop: &CancellationToken,
+) -> (
+    Option<watch::Sender<Option<AttachedTerminal>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let Some(control) = control else {
+        return (None, tokio::spawn(async {}));
+    };
+    let (shown, requested) = watch::channel(None);
+    let worker = tokio::spawn(apply_shown(control, requested, stop.clone()));
+    (Some(shown), worker)
+}
+
+/// Shows the terminal the peer last asked for off the bridge's loop, since a flip waits on the
+/// multiplexer; a request that arrives while another applies replaces any not yet applied.
+async fn apply_shown(
+    control: Arc<dyn TerminalCompanionControl>,
+    mut requested: watch::Receiver<Option<AttachedTerminal>>,
+    stop: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            changed = requested.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
+        let Some(attached) = *requested.borrow_and_update() else {
+            continue;
+        };
+        let showing = tokio::task::spawn_blocking({
+            let control = Arc::clone(&control);
+            move || control.show(attached)
+        });
+        // A stopping bridge leaves a flip already under way to finish, which the attachment's
+        // shutdown ends.
+        let shown = tokio::select! {
+            () = stop.cancelled() => return,
+            shown = showing => shown,
+        };
+        match shown {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(
+                ?attached,
+                error = format!("{error:#}"),
+                "showing a session's terminal failed"
+            ),
+            Err(error) => tracing::warn!(%error, "terminal show worker failed"),
         }
     }
 }

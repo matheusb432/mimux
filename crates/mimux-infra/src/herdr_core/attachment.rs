@@ -1,5 +1,6 @@
-//! One stream's attachment to a herdr-core session over the API's attach stream, which Alt+w
-//! flips to the session's scratch companion, `scratch-<session>`, and back.
+//! One stream's attachment to a herdr-core session over the API's attach stream, which flips to
+//! one of the session's companions and back: Alt+w to its scratch, `scratch-<session>`, and a
+//! client's show frame to any of them, such as pwf's terminal UI, `pwf-<session>`.
 //!
 //! The attachment keeps one [link](link) to the core for its whole life and streams the terminal
 //! it shows on an attach channel of that link: keys reach the program as typed, Ctrl+\
@@ -7,8 +8,8 @@
 //! Alt+w, returns the viewer's modes to their defaults, erases its screen and scrollback, and
 //! attaches the other terminal with the scrollback herdr-core keeps for it, so the two histories
 //! stay apart. The scratch starts in the folder of the session's foreground program the first
-//! time it shows, and keeps running while hidden; when its program ends, the attachment flips
-//! back.
+//! time it shows; a tool's companion shows only once it runs, which the tool's RPC sees to. A
+//! companion keeps running while hidden; when its program ends, the attachment flips back.
 //!
 //! A shown attachment sets its terminal's size. A hidden one attaches without claiming the size,
 //! holds back its resizes, and passes its viewer's input as automatic input, so it takes the
@@ -33,17 +34,16 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_application::ports::{
-    TerminalIo, TerminalSession, TerminalVisibilityControl, TerminalWorkingDirectory,
-    TerminalWorkingDirectoryError,
+    TerminalCompanionControl, TerminalIo, TerminalSession, TerminalVisibilityControl,
+    TerminalWorkingDirectory, TerminalWorkingDirectoryError,
 };
 use mimux_models::{
     SessionName,
     agents::AgentHarness,
     files::AbsolutePath,
     terminal::{
-        AttachedTerminal, QuitKeyInput, ScratchToggleInput, TerminalView, TerminalVisibility,
-        dimensions::TerminalDimensions, foreground_agent_from_process_names,
-        scratch_companion_name,
+        AttachedTerminal, QuitKeyInput, ScratchToggleInput, SessionCompanion, TerminalView,
+        TerminalVisibility, dimensions::TerminalDimensions, foreground_agent_from_process_names,
     },
 };
 use serde_json::{Value, json};
@@ -91,36 +91,52 @@ const INPUT_QUEUE_DEPTH: usize = 32;
 struct AttachmentTerminals {
     session_name: SessionName,
     session: HerdrTerminalName,
-    /// None when the session is a companion itself or its companion's name is longer than
-    /// herdr-core allows; Alt+w then reaches the program.
-    scratch: Option<(SessionName, HerdrTerminalName)>,
+    /// The session's companions, leaving out every one when the session is a companion itself
+    /// and each whose name is longer than herdr-core allows; without the scratch, Alt+w reaches
+    /// the program.
+    companions: Vec<(SessionCompanion, SessionName, HerdrTerminalName)>,
 }
 
 impl AttachmentTerminals {
     fn new(session_name: &SessionName) -> anyhow::Result<Self> {
         let session = HerdrTerminalName::try_from(session_name)?;
-        let scratch = scratch_companion_name(session_name).and_then(|companion| {
-            let terminal = HerdrTerminalName::try_from(&companion).ok()?;
-            Some((companion, terminal))
-        });
+        let companions = SessionCompanion::ALL
+            .into_iter()
+            .filter_map(|companion| {
+                let name = companion.name_for(session_name)?;
+                let terminal = HerdrTerminalName::try_from(&name).ok()?;
+                Some((companion, name, terminal))
+            })
+            .collect();
         Ok(Self {
             session_name: session_name.clone(),
             session,
-            scratch,
+            companions,
         })
+    }
+
+    fn companion(&self, companion: SessionCompanion) -> Option<(&SessionName, &HerdrTerminalName)> {
+        self.companions
+            .iter()
+            .find(|(kept, _, _)| *kept == companion)
+            .map(|(_, name, terminal)| (name, terminal))
     }
 
     fn session_name(&self, attached: AttachedTerminal) -> Option<&SessionName> {
         match attached {
             AttachedTerminal::Session => Some(&self.session_name),
-            AttachedTerminal::Scratch => self.scratch.as_ref().map(|(name, _)| name),
+            AttachedTerminal::Companion(companion) => {
+                self.companion(companion).map(|(name, _)| name)
+            }
         }
     }
 
     fn terminal(&self, attached: AttachedTerminal) -> Option<&HerdrTerminalName> {
         match attached {
             AttachedTerminal::Session => Some(&self.session),
-            AttachedTerminal::Scratch => self.scratch.as_ref().map(|(_, terminal)| terminal),
+            AttachedTerminal::Companion(companion) => {
+                self.companion(companion).map(|(_, terminal)| terminal)
+            }
         }
     }
 }
@@ -204,7 +220,7 @@ struct StreamState {
     /// Whether the viewer takes no output, so no channel is open until it does.
     withheld: bool,
     display: DisplayFacts,
-    /// Flips back from a scratch whose program ended, which run off the link's reader.
+    /// Flips back from a companion whose program ended, which run off the link's reader.
     returns: Vec<JoinHandle<()>>,
 }
 
@@ -236,8 +252,7 @@ impl Shared {
     fn ensure_scratch(&self) -> anyhow::Result<()> {
         let (companion, terminal) = self
             .terminals
-            .scratch
-            .as_ref()
+            .companion(SessionCompanion::Scratch)
             .context("the session has no scratch companion")?;
         if self
             .driver
@@ -278,6 +293,21 @@ impl Shared {
         anyhow::bail!("herdr-core failed to start the scratch: {failure}")
     }
 
+    /// Fails unless `companion`, which no flip starts, runs.
+    fn ensure_running(&self, companion: SessionCompanion) -> anyhow::Result<()> {
+        let (name, _) = self
+            .terminals
+            .companion(companion)
+            .with_context(|| format!("the session has no {companion} companion"))?;
+        anyhow::ensure!(
+            self.driver
+                .session_exists(name)
+                .map_err(anyhow::Error::msg)?,
+            "{name} does not run"
+        );
+        Ok(())
+    }
+
     /// Relays `bytes` as output of the latest flip, unless the output ended.
     fn relay(&self, bytes: Vec<u8>) {
         let (relay, flip) = {
@@ -294,7 +324,7 @@ impl Shared {
         let terminal = self
             .terminals
             .terminal(attached)
-            .ok_or_else(|| CallError::Refused("the session has no scratch companion".to_owned()))?;
+            .ok_or_else(|| CallError::Refused(format!("the session keeps no {attached:?}")))?;
         let (dimensions, visibility, display) = {
             let stream = self.stream();
             (stream.dimensions, stream.visibility, stream.display.clone())
@@ -464,14 +494,14 @@ impl LinkStreams for Shared {
             (AttachedTerminal::Session, StreamEnd::Interrupted { .. } | StreamEnd::Unexplained) => {
                 self.end_output(OutputEnd::Lost);
             }
-            (AttachedTerminal::Scratch, _) => {
+            (AttachedTerminal::Companion(_), _) => {
                 let Some(shared) = self.me.upgrade() else {
                     return;
                 };
                 // A flip waits on the link's reader for its attach, so it runs elsewhere.
                 let returning = std::thread::Builder::new()
-                    .name("herdr-core scratch return".to_owned())
-                    .spawn(move || return_from_scratch(&shared, flip));
+                    .name("herdr-core companion return".to_owned())
+                    .spawn(move || return_from_companion(&shared, flip));
                 match returning {
                     Ok(returning) => {
                         let mut stream = self.stream();
@@ -479,7 +509,7 @@ impl LinkStreams for Shared {
                         stream.returns.push(returning);
                     }
                     Err(error) => {
-                        tracing::warn!(%error, "herdr-core scratch return failed to start");
+                        tracing::warn!(%error, "herdr-core companion return failed to start");
                         self.end_output(OutputEnd::Lost);
                     }
                 }
@@ -493,9 +523,9 @@ impl LinkStreams for Shared {
     }
 }
 
-/// Shows the session again once the scratch shown since flip `flip` closed, unless a later flip
+/// Shows the session again once the companion shown since flip `flip` closed, unless a later flip
 /// replaced it or the attachment stops.
-fn return_from_scratch(shared: &Arc<Shared>, flip: u64) {
+fn return_from_companion(shared: &Arc<Shared>, flip: u64) {
     let flips = shared.flips();
     if flips.stopping {
         return;
@@ -512,13 +542,19 @@ fn return_from_scratch(shared: &Arc<Shared>, flip: u64) {
 /// Closes the shown terminal's channel and shows `attached` in its place; the caller holds the
 /// flip lock.
 fn flip_to(shared: &Shared, attached: AttachedTerminal) {
-    if attached == AttachedTerminal::Scratch
-        && let Err(error) = shared.ensure_scratch()
-    {
+    let ready = match attached {
+        AttachedTerminal::Session => Ok(()),
+        AttachedTerminal::Companion(SessionCompanion::Scratch) => shared.ensure_scratch(),
+        AttachedTerminal::Companion(companion @ SessionCompanion::Tool(_)) => {
+            shared.ensure_running(companion)
+        }
+    };
+    if let Err(error) = ready {
         tracing::warn!(
             session = %shared.terminals.session_name,
+            ?attached,
             error = format!("{error:#}"),
-            "herdr-core scratch failed to start"
+            "herdr-core companion cannot show"
         );
         return;
     }
@@ -544,17 +580,24 @@ fn flip_to(shared: &Shared, attached: AttachedTerminal) {
                 %refusal,
                 "herdr-core attach failed"
             );
-            match attached {
-                AttachedTerminal::Scratch => flip_to(shared, AttachedTerminal::Session),
-                AttachedTerminal::Session => shared.end_output(OutputEnd::Ended),
-            }
+            recover_refused(shared, attached);
         }
         Err(CallError::Lost) => shared.end_output(OutputEnd::Lost),
     }
 }
 
-/// Shows the other terminal, unless the attachment stops or its output ended.
-fn toggle(shared: &Shared) {
+/// Follows a refused attach of `attached`: a companion gives way to the session, and a session
+/// that refuses has ended.
+fn recover_refused(shared: &Shared, attached: AttachedTerminal) {
+    match attached {
+        AttachedTerminal::Companion(_) => flip_to(shared, AttachedTerminal::Session),
+        AttachedTerminal::Session => shared.end_output(OutputEnd::Ended),
+    }
+}
+
+/// Shows the terminal `choose` picks from the shown one, unless the attachment stops, its output
+/// ended, or it already shows that terminal.
+fn flip_from_shown(shared: &Shared, choose: impl FnOnce(AttachedTerminal) -> AttachedTerminal) {
     let flips = shared.flips();
     if flips.stopping {
         return;
@@ -564,7 +607,11 @@ fn toggle(shared: &Shared) {
         if stream.relay.is_none() || stream.withheld {
             return;
         }
-        stream.attached.toggled()
+        let attached = choose(stream.attached);
+        if attached == stream.attached {
+            return;
+        }
+        attached
     };
     flip_to(shared, attached);
 }
@@ -605,10 +652,14 @@ fn forward_input(mut input: mpsc::Receiver<Vec<u8>>, shared: &Shared) {
         let Some(frame) = shared.take_display_replies(frame) else {
             continue;
         };
-        if shared.terminals.scratch.is_some() {
+        if shared
+            .terminals
+            .companion(SessionCompanion::Scratch)
+            .is_some()
+        {
             match ScratchToggleInput::from_frame(&frame) {
                 ScratchToggleInput::Toggle => {
-                    toggle(shared);
+                    flip_from_shown(shared, AttachedTerminal::toggled);
                     continue;
                 }
                 ScratchToggleInput::Release => continue,
@@ -761,6 +812,12 @@ impl TerminalSession for HerdrCoreAttachment {
         Some(self.shown.clone())
     }
 
+    fn companion_control(&self) -> Option<Arc<dyn TerminalCompanionControl>> {
+        Some(Arc::new(AttachmentCompanions {
+            shared: Arc::clone(&self.shared),
+        }))
+    }
+
     fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
         let channel = {
             let mut stream = self.shared.stream();
@@ -838,10 +895,7 @@ impl TerminalVisibilityControl for AttachmentVisibility {
                             %refusal,
                             "herdr-core attach after withheld output failed"
                         );
-                        match attached {
-                            AttachedTerminal::Scratch => flip_to(shared, AttachedTerminal::Session),
-                            AttachedTerminal::Session => shared.end_output(OutputEnd::Ended),
-                        }
+                        recover_refused(shared, attached);
                     }
                     Err(CallError::Lost) => shared.end_output(OutputEnd::Lost),
                 }
@@ -869,6 +923,18 @@ impl TerminalVisibilityControl for AttachmentVisibility {
     fn repaint(&self) -> anyhow::Result<()> {
         self.set_view(TerminalView::Withheld)?;
         self.set_view(TerminalView::Hidden)
+    }
+}
+
+/// Shows the terminals a client's show frames name.
+struct AttachmentCompanions {
+    shared: Arc<Shared>,
+}
+
+impl TerminalCompanionControl for AttachmentCompanions {
+    fn show(&self, attached: AttachedTerminal) -> anyhow::Result<()> {
+        flip_from_shown(&self.shared, |_| attached);
+        Ok(())
     }
 }
 

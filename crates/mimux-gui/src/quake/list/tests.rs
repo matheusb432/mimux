@@ -160,7 +160,7 @@ fn context<'a>(
                 selected: index == selected,
                 stopped: false,
                 attached: if scratch_shown {
-                    AttachedTerminal::Scratch
+                    AttachedTerminal::SCRATCH
                 } else {
                     AttachedTerminal::Session
                 },
@@ -529,7 +529,7 @@ fn a_new_tab_starts_right_after_the_shown_tab_in_its_project_or_folder_and_machi
         Some(QuakeListEffect::Start {
             host: None,
             insert_after: Some(local("quake")),
-            folder: inherited(local("quake"), AttachedTerminal::Scratch),
+            folder: inherited(local("quake"), AttachedTerminal::SCRATCH),
         }),
         "a tab showing its scratch companion starts in the companion's folder"
     );

@@ -152,30 +152,17 @@ fn stopped_sessions_saved_as_tabs_are_listed_and_hold_their_indexes() {
 }
 
 #[test]
-fn running_tool_tabs_follow_the_projects_indexed_sessions() {
+fn a_sessions_tool_companions_stay_out_of_its_projects_sessions() {
     let mut sources = Sources::new();
     sources.live.extend([
-        session("alpha-gtl"),
+        session("pwf-alpha"),
         session("alpha-2"),
-        session("alpha-pwf"),
+        session("gtl-alpha-2"),
     ]);
     let rows = sources.catalog(&[], &[]).sessions;
     assert_eq!(
         labels(&rows),
-        [
-            "alpha",
-            "alpha-1",
-            "alpha-2",
-            "alpha-pwf",
-            "alpha-gtl",
-            "beta",
-            "beta-1"
-        ]
-    );
-    assert!(
-        rows[3..5]
-            .iter()
-            .all(|entry| entry.project.as_ref() == "ALP" && entry.live)
+        ["alpha", "alpha-1", "alpha-2", "beta", "beta-1"]
     );
 }
 

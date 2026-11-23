@@ -181,20 +181,19 @@ fn ungrouped_open_tab(name: HostSession) -> VisibleTerminalTab {
     }
 }
 
-/// The glyph and word a tab shows after its label while its stream shows the session's scratch
-/// companion, as the tmux status line marks its `scratch-<session>` companions.
+/// The glyph a tab shows before the companion's word while its stream shows the session's
+/// scratch, as the tmux status line marks its `scratch-<session>` companions.
 pub(in crate::views::terminal) const SCRATCH_MARK_GLYPH: &str = "\u{270F}";
-pub(in crate::views::terminal) const SCRATCH_MARK_LABEL: &str = "scratch";
 
-/// The identity a tab announces: its own, followed by the scratch mark's word while its stream
-/// shows the session's scratch companion.
+/// The identity a tab announces: its own, followed by the companion's word while its stream shows
+/// one of the session's companions.
 pub(in crate::views::terminal) fn attached_terminal_identity(
     identity: String,
     attached: AttachedTerminal,
 ) -> String {
     match attached {
         AttachedTerminal::Session => identity,
-        AttachedTerminal::Scratch => format!("{identity} {SCRATCH_MARK_LABEL}"),
+        AttachedTerminal::Companion(companion) => format!("{identity} {companion}"),
     }
 }
 
@@ -269,9 +268,9 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_in_its_scratch_announces_the_scratch_before_a_shown_title() {
+    fn a_tab_in_a_companion_announces_the_companion_before_a_shown_title() {
         let title = TerminalTitle::from_text("vim");
-        let identity = attached_terminal_identity("work-2".to_owned(), AttachedTerminal::Scratch);
+        let identity = attached_terminal_identity("work-2".to_owned(), AttachedTerminal::SCRATCH);
 
         assert_eq!(
             terminal_tab_accessible_name(
@@ -280,6 +279,15 @@ mod tests {
                 title.as_ref()
             ),
             "work-2 scratch | vim"
+        );
+        assert_eq!(
+            attached_terminal_identity(
+                "work-2".to_owned(),
+                AttachedTerminal::Companion(mimux_models::terminal::SessionCompanion::Tool(
+                    mimux_models::terminal_activity::TerminalTool::Gtl
+                ))
+            ),
+            "work-2 gtl"
         );
         assert_eq!(
             attached_terminal_identity("work-2".to_owned(), AttachedTerminal::Session),

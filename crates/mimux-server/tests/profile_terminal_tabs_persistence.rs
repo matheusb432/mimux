@@ -292,21 +292,6 @@ async fn tab_mutations_are_idempotent_shared_by_project_and_survive_reconnect() 
 }
 
 #[tokio::test]
-async fn a_project_s_tool_tab_is_saved_and_read_back_as_one_of_its_tabs() {
-    let database = database().await;
-    let work = seed_profile(&database, "work", 0).await;
-    seed_project(&database, work, "MUX", "mimux", 0).await;
-
-    open(&database, work, "mimux").await;
-    let tabs = open(&database, work, "mimux-pwf").await;
-
-    assert_eq!(
-        tabs.sessions().map(HostSession::name).collect::<Vec<_>>(),
-        [&session_name("mimux"), &session_name("mimux-pwf")]
-    );
-}
-
-#[tokio::test]
 async fn closing_profile_tabs_leaves_other_profiles_exclusive_projects_open() {
     let database = database().await;
     let work = seed_profile(&database, "work", 0).await;

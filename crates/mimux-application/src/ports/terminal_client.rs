@@ -83,6 +83,17 @@ pub trait TerminalVisibilityControl: Send + Sync {
     }
 }
 
+/// Shows one of a session's terminals in place of the one an attachment shows.
+pub trait TerminalCompanionControl: Send + Sync {
+    /// Shows `attached`, unless it already shows or does not run; it may block until the
+    /// attachment shows it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the request cannot reach the attachment.
+    fn show(&self, attached: AttachedTerminal) -> anyhow::Result<()>;
+}
+
 /// Controls an attachment that shares no windows with other clients.
 struct UnsharedTerminalVisibility;
 
@@ -116,9 +127,13 @@ pub trait TerminalSession: Send {
     fn visibility_control(&self) -> Arc<dyn TerminalVisibilityControl> {
         Arc::new(UnsharedTerminalVisibility)
     }
-    /// Follows the terminal the attachment shows, for attachments that toggle a scratch
-    /// companion; other attachments show their session's own terminal throughout.
+    /// Follows the terminal the attachment shows, for attachments that show their session's
+    /// companions; other attachments show their session's own terminal throughout.
     fn attached_terminal(&self) -> Option<tokio::sync::watch::Receiver<AttachedTerminal>> {
+        None
+    }
+    /// Shows the terminals a client names, for attachments that show their session's companions.
+    fn companion_control(&self) -> Option<Arc<dyn TerminalCompanionControl>> {
         None
     }
     fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()>;

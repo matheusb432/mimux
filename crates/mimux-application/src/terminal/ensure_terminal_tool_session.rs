@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
 use mimux_models::{
-    Project, ProjectId, ProjectPath, SessionName, find_project_session_owner,
+    Project, ProjectPath, SessionName, TerminalMultiplexer, TerminalShellLifecycle,
+    find_project_session_owner,
     terminal::{
-        TerminalCommandLine, TerminalCommandLineError, TerminalPane, TerminalPaneInput,
-        TerminalPaneLookupError, TerminalToolLaunch, find_session_pane,
+        SessionCompanion, TerminalCommandLine, TerminalCommandLineError, TerminalPane,
+        TerminalPaneInput, TerminalPaneLookupError, TerminalToolLaunch, find_session_pane,
     },
     terminal_activity::{TerminalPaneId, TerminalTool},
 };
@@ -24,24 +25,29 @@ use crate::{
 
 #[derive(Debug)]
 pub struct EnsureTerminalToolSession {
-    pub project: ProjectId,
+    pub session: SessionName,
     pub tool: TerminalTool,
+    /// The lifecycle that keeps this machine's sessions; only herdr-core's attachments show
+    /// companions.
+    pub lifecycle: TerminalShellLifecycle,
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct EnsureTerminalToolSessionOk {
+    /// The companion's session name.
     pub session_name: SessionName,
-    /// Whether the request started the session.
+    /// Whether the request started the companion.
     pub created: bool,
     pub start: TerminalToolStart,
 }
 
-/// What the request found in front of the tool's tab, and so whether it started the tool.
+/// What the request found in front of the tool's companion, and so whether it started the tool.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TerminalToolStart {
     /// The tool was already in front.
     Running,
-    /// The tab waited at its shell, or had just started, and the tool's command was typed there.
+    /// The companion waited at its shell, or had just started, and the tool's command was typed
+    /// there.
     Started,
     /// Another program was in front, so nothing was typed.
     OtherProgramInFront,
@@ -49,17 +55,12 @@ pub enum TerminalToolStart {
 
 #[derive(Debug, Error)]
 pub enum EnsureTerminalToolSessionError {
-    #[error("tool tabs require a multiplexer lifecycle")]
+    #[error("tool companions require herdr-core, whose attachments show a session's companions")]
     UnsupportedLifecycle,
-    #[error("no project {0} exists")]
-    ProjectNotFound(ProjectId),
-    #[error("project {0} is paused")]
-    ProjectPaused(ProjectId),
-    #[error("project {owner} owns the session {session}, which the tool's tab needs")]
-    SessionNameTaken {
-        session: SessionName,
-        owner: ProjectId,
-    },
+    #[error("no active project owns the session {0}")]
+    SessionOutsideProjects(SessionName),
+    #[error("the session {0} is itself a companion of another session")]
+    SessionIsCompanion(SessionName),
     #[error("the directory {0} does not exist")]
     DirectoryNotFound(ProjectPath),
     #[error("reading the directory {directory}")]
@@ -76,7 +77,7 @@ pub enum EnsureTerminalToolSessionError {
     },
     #[error("reading whether gtl manages project {project}")]
     GitProjects {
-        project: ProjectId,
+        project: mimux_models::ProjectId,
         #[source]
         source: anyhow::Error,
     },
@@ -92,8 +93,8 @@ pub enum EnsureTerminalToolSessionError {
         #[source]
         source: anyhow::Error,
     },
-    /// The request left a new session running without typing its command; retrying it types the
-    /// command into that session.
+    /// The request left a new companion running without typing its command; retrying it types
+    /// the command into that companion.
     #[error("session {session} started, but the tool's command was not typed into it")]
     StartedUntyped {
         session: SessionName,
@@ -113,9 +114,9 @@ impl From<SessionCreationError> for EnsureTerminalToolSessionError {
     }
 }
 
-/// Finds or starts the project's tab for its tool on this machine, the session the project's
-/// canonical session name ends with the tool's name, and types the tool's command into it unless
-/// the tool or another program is already in front. A new tab starts in the project's directory.
+/// Finds or starts the session's companion for its tool on this machine, and types the tool's
+/// command into it unless the tool or another program is already in front. A new companion
+/// starts in the directory of the active project that owns the session.
 #[cqrsy::command]
 #[expect(
     clippy::ref_option,
@@ -129,36 +130,31 @@ pub async fn execute(
     file_system: &impl FileSystemProbe,
     git_projects: &impl GitProjects,
 ) -> Result<EnsureTerminalToolSessionOk, EnsureTerminalToolSessionError> {
-    let EnsureTerminalToolSession { project, tool } = command;
-    let panes = panes
-        .as_ref()
-        .ok_or(EnsureTerminalToolSessionError::UnsupportedLifecycle)?;
+    let EnsureTerminalToolSession {
+        session,
+        tool,
+        lifecycle,
+    } = command;
+    let (TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::HerdrCore), Some(panes)) =
+        (lifecycle, panes.as_ref())
+    else {
+        return Err(EnsureTerminalToolSessionError::UnsupportedLifecycle);
+    };
+    let session_name = SessionCompanion::Tool(tool)
+        .name_for(&session)
+        .ok_or_else(|| EnsureTerminalToolSessionError::SessionIsCompanion(session.clone()))?;
     let projects = db.projects().list(db).await?;
-    let project = projects
-        .iter()
-        .find(|candidate| *candidate.id() == project)
-        .ok_or(EnsureTerminalToolSessionError::ProjectNotFound(project))?;
-    if !project.is_active() {
-        return Err(EnsureTerminalToolSessionError::ProjectPaused(
-            project.id().clone(),
-        ));
-    }
-    let session_name = project.mux_session_name().tool_session_name(tool);
     let active_projects: Vec<&Project> = projects
         .iter()
         .filter(|project| project.is_active())
         .collect();
-    if let Some((owner, _)) =
-        find_project_session_owner(&active_projects, &session_name, |project| {
-            project.mux_session_name()
-        })
-        .filter(|(owner, _)| owner.id() != project.id())
-    {
-        return Err(EnsureTerminalToolSessionError::SessionNameTaken {
-            session: session_name,
-            owner: owner.id().clone(),
-        });
-    }
+    let project = find_project_session_owner(&active_projects, &session, |project| {
+        project.mux_session_name()
+    })
+    .map(|(project, _)| *project)
+    .ok_or(EnsureTerminalToolSessionError::SessionOutsideProjects(
+        session,
+    ))?;
     if let Some(shown) = shown_pane(panes, &session_name).await? {
         return start_in_shown_pane(panes, git_projects, project, tool, session_name, &shown).await;
     }
@@ -182,7 +178,7 @@ pub async fn execute(
         .await?
         .is_none()
     {
-        // A concurrent request started the tab first.
+        // A concurrent request started the companion first.
         let shown = shown_pane(panes, &session_name).await?.ok_or_else(|| {
             EnsureTerminalToolSessionError::Panes(anyhow::anyhow!(
                 "session {session_name} started elsewhere but shows no pane"
@@ -226,7 +222,7 @@ async fn shown_pane(
     }
 }
 
-/// What the tab's shown pane holds in front.
+/// What the companion's shown pane holds in front.
 enum ShownPane {
     Tool,
     Shell(TerminalPaneId),

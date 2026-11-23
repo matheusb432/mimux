@@ -15,12 +15,12 @@ pub struct ShownTerminal {
 }
 
 impl ShownTerminal {
-    /// The session whose terminal the tab shows: its own, or its scratch companion.
+    /// The session whose terminal the tab shows: its own, or one of its companions.
     #[must_use]
     pub fn shown_session(&self) -> Option<HostSession> {
         match self.attached {
             AttachedTerminal::Session => Some(self.session.clone()),
-            AttachedTerminal::Scratch => self.session.scratch_companion(),
+            AttachedTerminal::Companion(companion) => self.session.companion(companion),
         }
     }
 }
@@ -96,21 +96,21 @@ mod tests {
             Some(work.clone())
         );
         assert_eq!(
-            shown(work, AttachedTerminal::Scratch),
+            shown(work, AttachedTerminal::SCRATCH),
             Some(HostSession::local(session("scratch-work")))
         );
         let laptop = RemoteHost::try_new("laptop".to_owned()).unwrap();
         assert_eq!(
             shown(
                 HostSession::remote(laptop.clone(), session("work")),
-                AttachedTerminal::Scratch
+                AttachedTerminal::SCRATCH
             ),
             Some(HostSession::remote(laptop, session("scratch-work")))
         );
         assert_eq!(
             shown(
                 HostSession::local(session("scratch-work")),
-                AttachedTerminal::Scratch
+                AttachedTerminal::SCRATCH
             ),
             None
         );

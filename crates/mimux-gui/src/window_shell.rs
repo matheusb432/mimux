@@ -50,8 +50,8 @@ use mimux_application::ghostty::{
     ports::{NativeTabCloseReason, NativeTabUpdate},
 };
 use mimux_models::{
-    HostSession, ProjectId, RemoteHost, terminal_activity::notices::TerminalActivityNotices,
-    terminal_catalog::TerminalCatalog,
+    HostSession, ProjectId, RemoteHost, terminal::SessionCompanion,
+    terminal_activity::notices::TerminalActivityNotices, terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::terminal::TerminalVisibility;
 use tokio::sync::mpsc;
@@ -120,8 +120,8 @@ pub struct WindowShell {
     window_visible: bool,
     activity: TerminalActivityNotices,
     bells: HashSet<NativeTabId>,
-    /// Tabs whose attachment shows their session's scratch companion.
-    scratch_shown: HashSet<NativeTabId>,
+    /// Tabs whose attachment shows one of their session's companions, and which.
+    companions_shown: HashMap<NativeTabId, SessionCompanion>,
     viewed_reported: Option<HostSession>,
     status: DesktopStatus,
     catalog: Option<TerminalCatalog>,
@@ -172,7 +172,7 @@ impl WindowShell {
                 window_visible: false,
                 activity: TerminalActivityNotices::default(),
                 bells: HashSet::new(),
-                scratch_shown: HashSet::new(),
+                companions_shown: HashMap::new(),
                 viewed_reported: None,
                 status: DesktopStatus::default(),
                 catalog: None,

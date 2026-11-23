@@ -112,7 +112,7 @@ fn pump_input(mut writer: Box<dyn Write + Send>, master: &dyn MasterPty, directo
                 visibility(change.visibility()),
             )
             .is_ok(),
-            Ok(TerminalClientFrame::ResumeProbe(_)) | Err(_) => true,
+            Ok(TerminalClientFrame::ResumeProbe(_) | TerminalClientFrame::Show(_)) | Err(_) => true,
         };
         if !applied {
             return;

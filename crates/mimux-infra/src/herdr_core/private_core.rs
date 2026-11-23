@@ -428,7 +428,7 @@ fn alt_w_flips_an_attachment_to_a_scratch_in_the_sessions_folder_that_keeps_runn
 
     attachment.type_text("\x1bw");
     eventually(
-        || shows(AttachedTerminal::Scratch),
+        || shows(AttachedTerminal::SCRATCH),
         "the flip to the scratch",
     );
     let mut sessions = client.session_names().unwrap();
@@ -455,7 +455,7 @@ fn alt_w_flips_an_attachment_to_a_scratch_in_the_sessions_folder_that_keeps_runn
     );
 
     attachment.type_text("\x1b[27;3;119~");
-    eventually(|| shows(AttachedTerminal::Scratch), "the second flip");
+    eventually(|| shows(AttachedTerminal::SCRATCH), "the second flip");
     attachment.wait_for("woke-42");
     attachment.type_text("exit\r");
     eventually(
@@ -532,7 +532,7 @@ fn a_core_restart_while_the_scratch_shows_fails_the_stream() {
     attachment.wait_for("$ ");
     attachment.type_text("\x1bw");
     eventually(
-        || *attached_terminal.borrow() == AttachedTerminal::Scratch,
+        || *attached_terminal.borrow() == AttachedTerminal::SCRATCH,
         "the flip to the scratch",
     );
     attachment.type_text("echo scratch-$((6 * 7))\r");

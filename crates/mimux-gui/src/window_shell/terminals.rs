@@ -10,7 +10,7 @@ use std::sync::{
 use mimux_application::ghostty::ports::NativeTabCloseReason;
 use mimux_models::HostSession;
 use mimux_terminal_engine::{EngineOptions, SurfaceLayout, TerminalDefaults};
-use mimux_wire::terminal::{AttachedTerminal, TerminalRejection};
+use mimux_wire::terminal::{AttachedTerminal, SessionCompanion, TerminalRejection};
 use tokio::sync::{mpsc, watch};
 
 use super::{
@@ -253,7 +253,7 @@ impl WindowShell {
     pub(super) fn retire(&mut self, id: NativeTabId) {
         self.uploads.tab_closed(id);
         self.bells.remove(&id);
-        self.scratch_shown.remove(&id);
+        self.companions_shown.remove(&id);
         if let Some(runtime) = self.terminals.remove(&id)
             && let Some(terminal) = runtime.terminal
         {
@@ -323,13 +323,13 @@ impl WindowShell {
                 if !self.terminals.contains_key(&id) {
                     return;
                 }
-                match attached {
-                    AttachedTerminal::Scratch => self.scratch_shown.insert(id),
-                    AttachedTerminal::Session => self.scratch_shown.remove(&id),
+                match attached.companion() {
+                    Some(companion) => self.companions_shown.insert(id, companion),
+                    None => self.companions_shown.remove(&id),
                 };
             }
             TerminalNotice::Finished(id, end) => {
-                self.scratch_shown.remove(&id);
+                self.companions_shown.remove(&id);
                 if self.retiring.remove(&id) {
                     return;
                 }
@@ -373,23 +373,22 @@ impl WindowShell {
         self.terminals.get(&id)?.stop.as_ref()
     }
 
-    /// Whether tab `id`'s attachment shows its session's scratch companion.
+    /// The companion of its session that tab `id`'s attachment shows, if any.
     #[must_use]
-    pub fn shows_scratch(&self, id: NativeTabId) -> bool {
-        self.scratch_shown.contains(&id)
+    pub fn shown_companion(&self, id: NativeTabId) -> Option<SessionCompanion> {
+        self.companions_shown.get(&id).copied()
     }
 
-    /// The shown tab and the session whose terminal it shows, its own or its scratch companion,
+    /// The shown tab and the session whose terminal it shows, its own or one of its companions,
     /// while the tab has a terminal.
     #[must_use]
     pub fn shown_terminal_session(&self) -> Option<(NativeTabId, HostSession)> {
         let id = self.tabs.shown_in_row()?;
         self.terminals.get(&id)?;
         let session = self.tabs.session(id)?.session();
-        let shown = if self.scratch_shown.contains(&id) {
-            session.scratch_companion()?
-        } else {
-            session.clone()
+        let shown = match self.shown_companion(id) {
+            Some(companion) => session.companion(companion)?,
+            None => session.clone(),
         };
         Some((id, shown))
     }

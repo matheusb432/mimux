@@ -88,7 +88,7 @@ pub(crate) fn use_menu_metadata(
     })
 }
 /// The layout the shown session's controls follow, which changes as a tool comes to its front
-/// or leaves it.
+/// or leaves it, or as its stream shows a tool's companion or the session again.
 pub(crate) fn use_effective_terminal_layout() -> Signal<Option<TerminalLayout>> {
     let layouts = use_terminal_layouts();
     let profile = crate::views::profiles::api::query::use_get_active_profile();
@@ -96,10 +96,15 @@ pub(crate) fn use_effective_terminal_layout() -> Signal<Option<TerminalLayout>> 
     let sessions = expect_context::<TerminalSessionsContext>();
     let activity = use_context::<TerminalActivityContext>();
     let tool = Memo::new(move |_| {
-        let activity = activity?;
-        sessions
-            .active_terminal
-            .with(|name| name.as_ref().and_then(|name| activity.tool(name)))
+        let name = sessions.active_terminal.get()?;
+        match sessions
+            .sessions
+            .with(|terminals| terminals.shown_companion(&name))
+        {
+            Some(mimux_models::terminal::SessionCompanion::Tool(tool)) => Some(tool),
+            Some(mimux_models::terminal::SessionCompanion::Scratch) => None,
+            None => activity?.tool(&name),
+        }
     });
     Signal::derive(move || {
         let catalog = layouts.get()?.ok()?;

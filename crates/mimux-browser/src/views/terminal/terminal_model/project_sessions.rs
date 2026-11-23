@@ -1,15 +1,14 @@
 //! Pure projection of managed-project configuration over available terminal targets.
 
 use mimux_models::{
-    GatewayMachine, HostSession, Project, ProjectSessionIndex, ProjectSessionSlot, RemoteHost,
-    RemoteHostListing, RemoteHostSessions, SessionName, find_project_session_owner,
+    GatewayMachine, HostSession, Project, ProjectSessionIndex, RemoteHost, RemoteHostListing,
+    RemoteHostSessions, SessionName, find_project_session_owner,
 };
 
 /// Returns the project's sessions with a saved tab in `saved_tabs` order, then the rest on the box
 /// the app calls, `gateway`, then on each other machine: on `gateway`, the canonical session
-/// followed by the represented indexed sessions and tool tabs that no other project's canonical
-/// name claims, in index order with the tool tabs last; on another machine, only its represented
-/// sessions.
+/// followed by the represented indexed sessions that no other project's canonical name claims, in
+/// index order; on another machine, only its represented sessions.
 pub(in crate::views::terminal) fn project_session_names(
     project: &Project,
     projects: &[Project],
@@ -38,7 +37,7 @@ fn project_session_names_by_index(
         if let Some(host) = session.host()
             && !gateway.runs(Some(host))
             && !hosts.contains(&host)
-            && owned_slot(project, projects, session.name()).is_some()
+            && owned_index(project, projects, session.name()).is_some()
         {
             hosts.push(host);
         }
@@ -64,7 +63,7 @@ fn project_session_names_by_index(
         .collect()
 }
 
-/// The represented sessions the project owns on the machine `on_machine` accepts, in slot order,
+/// The represented sessions the project owns on the machine `on_machine` accepts, in index order,
 /// with or without its canonical session.
 fn indexed_session_names(
     project: &Project,
@@ -77,27 +76,24 @@ fn indexed_session_names(
         .iter()
         .filter(|candidate| on_machine(candidate.host()))
         .filter_map(|candidate| {
-            owned_slot(project, projects, candidate.name())
-                .filter(|slot| {
-                    includes_canonical
-                        || *slot != ProjectSessionSlot::Indexed(ProjectSessionIndex::CANONICAL)
-                })
-                .map(|slot| (slot, candidate.clone()))
+            owned_index(project, projects, candidate.name())
+                .filter(|index| includes_canonical || !index.is_canonical())
+                .map(|index| (index, candidate.clone()))
         })
         .collect::<Vec<_>>();
-    indexed.sort_by_key(|(slot, _)| *slot);
-    indexed.dedup_by_key(|(slot, _)| *slot);
+    indexed.sort_by_key(|(index, _)| *index);
+    indexed.dedup_by_key(|(index, _)| *index);
     indexed.into_iter().map(|(_, session)| session).collect()
 }
 
-fn owned_slot(
+fn owned_index(
     project: &Project,
     projects: &[Project],
     name: &SessionName,
-) -> Option<ProjectSessionSlot> {
+) -> Option<ProjectSessionIndex> {
     find_project_session_owner(projects, name, Project::mux_session_name)
         .filter(|(owner, _)| owner.id() == project.id())
-        .map(|(_, slot)| slot)
+        .map(|(_, index)| index)
 }
 
 /// Returns the project's lowest free indexed session on `host`, or on the box the app calls when
@@ -139,16 +135,16 @@ pub(in crate::views::terminal) fn project_drawer_sessions(
     shown: &[HostSession],
     saved_tabs: &[HostSession],
     gateway: &GatewayMachine,
-) -> Vec<(ProjectSessionSlot, HostSession)> {
-    let session_slot = |session: &HostSession| {
+) -> Vec<(ProjectSessionIndex, HostSession)> {
+    let session_index = |session: &HostSession| {
         project
             .mux_session_name()
-            .session_slot(session.name())
-            .map(|slot| (slot, session.clone()))
+            .session_index(session.name())
+            .map(|index| (index, session.clone()))
     };
-    let mut sessions = shown.iter().filter_map(session_slot).collect::<Vec<_>>();
+    let mut sessions = shown.iter().filter_map(session_index).collect::<Vec<_>>();
     if let Some(next) = next_project_session_name(project, projects, shown, None, gateway)
-        .and_then(|next| session_slot(&next))
+        .and_then(|next| session_index(&next))
     {
         let unsaved_start = sessions
             .iter()
@@ -220,7 +216,6 @@ pub(crate) fn project_for_session<'a>(
 mod tests {
     use mimux_models::{
         ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus,
-        terminal_activity::TerminalTool,
     };
 
     use super::*;
@@ -378,7 +373,7 @@ mod tests {
                 &GatewayMachine::default(),
             )
             .into_iter()
-            .map(|(slot, session)| (slot.index().unwrap().get(), session.to_string()))
+            .map(|(index, session)| (index.get(), session.to_string()))
             .collect::<Vec<_>>()
         };
         let owned = |values: &[(u32, &str)]| {
@@ -426,14 +421,13 @@ mod tests {
     }
 
     #[test]
-    fn tool_tabs_follow_the_numbered_sessions_on_each_machine() {
-        let projects = [project("MUX", "mux"), project("MXG", "mux-gtl")];
+    fn a_sessions_companions_are_none_of_the_projects_sessions() {
+        let projects = [project("MUX", "mux")];
         let represented = [
-            session_name("mux-pwf"),
-            remote("rig", "mux-pwf"),
+            session_name("pwf-mux"),
+            remote("rig", "gtl-mux-1"),
             session_name("mux-1"),
-            session_name("mux-gtl"),
-            session_name("mux-gtl-1"),
+            session_name("mux-pwf"),
         ];
         let shown = project_session_names(
             &projects[0],
@@ -444,44 +438,7 @@ mod tests {
         );
         assert_eq!(
             shown.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            ["mux", "mux-1", "mux-pwf", "rig: mux-pwf"],
-            "another project named after a tool tab keeps that name"
-        );
-        let drawer = project_drawer_sessions(
-            &projects[0],
-            &projects,
-            &shown,
-            &[],
-            &GatewayMachine::default(),
-        );
-        assert_eq!(
-            drawer
-                .iter()
-                .map(|(slot, session)| (*slot, session.to_string()))
-                .collect::<Vec<_>>(),
-            [
-                (
-                    ProjectSessionSlot::Indexed(ProjectSessionIndex::CANONICAL),
-                    "mux".to_owned()
-                ),
-                (
-                    ProjectSessionSlot::Indexed(ProjectSessionIndex::new(1)),
-                    "mux-1".to_owned()
-                ),
-                (
-                    ProjectSessionSlot::Indexed(ProjectSessionIndex::new(2)),
-                    "mux-2".to_owned()
-                ),
-                (
-                    ProjectSessionSlot::Tool(TerminalTool::Pwf),
-                    "mux-pwf".to_owned()
-                ),
-                (
-                    ProjectSessionSlot::Tool(TerminalTool::Pwf),
-                    "rig: mux-pwf".to_owned()
-                ),
-            ],
-            "the next numbered session comes before the tool tabs"
+            ["mux", "mux-1"]
         );
     }
 

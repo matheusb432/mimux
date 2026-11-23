@@ -1,11 +1,11 @@
 use bytes::{Buf, Bytes};
 pub use mimux_models::terminal::{
-    AttachedTerminal, TerminalOutputCadence, TerminalView, TerminalVisibility,
+    AttachedTerminal, SessionCompanion, TerminalOutputCadence, TerminalView, TerminalVisibility,
     dimensions::{TerminalDimensions, TerminalDimensionsError},
 };
 use mimux_models::{
     HostSession, RecentFilePath, RecentFiles, RemoteHost, SessionName, TerminalMultiplexer,
-    host_path,
+    host_path, terminal_activity::TerminalTool,
 };
 use prost::Message as _;
 use thiserror::Error;
@@ -106,6 +106,8 @@ pub enum TerminalClientFrame {
     Resize(TerminalDimensions),
     ResumeProbe(u64),
     Visibility(TerminalView),
+    /// Shows one of the session's terminals in place of the shown one.
+    Show(AttachedTerminal),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -237,6 +239,9 @@ pub fn decode_terminal_client_frame(
         pb::terminal_client_frame::Payload::Visibility(change) => {
             Ok(TerminalClientFrame::Visibility(decode_view(change)))
         }
+        pb::terminal_client_frame::Payload::Show(show) => Ok(TerminalClientFrame::Show(
+            decode_attached_terminal(show.attached)?,
+        )),
     }
 }
 
@@ -330,6 +335,9 @@ fn client_frame_to_proto(frame: &TerminalClientFrame) -> pb::TerminalClientFrame
                 output_withheld: *view == TerminalView::Withheld,
             })
         }
+        TerminalClientFrame::Show(attached) => Payload::Show(pb::TerminalShowAttached {
+            attached: encode_attached_terminal(*attached).into(),
+        }),
     };
     pb::TerminalClientFrame {
         payload: Some(payload),
@@ -378,14 +386,26 @@ pub(super) fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::Terminal
 fn encode_attached_terminal(attached: AttachedTerminal) -> pb::TerminalAttached {
     match attached {
         AttachedTerminal::Session => pb::TerminalAttached::Session,
-        AttachedTerminal::Scratch => pb::TerminalAttached::Scratch,
+        AttachedTerminal::Companion(SessionCompanion::Scratch) => pb::TerminalAttached::Scratch,
+        AttachedTerminal::Companion(SessionCompanion::Tool(TerminalTool::Pwf)) => {
+            pb::TerminalAttached::Pwf
+        }
+        AttachedTerminal::Companion(SessionCompanion::Tool(TerminalTool::Gtl)) => {
+            pb::TerminalAttached::Gtl
+        }
     }
 }
 
 fn decode_attached_terminal(attached: i32) -> Result<AttachedTerminal, DecodeTerminalFrameError> {
     match pb::TerminalAttached::try_from(attached) {
         Ok(pb::TerminalAttached::Session) => Ok(AttachedTerminal::Session),
-        Ok(pb::TerminalAttached::Scratch) => Ok(AttachedTerminal::Scratch),
+        Ok(pb::TerminalAttached::Scratch) => Ok(AttachedTerminal::SCRATCH),
+        Ok(pb::TerminalAttached::Pwf) => Ok(AttachedTerminal::Companion(SessionCompanion::Tool(
+            TerminalTool::Pwf,
+        ))),
+        Ok(pb::TerminalAttached::Gtl) => Ok(AttachedTerminal::Companion(SessionCompanion::Tool(
+            TerminalTool::Gtl,
+        ))),
         Ok(pb::TerminalAttached::Unspecified) | Err(_) => {
             Err(DecodeTerminalFrameError::UnknownAttachedTerminal)
         }
@@ -645,6 +665,10 @@ mod tests {
             TerminalClientFrame::Visibility(TerminalView::Hidden),
             TerminalClientFrame::Visibility(TerminalView::Withheld),
             TerminalClientFrame::Visibility(TerminalView::Shown),
+            TerminalClientFrame::Show(AttachedTerminal::Session),
+            TerminalClientFrame::Show(AttachedTerminal::Companion(SessionCompanion::Tool(
+                TerminalTool::Pwf,
+            ))),
         ];
         for frame in client_frames {
             assert_eq!(
@@ -695,7 +719,10 @@ mod tests {
                 error: TerminalRejection::OpenFailed,
             },
             TerminalServerFrame::Ended,
-            TerminalServerFrame::Attached(AttachedTerminal::Scratch),
+            TerminalServerFrame::Attached(AttachedTerminal::SCRATCH),
+            TerminalServerFrame::Attached(AttachedTerminal::Companion(SessionCompanion::Tool(
+                TerminalTool::Gtl,
+            ))),
             TerminalServerFrame::Attached(AttachedTerminal::Session),
         ];
         for frame in server_frames {

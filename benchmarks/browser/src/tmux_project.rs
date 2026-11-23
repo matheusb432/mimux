@@ -17,9 +17,9 @@ use crate::app::{ProfileFileFilterSeed, ServerOptions, TrackedProjectSeed};
 pub const PROJECT_ID: &str = "WRK";
 pub const PROJECT_NAME: &str = "work";
 /// The stand-ins the fixture puts first on the sessions' `PATH`.
-const STAND_IN_TOOLS: [&str; 2] = ["pwf", "git-tools"];
+pub(crate) const STAND_IN_TOOLS: [&str; 2] = ["pwf", "git-tools"];
 /// Separates the arguments of one invocation in a stand-in's record, which holds one per line.
-const STAND_IN_ARGUMENT_SEPARATOR: char = '\u{1f}';
+pub(crate) const STAND_IN_ARGUMENT_SEPARATOR: char = '\u{1f}';
 /// The project's sessions the fixture starts: its main session and a second one.
 const SESSIONS: [&str; 2] = ["work", "work-1"];
 const TMUX_COMMAND_MAX: Duration = Duration::from_secs(10);
@@ -284,14 +284,14 @@ fn bounded(command: &mut Command) -> Result<ExitStatus> {
     }
 }
 
-fn find_executable(name: &str) -> Result<PathBuf> {
+pub(crate) fn find_executable(name: &str) -> Result<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .map(|directory| directory.join(name))
         .find(|path| path.is_file())
         .with_context(|| format!("the check needs {name} on PATH"))
 }
 
-fn write_executable(path: &Path, script: &str) -> Result<()> {
+pub(crate) fn write_executable(path: &Path, script: &str) -> Result<()> {
     fs::write(path, script).with_context(|| format!("writing {}", path.display()))?;
     #[cfg(unix)]
     {
@@ -301,11 +301,11 @@ fn write_executable(path: &Path, script: &str) -> Result<()> {
     Ok(())
 }
 
-fn shell_quote(path: &Path) -> Result<String> {
+pub(crate) fn shell_quote(path: &Path) -> Result<String> {
     Ok(format!("'{}'", path_text(path)?.replace('\'', "'\\''")))
 }
 
-fn path_text(path: &Path) -> Result<&str> {
+pub(crate) fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
         .with_context(|| format!("{} is not UTF-8", path.display()))
 }
