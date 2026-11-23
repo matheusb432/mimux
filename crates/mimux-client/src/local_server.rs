@@ -5,11 +5,12 @@ use std::{
     fs::File,
     io::{self, Read as _},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use directories::BaseDirs;
 use mimux_local_transport::instance;
-pub use mimux_local_transport::instance::InstanceSelectionError;
+pub use mimux_local_transport::{ConnectError, LocalEndpoint, instance::InstanceSelectionError};
 use mimux_models::{
     connections::{ConfiguredServerPort, HostCredentialError, HostCredentialFile},
     server_log::ServerLogFile,
@@ -49,9 +50,19 @@ pub enum LocalServerError {
     CredentialInvalid(#[from] HostCredentialError),
     #[error("the host credential is invalid")]
     CredentialHeaderInvalid,
-    #[error("connecting to Mimux failed: {0}")]
-    Unreachable(tonic::transport::Error),
+    #[error("locating the socket of the Mimux server on port {port} failed: {error}")]
+    SocketUnlocatable {
+        port: ConfiguredServerPort,
+        error: io::Error,
+    },
+    #[error("connecting to Mimux failed: {}", describe_with_causes(.0))]
+    Unreachable(ConnectError),
+    #[error("connecting to Mimux's loopback listener failed: {0}")]
+    LoopbackUnreachable(tonic::transport::Error),
 }
+
+/// Bounds connecting to a server's local socket, which answers at once or not at all.
+const LOCAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Selects the configuration file as [`instance::configuration_path`] does.
 pub fn configuration_path() -> Result<PathBuf, LocalServerError> {
@@ -143,7 +154,7 @@ pub fn server_log_path() -> Result<PathBuf, LocalServerError> {
 }
 
 /// Reads the private host credential that the server keeps beside the selected database.
-pub fn read_host_credential()
+fn read_host_credential()
 -> Result<mimux_models::connections::ConnectionCredential, LocalServerError> {
     let path = database_path()?
         .parent()
@@ -168,14 +179,46 @@ pub fn read_host_credential()
     Ok(HostCredentialFile::decode(unix_mode, contents)?)
 }
 
-/// Connects to the loopback server on `port` with the host credential. The channel is open on
-/// return; the server checks the credential on each request.
+/// Connects to the local socket of the instance `port` names, which admits only this user and
+/// acts as this computer without a credential.
 pub async fn connect(port: ConfiguredServerPort) -> Result<MimuxClient, LocalServerError> {
+    let endpoint = LocalEndpoint::for_port(port)
+        .map_err(|error| LocalServerError::SocketUnlocatable { port, error })?;
+    connect_endpoint(&endpoint).await
+}
+
+/// Connects to the server whose local socket is `endpoint`, such as a test server's. Each
+/// request is bounded by its own deadline.
+pub async fn connect_endpoint(endpoint: &LocalEndpoint) -> Result<MimuxClient, LocalServerError> {
+    let channel = endpoint
+        .connect_with_request_deadlines(LOCAL_CONNECT_TIMEOUT)
+        .await
+        .map_err(LocalServerError::Unreachable)?;
+    Ok(MimuxClient::from_local_channel(channel, endpoint))
+}
+
+/// Connects to the loopback listener on `port` with the host credential, for requests that act
+/// for a browser origin, such as pairing a device. The channel is open on return; the server
+/// checks the credential on each request.
+pub async fn connect_loopback(port: ConfiguredServerPort) -> Result<MimuxClient, LocalServerError> {
     let credential = read_host_credential()?;
     let authorization = format!("Bearer {}", credential.expose())
         .parse::<tonic::metadata::MetadataValue<_>>()
         .map_err(|_| LocalServerError::CredentialHeaderInvalid)?;
     MimuxClient::connect_authenticated(format!("http://127.0.0.1:{port}"), authorization)
         .await
-        .map_err(LocalServerError::Unreachable)
+        .map_err(LocalServerError::LoopbackUnreachable)
+}
+
+/// `error` followed by each of its causes, since a connection failure's own message, such as
+/// tonic's `transport error`, rarely says why.
+fn describe_with_causes(error: &dyn std::error::Error) -> String {
+    let mut description = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        description.push_str(": ");
+        description.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    description
 }

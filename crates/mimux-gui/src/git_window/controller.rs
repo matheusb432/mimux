@@ -21,7 +21,6 @@ use gtl_wire::viewer::{
     ViewerUserSettings, WatchViewer, projects::ViewerProjectSelection,
 };
 use libadwaita::prelude::*;
-use mimux_client::local_server;
 use mimux_gui::{git_viewer::labels::error_text, server_access::ServerAccess};
 use mimux_models::connections::ConfiguredServerPort;
 
@@ -206,10 +205,8 @@ impl Controller {
     }
 
     async fn connect(&self) -> Result<ViewerClient, String> {
-        let credential = local_server::read_host_credential()
-            .map_err(|error| format!("mimux-server's credential is unreadable: {error}."))?;
-        let access = ServerAccess::loopback(self.port.get(), &credential)
-            .map_err(|error| format!("mimux-server's address is invalid: {error}."))?;
+        let access = ServerAccess::for_port(self.port)
+            .map_err(|error| format!("mimux-server's socket cannot be located: {error}."))?;
         let connecting = self.runtime.spawn(async move {
             tokio::time::timeout(CONNECT_TIMEOUT, access.connect_git_viewer())
                 .await

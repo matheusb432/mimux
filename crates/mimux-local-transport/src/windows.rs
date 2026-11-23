@@ -72,15 +72,36 @@ impl LocalEndpoint {
         Path::new(&self.name)
     }
 
+    /// Connects within `timeout`, cutting each request short after `request_timeout`.
     pub async fn connect(
         &self,
         timeout: Duration,
         request_timeout: Duration,
     ) -> Result<Channel, crate::ConnectError> {
+        self.connect_bounded(timeout, Some(request_timeout)).await
+    }
+
+    /// Connects within `timeout`, leaving each request to bound itself by its own deadline, for
+    /// clients whose requests need deadlines of different lengths.
+    pub async fn connect_with_request_deadlines(
+        &self,
+        timeout: Duration,
+    ) -> Result<Channel, crate::ConnectError> {
+        self.connect_bounded(timeout, None).await
+    }
+
+    async fn connect_bounded(
+        &self,
+        timeout: Duration,
+        request_timeout: Option<Duration>,
+    ) -> Result<Channel, crate::ConnectError> {
         let name = self.name.clone();
-        let channel = Endpoint::from_static("http://mimux.local")
-            .connect_timeout(timeout)
-            .timeout(request_timeout)
+        let endpoint = Endpoint::from_static("http://mimux.local").connect_timeout(timeout);
+        let endpoint = match request_timeout {
+            Some(request_timeout) => endpoint.timeout(request_timeout),
+            None => endpoint,
+        };
+        let channel = endpoint
             .connect_with_connector(tower::service_fn(move |_| {
                 let name = name.clone();
                 async move {

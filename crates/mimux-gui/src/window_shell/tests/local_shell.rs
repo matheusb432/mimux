@@ -81,8 +81,8 @@ fn the_new_tab_key_opens_a_local_shell_only_while_a_window_offering_one_lost_its
     window.shell.set_server_reach(lost());
     assert!(window.shell.new_tab_opens_local_shell());
     window.shell.set_server_reach(ServerReach::Refused {
-        reason: "the host credential was rejected".to_owned(),
-        cause: "connecting: the host credential was rejected".to_owned(),
+        reason: "the server has no profile".to_owned(),
+        cause: "starting the quake: the server has no profile".to_owned(),
     });
     assert!(window.shell.new_tab_opens_local_shell());
     window.shell.set_server_reach(ServerReach::Reached);

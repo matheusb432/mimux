@@ -14,6 +14,7 @@ pub type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 pub struct CliFixture {
     _directory: tempfile::TempDir,
     bin_directory: PathBuf,
+    runtime_directory: PathBuf,
     configuration: PathBuf,
     log: PathBuf,
     serve_config: PathBuf,
@@ -35,6 +36,7 @@ impl CliFixture {
             enable_result: directory.path().join("serve-enabled.json"),
             disable_result: directory.path().join("serve-disabled.json"),
             tailscale_status: directory.path().join("tailscale-status.json"),
+            runtime_directory: directory.path().join("runtime"),
             bin_directory,
             _directory: directory,
         };
@@ -51,6 +53,7 @@ impl CliFixture {
         command
             .env("PATH", path_with(&self.bin_directory)?)
             .env("MIMUX_CONFIG", &self.configuration)
+            .env("MIMUX_RUNTIME_DIR", &self.runtime_directory)
             .env("MIMUX_TEST_LOG", &self.log)
             .env("MIMUX_TEST_SERVE_CONFIG", &self.serve_config)
             .env("MIMUX_TEST_ENABLE_RESULT", &self.enable_result)

@@ -138,7 +138,8 @@ pub async fn devices(port: ConfiguredServerPort, command: DeviceCommand) -> Resu
     let mut arguments = vec!["devices".to_owned()];
     match command {
         DeviceCommand::Pair(arguments) => {
-            let client = crate::rpc::connect(port).await?;
+            // Pairing acts for a browser origin, which only the loopback listener reads.
+            let client = mimux_client::local_server::connect_loopback(port).await?;
             let origin = arguments.origin.map_or_else(
                 || format!("http://127.0.0.1:{port}"),
                 |origin| origin.as_str().to_owned(),

@@ -279,9 +279,10 @@ update *args:
     if "$mimux" status >/dev/null 2>&1; then
         "$mimux" setup
         "$mimux" up
-        # The service manager reports the server started before it answers, which delivery needs.
+        # The service manager reports the server started before it answers on its socket, which
+        # delivery uses.
         for _ in {1..60}; do
-            if "$mimux" status >/dev/null 2>&1; then
+            if "$mimux" project ls >/dev/null 2>&1; then
                 server_running=1
                 break
             fi

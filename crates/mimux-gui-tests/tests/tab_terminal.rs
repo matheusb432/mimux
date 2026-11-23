@@ -370,7 +370,7 @@ for argument in "$@"; do remote="$argument"; done
 case "$remote" in
   "'mimux' 'terminal' 'list' '--json'") printf '["itest"]' ;;
   "'mimux' 'terminal' 'panes' '--json'") printf '[]' ;;
-  "'mimux' 'terminal' 'relay'") exec "@CLI@" --port @PORT@ terminal relay ;;
+  "'mimux' 'terminal' 'relay'") MIMUX_RUNTIME_DIR="@RUNTIME@" exec "@CLI@" --port @PORT@ terminal relay ;;
   *) exit 64 ;;
 esac
 "#;
@@ -379,7 +379,8 @@ esac
         "ssh",
         &script
             .replace("@CLI@", env!("CARGO_BIN_EXE_mimux-gui-test-cli"))
-            .replace("@PORT@", &host.port().to_string()),
+            .replace("@PORT@", &host.port().to_string())
+            .replace("@RUNTIME@", &host.runtime_directory().to_string_lossy()),
     );
     let server = Server::start(executables.path(), "[remote]\nhosts = [\"notebook\"]\n");
     (executables, server)

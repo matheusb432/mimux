@@ -1,29 +1,38 @@
-//! How the window reaches its server: one authenticated gRPC client, the streaming
-//! connections it bootstraps, and the [`ServerLink`] that reports whether the server answers.
+//! How the window reaches its server: one gRPC client on the local socket of the instance its
+//! port names, the streaming connections it bootstraps, and the [`ServerLink`] that reports
+//! whether the server answers.
 
-use mimux_client::{MimuxClient, RpcError, local_server, request, streaming::StreamConnection};
-use mimux_models::connections::{ConnectionCredential, ConnectionOrigin};
+use mimux_client::{
+    MimuxClient, RpcError,
+    local_server::{self, LocalEndpoint, LocalServerError},
+    request,
+    streaming::StreamConnection,
+};
+use mimux_models::connections::{ConfiguredServerPort, ConnectionOrigin};
 use mimux_wire::pb;
-use tonic::metadata::{Ascii, MetadataValue};
 
 use crate::{
     server_link::ServerLink,
     tab_terminal::{HiddenRemoteStream, TerminalStreamConnector},
 };
 
-/// The loopback server a window belongs to and the host credential it presents.
+/// The local server a window belongs to: its instance's local socket, which carries the window's
+/// gRPC as this computer's own, and the loopback origin its streaming connections present.
 #[derive(Clone)]
 pub struct ServerAccess {
-    endpoint: String,
+    endpoint: LocalEndpoint,
     origin: ConnectionOrigin,
-    authorization: MetadataValue<Ascii>,
     link: ServerLink,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerAccessError {
-    #[error("the host credential cannot be sent as a header")]
-    Credential,
+    #[error("locating the socket of the Mimux server on port {port} failed")]
+    SocketUnlocatable {
+        port: ConfiguredServerPort,
+        #[source]
+        error: std::io::Error,
+    },
     #[error("the server origin is invalid")]
     Origin,
 }
@@ -36,20 +45,14 @@ pub enum OpenStreamConnectionError {
     Stream(#[from] mimux_client::streaming::StreamError),
 }
 
-/// Whether `error` can pass once the local server starts or answers again: no server answered,
-/// its host credential file is not written yet, or a request timed out or found the server
-/// unavailable. Any other failure is the server refusing the window, as on a rejected credential.
+/// Whether `error` can pass once the local server starts or answers again: no server answered on
+/// its socket, or a request timed out or found the server unavailable. Any other failure is the
+/// server refusing the window, as when it lacks the terminal lifecycle the window needs.
 #[must_use]
 pub fn can_retry(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
-        if let Some(error) = cause.downcast_ref::<local_server::LocalServerError>() {
-            return match error {
-                local_server::LocalServerError::Unreachable(_) => true,
-                local_server::LocalServerError::CredentialMissing { error, .. } => {
-                    error.kind() == std::io::ErrorKind::NotFound
-                }
-                _ => false,
-            };
+        if let Some(error) = cause.downcast_ref::<LocalServerError>() {
+            return matches!(error, LocalServerError::Unreachable(_));
         }
         cause.is::<tokio::time::error::Elapsed>()
             || cause.is::<tonic::transport::Error>()
@@ -70,27 +73,33 @@ const fn code_can_retry(code: tonic::Code) -> bool {
 }
 
 impl ServerAccess {
-    pub fn loopback(
-        port: u16,
-        credential: &ConnectionCredential,
-    ) -> Result<Self, ServerAccessError> {
-        Self::loopback_sharing(port, credential, ServerLink::default())
+    /// The instance `port` names, at the socket [`LocalEndpoint::for_port`] locates.
+    pub fn for_port(port: ConfiguredServerPort) -> Result<Self, ServerAccessError> {
+        Self::for_port_sharing(port, ServerLink::default())
     }
 
-    /// As [`Self::loopback`], reporting to `link`, which a window follows from before it first
+    /// As [`Self::for_port`], reporting to `link`, which a window follows from before it first
     /// reached its server.
-    pub fn loopback_sharing(
-        port: u16,
-        credential: &ConnectionCredential,
+    pub fn for_port_sharing(
+        port: ConfiguredServerPort,
         link: ServerLink,
     ) -> Result<Self, ServerAccessError> {
-        let endpoint = format!("http://127.0.0.1:{port}");
+        let endpoint = LocalEndpoint::for_port(port)
+            .map_err(|error| ServerAccessError::SocketUnlocatable { port, error })?;
+        Self::new(endpoint, port, link)
+    }
+
+    /// The instance `port` names, reached at `endpoint`, such as a test server's socket.
+    pub fn new(
+        endpoint: LocalEndpoint,
+        port: ConfiguredServerPort,
+        link: ServerLink,
+    ) -> Result<Self, ServerAccessError> {
+        let origin = ConnectionOrigin::parse(&format!("http://127.0.0.1:{port}"))
+            .map_err(|_| ServerAccessError::Origin)?;
         Ok(Self {
-            origin: ConnectionOrigin::parse(&endpoint).map_err(|_| ServerAccessError::Origin)?,
-            authorization: format!("Bearer {}", credential.expose())
-                .parse()
-                .map_err(|_| ServerAccessError::Credential)?,
             endpoint,
+            origin,
             link,
         })
     }
@@ -102,11 +111,11 @@ impl ServerAccess {
     }
 
     /// Connects a gRPC client; its channel reconnects on its own after transport failures.
-    pub async fn connect(&self) -> Result<MimuxClient, tonic::transport::Error> {
-        MimuxClient::connect_authenticated(self.endpoint.clone(), self.authorization.clone()).await
+    pub async fn connect(&self) -> Result<MimuxClient, LocalServerError> {
+        local_server::connect_endpoint(&self.endpoint).await
     }
 
-    /// Connects to the git module's viewer services on the same listener and credential.
+    /// Connects to the git module's viewer services on the same socket.
     ///
     /// # Errors
     ///
@@ -114,11 +123,7 @@ impl ServerAccess {
     pub async fn connect_git_viewer(
         &self,
     ) -> Result<gtl_client::ViewerClient, gtl_client::ViewerClientError> {
-        gtl_client::ViewerClient::connect_authenticated(
-            self.endpoint.clone(),
-            gtl_client::ChannelAuthorization::bearer(self.authorization.clone()),
-        )
-        .await
+        gtl_client::ViewerClient::connect(&self.endpoint).await
     }
 
     /// Opens a streaming connection that carries any number of subscription streams.
@@ -160,20 +165,18 @@ mod tests {
         let rpc = |status: tonic::Status| {
             anyhow::Error::new(RpcError::from_status(&status)).context("listing profiles")
         };
-        let credential = |kind| {
-            anyhow::Error::new(local_server::LocalServerError::CredentialMissing {
-                path: "host-credential".into(),
-                error: std::io::Error::from(kind),
-            })
-        };
+        let no_socket = anyhow::Error::new(LocalServerError::Unreachable(
+            local_server::ConnectError::NoServerOnPort {
+                port: ConfiguredServerPort::DEFAULT,
+                path: "/run/user/1000/mimux/7681/mimux.sock".into(),
+            },
+        ))
+        .context("connecting the terminal client");
         assert!(can_retry(&rpc(tonic::Status::unavailable("restarting"))));
         assert!(can_retry(
             &anyhow::Error::new(tonic::Status::deadline_exceeded("slow")).context("reading")
         ));
-        assert!(can_retry(&credential(std::io::ErrorKind::NotFound)));
-        assert!(!can_retry(&credential(
-            std::io::ErrorKind::PermissionDenied
-        )));
+        assert!(can_retry(&no_socket));
         assert!(!can_retry(&rpc(tonic::Status::unauthenticated("wrong"))));
         assert!(!can_retry(
             &Err::<(), _>(anyhow::anyhow!("the desktop requires the tmux lifecycle"))

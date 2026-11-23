@@ -609,23 +609,14 @@ async fn send_frame(stream: &mut ClientStream, frame: Bytes) -> anyhow::Result<(
 
 #[cfg(test)]
 mod tests {
-    use std::net::TcpListener;
-
-    use mimux_models::connections::ConnectionCredential;
+    use mimux_client::local_server::LocalEndpoint;
+    use mimux_models::connections::ConfiguredServerPort;
 
     use super::*;
     use crate::server_link::ServerReach;
 
     /// Bounds each wait for the follower, whose first retries come within a few seconds.
     const WAIT_MAX: Duration = Duration::from_secs(10);
-
-    /// A loopback port nothing listens on, so every connection is refused at once.
-    fn refused_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .unwrap()
-            .port()
-    }
 
     /// The cause and retry time of the next loss the link reports.
     async fn next_loss(reach: &mut watch::Receiver<ServerReach>) -> Option<(String, Instant)> {
@@ -665,9 +656,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_lost_server_reports_each_next_attempt_and_retries_at_once_on_request() {
-        let access =
-            ServerAccess::loopback(refused_port(), &ConnectionCredential::from_bytes([7; 32]))
-                .unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let port = ConfiguredServerPort::DEFAULT;
+        let access = ServerAccess::new(
+            LocalEndpoint::from_runtime_directory(runtime.path(), port).unwrap(),
+            port,
+            ServerLink::default(),
+        )
+        .unwrap();
         let link = access.link().clone();
         let mut reach = link.reach();
         let (_activity, activity) = watch::channel(TerminalActivitySubscriptions::default());
@@ -686,7 +682,7 @@ mod tests {
         ));
 
         let (cause, first_retry) = next_loss(&mut reach).await.unwrap();
-        assert!(cause.contains("transport error"), "{cause}");
+        assert!(cause.contains("no mimux server on port 7681"), "{cause}");
         assert!(first_retry.saturating_duration_since(Instant::now()) <= RECONNECT_DELAY_MIN);
         assert!(matches!(
             received.recv().await,

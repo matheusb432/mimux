@@ -7,8 +7,8 @@ The [Protobuf services](../crates/mimux-wire/proto/mimux/v1), [browser adapters]
 ## Calling the API
 
 Run `mimux up` before API commands.
-Commands connect to the configured loopback server using its private host credential beside the selected database.
-[Local server discovery](../crates/mimux-client/src/local_server.rs) owns path overrides, flag/environment/configuration port precedence, and the credential connection.
+Commands connect to the [local socket](agents/backend.md#local-socket) of the server instance their port selects, which acts as this computer without a credential; `devices pair` uses the loopback listener with the private host credential beside the selected database.
+[Local server discovery](../crates/mimux-client/src/local_server.rs) owns path overrides, flag/environment/configuration port precedence, and both connections.
 Resource commands parse IDs, JSON shape, and local domain invariants before loading configuration or connecting.
 The server owns referenced-resource checks, uniqueness, transactions, and committed-change events shared with the PWA.
 
@@ -272,10 +272,10 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | `MountApp` | Creates an in-memory grant for the calling device, or reuses its live one for the same app and project, and may run the app's start command; no database write. | Browser app frames; no CLI command, since a grant serves one frame. |
 | `GetProfileFileScope`, `ListDirectory`, `SearchFiles`, `ReadFile` | Reads file scope or the filesystem. | PWA RPCs; this mutation API does not add file browsing commands. |
 | `GetPairingStatus`, `GetConnectionAuthentication`, `OpenStreamConnection` | Reads pairing/authentication state or creates transient stream connection state. | Existing client/connection flows; tabs list uses stream bootstrap. |
-| `GetWorkspaceReplication`, `SyncWorkspacePeers` | Reads this box's workspace store and how it replicates each joined host, or reconnects them; host credential only. | `workspace status [--json]` |
-| `JoinWorkspace` | Makes a configured host a copy of this box's workspace, keeping only the host's paired devices, which this box takes too, after both boxes rehearse their writes and both databases are backed up, then joins it; a dry run only reports; host credential only. | `workspace join HOST [--dry-run] [--json]` |
-| `AdoptWorkspace`, `BackUpDatabase` | Makes this box a copy of a host's workspace, keeping its paired devices, and joins the host, or only rehearses that; or copies the database into `backups`; host credential only. | `workspace adopt HOST [--rehearse]`, run by `join` on the other box; `workspace backup [--label LABEL] [--json]` |
-| `LeaveWorkspace` | Stops replicating a host on this box only, keeping the workspace; host credential only. | `workspace leave HOST` |
+| `GetWorkspaceReplication`, `SyncWorkspacePeers` | Reads this box's workspace store and how it replicates each joined host, or reconnects them; this computer's own clients only. | `workspace status [--json]` |
+| `JoinWorkspace` | Makes a configured host a copy of this box's workspace, keeping only the host's paired devices, which this box takes too, after both boxes rehearse their writes and both databases are backed up, then joins it; a dry run only reports; this computer's own clients only. | `workspace join HOST [--dry-run] [--json]` |
+| `AdoptWorkspace`, `BackUpDatabase` | Makes this box a copy of a host's workspace, keeping its paired devices, and joins the host, or only rehearses that; or copies the database into `backups`; this computer's own clients only. | `workspace adopt HOST [--rehearse]`, run by `join` on the other box; `workspace backup [--label LABEL] [--json]` |
+| `LeaveWorkspace` | Stops replicating a host on this box only, keeping the workspace; this computer's own clients only. | `workspace leave HOST` |
 | Theme, hidden-files visibility, device push permission, keyboard state, terminal selection, tours, navigation | Browser storage, browser APIs, or transient UI state. | No server database mutation to expose. |
 | Terminal input, resize, activity, quick-read streams | PTY or in-memory stream state; terminal input can have shell-defined effects. | `terminal attach SESSION` on supported native platforms. |
 

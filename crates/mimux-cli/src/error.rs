@@ -54,7 +54,9 @@ impl From<LocalServerError> for Error {
             | LocalServerError::CredentialUnreadable(_)
             | LocalServerError::CredentialInvalid(_)
             | LocalServerError::CredentialHeaderInvalid
-            | LocalServerError::Unreachable(_) => Self::Unavailable(message),
+            | LocalServerError::SocketUnlocatable { .. }
+            | LocalServerError::Unreachable(_)
+            | LocalServerError::LoopbackUnreachable(_) => Self::Unavailable(message),
         }
     }
 }

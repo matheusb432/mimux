@@ -95,10 +95,28 @@ impl LocalEndpoint {
         Path::new(&self.path)
     }
 
+    /// Connects within `timeout`, cutting each request short after `request_timeout`.
     pub async fn connect(
         &self,
         timeout: Duration,
         request_timeout: Duration,
+    ) -> Result<Channel, crate::ConnectError> {
+        self.connect_bounded(timeout, Some(request_timeout)).await
+    }
+
+    /// Connects within `timeout`, leaving each request to bound itself by its own deadline, for
+    /// clients whose requests need deadlines of different lengths.
+    pub async fn connect_with_request_deadlines(
+        &self,
+        timeout: Duration,
+    ) -> Result<Channel, crate::ConnectError> {
+        self.connect_bounded(timeout, None).await
+    }
+
+    async fn connect_bounded(
+        &self,
+        timeout: Duration,
+        request_timeout: Option<Duration>,
     ) -> Result<Channel, crate::ConnectError> {
         match inspect_directory(self.directory()) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -112,12 +130,13 @@ impl LocalEndpoint {
             }
             result => result?,
         };
-        let channel = Endpoint::from_shared(format!("unix:{}", self.path))?
-            .connect_timeout(timeout)
-            .timeout(request_timeout)
-            .connect()
-            .await?;
-        Ok(channel)
+        let endpoint =
+            Endpoint::from_shared(format!("unix:{}", self.path))?.connect_timeout(timeout);
+        let endpoint = match request_timeout {
+            Some(request_timeout) => endpoint.timeout(request_timeout),
+            None => endpoint,
+        };
+        Ok(endpoint.connect().await?)
     }
 
     fn directory(&self) -> &Path {

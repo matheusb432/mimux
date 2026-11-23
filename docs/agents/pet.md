@@ -2,7 +2,7 @@
 
 [The user documentation](../pet.md) describes Clawd's behavior, menus, settings, and files.
 `mimux-pet` builds only on Linux: [its manifest](../../crates/mimux-pet/Cargo.toml) declares every dependency under a Linux target, and [its entry point](../../crates/mimux-pet/src/main.rs) only reports the missing platform elsewhere.
-The [server link](../../crates/mimux-pet/src/server_link.rs) streams agents and usage and refreshes projects on catalog changes.
+The [server link](../../crates/mimux-pet/src/server_link.rs) reaches the [local socket](backend.md#local-socket) of the instance the port precedence selects, streams agents and usage and refreshes projects on catalog changes.
 [Session mapping](../../crates/mimux-pet/src/server_link/sessions.rs) supplies the reports Clawd animates and the waiting sessions his hover card and menu list.
 The [click policy](../../crates/mimux-pet/src/desk/click.rs) chooses a waiting session, then a completed session, then a cooling session, or the GUI’s main window.
 [GUI launch](../../crates/mimux-pet/src/desk/gui_launch.rs) owns executable discovery, detached launches, and the input’s startup notification.

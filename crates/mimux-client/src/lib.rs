@@ -517,6 +517,21 @@ impl MimuxClient {
     }
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "local-server"))]
+impl MimuxClient {
+    /// A client on `channel`, which reaches the server's local socket at `endpoint` and sends no
+    /// credential.
+    fn from_local_channel(
+        channel: Channel,
+        endpoint: &mimux_local_transport::LocalEndpoint,
+    ) -> Self {
+        Self::new(
+            ClientTransport::new(channel, ClientAuthorization(None)),
+            native_route(format!("unix:{}", endpoint.path().display())),
+        )
+    }
+}
+
 /// The route a native client names, which its channel keeps to.
 #[cfg(not(target_arch = "wasm32"))]
 fn native_route(endpoint: String) -> gateway_route::GatewayRoute {

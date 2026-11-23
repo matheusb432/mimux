@@ -38,7 +38,7 @@
   Read tools carry `read_only_hint`.
 - The crate stays a frontend: it reaches mimux-server through RPCs and feeds of the client library and depends on no server, infrastructure, or application crate.
   A new capability lands as a server RPC with a matching CLI command before a tool exposes it.
-- The connection is lazy: the first call that needs the server resolves the port with the CLI's precedence, reads the host credential, and connects; a failure leaves the next call to try again.
+- The connection is lazy: the first call that needs the server resolves the port with the CLI's precedence and connects to that instance's [local socket](backend.md#local-socket); a failure leaves the next call to try again.
   The handshake and `tools/list` need neither the server nor a readable configuration.
   Stdout carries only protocol messages.
 - Each call that reads feeds opens one stream connection, reads first messages within the bounds [the connection module](../../crates/mimux-mcp/src/connection.rs) sets, or later ones until `agent_dispatch`'s wait ends, and closes it before returning.

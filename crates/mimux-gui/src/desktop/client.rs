@@ -85,7 +85,9 @@ pub enum ScratchCommandError {
 }
 
 impl RpcDesktopClient {
-    pub async fn connect(access: ServerAccess) -> Result<Self, tonic::transport::Error> {
+    pub async fn connect(
+        access: ServerAccess,
+    ) -> Result<Self, mimux_client::local_server::LocalServerError> {
         let client = access.connect().await?;
         Ok(Self::new(access, client))
     }

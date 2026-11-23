@@ -2,7 +2,7 @@
 
 The git window shows the projects and diffs of mimux-server's [git module](../agents/git/README.md): a dashboard of managed projects and the diff tabs `gtl diff` opens.
 It is a window of its own per port, with application id `io.github.mimux.Gui.Git.p<port>`, the launcher entry Mimux Git, and the log `gui/<port>/git.log`, and holds no terminals.
-It reaches the module's viewer services on the server's authenticated listener with the host credential, as the other windows reach theirs; while the module does not answer, a banner says why and retries every few seconds, and Try now retries at once.
+It reaches the module's viewer services on the [local socket](../agents/backend.md#local-socket) of its server's instance, as the other windows reach theirs; while the module does not answer, a banner says why and retries every few seconds, and Try now retries at once.
 The module keeps the tabs, so they outlive the window and a restarted server.
 
 ## Opening

@@ -32,7 +32,7 @@ use mimux_gui::{
 };
 use mimux_models::{
     NewProject, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath, TerminalTabTitleMode,
-    connections::{ConfiguredServerPort, ConnectionCredential},
+    connections::ConfiguredServerPort,
     ghostty::{Appearance, InheritedAppearance, PreviewOwner},
 };
 use mimux_terminal_engine::EngineOptions;
@@ -226,22 +226,18 @@ impl Fixture {
     }
 
     /// Closes the window as the toolkit does, waits for its task to stop, and opens a quake window
-    /// as a launch its server did not answer does, presenting `credential`, with `/bin/sh` as its
+    /// as a launch its server did not answer does, with `/bin/sh` as its
     /// local shell; returns the link the window follows, which the test applies with
     /// [`Window::follow_reach`].
-    pub async fn relaunch_quake_awaiting_server(
-        &mut self,
-        credential: fn() -> anyhow::Result<ConnectionCredential>,
-    ) -> ServerLink {
+    pub async fn relaunch_quake_awaiting_server(&mut self) -> ServerLink {
         self.window.shell.teardown();
         let stopped = self.window.during(&mut self.desktop).await;
         stopped.unwrap().unwrap();
         let link = ServerLink::default();
         let (window, desktop, appearance) = open_quake_awaiting_server(
-            &link,
+            self.server.access_sharing(link.clone()),
             ConfiguredServerPort::try_new(self.server.port()).unwrap(),
             self.configuration.path(),
-            credential,
         );
         self.window = window;
         self.desktop = desktop;
@@ -500,13 +496,11 @@ async fn open_window(
 }
 
 /// A visible quake window that started without its server, whose local shell runs `/bin/sh` in
-/// `configuration`, and the task waiting for the server, presenting `credential` and reporting
-/// to `link`.
+/// `configuration`, and the task waiting for the server at `access`, reporting to its link.
 fn open_quake_awaiting_server(
-    link: &ServerLink,
+    access: ServerAccess,
     port: ConfiguredServerPort,
     configuration: &Path,
-    credential: fn() -> anyhow::Result<ConnectionCredential>,
 ) -> (Window, JoinHandle<anyhow::Result<()>>, AppearanceEditor) {
     let (events, events_receiver) = mpsc::unbounded_channel();
     let (shell, notices) = WindowShell::new(
@@ -545,12 +539,12 @@ fn open_quake_awaiting_server(
         },
     );
     let (_files, files) = SessionFiles::awaiting_server(tokio::runtime::Handle::current());
+    let link = access.link().clone();
     let wait = QuakeServerWait::new(QuakeServerWaitOptions {
-        link: link.clone(),
+        access,
         cause: "the server does not answer".to_owned(),
         port,
         configuration: configuration.join("config.toml"),
-        credential,
         inherited: unconfigured_ghostty,
         hidden_remote: HiddenRemoteStream::StaysAttached,
         files,
@@ -558,7 +552,7 @@ fn open_quake_awaiting_server(
     });
     let task = tokio::spawn(wait.run(commands, events_receiver));
     window.shell.set_window_visible(true);
-    window.follow_reach(link);
+    window.follow_reach(&link);
     (window, task, editor)
 }
 

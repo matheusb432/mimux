@@ -5,10 +5,10 @@
 `mimux-gui --help` lists its commands and options: the session window by default, `open`, `settings`, `status`, `stop`, and the `quake` and `ask` windows.
 
 The workspace and the quake use a local server with the tmux or herdr-core terminal lifecycle and at least one profile, and the Ask window one with either lifecycle.
-The window connects with the host credential beside the server's database, as CLI commands do.
-When no server answers or its credential file has not been created, the session and Ask windows open a recovery window holding the lost-server panel with Retry now, Start server, and the error behind Details. It retries and opens the workspace once the server answers, keeping the requested session or Settings tab.
+The window connects to the [local socket](../agents/backend.md#local-socket) of the instance its port names, as CLI commands do.
+When no server answers on that socket, the session and Ask windows open a recovery window holding the lost-server panel with Retry now, Start server, and the error behind Details. It retries and opens the workspace once the server answers, keeping the requested session or Settings tab.
 The quake opens its own window instead and shows the panel there, with a [local shell](quake.md#without-a-server) on offer, until the server answers, as it also does when the server stops answering after the launch check, such as while it restarts.
-A rejected or invalid credential, a server on direct shells or without a profile, or an unknown `--profile` still reports a launch error.
+A server on direct shells or without a profile, or an unknown `--profile`, still reports a launch error.
 A server that refuses the quake only on one of its later attempts turns the panel to say the server refused this window and why, with the error behind Details, and the header to read Server refused the window; the quake then tries again only on Retry now or Start server, and Local shell stays on offer.
 [Local server discovery](../../crates/mimux-client/src/local_server.rs) owns the configuration, database, and port selection shared with the CLI.
 

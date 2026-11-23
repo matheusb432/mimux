@@ -424,6 +424,22 @@ fn project_add_rejects_invalid_payloads_before_effects() -> TestResult {
 }
 
 #[test]
+fn a_command_whose_instance_has_no_socket_names_its_port() -> TestResult {
+    let fixture = CliFixture::new()?;
+
+    let output = fixture.run(&["--port", "7683", "project", "list", "--json"])?;
+
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+    assert_eq!(output.stdout, b"");
+    assert!(
+        stderr(&output).contains("no mimux server on port 7683"),
+        "{}",
+        stderr(&output)
+    );
+    Ok(())
+}
+
+#[test]
 fn tailscale_enable_does_not_require_a_running_mimux_server() -> TestResult {
     let fixture = CliFixture::new()?;
 

@@ -8,11 +8,8 @@
 use std::path::PathBuf;
 
 use anyhow::Context as _;
-use mimux_client::{MimuxClient, RpcError};
-use mimux_models::{
-    connections::{ConfiguredServerPort, ConnectionCredential},
-    ghostty::InheritedAppearance,
-};
+use mimux_client::MimuxClient;
+use mimux_models::{connections::ConfiguredServerPort, ghostty::InheritedAppearance};
 use tokio::{
     sync::mpsc,
     time::{Duration, Instant},
@@ -25,7 +22,6 @@ use crate::{
         client::RpcDesktopClient, server_updates::ReconnectBackoff,
     },
     server_access::{ServerAccess, can_retry},
-    server_link::ServerLink,
     session_files::SessionFilesConnection,
     tab_terminal::{HiddenRemoteStream, TerminalStreamConnector},
     window_shell::{ShellCommand, ShellEvent},
@@ -40,16 +36,13 @@ const APPEARANCE_WAITS: &str = "The appearance needs the Mimux server, which has
 
 /// What the quake needs from the composition root to wait for its server.
 pub struct QuakeServerWaitOptions {
-    /// The link the window follows, which the wait reports each attempt to.
-    pub link: ServerLink,
+    /// The server, whose link the window follows and the wait reports each attempt to.
+    pub access: ServerAccess,
     /// Why the server did not answer at launch.
     pub cause: String,
     pub port: ConfiguredServerPort,
     /// Mimux's configuration file; the quake keeps its state beside it under `gui/<port>/`.
     pub configuration: PathBuf,
-    /// Reads the host credential the window presents, which a server that never started has not
-    /// written yet.
-    pub credential: fn() -> anyhow::Result<ConnectionCredential>,
     /// Reads the appearance the user's Ghostty configuration resolves to without the appearance
     /// choices.
     pub inherited: fn() -> InheritedAppearance,
@@ -95,7 +88,8 @@ impl QuakeServerWait {
         let mut backoff = ReconnectBackoff::default();
         let retry_at = Instant::now() + backoff.next_delay(None);
         options
-            .link
+            .access
+            .link()
             .lost(options.cause.clone(), retry_at.into_std());
         Self {
             cause: options.cause.clone(),
@@ -116,7 +110,7 @@ impl QuakeServerWait {
             return Ok(());
         };
         let QuakeServerWaitOptions {
-            link,
+            access,
             files,
             appearance: awaiting,
             ..
@@ -126,7 +120,7 @@ impl QuakeServerWait {
             mut appearance,
             connector,
         } = started;
-        link.reached();
+        access.link().reached();
         files.connect(connector.client().clone());
         if commands
             .send(ShellCommand::ServerConnected(Box::new(connector)))
@@ -158,7 +152,7 @@ impl QuakeServerWait {
         &mut self,
         events: &mut mpsc::UnboundedReceiver<ShellEvent>,
     ) -> Option<StartedQuake> {
-        let link = self.options.link.clone();
+        let link = self.options.access.link().clone();
         let mut retry_requests = link.retry_requests();
         let mut editor_open = true;
         loop {
@@ -223,10 +217,7 @@ impl QuakeServerWait {
     /// the server keeps sessions and has a profile, before the quake starts any session.
     async fn connect(&self) -> anyhow::Result<ConnectedServer> {
         let options = &self.options;
-        let credential =
-            (options.credential)().context("reading the host credential for the window")?;
-        let access =
-            ServerAccess::loopback_sharing(options.port.get(), &credential, options.link.clone())?;
+        let access = options.access.clone();
         let terminals = access
             .connect()
             .await
@@ -279,22 +270,8 @@ impl QuakeServerWait {
     }
 }
 
-/// Why the server refused the quake, in a few words: a rejected credential by name, else the
-/// failure's innermost error.
+/// Why the server refused the quake, in a few words: the failure's innermost error.
 fn refusal_reason(error: &anyhow::Error) -> String {
-    let code = error.chain().find_map(|cause| {
-        cause
-            .downcast_ref::<tonic::Status>()
-            .map(tonic::Status::code)
-            .or_else(|| cause.downcast_ref::<RpcError>().map(RpcError::code))
-    });
-    if matches!(
-        code,
-        Some(tonic::Code::Unauthenticated | tonic::Code::PermissionDenied)
-    ) {
-        return "the host credential was rejected; it may belong to another server's data directory"
-            .to_owned();
-    }
     error.root_cause().to_string()
 }
 

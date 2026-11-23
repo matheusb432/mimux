@@ -13,7 +13,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | -- | -- |
 | Configured listener port values | [ConfiguredServerPort](../../crates/mimux-models/src/connections.rs) |
 | Command dispatch | [Application shell](../../crates/mimux-cli/src/app.rs) |
-| Port precedence, configuration and database paths, and the host credential | [Local server](../../crates/mimux-client/src/local_server.rs), shared with mimux-gui |
+| Port precedence, configuration and database paths, the connection to the [local socket](backend.md#local-socket) of the selected instance, and the host credential that device pairing presents | [Local server](../../crates/mimux-client/src/local_server.rs), shared with mimux-gui |
 | Configuration document and settings | [Configuration](../../crates/mimux-cli/src/config.rs) |
 | Setup, start/stop, and autostart | [Lifecycle](../../crates/mimux-cli/src/lifecycle.rs) and [native service](../../crates/mimux-native-service/src/lib.rs) |
 | Process and listener health | [Server inspection](../../crates/mimux-cli/src/server.rs) |

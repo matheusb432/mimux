@@ -194,9 +194,7 @@ impl Backend {
         let window_state = capabilities
             .agents_panel
             .then(|| SessionWindowStateFile::new(&configuration, port));
-        let credential = local_server::read_host_credential()
-            .context("reading the host credential for the window")?;
-        let access = ServerAccess::loopback(port.get(), &credential)?;
+        let access = ServerAccess::for_port(port)?;
         let options = DesktopOptions {
             access: access.clone(),
             port,
@@ -283,11 +281,10 @@ impl Backend {
             SessionFiles::awaiting_server(self.runtime.handle().clone());
         let server_link = ServerLink::default();
         let wait = QuakeServerWait::new(QuakeServerWaitOptions {
-            link: server_link.clone(),
+            access: ServerAccess::for_port_sharing(port, server_link.clone())?,
             cause,
             port,
             configuration: configuration.clone(),
-            credential: || Ok(local_server::read_host_credential()?),
             inherited: terminal_config::inherited_appearance,
             hidden_remote: role.hidden_remote_stream(),
             files: files_connection,

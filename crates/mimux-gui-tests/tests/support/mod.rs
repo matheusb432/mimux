@@ -21,9 +21,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mimux_client::MimuxClient;
+use mimux_client::{MimuxClient, local_server::LocalEndpoint};
 use mimux_gui::{
     server_access::ServerAccess,
+    server_link::ServerLink,
     tab_terminal::{
         AttachmentState, TabTerminal, TabTerminalEvents, TabTerminalOptions,
         TerminalStreamConnector,
@@ -31,7 +32,7 @@ use mimux_gui::{
 };
 use mimux_models::{
     HostSession, ProjectId, SessionName,
-    connections::{ConnectionCredential, ConnectionOrigin},
+    connections::{ConfiguredServerPort, ConnectionOrigin},
     ghostty::config::{ClipboardWriteLimit, ImageStorageLimit},
 };
 use mimux_terminal_engine::{
@@ -43,7 +44,6 @@ use mimux_wire::terminal::TerminalVisibility;
 /// Bounds every wait on the server or a tab terminal.
 pub const WAIT_MAX: Duration = Duration::from_secs(30);
 const STARTUP_WAIT_MAX: Duration = Duration::from_secs(10);
-const CREDENTIAL_BYTES: [u8; 32] = [0x42; 32];
 /// Tools that reach the user's agents, repositories, tasks, and hosts, which the server finds as
 /// stand-ins that fail unless a fixture provides its own.
 const STAND_INS: [&str; 5] = ["claude", "codex", "git", "pwf", "ssh"];
@@ -245,6 +245,11 @@ impl Server {
         wait_until_listening(self.port, &mut self.child);
     }
 
+    /// The directory that holds the server's local socket, as `MIMUX_RUNTIME_DIR` names it.
+    pub fn runtime_directory(&self) -> PathBuf {
+        runtime_directory(self.root.path())
+    }
+
     /// The home folder the server runs with.
     pub fn home(&self) -> PathBuf {
         self.root.path().join("home")
@@ -284,21 +289,16 @@ impl Server {
             .into_owned()
     }
 
-    pub fn access(&self) -> ServerAccess {
-        ServerAccess::loopback(
-            self.port,
-            &ConnectionCredential::from_bytes(CREDENTIAL_BYTES),
-        )
-        .unwrap()
+    /// The server as a window reaches it, reporting to `link`.
+    pub fn access_sharing(&self, link: ServerLink) -> ServerAccess {
+        let port = ConfiguredServerPort::try_new(self.port).unwrap();
+        let endpoint =
+            LocalEndpoint::from_runtime_directory(self.runtime_directory(), port).unwrap();
+        ServerAccess::new(endpoint, port, link).unwrap()
     }
 
-    /// The host credential the server accepts, as a window reads it from the server's data.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "a window reads its credential through a fallible reader"
-    )]
-    pub fn credential() -> anyhow::Result<ConnectionCredential> {
-        Ok(ConnectionCredential::from_bytes(CREDENTIAL_BYTES))
+    pub fn access(&self) -> ServerAccess {
+        self.access_sharing(ServerLink::default())
     }
 
     pub async fn client(&self) -> MimuxClient {
@@ -392,6 +392,7 @@ fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
         .env("DBUS_SYSTEM_BUS_ADDRESS", no_system_bus)
         .env("TMUX_TMPDIR", directory("tmux-tmpdir"))
         .env("MIMUX_CONFIG", root.join("config.toml"))
+        .env("MIMUX_RUNTIME_DIR", runtime_directory(root))
         .env("SHELL", "/bin/sh")
         .env("LANG", "C.UTF-8")
         .current_dir(root)
@@ -403,20 +404,14 @@ fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
         .unwrap()
 }
 
-fn credential() -> String {
-    ConnectionCredential::from_bytes(CREDENTIAL_BYTES)
-        .expose()
-        .to_owned()
+/// Where the server in `root` keeps its local socket's directory.
+fn runtime_directory(root: &Path) -> PathBuf {
+    root.join("mimux-runtime")
 }
 
 fn migrate_data_home(data_home: &Path) {
     let directory = data_home.join("mimux");
     let _ = mimux_infra::connections::host_credential(&directory).unwrap();
-    std::fs::write(
-        directory.join(mimux_models::connections::HostCredentialFile::NAME),
-        credential(),
-    )
-    .unwrap();
     let database_path = mimux_infra::db::database_path_in(data_home);
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()

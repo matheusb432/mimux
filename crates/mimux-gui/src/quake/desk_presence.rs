@@ -14,7 +14,7 @@ use std::{
 };
 
 use gtk4::{gio, glib, prelude::*};
-use mimux_client::{MimuxClient, RpcError, local_server, request};
+use mimux_client::{MimuxClient, RpcError, request};
 use mimux_models::{
     connections::ConfiguredServerPort,
     push_notifications::desk_presence::{DESK_PRESENCE_REPORT_INTERVAL, DeskPresence},
@@ -40,7 +40,7 @@ const PRESENCE_STATUS_IDLE: u32 = 3;
 /// Bounds reading the screen saver's, the session's, and Mimux Shell's state, which their services
 /// answer at once.
 const READ_TIMEOUT_MS: i32 = 5000;
-/// Bounds one report, which the loopback server answers at once.
+/// Bounds one report, which the local server answers at once.
 const REPORT_DURATION_MAX: Duration = Duration::from_secs(5);
 
 /// What the desk's services last said.
@@ -375,7 +375,7 @@ pub async fn report_desk_presence(
     }
 }
 
-/// Reports to the loopback server on `port`, connecting again after a failure.
+/// Reports to the server `port` names, connecting again after a failure.
 pub struct ServerDeskPresence {
     port: ConfiguredServerPort,
     client: Option<MimuxClient>,
@@ -391,10 +391,7 @@ impl ServerDeskPresence {
         if let Some(client) = &self.client {
             return Ok(client.clone());
         }
-        let credential = local_server::read_host_credential()?;
-        let client = ServerAccess::loopback(self.port.get(), &credential)?
-            .connect()
-            .await?;
+        let client = ServerAccess::for_port(self.port)?.connect().await?;
         self.client = Some(client.clone());
         Ok(client)
     }
