@@ -324,7 +324,7 @@
    stage_card_glass.rs's CARD_CORNER_RADIUS_PX follows the radius, and glass_look.rs's
    CARD_SCRIM_KEPT the scrim. */
 
-.palette-layer.dimming {
+.palette-scrim.dimming {
   background-color: rgba(6, 4, 12, 0.5);
 }
 

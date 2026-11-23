@@ -179,8 +179,8 @@ impl DropCard {
             .can_target(false)
             .css_classes(["upload-drop"])
             .build();
-        layer.append(&clamp);
         let motion = Motion::rising_within(&layer, &clamp);
+        layer.append(motion.widget());
         Self {
             layer,
             motion,
@@ -355,8 +355,9 @@ impl UploadStatus {
         }
     }
 
-    pub(crate) const fn widget(&self) -> &gtk4::Box {
-        &self.chip
+    /// The chip within the bin its motion moves it in, which the tab row places.
+    pub(crate) fn widget(&self) -> &crate::motion::MotionBin {
+        self.motion.widget()
     }
 
     /// Shows `view`, or fades the last status out without one.

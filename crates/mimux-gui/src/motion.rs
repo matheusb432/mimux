@@ -4,11 +4,16 @@
 //! The tab row's tabs grow and shrink, and the glass beneath a surface [fades](fade), over the
 //! same durations, timed by [`FrameTime`].
 //!
-//! GTK's CSS transitions draw the motion, so it follows GNOME's reduce-animations setting
-//! (`gtk-enable-animations`) and an interrupted motion turns back from where it stands.
-//! [`Motion`] toggles their classes and owns what CSS cannot: the widget's visibility, which
-//! outlasts a closing fade, and its clicks and keyboard, which a closing surface gives up at once.
+//! [`Motion`] moves each surface on its window's frame clock: it sets the faded widgets' opacity
+//! and moves the travelling content within its [`MotionBin`], so a motion restyles nothing and
+//! lays out only the bin. A class GTK's CSS transitions would follow restyles every widget within
+//! the one that carries it, and a transform there lays out its parent again on each frame. The
+//! motion eases as CSS `ease-out` opening and `ease-in` closing, turns back from where it stands
+//! when interrupted, and follows GNOME's reduce-animations setting (`gtk-enable-animations`).
+//! It also owns the surface's visibility, which outlasts a closing fade, and its clicks and
+//! keyboard, which a closing surface gives up at once.
 
+mod bin;
 mod fade;
 
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -16,46 +21,38 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use gtk4::{glib, prelude::*};
 use mimux_gui::window_shell::side_panel::SidePanelSide;
 
-pub(crate) use self::fade::FadeDriver;
-use crate::widget_parts::set_class;
+use self::fade::Easing;
+pub(crate) use self::{bin::MotionBin, fade::FadeDriver};
 
 pub(crate) const OPEN_DURATION: Duration = Duration::from_millis(160);
 pub(crate) const CLOSE_DURATION: Duration = Duration::from_millis(120);
 /// How far a surface sinks below its place while closed.
-const RISE_PX: u32 = 8;
+const RISE_PX: f32 = 8.0;
 /// How far a side panel's content sits beyond its place, toward its edge, while closed.
-const SLIDE_PX: i32 = 24;
+const SLIDE_PX: f32 = 24.0;
 
-/// Marks the widget that fades; its phase classes follow.
-const MOTION_CLASS: &str = "motion";
-const OPEN_CLASS: &str = "motion-open";
-const CLOSING_CLASS: &str = "motion-closing";
-/// Marks the widget that rises: the fading one, or its direct child, such as a card over a scrim.
-const RISE_CLASS: &str = "motion-rise";
-const SLIDE_CLASS: &str = "motion-slide";
-/// Slides a panel at the window's start in from the left.
-const SLIDE_START_CLASS: &str = "motion-slide-start";
+/// Where the travelling content stands while closed, relative to its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MotionPath {
+    x: f32,
+    y: f32,
+}
 
-/// The rules that draw every [`Motion`] from its classes.
-pub(crate) fn stylesheet() -> String {
-    let rest_rise = format!("translate(0px, {RISE_PX}px)");
-    let rest_slide = format!("translate({SLIDE_PX}px, 0px)");
-    let rest_slide_start = format!("translate({}px, 0px)", -SLIDE_PX);
-    let opening = format!("{}ms ease-out", OPEN_DURATION.as_millis());
-    let closing = format!("{}ms ease-in", CLOSE_DURATION.as_millis());
-    format!(
-        ".{MOTION_CLASS} {{ opacity: 0; }}
-.{MOTION_CLASS}.{OPEN_CLASS} {{ opacity: 1; transition: opacity {opening}, transform {opening}; }}
-.{MOTION_CLASS}.{CLOSING_CLASS} {{ transition: opacity {closing}, transform {closing}; }}
-.{RISE_CLASS} {{ transform: {rest_rise}; }}
-.{SLIDE_CLASS} {{ transform: {rest_slide}; }}
-.{SLIDE_START_CLASS} {{ transform: {rest_slide_start}; }}
-.{OPEN_CLASS}.{RISE_CLASS}, .{OPEN_CLASS}.{SLIDE_CLASS}, .{OPEN_CLASS}.{SLIDE_START_CLASS},
-.{OPEN_CLASS} > .{RISE_CLASS} {{ transform: translate(0px, 0px); }}
-.{OPEN_CLASS} > .{RISE_CLASS} {{ transition: transform {opening}; }}
-.{CLOSING_CLASS} > .{RISE_CLASS} {{ transition: transform {closing}; }}
-"
-    )
+impl MotionPath {
+    const RISE: Self = Self { x: 0.0, y: RISE_PX };
+
+    const fn slide(side: SidePanelSide) -> Self {
+        match side {
+            SidePanelSide::Start => Self {
+                x: -SLIDE_PX,
+                y: 0.0,
+            },
+            SidePanelSide::End => Self {
+                x: SLIDE_PX,
+                y: 0.0,
+            },
+        }
+    }
 }
 
 /// Fades and moves one surface as it opens and closes. It starts closed and hidden; opening shows
@@ -63,11 +60,28 @@ pub(crate) fn stylesheet() -> String {
 /// fade ends.
 #[derive(Clone)]
 pub(crate) struct Motion {
-    fading: gtk4::Widget,
-    moving: gtk4::Widget,
-    /// The class that moves `moving` along its path while closed.
-    path_class: &'static str,
-    state: Rc<Cell<MotionState>>,
+    parts: MotionParts,
+    shared: Rc<MotionShared>,
+}
+
+/// The widgets a motion moves.
+#[derive(Clone)]
+struct MotionParts {
+    /// Shown and hidden, and given or denied clicks and keyboard.
+    shown: gtk4::Widget,
+    /// Takes the motion's opacity.
+    faded: Vec<gtk4::Widget>,
+    /// Moves its child along the path.
+    bin: MotionBin,
+}
+
+struct MotionShared {
+    path: MotionPath,
+    /// Whether the content moves along its path, or only fades in place.
+    travels: Cell<bool>,
+    state: Cell<MotionState>,
+    /// How far open the surface stands, from 0 to 1.
+    openness: FadeDriver,
     /// Whether the open surface takes clicks, as a drop card over a drag does not.
     targetable: bool,
     /// Whether the open surface may take the keyboard.
@@ -75,154 +89,247 @@ pub(crate) struct Motion {
 }
 
 impl Motion {
-    /// `widget` fades while it rises.
-    pub(crate) fn rising(widget: &impl IsA<gtk4::Widget>) -> Self {
-        Self::new(widget.upcast_ref(), widget.upcast_ref(), RISE_CLASS)
+    /// `child` fades while it rises; the caller places [`Self::widget`] where `child` goes.
+    pub(crate) fn rising(child: &impl IsA<gtk4::Widget>) -> Self {
+        let bin = MotionBin::new(child);
+        Self::new(
+            bin.clone().upcast(),
+            vec![bin.clone().upcast()],
+            bin,
+            MotionPath::RISE,
+        )
     }
 
-    /// `layer`, such as a scrim, fades while `card`, its direct child, rises.
+    /// `layer`, such as a scrim, fades while `card` rises within it; the caller places
+    /// [`Self::widget`] in `layer` where `card` goes.
     pub(crate) fn rising_within(
         layer: &impl IsA<gtk4::Widget>,
         card: &impl IsA<gtk4::Widget>,
     ) -> Self {
-        debug_assert_eq!(card.parent().as_ref(), Some(layer.upcast_ref()));
-        Self::new(layer.upcast_ref(), card.upcast_ref(), RISE_CLASS)
+        let layer = layer.upcast_ref::<gtk4::Widget>();
+        Self::new(
+            layer.clone(),
+            vec![layer.clone()],
+            MotionBin::new(card),
+            MotionPath::RISE,
+        )
     }
 
-    /// `panel` fades while it slides in from the edge of `side`.
+    /// `layer` shows while `scrim` and `card` each fade, `card` rising within `layer`, so neither
+    /// fade composes the other: the caller places [`Self::widget`] in `layer` over `scrim`.
+    pub(crate) fn rising_over_scrim(
+        layer: &impl IsA<gtk4::Widget>,
+        scrim: &impl IsA<gtk4::Widget>,
+        card: &impl IsA<gtk4::Widget>,
+    ) -> Self {
+        let bin = MotionBin::new(card);
+        Self::new(
+            layer.clone().upcast(),
+            vec![scrim.clone().upcast(), bin.clone().upcast()],
+            bin,
+            MotionPath::RISE,
+        )
+    }
+
+    /// `panel` fades while it slides in from the edge of `side`; the caller places
+    /// [`Self::widget`] where `panel` goes.
     pub(crate) fn sliding(panel: &impl IsA<gtk4::Widget>, side: SidePanelSide) -> Self {
-        let path_class = match side {
-            SidePanelSide::Start => SLIDE_START_CLASS,
-            SidePanelSide::End => SLIDE_CLASS,
-        };
-        Self::new(panel.upcast_ref(), panel.upcast_ref(), path_class)
+        let bin = MotionBin::new(panel);
+        Self::new(
+            bin.clone().upcast(),
+            vec![bin.clone().upcast()],
+            bin,
+            MotionPath::slide(side),
+        )
     }
 
-    fn new(fading: &gtk4::Widget, moving: &gtk4::Widget, path_class: &'static str) -> Self {
-        fading.add_css_class(MOTION_CLASS);
-        moving.add_css_class(path_class);
-        fading.set_visible(false);
-        Self {
-            fading: fading.clone(),
-            moving: moving.clone(),
-            path_class,
-            state: Rc::default(),
-            targetable: fading.can_target(),
-            focusable: fading.can_focus(),
-        }
+    fn new(
+        shown: gtk4::Widget,
+        faded: Vec<gtk4::Widget>,
+        bin: MotionBin,
+        path: MotionPath,
+    ) -> Self {
+        let shared = Rc::new(MotionShared {
+            path,
+            travels: Cell::new(true),
+            state: Cell::default(),
+            openness: FadeDriver::hidden(),
+            targetable: shown.can_target(),
+            focusable: shown.can_focus(),
+        });
+        let parts = MotionParts { shown, faded, bin };
+        shown_at(&parts, &shared, 0.0);
+        parts.shown.set_visible(false);
+        Self { parts, shared }
+    }
+
+    /// The bin that moves the content, which the caller places where the content goes.
+    pub(crate) fn widget(&self) -> &MotionBin {
+        &self.parts.bin
     }
 
     /// Whether the surface is open or opening, rather than closing or closed.
     pub(crate) fn is_open(&self) -> bool {
-        self.state.get().phase == MotionPhase::Open
+        self.shared.state.get().phase == MotionPhase::Open
     }
 
     pub(crate) fn open(&self) {
-        self.follow(MotionRequest::Open);
+        follow(&self.parts, &self.shared, MotionRequest::Open);
     }
 
     pub(crate) fn close(&self) {
-        self.follow(MotionRequest::Close);
+        follow(&self.parts, &self.shared, MotionRequest::Close);
     }
 
     /// Whether the surface moves along its path as it opens and closes, or only fades in place,
     /// as one side panel replacing another crossfades.
     pub(crate) fn set_travels(&self, travels: bool) {
-        set_class(&self.moving, self.path_class, travels);
-    }
-
-    fn follow(&self, request: MotionRequest) {
-        let animated = animates(&self.fading);
-        let (state, step) = self.state.get().follow(request, animated);
-        self.state.set(state);
-        match step {
-            None => {}
-            Some(MotionStep::Show) => {
-                self.restore_input();
-                self.fading.set_visible(true);
-                let motion = self.downgrade();
-                after_frames(&self.fading, Duration::ZERO, move || {
-                    motion.follow(MotionRequest::FrameDrawn);
-                });
-            }
-            Some(MotionStep::ShowOpen) => {
-                self.restore_input();
-                self.fading.set_visible(true);
-                self.fading.add_css_class(OPEN_CLASS);
-            }
-            Some(MotionStep::Reveal) => {
-                self.restore_input();
-                self.fading.add_css_class(OPEN_CLASS);
-            }
-            Some(MotionStep::Fade { ticket }) => {
-                self.release_input();
-                self.fading.add_css_class(CLOSING_CLASS);
-                let motion = self.downgrade();
-                after_frames(&self.fading, CLOSE_DURATION, move || {
-                    motion.follow(MotionRequest::FadeEnded { ticket });
-                });
-            }
-            Some(MotionStep::Hide) => {
-                self.release_input();
-                self.fading.remove_css_class(CLOSING_CLASS);
-                self.fading.set_visible(false);
-            }
-        }
-    }
-
-    /// Gives the surface its clicks and keyboard back.
-    fn restore_input(&self) {
-        self.fading.remove_css_class(CLOSING_CLASS);
-        self.fading.set_can_target(self.targetable);
-        self.fading.set_can_focus(self.focusable);
-    }
-
-    /// Takes the surface's clicks and keyboard as it starts to close.
-    fn release_input(&self) {
-        self.fading.remove_css_class(OPEN_CLASS);
-        self.fading.set_can_target(false);
-        self.fading.set_can_focus(false);
-        release_focus(&self.fading);
-    }
-
-    /// A handle for the widget's own frame callbacks, which GTK keeps until the widget is
-    /// disposed and so must not keep the widget alive.
-    fn downgrade(&self) -> WeakMotion {
-        WeakMotion {
-            fading: self.fading.downgrade(),
-            moving: self.moving.downgrade(),
-            path_class: self.path_class,
-            state: Rc::clone(&self.state),
-            targetable: self.targetable,
-            focusable: self.focusable,
+        if self.shared.travels.replace(travels) != travels {
+            let openness = self
+                .shared
+                .openness
+                .strength_at(FrameTime::now(&self.parts.shown));
+            shown_at(&self.parts, &self.shared, openness);
         }
     }
 }
 
-struct WeakMotion {
-    fading: glib::WeakRef<gtk4::Widget>,
-    moving: glib::WeakRef<gtk4::Widget>,
-    path_class: &'static str,
-    state: Rc<Cell<MotionState>>,
-    targetable: bool,
-    focusable: bool,
+/// Follows `request`: shows, hides, and moves the surface as its state says.
+fn follow(parts: &MotionParts, shared: &Rc<MotionShared>, request: MotionRequest) {
+    let animated = animates(&parts.shown);
+    let (state, step) = shared.state.get().follow(request, animated);
+    shared.state.set(state);
+    match step {
+        None => {}
+        Some(MotionStep::Show) => {
+            restore_input(parts, shared);
+            settle(parts, shared, 0.0);
+            parts.shown.set_visible(true);
+            let weak = WeakParts::new(parts);
+            let shared = Rc::clone(shared);
+            after_frames(&parts.shown, Duration::ZERO, move || {
+                if let Some(parts) = weak.upgrade() {
+                    follow(&parts, &shared, MotionRequest::FrameDrawn);
+                }
+            });
+        }
+        Some(MotionStep::ShowOpen) => {
+            restore_input(parts, shared);
+            settle(parts, shared, 1.0);
+            parts.shown.set_visible(true);
+        }
+        Some(MotionStep::Reveal) => {
+            restore_input(parts, shared);
+            move_toward(parts, shared, 1.0, OPEN_DURATION, Easing::CssEaseOut);
+        }
+        Some(MotionStep::Fade { ticket }) => {
+            release_input(parts);
+            move_toward(parts, shared, 0.0, CLOSE_DURATION, Easing::CssEaseIn);
+            let weak = WeakParts::new(parts);
+            let shared = Rc::clone(shared);
+            after_frames(&parts.shown, CLOSE_DURATION, move || {
+                if let Some(parts) = weak.upgrade() {
+                    follow(&parts, &shared, MotionRequest::FadeEnded { ticket });
+                }
+            });
+        }
+        Some(MotionStep::Hide) => {
+            release_input(parts);
+            settle(parts, shared, 0.0);
+            parts.shown.set_visible(false);
+        }
+    }
 }
 
-impl WeakMotion {
-    /// Follows `request` unless the surface's widgets are gone.
-    fn follow(&self, request: MotionRequest) {
-        let (Some(fading), Some(moving)) = (self.fading.upgrade(), self.moving.upgrade()) else {
-            return;
-        };
-        let motion = Motion {
-            fading,
-            moving,
-            path_class: self.path_class,
-            state: Rc::clone(&self.state),
-            targetable: self.targetable,
-            focusable: self.focusable,
-        };
-        motion.follow(request);
+/// Moves the surface toward `openness` over `duration` from where it stands, or sets it at once
+/// where the surface draws no motion.
+fn move_toward(
+    parts: &MotionParts,
+    shared: &Rc<MotionShared>,
+    openness: f32,
+    duration: Duration,
+    easing: Easing,
+) {
+    let weak = WeakParts::new(parts);
+    let frame_shared = Rc::clone(shared);
+    let driver = shared.openness.clone();
+    let animated = driver.fade_eased(&parts.shown, openness, duration, easing, move |now| {
+        if let Some(parts) = weak.upgrade() {
+            shown_at(
+                &parts,
+                &frame_shared,
+                frame_shared.openness.strength_at(now),
+            );
+        }
+    });
+    if !animated {
+        shown_at(parts, shared, openness);
+    }
+}
+
+/// Sets the surface at `openness` at once, ending any motion.
+fn settle(parts: &MotionParts, shared: &MotionShared, openness: f32) {
+    shared.openness.settle(openness);
+    shown_at(parts, shared, openness);
+}
+
+/// Draws the surface `openness` of the way open: its faded widgets that opaque, and its content
+/// that far along its path from where it rests closed.
+fn shown_at(parts: &MotionParts, shared: &MotionShared, openness: f32) {
+    for widget in &parts.faded {
+        widget.set_opacity(f64::from(openness));
+    }
+    let along = if shared.travels.get() {
+        1.0 - openness
+    } else {
+        0.0
+    };
+    parts
+        .bin
+        .set_offset(shared.path.x * along, shared.path.y * along);
+}
+
+/// Gives the surface its clicks and keyboard back.
+fn restore_input(parts: &MotionParts, shared: &MotionShared) {
+    parts.shown.set_can_target(shared.targetable);
+    parts.shown.set_can_focus(shared.focusable);
+}
+
+/// Takes the surface's clicks and keyboard as it starts to close.
+fn release_input(parts: &MotionParts) {
+    parts.shown.set_can_target(false);
+    parts.shown.set_can_focus(false);
+    release_focus(&parts.shown);
+}
+
+/// The motion's widgets for its own frame callbacks, which GTK keeps until the widget is disposed
+/// and so must not keep the widget alive.
+struct WeakParts {
+    shown: glib::WeakRef<gtk4::Widget>,
+    faded: Vec<glib::WeakRef<gtk4::Widget>>,
+    bin: glib::WeakRef<MotionBin>,
+}
+
+impl WeakParts {
+    fn new(parts: &MotionParts) -> Self {
+        Self {
+            shown: parts.shown.downgrade(),
+            faded: parts.faded.iter().map(ObjectExt::downgrade).collect(),
+            bin: parts.bin.downgrade(),
+        }
+    }
+
+    /// The widgets, unless any is gone.
+    fn upgrade(&self) -> Option<MotionParts> {
+        Some(MotionParts {
+            shown: self.shown.upgrade()?,
+            faded: self
+                .faded
+                .iter()
+                .map(glib::WeakRef::upgrade)
+                .collect::<Option<_>>()?,
+            bin: self.bin.upgrade()?,
+        })
     }
 }
 
@@ -520,6 +627,42 @@ mod tests {
             (state.phase, step),
             (MotionPhase::Closed, Some(MotionStep::Hide))
         );
+    }
+
+    #[test]
+    #[ignore = "requires GTK on a private display"]
+    fn a_surface_without_animation_opens_in_place_and_hides_at_once() {
+        gtk4::init().unwrap();
+        let motion = Motion::rising(&gtk4::Label::new(Some("notice")));
+        let bin = motion.widget();
+        assert!(!bin.is_visible());
+        motion.open();
+        assert!(bin.is_visible());
+        assert!(bin.can_target());
+        assert_eq!(bin.opacity(), 1.0);
+        assert_eq!(bin.offset(), (0.0, 0.0));
+        motion.close();
+        assert!(!bin.is_visible());
+        assert!(!bin.can_target());
+        assert_eq!(bin.offset(), (0.0, RISE_PX));
+    }
+
+    #[test]
+    #[ignore = "requires GTK on a private display"]
+    fn a_card_over_a_scrim_fades_both_but_never_the_layer_holding_them() {
+        gtk4::init().unwrap();
+        let layer = gtk4::Overlay::new();
+        let scrim = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        layer.set_child(Some(&scrim));
+        let motion = Motion::rising_over_scrim(&layer, &scrim, &gtk4::Box::default());
+        layer.add_overlay(motion.widget());
+        motion.open();
+        assert!(layer.is_visible());
+        assert_eq!((scrim.opacity(), motion.widget().opacity()), (1.0, 1.0));
+        motion.close();
+        assert!(!layer.is_visible());
+        assert_eq!((scrim.opacity(), motion.widget().opacity()), (0.0, 0.0));
+        assert_eq!(layer.opacity(), 1.0);
     }
 
     #[test]

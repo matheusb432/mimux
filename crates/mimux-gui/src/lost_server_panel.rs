@@ -244,8 +244,8 @@ fn layer(card: &gtk4::Box) -> (gtk4::Box, Motion) {
         .vexpand(true)
         .css_classes(["lost-server"])
         .build();
-    layer.append(&clamp);
     let motion = Motion::rising_within(&layer, &clamp);
+    layer.append(motion.widget());
     (layer, motion)
 }
 

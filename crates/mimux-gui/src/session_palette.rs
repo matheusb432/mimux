@@ -149,7 +149,7 @@ impl SessionPalette {
         palette
     }
 
-    pub(crate) const fn widget(&self) -> &gtk4::Box {
+    pub(crate) const fn widget(&self) -> &gtk4::Overlay {
         self.stage_card.widget()
     }
 
@@ -294,28 +294,35 @@ impl SessionPalette {
                 );
             }
             let kill = view.kill.as_ref().filter(|kill| kill.row == index);
-            let widget = match kill {
-                Some(kill) => SessionPaletteRow {
-                    widget: self.confirmation_row(kill, &mut leaving),
-                    program: None,
-                },
-                None => self.row(index, row),
+            let (widget, confirmation_bin) = match kill {
+                Some(kill) => {
+                    let (widget, bin) = self.confirmation_row(kill, &mut leaving);
+                    let row = SessionPaletteRow {
+                        widget,
+                        program: None,
+                    };
+                    (row, Some(bin))
+                }
+                None => (self.row(index, row), None),
             };
             // A confirmation that left fades out over the row returning in its place, or after the
             // rows once a search filtered its own away.
             match leaving.take_if(|shown| shown.kill.row == index && kill.is_none()) {
                 Some(shown) => {
                     let place = gtk4::Overlay::builder().child(&widget.widget).build();
-                    place.add_overlay(&shown.widget);
-                    place.set_measure_overlay(&shown.widget, true);
+                    place.add_overlay(shown.motion.widget());
+                    place.set_measure_overlay(shown.motion.widget(), true);
                     rebuild.append_row_within(widget, &place);
                     shown.motion.close();
                 }
-                None => rebuild.append_row(widget),
+                None => match confirmation_bin {
+                    Some(bin) => rebuild.append_row_within(widget, &bin),
+                    None => rebuild.append_row(widget),
+                },
             }
         }
         if let Some(shown) = leaving {
-            rebuild.append(&shown.widget);
+            rebuild.append(shown.motion.widget());
             shown.motion.close();
         }
         if let Some(shown) = self.confirmation.borrow().as_ref() {
@@ -515,13 +522,14 @@ impl SessionPalette {
         button
     }
 
-    /// The row confirming `kill`: the one `leaving` holds while it confirms the same kill, else a
-    /// new one, which rises in once the rows show it.
+    /// The row confirming `kill` and the bin its motion moves it in, which the rows place: the one
+    /// `leaving` holds while it confirms the same kill, else a new one, which rises in once the
+    /// rows show it.
     fn confirmation_row(
         self: &Rc<Self>,
         kill: &KillConfirmation,
         leaving: &mut Option<ShownConfirmation>,
-    ) -> gtk4::Box {
+    ) -> (gtk4::Box, crate::motion::MotionBin) {
         let shown = leaving
             .take_if(|shown| shown.kill == *kill)
             .unwrap_or_else(|| {
@@ -532,9 +540,9 @@ impl SessionPalette {
                     widget,
                 }
             });
-        let widget = shown.widget.clone();
+        let placed = (shown.widget.clone(), shown.motion.widget().clone());
         self.confirmation.replace(Some(shown));
-        widget
+        placed
     }
 
     fn kill_row(self: &Rc<Self>, kill: &KillConfirmation) -> gtk4::Box {

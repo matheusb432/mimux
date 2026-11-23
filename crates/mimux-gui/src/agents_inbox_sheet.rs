@@ -190,8 +190,8 @@ impl InboxSheet {
             .margin_top(TERMINAL_STRIP_PX)
             .build();
         card.set_hexpand(true);
-        layer.append(&card);
         let motion = Motion::rising_within(&layer, &card);
+        layer.append(motion.widget());
         let sheet = Rc::new(Self {
             layer,
             card,

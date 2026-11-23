@@ -57,8 +57,8 @@ impl SurfaceStatus {
         card.append(&detail);
         card.append(&action);
         let scrim = gtk4::Box::builder().css_classes(["surface-status"]).build();
-        scrim.append(&card);
         let motion = Motion::rising_within(&scrim, &card);
+        scrim.append(motion.widget());
         Self {
             scrim,
             motion,

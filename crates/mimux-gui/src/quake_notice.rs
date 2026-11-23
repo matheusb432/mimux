@@ -30,8 +30,9 @@ impl QuakeNotice {
     }
 
     /// The notice, for an overlay above the terminal.
-    pub(crate) const fn widget(&self) -> &gtk4::Label {
-        &self.label
+    /// The notice within the bin its motion moves it in, which the window places.
+    pub(crate) fn widget(&self) -> &crate::motion::MotionBin {
+        self.motion.widget()
     }
 
     /// Shows `notice`, or fades the last one out when it is empty.

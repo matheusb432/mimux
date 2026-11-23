@@ -174,8 +174,8 @@ impl AgentsColumn {
             .css_classes(["agents-column"])
             .build();
         root.add_overlay(&handle);
-        stage.add_overlay(&root);
         let motion = Motion::sliding(&root, SidePanelSide::Start);
+        stage.add_overlay(motion.widget());
         let shared = Rc::new(ColumnState {
             stage: stage.downgrade(),
             width: Cell::new(ColumnWidth::new(
@@ -205,11 +205,11 @@ impl AgentsColumn {
 
     /// The column takes the stage's height below its top inset and the width it shows there.
     fn place_on(&self, stage: &gtk4::Overlay) {
-        let root = self.root.downgrade();
+        let bin = self.motion.widget().downgrade();
         let shared = Rc::clone(&self.shared);
         stage.connect_get_child_position(move |stage, child| {
-            let root = root.upgrade()?;
-            if child != root.upcast_ref::<gtk4::Widget>() {
+            let bin = bin.upgrade()?;
+            if child != bin.upcast_ref::<gtk4::Widget>() {
                 return None;
             }
             let width = shared
@@ -220,8 +220,8 @@ impl AgentsColumn {
                 .saturating_add(HANDLE_REACH_PX);
             // GTK expects a widget measured before it is allocated. The overlay's own placement
             // measures, and this one replaces it.
-            root.measure(gtk4::Orientation::Horizontal, -1);
-            root.measure(gtk4::Orientation::Vertical, width);
+            bin.measure(gtk4::Orientation::Horizontal, -1);
+            bin.measure(gtk4::Orientation::Vertical, width);
             let top = i32::try_from(shared.top_inset.get())
                 .unwrap_or(i32::MAX)
                 .min(stage.height());
@@ -284,8 +284,8 @@ impl AgentsColumn {
     fn follow_visibility(&self) {
         let shared = Rc::clone(&self.shared);
         let sidebar = Rc::downgrade(&self.sidebar);
-        self.root.connect_visible_notify(move |root| {
-            if root.is_visible() {
+        self.motion.widget().connect_visible_notify(move |bin| {
+            if bin.is_visible() {
                 return;
             }
             if shared.finish_closing()
@@ -312,9 +312,9 @@ impl AgentsColumn {
     /// While the column shows, the stage keeps room for it beside the terminal.
     fn follow_stage_minimum(&self) {
         let shared = Rc::clone(&self.shared);
-        self.root.connect_visible_notify(move |root| {
+        self.motion.widget().connect_visible_notify(move |bin| {
             if let Some(stage) = shared.stage.upgrade() {
-                stage.set_width_request(shared.stage_width_min(root.is_visible()));
+                stage.set_width_request(shared.stage_width_min(bin.is_visible()));
             }
         });
     }
@@ -378,7 +378,7 @@ impl AgentsColumn {
     /// The column the terminal's grid keeps clear of: the width it asks for from the moment it
     /// opens until the closing motion hid it, else none. A resize in progress moves no grid.
     pub(crate) fn inset(&self) -> StartColumn {
-        let width = if self.root.is_visible() {
+        let width = if self.motion.widget().is_visible() {
             self.shared.width.get().asked
         } else {
             0
@@ -388,7 +388,7 @@ impl AgentsColumn {
 
     /// The column the terminal's glass covers and how strongly, while the column shows.
     pub(crate) fn glass(&self) -> Option<(StartColumn, f32)> {
-        if !self.root.is_visible() {
+        if !self.motion.widget().is_visible() {
             return None;
         }
         Some((

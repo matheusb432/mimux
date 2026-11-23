@@ -15,7 +15,7 @@ use crate::{
     top_bar::TOP_BAR_CSS_CLASS,
 };
 
-/// How much of the picture the stage cards' scrim keeps, as `.palette-layer.dimming` in the
+/// How much of the picture the stage cards' scrim keeps, as `.palette-scrim.dimming` in the
 /// stylesheet sets it.
 const CARD_SCRIM_KEPT: f32 = 0.5;
 

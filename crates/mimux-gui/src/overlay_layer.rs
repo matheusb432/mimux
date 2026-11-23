@@ -179,7 +179,7 @@ impl LayerShared {
             .borrow()
             .iter()
             .filter_map(Weak::upgrade)
-            .find(|panel| panel.card.upcast_ref::<gtk4::Widget>() == widget)
+            .find(|panel| panel.motion.widget().upcast_ref::<gtk4::Widget>() == widget)
     }
 
     /// Places `child` when it is a panel; GTK places anything else.
@@ -311,7 +311,8 @@ impl LayerShared {
         let panel = self.glass_panel.borrow().upgrade();
         let backdrop = panel.as_ref().and_then(|panel| {
             let rect = panel.placed.get()?;
-            (strength > 0.0 && panel.card.is_visible()).then_some(PanelBackdrop { rect, strength })
+            (strength > 0.0 && panel.motion.widget().is_visible())
+                .then_some(PanelBackdrop { rect, strength })
         });
         let glass = follow(
             &OverlayLayer {
@@ -319,8 +320,13 @@ impl LayerShared {
             },
             backdrop,
         );
-        if let Some(panel) = panel {
-            set_class(&panel.card, GLASS_BACKED_CLASS, glass && backdrop.is_some());
+        // A panel without a backdrop has faded out or is not placed yet, so it shows nothing that
+        // its class would change; keeping the class spares restyling the panel's widgets as each
+        // fade starts and ends.
+        if let Some(panel) = panel
+            && backdrop.is_some()
+        {
+            set_class(&panel.card, GLASS_BACKED_CLASS, glass);
         }
     }
 }
@@ -653,7 +659,7 @@ impl OverlayPanel {
         card.append(&scroller);
         card.append(&footer);
         let motion = Motion::rising(&card);
-        layer.shared.overlay.add_overlay(&card);
+        layer.shared.overlay.add_overlay(motion.widget());
         let shared = Rc::new(PanelShared {
             layer: Rc::downgrade(&layer.shared),
             card,
@@ -793,7 +799,7 @@ impl WeakOverlayPanel {
 impl Drop for PanelShared {
     fn drop(&mut self) {
         if let Some(layer) = self.layer.upgrade() {
-            layer.overlay.remove_overlay(&self.card);
+            layer.overlay.remove_overlay(self.motion.widget());
         }
     }
 }
@@ -822,7 +828,9 @@ impl PanelShared {
         let Some((anchor_rect, along)) = anchor.locate(layer) else {
             return self.placed.get();
         };
-        let (width_min, width, _, _) = self.card.measure(gtk4::Orientation::Horizontal, -1);
+        // The overlay allocates the bin the card moves in, which GTK expects measured first.
+        let bin = self.motion.widget();
+        let (width_min, width, _, _) = bin.measure(gtk4::Orientation::Horizontal, -1);
         #[expect(clippy::cast_precision_loss, reason = "widget sizes are small")]
         let (layer_width, layer_height) = (layer.width() as f32, layer.height() as f32);
         #[expect(
@@ -831,9 +839,7 @@ impl PanelShared {
         )]
         let measured_width = (layer_width - 2.0 * placement::EDGE_MARGIN_PX).max(0.0) as i32;
         let measured_width = width.min(measured_width).max(width_min);
-        let (height_min, height, _, _) = self
-            .card
-            .measure(gtk4::Orientation::Vertical, measured_width);
+        let (height_min, height, _, _) = bin.measure(gtk4::Orientation::Vertical, measured_width);
         #[expect(clippy::cast_precision_loss, reason = "widget sizes are small")]
         let size = PanelSize {
             width_min: width_min as f32,

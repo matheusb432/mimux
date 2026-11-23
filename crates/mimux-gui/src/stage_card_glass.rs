@@ -226,6 +226,11 @@ impl CardGlassShared {
             },
             backdrop,
         );
-        set_class(&self.card, GLASS_BACKED_CLASS, glass && backdrop.is_some());
+        // A card without a backdrop has faded out or is not laid out yet, so it shows nothing
+        // that its class would change; keeping the class spares restyling the card's widgets
+        // as each fade starts and ends.
+        if backdrop.is_some() {
+            set_class(&self.card, GLASS_BACKED_CLASS, glass);
+        }
     }
 }

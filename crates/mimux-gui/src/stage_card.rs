@@ -43,8 +43,10 @@ pub(crate) struct CardPlacement {
 
 /// A card centered near the top of the stage over a scrim, which dims the stage while a terminal
 /// shows there and fades while the card rises, with the [glass](StageCardGlass) beneath the card.
+/// The scrim and the card fade each on its own, so neither fade draws the whole stage again.
 pub(crate) struct StageCardLayer {
-    layer: gtk4::Box,
+    layer: gtk4::Overlay,
+    scrim: gtk4::Box,
     card: gtk4::Box,
     motion: Motion,
     glass: StageCardGlass,
@@ -62,24 +64,32 @@ impl StageCardLayer {
             .margin_start(CARD_MARGIN_SIDE_PX)
             .margin_end(CARD_MARGIN_SIDE_PX)
             .build();
-        let layer = gtk4::Box::builder()
-            .css_classes(["palette-layer"])
+        let scrim = gtk4::Box::builder()
+            .css_classes(["palette-scrim"])
             .hexpand(true)
             .vexpand(true)
             .build();
-        layer.append(&clamp);
-        let motion = Motion::rising_within(&layer, &clamp);
+        let layer = gtk4::Overlay::builder()
+            .css_classes(["palette-layer"])
+            .child(&scrim)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        let motion = Motion::rising_over_scrim(&layer, &scrim, &clamp);
+        layer.add_overlay(motion.widget());
+        layer.set_measure_overlay(motion.widget(), true);
         let glass = StageCardGlass::new(glass, &layer, &card);
         Self {
             layer,
+            scrim,
             card,
             motion,
             glass,
         }
     }
 
-    /// The scrim, for an overlay above the stage.
-    pub(crate) const fn widget(&self) -> &gtk4::Box {
+    /// The layer holding the scrim and the card, for an overlay above the stage.
+    pub(crate) const fn widget(&self) -> &gtk4::Overlay {
         &self.layer
     }
 
@@ -99,7 +109,7 @@ impl StageCardLayer {
     /// Opens the card, or keeps it open, dimming the stage while `terminal_behind`. Returns
     /// whether it was closed or closing.
     pub(crate) fn open(&self, terminal_behind: bool) -> bool {
-        set_class(&self.layer, "dimming", terminal_behind);
+        set_class(&self.scrim, "dimming", terminal_behind);
         let opening = !self.motion.is_open();
         self.motion.open();
         if opening {
@@ -179,8 +189,9 @@ impl CardNotice {
         Self { label, motion }
     }
 
-    pub(crate) const fn widget(&self) -> &gtk4::Label {
-        &self.label
+    /// The line within the bin its motion moves it in, which the card places.
+    pub(crate) fn widget(&self) -> &crate::motion::MotionBin {
+        self.motion.widget()
     }
 
     /// Shows `notice`, colored by its kind, or hides the line for `None`.

@@ -112,7 +112,6 @@ impl ResumeModal {
             .vexpand(true)
             .css_classes(["agents-resume"])
             .build();
-        layer.append(&clamp);
         let beside = gtk4::GestureClick::new();
         let dismissed = handler.clone();
         beside.connect_released(move |gesture, _, _, _| {
@@ -121,6 +120,7 @@ impl ResumeModal {
         });
         layer.add_controller(beside);
         let motion = Motion::rising_within(&layer, &clamp);
+        layer.append(motion.widget());
         Self {
             layer,
             motion,

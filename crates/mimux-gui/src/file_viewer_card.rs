@@ -182,8 +182,8 @@ impl FileViewerCard {
                 .child(&clamp)
                 .build();
             narrow_with(&bin, &clamp, &header, &tree_header);
-            layer.append(&bin);
             let motion = Motion::rising_within(&layer, &bin);
+            layer.append(motion.widget());
             Self {
                 layer,
                 motion,

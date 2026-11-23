@@ -8,7 +8,7 @@ use mimux_models::{
     rgb_color::RgbColor,
 };
 
-use crate::{glass_light, motion};
+use crate::glass_light;
 
 const STYLESHEET: &str = concat!(
     include_str!("style.css"),
@@ -140,10 +140,9 @@ pub(crate) fn set_colors(stylesheet: &Stylesheet, colors: ChromeColors) {
 
 fn css(colors: ChromeColors) -> String {
     format!(
-        "{}{STYLESHEET}\n{}\n{}",
+        "{}{STYLESHEET}\n{}",
         colors.named_colors(),
         glass_light::unlit_stylesheet(),
-        motion::stylesheet(),
     )
 }
 

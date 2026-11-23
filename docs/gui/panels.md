@@ -37,7 +37,7 @@ A side panel opening the empty slot slides in from the right while it fades in, 
 The Agents sidebar slides in from the left the same way while its glass fades in with it, and the terminal's text makes room as it starts to open and takes the room back once it has closed.
 The keyboard moves as soon as a surface opens or starts to close, a closing surface takes no clicks, and reopening one while it closes turns it back.
 GNOME's reduce animations setting, which GTK reads as `gtk-enable-animations`, shows and hides every surface at once.
-[Motion](../../crates/mimux-gui/src/motion.rs) owns the timings and the styles that draw them.
+[Motion](../../crates/mimux-gui/src/motion.rs) owns the timings and moves each surface on its window's frame clock.
 
 Tabs grow into the tab row and shrink out of it over the same timings: a new tab widens from nothing while its neighbors make room and its content fades in once it has some, and a closing tab gives up its clicks, hover, and selected look at once, then fades and narrows away while its neighbors close the gap; a project's underline stretches and shrinks with its tabs.
 A tab reopened while it closes, as a stopped session or the Settings tab reopens in a new tab, turns back in place.

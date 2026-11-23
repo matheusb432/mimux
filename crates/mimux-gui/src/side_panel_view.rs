@@ -156,9 +156,10 @@ impl SidePanelView {
     pub(crate) fn add(&self, panel: SidePanel, content: Rc<dyn SlotPanel>) {
         let widget = content.widget();
         widget.set_vexpand(true);
-        self.column.add_overlay(&widget);
-        self.column.set_measure_overlay(&widget, true);
         let motion = Motion::sliding(&widget, self.side);
+        let bin = motion.widget();
+        self.column.add_overlay(bin);
+        self.column.set_measure_overlay(bin, true);
         let closing: Rc<Cell<bool>> = Rc::default();
         // A closed panel hears so once hidden, and the slot collapses once the last panel finished
         // closing, unless one opened meanwhile.
@@ -166,8 +167,8 @@ impl SidePanelView {
         let hiding = Rc::clone(&closing);
         let shown = Rc::clone(&self.shown);
         let column = self.column.downgrade();
-        widget.connect_visible_notify(move |widget| {
-            if !widget.is_visible()
+        bin.connect_visible_notify(move |bin| {
+            if !bin.is_visible()
                 && hiding.replace(false)
                 && let Some(content) = hidden.upgrade()
             {

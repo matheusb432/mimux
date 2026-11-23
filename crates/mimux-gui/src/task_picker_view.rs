@@ -189,7 +189,7 @@ impl TaskPickerOverlay {
         picker
     }
 
-    pub(crate) const fn widget(&self) -> &gtk4::Box {
+    pub(crate) const fn widget(&self) -> &gtk4::Overlay {
         self.stage_card.widget()
     }
 

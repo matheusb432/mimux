@@ -76,7 +76,6 @@ impl QuakeOverlay {
             .maximum_size(LIST_WIDTH_PX)
             .tightening_threshold(LIST_WIDTH_PX)
             .unit(libadwaita::LengthUnit::Px)
-            .child(&card)
             .halign(gtk4::Align::End)
             .valign(gtk4::Align::End)
             .margin_top(TERMINAL_STRIP_PX)
@@ -84,6 +83,7 @@ impl QuakeOverlay {
             .margin_end(CORNER_MARGIN_PX)
             .build();
         let motion = Motion::rising_within(&clamp, &card);
+        clamp.set_child(Some(motion.widget()));
         let overlay = Rc::new(Self {
             clamp,
             card,

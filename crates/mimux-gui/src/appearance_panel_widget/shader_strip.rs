@@ -116,7 +116,7 @@ impl ShaderStrip {
         root.append(&scroller);
         root.append(&description);
         let motion = Motion::rising(&root);
-        let glass = StageCardGlass::new(StageCard::ShaderStrip, &root, &root);
+        let glass = StageCardGlass::new(StageCard::ShaderStrip, motion.widget(), &root);
         Rc::new_cyclic(|this| Self {
             this: this.clone(),
             root,
@@ -136,9 +136,9 @@ impl ShaderStrip {
         })
     }
 
-    /// The strip, for an overlay of the stage.
-    pub(crate) const fn widget(&self) -> &gtk4::Box {
-        &self.root
+    /// The strip within the bin its motion moves it in, for an overlay of the stage.
+    pub(crate) fn widget(&self) -> &crate::motion::MotionBin {
+        self.motion.widget()
     }
 
     /// The glass beneath the strip.
