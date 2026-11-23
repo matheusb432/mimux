@@ -27,13 +27,28 @@ pub(super) struct PaneFixture {
     pub(super) work: PathBuf,
     cwd: tempfile::TempDir,
     tmux: PathBuf,
-    _tools: tempfile::TempDir,
-    server: support::ServerProcess,
+    tools: tempfile::TempDir,
+    server: Option<support::ServerProcess>,
 }
 
 impl PaneFixture {
     pub(super) fn port(&self) -> u16 {
-        self.server.port()
+        self.server.as_ref().unwrap().port()
+    }
+
+    /// Restarts the server on its port with a configuration of `tables` beside the machine's
+    /// name, keeping the tmux server and its sessions.
+    async fn restart_configured(&mut self, tables: &str) {
+        std::fs::write(
+            self.cwd.path().join("xdg-config/mimux/config.toml"),
+            support::named_config(tables),
+        )
+        .unwrap();
+        let server = self.server.take().unwrap().restart(|port| {
+            common::spawn_server_with_mux(port, self.cwd.path(), "tmux", self.tools.path())
+        });
+        self.terminal = TerminalSessionServiceClient::new(support::connect(server.port()).await);
+        self.server = Some(server);
     }
 
     /// A command for the fixture's tmux server, reached through its socket alone.
@@ -124,8 +139,8 @@ pub(super) async fn pane_fixture() -> Option<PaneFixture> {
         work,
         cwd,
         tmux,
-        _tools: tools,
-        server,
+        tools,
+        server: Some(server),
     })
 }
 
@@ -234,6 +249,49 @@ async fn commands_start_new_project_sessions_whose_panes_read_back() {
     let pane = shown_pane(&terminal, "work").await.unwrap();
     assert!(pane.foreground_shell, "{pane:?}");
     assert_eq!(pane.current_directory.as_deref(), fixture.work.to_str());
+}
+
+/// The `MIMUX_PORT` the shell of a new session of project `WRK` in a new `directory` holds, or
+/// `unset`.
+async fn new_session_instance_port(fixture: &PaneFixture, directory: &Path) -> String {
+    std::fs::create_dir(directory).unwrap();
+    let ran = fixture
+        .terminal
+        .clone()
+        .run_terminal_command(pb::RunTerminalCommandRequest {
+            directory: Some(directory.display().to_string()),
+            ..run_request(
+                Target::ProjectId("WRK".to_owned()),
+                "printf %s \"${MIMUX_PORT-unset}\" > written && mv written instance-port",
+            )
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(ran.created, "{ran:?}");
+    eventually(|| async { std::fs::read_to_string(directory.join("instance-port")).ok() }).await
+}
+
+#[tokio::test]
+async fn new_sessions_reach_their_server_unless_clients_reach_it_without_mimux_port() {
+    let Some(mut fixture) = pane_fixture().await else {
+        return;
+    };
+    let port = fixture.port();
+    let elsewhere = fixture.cwd.path().join("elsewhere");
+    assert_eq!(
+        new_session_instance_port(&fixture, &elsewhere).await,
+        port.to_string()
+    );
+
+    fixture
+        .restart_configured(&format!("[server]\nport = {port}\n"))
+        .await;
+    let configured = fixture.cwd.path().join("configured");
+    assert_eq!(
+        new_session_instance_port(&fixture, &configured).await,
+        "unset"
+    );
 }
 
 #[tokio::test]

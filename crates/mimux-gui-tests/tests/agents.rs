@@ -416,9 +416,8 @@ async fn a_shell_the_session_window_starts_in_a_folder_shows_in_the_quake() {
     fixture.window.quiet().await;
     assert!(
         fixture
-            .tmux_calls()
-            .lines()
-            .any(|call| call == format!("new-session -d -s quake -c {}", folder.path().display())),
+            .started_sessions()
+            .contains(&("quake".to_owned(), folder.path().to_path_buf())),
         "{}",
         fixture.tmux_calls()
     );

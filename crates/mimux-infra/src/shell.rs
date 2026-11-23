@@ -1,6 +1,8 @@
 //! Direct login-shell terminal adapter.
 
-use mimux_models::terminal::{TerminalVisibility, dimensions::TerminalDimensions};
+use mimux_models::terminal::{
+    TerminalInstancePort, TerminalVisibility, dimensions::TerminalDimensions,
+};
 
 mod session;
 
@@ -22,6 +24,7 @@ const ADAPTER: &str = "shell";
 #[derive(Clone, Default)]
 pub struct LocalShellTerminalClient {
     sessions: Arc<Mutex<HashMap<SessionName, Arc<ManagedShell>>>>,
+    instance_port: TerminalInstancePort,
 }
 
 impl Debug for LocalShellTerminalClient {
@@ -74,6 +77,15 @@ fn project_shell_target(
 }
 
 impl LocalShellTerminalClient {
+    /// Starts shells that reach the server instance `instance_port` names.
+    #[must_use]
+    pub fn with_instance_port(self, instance_port: TerminalInstancePort) -> Self {
+        Self {
+            instance_port,
+            ..self
+        }
+    }
+
     fn ensure_shell(
         &self,
         session_name: &SessionName,
@@ -93,8 +105,13 @@ impl LocalShellTerminalClient {
         }
         sessions.remove(session_name);
         let child_label = format!("shell {}", session_name.as_ref());
-        let shell = ManagedShell::spawn(directory.as_path(), &child_label, dimensions)
-            .map_err(start_error)?;
+        let shell = ManagedShell::spawn(
+            directory.as_path(),
+            &child_label,
+            dimensions,
+            self.instance_port,
+        )
+        .map_err(start_error)?;
         sessions.insert(session_name.clone(), Arc::clone(&shell));
         Ok(shell)
     }

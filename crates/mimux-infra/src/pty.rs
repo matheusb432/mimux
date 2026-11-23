@@ -12,8 +12,9 @@ use mimux_application::ports::{
     TerminalInput, TerminalIo, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
 };
 use mimux_models::{
-    caller_session_environment::NESTED_MULTIPLEXER_VARIABLES, files::AbsolutePath,
-    terminal::dimensions::TerminalDimensions,
+    caller_session_environment::NESTED_MULTIPLEXER_VARIABLES,
+    files::AbsolutePath,
+    terminal::{TerminalInstancePort, dimensions::TerminalDimensions},
 };
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc::Receiver;
@@ -90,10 +91,14 @@ impl PtyProcess {
         cwd: &Path,
         child_label: String,
         dimensions: TerminalDimensions,
+        instance_port: TerminalInstancePort,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(cwd.is_dir(), "shell working directory is unavailable");
         let mut cmd = CommandBuilder::new_default_prog();
         cmd.cwd(cwd);
+        if let Some((name, value)) = instance_port.variable() {
+            cmd.env(name, value);
+        }
         clear_nested_multiplexer(&mut cmd);
         configure_term(&mut cmd);
         Self::spawn_builder(cmd, child_label, dimensions, false)

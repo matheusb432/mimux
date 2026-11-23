@@ -450,6 +450,40 @@ fn status_without_mux_or_database_uses_tmux_and_creates_no_database() {
 }
 
 #[test]
+fn a_picker_gives_the_sessions_it_starts_the_port_its_server_exports() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data_home = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    for (name, contents) in [
+        ("tmux", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.calls\"\n"),
+        (
+            "systemd-run",
+            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+        ),
+    ] {
+        let path = tools.path().join(name);
+        std::fs::write(&path, contents).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for exported in [&[][..], &["--terminal-instance-port", "7683"][..]] {
+        let output = bin_with_data_home(data_home.path())
+            .env("PATH", path_with(tools.path()))
+            .args(["--mux", "tmux", "pick", "--attach", "work"])
+            .args(exported)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_success(&output);
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(tools.path().join("tmux.calls")).unwrap(),
+        "-u new-session -A -s work\n-u new-session -A -s work -e MIMUX_PORT=7683\n"
+    );
+}
+
+#[test]
 fn pick_exits_cleanly_on_eof() {
     // Null stdin models a closed PTY and must terminate the picker.
     let data_home = tempfile::tempdir().unwrap();

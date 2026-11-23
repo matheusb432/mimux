@@ -78,7 +78,11 @@ impl TestServer {
             ConfiguredAutostartManager::None(mimux_infra::hermetic::NullAutostartManager),
             mimux_infra::web_push::WebPushGateway::new()?,
             StreamState::new(
-                crate::build_picker_child("mimux-server", None),
+                crate::build_picker_child(
+                    "mimux-server",
+                    None,
+                    mimux_models::terminal::TerminalInstancePort::default(),
+                ),
                 PathBuf::from("/"),
             ),
             None,

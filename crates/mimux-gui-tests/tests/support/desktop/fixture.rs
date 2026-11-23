@@ -351,6 +351,24 @@ impl Fixture {
         std::fs::read_to_string(self.executables.path().join("calls")).unwrap()
     }
 
+    /// Each session the stub tmux started, in order, with the folder it started it in; each start
+    /// gives the session the server's own port, which differs from the clients' default.
+    pub fn started_sessions(&self) -> Vec<(String, PathBuf)> {
+        let instance_port = format!(" -e MIMUX_PORT={}", self.server.port());
+        self.tmux_calls()
+            .lines()
+            .filter_map(|call| call.strip_prefix("new-session -d -s "))
+            .map(|started| {
+                let parsed = started
+                    .strip_suffix(&instance_port)
+                    .and_then(|started| started.split_once(" -c "));
+                assert!(parsed.is_some(), "unexpected session start: {started}");
+                let (session, folder) = parsed.unwrap();
+                (session.to_owned(), PathBuf::from(folder))
+            })
+            .collect()
+    }
+
     /// Makes [`refusable_listing`]'s stub fail to list sessions, or with `refused` false list them.
     pub fn refuse_listing(&self, refused: bool) {
         let path = self.executables.path().join("refuse-listing");

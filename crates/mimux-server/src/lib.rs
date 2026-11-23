@@ -43,21 +43,27 @@ pub use mimux_infra::pty::ChildSpec;
 pub use process_root::run;
 pub use stream::ECHO_TERM;
 
-/// Builds the child that opens the multiplexer session picker.
+/// Builds the child that opens the multiplexer session picker, whose new sessions reach the
+/// server instance `instance_port` names.
 ///
 /// # Examples
 ///
 /// ```
-/// use mimux_models::TerminalMultiplexer;
+/// use mimux_models::{TerminalMultiplexer, terminal::TerminalInstancePort};
 /// use mimux_server::build_picker_child;
 ///
-/// let spec = build_picker_child("mimux-server", Some(TerminalMultiplexer::Tmux));
+/// let spec = build_picker_child(
+///     "mimux-server",
+///     Some(TerminalMultiplexer::Tmux),
+///     TerminalInstancePort::default(),
+/// );
 /// assert_eq!(spec.args, ["--mux", "tmux", "pick"]);
 /// ```
 #[must_use]
 pub fn build_picker_child(
     self_exe: &str,
     resolved_mux: Option<mimux_models::TerminalMultiplexer>,
+    instance_port: mimux_models::terminal::TerminalInstancePort,
 ) -> ChildSpec {
     let mut args = Vec::new();
     if let Some(mux) = resolved_mux {
@@ -66,6 +72,9 @@ pub fn build_picker_child(
         args.push("--hermetic".to_owned());
     }
     args.push("pick".to_owned());
+    if let Some(port) = instance_port.exported_port() {
+        args.extend(["--terminal-instance-port".to_owned(), port.to_string()]);
+    }
     ChildSpec {
         program: self_exe.to_owned(),
         args,
@@ -91,6 +100,8 @@ pub fn is_loopback(ip: IpAddr) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::{connections::ConfiguredServerPort, terminal::TerminalInstancePort};
+
     use super::*;
 
     #[test]
@@ -108,6 +119,7 @@ mod tests {
         let spec = build_picker_child(
             "/bin/mimux-server",
             Some(mimux_models::TerminalMultiplexer::Tmux),
+            TerminalInstancePort::default(),
         );
 
         assert_eq!(spec.program, "/bin/mimux-server");
@@ -115,8 +127,29 @@ mod tests {
     }
 
     #[test]
+    fn picker_child_gives_its_sessions_the_port_its_server_exports() {
+        let port = ConfiguredServerPort::try_new(7683).unwrap();
+        let spec = build_picker_child(
+            "/bin/mimux-server",
+            Some(mimux_models::TerminalMultiplexer::HerdrCore),
+            TerminalInstancePort::new(port, Some(ConfiguredServerPort::DEFAULT)),
+        );
+
+        assert_eq!(
+            spec.args,
+            [
+                "--mux",
+                "herdr-core",
+                "pick",
+                "--terminal-instance-port",
+                "7683"
+            ]
+        );
+    }
+
+    #[test]
     fn null_picker_does_not_select_the_operational_default() {
-        let spec = build_picker_child("/bin/mimux-server", None);
+        let spec = build_picker_child("/bin/mimux-server", None, TerminalInstancePort::default());
 
         assert_eq!(spec.program, "/bin/mimux-server");
         assert_eq!(spec.args, ["--hermetic", "pick"]);

@@ -5,6 +5,9 @@ use thiserror::Error;
 pub mod build_identity;
 pub mod client_start;
 
+/// Names the port of the server instance a client reaches when no flag selects one.
+pub const SERVER_PORT_VARIABLE: &str = "MIMUX_PORT";
+
 /// A fixed listener port in persisted configuration or an installed command.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConfiguredServerPort(NonZeroU16);

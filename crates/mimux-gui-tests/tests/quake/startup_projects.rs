@@ -3,17 +3,6 @@
 
 use super::*;
 
-/// Each session the stub multiplexer started, in order, with the folder it started it in.
-fn new_sessions(fixture: &Fixture) -> Vec<(String, PathBuf)> {
-    fixture
-        .tmux_calls()
-        .lines()
-        .filter_map(|call| call.strip_prefix("new-session -d -s "))
-        .filter_map(|started| started.split_once(" -c "))
-        .map(|(session, folder)| (session.to_owned(), PathBuf::from(folder)))
-        .collect()
-}
-
 /// Opens the list, selects the row titled `title`, and kills its session there.
 fn kill_row(shell: &mut WindowShell, list: &mut QuakeList, title: &str) {
     list_command(shell, list, QuakeListCommand::Toggle);
@@ -62,7 +51,7 @@ async fn startup_projects_open_scratch_sessions_in_their_folders_in_order_and_th
         fixture.project_directory("alpha"),
     );
     assert_eq!(
-        new_sessions(&fixture)[1..],
+        fixture.started_sessions()[1..],
         [("quake-1".to_owned(), delta), ("quake-2".to_owned(), alpha)],
         "each startup project's session started in its folder, and no project's own session \
          started: {}",
@@ -119,7 +108,12 @@ async fn startup_projects_open_scratch_sessions_in_their_folders_in_order_and_th
                 && shows(shell, "quake-1", "ATTACHED quake-1")
         })
         .await;
-    assert_eq!(new_sessions(&fixture).len(), 3, "{}", fixture.tmux_calls());
+    assert_eq!(
+        fixture.started_sessions().len(),
+        3,
+        "{}",
+        fixture.tmux_calls()
+    );
     assert_eq!(work_saved(&mut fixture).await, ["beta", "alpha"]);
 }
 
@@ -145,7 +139,7 @@ async fn a_startup_projects_session_opens_again_while_it_runs_and_a_new_one_star
         fixture.project_directory("beta"),
     );
     assert_eq!(
-        new_sessions(&fixture),
+        fixture.started_sessions(),
         [
             ("quake".to_owned(), alpha.clone()),
             ("quake-1".to_owned(), beta.clone())
@@ -159,7 +153,12 @@ async fn a_startup_projects_session_opens_again_while_it_runs_and_a_new_one_star
             quake_keys(shell).len() == 2 && both_attached(shell, "quake", "quake-1")
         })
         .await;
-    assert_eq!(new_sessions(&fixture).len(), 2, "{}", fixture.tmux_calls());
+    assert_eq!(
+        fixture.started_sessions().len(),
+        2,
+        "{}",
+        fixture.tmux_calls()
+    );
 
     // Alpha's session ends while the quake is away.
     fixture.set_running("quake", false);
@@ -170,7 +169,10 @@ async fn a_startup_projects_session_opens_again_while_it_runs_and_a_new_one_star
             quake_keys(shell).len() == 2 && both_attached(shell, "quake", "quake-1")
         })
         .await;
-    assert_eq!(new_sessions(&fixture)[2..], [("quake".to_owned(), alpha)]);
+    assert_eq!(
+        fixture.started_sessions()[2..],
+        [("quake".to_owned(), alpha)]
+    );
 
     // Beta's session is killed, and a new scratch session takes its name.
     let mut list = QuakeList::default();
@@ -192,7 +194,7 @@ async fn a_startup_projects_session_opens_again_while_it_runs_and_a_new_one_star
             quake_keys(shell) == ["quake", "quake-1"] && shows(shell, "quake-1", "ATTACHED quake-1")
         })
         .await;
-    let (scratch, home) = new_sessions(&fixture).pop().unwrap();
+    let (scratch, home) = fixture.started_sessions().pop().unwrap();
     assert_eq!(scratch, "quake-1");
     assert_ne!(home, beta, "{}", fixture.tmux_calls());
     fixture.relaunch(Controller::Quake).await;
@@ -206,7 +208,10 @@ async fn a_startup_projects_session_opens_again_while_it_runs_and_a_new_one_star
             },
         )
         .await;
-    assert_eq!(new_sessions(&fixture)[4..], [("quake-2".to_owned(), beta)]);
+    assert_eq!(
+        fixture.started_sessions()[4..],
+        [("quake-2".to_owned(), beta)]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

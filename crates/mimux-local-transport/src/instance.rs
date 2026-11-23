@@ -10,11 +10,9 @@ use std::{
 
 use directories::BaseDirs;
 use mimux_models::connections::ConfiguredServerPort;
+pub use mimux_models::connections::SERVER_PORT_VARIABLE;
 use thiserror::Error;
 use toml_edit::DocumentMut;
-
-/// Names the port of the instance a client reaches when no flag selects one.
-pub const PORT_VARIABLE: &str = "MIMUX_PORT";
 /// Names Mimux's user configuration file in place of its platform location.
 pub const CONFIGURATION_VARIABLE: &str = "MIMUX_CONFIG";
 
@@ -126,7 +124,7 @@ pub fn port_from_environment(
     if let Some(port) = flag {
         return Ok(port);
     }
-    let environment = std::env::var(PORT_VARIABLE).ok();
+    let environment = std::env::var(SERVER_PORT_VARIABLE).ok();
     let configured = if environment.is_some() {
         None
     } else {

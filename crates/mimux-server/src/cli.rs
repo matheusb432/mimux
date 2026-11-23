@@ -114,6 +114,9 @@ pub struct PickArgs {
     /// Attaches or creates this session immediately instead of opening the menu.
     #[arg(long)]
     pub attach: Option<mimux_models::SessionName>,
+    /// The port the server that starts this picker gives its new sessions as `MIMUX_PORT`.
+    #[arg(long, hide = true)]
+    pub terminal_instance_port: Option<mimux_models::connections::ConfiguredServerPort>,
 }
 
 #[cfg(test)]
@@ -160,7 +163,10 @@ mod tests {
         ));
         assert!(matches!(
             Cli::try_parse_from(["mimux-server", "pick"]).unwrap().cmd,
-            Some(Cmd::Pick(PickArgs { attach: None }))
+            Some(Cmd::Pick(PickArgs {
+                attach: None,
+                terminal_instance_port: None
+            }))
         ));
     }
 
@@ -172,7 +178,10 @@ mod tests {
 
         assert!(matches!(
             cli.cmd,
-            Some(Cmd::Pick(PickArgs { attach: Some(ref name) })) if name.as_ref() == "work"
+            Some(Cmd::Pick(PickArgs {
+                attach: Some(ref name),
+                terminal_instance_port: None
+            })) if name.as_ref() == "work"
         ));
     }
 

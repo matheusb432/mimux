@@ -10,7 +10,7 @@ use anyhow::Context as _;
 use mimux_models::{
     ProjectPath, SessionName,
     files::AbsolutePath,
-    terminal::{TerminalCell, TerminalVisibility},
+    terminal::{TerminalCell, TerminalInstancePort, TerminalVisibility},
     terminal_activity::TerminalPaneId,
 };
 use server_socket::TmuxServerSocket;
@@ -45,6 +45,7 @@ mod server_socket;
 pub struct Tmux {
     executable: Arc<str>,
     server_socket: TmuxServerSocket,
+    instance_port: TerminalInstancePort,
 }
 
 impl Default for Tmux {
@@ -69,6 +70,23 @@ impl Tmux {
         Self {
             executable: executable.into(),
             server_socket: TmuxServerSocket::Default,
+            instance_port: TerminalInstancePort::default(),
+        }
+    }
+
+    /// Starts sessions whose shells reach the server instance `instance_port` names.
+    #[must_use]
+    pub fn with_instance_port(self, instance_port: TerminalInstancePort) -> Self {
+        Self {
+            instance_port,
+            ..self
+        }
+    }
+
+    /// Adds the variables a new session's shells take to a `new-session` command.
+    fn add_session_environment(&self, command: &mut Command) {
+        if let Some((name, value)) = self.instance_port.variable() {
+            command.arg("-e").arg(format!("{name}={value}"));
         }
     }
 
@@ -88,6 +106,7 @@ impl Tmux {
     ) -> Command {
         let mut command = self.command(Some(server_start));
         command.args(["-u", "new-session", "-A", "-s", name.as_ref()]);
+        self.add_session_environment(&mut command);
         command
     }
 
@@ -400,6 +419,7 @@ impl MultiplexerDriver for Tmux {
             "-c",
             &directory.to_string(),
         ]);
+        self.add_session_environment(&mut command);
         let output = run_bounded(Self::LABEL, &mut command, ChildProcessVerbosity::Info)?;
         if output.status.success() {
             return Ok(());

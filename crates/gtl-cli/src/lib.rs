@@ -51,7 +51,9 @@ pub fn run(args: &[String]) -> ExitCode {
             if let Some(port) = cli.port {
                 // SAFETY: gtl starts its runtimes and threads after parsing its arguments, so no
                 // other thread reads the environment yet.
-                unsafe { std::env::set_var(gtl_client::instance::PORT_VARIABLE, port.to_string()) };
+                unsafe {
+                    std::env::set_var(gtl_client::instance::SERVER_PORT_VARIABLE, port.to_string());
+                }
             }
             dispatch(cli.command)
         }

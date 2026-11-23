@@ -209,6 +209,26 @@ async fn sessions_keep_running_across_a_server_restart_and_reattach_with_their_s
     assert_eq!(session_names(&mut terminal).await, Vec::<String>::new());
 }
 
+#[tokio::test]
+async fn sessions_reach_the_server_that_started_them() {
+    let Some(fixture) = HerdrCoreFixture::new() else {
+        return;
+    };
+    let server = support::spawn_on_free_port(|port| fixture.spawn_server(port));
+    TerminalSessionServiceClient::new(support::connect(server.port()).await)
+        .start_scratch_terminal_session(StartScratchTerminalSessionRequest {
+            name_base: "work".to_owned(),
+            host: None,
+            directory: None,
+        })
+        .await
+        .unwrap();
+
+    let mut ws = connect_named_terminal(server.port(), "work").await;
+    send_terminal_input(&mut ws, b"echo port-${MIMUX_PORT-unset}\r".to_vec()).await;
+    output_until(&mut ws, &format!("port-{}", server.port())).await;
+}
+
 /// Waits until the stream reports that it shows `expected`, returning the output it passed
 /// over, which can hold the start of the shown terminal's paint.
 pub(super) async fn attached_until(

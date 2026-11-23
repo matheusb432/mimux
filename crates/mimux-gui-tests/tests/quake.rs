@@ -86,11 +86,11 @@ fn activate_row(shell: &mut WindowShell, list: &mut QuakeList, title: &str) {
 
 /// The folder the stub multiplexer started `session` in, if it started it.
 fn started_in(fixture: &Fixture, session: &str) -> Option<String> {
-    let prefix = format!("new-session -d -s {session} -c ");
     fixture
-        .tmux_calls()
-        .lines()
-        .find_map(|call| call.strip_prefix(&prefix).map(str::to_owned))
+        .started_sessions()
+        .into_iter()
+        .find(|(started, _)| started == session)
+        .map(|(_, folder)| folder.display().to_string())
 }
 
 async fn work_saved(fixture: &mut Fixture) -> Vec<String> {

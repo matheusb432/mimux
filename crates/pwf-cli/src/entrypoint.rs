@@ -15,7 +15,7 @@ pub async fn run() {
     if let Some(port) = port {
         // SAFETY: pwf runs on a current-thread runtime and has started no other thread yet, so
         // none reads the environment meanwhile.
-        unsafe { std::env::set_var(pwf_client::instance::PORT_VARIABLE, port.to_string()) };
+        unsafe { std::env::set_var(pwf_client::instance::SERVER_PORT_VARIABLE, port.to_string()) };
     }
     match dispatch(command, console).await {
         Ok((output, success)) => {

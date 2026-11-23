@@ -51,6 +51,23 @@ async fn assert_direct_shell_directory(ws: &mut TestWebTransport, directory: &Pa
     );
 }
 
+async fn assert_direct_shell_reaches_port(ws: &mut TestWebTransport, port: u16) {
+    send_terminal_input(ws, b"echo port-${MIMUX_PORT-unset}\n".to_vec()).await;
+    let expected = format!("port-{port}");
+    let output = collect_terminal_output(
+        ws,
+        Duration::from_secs(3),
+        Duration::from_millis(300),
+        TimeoutAction::Continue,
+        |output| String::from_utf8_lossy(output).contains(&expected),
+    )
+    .await;
+    assert!(
+        String::from_utf8_lossy(&output).contains(&expected),
+        "the direct shell does not reach the server on port {port}: {output:?}"
+    );
+}
+
 async fn assert_missing_direct_shell_target_is_not_treated_as_mux_session(
     channel: Channel,
     port: u16,
@@ -401,6 +418,7 @@ async fn direct_shell_session_creation_starts_each_selected_project_shell() {
     for session_name in ["work-1", "work-2"] {
         let mut ws = connect_named_terminal(server.port(), session_name).await;
         assert_direct_shell_directory(&mut ws, &project_directory).await;
+        assert_direct_shell_reaches_port(&mut ws, server.port()).await;
         ws.close().await.unwrap();
     }
     assert!(!tmux_marker.exists(), "shell session creation invoked tmux");

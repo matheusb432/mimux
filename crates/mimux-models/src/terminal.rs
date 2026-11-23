@@ -2,6 +2,7 @@
 
 mod attached_terminal;
 pub mod dimensions;
+mod instance_port;
 mod key_frame;
 mod output_cadence;
 mod pane;
@@ -19,6 +20,7 @@ mod tool_launch;
 mod visibility;
 
 pub use attached_terminal::AttachedTerminal;
+pub use instance_port::TerminalInstancePort;
 pub use output_cadence::{TerminalOutputCadence, TerminalOutputCadenceError};
 pub use pane::{
     TERMINAL_CAPTURE_LINES_MAX, TerminalCaptureLineCount, TerminalCaptureLineCountError,

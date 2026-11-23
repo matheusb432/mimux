@@ -6,7 +6,7 @@ use mimux_application::{
     agents::open_agent_store, ports::FileSystemProbe as _,
     profile_terminal_tabs::adopt_local_machine_name, system_settings::get_system_settings,
 };
-use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
+use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle, terminal::TerminalInstancePort};
 use mimux_replica_application::open_replica_store;
 
 use crate::{
@@ -15,6 +15,7 @@ use crate::{
     is_loopback,
     mux::{
         MultiplexerExecutables, compose_driver, compose_terminal, resolve_terminal_shell_lifecycle,
+        terminal_instance_port,
     },
     state::{AppState, ConfiguredAutostartManager, DynTerminal, StreamState},
 };
@@ -48,7 +49,9 @@ pub async fn run() -> anyhow::Result<()> {
             ensure_multiplexer_available(cli.serve.hermetic)?;
             let multiplexer = compose_driver(
                 operational_multiplexer(cli.serve.mux).await?,
-                &MultiplexerExecutables::from_environment()?,
+                &MultiplexerExecutables::from_environment()?.with_instance_port(
+                    TerminalInstancePort::from_exported_port(arguments.terminal_instance_port),
+                ),
                 resolved_home()?,
             );
             crate::picker::run_pick(multiplexer.as_ref(), arguments.attach.as_ref())
@@ -286,8 +289,19 @@ async fn serve(
     let multiplexer = terminal_adapter_lifecycle.and_then(TerminalShellLifecycle::multiplexer);
     let home = resolved_home()?;
     let executables = MultiplexerExecutables::from_environment()?;
-    let terminal: DynTerminal =
-        compose_terminal(terminal_adapter_lifecycle, &executables, home.clone());
+    let (listener, bound_address) =
+        bind_application_listener(SocketAddr::new(arguments.interface, port)).await?;
+    let instance_port = if arguments.hermetic {
+        TerminalInstancePort::default()
+    } else {
+        terminal_instance_port(bound_address.port())
+    };
+    let terminal: DynTerminal = compose_terminal(
+        terminal_adapter_lifecycle,
+        &executables,
+        home.clone(),
+        instance_port,
+    );
     if multiplexer == Some(TerminalMultiplexer::HerdrCore) {
         ensure_herdr_core_login_environment(executables.herdr_core.clone()).await;
     }
@@ -296,7 +310,7 @@ async fn serve(
     let terminal_activity_client =
         (multiplexer == Some(TerminalMultiplexer::Tmux)).then_some(executables.tmux);
 
-    let picker = build_picker_child(&self_executable, multiplexer);
+    let picker = build_picker_child(&self_executable, multiplexer, instance_port);
     let autostart = compose_autostart_manager(arguments.hermetic, &self_executable, port);
     let push = mimux_infra::web_push::WebPushGateway::new()?;
     let upload_staging_path = data_root.as_path().join("uploads");
@@ -336,13 +350,6 @@ async fn serve(
             crate::apps::compose_starter(arguments.hermetic, home),
         )
         .with_resource_monitors(state_directory.resource_monitors());
-    let address = SocketAddr::new(arguments.interface, port);
-    let listener = tokio::net::TcpListener::bind(address)
-        .await
-        .with_context(|| format!("binding {address}"))?;
-    let bound_address = listener
-        .local_addr()
-        .context("reading the mimux-server listener address")?;
     // Reusing an ephemeral TCP port number for UDP can collide with another UDP socket, so
     // `--port 0` leaves both choices to the system; clients learn the UDP port at bootstrap.
     let transport = crate::webtransport::TransportRuntime::bind(SocketAddr::new(
@@ -361,6 +368,20 @@ async fn serve(
         &database_path,
     )
     .await
+}
+
+/// Binds the loopback listener at `address`, whose port, chosen by the system for port 0, names
+/// this server instance.
+async fn bind_application_listener(
+    address: SocketAddr,
+) -> anyhow::Result<(tokio::net::TcpListener, SocketAddr)> {
+    let listener = tokio::net::TcpListener::bind(address)
+        .await
+        .with_context(|| format!("binding {address}"))?;
+    let bound_address = listener
+        .local_addr()
+        .context("reading the mimux-server listener address")?;
+    Ok((listener, bound_address))
 }
 
 /// The bound application listener and the WebTransport listener beside it.

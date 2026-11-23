@@ -12,7 +12,11 @@ use std::{
     sync::Arc,
 };
 
-use mimux_models::{ProjectPath, SessionName, files::AbsolutePath, terminal::TerminalVisibility};
+use mimux_models::{
+    ProjectPath, SessionName,
+    files::AbsolutePath,
+    terminal::{TerminalInstancePort, TerminalVisibility},
+};
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
@@ -68,6 +72,7 @@ pub struct HerdrCore {
     /// names its stand-in.
     #[cfg(target_os = "linux")]
     busctl: Arc<str>,
+    instance_port: TerminalInstancePort,
 }
 
 impl Default for HerdrCore {
@@ -96,6 +101,16 @@ impl HerdrCore {
             executable: executable.into(),
             #[cfg(target_os = "linux")]
             busctl: "busctl".into(),
+            instance_port: TerminalInstancePort::default(),
+        }
+    }
+
+    /// Starts terminals whose programs reach the server instance `instance_port` names.
+    #[must_use]
+    pub fn with_instance_port(self, instance_port: TerminalInstancePort) -> Self {
+        Self {
+            instance_port,
+            ..self
         }
     }
 
@@ -147,7 +162,7 @@ impl HerdrCore {
                     "cwd": directory,
                     "no_parent": true,
                     "rm": true,
-                    "env": self.desktop_variables(),
+                    "env": self.terminal_variables(),
                 }),
             )
             .map_err(|error| format!("{error:#}"))?;
@@ -161,6 +176,16 @@ impl HerdrCore {
         #[cfg(not(target_os = "linux"))]
         drop(started);
         Ok(())
+    }
+
+    /// The variables a new terminal takes: the desktop session's, and the server instance its
+    /// clients reach.
+    fn terminal_variables(&self) -> BTreeMap<String, String> {
+        let mut variables = self.desktop_variables();
+        if let Some((name, value)) = self.instance_port.variable() {
+            variables.insert(name.to_owned(), value);
+        }
+        variables
     }
 
     /// The desktop session's variables a new terminal takes; none off Linux.

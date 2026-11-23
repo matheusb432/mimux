@@ -14,7 +14,7 @@ use mimux_application::ports::{
     TerminalInput, TerminalIo, TerminalSession, TerminalWorkingDirectory,
     TerminalWorkingDirectoryError,
 };
-use mimux_models::terminal::dimensions::TerminalDimensions;
+use mimux_models::terminal::{TerminalInstancePort, dimensions::TerminalDimensions};
 
 use crate::pty::PtyProcess;
 
@@ -123,9 +123,14 @@ impl ManagedShell {
         directory: &Path,
         child_label: &str,
         dimensions: TerminalDimensions,
+        instance_port: TerminalInstancePort,
     ) -> anyhow::Result<Arc<Self>> {
-        let mut process =
-            PtyProcess::spawn_default_shell(directory, child_label.to_owned(), dimensions)?;
+        let mut process = PtyProcess::spawn_default_shell(
+            directory,
+            child_label.to_owned(),
+            dimensions,
+            instance_port,
+        )?;
         let io = process
             .take_io()
             .context("taking persistent shell byte streams")?;
@@ -395,8 +400,13 @@ mod tests {
     #[test]
     fn detached_attachment_fails_while_its_shell_runs_and_ends_with_the_shell() {
         let directory = tempfile::tempdir().unwrap();
-        let shell =
-            ManagedShell::spawn(directory.path(), "test", TerminalDimensions::default()).unwrap();
+        let shell = ManagedShell::spawn(
+            directory.path(),
+            "test",
+            TerminalDimensions::default(),
+            TerminalInstancePort::default(),
+        )
+        .unwrap();
         let (mut replaced, _) = shell.attach().unwrap().take_io().unwrap().into_parts();
         let mut current = shell.attach().unwrap();
         let (mut current_reader, _) = current.take_io().unwrap().into_parts();

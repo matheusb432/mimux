@@ -8,7 +8,11 @@ use mimux_infra::{
     multiplexer::{Multiplexer, MultiplexerAdapter},
     tmux::Tmux,
 };
-use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
+use mimux_local_transport::instance::{self, InstanceSelectionError};
+use mimux_models::{
+    TerminalMultiplexer, TerminalShellLifecycle, connections::ConfiguredServerPort,
+    terminal::TerminalInstancePort,
+};
 
 use crate::cli::MultiplexerKind;
 
@@ -65,6 +69,15 @@ pub struct MultiplexerExecutables {
 }
 
 impl MultiplexerExecutables {
+    /// Drives multiplexers whose new sessions reach the server instance `instance_port` names.
+    #[must_use]
+    pub fn with_instance_port(self, instance_port: TerminalInstancePort) -> Self {
+        Self {
+            tmux: self.tmux.with_instance_port(instance_port),
+            herdr_core: self.herdr_core.with_instance_port(instance_port),
+        }
+    }
+
     /// Reads [`TMUX_BINARY_ENVIRONMENT`] and [`HC_BINARY_ENVIRONMENT`] from this process.
     ///
     /// # Errors
@@ -125,15 +138,22 @@ fn configured_executable(
     Ok(Some(executable))
 }
 
-/// Composes the application terminal port for serve mode.
+/// Composes the application terminal port for serve mode, whose new terminals reach the server
+/// instance `instance_port` names.
 ///
 /// # Examples
 ///
 /// ```
+/// use mimux_models::terminal::TerminalInstancePort;
 /// use mimux_server::mux::{MultiplexerExecutables, compose_terminal};
 ///
 /// let executables = MultiplexerExecutables::from_overrides(None, None).unwrap();
-/// let terminal = compose_terminal(None, &executables, "/home/user".into());
+/// let terminal = compose_terminal(
+///     None,
+///     &executables,
+///     "/home/user".into(),
+///     TerminalInstancePort::default(),
+/// );
 /// assert_eq!(std::sync::Arc::strong_count(&terminal), 1);
 /// ```
 #[must_use]
@@ -141,16 +161,50 @@ pub fn compose_terminal(
     lifecycle: Option<TerminalShellLifecycle>,
     executables: &MultiplexerExecutables,
     home: PathBuf,
+    instance_port: TerminalInstancePort,
 ) -> Arc<dyn TerminalClient> {
     match lifecycle {
-        Some(TerminalShellLifecycle::Multiplexer(multiplexer)) => {
-            compose_driver(multiplexer, executables, home)
-        }
-        Some(TerminalShellLifecycle::Shell) => {
-            Arc::new(mimux_infra::shell::LocalShellTerminalClient::default())
-        }
+        Some(TerminalShellLifecycle::Multiplexer(multiplexer)) => compose_driver(
+            multiplexer,
+            &executables.clone().with_instance_port(instance_port),
+            home,
+        ),
+        Some(TerminalShellLifecycle::Shell) => Arc::new(
+            mimux_infra::shell::LocalShellTerminalClient::default()
+                .with_instance_port(instance_port),
+        ),
         None => Arc::new(mimux_infra::hermetic::NullTerminalClient),
     }
+}
+
+/// The `MIMUX_PORT` the terminals of the server listening on `bound_port` take: none when the
+/// clients in them reach that port without it, through `server.port` in the configuration this
+/// process reads or else the default port.
+///
+/// An unreadable configuration names no port, so the terminals take the server's.
+#[must_use]
+pub fn terminal_instance_port(bound_port: u16) -> TerminalInstancePort {
+    let Ok(server_port) = ConfiguredServerPort::try_new(bound_port) else {
+        return TerminalInstancePort::default();
+    };
+    let client_default_port = configured_client_default_port()
+        .inspect_err(|error| {
+            tracing::warn!(
+                %error,
+                "new terminals reach this server through MIMUX_PORT: the clients' default port is unknown"
+            );
+        })
+        .ok();
+    TerminalInstancePort::new(server_port, client_default_port)
+}
+
+/// The port a client resolves without `--port` or `MIMUX_PORT`.
+fn configured_client_default_port() -> Result<ConfiguredServerPort, InstanceSelectionError> {
+    let path = instance::configuration_path()?;
+    Ok(
+        instance::configured_port(&instance::read_configuration(&path)?, &path)?
+            .unwrap_or(ConfiguredServerPort::DEFAULT),
+    )
 }
 
 /// Composes the selected interactive and operational multiplexer adapter.
