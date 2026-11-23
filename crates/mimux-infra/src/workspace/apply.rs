@@ -974,9 +974,10 @@ async fn put_project(
              appearance_icon, appearance_color_override, created_at, paused_at, \
              viewable_extensions, file_ignore_mode, upload_directory_kind, upload_directory, \
              push_notifications_enabled, terminal_tab_title, quick_read_mode, terminal_layout_id, \
-             git_remote, affiliation, include_in_full_export, paused_by, unmanaged_at) \
+             git_remote, affiliation, include_in_full_export, paused_by, unmanaged_at, \
+             build_delivery) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-             ?18, ?19, ?20, ?21, ?22) \
+             ?18, ?19, ?20, ?21, ?22, ?23) \
          ON CONFLICT (project_id) DO UPDATE SET \
              display_name = excluded.display_name, directory = excluded.directory, \
              mux_session_name = excluded.mux_session_name, color = excluded.color, \
@@ -993,7 +994,8 @@ async fn put_project(
              terminal_layout_id = excluded.terminal_layout_id, \
              git_remote = excluded.git_remote, affiliation = excluded.affiliation, \
              include_in_full_export = excluded.include_in_full_export, \
-             paused_by = excluded.paused_by, unmanaged_at = excluded.unmanaged_at",
+             paused_by = excluded.paused_by, unmanaged_at = excluded.unmanaged_at, \
+             build_delivery = excluded.build_delivery",
     )
     .bind(id.as_ref())
     .bind(&project.display_name)
@@ -1017,6 +1019,7 @@ async fn put_project(
     .bind(project.include_in_full_export)
     .bind(project.paused_by.as_deref())
     .bind(project.unmanaged_at.as_deref())
+    .bind(&project.build_delivery)
     .execute(&mut *connection)
     .await?;
     sqlx::query("DELETE FROM project_group WHERE project_id = ?1")

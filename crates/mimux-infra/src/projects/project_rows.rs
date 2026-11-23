@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use anyhow::Context as _;
 use mimux_models::{
-    Project, ProjectAffiliation, ProjectAppearance, ProjectColor, ProjectGitRemote, ProjectGroups,
+    Project, ProjectAffiliation, ProjectAppearance, ProjectBuildDelivery, ProjectColor, ProjectGitRemote, ProjectGroups,
     ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
     ProjectPushNotifications, ProjectQuickReadMode,
     project::{
@@ -35,6 +35,7 @@ struct ProjectRow {
     git_remote: Option<String>,
     affiliation: String,
     include_in_full_export: bool,
+    build_delivery: String,
     paused_by: Option<String>,
     unmanaged: bool,
 }
@@ -79,6 +80,7 @@ pub(super) async fn load_projects(
             git_remote,
             affiliation AS "affiliation!",
             include_in_full_export AS "include_in_full_export!: bool",
+            build_delivery AS "build_delivery!",
             paused_by,
             unmanaged_at IS NOT NULL AS "unmanaged!: bool"
         FROM project
@@ -145,6 +147,10 @@ fn decode_project(row: ProjectRow, groups: Vec<String>) -> anyhow::Result<Projec
     )
     .with_groups(ProjectGroups::try_new(groups).context("validating stored project groups")?)
     .with_include_in_full_export(row.include_in_full_export)
+    .with_build_delivery(
+        ProjectBuildDelivery::try_from(row.build_delivery.as_str())
+            .context("validating stored project build delivery")?,
+    )
     .with_terminal_layout(decode_terminal_layout(row.terminal_layout_id)?)
     .with_viewable_extensions(viewable_extensions)
     .with_quick_read_mode(

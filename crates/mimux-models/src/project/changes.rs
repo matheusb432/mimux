@@ -1,7 +1,7 @@
 use super::{
     ProjectColor, ProjectFileIgnoreMode, ProjectMuxSessionName, ProjectName, ProjectPath,
     ProjectPushNotifications, ViewableFileExtensions,
-    catalogue::{ProjectAffiliation, ProjectGitRemote, ProjectGroups},
+    catalogue::{ProjectAffiliation, ProjectBuildDelivery, ProjectGitRemote, ProjectGroups},
     quick_read::ProjectQuickReadMode,
     upload_directory::ProjectUploadDirectory,
 };
@@ -25,6 +25,7 @@ pub struct ProjectChanges {
     /// Replaces the project's groups as a whole.
     pub groups: SetField<ProjectGroups>,
     pub include_in_full_export: SetField<bool>,
+    pub build_delivery: SetField<ProjectBuildDelivery>,
 }
 
 impl ProjectChanges {
@@ -44,6 +45,7 @@ impl ProjectChanges {
             && self.affiliation.is_unchanged()
             && self.groups.is_unchanged()
             && self.include_in_full_export.is_unchanged()
+            && self.build_delivery.is_unchanged()
     }
 }
 

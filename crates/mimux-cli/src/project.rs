@@ -571,6 +571,7 @@ fn project_json(project: &Project) -> Value {
         "affiliation": project.affiliation().as_str(),
         "groups": project.groups().to_strings(),
         "include_in_full_export": project.include_in_full_export(),
+        "build_delivery": project.build_delivery().as_str(),
         "appearance": {
             "icon": project.appearance().icon().as_str(),
             "color": project.appearance().color().to_string(),

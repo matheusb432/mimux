@@ -54,6 +54,7 @@ impl TestDatabase {
                         affiliation: project.affiliation(),
                         groups: project.groups().clone(),
                         include_in_full_export: project.include_in_full_export(),
+                        build_delivery: project.build_delivery(),
                     },
                 },
                 &self.db,

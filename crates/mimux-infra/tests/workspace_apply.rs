@@ -212,6 +212,7 @@ fn project_value(name: &str, paused: bool) -> ProjectValue {
         affiliation: "personal".to_owned(),
         groups: Vec::new(),
         include_in_full_export: true,
+        build_delivery: "on".to_owned(),
         paused_by: paused.then(|| "id".to_owned()),
         unmanaged_at: None,
     }

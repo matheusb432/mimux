@@ -794,6 +794,7 @@ mod tests {
                 affiliation: "personal".to_owned(),
                 groups: Vec::new(),
                 include_in_full_export: true,
+                build_delivery: "on".to_owned(),
                 paused_by: None,
                 unmanaged_at: None,
             })),

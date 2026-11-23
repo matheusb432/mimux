@@ -474,6 +474,7 @@ pub struct ProjectValue {
     /// The project's groups in name order.
     pub groups: Vec<String>,
     pub include_in_full_export: bool,
+    pub build_delivery: String,
     pub paused_by: Option<String>,
     pub unmanaged_at: Option<String>,
 }

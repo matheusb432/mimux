@@ -6,7 +6,7 @@ use mimux_application::projects::{
     set_project_appearance::SetProjectAppearance,
 };
 use mimux_models::{
-    NewProject, PatchField, Project, ProjectAffiliation, ProjectChanges, ProjectFileIgnoreMode,
+    NewProject, PatchField, Project, ProjectAffiliation, ProjectBuildDelivery, ProjectChanges, ProjectFileIgnoreMode,
     ProjectGitRemote, ProjectId, ProjectStatus, project::upload_directory::ProjectUploadDirectory,
 };
 
@@ -99,6 +99,7 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
         let push_notifications_enabled = Option::<bool>::from(project.push_notifications);
         let git_remote = project.git_remote.as_ref().map(ProjectGitRemote::as_str);
         let affiliation = project.affiliation.as_str();
+        let build_delivery = project.build_delivery.as_str();
         let result = sqlx::query!(
             r#"
         INSERT INTO project (
@@ -116,9 +117,10 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
             quick_read_mode,
             git_remote,
             affiliation,
-            include_in_full_export
+            include_in_full_export,
+            build_delivery
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
         "#,
             project.id.as_ref(),
             project.display_name.as_ref(),
@@ -135,6 +137,7 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
             git_remote,
             affiliation,
             project.include_in_full_export,
+            build_delivery,
         )
         .execute(&mut *connection)
         .await;
@@ -175,7 +178,8 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
             quick_read_mode = CASE WHEN ?21 THEN ?22 ELSE quick_read_mode END,
             git_remote = CASE WHEN ?23 THEN ?24 ELSE git_remote END,
             affiliation = CASE WHEN ?25 THEN ?26 ELSE affiliation END,
-            include_in_full_export = CASE WHEN ?27 THEN ?28 ELSE include_in_full_export END
+            include_in_full_export = CASE WHEN ?27 THEN ?28 ELSE include_in_full_export END,
+            build_delivery = CASE WHEN ?29 THEN ?30 ELSE build_delivery END
         WHERE project_id = ?1
         "#,
             id.as_ref(),
@@ -206,6 +210,8 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
             columns.affiliation,
             columns.include_in_full_export.is_some(),
             columns.include_in_full_export,
+            columns.build_delivery.is_some(),
+            columns.build_delivery,
         )
         .execute(&mut *connection)
         .await;
@@ -321,6 +327,7 @@ struct ColumnUpdates<'a> {
     git_remote: PatchField<&'a str>,
     affiliation: Option<&'static str>,
     include_in_full_export: Option<bool>,
+    build_delivery: Option<&'static str>,
 }
 
 impl<'a> ColumnUpdates<'a> {
@@ -384,6 +391,10 @@ impl<'a> ColumnUpdates<'a> {
                 .map(ProjectAffiliation::as_str)
                 .into_option(),
             include_in_full_export: changes.include_in_full_export.into_option(),
+            build_delivery: changes
+                .build_delivery
+                .map(ProjectBuildDelivery::as_str)
+                .into_option(),
         })
     }
 }

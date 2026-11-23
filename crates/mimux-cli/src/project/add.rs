@@ -3,7 +3,7 @@ use std::str::FromStr;
 use clap::Args;
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
-    NewProject, ProfileId, ProjectAffiliation, ProjectColor, ProjectFileIgnoreMode,
+    NewProject, ProfileId, ProjectAffiliation, ProjectBuildDelivery, ProjectColor, ProjectFileIgnoreMode,
     ProjectGitRemote, ProjectGroups, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
     ProjectPushNotifications, ProjectStatus, ViewableFileExtensions,
     project::{
@@ -24,11 +24,11 @@ use crate::{error::Error, output::Outcome, rpc};
 
 Optional fields: color, viewable_extensions, quick_read_mode, file_ignore_mode, upload_directory,
 push_notifications, terminal_layout, git_remote, affiliation ("personal" or "work"), groups,
-include_in_full_export, profile_id.
+include_in_full_export, build_delivery ("on" or "off"), profile_id.
 
 Defaults: md extensions, gitignore filtering, .mimux/uploaded uploads,
 device push setting, user terminal layout, no git remote, personal, no groups,
-included in full exports, and no profile membership."#)]
+included in full exports, build delivery on, and no profile membership."#)]
 pub(crate) struct Arguments {
     /// Emit the project ID and active state as JSON.
     #[arg(long)]
@@ -76,6 +76,7 @@ struct ProjectAddJson {
     affiliation: Option<String>,
     groups: Option<Vec<String>>,
     include_in_full_export: Option<bool>,
+    build_delivery: Option<String>,
     profile_id: Option<i64>,
 }
 
@@ -158,6 +159,10 @@ impl TryFrom<ProjectAddJson> for ProjectAddPayload {
         }
         if let Some(include) = json.include_in_full_export {
             project.include_in_full_export = include;
+        }
+        if let Some(delivery) = json.build_delivery {
+            project.build_delivery = ProjectBuildDelivery::try_from(delivery.as_str())
+                .map_err(|error| format!("invalid build_delivery: {error}"))?;
         }
         let profile_id = json
             .profile_id

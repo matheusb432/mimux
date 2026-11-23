@@ -105,6 +105,7 @@ fn project_catalogue_commands_set_groups_management_and_print_fields() -> TestRe
         "affiliation": "work",
         "groups": ["rust", "apps", "rust"],
         "include_in_full_export": false,
+        "build_delivery": "off",
     })
     .to_string();
     let added = fixture.project_command(server.port, &["add", &payload])?;
@@ -122,6 +123,7 @@ fn project_catalogue_commands_set_groups_management_and_print_fields() -> TestRe
     let project: serde_json::Value = serde_json::from_slice(&got.stdout)?;
     assert_eq!(project["groups"], serde_json::json!(["apps", "rust"]));
     assert_eq!(project["include_in_full_export"], false);
+    assert_eq!(project["build_delivery"], "off");
     assert_eq!(project["paused_by"], serde_json::Value::Null);
 
     let grouped = fixture.project_command(server.port, &["groups", "MUX", "games"])?;
@@ -131,7 +133,7 @@ fn project_catalogue_commands_set_groups_management_and_print_fields() -> TestRe
         &[
             "edit",
             "MUX",
-            r#"{"git_remote":null,"affiliation":"personal"}"#,
+            r#"{"git_remote":null,"affiliation":"personal","build_delivery":"on"}"#,
         ],
     )?;
     assert!(edited.status.success(), "{}", stderr(&edited));
@@ -140,6 +142,7 @@ fn project_catalogue_commands_set_groups_management_and_print_fields() -> TestRe
     assert_eq!(project["groups"], serde_json::json!(["games"]));
     assert_eq!(project["git_remote"], serde_json::Value::Null);
     assert_eq!(project["affiliation"], "personal");
+    assert_eq!(project["build_delivery"], "on");
 
     let listed = fixture.project_command(server.port, &["ls"])?;
     assert!(listed.status.success(), "{}", stderr(&listed));

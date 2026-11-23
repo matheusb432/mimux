@@ -466,8 +466,8 @@ async fn project(
              project.file_ignore_mode, project.upload_directory_kind, project.upload_directory, \
              project.push_notifications_enabled, project.terminal_tab_title, \
              project.quick_read_mode, layout.shared_id AS layout, project.git_remote, \
-             project.affiliation, project.include_in_full_export, project.paused_by, \
-             project.unmanaged_at \
+             project.affiliation, project.include_in_full_export, project.build_delivery, \
+             project.paused_by, project.unmanaged_at \
          FROM project \
          LEFT JOIN terminal_layout AS layout \
            ON layout.terminal_layout_id = project.terminal_layout_id \
@@ -508,6 +508,7 @@ async fn project(
         affiliation: row.try_get("affiliation")?,
         groups,
         include_in_full_export: row.try_get("include_in_full_export")?,
+        build_delivery: row.try_get("build_delivery")?,
         paused_by: row.try_get("paused_by")?,
         unmanaged_at: row.try_get("unmanaged_at")?,
     }))

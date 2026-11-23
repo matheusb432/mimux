@@ -3,7 +3,7 @@
 //! shares, never by a database's row numbers.
 
 use mimux_models::{
-    MachineName, ProjectId, SessionName, TerminalBuiltInAction,
+    MachineName, ProjectBuildDelivery, ProjectId, SessionName, TerminalBuiltInAction,
     terminal_controls::TerminalControlWidget,
     workspace::{
         CmdPaletteMenuEntryValue, CmdPaletteMenuNodeValue, CmdPaletteMenuValue, PairedDeviceValue,
@@ -556,6 +556,7 @@ fn encode_project(project: &ProjectValue) -> pb::WorkspaceProject {
         affiliation: project.affiliation.clone(),
         groups: project.groups.clone(),
         include_in_full_export: project.include_in_full_export,
+        build_delivery: Some(project.build_delivery.clone()),
         paused_by: project.paused_by.clone(),
         unmanaged_at: project.unmanaged_at.clone(),
     }
@@ -792,6 +793,9 @@ fn decode_project(project: pb::WorkspaceProject) -> Result<ProjectValue, DecodeM
         affiliation: project.affiliation,
         groups: project.groups,
         include_in_full_export: project.include_in_full_export,
+        build_delivery: project
+            .build_delivery
+            .unwrap_or_else(|| ProjectBuildDelivery::On.as_str().to_owned()),
         paused_by: project.paused_by,
         unmanaged_at: project.unmanaged_at,
     })
@@ -1071,6 +1075,26 @@ mod tests {
             records
         );
         assert_eq!(page.records()[0].name.kind.as_str(), "core.terminal_action");
+    }
+
+    #[test]
+    fn a_project_record_from_a_box_that_predates_build_delivery_delivers_builds() {
+        let older = pb::WorkspaceProject {
+            display_name: "Mimux".to_owned(),
+            build_delivery: None,
+            ..pb::WorkspaceProject::default()
+        };
+
+        let decoded = decode_workspace_record_value(
+            WorkspaceRecordKind::Project,
+            &EncodedRecordValue::new(older.encode_to_vec()),
+        )
+        .unwrap();
+
+        let WorkspaceRecordValue::Project(project) = decoded else {
+            panic!("decoded {decoded:?}");
+        };
+        assert_eq!(project.build_delivery, "on");
     }
 
     #[test]

@@ -17,7 +17,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use catalogue::{ProjectAffiliation, ProjectGitRemote, ProjectGroups, ProjectPauseSelector};
+use catalogue::{
+    ProjectAffiliation, ProjectBuildDelivery, ProjectGitRemote, ProjectGroups,
+    ProjectPauseSelector,
+};
 use quick_read::ProjectQuickReadMode;
 use thiserror::Error;
 use upload_directory::ProjectUploadDirectory;
@@ -757,6 +760,7 @@ pub struct Project {
     affiliation: ProjectAffiliation,
     groups: ProjectGroups,
     include_in_full_export: bool,
+    build_delivery: ProjectBuildDelivery,
     status: ProjectStatus,
 }
 
@@ -813,6 +817,7 @@ impl Project {
             affiliation: ProjectAffiliation::default(),
             groups: ProjectGroups::default(),
             include_in_full_export: true,
+            build_delivery: ProjectBuildDelivery::default(),
             status,
         }
     }
@@ -842,6 +847,12 @@ impl Project {
     }
 
     #[must_use]
+    pub const fn with_build_delivery(mut self, build_delivery: ProjectBuildDelivery) -> Self {
+        self.build_delivery = build_delivery;
+        self
+    }
+
+    #[must_use]
     pub const fn git_remote(&self) -> Option<&ProjectGitRemote> {
         self.git_remote.as_ref()
     }
@@ -860,6 +871,11 @@ impl Project {
     #[must_use]
     pub const fn include_in_full_export(&self) -> bool {
         self.include_in_full_export
+    }
+
+    #[must_use]
+    pub const fn build_delivery(&self) -> ProjectBuildDelivery {
+        self.build_delivery
     }
 
     #[must_use]

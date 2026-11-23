@@ -1,7 +1,7 @@
 use super::{
     ProjectColor, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName, ProjectName,
     ProjectPath, ProjectPushNotifications, ViewableFileExtensions,
-    catalogue::{ProjectAffiliation, ProjectGitRemote, ProjectGroups},
+    catalogue::{ProjectAffiliation, ProjectBuildDelivery, ProjectGitRemote, ProjectGroups},
     quick_read::ProjectQuickReadMode,
     upload_directory::ProjectUploadDirectory,
 };
@@ -29,6 +29,7 @@ pub struct NewProject {
     pub affiliation: ProjectAffiliation,
     pub groups: ProjectGroups,
     pub include_in_full_export: bool,
+    pub build_delivery: ProjectBuildDelivery,
 }
 
 impl NewProject {
@@ -56,6 +57,7 @@ impl NewProject {
             affiliation: ProjectAffiliation::default(),
             groups: ProjectGroups::default(),
             include_in_full_export: true,
+            build_delivery: ProjectBuildDelivery::default(),
         }
     }
 }

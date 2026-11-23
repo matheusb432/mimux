@@ -227,7 +227,8 @@ CHECK (quick_read_mode IN ('all', 'include', 'exclude', 'disabled')), paused_by 
     CHECK (git_remote IS NULL OR (git_remote = trim(git_remote) AND length(git_remote) > 0)), affiliation TEXT NOT NULL DEFAULT 'personal'
     CHECK (affiliation IN ('personal', 'work')), include_in_full_export INTEGER NOT NULL DEFAULT 1
     CHECK (include_in_full_export IN (0, 1)), unmanaged_at TEXT
-    CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', unmanaged_at) IS unmanaged_at)) STRICT;
+    CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', unmanaged_at) IS unmanaged_at), build_delivery TEXT NOT NULL DEFAULT 'on'
+    CHECK (build_delivery IN ('on', 'off'))) STRICT;
 
 CREATE TABLE project_group (
     project_id TEXT NOT NULL

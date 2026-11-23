@@ -49,6 +49,50 @@ pub struct ProjectAffiliationError {
     value: String,
 }
 
+/// Whether `mimux project deliver` sends this box's build of the project to the other boxes.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ProjectBuildDelivery {
+    #[default]
+    On,
+    Off,
+}
+
+impl ProjectBuildDelivery {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+impl TryFrom<&str> for ProjectBuildDelivery {
+    type Error = ProjectBuildDeliveryError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "on" => Ok(Self::On),
+            "off" => Ok(Self::Off),
+            _ => Err(ProjectBuildDeliveryError {
+                value: value.to_owned(),
+            }),
+        }
+    }
+}
+
+impl fmt::Display for ProjectBuildDelivery {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+#[error("invalid project build delivery: {value}; expected on or off")]
+pub struct ProjectBuildDeliveryError {
+    value: String,
+}
+
 /// How a paused project was selected: by its ID, which only a resume by ID ends, or by its
 /// affiliation, which a resume by affiliation ends too.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

@@ -67,7 +67,8 @@ pub use project::{
     VIEWABLE_FILE_EXTENSIONS_MAX, ViewableFileExtension, ViewableFileExtensionError,
     ViewableFileExtensions, ViewableFileExtensionsError,
     catalogue::{
-        PROJECT_GROUPS_MAX, ProjectAffiliation, ProjectAffiliationError, ProjectGitRemote,
+        PROJECT_GROUPS_MAX, ProjectAffiliation, ProjectAffiliationError, ProjectBuildDelivery,
+        ProjectBuildDeliveryError, ProjectGitRemote,
         ProjectGitRemoteError, ProjectGroupName, ProjectGroupNameError, ProjectGroups,
         ProjectGroupsError, ProjectPauseSelector, ProjectPauseSelectorError,
     },

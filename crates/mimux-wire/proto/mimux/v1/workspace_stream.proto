@@ -205,6 +205,8 @@ message WorkspaceProject {
   bool include_in_full_export = 20;
   optional string paused_by = 21;
   optional string unmanaged_at = 22;
+  // "on" or "off"; absent, as from a box that predates the setting, is "on".
+  optional string build_delivery = 23;
 }
 
 message WorkspaceProjectTab {

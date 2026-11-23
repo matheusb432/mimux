@@ -1,7 +1,7 @@
 use clap::{Args, ValueEnum};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
-    ProjectAffiliation, ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon,
+    ProjectAffiliation, ProjectBuildDelivery, ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon,
     ProjectId, ProjectPushNotifications,
     project::{
         quick_read::ProjectQuickReadMode,
@@ -25,7 +25,7 @@ use crate::{
 
 Omitted fields retain their value. color:null clears the override and git_remote:null the
 remote; groups replaces every group, and [] clears them; affiliation is "personal" or "work";
-include_in_full_export is true or false;
+include_in_full_export is true or false; build_delivery is "on" or "off";
 terminal_layout:{"terminal_layout_id":null} follows the user default.
 Directory or session renames require explicit --acknowledge values."#)]
 pub(crate) struct Arguments {
@@ -65,6 +65,7 @@ pub(crate) struct ChangesJson {
     affiliation: Field<String>,
     groups: Field<Vec<String>>,
     include_in_full_export: Field<bool>,
+    build_delivery: Field<String>,
 }
 
 impl DecodeJson for pb::ProjectChanges {
@@ -91,6 +92,15 @@ impl DecodeJson for pb::ProjectChanges {
                 .set("groups")?
                 .map(|groups| pb::ProjectGroups { groups }),
             include_in_full_export: input.include_in_full_export.set("include_in_full_export")?,
+            build_delivery: input
+                .build_delivery
+                .set("build_delivery")?
+                .map(|delivery| {
+                    ProjectBuildDelivery::try_from(delivery.as_str())
+                        .map(|delivery| i32::from(pb::ProjectBuildDelivery::from(delivery)))
+                        .map_err(|error| error.to_string())
+                })
+                .transpose()?,
             viewable_extensions: input
                 .viewable_extensions
                 .set("viewable_extensions")?

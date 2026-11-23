@@ -20,7 +20,7 @@ use mimux_models::{
     CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuPlacementOption,
     CmdPaletteMenuTarget, FileIconTheme, HostSession, NewProject, PatchField, Profile,
     ProfileFileFilter, ProfileId, ProfileName, ProfileTerminalTab, ProfileTerminalTabs, Project,
-    ProjectAffiliation, ProjectAppearance, ProjectChanges, ProjectColor, ProjectFileIgnoreMode,
+    ProjectAffiliation, ProjectAppearance, ProjectBuildDelivery, ProjectChanges, ProjectColor, ProjectFileIgnoreMode,
     ProjectGitRemote, ProjectGroups, ProjectIcon, ProjectId, ProjectMoveDirection,
     ProjectMuxSessionName, ProjectName, ProjectPath, ProjectPauseSelector,
     ProjectPushNotifications, ProjectQuickReadMode, ProjectStatus, ProjectUpdateWarning,
@@ -125,6 +125,7 @@ impl From<&Project> for pb::Project {
             affiliation: i32::from(pb::ProjectAffiliation::from(project.affiliation())),
             groups: project.groups().to_strings(),
             include_in_full_export: project.include_in_full_export(),
+            build_delivery: i32::from(pb::ProjectBuildDelivery::from(project.build_delivery())),
             appearance: Some(project.appearance().into()),
             viewable_extensions: project
                 .viewable_extensions()
@@ -183,6 +184,10 @@ impl TryFrom<pb::Project> for Project {
         })
         .with_groups(decode_groups(project.groups, "project.groups")?)
         .with_include_in_full_export(project.include_in_full_export)
+        .with_build_delivery(match project.build_delivery {
+            0 => ProjectBuildDelivery::On,
+            value => decode_project_build_delivery(value, "project.build_delivery")?,
+        })
         .with_terminal_layout(
             project
                 .terminal_layout
@@ -233,6 +238,9 @@ impl From<&NewProject> for pb::NewProject {
             affiliation: Some(i32::from(pb::ProjectAffiliation::from(project.affiliation))),
             groups: project.groups.to_strings(),
             include_in_full_export: Some(project.include_in_full_export),
+            build_delivery: Some(i32::from(pb::ProjectBuildDelivery::from(
+                project.build_delivery,
+            ))),
         }
     }
 }
@@ -283,6 +291,11 @@ impl TryFrom<pb::NewProject> for NewProject {
                 .unwrap_or_default(),
             groups: decode_groups(project.groups, "project.groups")?,
             include_in_full_export: project.include_in_full_export.unwrap_or(true),
+            build_delivery: project
+                .build_delivery
+                .map(|value| decode_project_build_delivery(value, "project.build_delivery"))
+                .transpose()?
+                .unwrap_or_default(),
         })
     }
 }
@@ -348,6 +361,10 @@ impl From<&ProjectChanges> for pb::ProjectChanges {
                 })
                 .into_option(),
             include_in_full_export: changes.include_in_full_export.into_option(),
+            build_delivery: changes
+                .build_delivery
+                .map(|delivery| i32::from(pb::ProjectBuildDelivery::from(delivery)))
+                .into_option(),
         }
     }
 }
@@ -413,6 +430,11 @@ impl TryFrom<pb::ProjectChanges> for ProjectChanges {
                 ProjectGroups::try_new(groups.groups).ok()
             })?,
             include_in_full_export: changes.include_in_full_export.into(),
+            build_delivery: changes
+                .build_delivery
+                .map(|value| decode_project_build_delivery(value, "build_delivery"))
+                .transpose()?
+                .into(),
         })
     }
 }
@@ -434,6 +456,28 @@ pub fn decode_project_affiliation(
         Ok(pb::ProjectAffiliation::Personal) => Ok(ProjectAffiliation::Personal),
         Ok(pb::ProjectAffiliation::Work) => Ok(ProjectAffiliation::Work),
         Ok(pb::ProjectAffiliation::Unspecified) | Err(_) => {
+            Err(DecodeModelError::UnknownEnum(field))
+        }
+    }
+}
+
+impl From<ProjectBuildDelivery> for pb::ProjectBuildDelivery {
+    fn from(delivery: ProjectBuildDelivery) -> Self {
+        match delivery {
+            ProjectBuildDelivery::On => Self::On,
+            ProjectBuildDelivery::Off => Self::Off,
+        }
+    }
+}
+
+pub fn decode_project_build_delivery(
+    value: i32,
+    field: &'static str,
+) -> Result<ProjectBuildDelivery, DecodeModelError> {
+    match pb::ProjectBuildDelivery::try_from(value) {
+        Ok(pb::ProjectBuildDelivery::On) => Ok(ProjectBuildDelivery::On),
+        Ok(pb::ProjectBuildDelivery::Off) => Ok(ProjectBuildDelivery::Off),
+        Ok(pb::ProjectBuildDelivery::Unspecified) | Err(_) => {
             Err(DecodeModelError::UnknownEnum(field))
         }
     }
@@ -1703,7 +1747,8 @@ mod tests {
         ))
         .with_affiliation(ProjectAffiliation::Work)
         .with_groups(ProjectGroups::try_new(vec!["rust".to_owned()]).unwrap())
-        .with_include_in_full_export(false);
+        .with_include_in_full_export(false)
+        .with_build_delivery(ProjectBuildDelivery::Off);
 
         for status in [
             ProjectStatus::Active,
@@ -1729,14 +1774,15 @@ mod tests {
             .with_git_remote(project.git_remote().cloned())
             .with_affiliation(project.affiliation())
             .with_groups(project.groups().clone())
-            .with_include_in_full_export(project.include_in_full_export());
+            .with_include_in_full_export(project.include_in_full_export())
+            .with_build_delivery(project.build_delivery());
             let decoded = Project::try_from(pb::Project::from(&project)).unwrap();
             assert_eq!(decoded, project);
         }
     }
 
     #[test]
-    fn a_project_from_an_older_server_is_personal_and_paused_by_its_id() {
+    fn a_project_from_an_older_server_is_personal_delivers_builds_and_is_paused_by_its_id() {
         let project = Project::new(
             ProjectId::try_new("MUX".to_owned()).unwrap(),
             ProjectName::try_new("mimux".to_owned()).unwrap(),
@@ -1744,14 +1790,17 @@ mod tests {
             ProjectPath::try_new("/srv/mimux".into()).unwrap(),
             None,
             ProjectStatus::PAUSED,
-        );
+        )
+        .with_build_delivery(ProjectBuildDelivery::Off);
         let older = pb::Project {
             affiliation: 0,
             paused_by: None,
+            build_delivery: 0,
             ..pb::Project::from(&project)
         };
         let decoded = Project::try_from(older).unwrap();
         assert_eq!(decoded.affiliation(), ProjectAffiliation::Personal);
+        assert_eq!(decoded.build_delivery(), ProjectBuildDelivery::On);
         assert_eq!(decoded.status(), ProjectStatus::PAUSED);
     }
 
@@ -2048,6 +2097,7 @@ mod tests {
                 ProjectGroups::try_new(["rust", "apps"].map(str::to_owned).to_vec()).unwrap(),
             ),
             include_in_full_export: SetField::Set(false),
+            build_delivery: SetField::Set(ProjectBuildDelivery::Off),
         };
         let cleared = ProjectChanges {
             color: PatchField::Clear,
