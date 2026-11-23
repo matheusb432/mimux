@@ -10,19 +10,18 @@ The process roots assemble the program, application interactors own use-case pol
 | `crates/pwf-app` | Installation package and thin executable entrypoints; opt-in `nvim` and `mcp` features enable their children | `pwf-cli`, optional `pwf-nvim` and `pwf-mcp` |
 | `crates/pwf-models` | Shared entities, identifiers, revisions, settings values, and local validation | None |
 | `crates/pwf-wire` | Native operation contracts, protobuf source, generated bindings/descriptors, and mappings | `pwf-models` |
-| `crates/pwf-local-transport` | Platform-local endpoint resolution, private Unix sockets, and per-user Windows named pipes | None |
 | `shared/pwf-marker-sections` | Reusable marked-section parsing and rendering without `pwf` defaults | None |
 | `shared/pwf-text-query` | Reusable word queries with contiguous matches and single-typo tolerance | None |
 | `crates/pwf-application` | Feature interactors, workflow policy, and external capability ports | `pwf-models`, `pwf-wire`, `pwf-marker-sections`, `pwf-search` |
 | `crates/pwf-infra` | Persistence, migrations, exact-byte file transactions, clocks, ranking providers, and session filesystem/Git adapters | `pwf-application`, `pwf-models`, `pwf-wire` |
-| `crates/pwf-client` | Local RPC clients, confirmations, box-local configuration/state, agent-session associations, and project inference | `pwf-local-transport`, `pwf-wire` |
+| `crates/pwf-client` | Local RPC clients, confirmations, box-local configuration/state, agent-session associations, and project inference | `mimux-local-transport`, `pwf-wire` |
 | `crates/pwf-cli` | CLI parsing, requests, interaction, rendering, host-local session effects, inline exec, and exit behavior | `pwf-client`, `pwf-land`, `pwf-models`, `pwf-tui` |
 | `crates/pwf-nvim` | Neovim plugin child process: MessagePack-RPC over stdio, request correlation, project inference, and picker entries | `pwf-client`, `pwf-models` |
 | `crates/pwf-mcp` | Coding-agent child process: MCP tools over stdio with compact text results | `pwf-client`, `pwf-land`, `pwf-models` |
 | `crates/pwf-land` | Task landing on the frontend's host, shared by the CLI and the MCP child: the worktree's Git and landing-command effects and the tasks' close | `pwf-client`, `pwf-models` |
 | `crates/pwf-search` | Pure task text preparation, matching, and bounded ranking | `pwf-text-query` |
 | `crates/pwf-tui` | Ratatui frontends, the task browser and `pwf session`'s dispatcher: keyboard decisions, browsing, drafts, terminal lifecycle, and client operations | `pwf-client`, `pwf-models` |
-| `crates/pwf-server` | The tasks module mimux-server hosts: transport/status mapping, workers, release check, live claims, and in-process calls | `pwf-application`, `pwf-infra`, `pwf-local-transport`, `pwf-models`, `pwf-wire` |
+| `crates/pwf-server` | The tasks module mimux-server hosts: transport/status mapping, workers, release check, live claims, and in-process calls | `mimux-local-transport`, `pwf-application`, `pwf-infra`, `pwf-models`, `pwf-wire` |
 | `crates/pwf-tests` | Integration tests, process suites, and the test server they run | Any |
 
 `crates/pwf-tests/tests/binary.rs` owns CLI parsing, output, exit, confirmation, and subprocess integration contracts.
@@ -140,7 +139,7 @@ Live claims travel as the module's presence list.
 
 `pwf-client` exposes one method per RPC.
 Most methods use generated values re-exported under `pwf_client::pb`; semantic task and DAG retrieval decode their responses through `pwf-wire` and return validated native values.
-The client reads the box-local `client.toml` described in [`settings.md`](settings.md), resolves its endpoint from `PWF_RUNTIME_DIR`, then the configured `socket_path`, then the platform default, applies message and deadline limits, sends the client release version and any configured box name with each product request, and delegates to generated Tonic clients.
+The client reads the box-local `client.toml` described in [`settings.md`](settings.md), resolves its endpoint from `MIMUX_RUNTIME_DIR`, then the configured `socket_path`, then the platform default, applies message and deadline limits, sends the client release version and any configured box name with each product request, and delegates to generated Tonic clients.
 A configured socket, such as a forward of another box's server socket, must sit in a directory owned by the current user with mode 0700.
 Boxes normally run their own servers, which replicate as [`replication.md`](replication.md) describes.
 `pwf server` lifecycle checks use the resident endpoint and ignore `socket_path`.
@@ -166,7 +165,7 @@ Do not add server-owned confirmation tickets.
 `pwf-server::task_changes` owns the live-feed hub, the per-stream replay and catch-up loop, and its shutdown.
 
 `pwf-cli` consumes generated messages through `pwf-client::pb` and decoded task and DAG values through the client methods.
-It must not depend directly on `pwf-wire`, `pwf-local-transport`, `pwf-application`, `pwf-infra`, SQLx, or platform persistence discovery; the Cargo-metadata architecture gate enforces these boundaries.
+It must not depend directly on `pwf-wire`, `mimux-local-transport`, `pwf-application`, `pwf-infra`, SQLx, or platform persistence discovery; the Cargo-metadata architecture gate enforces these boundaries.
 `pwf-nvim` follows the same frontend boundary; [`nvim.md`](nvim.md) defines its plugin protocol.
 `pwf-land` follows it too: it runs where the worktree is, in the CLI or the MCP child, and reaches the server only to read the tasks and project and to close the tasks; [`task.md`](task.md#landing) owns its behavior.
 
@@ -197,16 +196,15 @@ External editors do not participate in this mutex, so infrastructure rechecks ev
 
 ## Local transport and installation
 
-The tasks module accepts only Unix domain sockets under `cfg(unix)` or Windows named pipes under `cfg(windows)`.
-`pwf-local-transport` owns both platform implementations and their common endpoint/listener API.
-Unix uses a deterministic `pwf.sock` inside a mode-0700 directory and a mode-0600 socket, with ownership checks, bounded stale-socket probing, and identity-guarded cleanup.
+pwf's clients reach the module on [mimux-server's local socket](../backend.md#local-socket), a Unix domain socket under `cfg(unix)` or a Windows named pipe under `cfg(windows)`, which `mimux-local-transport` owns.
+Unix uses a deterministic `mimux.sock` inside a mode-0700 directory and a mode-0600 socket, with ownership checks, bounded stale-socket probing, and identity-guarded cleanup.
 Windows scopes pipe names to the current user's SID, restricts the pipe DACL to that user, rejects remote clients, and reserves the first pipe instance before accepting connections.
-`PWF_RUNTIME_DIR` selects an absolute isolated runtime namespace for both processes.
-Unix defaults to the platform runtime directory, then the user's own logind directory `/run/user/<uid>` when `XDG_RUNTIME_DIR` is unset, then a per-user temporary directory; Windows defaults to a per-user pipe name.
+`MIMUX_RUNTIME_DIR` selects an absolute isolated runtime namespace for the clients and the server.
+Unix defaults to `mimux` in the platform runtime directory, then in the user's own logind directory `/run/user/<uid>` when `XDG_RUNTIME_DIR` is unset, then a per-user temporary directory; Windows defaults to a per-user pipe name.
 Health, reflection, and product services share the OS access boundary.
 Requests, responses, concurrency, deadlines, and shutdown are bounded.
 Before draining, the server publishes `NOT_SERVING`.
-mimux-server hosts the module and owns its installation and lifecycle; [the tasks guide](README.md#hosting) owns the socket it binds.
+mimux-server hosts the module and owns its installation and lifecycle.
 `pwf-app` installs `pwf`, and `pwf-nvim` and `pwf-mcp` with their `nvim` and `mcp` features; mimux's `just update` installs all three.
 `pwf doctor` owns read-only diagnostics, reading the module's own checks through `SettingsService.Diagnose`; the CLI does not open SQLite.
 [CLI diagnostics](cli.md#server-diagnostics) owns report contents and recovery behavior.

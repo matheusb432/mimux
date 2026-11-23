@@ -1,7 +1,7 @@
 use std::{
     io,
     os::windows::ffi::OsStrExt as _,
-    path::{Path, PathBuf},
+    path::Path,
     pin::Pin,
     task::{Context, Poll},
     time::Duration,
@@ -13,47 +13,36 @@ use tokio::{
 };
 use tonic::transport::{Channel, Endpoint, server::Connected};
 
-pub(crate) mod gui_instance;
 mod security;
-
-const DATA_DIRECTORY_ENVIRONMENT_VARIABLE: &str = "GIT_TOOLS_DATA_DIR";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalEndpoint {
-    data_root: PathBuf,
     name: String,
     user_sid: String,
 }
 
 impl LocalEndpoint {
-    pub fn gui_from_environment() -> io::Result<Self> {
-        let data_root = std::env::var_os(DATA_DIRECTORY_ENVIRONMENT_VARIABLE)
-            .map_or_else(default_data_root, |root| Ok(PathBuf::from(root)))?;
-        Self::gui_from_root(data_root)
-    }
-
-    pub fn gui_from_root(root: impl AsRef<Path>) -> io::Result<Self> {
-        let mut endpoint = Self::from_root(root)?;
-        endpoint.name.push_str("-gui");
-        Ok(endpoint)
-    }
-
     pub fn from_environment() -> io::Result<Self> {
-        let data_root = std::env::var_os(DATA_DIRECTORY_ENVIRONMENT_VARIABLE)
-            .map_or_else(default_data_root, |root| Ok(PathBuf::from(root)))?;
-        Self::from_root(data_root)
+        if let Some(root) = std::env::var_os(crate::RUNTIME_DIRECTORY_VARIABLE) {
+            return Self::from_root(Path::new(&root));
+        }
+        let user_sid = security::current_user_sid()?;
+        Ok(Self {
+            name: format!(r"\\.\pipe\mimux-{user_sid}"),
+            user_sid,
+        })
     }
 
-    /// Uses an absolute data root to isolate server instances without creating files.
+    /// Uses an absolute runtime namespace to isolate server instances without creating files.
     pub fn from_root(root: impl AsRef<Path>) -> io::Result<Self> {
-        let data_root = root.as_ref();
-        if !data_root.is_absolute() {
+        let root = root.as_ref();
+        if !root.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "GIT_TOOLS_DATA_DIR must be absolute",
+                "MIMUX_RUNTIME_DIR must be absolute",
             ));
         }
-        let root_bytes = data_root
+        let root_bytes = root
             .as_os_str()
             .encode_wide()
             .flat_map(u16::to_le_bytes)
@@ -61,15 +50,9 @@ impl LocalEndpoint {
         let namespace = blake3::hash(&root_bytes).to_hex();
         let user_sid = security::current_user_sid()?;
         Ok(Self {
-            data_root: data_root.to_path_buf(),
-            name: format!(r"\\.\pipe\gtl-{user_sid}-{:.32}", namespace.as_str()),
+            name: format!(r"\\.\pipe\mimux-{user_sid}-{:.32}", namespace.as_str()),
             user_sid,
         })
-    }
-
-    #[must_use]
-    pub fn data_root(&self) -> &Path {
-        &self.data_root
     }
 
     #[must_use]
@@ -83,7 +66,7 @@ impl LocalEndpoint {
         request_timeout: Duration,
     ) -> Result<Channel, crate::ConnectError> {
         let name = self.name.clone();
-        Ok(Endpoint::from_static("http://gtl.local")
+        let channel = Endpoint::from_static("http://mimux.local")
             .connect_timeout(timeout)
             .timeout(request_timeout)
             .connect_with_connector(tower::service_fn(move |_| {
@@ -94,14 +77,9 @@ impl LocalEndpoint {
                         .map(hyper_util::rt::TokioIo::new)
                 }
             }))
-            .await?)
+            .await?;
+        Ok(channel)
     }
-}
-
-fn default_data_root() -> io::Result<PathBuf> {
-    directories::ProjectDirs::from("", "", "git-tools")
-        .map(|directories| directories.data_dir().to_path_buf())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home data directory unavailable"))
 }
 
 async fn open_pipe(name: &str, timeout: Duration) -> io::Result<NamedPipeClient> {
@@ -120,7 +98,12 @@ async fn open_pipe(name: &str, timeout: Duration) -> io::Result<NamedPipeClient>
         }
     })
     .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "gtl's local pipe stayed busy"))?
+    .map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "mimux-server's local pipe stayed busy",
+        )
+    })?
 }
 
 #[derive(Debug)]
@@ -170,7 +153,6 @@ pub struct PipeConnection(NamedPipeServer);
 
 impl Connected for PipeConnection {
     type ConnectInfo = ();
-
     fn connect_info(&self) {}
 }
 
@@ -192,11 +174,9 @@ impl AsyncWrite for PipeConnection {
     ) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.0).poll_write(context, buffer)
     }
-
     fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.0).poll_flush(context)
     }
-
     fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.0).poll_shutdown(context)
     }
@@ -228,10 +208,10 @@ mod tests {
                 .await
                 .unwrap();
             let mut server = incoming.next().await.unwrap().unwrap();
-            client.write_all(b"gtl").await.unwrap();
+            client.write_all(b"mux").await.unwrap();
             let mut bytes = [0; 3];
             server.read_exact(&mut bytes).await.unwrap();
-            assert_eq!(&bytes, b"gtl");
+            assert_eq!(&bytes, b"mux");
         }
         drop(incoming);
         // Mio releases cancelled overlapped I/O handles when the runtime processes completions.

@@ -29,10 +29,10 @@ impl<S> tower::Layer<S> for ReleaseLayer {
 /// Refuses a pwf request from a client of another release, and marks every answer with this
 /// release, so clients tell an answer from a server that never answered.
 #[derive(Clone)]
-pub(crate) struct ReleaseService<S>(S);
+pub struct ReleaseService<S>(S);
 
 impl<S> ReleaseService<S> {
-    pub(crate) const fn new(service: S) -> Self {
+    pub const fn new(service: S) -> Self {
         Self(service)
     }
 }

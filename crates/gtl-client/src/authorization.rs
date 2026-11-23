@@ -1,5 +1,6 @@
-//! The credential a viewer channel attaches to each request: none on gtl's socket, whose file
-//! permissions authorize it, and a bearer token on mimux-server's authenticated listener.
+//! The credential a viewer channel attaches to each request: none on mimux-server's local socket,
+//! whose file permissions authorize it, and a bearer token on mimux-server's authenticated
+//! listener.
 
 use tonic::{
     Request, Status,

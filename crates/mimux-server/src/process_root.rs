@@ -19,6 +19,9 @@ use crate::{
     state::{AppState, ConfiguredAutostartManager, DynTerminal, StreamState},
 };
 
+/// How long the local socket lets its open requests finish once shutdown starts.
+const LOCAL_SOCKET_SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(2);
+
 /// Parses and runs the `mimux-server` process root.
 ///
 /// # Panics
@@ -397,14 +400,13 @@ async fn serve_connections(
         data_root.as_path(),
         database_path,
         peers,
-        &shutdown,
     )
     .await;
     if let Some(git_module) = &git_module {
         git_module.attach(&state);
     }
     let tasks_module = start_tasks_module(&state, hermetic, data_root.as_path(), &shutdown).await;
-    let (application, grpc_health, lan, security) = compose_connections(
+    let (application, local_application, grpc_health, lan, security) = compose_connections(
         &state,
         database_path,
         listeners.bound_address,
@@ -422,6 +424,7 @@ async fn serve_connections(
     let connections_shutdown = tokio_util::sync::CancellationToken::new();
     let connection_workers =
         spawn_connection_workers(&state, security, listeners.transport, &connections_shutdown);
+    let local_socket = spawn_local_socket(hermetic, data_root, local_application, &shutdown).await;
     report_ready(listeners.bound_address, data_root.as_path(), hermetic);
     let db = state.db.clone();
     let result = serve_until_signal(
@@ -434,11 +437,16 @@ async fn serve_connections(
     .await;
     connections_shutdown.cancel();
     join_workers(connection_workers).await?;
+    if let Some(local_socket) = local_socket {
+        local_socket
+            .await
+            .context("joining mimux-server's local socket")??;
+    }
     if let Some(git_module) = git_module {
-        git_module.stop().await?;
+        git_module.stop().await;
     }
     if let Some(tasks_module) = tasks_module {
-        tasks_module.stop().await?;
+        tasks_module.stop().await;
     }
     lan.shutdown().await;
     db.shutdown().await?;
@@ -446,7 +454,7 @@ async fn serve_connections(
 }
 
 /// Serves until a shutdown signal arrives or serving fails, and cancels `shutdown` either way so
-/// the git module's local listener stops with the application's.
+/// the local socket stops with the loopback listener.
 async fn serve_until_signal(
     state: AppState,
     listener: tokio::net::TcpListener,
@@ -470,7 +478,7 @@ async fn serve_until_signal(
 
 /// Starts the tasks module beside the application, following the joined peers into its fleet,
 /// then versions the records its first start imported; the application serves on without it when
-/// it cannot start, such as while a legacy pwf-server still holds pwf's socket.
+/// it cannot start.
 async fn start_tasks_module(
     state: &AppState,
     hermetic: bool,
@@ -534,7 +542,7 @@ fn git_settings(
 }
 
 /// Starts the git module beside the application; the application serves on without it when it
-/// cannot start, such as while a legacy gtl-server still holds gtl's socket.
+/// cannot start.
 async fn start_git_module(
     state: &AppState,
     hermetic: bool,
@@ -542,7 +550,6 @@ async fn start_git_module(
     application_data_root: &std::path::Path,
     database_path: &std::path::Path,
     peers: gtl_server::GitPeers,
-    shutdown: &tokio_util::sync::CancellationToken,
 ) -> Option<crate::git_module::GitModuleHost> {
     let data_root =
         crate::git_module::GitDataRoot::from_environment(hermetic, application_data_root);
@@ -558,7 +565,6 @@ async fn start_git_module(
             peer_checkouts: std::sync::Arc::new(gtl_server::SshPeerCheckouts::new()),
         },
         crate::git_module::diff_window(hermetic, port),
-        shutdown,
     )
     .await
     .inspect_err(|error| {
@@ -579,6 +585,41 @@ async fn start_git_module(
         );
     }
     Some(host)
+}
+
+/// Binds the local socket and serves `application` on it until `shutdown` is cancelled; the
+/// loopback listener serves on alone when the socket cannot be bound, such as while another
+/// mimux-server holds it.
+async fn spawn_local_socket(
+    hermetic: bool,
+    data_root: &crate::paths::DataRoot,
+    application: axum::Router,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Option<tokio::task::JoinHandle<anyhow::Result<()>>> {
+    let bound = async {
+        let endpoint = crate::local_socket::endpoint(hermetic, data_root.as_path())?;
+        let listener = crate::local_socket::bind(&endpoint).await?;
+        Ok::<_, anyhow::Error>((endpoint, listener))
+    }
+    .await;
+    let (endpoint, listener) = bound
+        .inspect_err(|error| {
+            tracing::error!(
+                error = format!("{error:#}"),
+                "serving without mimux-server's local socket"
+            );
+        })
+        .ok()?;
+    tracing::info!(
+        socket = %endpoint.path().display(),
+        "serving mimux-server's local socket"
+    );
+    Some(tokio::spawn(crate::local_socket::serve(
+        listener,
+        application,
+        shutdown.clone().cancelled_owned(),
+        LOCAL_SOCKET_SHUTDOWN_GRACE_PERIOD,
+    )))
 }
 
 /// Starts what serves the other boxes and clients beside the gRPC listener: workspace replication
@@ -780,6 +821,7 @@ async fn compose_connections(
     modules: ModuleRoutes,
 ) -> anyhow::Result<(
     std::sync::Arc<axum::Router>,
+    axum::Router,
     crate::grpc::GrpcHealth,
     std::sync::Arc<crate::connections::lan::LanRuntime>,
     crate::connections::ConnectionSecurity,
@@ -812,7 +854,7 @@ async fn compose_connections(
             state.local_machine.clone(),
         )
         .await;
-    let (grpc_router, grpc_health) = grpc_api.into_parts();
+    let (grpc_router, local_application, grpc_health) = grpc_api.into_parts();
     let protect =
         axum::middleware::from_fn_with_state(security.clone(), crate::connections::protect);
     // Outside `protect`, so the requests it rejects count too; `identify_traffic`, inside it,
@@ -836,7 +878,7 @@ async fn compose_connections(
         );
     let application = std::sync::Arc::new(application);
     lan.initialize(&application).await?;
-    Ok((application, grpc_health, lan, security))
+    Ok((application, local_application, grpc_health, lan, security))
 }
 
 /// The activity monitor and the client of the lifecycle that supplies this machine's activity.

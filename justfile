@@ -223,7 +223,7 @@ update *args:
         install -D -m 0755 -t "$HOME/.local/bin" "$build/mimux-pet" "$build/git-tools"
         install -D -m 0755 "$build/git-tools" "$HOME/.local/bin/gtl"
         "$HOME/.local/bin/mimux-pet" restart
-        # mimux-server serves gtl's socket as its git module, so the gtl-server it replaces stops
+        # mimux-server hosts gtl's server role as its git module, so the gtl-server it replaces stops
         # and leaves before the server restarts below.
         if systemctl --user cat gtl-server.service >/dev/null 2>&1; then
             systemctl --user disable --now gtl-server.service
@@ -241,7 +241,7 @@ update *args:
             "$data_home/applications/dev.gittools.viewer.desktop" \
             "$data_home/icons/hicolor/scalable/apps/dev.gittools.viewer.svg" \
             "$data_home/icons/hicolor/512x512/apps/dev.gittools.viewer.png"
-        # Likewise pwf-server, whose socket the tasks module serves; mimux-server imports its
+        # Likewise pwf-server, whose role the tasks module takes; mimux-server imports its
         # database on its next start, and its own replication gives way to the replica layer.
         if systemctl --user cat pwf-server.service >/dev/null 2>&1; then
             systemctl --user disable --now pwf-server.service

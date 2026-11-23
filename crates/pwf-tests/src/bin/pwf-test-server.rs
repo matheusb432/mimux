@@ -1,4 +1,4 @@
-//! Runs the tasks module alone, as pwf's process suites need it: on pwf's socket, over the
+//! Runs the tasks module alone, as pwf's process suites need it: on mimux-server's socket, over the
 //! database `PWF_DATABASE_PATH` names, as a box that replicates with nobody, and with the project
 //! catalogue kept in that database in place of core's. mimux-server hosts the module in
 //! production.
@@ -6,9 +6,10 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Context as _;
+use mimux_local_transport::{LocalEndpoint, LocalListener};
 use pwf_infra::{project_catalogue_fake::FakeProjectCatalogue, user_settings::TomlSettingsStore};
 use pwf_models::{change::BoxName, fleet::Fleet, project::HomeDirectory};
-use pwf_server::{AppState, LocalEndpoint, LocalListener, ServerLifecycle, serve_alone};
+use pwf_server::{AppState, ServerLifecycle, serve_alone};
 use tokio::sync::watch;
 
 const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(10);

@@ -36,6 +36,7 @@ test = false
 [dependencies]
 anyhow = { workspace = true }
 directories = { workspace = true }
+mimux-local-transport = { workspace = true }
 pwf-infra = { workspace = true, features = ["testing"] }
 pwf-models = { workspace = true }
 pwf-server = { workspace = true }
@@ -50,7 +51,6 @@ libc = { workspace = true }
 futures = { workspace = true }
 prost = { workspace = true }
 pwf-client = { workspace = true }
-pwf-local-transport = { workspace = true }
 tokio-stream = { workspace = true }
 tonic = { workspace = true, features = ["router", "transport"] }
 tonic-health = { workspace = true }

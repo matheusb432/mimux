@@ -3,7 +3,6 @@ use gtl_wire::viewer::{
 };
 mod row_sessions;
 
-use gtl_local_transport::LocalEndpoint;
 use gtl_wire::{
     proto,
     v1::{
@@ -25,6 +24,7 @@ use gtl_wire::{
         },
     },
 };
+use mimux_local_transport::LocalEndpoint;
 use tonic::service::interceptor::InterceptedService;
 
 use super::{ViewerClientError, validate_viewer_protocol};

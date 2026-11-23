@@ -64,6 +64,8 @@ use terminal_actions::TerminalActionApi;
 use terminal_sessions::TerminalSessionApi;
 use usage::UsageApi;
 
+/// Each listener admits requests apart from the other, so the module clients on the local socket
+/// leave the loopback listener's clients their own admission.
 const MAX_CONCURRENT_REQUESTS: usize = 16;
 /// The git module's streams outlive a request, as gtl's status watchers do, so its routes admit
 /// requests apart from the application's.
@@ -75,7 +77,10 @@ const MAX_RESPONSE_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 const MAX_FILE_MESSAGE_SIZE: usize = UploadFileBytes::SIZE_BYTES_MAX + 1024 * 1024;
 
 pub(crate) struct GrpcApi {
+    /// What the loopback listener serves, behind its bearer authentication and with gRPC-Web.
     router: Router,
+    /// What the local socket serves to this user's own clients.
+    local_router: Router,
     health_reporter: HealthReporter,
     state: AppState,
     /// The services of the modules that started beside the application.
@@ -83,8 +88,8 @@ pub(crate) struct GrpcApi {
 }
 
 impl GrpcApi {
-    /// Builds same-origin native gRPC and gRPC-Web routes for the Axum listener, with the git
-    /// module's when it started.
+    /// Builds same-origin native gRPC and gRPC-Web routes for the loopback listener and native
+    /// gRPC routes for the local socket, with each module's that started.
     pub(crate) async fn build(
         state: AppState,
         modules: crate::process_root::ModuleRoutes,
@@ -150,7 +155,7 @@ impl GrpcApi {
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
 
-        let router =
+        let services =
             tonic::service::Routes::new(tonic_web::GrpcWebLayer::new().named_layer(file_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(agent_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(app_server))
@@ -165,22 +170,26 @@ impl GrpcApi {
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(system_settings_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(task_tracker_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(terminal_session_server))
-                .add_service(tonic_web::GrpcWebLayer::new().named_layer(usage_server))
-                .add_service(tonic_web::GrpcWebLayer::new().named_layer(health_server))
-                .add_service(reflection_server)
-                .into_axum_router()
-                .reset_fallback()
-                .layer(
-                    ServiceBuilder::new()
-                        .layer(HandleErrorLayer::new(|_: BoxError| async {
-                            StatusCode::SERVICE_UNAVAILABLE
-                        }))
-                        .load_shed()
-                        .concurrency_limit(MAX_CONCURRENT_REQUESTS),
-                );
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(usage_server));
+        let router = admitted(
+            services
+                .clone()
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(health_server.clone()))
+                .add_service(reflection_server.clone()),
+            MAX_CONCURRENT_REQUESTS,
+        );
+        let local_services = services.add_service(reflection_server);
+        // pwf's clients refuse an answer without pwf's release, its health answers included.
+        let local_services = if modules.tasks.is_some() {
+            local_services.add_service(pwf_server::ReleaseService::new(health_server))
+        } else {
+            local_services.add_service(health_server)
+        };
+        let local_router = admitted(local_services, MAX_CONCURRENT_REQUESTS);
 
         let mut api = Self {
             router,
+            local_router,
             health_reporter,
             state: workspace_state,
             module_services: Vec::new(),
@@ -221,19 +230,11 @@ impl GrpcApi {
                 .set_service_status(service_name, tonic_health::ServingStatus::Serving)
                 .await;
         }
-        let module = routes
-            .into_axum_router()
-            .reset_fallback()
-            .layer(tonic_web::GrpcWebLayer::new())
-            .layer(
-                ServiceBuilder::new()
-                    .layer(HandleErrorLayer::new(|_: BoxError| async {
-                        StatusCode::SERVICE_UNAVAILABLE
-                    }))
-                    .load_shed()
-                    .concurrency_limit(concurrent_requests_max),
-            );
-        self.router = std::mem::take(&mut self.router).merge(module);
+        let loopback =
+            admitted(routes.clone(), concurrent_requests_max).layer(tonic_web::GrpcWebLayer::new());
+        self.router = std::mem::take(&mut self.router).merge(loopback);
+        self.local_router =
+            std::mem::take(&mut self.local_router).merge(admitted(routes, concurrent_requests_max));
         self.module_services.extend_from_slice(service_names);
     }
 
@@ -257,11 +258,12 @@ impl GrpcApi {
         ))
         .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
         .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
-        self.router = self.router.merge(
+        let workspace =
             tonic::service::Routes::new(tonic_web::GrpcWebLayer::new().named_layer(workspace))
                 .into_axum_router()
-                .reset_fallback(),
-        );
+                .reset_fallback();
+        self.router = self.router.merge(workspace.clone());
+        self.local_router = self.local_router.merge(workspace);
         let service = ConnectionServiceServer::new(connections::ConnectionApi {
             security,
             lan,
@@ -271,20 +273,25 @@ impl GrpcApi {
         })
         .max_decoding_message_size(4096)
         .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE);
-        self.router = self.router.merge(
+        let connections =
             tonic::service::Routes::new(tonic_web::GrpcWebLayer::new().named_layer(service))
                 .into_axum_router()
-                .reset_fallback(),
-        );
+                .reset_fallback();
+        self.router = self.router.merge(connections.clone());
+        self.local_router = self.local_router.merge(connections);
         self
     }
 
-    pub(crate) fn into_parts(self) -> (Router, GrpcHealth) {
+    /// The loopback listener's router, the local socket's, and the health both report through.
+    pub(crate) fn into_parts(self) -> (Router, Router, GrpcHealth) {
         (
             // The default predicate compresses browser gRPC-Web bodies and leaves native gRPC
             // framing alone.
             self.router
                 .layer(tower_http::compression::CompressionLayer::new()),
+            // The socket's file permissions admit only this user, whose requests act as the host.
+            self.local_router
+                .layer(axum::Extension(crate::connections::ConnectionAccess::host())),
             GrpcHealth {
                 reporter: self.health_reporter,
                 module_services: self.module_services,
@@ -354,6 +361,19 @@ impl GrpcHealth {
             .set_service_status("", tonic_health::ServingStatus::NotServing)
             .await;
     }
+}
+
+/// Routes `routes` with at most `concurrent_requests_max` requests at once, shedding the rest as
+/// unavailable.
+fn admitted(routes: tonic::service::Routes, concurrent_requests_max: usize) -> Router {
+    routes.into_axum_router().reset_fallback().layer(
+        ServiceBuilder::new()
+            .layer(HandleErrorLayer::new(|_: BoxError| async {
+                StatusCode::SERVICE_UNAVAILABLE
+            }))
+            .load_shed()
+            .concurrency_limit(concurrent_requests_max),
+    )
 }
 
 /// Reflection over the application's services, and each module's that started.

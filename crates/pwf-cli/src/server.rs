@@ -41,7 +41,7 @@ enum Command {
     /// Point at `mimux up`, which restarts mimux-server and its tasks module.
     #[command(name = SERVER_RESTART_COMMAND.name())]
     Restart,
-    /// Show whether the tasks module answers on pwf's socket, and its release.
+    /// Show whether the tasks module answers on mimux-server's local socket, and its release.
     #[command(name = SERVER_STATUS_COMMAND.name())]
     Status,
 }

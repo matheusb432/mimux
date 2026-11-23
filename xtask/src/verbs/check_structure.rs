@@ -268,7 +268,8 @@ enum Role {
     TestHarness,
     /// A module's server library, which only mimux-server hosts.
     ModuleServer,
-    /// A Unix-socket or named-pipe endpoint and listener for a module's local clients.
+    /// mimux-server's Unix-socket or named-pipe endpoint and listener, which every module's local
+    /// clients reach it through.
     LocalTransport,
     /// Marks that compile away outside benchmark builds, which any crate may place.
     Instrumentation,
@@ -297,7 +298,6 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("gtl-cli", Role::Cli),
     ("gtl-client", Role::RpcClient),
     ("gtl-infra", Role::Infra),
-    ("gtl-local-transport", Role::LocalTransport),
     ("gtl-models", Role::Models),
     ("gtl-parser", Role::BackendLibrary),
     ("gtl-server", Role::ModuleServer),
@@ -317,6 +317,7 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux-gui-tests", Role::TestHarness),
     ("mimux-i18n", Role::Frontend),
     ("mimux-infra", Role::Infra),
+    ("mimux-local-transport", Role::LocalTransport),
     ("mimux-mcp", Role::Mcp),
     ("mimux-native-service", Role::NativeService),
     ("mimux-migrator", Role::Migrator),
@@ -338,7 +339,6 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("pwf-client", Role::RpcClient),
     ("pwf-infra", Role::Infra),
     ("pwf-land", Role::Frontend),
-    ("pwf-local-transport", Role::LocalTransport),
     ("pwf-marker-sections", Role::BackendLibrary),
     ("pwf-mcp", Role::Mcp),
     ("pwf-models", Role::Models),
@@ -444,12 +444,15 @@ fn forbidden_package_edge(
 /// replica crate whose layer its own layer allows or shares, since modules implement the replica
 /// module's ports. Other modules reach each other through application ports that process roots
 /// implement, so only a process root or client depends on another module's crates; any crate may
-/// place instrumentation.
+/// place instrumentation, and a module's server library or client may reach the shared local
+/// transport.
 fn forbidden_edge(
     (source_module, source): (Module, Role),
     (target_module, target): (Module, Role),
 ) -> Option<&'static str> {
-    if source_module == target_module || target == Role::Instrumentation {
+    if source_module == target_module
+        || matches!(target, Role::Instrumentation | Role::LocalTransport)
+    {
         return forbidden_rule(source, target);
     }
     if source_module == Module::Replica {
@@ -720,7 +723,7 @@ mod tests {
             ("pwf-infra", "mimux-migrator"),
             ("pwf-server", "pwf-client"),
             ("mimux-server", "pwf-client"),
-            ("pwf-cli", "pwf-local-transport"),
+            ("pwf-cli", "mimux-local-transport"),
         ] {
             assert!(edge(source, target).is_some(), "{source} -> {target}");
         }
@@ -777,7 +780,6 @@ mod tests {
             ("gtl-infra", Role::Infra),
             ("gtl-parser", Role::BackendLibrary),
             ("gtl-server", Role::ModuleServer),
-            ("gtl-local-transport", Role::LocalTransport),
             ("gtl-client", Role::RpcClient),
             ("gtl-cli", Role::Cli),
             ("gtl-tui", Role::Frontend),
@@ -820,6 +822,17 @@ mod tests {
         }
         for target in [Role::Models, Role::Wire] {
             assert!(forbidden_rule(Role::LocalTransport, target).is_some());
+        }
+    }
+
+    #[test]
+    fn every_module_reaches_the_one_local_transport_through_its_server_and_clients() {
+        assert_eq!(module_of("mimux-local-transport"), Module::Core);
+        for source in ["gtl-server", "gtl-client", "pwf-server", "pwf-client"] {
+            assert_eq!(edge(source, "mimux-local-transport"), None, "{source}");
+        }
+        for source in ["gtl-infra", "pwf-cli", "pwf-tui"] {
+            assert!(edge(source, "mimux-local-transport").is_some(), "{source}");
         }
     }
 

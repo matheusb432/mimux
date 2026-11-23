@@ -1,8 +1,4 @@
-use std::{
-    future::Future,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use gtl_application::{
@@ -16,7 +12,6 @@ use gtl_infra::{
     },
     user_config::TomlSettingsStore,
 };
-use gtl_local_transport::LocalListener;
 
 use crate::{
     DiffWindowCommand,
@@ -25,8 +20,6 @@ use crate::{
     state::AppState,
     viewer_runtime,
 };
-
-const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(10);
 
 /// The gRPC services the module serves, without health and reflection.
 pub const SERVICE_NAMES: [&str; 7] = server::NATIVE_APPLICATION_SERVICE_NAMES;
@@ -80,7 +73,7 @@ impl GitModule {
     /// The first start after the module's settings moved out of config.toml imports its
     /// `[[projects]]` entries into the git projects' settings; gtl ignores them from then on.
     ///
-    /// The caller owns gtl's local endpoint, so no legacy gtl-server writes `gtl.db` meanwhile.
+    /// gtl-server, which the module replaces, stays stopped, so it no longer writes `gtl.db`.
     /// Starting waits for the database and the status watches' first scans.
     ///
     /// # Errors
@@ -161,25 +154,6 @@ impl GitModule {
     #[must_use]
     pub fn routes(&self) -> tonic::service::Routes {
         server::application_routes(&self.state)
-    }
-
-    /// Serves the module's services with health and reflection on gtl's local socket until
-    /// `shutdown` completes, then drains them within a bounded grace period.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the gRPC server fails or stops on its own.
-    pub fn serve_local(
-        &self,
-        listener: LocalListener,
-        shutdown: impl Future<Output = ()> + Send + 'static,
-    ) -> impl Future<Output = anyhow::Result<()>> + Send + 'static {
-        server::serve(
-            listener,
-            shutdown,
-            SHUTDOWN_GRACE_PERIOD,
-            self.state.clone(),
-        )
     }
 
     /// Stops following branch state and saving the viewer's tabs, after the listeners stopped.

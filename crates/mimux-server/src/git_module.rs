@@ -1,35 +1,28 @@
-//! Hosts the git module: gtl's server role, served on gtl's local socket for gtl's own clients and
-//! on this server's listener beside the application's services.
+//! Hosts the git module: gtl's server role, served beside the application's services on this
+//! server's listeners.
 
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::Duration,
 };
 
 use anyhow::Context as _;
 use gtl_server::{
     DiffWindowCommand, GitBoxSync, GitModule, GitProjectMembership, GitSettings, LegacyImport,
-    LocalEndpoint, LocalListener, ProjectBranchWatches,
+    ProjectBranchWatches,
 };
 use mimux_application::ports::GitProjects;
 use mimux_models::ProjectId;
-use tokio_util::sync::CancellationToken;
 
 mod catalogue;
 
 pub(crate) use catalogue::CoreProjectCatalogue;
 
-/// gtl's clients find the module's socket under this variable's directory, as they found
-/// gtl-server's.
+/// gtl's data root, which its clients name with this variable too.
 const DATA_DIRECTORY_VARIABLE: &str = "GIT_TOOLS_DATA_DIR";
-const LISTENER_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-/// A server this one replaces can still hold gtl's socket for a moment after it was told to stop.
-const LISTENER_BIND_ATTEMPTS: u32 = 10;
-const LISTENER_BIND_RETRY: Duration = Duration::from_millis(500);
 
-/// The git module's data root: gtl's own, which holds its socket, artifacts, diffs, and the
-/// legacy database it imports.
+/// The git module's data root: gtl's own, which holds its artifacts, diffs, and the legacy
+/// database it imports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GitDataRoot(PathBuf);
 
@@ -87,10 +80,9 @@ impl GitProjects for GitSlot {
     }
 }
 
-/// The started git module and its local listener's task.
+/// The started git module.
 pub(crate) struct GitModuleHost {
     module: GitModule,
-    local_listener: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
 
 /// Runs the window `gtl diff` opens in its own systemd user scope, so it outlives a server
@@ -126,12 +118,11 @@ pub(crate) fn diff_window(hermetic: bool, port: u16) -> Option<DiffWindowCommand
 }
 
 impl GitModuleHost {
-    /// Binds gtl's local socket, then starts the module on the application database, reading
-    /// core's projects through `catalogue`, and serves the socket until `shutdown` is cancelled.
+    /// Starts the module on the application database, reading core's projects through
+    /// `catalogue`.
     ///
-    /// Owning the socket first keeps a legacy gtl-server from writing the database the module
-    /// imports. When the socket stays taken or the module cannot start, the error explains why
-    /// and the application serves without the git module.
+    /// When the module cannot start, the error explains why and the application serves without
+    /// the git module.
     pub(crate) async fn start(
         database_path: &Path,
         catalogue: gtl_server::SharedProjectCatalogue,
@@ -139,11 +130,7 @@ impl GitModuleHost {
         settings: GitSettings,
         box_sync: GitBoxSync,
         diff_window: Option<DiffWindowCommand>,
-        shutdown: &CancellationToken,
     ) -> anyhow::Result<Self> {
-        let endpoint = LocalEndpoint::from_root(data_root.as_path())
-            .with_context(|| format!("locating gtl's socket under {}", data_root.0.display()))?;
-        let listener = bind_listener(&endpoint).await?;
         let module = GitModule::start(
             database_path,
             catalogue,
@@ -166,16 +153,7 @@ impl GitModuleHost {
             ),
             LegacyImport::Absent => {}
         }
-        let local_listener =
-            tokio::spawn(module.serve_local(listener, shutdown.clone().cancelled_owned()));
-        tracing::info!(
-            socket = %endpoint.path().display(),
-            "git module serving gtl's local socket"
-        );
-        Ok(Self {
-            module,
-            local_listener,
-        })
+        Ok(Self { module })
     }
 
     pub(crate) fn routes(&self) -> tonic::service::Routes {
@@ -190,37 +168,9 @@ impl GitModuleHost {
         });
     }
 
-    /// Waits for the local listener, which ends once shutdown was cancelled, then stops the
-    /// module.
-    pub(crate) async fn stop(self) -> anyhow::Result<()> {
-        let served = self
-            .local_listener
-            .await
-            .context("joining the git module's local listener");
+    /// Stops the module, once the listeners stopped.
+    pub(crate) async fn stop(self) {
         self.module.stop().await;
-        served?
-    }
-}
-
-async fn bind_listener(endpoint: &LocalEndpoint) -> anyhow::Result<LocalListener> {
-    let mut attempt = 1;
-    loop {
-        match LocalListener::bind(endpoint, LISTENER_PROBE_TIMEOUT).await {
-            Ok(listener) => return Ok(listener),
-            Err(error) if attempt < LISTENER_BIND_ATTEMPTS => {
-                tracing::debug!(%error, attempt, "gtl's socket is not free yet");
-                attempt += 1;
-                tokio::time::sleep(LISTENER_BIND_RETRY).await;
-            }
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "binding gtl's socket {}; stop gtl-server, which mimux-server replaces",
-                        endpoint.path().display()
-                    )
-                });
-            }
-        }
     }
 }
 

@@ -280,8 +280,8 @@ fn serve_ending_session_service(runtime_directory: std::path::PathBuf) -> anyhow
             .unwrap();
         runtime.block_on(async move {
             let endpoint =
-                pwf_local_transport::LocalEndpoint::from_root(runtime_directory).unwrap();
-            let listener = pwf_local_transport::LocalListener::bind(
+                mimux_local_transport::LocalEndpoint::from_root(runtime_directory).unwrap();
+            let listener = mimux_local_transport::LocalListener::bind(
                 &endpoint,
                 std::time::Duration::from_secs(5),
             )
@@ -327,7 +327,7 @@ fn a_stream_ending_right_after_the_preflight_leaves_the_terminal_as_it_was() -> 
     let mut command = crate::support::command();
     command
         .args(["session", "foo1", "--agent", "claude"])
-        .env("PWF_RUNTIME_DIR", &runtime_directory)
+        .env("MIMUX_RUNTIME_DIR", &runtime_directory)
         .env("HOME", directory.path())
         .env("XDG_CONFIG_HOME", directory.path().join("config"));
     let mut session = expectrl::Session::spawn(command)?;

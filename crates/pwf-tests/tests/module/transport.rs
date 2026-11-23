@@ -37,7 +37,7 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[tokio::test]
 async fn connecting_does_not_require_a_health_rpc() -> anyhow::Result<()> {
-    use pwf_local_transport::{LocalEndpoint, LocalListener};
+    use mimux_local_transport::{LocalEndpoint, LocalListener};
     let directory = tempfile::tempdir()?;
     let endpoint = LocalEndpoint::from_root(directory.path().join("runtime"))?;
     let listener = LocalListener::bind(&endpoint, TEST_TIMEOUT).await?;
@@ -3810,8 +3810,8 @@ async fn exercise_project_note_crud(
 
 #[tokio::test]
 async fn serve_refreshes_snapshots_at_startup_and_joins_shutdown() -> anyhow::Result<()> {
+    use mimux_local_transport::{LocalEndpoint, LocalListener};
     use pwf_infra::user_settings::TomlSettingsStore;
-    use pwf_local_transport::{LocalEndpoint, LocalListener};
     use pwf_models::project::HomeDirectory;
     use pwf_server::{AppState, ServerLifecycle, serve_alone};
 
@@ -4371,7 +4371,7 @@ struct ScriptedServer {
 
 impl ScriptedServer {
     async fn start(script: SessionScript) -> anyhow::Result<Self> {
-        use pwf_local_transport::{LocalEndpoint, LocalListener};
+        use mimux_local_transport::{LocalEndpoint, LocalListener};
         let directory = tempfile::tempdir()?;
         let endpoint = LocalEndpoint::from_root(directory.path().join("runtime"))?;
         let runtime = tokio::runtime::Runtime::new()?;

@@ -652,7 +652,7 @@ async fn writes_transport_traces_without_private_metadata() -> TestResult {
                 .iter()
                 .filter(|record| record_is_success(record, uri))
                 .all(|record| record["level"] == "DEBUG"),
-            "successful requests on gtl's socket trace at debug"
+            "successful requests on the module's local socket trace at debug"
         );
     }
     assert!(records.iter().any(|record| {

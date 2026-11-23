@@ -100,7 +100,7 @@ Build replies as explicit `rmpv` maps; structs serialize as arrays and string en
 
 Every request settles exactly once, with at most 16 in flight, a ten-second child deadline, and a fifteen-second Lua deadline.
 Child exit fails pending callbacks with recent stderr.
-The child connects to the tasks module on pwf's socket on first use and retries failed connection setup on the next request.
+The child connects to the tasks module on mimux-server's local socket on first use and retries failed connection setup on the next request.
 A release mismatch ends the child so the next request starts a fresh executable.
 Stdout carries protocol messages only; diagnostics go to stderr.
 

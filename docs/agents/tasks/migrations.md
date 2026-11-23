@@ -24,7 +24,7 @@ Task files use canonical `created_at` and `completed_at` values as described in 
 
 ## Legacy database
 
-The first start that owns pwf's socket imports pwf-server's database in one transaction when its own ledger ends at pwf's migration 8, refuses any other, and renames it `pwf.sqlite3.imported`; [the tasks guide](README.md#hosting) owns where it is read.
+The module's first start imports pwf-server's database in one transaction when its own ledger ends at pwf's migration 8, refuses any other, and renames it `pwf.sqlite3.imported`; [the tasks guide](README.md#hosting) owns where it is read.
 Each replicated row keeps the version pwf's replication gave it, and rows from before replication take a version when the replica store next opens; pause versions stay behind, since pause is core's.
 
 ## Verification

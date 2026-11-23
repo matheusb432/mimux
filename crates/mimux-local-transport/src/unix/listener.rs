@@ -25,7 +25,7 @@ pub enum BindUdsError {
     NotSocket { path: PathBuf },
     #[error("the local gRPC socket has unsafe ownership or permissions: {}", path.display())]
     UnsafeSocket { path: PathBuf },
-    #[error("another pwf-server owns the local gRPC socket: {}", path.display())]
+    #[error("another mimux-server owns the local gRPC socket: {}", path.display())]
     AlreadyOwned { path: PathBuf },
     #[error("timed out while probing the existing local gRPC socket: {}", path.display())]
     ProbeTimedOut { path: PathBuf },
@@ -274,7 +274,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_a_socket_owned_by_a_live_server() {
         let directory = socket_directory();
-        let path = directory.path().join("pwf.sock");
+        let path = directory.path().join(super::super::SOCKET_FILE_NAME);
         let _live_listener = private_socket(&path);
 
         let error = LocalListener::bind(&endpoint(&path), TEST_PROBE_TIMEOUT)
@@ -288,7 +288,7 @@ mod tests {
     #[tokio::test]
     async fn removes_a_stale_socket_before_binding() {
         let directory = socket_directory();
-        let path = directory.path().join("pwf.sock");
+        let path = directory.path().join(super::super::SOCKET_FILE_NAME);
         drop(private_socket(&path));
 
         let bound = LocalListener::bind(&endpoint(&path), TEST_PROBE_TIMEOUT)
@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn stale_recheck_preserves_a_replacement_socket() {
         let directory = socket_directory();
-        let path = directory.path().join("pwf.sock");
+        let path = directory.path().join(super::super::SOCKET_FILE_NAME);
         drop(private_socket(&path));
         let stale_identity = inspect_existing_socket(&path).unwrap().identity;
         std::fs::rename(&path, directory.path().join("stale.sock")).unwrap();
@@ -321,7 +321,7 @@ mod tests {
     #[tokio::test]
     async fn cleanup_preserves_a_replacement_socket() {
         let directory = socket_directory();
-        let path = directory.path().join("pwf.sock");
+        let path = directory.path().join(super::super::SOCKET_FILE_NAME);
         let bound = LocalListener::bind(&endpoint(&path), TEST_PROBE_TIMEOUT)
             .await
             .unwrap();
@@ -338,7 +338,7 @@ mod tests {
         use std::os::fd::AsRawFd as _;
 
         let directory = socket_directory();
-        let path = directory.path().join("pwf.sock");
+        let path = directory.path().join(super::super::SOCKET_FILE_NAME);
         let listener = private_socket(&path);
         // SAFETY: the owned descriptor names a listening Unix socket.
         assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);

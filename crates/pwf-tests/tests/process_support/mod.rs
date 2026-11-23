@@ -125,11 +125,11 @@ impl DatabaseFixture {
 
     /// Names the fixture server's socket, as an SSH forward on another box would target it.
     pub fn server_socket_path(&self) -> PathBuf {
-        self.server.data_root.join("pwf.sock")
+        self.server.data_root.join("mimux.sock")
     }
 
     pub async fn claim_task(&self, id: &str) -> anyhow::Result<pwf_client::task::TaskClaimStream> {
-        let endpoint = pwf_local_transport::LocalEndpoint::from_root(&self.server.data_root)?;
+        let endpoint = mimux_local_transport::LocalEndpoint::from_root(&self.server.data_root)?;
         let client = pwf_client::PwfClient::connect(&endpoint)
             .await?
             .with_box_name("desktop".parse()?);
@@ -156,7 +156,7 @@ impl DatabaseFixture {
         &self,
         id: &str,
     ) -> anyhow::Result<Option<pwf_client::pb::SessionSetup>> {
-        let endpoint = pwf_local_transport::LocalEndpoint::from_root(&self.server.data_root)?;
+        let endpoint = mimux_local_transport::LocalEndpoint::from_root(&self.server.data_root)?;
         let response = pwf_client::PwfClient::connect(&endpoint)
             .await?
             .task()
@@ -170,7 +170,7 @@ impl DatabaseFixture {
 
     /// Records a setup as a frontend would, for driving the hidden supervisor directly.
     pub async fn start_session_setup(&self, id: &str, log_path: &Path) -> anyhow::Result<String> {
-        let endpoint = pwf_local_transport::LocalEndpoint::from_root(&self.server.data_root)?;
+        let endpoint = mimux_local_transport::LocalEndpoint::from_root(&self.server.data_root)?;
         let response = pwf_client::PwfClient::connect(&endpoint)
             .await?
             .task()
@@ -302,7 +302,7 @@ impl Drop for ServerProcess {
 fn configure_command(command: &mut Command, database_path: &Path, home: &Path, data_root: &Path) {
     command
         .env("PWF_DATABASE_PATH", database_path)
-        .env("PWF_RUNTIME_DIR", data_root)
+        .env("MIMUX_RUNTIME_DIR", data_root)
         .env("HOME", home)
         .env("USERPROFILE", home);
     #[cfg(unix)]

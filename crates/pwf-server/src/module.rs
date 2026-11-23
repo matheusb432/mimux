@@ -4,10 +4,8 @@
 
 use std::{
     collections::BTreeMap,
-    future::Future,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use anyhow::Context as _;
@@ -18,7 +16,6 @@ use pwf_infra::{
     record_kinds::TasksRecordKinds,
     user_settings::TomlSettingsStore,
 };
-use pwf_local_transport::LocalListener;
 use pwf_models::{change::BoxName, fleet::Fleet, project::HomeDirectory};
 use pwf_wire::{pb, pb::task_service_server::TaskService, proto::task::decode_task_claim};
 use sqlx::SqlitePool;
@@ -29,8 +26,6 @@ use crate::{
     server::{self, BackgroundWorkers, LongLivedStreams},
     services::TaskGrpcService,
 };
-
-const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(10);
 
 /// Where the tasks module reads pwf's user settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,8 +73,8 @@ impl TasksModule {
     /// Imports pwf-server's database when one sits at `legacy_database`, then starts the
     /// module's workers.
     ///
-    /// The caller owns pwf's local endpoint, so no pwf-server writes the legacy database
-    /// meanwhile.
+    /// pwf-server, which the module replaces, stays stopped, so it no longer writes the legacy
+    /// database.
     ///
     /// # Errors
     ///
@@ -125,21 +120,6 @@ impl TasksModule {
     #[must_use]
     pub fn routes(&self) -> tonic::service::Routes {
         server::application_routes(&self.state)
-    }
-
-    /// Serves the module's services with health and reflection on pwf's local socket until
-    /// `shutdown` completes, then drains them within a bounded grace period.
-    pub fn serve_local(
-        &self,
-        listener: LocalListener,
-        shutdown: impl Future<Output = ()> + Send + 'static,
-    ) -> impl Future<Output = anyhow::Result<()>> + Send + 'static {
-        server::serve(
-            listener,
-            shutdown,
-            SHUTDOWN_GRACE_PERIOD,
-            self.state.clone(),
-        )
     }
 
     /// The module's record kinds, which apply through the database the replica layer writes.

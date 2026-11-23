@@ -34,5 +34,6 @@ You can edit settings through the git window, the terminal UI, or by hand; see
 | -- | -- |
 | `GIT_TOOLS_CONFIG` | user settings file |
 | `GIT_TOOLS_DATA_DIR` | absolute data directory shared by the CLI and Mimux's server |
+| `MIMUX_RUNTIME_DIR` | absolute runtime namespace shared by the CLI and Mimux's server |
 
 See [data export and import](data.md) for moving data between machines.

@@ -17,7 +17,7 @@ pub use pwf_infra::{
     database::legacy_import::{LegacyImport, LegacyImportError},
     record_kinds::{TasksApplied, TasksRecordKind, TasksRecordKinds},
 };
-pub use pwf_local_transport::{LocalEndpoint, LocalListener};
 pub use pwf_models::fleet::{Fleet, FleetError};
+pub use release::ReleaseService;
 pub use server::{SERVICE_NAMES, ServerLifecycle, ServerState, serve_alone};
 pub use state::AppState;

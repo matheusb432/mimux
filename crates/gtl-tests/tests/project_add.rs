@@ -21,13 +21,13 @@ fn check_json_input_contracts(payload: &serde_json::Value) -> Result<()> {
     let isolation = tempfile::tempdir()?;
     let missing_endpoint = isolation.path().join("missing-server");
     command(&["project", "--help"])
-        .env("GIT_TOOLS_DATA_DIR", &missing_endpoint)
+        .env("MIMUX_RUNTIME_DIR", &missing_endpoint)
         .assert()
         .success()
         .stdout(contains("add"))
         .stderr("");
     command(&["project", "add", "--help"])
-        .env("GIT_TOOLS_DATA_DIR", &missing_endpoint)
+        .env("MIMUX_RUNTIME_DIR", &missing_endpoint)
         .assert()
         .success()
         .stdout(contains("<JSON_PAYLOAD>").and(contains("include_in_full_export")))
@@ -68,20 +68,20 @@ fn check_json_input_contracts(payload: &serde_json::Value) -> Result<()> {
     }
     for payload in invalid_payloads {
         command(&["project", "add", &payload])
-            .env("GIT_TOOLS_DATA_DIR", &missing_endpoint)
+            .env("MIMUX_RUNTIME_DIR", &missing_endpoint)
             .assert()
             .code(2)
             .stdout("")
             .stderr(contains("JSON_PAYLOAD"));
     }
     command(&["project", "add"])
-        .env("GIT_TOOLS_DATA_DIR", &missing_endpoint)
+        .env("MIMUX_RUNTIME_DIR", &missing_endpoint)
         .assert()
         .code(2)
         .stdout("")
         .stderr(contains("JSON_PAYLOAD"));
     command(&["project", "add", &payload.to_string()])
-        .env("GIT_TOOLS_DATA_DIR", &missing_endpoint)
+        .env("MIMUX_RUNTIME_DIR", &missing_endpoint)
         .assert()
         .code(4)
         .stdout("")

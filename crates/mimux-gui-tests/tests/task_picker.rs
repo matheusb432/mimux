@@ -57,8 +57,8 @@ const PROJECTS: [(&str, &str, &[TaskSeed]); 3] = [
 
 /// The tasks module of the fixture's server.
 async fn pwf(fixture: &Fixture) -> PwfClient {
-    let endpoint = pwf_local_transport::LocalEndpoint::from_root(
-        fixture.server.root().join("xdg-runtime").join("pwf"),
+    let endpoint = mimux_local_transport::LocalEndpoint::from_root(
+        fixture.server.root().join("xdg-runtime").join("mimux"),
     )
     .unwrap();
     PwfClient::connect(&endpoint).await.unwrap()

@@ -47,7 +47,7 @@ fn lifecycle_verbs_point_at_mimux() -> Result<()> {
 #[test]
 fn status_and_doctor_report_the_git_module_through_its_socket() -> Result<()> {
     let _server = common::ServerHarness::start(None, None)?;
-    let endpoint = gtl_local_transport::LocalEndpoint::from_environment()?;
+    let endpoint = mimux_local_transport::LocalEndpoint::from_environment()?;
     gtl(&["server", "status"])
         .assert()
         .success()
@@ -79,7 +79,7 @@ fn status_and_doctor_report_the_git_module_through_its_socket() -> Result<()> {
 fn status_and_doctor_report_an_unreachable_git_module() -> Result<()> {
     let data_root = tempfile::tempdir()?;
     let unreachable = |command: &mut Command| {
-        command.env("GIT_TOOLS_DATA_DIR", data_root.path());
+        command.env("MIMUX_RUNTIME_DIR", data_root.path());
     };
     let mut status = gtl(&["server", "status"]);
     unreachable(&mut status);

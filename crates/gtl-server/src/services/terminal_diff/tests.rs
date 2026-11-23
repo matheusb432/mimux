@@ -4,7 +4,6 @@
 use std::{error::Error, path::Path, time::Duration};
 
 use gtl_infra::{testing::TestRepository, user_config::TomlSettingsStore};
-use gtl_local_transport::{LocalEndpoint, LocalListener};
 use gtl_models::failure::{Failure, ViewerFailure};
 use gtl_wire::{
     proto::terminal_diff::SnapshotDecoder,
@@ -15,6 +14,7 @@ use gtl_wire::{
         terminal_diff_service_server::TerminalDiffServiceServer,
     },
 };
+use mimux_local_transport::{LocalEndpoint, LocalListener};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{
@@ -43,7 +43,7 @@ struct ServedService {
 impl ServedService {
     async fn start(service: TerminalDiffGrpcService) -> TestResult<Self> {
         let root = tempfile::tempdir()?;
-        let endpoint = LocalEndpoint::from_root(root.path())?;
+        let endpoint = LocalEndpoint::from_root(root.path().join("runtime"))?;
         let listener = LocalListener::bind(&endpoint, Duration::from_secs(1)).await?;
         let task = tokio::spawn(async move {
             let (incoming, _ownership) = listener.into_parts();

@@ -8,13 +8,13 @@ mod viewer;
 use std::time::Duration;
 
 pub use authorization::ChannelAuthorization;
-pub use gtl_local_transport::LocalEndpoint;
 use gtl_wire::v1::{
     self, diff_service_client::DiffServiceClient, project_service_client::ProjectServiceClient,
     repository_service_client::RepositoryServiceClient,
     settings_service_client::SettingsServiceClient, tag_service_client::TagServiceClient,
     viewer_service_client::ViewerServiceClient,
 };
+pub use mimux_local_transport::LocalEndpoint;
 pub use request_failure::RequestFailure;
 use tonic::{Request, Status, transport::Channel};
 use tonic_health::pb::{HealthCheckRequest, health_client::HealthClient};
@@ -28,7 +28,7 @@ const MAX_RESPONSE_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
     #[error("could not connect to the git module on gtl's local endpoint")]
-    Transport(#[from] gtl_local_transport::ConnectError),
+    Transport(#[from] mimux_local_transport::ConnectError),
     #[error("the git module's health check failed")]
     Health(#[source] Status),
 }
@@ -146,7 +146,7 @@ impl GtlClient {
     /// Resolves and connects to the OS-managed local server.
     pub async fn connect_local() -> Result<Self, ConnectError> {
         let endpoint =
-            LocalEndpoint::from_environment().map_err(gtl_local_transport::ConnectError::from)?;
+            LocalEndpoint::from_environment().map_err(mimux_local_transport::ConnectError::from)?;
         Self::connect(&endpoint).await
     }
 
@@ -755,7 +755,6 @@ impl GtlClient {
 mod tests {
     use std::{error::Error, time::Duration};
 
-    use gtl_local_transport::{LocalEndpoint, LocalListener};
     use gtl_wire::v1::{
         DiffTarget, Empty, PresentDiffRequest, PresentDiffResponse, PresentMergeDiffRequest,
         PresentMergeDiffResponse, PresentProjectRepositoryDiffsRequest,
@@ -767,6 +766,7 @@ mod tests {
         diff_service_server::{DiffService, DiffServiceServer},
         diff_target, render_diff_response,
     };
+    use mimux_local_transport::{LocalEndpoint, LocalListener};
     use tokio::sync::oneshot;
     use tonic::{Response, transport::Server};
 
@@ -992,7 +992,7 @@ mod tests {
     impl TestHarness {
         async fn start() -> TestResult<Self> {
             let directory = tempfile::tempdir()?;
-            let endpoint = LocalEndpoint::from_root(directory.path())?;
+            let endpoint = LocalEndpoint::from_root(directory.path().join("runtime"))?;
             let listener = LocalListener::bind(&endpoint, Duration::from_secs(1)).await?;
             let (shutdown, shutdown_receiver) = oneshot::channel();
             let (ready, ready_receiver) = oneshot::channel();

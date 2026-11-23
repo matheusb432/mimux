@@ -1,8 +1,8 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, reason = "test setup and assertions")]
 
-//! Serves the tasks module from a real server: pwf's own clients on pwf's socket, and the first
-//! start's import of pwf-server's database with the versions its replication gave each row.
+//! Serves the tasks module from a real server: pwf's own clients on the local socket, and the
+//! first start's import of pwf-server's database with the versions its replication gave each row.
 
 use std::{
     path::{Path, PathBuf},
@@ -58,19 +58,9 @@ impl tonic::service::Interceptor for PwfRelease {
 type ProjectClient =
     pb::project_service_client::ProjectServiceClient<InterceptedService<Channel, PwfRelease>>;
 
-/// A channel to the tasks module on pwf's socket in the hermetic data home.
-async fn pwf_channel(data_home: &Path) -> Channel {
-    let endpoint =
-        pwf_server::LocalEndpoint::from_root(data_home.join("pwf").join("runtime")).unwrap();
-    endpoint
-        .connect(Duration::from_secs(5), Duration::from_secs(20))
-        .await
-        .unwrap()
-}
-
 async fn projects(data_home: &Path) -> ProjectClient {
     pb::project_service_client::ProjectServiceClient::with_interceptor(
-        pwf_channel(data_home).await,
+        support::connect_local(data_home).await,
         PwfRelease,
     )
 }
@@ -86,7 +76,7 @@ async fn database(data_home: &Path) -> sqlx::SqlitePool {
 }
 
 #[tokio::test]
-async fn pwfs_clients_reach_the_tasks_module_on_pwfs_socket() {
+async fn pwfs_clients_reach_the_tasks_module_on_the_local_socket() {
     let root = tempfile::tempdir().unwrap();
     let data_home = data_home(root.path());
     support::seed_tasks(
@@ -97,12 +87,14 @@ async fn pwfs_clients_reach_the_tasks_module_on_pwfs_socket() {
     );
     let _server = spawn(root.path());
 
-    let health = tonic_health::pb::health_client::HealthClient::new(pwf_channel(&data_home).await)
-        .check(tonic_health::pb::HealthCheckRequest {
-            service: String::new(),
-        })
-        .await
-        .unwrap();
+    let health = tonic_health::pb::health_client::HealthClient::new(
+        support::connect_local(&data_home).await,
+    )
+    .check(tonic_health::pb::HealthCheckRequest {
+        service: String::new(),
+    })
+    .await
+    .unwrap();
     assert_eq!(
         health.metadata().get("pwf-server-version").unwrap(),
         "0.1.0"
@@ -220,7 +212,7 @@ async fn the_browser_stream_follows_task_changes() {
     );
 
     let created = pb::task_service_client::TaskServiceClient::with_interceptor(
-        pwf_channel(&data_home).await,
+        support::connect_local(&data_home).await,
         PwfRelease,
     )
     .create_task(pb::CreateTaskRequest {

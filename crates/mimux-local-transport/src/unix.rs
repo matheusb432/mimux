@@ -9,7 +9,11 @@ use tonic::transport::{Channel, Endpoint};
 
 pub mod listener;
 
-#[derive(Debug, Clone)]
+const SOCKET_FILE_NAME: &str = "mimux.sock";
+/// The directory mimux-server's socket sits in, under the user's runtime directory.
+const RUNTIME_DIRECTORY_NAME: &str = "mimux";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalEndpoint {
     root: PathBuf,
     path: String,
@@ -17,8 +21,8 @@ pub struct LocalEndpoint {
 
 impl LocalEndpoint {
     pub fn from_environment() -> io::Result<Self> {
-        let root =
-            std::env::var_os("PWF_RUNTIME_DIR").map_or_else(default_runtime_root, PathBuf::from);
+        let root = std::env::var_os(crate::RUNTIME_DIRECTORY_VARIABLE)
+            .map_or_else(default_runtime_root, PathBuf::from);
         Self::from_root(root)
     }
 
@@ -28,10 +32,10 @@ impl LocalEndpoint {
         if !root.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "PWF_RUNTIME_DIR must be absolute",
+                "MIMUX_RUNTIME_DIR must be absolute",
             ));
         }
-        Self::new(root, root.join("pwf.sock"))
+        Self::new(root, root.join(SOCKET_FILE_NAME))
     }
 
     /// Selects a client socket, such as a forwarded one, whose parent directory must be
@@ -109,13 +113,15 @@ impl LocalEndpoint {
 const LOGIND_RUNTIME_ROOT: &str = "/run/user";
 
 fn default_runtime_root() -> PathBuf {
-    directories::ProjectDirs::from("", "", "pwf")
+    directories::ProjectDirs::from("", "", RUNTIME_DIRECTORY_NAME)
         .and_then(|directories| directories.runtime_dir().map(Path::to_path_buf))
         .or_else(|| {
             logind_runtime_directory(Path::new(LOGIND_RUNTIME_ROOT))
-                .map(|directory| directory.join("pwf"))
+                .map(|directory| directory.join(RUNTIME_DIRECTORY_NAME))
         })
-        .unwrap_or_else(|| std::env::temp_dir().join(format!("pwf-{}", effective_user_id())))
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("{RUNTIME_DIRECTORY_NAME}-{}", effective_user_id()))
+        })
 }
 
 /// The user's logind runtime directory, for a session without `XDG_RUNTIME_DIR`, such as one PAM
@@ -183,7 +189,7 @@ mod tests {
         assert!(LocalEndpoint::from_root(directory.path().join("nul\0")).is_err());
         assert!(LocalEndpoint::from_socket_path("relative.sock").is_err());
         assert!(LocalEndpoint::from_socket_path("/").is_err());
-        assert!(LocalEndpoint::from_socket_path(long.join("pwf.sock")).is_err());
+        assert!(LocalEndpoint::from_socket_path(long.join(SOCKET_FILE_NAME)).is_err());
         let forwarded = directory.path().join("forward").join("remote.sock");
         assert_eq!(
             LocalEndpoint::from_socket_path(&forwarded).unwrap().path(),

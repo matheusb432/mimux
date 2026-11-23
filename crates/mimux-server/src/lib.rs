@@ -14,6 +14,7 @@ mod file_operations;
 mod git_module;
 pub mod grpc;
 pub mod http;
+mod local_socket;
 pub mod mux;
 mod observability;
 pub mod ops;

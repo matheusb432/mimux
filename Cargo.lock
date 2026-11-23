@@ -4050,10 +4050,10 @@ dependencies = [
 name = "gtl-client"
 version = "0.1.0"
 dependencies = [
- "gtl-local-transport",
  "gtl-models",
  "gtl-stage-trace",
  "gtl-wire",
+ "mimux-local-transport",
  "tempfile",
  "thiserror 2.0.19",
  "tokio",
@@ -4095,24 +4095,6 @@ dependencies = [
  "tokio",
  "toml 1.1.3+spec-1.1.0",
  "toml_edit 0.25.13+spec-1.1.0",
-]
-
-[[package]]
-name = "gtl-local-transport"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "directories",
- "futures",
- "hyper-util",
- "libc",
- "tempfile",
- "thiserror 2.0.19",
- "tokio",
- "tokio-stream",
- "tonic",
- "tower",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4163,11 +4145,11 @@ dependencies = [
  "futures-util",
  "gtl-application",
  "gtl-infra",
- "gtl-local-transport",
  "gtl-models",
  "gtl-stage-trace",
  "gtl-wire",
  "libc",
+ "mimux-local-transport",
  "prost",
  "prost-types",
  "serde_json",
@@ -4204,11 +4186,11 @@ dependencies = [
  "gtl-cli",
  "gtl-client",
  "gtl-infra",
- "gtl-local-transport",
  "gtl-models",
  "gtl-server",
  "gtl-wire",
  "libc",
+ "mimux-local-transport",
  "predicates",
  "prost",
  "ptyprocess",
@@ -6995,6 +6977,7 @@ dependencies = [
  "mimux-client",
  "mimux-gui",
  "mimux-infra",
+ "mimux-local-transport",
  "mimux-models",
  "mimux-server",
  "mimux-terminal-engine",
@@ -7003,7 +6986,6 @@ dependencies = [
  "portable-pty",
  "prost",
  "pwf-client",
- "pwf-local-transport",
  "serde_json",
  "tempfile",
  "tokio",
@@ -7063,6 +7045,25 @@ dependencies = [
  "tracing",
  "web-push-native",
  "zbus",
+]
+
+[[package]]
+name = "mimux-local-transport"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "directories",
+ "futures",
+ "hyper-util",
+ "libc",
+ "tempfile",
+ "thiserror 2.0.19",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tonic-health",
+ "tower",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7192,6 +7193,7 @@ dependencies = [
  "mimux-application",
  "mimux-ast-parser",
  "mimux-infra",
+ "mimux-local-transport",
  "mimux-models",
  "mimux-replica-application",
  "mimux-replica-infra",
@@ -8677,7 +8679,7 @@ dependencies = [
  "anyhow",
  "atomic-write-file",
  "directories",
- "pwf-local-transport",
+ "mimux-local-transport",
  "pwf-models",
  "pwf-wire",
  "serde",
@@ -8735,25 +8737,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.19",
  "tokio",
-]
-
-[[package]]
-name = "pwf-local-transport"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "directories",
- "futures",
- "hyper-util",
- "libc",
- "tempfile",
- "thiserror 2.0.19",
- "tokio",
- "tokio-stream",
- "tonic",
- "tonic-health",
- "tower",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8819,10 +8802,10 @@ dependencies = [
  "directories",
  "futures",
  "http-body",
+ "mimux-local-transport",
  "prost",
  "pwf-application",
  "pwf-infra",
- "pwf-local-transport",
  "pwf-models",
  "pwf-wire",
  "serde",
@@ -8857,11 +8840,11 @@ dependencies = [
  "expectrl",
  "futures",
  "libc",
+ "mimux-local-transport",
  "prost",
  "pwf-application",
  "pwf-client",
  "pwf-infra",
- "pwf-local-transport",
  "pwf-models",
  "pwf-server",
  "pwf-wire",

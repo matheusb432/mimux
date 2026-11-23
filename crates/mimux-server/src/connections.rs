@@ -38,6 +38,16 @@ pub(crate) struct ConnectionAccess {
     pub(crate) cancellation: ConnectionCancellation,
 }
 
+impl ConnectionAccess {
+    /// This computer's own access, which no device revocation ends.
+    pub(crate) fn host() -> Self {
+        Self {
+            device: None,
+            cancellation: ConnectionCancellation::default(),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ConnectionCancellation {
     device: CancellationToken,
@@ -210,10 +220,7 @@ impl ConnectionSecurity {
             };
             let hash = credential_hash(&credential);
             if carrier == CredentialCarrier::Bearer && hash == self.host_hash {
-                return Ok(Some(ConnectionAccess {
-                    device: None,
-                    cancellation: ConnectionCancellation::default(),
-                }));
+                return Ok(Some(ConnectionAccess::host()));
             }
             let Some(device) = authenticate::execute(hash, &self.database).await? else {
                 continue;

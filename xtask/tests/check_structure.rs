@@ -35,7 +35,7 @@ fn modules_meet_only_through_process_roots_and_inner_layers_stay_framework_free(
     // Outside the workspace directory, so the gate sees it as an external crate.
     package(directory.path(), "sqlx", &[]);
     package(&crates, "gtl-stage-trace", &[]);
-    package(&crates, "gtl-local-transport", &[]);
+    package(&crates, "mimux-local-transport", &[]);
     package(
         &crates,
         "mimux-models",
@@ -58,13 +58,13 @@ fn modules_meet_only_through_process_roots_and_inner_layers_stay_framework_free(
         "gtl-server",
         &[
             ("gtl-application", "../gtl-application"),
-            ("gtl-local-transport", "../gtl-local-transport"),
+            ("mimux-local-transport", "../mimux-local-transport"),
         ],
     );
     package(
         &crates,
         "gtl-client",
-        &[("gtl-local-transport", "../gtl-local-transport")],
+        &[("mimux-local-transport", "../mimux-local-transport")],
     );
     package(
         &crates,
@@ -79,7 +79,7 @@ fn modules_meet_only_through_process_roots_and_inner_layers_stay_framework_free(
         "mimux-server",
         &[
             ("gtl-server", "../gtl-server"),
-            ("gtl-local-transport", "../gtl-local-transport"),
+            ("mimux-local-transport", "../mimux-local-transport"),
             ("mimux-models", "../mimux-models"),
         ],
     );

@@ -6,7 +6,7 @@ Run the diagnosis and follow the recovery action it prints:
 gtl doctor
 ```
 
-This checks the installation, gtl's socket, and whether Mimux's server answers on it with a
+This checks the installation, Mimux's local socket, and whether Mimux's server answers on it with a
 matching version. Use `gtl doctor --json` for a machine-readable report.
 
 ## Server
@@ -22,11 +22,12 @@ mimux status
 
 `gtl server install`, `start`, `restart`, `stop` and `uninstall` point at `mimux up` and
 `mimux down`. When gtl reports the server unavailable while Mimux's server runs, Mimux's log
-says why the git module did not start, such as another process holding gtl's socket.
+says why the git module or its local socket did not start, such as another server holding the
+socket.
 
 The CLI and Mimux's server need the same data directory. If you've set
-`GIT_TOOLS_DATA_DIR` or `GIT_TOOLS_CONFIG`, Mimux's server needs the same values in its
-environment.
+`GIT_TOOLS_DATA_DIR`, `GIT_TOOLS_CONFIG` or `MIMUX_RUNTIME_DIR`, Mimux's server needs the same
+values in its environment.
 
 ## Git window and settings
 

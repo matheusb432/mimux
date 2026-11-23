@@ -243,13 +243,13 @@ The server never reads it.
 Each box normally runs its own server, which replicates with its peers as [`replication.md`](replication.md) describes; `socket_path` lets a box's clients use another server, such as a forward of another box's socket, and those clients then identify themselves by their own `box_name`:
 
 ```toml
-socket_path = "/run/user/1000/pwf-remote/pwf.sock" # absolute; Unix only
+socket_path = "/run/user/1000/mimux-remote/mimux.sock" # absolute; Unix only
 box_name = "laptop" # 1-64 ASCII letters, digits, '-', '_', or '.'
 ```
 
 Every key is optional.
 Clients ignore a `default_project_scope` key, since the active mimux profile sets the [default scope](cli.md#default-project-scope).
-`PWF_RUNTIME_DIR` overrides `socket_path`; without either, clients use the resident server's default endpoint.
+`MIMUX_RUNTIME_DIR` overrides `socket_path`; without either, clients use the resident server's default endpoint.
 The socket's parent directory must be owned by the current user with mode 0700.
 Clients send `box_name` as `pwf-box-name` request metadata, and the server records it with each change it applies.
 Unknown keys, malformed TOML, a relative `socket_path`, and an invalid `box_name` fail the command with the file path and cause before any request is sent.

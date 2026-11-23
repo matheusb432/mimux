@@ -40,7 +40,7 @@ async fn inspect() -> DoctorReport {
         Err(error) => Check::fail(
             "client endpoint",
             error.to_string(),
-            "Correct GIT_TOOLS_DATA_DIR and the endpoint directory permissions.",
+            "Correct MIMUX_RUNTIME_DIR and the endpoint directory permissions.",
         ),
     });
     checks.push(match server_ctl::probe_rpc().await {

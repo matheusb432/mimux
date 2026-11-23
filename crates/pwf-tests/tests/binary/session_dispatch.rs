@@ -13,7 +13,7 @@ fn session_without_task_ids_or_a_terminal_keeps_its_usage_error_before_connectin
     let root = tempfile::tempdir()?;
     let output = crate::support::command()
         .args(["session", "--agent", "claude"])
-        .env("PWF_RUNTIME_DIR", root.path())
+        .env("MIMUX_RUNTIME_DIR", root.path())
         .output()?;
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let stderr = String::from_utf8(output.stderr)?;
