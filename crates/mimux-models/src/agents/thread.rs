@@ -7,7 +7,7 @@ use super::{
     AGENT_SUBAGENTS_MAX, AgentActivity, AgentActivityRevision, AgentContextTokens, AgentContextUse,
     AgentConversationId, AgentHarness, AgentReport, AgentSubagent, AgentSubagentId,
     AgentSubagentIds, AgentSubagentType, AgentTaskIds, AgentText, AgentTime, AgentTurnEnding,
-    AgentTypedAnswer, AgentWorkingDirectory, ClaudeHome,
+    AgentTurnsTaken, AgentTypedAnswer, AgentWorkingDirectory, ClaudeHome,
 };
 use crate::{
     MachineName, RemoteHost, RemoteHostError, SessionName, terminal_activity::TerminalPaneId,
@@ -359,6 +359,7 @@ pub struct AgentThread {
     /// An answer typed into the question dialog the thread waits on, while that dialog stays
     /// open; only the thread's owner records one.
     pub typed_answer: Option<AgentTypedAnswer>,
+    /// When its latest turn started, kept once the turn ends; absent until one starts.
     pub turn_started_at: Option<AgentTime>,
     pub activity_changed_at: AgentTime,
     pub reported_at: AgentTime,
@@ -370,6 +371,11 @@ pub struct AgentThread {
 }
 
 impl AgentThread {
+    #[must_use]
+    pub const fn turns_taken(&self) -> AgentTurnsTaken {
+        AgentTurnsTaken::new(&self.activity, self.turn_started_at)
+    }
+
     /// Whether nothing runs for it: it ended, or it is done or failed with no subagent working
     /// for it.
     #[must_use]
@@ -377,15 +383,16 @@ impl AgentThread {
         self.ended.is_some() || runs_nothing(&self.activity, &self.subagents)
     }
 
-    /// The end that closes the thread, as a review by the host it ended on: `/clear`, or an exit
-    /// the agent reported once its last turn finished, or before it began one, with no subagent
-    /// running. An exit mid-turn or after a stopped or failed turn, and every end the agent did
-    /// not report, such as a crash or a closed pane, leave the thread to review, so its owner
-    /// notices and can resume it.
+    /// The end that closes the thread, as a review by the host it ended on: any end of a thread
+    /// that took no turn, `/clear`, or an exit the agent reported once its last turn finished
+    /// with no subagent running. An exit mid-turn or after a stopped or failed turn, and every
+    /// end the agent did not report, such as a crash or a closed pane, leave the thread to
+    /// review, so its owner notices and can resume it.
     #[must_use]
     pub fn closing_end(&self) -> Option<AgentThreadEnd> {
         let end = self.ended?;
         let closes = match end.reason {
+            _ if self.turns_taken() == AgentTurnsTaken::None => true,
             AgentThreadEndReason::Clear => true,
             AgentThreadEndReason::SessionEnd => {
                 matches!(
@@ -584,7 +591,8 @@ pub(super) mod tests {
         }
     }
 
-    /// A done thread `owner` holds at `version`, last active at `at`.
+    /// A done thread `owner` holds at `version`, whose turn started and last activity were at
+    /// `at`.
     pub(in crate::agents) fn thread(
         owner: &str,
         version: AgentThreadVersion,
@@ -602,7 +610,7 @@ pub(super) mod tests {
             tasks: AgentTaskIds::default(),
             activity: AgentActivity::Done(None),
             typed_answer: None,
-            turn_started_at: None,
+            turn_started_at: Some(AgentTime::from_unix_micros(at)),
             activity_changed_at: AgentTime::from_unix_micros(at),
             reported_at: AgentTime::from_unix_micros(at),
             context: None,
@@ -662,10 +670,10 @@ pub(super) mod tests {
         });
 
         assert!(closes(answered(), AgentThreadEndReason::SessionEnd));
-        assert!(
-            closes(AgentActivity::Done(None), AgentThreadEndReason::SessionEnd),
-            "it exited before it began a turn"
-        );
+        assert!(closes(
+            AgentActivity::Done(None),
+            AgentThreadEndReason::SessionEnd
+        ));
         assert!(closes(AgentActivity::Working, AgentThreadEndReason::Clear));
 
         for unfinished in [
@@ -702,6 +710,27 @@ pub(super) mod tests {
             None,
             "it has not ended"
         );
+    }
+
+    #[test]
+    fn any_end_closes_a_thread_that_never_took_a_turn() {
+        for reason in [
+            AgentThreadEndReason::SessionEnd,
+            AgentThreadEndReason::PaneClosed,
+            AgentThreadEndReason::ShellReturned,
+            AgentThreadEndReason::ProcessGone,
+            AgentThreadEndReason::Replaced,
+        ] {
+            let mut unprompted = thread("tower", version(1, 0), 10);
+            unprompted.turn_started_at = None;
+            let end = AgentThreadEnd {
+                at: AgentTime::from_unix_micros(20),
+                reason,
+            };
+            unprompted.ended = Some(end);
+            assert_eq!(unprompted.turns_taken(), AgentTurnsTaken::None);
+            assert_eq!(unprompted.closing_end(), Some(end), "{reason:?}");
+        }
     }
 
     #[test]

@@ -665,6 +665,26 @@ impl AgentActivity {
     }
 }
 
+/// Whether a thread has taken a turn: one that has not, as a session started without a prompt,
+/// has nothing to review while it idles.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AgentTurnsTaken {
+    None,
+    AtLeastOne,
+}
+
+impl AgentTurnsTaken {
+    /// What a thread's `activity` and the start of its latest turn say: it took none while it
+    /// is done with no turn started or ended, and every other activity is or follows a turn.
+    #[must_use]
+    pub const fn new(activity: &AgentActivity, turn_started_at: Option<AgentTime>) -> Self {
+        match (activity, turn_started_at) {
+            (AgentActivity::Done(None), None) => Self::None,
+            _ => Self::AtLeastOne,
+        }
+    }
+}
+
 /// Counts an agent's activity changes, so an answer names the activity it answers.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct AgentActivityRevision(u64);
@@ -943,6 +963,7 @@ pub struct AgentStatus {
     pub activity_revision: AgentActivityRevision,
     /// The latest tool call, while a turn runs or waits.
     pub step: Option<AgentStep>,
+    /// When its latest turn started, kept once the turn ends; absent until one starts.
     pub turn_started_at: Option<AgentTime>,
     pub activity_changed_at: AgentTime,
     pub context: Option<AgentContextUse>,
@@ -971,6 +992,11 @@ pub struct AgentStatus {
 }
 
 impl AgentStatus {
+    #[must_use]
+    pub const fn turns_taken(&self) -> AgentTurnsTaken {
+        AgentTurnsTaken::new(&self.activity, self.turn_started_at)
+    }
+
     /// Whether a turn runs and keeps reporting, or subagents still work for the agent.
     #[must_use]
     pub const fn is_working(&self) -> bool {

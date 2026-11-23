@@ -2,7 +2,8 @@
 //! this client wrote that the history has not confirmed yet.
 //!
 //! Live agents decide where a thread sits while the history trails them; a listing stands in for a
-//! thread only when no live agent runs it. A thread shows in one zone at most.
+//! thread only when no live agent runs it. A thread shows in one zone at most, and one that has not
+//! taken a turn shows in none while it idles.
 
 use std::collections::HashSet;
 
@@ -179,6 +180,9 @@ impl<'a> ThreadZones<'a> {
             shown.insert(&agent.status.thread);
             zones.working.push(ZonedThread::Live(agent));
         }
+        for agent in overview.unprompted {
+            shown.insert(&agent.status.thread);
+        }
         for agent in overview.done {
             shown.insert(&agent.status.thread);
             match closed_by(agent) {
@@ -256,7 +260,9 @@ fn listing_zone(listing: &AgentThreadListing, review: Option<LocalReview>) -> Li
         }
         (AgentThreadReviewState::Closed { at }, _) => ListingZone::Closed(at),
         (AgentThreadReviewState::AwaitingReview, _) => ListingZone::ToReview,
-        (AgentThreadReviewState::Open, _) if listing.stale => ListingZone::Working,
+        (AgentThreadReviewState::Open, _) if listing.stale && !listing.thread.is_idle() => {
+            ListingZone::Working
+        }
         (AgentThreadReviewState::Open, _) => ListingZone::Hidden,
     }
 }
@@ -375,7 +381,7 @@ mod tests {
             activity,
             activity_revision: AgentActivityRevision::new(10),
             step: None,
-            turn_started_at: None,
+            turn_started_at: Some(at(changed)),
             activity_changed_at: at(changed),
             context: None,
             tasks: Vec::new(),
@@ -422,6 +428,39 @@ mod tests {
                 ZonedThread::Listed { listing, .. } => listing.thread.key.conversation.to_string(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_thread_that_never_took_a_turn_sits_in_no_zone_until_its_first_turn_ends() {
+        let mut unprompted = status("unprompted", AgentActivity::Done(None), 5);
+        unprompted.turn_started_at = None;
+        let mut offline = listing("offline", "fixture-gus", AgentThreadReviewState::Open);
+        offline.thread.turn_started_at = None;
+        offline.stale = true;
+        let history = AgentThreadHistory {
+            unclosed: vec![
+                listing("unprompted", "fixture-local", AgentThreadReviewState::Open),
+                offline,
+            ],
+            ..history()
+        };
+        let snapshot = AgentsSnapshot {
+            local: AgentStatuses::try_new(vec![unprompted.clone()]).unwrap(),
+            ..AgentsSnapshot::default()
+        };
+        let zones = ThreadZones::new(&snapshot, Some(&history), &LocalReviews::default());
+        assert_eq!(zones.counts(), AgentThreadCounts::default());
+        assert!(zones.closed.is_empty());
+
+        let mut answered = unprompted;
+        answered.activity = AgentActivity::Done(Some(crate::agents::AgentTurnEnding::Answered));
+        answered.turn_started_at = Some(at(6));
+        let snapshot = AgentsSnapshot {
+            local: AgentStatuses::try_new(vec![answered]).unwrap(),
+            ..AgentsSnapshot::default()
+        };
+        let zones = ThreadZones::new(&snapshot, Some(&history), &LocalReviews::default());
+        assert_eq!(names(&zones.to_review), ["unprompted"]);
     }
 
     #[test]
@@ -665,6 +704,7 @@ mod tests {
         );
         local.thread.activity_changed_at = at(40);
         let mut stale = listing("stale", "fixture-remote", AgentThreadReviewState::Open);
+        stale.thread.activity = AgentActivity::Working;
         stale.stale = true;
         let mut unnamed = listing(
             "unnamed",

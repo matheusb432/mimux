@@ -700,7 +700,7 @@ mod tests {
              mux project=MUX live tab command=claude directory=/src/mimux panes=2 attached=1 \
              agent=claude:working caller\n\
              mux host=gus project=MUX stopped tab\n\
-             scratch live agent=claude:done\n\
+             scratch live agent=claude:idle\n\
              notes host=gus live command=vim directory=\"/home/ana/my notes\" \
              agent=claude:working\n\
              backup host=nas stale\n"
@@ -741,7 +741,7 @@ mod tests {
 
         assert!(
             render_with(filter(Some("scr"), None, None))
-                .ends_with("\nscratch live agent=claude:done\n")
+                .ends_with("\nscratch live agent=claude:idle\n")
         );
         assert!(render_with(filter(None, Some("local"), Some(1))).ends_with(
             "\nmux project=MUX live tab command=claude directory=/src/mimux panes=2 attached=1 \

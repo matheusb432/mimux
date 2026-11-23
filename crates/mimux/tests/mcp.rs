@@ -296,7 +296,7 @@ fn dispatches_wait_for_the_agent_to_report_or_show_why_it_did_not() -> TestResul
         dispatched,
         format!(
             "session: mimux\npane: {pane}\ncreated: true\ntab: saved\n\
-             c-dispatched claude done session=mimux pane={pane} revision=0\n"
+             c-dispatched claude idle session=mimux pane={pane} revision=0\n"
         )
     );
     assert_eq!(

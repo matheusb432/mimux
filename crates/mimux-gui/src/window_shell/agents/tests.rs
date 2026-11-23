@@ -184,7 +184,11 @@ fn pinned_sessions_lead_their_zone_in_the_order_they_were_pinned_and_unpin_back_
             working("quill", 10),
             working("fern", 20),
             working("orchard", 30),
-            agent("harbor", AgentActivity::Done(None), 3),
+            agent(
+                "harbor",
+                AgentActivity::Done(Some(AgentTurnEnding::Answered)),
+                3,
+            ),
         ],
         Vec::new(),
     );

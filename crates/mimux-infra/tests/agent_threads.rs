@@ -72,7 +72,7 @@ fn version(owner_epoch: u64, activity_revision: u64) -> AgentThreadVersion {
     }
 }
 
-/// A done thread `owner` holds, last active at `last`.
+/// A done thread `owner` holds, whose turn started and last activity were at `last`.
 fn thread(owner: &str, conversation: &str, last: i64) -> AgentThread {
     AgentThread {
         key: key(conversation),
@@ -86,7 +86,7 @@ fn thread(owner: &str, conversation: &str, last: i64) -> AgentThread {
         tasks: AgentTaskIds::default(),
         activity: AgentActivity::Done(None),
         typed_answer: None,
-        turn_started_at: None,
+        turn_started_at: Some(at(last)),
         activity_changed_at: at(last),
         reported_at: at(last),
         context: None,

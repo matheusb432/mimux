@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use super::{
-    AgentHostName, AgentRowMerge, AgentThread, AgentThreadVersion, AgentTime, thread::epoch_after,
+    AgentHostName, AgentRowMerge, AgentThread, AgentThreadVersion, AgentTime, AgentTurnsTaken,
+    thread::epoch_after,
 };
 
 /// How long an idle thread awaits review before it counts as closed without one.
@@ -92,9 +93,9 @@ impl AgentThreadReview {
 /// Whether a thread still runs, awaits its owner's review, or counts as closed.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AgentThreadReviewState {
-    /// Working, waiting, or delegating.
+    /// Working, waiting, or delegating, or idle without having taken a turn.
     Open,
-    /// Done, failed, or ended, and neither closed nor settled.
+    /// Done, failed, or ended after taking a turn, and neither closed nor settled.
     AwaitingReview,
     Closed {
         at: AgentTime,
@@ -114,7 +115,9 @@ impl AgentThread {
         }
         match self.settled_at(review) {
             Some(at) if at <= now => AgentThreadReviewState::Closed { at },
-            _ if self.is_idle() => AgentThreadReviewState::AwaitingReview,
+            _ if self.is_idle() && self.turns_taken() == AgentTurnsTaken::AtLeastOne => {
+                AgentThreadReviewState::AwaitingReview
+            }
             _ => AgentThreadReviewState::Open,
         }
     }
@@ -155,7 +158,7 @@ mod tests {
     use super::*;
     use crate::agents::{
         AgentActivity, AgentHostName, AgentSubagent, AgentSubagentId, AgentSubagents,
-        AgentThreadEnd, AgentThreadEndReason,
+        AgentThreadEnd, AgentThreadEndReason, AgentTurnEnding,
         thread::tests::{host, thread, version},
     };
 
@@ -198,6 +201,23 @@ mod tests {
         let answered = thread("tower", version(0, 6), 8);
         assert_eq!(
             answered.review_state(Some(&closed), at(9)),
+            AgentThreadReviewState::AwaitingReview
+        );
+    }
+
+    #[test]
+    fn an_idle_thread_awaits_review_only_once_it_took_a_turn() {
+        let mut unprompted = thread("tower", version(0, 0), 1);
+        unprompted.turn_started_at = None;
+        assert_eq!(
+            unprompted.review_state(None, at(2)),
+            AgentThreadReviewState::Open
+        );
+
+        let mut answered = unprompted.clone();
+        answered.activity = AgentActivity::Done(Some(AgentTurnEnding::Answered));
+        assert_eq!(
+            answered.review_state(None, at(2)),
             AgentThreadReviewState::AwaitingReview
         );
     }

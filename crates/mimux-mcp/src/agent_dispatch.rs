@@ -934,7 +934,7 @@ mod tests {
         assert_eq!(
             render(&report(Outcome::Reported(Box::new(agent)))),
             "session: mux-1\npane: %4\ncreated: true\ntab: saved\n\
-             c-9 claude done session=mux-1 pane=%4 revision=7\n"
+             c-9 claude idle session=mux-1 pane=%4 revision=7\n"
         );
     }
 

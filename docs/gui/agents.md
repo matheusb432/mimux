@@ -27,7 +27,8 @@ Clicking one asks the app to show it in its own window on this computer, raising
 An answer names the state it answers, so an agent that moved on reports that instead of typing into the dialog; an answer's failure shows on its row for a few seconds.
 
 Threads to review follow, most recent first: an agent whose turn finished or stopped with no subagent left running, and a thread whose agent no longer runs, which says why it ended: its session ended, its pane closed, its shell returned, or its process is gone.
-A thread closes by itself when cleared or when its agent exits after finishing its turn, while an exit mid-turn or after a stopped or failed turn, a crash, or a lost process leaves it to review.
+A thread that has not taken a turn, such as a session started without a prompt, has nothing to review and shows in no zone until its first turn starts.
+A thread closes by itself when cleared, when its agent exits after finishing its turn, or when it ends without having taken a turn, while an exit mid-turn or after a stopped or failed turn, a crash, or a lost process leaves it to review.
 A row to review closes with its quiet ✓ or Close in its right-click menu, and a failed agent's menu offers Close too; the row moves to Closed immediately while this machine's server saves the review, including when the thread's host is offline.
 Close and Reopen wait for that save before accepting another review of the same thread; a failure restores the row's confirmed state and says why.
 A thread that ended offers Resume… in its row's menu while its host is connected, even when its last session still runs, since its agent left that session.
@@ -50,7 +51,7 @@ A row whose agent has subagents running marks them as the picker's Subagents cho
 A row names another host's session by host, and shows its maker's mark.
 
 Clicking a row anywhere but a button shows the session's tab and gives it the keyboard, opening the session as the palette does when the tab is missing or stopped and adding its project to the profile when needed; an agent in one of a session's companions, such as `scratch-<name>`, shows that session's tab, where the companion shows; a running session outside every project shows in the port's [quake window](quake.md#needs-you-inbox), which raises or starts, and a session no machine runs says so, opening the sidebar when it was closed.
-Right-click a row to pin its session to the top of its zone, in the order you pinned, or unpin it, or to close, reopen, or resume its thread; the window remembers its pins, and a pinned session's row shows while it has an agent.
+Right-click a row to pin its session to the top of its zone, in the order you pinned, or unpin it, or to close, reopen, or resume its thread; the window remembers its pins, and a pinned session's row shows while its agent's thread sits in a zone.
 A Detailed row's task ID is context: its tooltip adds the task's title once the agent's machine resolved it, and clicking it acts as clicking the row.
 To read an active task's body, find it in the [task picker](task-picker.md#task-picker), whose preview shows it.
 A host whose agents cannot be observed is listed with the reason.

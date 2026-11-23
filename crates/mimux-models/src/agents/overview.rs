@@ -3,7 +3,7 @@
 
 use super::{
     AgentActivity, AgentHarness, AgentPending, AgentStatus, AgentText, AgentThreadKey, AgentTime,
-    AgentsSnapshot, RemoteHostAgentsObservation,
+    AgentTurnsTaken, AgentsSnapshot, RemoteHostAgentsObservation,
 };
 use crate::{HostSession, RemoteHost};
 
@@ -89,6 +89,9 @@ pub struct AgentsOverview<'a> {
     pub working: Vec<HostedAgent<'a>>,
     /// Most recently done first.
     pub done: Vec<HostedAgent<'a>>,
+    /// Done without having taken a turn, as a session started without a prompt, so nothing to
+    /// review; in no particular order.
+    pub unprompted: Vec<HostedAgent<'a>>,
     /// Hosts whose agents are unknown, and why.
     pub unreachable: Vec<(&'a RemoteHost, &'a str)>,
 }
@@ -102,6 +105,9 @@ impl<'a> AgentsOverview<'a> {
                 AgentActivity::Working => overview.working.push(agent),
                 AgentActivity::Done(_) if agent.status.is_delegating() => {
                     overview.working.push(agent);
+                }
+                AgentActivity::Done(_) if agent.status.turns_taken() == AgentTurnsTaken::None => {
+                    overview.unprompted.push(agent);
                 }
                 AgentActivity::Done(_) => overview.done.push(agent),
                 AgentActivity::Waiting(_) | AgentActivity::Errored(_) => {
@@ -256,7 +262,7 @@ mod tests {
             activity,
             activity_revision: crate::agents::AgentActivityRevision::new(1),
             step: None,
-            turn_started_at: None,
+            turn_started_at: Some(at(changed_minute)),
             activity_changed_at: at(changed_minute),
             context: None,
             tasks: Vec::new(),
@@ -313,6 +319,8 @@ mod tests {
         working_short.turn_started_at = Some(at(40));
         let mut delegating = agent("ember", AgentActivity::Done(None), 57);
         delegating.live_subagents = 2;
+        let mut unprompted = agent("scratch", AgentActivity::Done(None), 59);
+        unprompted.turn_started_at = None;
         let snapshot = AgentsSnapshot {
             local: AgentStatuses::try_new(vec![
                 agent("lumen", failed(), 20),
@@ -322,6 +330,7 @@ mod tests {
                 delegating,
                 agent("harbor", AgentActivity::Done(None), 5),
                 agent("harbor-2", AgentActivity::Done(None), 58),
+                unprompted,
             ])
             .unwrap(),
             remote_hosts: vec![
@@ -354,6 +363,7 @@ mod tests {
         );
         assert_eq!(sessions(&overview.working), ["atlas", "quill", "ember"]);
         assert_eq!(sessions(&overview.done), ["harbor-2", "harbor"]);
+        assert_eq!(sessions(&overview.unprompted), ["scratch"]);
         assert_eq!(overview.unreachable, [(&host("build"), "refused")]);
         assert_eq!(overview.needs_owner[0].key().host, Some(host("gus")));
         assert_eq!(overview.working[0].since(), at(10));

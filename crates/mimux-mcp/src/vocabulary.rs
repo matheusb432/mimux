@@ -7,7 +7,7 @@ use std::{
 
 use mimux_models::{
     RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName,
-    agents::{AgentActivity, AgentHarness, AgentStatus, AgentTime},
+    agents::{AgentActivity, AgentHarness, AgentStatus, AgentTime, AgentTurnsTaken},
     terminal_activity::TerminalPaneId,
 };
 
@@ -30,6 +30,7 @@ pub(crate) const fn agent_state(agent: &AgentStatus) -> &'static str {
         AgentActivity::Working => "working",
         AgentActivity::Waiting(_) => "waiting",
         AgentActivity::Done(_) if agent.live_subagents > 0 => "delegating",
+        AgentActivity::Done(_) if matches!(agent.turns_taken(), AgentTurnsTaken::None) => "idle",
         AgentActivity::Done(_) => "done",
         AgentActivity::Errored(_) => "failed",
     }
@@ -164,6 +165,14 @@ mod tests {
         assert_eq!(token_value("/home/ana/my work"), r#""/home/ana/my work""#);
         assert_eq!(token_value("/tmp/a\tb"), r#""/tmp/a\tb""#);
         assert_eq!(token_value("say\"hi"), r#""say\"hi""#);
+    }
+
+    #[test]
+    fn a_done_agent_that_never_took_a_turn_reads_as_idle() {
+        let mut agent = crate::fixtures::agent("c-1", "work", 1, AgentActivity::Done(None));
+        assert_eq!(agent_state(&agent), "idle");
+        agent.turn_started_at = Some(AgentTime::from_unix_micros(0));
+        assert_eq!(agent_state(&agent), "done");
     }
 
     #[test]

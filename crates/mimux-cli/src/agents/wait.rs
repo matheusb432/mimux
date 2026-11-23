@@ -9,7 +9,7 @@ use mimux_models::{
     SessionName,
     agents::{
         AgentActivity, AgentActivityRevision, AgentConversationId, AgentStatus, AgentStatuses,
-        AgentsSnapshot,
+        AgentTurnsTaken, AgentsSnapshot,
     },
     connections::ConfiguredServerPort,
 };
@@ -184,6 +184,8 @@ enum WaitState {
     Waiting,
     /// Done while subagents still work for it.
     Delegating,
+    /// Done without having taken a turn, as a session started without a prompt.
+    Idle,
     Done,
     Failed,
     /// Its open turn went without a report or a running call long enough to count as silent.
@@ -193,10 +195,11 @@ enum WaitState {
 }
 
 impl WaitState {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Working,
         Self::Waiting,
         Self::Delegating,
+        Self::Idle,
         Self::Done,
         Self::Failed,
         Self::Silent,
@@ -209,6 +212,9 @@ impl WaitState {
             AgentActivity::Working => Self::Working,
             AgentActivity::Waiting(_) => Self::Waiting,
             AgentActivity::Done(_) if agent.is_delegating() => Self::Delegating,
+            AgentActivity::Done(_) if matches!(agent.turns_taken(), AgentTurnsTaken::None) => {
+                Self::Idle
+            }
             AgentActivity::Done(_) => Self::Done,
             AgentActivity::Errored(_) => Self::Failed,
         }
@@ -219,6 +225,7 @@ impl WaitState {
             Self::Working => "working",
             Self::Waiting => "waiting",
             Self::Delegating => "delegating",
+            Self::Idle => "idle",
             Self::Done => "done",
             Self::Failed => "failed",
             Self::Silent => "silent",
@@ -407,7 +414,7 @@ struct AgentRecord {
     harness: &'static str,
     conversation: String,
     pane: String,
-    /// `working`, `waiting`, `delegating`, `done`, `failed`, `silent`, or `ended`.
+    /// `working`, `waiting`, `delegating`, `idle`, `done`, `failed`, `silent`, or `ended`.
     state: &'static str,
     /// The activity revision an answer names.
     revision: u64,
@@ -508,6 +515,18 @@ mod tests {
                 "work",
                 AgentActivity::Done(Some(AgentTurnEnding::Answered))
             )])),
+            Some(WaitOutcome::Settled)
+        );
+    }
+
+    #[test]
+    fn an_agent_that_never_took_a_turn_keeps_the_wait_until_its_first_turn_ends() {
+        let mut watch = watch(&[]);
+        let unprompted = agent("c-1", "work", AgentActivity::Done(None));
+        assert_eq!(watch.observe(&statuses(vec![unprompted])), None);
+        assert_eq!(watch.agents[0].token().to_string(), "c-1:0:idle");
+        assert_eq!(
+            watch.observe(&statuses(vec![done("c-1", 2, 0)])),
             Some(WaitOutcome::Settled)
         );
     }
