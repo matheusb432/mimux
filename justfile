@@ -38,13 +38,13 @@ _wasm-build-directory:
         ln -sfn "$build_directory/wasm" "$target/build"
     fi
 
-# Apply all repository formatters to workspace members and the GNOME Shell extension, leaving vendored path dependencies as upstream wrote them.
+# Apply all repository formatters to workspace members, the GNOME Shell extension, and the service worker's tests, leaving vendored path dependencies as upstream wrote them.
 [group('quality')]
 fmt *args:
     buf format -w
     cargo fmt
     leptosfmt --quiet crates/mimux-browser/src
-    bun fmt gnome-shell >/dev/null
+    bun fmt gnome-shell crates/mimux-browser/pwa/tests >/dev/null
 
 # Check workspace members' formatting without modifying files.
 [group('quality')]
@@ -52,7 +52,7 @@ fmt-check *args:
     buf format --diff --exit-code
     cargo fmt --check
     leptosfmt --quiet --check crates/mimux-browser/src
-    bun fmt --check gnome-shell
+    bun fmt --check gnome-shell crates/mimux-browser/pwa/tests
 
 # Run Clippy across the workspace and the browser's wasm32 build with warnings denied.
 [group('quality')]
@@ -332,10 +332,10 @@ status *args: (server::status args)
 [group('development')]
 pick *args: (server::pick args)
 
-# Run host unit, server, and API tests with Nextest, then the GNOME Shell extension's policy tests. Extra arguments select a focused Cargo scope.
+# Run host unit, server, and API tests with Nextest, then the GNOME Shell extension's policy tests and the service worker's tests. Extra arguments select a focused Cargo scope.
 [group('quality')]
 test *args: _check-setup
-    @if [ "$#" -eq 0 ]; then just _test-suite && bun test ./gnome-shell/tests; else cargo nextest run "$@"; fi
+    @if [ "$#" -eq 0 ]; then just _test-suite && bun test ./gnome-shell/tests ./crates/mimux-browser/pwa/tests; else cargo nextest run "$@"; fi
 
 # The unfocused `test` suite, which `setup` compiles with `--no-run` so their Cargo arguments cannot drift.
 _test-suite *args:

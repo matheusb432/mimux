@@ -136,9 +136,7 @@ fn WorkspaceBoxEntry(
                         .with(|mismatch| mismatch.as_ref().map(|mismatch| mismatch.remedy))
                         .filter(|_| in_use.get())?;
                     let summary = match remedy {
-                        VersionRemedy::ReloadApp | VersionRemedy::UpdateAppSource => {
-                            t_string!(i18n, connections.newer_version)
-                        }
+                        VersionRemedy::DownloadApp => t_string!(i18n, connections.newer_version),
                         VersionRemedy::UpdateComputer => t_string!(i18n, connections.older_version),
                         VersionRemedy::UpdateBoth => t_string!(i18n, connections.different_version),
                     };

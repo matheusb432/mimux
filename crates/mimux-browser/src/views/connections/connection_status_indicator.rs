@@ -6,7 +6,7 @@ use leptos::{prelude::*, task::spawn_local};
 use leptos_router::{NavigateOptions, hooks::use_location};
 
 use super::{
-    authentication_gate::{ConnectionSession, reload_onto_served_client},
+    authentication_gate::{ConnectionSession, reload_onto_client_of},
     connection_status::{
         AuthenticationState, ConnectionFacts, ConnectionStatus, ConnectionStatusTone, OtherBoxes,
         RetryOutcome,
@@ -100,14 +100,12 @@ fn classified_status(
             .get()
             .map(|origin| gateway.name_of(&origin));
         let version_mismatch = session.version_mismatch.get();
-        let app_source = gateway.name_of(&gateway.page());
         ConnectionStatus::classify(ConnectionFacts {
             authentication: session.state.get(),
             checking: session.checking.get(),
             version_mismatch: version_mismatch.as_ref(),
             showing_saved_data: showing_saved_data.get(),
             gateway: &name,
-            app_source: &app_source,
             others: reachability.others.get(),
             left: left.as_deref(),
         })
@@ -204,9 +202,13 @@ fn status_actions(
             if app_update.get_untracked() == AppUpdate::Updating {
                 return;
             }
+            let Some(source) = status.with_untracked(|status| status.app_update_source().cloned())
+            else {
+                return;
+            };
             app_update.set(AppUpdate::Updating);
             spawn_local(async move {
-                if !reload_onto_served_client().await {
+                if !reload_onto_client_of(&source).await {
                     app_update.try_set(AppUpdate::Failed);
                 }
             });

@@ -17,9 +17,10 @@ Feeds whose models stay relative, such as the agents feed, record the box their 
 URLs, persisted contexts, and the snapshot name sessions absolutely; a route or key without a host, as older URLs and push links have, names the box in use.
 The app keeps its profile by its shared ID through [the chosen profile](../../crates/mimux-browser/src/views/profiles/chosen_profile.rs), and [gateway moves](../../crates/mimux-browser/src/app/gateway_moves.rs) close settings pages that name records by a box's own numbers.
 
-The authentication check reloads a page whose own box reports another wire contract, at most once per contract in a tab, as [the pure decision](../../crates/mimux-browser/src/views/connections/contract_reload.rs) describes.
+The authentication check reloads a page whose own box reports another wire contract and no older build than the app's, at most once per contract in a tab, as [the pure decision](../../crates/mimux-browser/src/views/connections/contract_reload.rs) describes.
 While the contracts still differ, the connection status shows [the version notice](../../crates/mimux-browser/src/views/connections/version_notice.rs), which orders the app's build and the box's by the commits they report and decides what to offer; builds that `just update` makes record their commit through `MIMUX_BUILD_COMMIT` and `MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS`, and other builds report none, which leaves the order unknown.
 Before that reload, [the page](../../crates/mimux-browser/src/shared/app_shell.rs) has the service worker cache the new shell and its build assets, so a reload whose navigation falls back to the cache still starts the new client and downloads its bundle once.
+Update app does the same with the box in use, which need not be the page's: the worker downloads that box's client across origins, which [the asset handler's cross-origin layer](../../crates/mimux-server/src/connections.rs) permits for pages of the box's site, and rebuilds each response as the page's own before caching it.
 [The shared check](../../crates/mimux-browser/src/shared/wire_contract.rs) requests that authentication check when a stream receives a frame it cannot decode, and when a stream session's bootstrap or a reachability check reports another contract, which is how a page resumed after a deploy learns of it.
 Every RPC takes its deadline from [the shared client's request helpers](../../crates/mimux-client/src/lib.rs), which size it for the slowest legitimate case: a request that names another host waits for that host's Mimux, and a file read for what it can return over a slow link; [the browser transport](../../crates/mimux-client/src/deadline.rs) aborts a fetch at its deadline, as tonic's channel ends native requests.
 [The authentication gate](../../crates/mimux-browser/src/views/connections/authentication_gate.rs) renders the application during its first check when the pairing marker, the device credential, or a snapshot shows an earlier pairing, and otherwise holds the layout with the shared skeleton screen.
@@ -40,8 +41,10 @@ Without a snapshot, Home draws placeholders from [the skeleton primitive](../../
 Keep local RPC and remote snapshot generations separate so late reads cannot undo observations or session mutations.
 [SSH host inspection](../../crates/mimux-browser/src/views/connections/remote_ssh_hosts.rs) reuses this owner.
 
-[The service worker](../../crates/mimux-browser/pwa/sw.js) waits briefly for the server's shell, then falls back to the newest shell the server returned, so a failed or slow launch starts at once and cannot start an older deployment.
-A window started from that fallback reloads once the server returns a different shell.
+[The service worker](../../crates/mimux-browser/pwa/sw.js) waits briefly for the server's shell, then falls back to the shell it holds, so a failed or slow launch starts at once and cannot start an older deployment.
+It holds the newest shell any box returned, ordered by the build [the server](../../crates/mimux-server/src/http/assets.rs) names on each shell, and starts it in place of a server shell of an older build.
+A window started from that fallback reloads once the server returns a different shell that is not older.
+[Its tests](../../crates/mimux-browser/pwa/tests/sw_test.js) run it against an in-memory cache and network under `bun test`, which `just test` runs.
 Service-worker activation finishes after cache cleanup; it must not await page navigation, whose fetches wait for activation.
 
 ## Workspace navigation

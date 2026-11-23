@@ -392,21 +392,26 @@ impl ProtectRejection {
     }
 }
 
+/// Admits pages on this server's site, the hosts of one installed client's workspace.
+fn same_site_page() -> tower_http::cors::AllowOrigin {
+    tower_http::cors::AllowOrigin::predicate(|origin, request| {
+        origin
+            .to_str()
+            .ok()
+            .and_then(|origin| ConnectionOrigin::parse(origin).ok())
+            .zip(request_authority(&request.uri, &request.headers))
+            .and_then(|(page, authority)| ConnectionRequestOrigin::from_page(page, authority))
+            .is_some()
+    })
+}
+
 /// Lets a client installed on another host of this site read responses. Credentials stay bound
 /// to the origin that paired them, so allowing an origin here grants no access by itself.
 pub(crate) fn cross_origin_layer() -> tower_http::cors::CorsLayer {
-    use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
+    use tower_http::cors::{AllowHeaders, CorsLayer};
 
     CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(|origin, request| {
-            origin
-                .to_str()
-                .ok()
-                .and_then(|origin| ConnectionOrigin::parse(origin).ok())
-                .zip(request_authority(&request.uri, &request.headers))
-                .and_then(|(page, authority)| ConnectionRequestOrigin::from_page(page, authority))
-                .is_some()
-        }))
+        .allow_origin(same_site_page())
         .allow_credentials(true)
         .allow_methods([Method::GET, Method::POST])
         .allow_headers(AllowHeaders::mirror_request())
@@ -416,6 +421,20 @@ pub(crate) fn cross_origin_layer() -> tower_http::cors::CorsLayer {
             header::HeaderName::from_static("grpc-status-details-bin"),
         ])
         .max_age(std::time::Duration::from_secs(600))
+}
+
+/// Lets the service worker of a client installed on another host of this site download this
+/// server's client, which needs no credential. Assets name no `Vary`, since the worker matches
+/// its cached assets by it and module script requests send `Origin`.
+pub(crate) fn asset_cross_origin_layer() -> tower_http::cors::CorsLayer {
+    tower_http::cors::CorsLayer::new()
+        .allow_origin(same_site_page())
+        .allow_methods([Method::GET])
+        .expose_headers([
+            crate::http::assets::SHELL_BUILD_COMMIT_HEADER,
+            crate::http::assets::SHELL_BUILD_COMMITTED_AT_HEADER,
+        ])
+        .vary(Vec::<header::HeaderName>::new())
 }
 
 pub(crate) async fn protect(

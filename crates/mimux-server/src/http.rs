@@ -1,6 +1,6 @@
 //! HTTP adapters for embedded browser assets, native file previews, and local app frames.
 
-use axum::{Router, routing::get};
+use axum::{Router, handler::Handler as _, routing::get};
 
 pub(crate) mod apps;
 pub(crate) mod assets;
@@ -20,6 +20,6 @@ pub fn router(state: AppState) -> Router {
             mimux_wire::file_preview::MOUNT_ROUTE,
             get(file_preview::read_mounted),
         )
-        .fallback(assets::static_handler)
+        .fallback(assets::static_handler.layer(crate::connections::asset_cross_origin_layer()))
         .with_state(state)
 }

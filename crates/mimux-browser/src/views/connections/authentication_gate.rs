@@ -11,8 +11,10 @@ use mimux_models::{
     connections::{
         ConnectionAuthentication, ConnectionAuthenticationAccess, ConnectionCredential,
         ConnectionLabel, ConnectionOrigin, PAIRING_URL_FRAGMENT_PARAMETER, PairedDeviceId,
-        PairingCredential, PairingGrant, WorkspaceGateway, build_identity::BuildIdentity,
-        client_start::PageRestartReason, parse_pairing_url,
+        PairingCredential, PairingGrant, WorkspaceGateway,
+        build_identity::{BuildIdentity, BuildOrder},
+        client_start::PageRestartReason,
+        parse_pairing_url,
     },
 };
 use mimux_ui_contracts::test_ids;
@@ -191,7 +193,6 @@ type CheckedAuthentication = (u32, Result<AuthenticationCheck, RequestError>);
 
 fn version_mismatch(
     authentication: LocalResource<CheckedAuthentication>,
-    gateway: Gateway,
 ) -> Signal<Option<VersionMismatch>> {
     let app = version_notice::app_build();
     Signal::derive(move || {
@@ -201,15 +202,16 @@ fn version_mismatch(
                 check.server_contract.as_deref(),
                 app.clone(),
                 check.server_build.clone(),
-                check.origin == gateway.page(),
+                check.origin.clone(),
             ),
             Some((_, Err(_))) | None => None,
         })
     })
 }
 
-/// Reloads a page whose own server now speaks another wire contract, at most once per contract,
-/// once the service worker holds the shell that server serves. `reloading` holds while one
+/// Reloads a page whose own server now speaks another wire contract, unless it runs an older build
+/// than the app, at most once per contract, once the service worker holds the shell that server
+/// serves. `reloading` holds while one
 /// prepares, and a failed preparation leaves the next check to try again.
 fn reload_for_checked_contract(
     calls_page_box: bool,
@@ -226,10 +228,15 @@ fn reload_for_checked_contract(
     let reloaded_for = storage
         .as_ref()
         .and_then(|storage| storage.get_item(CONTRACT_RELOAD_STORAGE_KEY).ok().flatten());
+    let server_order = match (&check.server_build, version_notice::app_build()) {
+        (Some(server), Some(app)) => server.order_against(&app),
+        _ => BuildOrder::Unordered,
+    };
     if !reload_for_contract(
         calls_page_box,
         mimux_wire::WIRE_CONTRACT,
         &server_contract,
+        server_order,
         reloaded_for.as_deref(),
     ) || reloading.get()
     {
@@ -241,8 +248,9 @@ fn reload_for_checked_contract(
     };
     reloading.set(true);
     let reloading = Rc::clone(reloading);
+    let page_box = check.origin.clone();
     spawn_local(async move {
-        let reloads = reload_reaches_new_client(app_shell::cache_newest().await)
+        let reloads = reload_reaches_new_client(app_shell::cache_newest(&page_box).await)
             && storage
                 .set_item(CONTRACT_RELOAD_STORAGE_KEY, &server_contract)
                 .is_ok();
@@ -257,13 +265,14 @@ fn reload_for_checked_contract(
     });
 }
 
-/// Reloads onto the client the page's box serves once the service worker holds it, as the user
-/// asked; false when the worker could not fetch it in time or the reload did not start.
-pub(crate) async fn reload_onto_served_client() -> bool {
+/// Reloads onto the client the box at `source` serves once the service worker holds it under the
+/// page's own address, as the user asked; false when the worker could not fetch it in time or the
+/// reload did not start.
+pub(crate) async fn reload_onto_client_of(source: &ConnectionOrigin) -> bool {
     let Some(window) = web_sys::window() else {
         return false;
     };
-    if !reload_reaches_new_client(app_shell::cache_newest().await) {
+    if !reload_reaches_new_client(app_shell::cache_newest(source).await) {
         return false;
     }
     record_page_restart(PageRestartReason::ServerContractChanged);
@@ -380,7 +389,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     let session = ConnectionSession {
         state,
         device_id,
-        version_mismatch: version_mismatch(authentication, gateway),
+        version_mismatch: version_mismatch(authentication),
         initial_grant,
         refresh,
         checking: Signal::derive(move || checked_generation.get() != Some(refresh.get())),

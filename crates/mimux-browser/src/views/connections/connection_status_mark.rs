@@ -58,7 +58,7 @@ pub(crate) struct ConnectionStatusActions {
     pub(crate) retry: Callback<()>,
     pub(crate) connections: Callback<()>,
     pub(crate) dismiss: Callback<()>,
-    /// Reloads onto the newer client the computer that served the app now serves.
+    /// Reloads onto the newer client the computer the app calls serves.
     pub(crate) update_app: Callback<()>,
 }
 
@@ -278,17 +278,19 @@ fn StatusActions(
     let updating = Signal::derive(move || app_update.get() == AppUpdate::Updating);
     move || {
         let connected = retry.get() == RetryOutcome::Connected;
-        let update_button = status.with(offers_app_update).then(|| {
-            view! {
-                <Button
-                    loading=updating
-                    on_click=actions.update_app
-                    test_id="connection-status-update-app"
-                >
-                    {t_string!(i18n, connections.update_app)}
-                </Button>
-            }
-        });
+        let update_button = status
+            .with(|status| status.app_update_source().is_some())
+            .then(|| {
+                view! {
+                    <Button
+                        loading=updating
+                        on_click=actions.update_app
+                        test_id="connection-status-update-app"
+                    >
+                        {t_string!(i18n, connections.update_app)}
+                    </Button>
+                }
+            });
         let retry_button = (status.with(ConnectionStatus::offers_retry) && !connected).then(|| {
             view! {
                 <Button loading=retrying on_click=actions.retry test_id="connection-status-retry">
@@ -312,20 +314,6 @@ fn StatusActions(
             </Button>
         }
     }
-}
-
-/// Whether a reload starts the newer version, which the computer that served the app serves.
-const fn offers_app_update(status: &ConnectionStatus) -> bool {
-    matches!(
-        status,
-        ConnectionStatus::DifferentVersion {
-            mismatch: VersionMismatch {
-                remedy: VersionRemedy::ReloadApp,
-                ..
-            },
-            ..
-        }
-    )
 }
 
 const fn mark_tone(status: &ConnectionStatus) -> StatusMarkTone {
@@ -388,7 +376,7 @@ fn status_label(locale: Locale, status: &ConnectionStatus) -> String {
         ConnectionStatus::DifferentVersion {
             computer, mismatch, ..
         } => match mismatch.remedy {
-            VersionRemedy::ReloadApp | VersionRemedy::UpdateAppSource => td_string!(
+            VersionRemedy::DownloadApp => td_string!(
                 locale,
                 connections.status_newer_version,
                 computer = computer.as_str()
@@ -449,26 +437,16 @@ fn status_description(locale: Locale, status: &ConnectionStatus) -> String {
             td_string!(locale, connections.status_nothing_answers_description).to_owned()
         }
         ConnectionStatus::Unpaired => td_string!(locale, connections.pair_notice).to_owned(),
-        ConnectionStatus::DifferentVersion {
-            computer,
-            app_source,
-            mismatch,
-        } => {
+        ConnectionStatus::DifferentVersion { computer, mismatch } => {
             let computer = computer.as_str();
             match mismatch.remedy {
-                VersionRemedy::ReloadApp => {
+                VersionRemedy::DownloadApp => {
                     td_string!(
                         locale,
-                        connections.newer_version_reload_notice,
+                        connections.newer_version_update_notice,
                         computer = computer
                     )
                 }
-                VersionRemedy::UpdateAppSource => td_string!(
-                    locale,
-                    connections.newer_version_elsewhere_notice,
-                    computer = computer,
-                    source = app_source.as_str()
-                ),
                 VersionRemedy::UpdateComputer => {
                     td_string!(
                         locale,

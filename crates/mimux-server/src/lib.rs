@@ -70,6 +70,14 @@ pub fn build_picker_child(
     }
 }
 
+/// The build this server and the client it embeds came from, which an install build records.
+pub(crate) fn build_identity() -> Option<mimux_models::connections::build_identity::BuildIdentity> {
+    mimux_models::connections::build_identity::BuildIdentity::from_build_environment(
+        option_env!("MIMUX_BUILD_COMMIT"),
+        option_env!("MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS"),
+    )
+}
+
 /// Returns whether an address belongs to the IP loopback range.
 #[must_use]
 pub fn is_loopback(ip: IpAddr) -> bool {

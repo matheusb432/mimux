@@ -1,6 +1,8 @@
 //! What the connection status says, decided from the pairing check, the boxes' reachability, and
 //! whether the app still shows saved data.
 
+use mimux_models::connections::ConnectionOrigin;
+
 use super::version_notice::VersionMismatch;
 
 /// Whether the box the app calls recognizes it, as its last pairing check showed.
@@ -73,10 +75,9 @@ pub(crate) enum ConnectionStatus {
     NothingAnswers,
     Unpaired,
     /// `computer`, the box the app calls, was built from other protobuf definitions than the
-    /// app, which `app_source` served.
+    /// app.
     DifferentVersion {
         computer: String,
-        app_source: String,
         mismatch: VersionMismatch,
     },
 }
@@ -91,8 +92,6 @@ pub(crate) struct ConnectionFacts<'a> {
     pub(crate) showing_saved_data: bool,
     /// The box the app calls.
     pub(crate) gateway: &'a str,
-    /// The box that served the app.
-    pub(crate) app_source: &'a str,
     pub(crate) others: OtherBoxes,
     /// The box the app left because it stopped answering, while it still does not.
     pub(crate) left: Option<&'a str>,
@@ -117,7 +116,6 @@ impl ConnectionStatus {
             AuthenticationState::Paired => match (facts.version_mismatch, facts.left) {
                 (Some(mismatch), _) => Self::DifferentVersion {
                     computer: gateway,
-                    app_source: facts.app_source.to_owned(),
                     mismatch: mismatch.clone(),
                 },
                 (None, Some(off)) => Self::MovedFrom {
@@ -150,6 +148,14 @@ impl ConnectionStatus {
     /// Whether the user may put the status away until it changes, as news that asks nothing.
     pub(crate) const fn dismissible(&self) -> bool {
         matches!(self, Self::MovedFrom { .. } | Self::DifferentVersion { .. })
+    }
+
+    /// The box whose newer client Update app downloads, while the status offers it.
+    pub(crate) fn app_update_source(&self) -> Option<&ConnectionOrigin> {
+        match self {
+            Self::DifferentVersion { mismatch, .. } => mismatch.update_source(),
+            _ => None,
+        }
     }
 
     /// Names the state for browser tests, independent of the displayed copy.
@@ -224,7 +230,6 @@ mod tests {
             version_mismatch: None,
             showing_saved_data: false,
             gateway: "tower",
-            app_source: "tower",
             others,
             left: None,
         }
@@ -300,7 +305,15 @@ mod tests {
             .as_str(),
             "connecting"
         );
-        let mismatch = VersionMismatch::detect("old", Some("new"), None, None, false).unwrap();
+        let mismatch = VersionMismatch::detect(
+            "old",
+            Some("new"),
+            None,
+            None,
+            mimux_models::connections::ConnectionOrigin::parse("https://tower.example.ts.net")
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             ConnectionStatus::classify(ConnectionFacts {
                 version_mismatch: Some(&mismatch),
@@ -309,7 +322,6 @@ mod tests {
             }),
             ConnectionStatus::DifferentVersion {
                 computer: "tower".to_owned(),
-                app_source: "tower".to_owned(),
                 mismatch: mismatch.clone(),
             }
         );

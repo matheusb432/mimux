@@ -1,12 +1,13 @@
-//! Asks the service worker that controls the page to cache the application shell the server now
-//! serves, with the build assets that shell loads.
+//! Asks the service worker that controls the page to cache the application shell a box of the
+//! workspace now serves, with the build assets that shell loads, under the page's own address.
 
 use futures_util::future::{Either, select};
+use mimux_models::connections::ConnectionOrigin;
 use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 
-/// The message [the service worker](../../pwa/sw.js) answers on the port sent with it, with
-/// whether it cached the newest shell.
+/// The type of the message [the service worker](../../pwa/sw.js) answers on the port sent with
+/// it, with whether it holds a shell at least as new as the named box's.
 pub(crate) const CACHE_NEWEST_SHELL_MESSAGE: &str = "mimux.cache-newest-shell";
 
 /// Bounds the wait for the shell and its build assets, which a slow cellular link downloads.
@@ -15,7 +16,7 @@ const CACHE_NEWEST_SHELL_TIMEOUT_MS: u32 = 120_000;
 /// What became of a request to cache the newest shell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AppShellCache {
-    /// The service worker holds the newest shell and its build assets.
+    /// The service worker holds the box's shell and its build assets, or a newer build.
     Cached,
     /// No service worker controls the page, so its navigations reach the server.
     NoServiceWorker,
@@ -23,8 +24,9 @@ pub(crate) enum AppShellCache {
     Failed,
 }
 
-/// Has the service worker that controls the page cache the newest shell and its build assets.
-pub(crate) async fn cache_newest() -> AppShellCache {
+/// Has the service worker that controls the page cache the shell the box at `source` serves and
+/// its build assets.
+pub(crate) async fn cache_newest(source: &ConnectionOrigin) -> AppShellCache {
     let Some(window) = web_sys::window() else {
         return AppShellCache::Failed;
     };
@@ -47,9 +49,20 @@ pub(crate) async fn cache_newest() -> AppShellCache {
             .port1()
             .set_onmessage(Some(on_reply.unchecked_ref()));
     });
+    let message = js_sys::Object::new();
+    for (key, value) in [
+        ("type", CACHE_NEWEST_SHELL_MESSAGE),
+        ("origin", source.as_str()),
+    ] {
+        if js_sys::Reflect::set(&message, &JsValue::from_str(key), &JsValue::from_str(value))
+            .is_err()
+        {
+            return AppShellCache::Failed;
+        }
+    }
     let transfer = js_sys::Array::of1(&channel.port2());
     if worker
-        .post_message_with_transferable(&JsValue::from_str(CACHE_NEWEST_SHELL_MESSAGE), &transfer)
+        .post_message_with_transferable(&message, &transfer)
         .is_err()
     {
         return AppShellCache::Failed;

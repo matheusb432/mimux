@@ -17,20 +17,6 @@ async fn a_page_from_another_origin_pairs_and_keeps_its_own_credential() {
     let host = mimux_infra::connections::read_host_credential(&data_home.join("mimux")).unwrap();
     assert!(preflight_allows(&server_origin, page_origin).await);
     assert!(!preflight_allows(&server_origin, "http://attacker.invalid").await);
-    // The service worker matches cached assets by `Vary`, so assets must not vary by origin.
-    let asset = reqwest::Client::new()
-        .get(format!("{server_origin}/"))
-        .header("origin", page_origin)
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        asset
-            .headers()
-            .get_all("vary")
-            .iter()
-            .all(|value| !value.to_str().unwrap().contains("origin"))
-    );
     let mut client = anonymous_client(server.port()).await;
     let grant = client
         .issue_pairing_credential(host_request(
@@ -106,6 +92,54 @@ async fn a_page_from_another_origin_pairs_and_keeps_its_own_credential() {
     support::streaming::StreamConnection::connect(bootstrap, page_origin)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_page_from_another_host_of_the_site_reads_the_client_and_its_build() {
+    let workspace = tempfile::tempdir().unwrap();
+    support::migrate_data_home(&workspace.path().join(".run/dev-state/data"));
+    let server = spawn_hermetic(workspace.path());
+    let server_origin = format!("http://127.0.0.1:{}", server.port());
+    let page_origin = format!("http://127.0.0.1:{}", server.port().wrapping_add(1));
+    let shell_for = |origin: &str| {
+        reqwest::Client::new()
+            .get(format!("{server_origin}/index.html"))
+            .header("origin", origin)
+            .send()
+    };
+
+    let shell = shell_for(&page_origin).await.unwrap();
+
+    assert!(shell.status().is_success());
+    let headers = shell.headers();
+    assert_eq!(
+        headers.get("access-control-allow-origin").unwrap(),
+        page_origin.as_str()
+    );
+    assert!(headers.get("access-control-allow-credentials").is_none());
+    let exposed = headers
+        .get("access-control-expose-headers")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    for build_header in ["x-mimux-build-commit", "x-mimux-build-committed-at"] {
+        assert!(exposed.contains(build_header), "{exposed}");
+    }
+    // The service worker matches cached assets by `Vary`, so assets must not vary by origin.
+    assert!(
+        headers
+            .get_all("vary")
+            .iter()
+            .all(|value| !value.to_str().unwrap().contains("origin"))
+    );
+    let foreign = shell_for("http://attacker.invalid").await.unwrap();
+    assert!(foreign.status().is_success());
+    assert!(
+        foreign
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
 }
 
 #[tokio::test]

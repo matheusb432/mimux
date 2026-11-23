@@ -37,8 +37,68 @@ function shellAssets(html) {
   return assets;
 }
 
-// The offline fallback is the newest shell the server returned, and only its build assets stay cached.
+// The server names a shell's build in these headers, which a build without a recorded commit,
+// such as a development build, leaves out.
+const BUILD_COMMIT_HEADER = 'x-mimux-build-commit';
+const BUILD_COMMITTED_AT_HEADER = 'x-mimux-build-committed-at';
+const LOCAL_RESPONSE_HEADERS = ['content-type', BUILD_COMMIT_HEADER, BUILD_COMMITTED_AT_HEADER];
+
+function shellBuild(response) {
+  const commit = response.headers.get(BUILD_COMMIT_HEADER);
+  const committedAt = response.headers.get(BUILD_COMMITTED_AT_HEADER);
+  if (!commit || !/^-?\d+$/.test(committedAt ?? '')) return null;
+  return { commit, committedAtUnixSeconds: Number(committedAt) };
+}
+
+// Builds from one history order by when their commits were made. Without a recorded commit on
+// either side, or for the same commit or second, the order is unknown and the candidate replaces
+// the held shell.
+function isOlderBuild(candidate, held) {
+  return candidate !== null && held !== null && candidate.commit !== held.commit
+    && candidate.committedAtUnixSeconds < held.committedAtUnixSeconds;
+}
+
+async function heldShell() {
+  const cache = await caches.open(SHELL_CACHE);
+  return cache.match('/index.html');
+}
+
+async function holdsNewerShellThan(candidate) {
+  const held = await heldShell();
+  return held !== undefined && isOlderBuild(shellBuild(candidate), shellBuild(held));
+}
+
+// A response from another box carries that box's URL, against which a script resolves its
+// relative URLs, such as its wasm module's; rebuilt, it is this origin's own.
+async function localResponse(response) {
+  const headers = new Headers();
+  for (const name of LOCAL_RESPONSE_HEADERS) {
+    const value = response.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  return new Response(await response.arrayBuffer(), {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+// `boxOrigin` is this worker's origin or another box of the workspace, which lets this origin
+// read its client.
+async function fetchFromBox(boxOrigin, path, init) {
+  const response = await fetch(new URL(path, boxOrigin), init);
+  if (!response.ok) throw new Error(`${path} is unavailable from ${boxOrigin}`);
+  return localResponse(response);
+}
+
+function fetchShell(boxOrigin) {
+  return fetchFromBox(boxOrigin, '/index.html', { cache: 'no-cache' });
+}
+
+// The offline fallback is the newest shell any box returned, and only its build assets stay
+// cached; resolves whether `response` became it.
 async function rememberShell(response) {
+  if (await holdsNewerShellThan(response)) return false;
   const assets = shellAssets(await response.clone().text());
   const cache = await caches.open(SHELL_CACHE);
   await cache.put('/index.html', response.clone());
@@ -48,13 +108,7 @@ async function rememberShell(response) {
     return /^\/[^/]+\.(?:css|js|wasm)$/.test(pathname) && !assets.has(pathname);
   });
   await Promise.all(replacedBuildAssets.map((request) => cache.delete(request)));
-  return [...assets];
-}
-
-async function fetchShell() {
-  const response = await fetch('/index.html', { cache: 'no-cache' });
-  if (!response.ok) throw new Error('The app shell is unavailable');
-  return response;
+  return true;
 }
 
 function isContentHashedBuildAsset(pathname) {
@@ -63,7 +117,7 @@ function isContentHashedBuildAsset(pathname) {
 
 // rememberShell already stored the shell, and a content-hashed build never changes, so only the
 // rest is fetched; the server's ETags make an unchanged one a 304.
-async function cacheShellAssets(assets) {
+async function cacheShellAssets(boxOrigin, assets) {
   const cache = await caches.open(SHELL_CACHE);
   const fetched = [];
   for (const asset of assets) {
@@ -77,28 +131,44 @@ async function cacheShellAssets(assets) {
     if (previous) await cache.put(asset, previous);
     else fetched.push(asset);
   }
-  await cache.addAll(fetched);
+  const responses = await Promise.all(fetched.map((asset) => fetchFromBox(boxOrigin, asset)));
+  await Promise.all(responses.map((response, index) => cache.put(fetched[index], response)));
 }
 
-// Caching the build assets before the shell keeps the cached shell able to start offline.
-async function cacheNewestShell() {
-  const response = await fetchShell();
-  await cacheShellAssets(shellAssets(await response.clone().text()));
+// Caching the build assets before the shell keeps the cached shell able to start offline. A held
+// newer build stays, so the box's shell is then already superseded.
+async function cacheNewestShell(boxOrigin) {
+  const response = await fetchShell(boxOrigin);
+  if (await holdsNewerShellThan(response)) return;
+  await cacheShellAssets(boxOrigin, shellAssets(await response.clone().text()));
   await rememberShell(response);
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(cacheNewestShell().then(() => self.skipWaiting()));
+  event.waitUntil(cacheNewestShell(self.location.origin).then(() => self.skipWaiting()));
 });
 
-// A page asks before it reloads onto a server's new client, so the reload starts that client even
+// A page asks before it reloads onto a box's newer client, so the reload starts that client even
 // when its navigation falls back to the cache; the reply on the sent port says whether it did.
+// The message names the box by its origin, and the bare type names this worker's own.
 const CACHE_NEWEST_SHELL_MESSAGE = 'mimux.cache-newest-shell';
+
+function requestedBoxOrigin(data) {
+  if (data === CACHE_NEWEST_SHELL_MESSAGE) return self.location.origin;
+  if (data?.type !== CACHE_NEWEST_SHELL_MESSAGE || typeof data.origin !== 'string') return null;
+  try {
+    const url = new URL(data.origin);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
 
 self.addEventListener('message', (event) => {
   const [port] = event.ports;
-  if (event.data !== CACHE_NEWEST_SHELL_MESSAGE || !port) return;
-  const cached = cacheNewestShell().then(() => true, () => false);
+  const boxOrigin = requestedBoxOrigin(event.data);
+  if (!boxOrigin || !port) return;
+  const cached = cacheNewestShell(boxOrigin).then(() => true, () => false);
   event.waitUntil(cached.then((reply) => port.postMessage(reply)));
 });
 
@@ -155,15 +225,16 @@ function isShellResponse(response) {
     && (response.headers.get('content-type') ?? '').startsWith('text/html');
 }
 
-// Reloads windows that started from the fallback once the server returns a different shell.
+// Reloads windows that started from the fallback once the server returns a different shell that
+// is not older than the fallback.
 async function reloadWhenShellChanges(fallbackHtml) {
   for (let attempt = 0; attempt < SHELL_RECOVERY_ATTEMPTS_MAX; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, SHELL_RECOVERY_INTERVAL_MS));
-    const response = await fetchShell().catch(() => null);
+    const response = await fetchShell(self.location.origin).catch(() => null);
     if (!response) continue;
     const html = await response.clone().text();
-    await rememberShell(response);
-    if (html === fallbackHtml) return;
+    const remembered = await rememberShell(response);
+    if (!remembered || html === fallbackHtml) return;
     const windowClients = await self.clients.matchAll({ type: 'window' });
     await Promise.all(windowClients.map((client) => client.navigate(client.url)));
     return;
@@ -192,6 +263,10 @@ async function navigateWithOfflineFallback(request) {
     clearTimeout(timer);
   }
   if (isShellResponse(response)) {
+    const held = await heldShell();
+    if (held !== undefined && isOlderBuild(shellBuild(response), shellBuild(held))) {
+      return { response: held, background: Promise.resolve() };
+    }
     return { response, background: rememberShell(response.clone()).catch(() => undefined) };
   }
   if (response.ok) return { response, background: Promise.resolve() };

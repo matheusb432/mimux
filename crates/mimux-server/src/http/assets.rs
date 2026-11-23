@@ -11,9 +11,10 @@
 use std::{borrow::Cow, path::Path};
 
 use axum::{
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
+use mimux_models::connections::build_identity::BuildIdentity;
 use rust_embed::{EmbeddedFile, RustEmbed};
 
 use self::encoding::ContentCoding;
@@ -23,6 +24,14 @@ mod encoding;
 #[derive(RustEmbed)]
 #[folder = "browser-dist"]
 pub(crate) struct Asset;
+
+/// Name the build of the shell, which [the service worker](../../../mimux-browser/pwa/sw.js)
+/// compares to keep the newest client it has fetched from any box.
+pub(crate) const SHELL_BUILD_COMMIT_HEADER: HeaderName =
+    HeaderName::from_static("x-mimux-build-commit");
+pub(crate) const SHELL_BUILD_COMMITTED_AT_HEADER: HeaderName =
+    HeaderName::from_static("x-mimux-build-committed-at");
+const SHELL_PATH: &str = "index.html";
 
 const BROTLI_SUFFIX: &str = ".br";
 const ZSTD_SUFFIX: &str = ".zst";
@@ -82,18 +91,18 @@ impl ClientAsset {
 
 pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
     let raw = uri.path().trim_start_matches('/');
-    let requested_path = if raw.is_empty() { "index.html" } else { raw };
+    let requested_path = if raw.is_empty() { SHELL_PATH } else { raw };
     let (path, asset) = if let Some(asset) = ClientAsset::find(requested_path) {
         (requested_path, asset)
     } else if is_client_navigation(&headers, requested_path) {
-        let Some(index) = ClientAsset::find("index.html") else {
+        let Some(index) = ClientAsset::find(SHELL_PATH) else {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "client index unavailable",
             )
                 .into_response();
         };
-        ("index.html", index)
+        (SHELL_PATH, index)
     } else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
@@ -104,7 +113,7 @@ pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
             .get(header::IF_NONE_MATCH)
             .is_some_and(|value| entity_tag_matches(value, entity_tag))
     {
-        return (
+        let mut response = (
             StatusCode::NOT_MODIFIED,
             [
                 (header::ETAG, entity_tag.clone()),
@@ -113,6 +122,10 @@ pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
             ],
         )
             .into_response();
+        if path == SHELL_PATH {
+            insert_shell_build(response.headers_mut(), crate::build_identity().as_ref());
+        }
+        return response;
     }
     let mime = mime_guess::from_path(path).first_or_octet_stream();
     let coding = encoding::negotiate(headers.get(header::ACCEPT_ENCODING), |coding| {
@@ -144,7 +157,25 @@ pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
     if let Some(entity_tag) = entity_tag {
         response_headers.insert(header::ETAG, entity_tag);
     }
+    if path == SHELL_PATH {
+        insert_shell_build(response_headers, crate::build_identity().as_ref());
+    }
     response
+}
+
+/// Names `build` on a shell response; a build that recorded none names nothing.
+fn insert_shell_build(headers: &mut HeaderMap, build: Option<&BuildIdentity>) {
+    let Some(build) = build else {
+        return;
+    };
+    let Ok(commit) = HeaderValue::from_str(&build.commit().to_string()) else {
+        return;
+    };
+    headers.insert(SHELL_BUILD_COMMIT_HEADER, commit);
+    headers.insert(
+        SHELL_BUILD_COMMITTED_AT_HEADER,
+        HeaderValue::from(build.committed_at().as_second()),
+    );
 }
 
 fn asset_cache_control(path: &str) -> HeaderValue {
@@ -359,6 +390,23 @@ mod navigation_tests {
             shell_response(Some("br;q=0, zstd")).await.0.as_deref(),
             Some("br")
         );
+    }
+
+    #[test]
+    fn a_shell_names_its_build_for_the_service_worker() {
+        let build = BuildIdentity::parse("582a071f", 1_795_244_820).unwrap();
+        let mut headers = HeaderMap::new();
+
+        insert_shell_build(&mut headers, Some(&build));
+
+        assert_eq!(headers.get(SHELL_BUILD_COMMIT_HEADER).unwrap(), "582a071f");
+        assert_eq!(
+            headers.get(SHELL_BUILD_COMMITTED_AT_HEADER).unwrap(),
+            "1795244820"
+        );
+        let mut unrecorded = HeaderMap::new();
+        insert_shell_build(&mut unrecorded, None);
+        assert!(unrecorded.is_empty());
     }
 
     #[tokio::test]
