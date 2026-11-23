@@ -279,7 +279,14 @@ update *args:
     if "$mimux" status >/dev/null 2>&1; then
         "$mimux" setup
         "$mimux" up
-        server_running=1
+        # The service manager reports the server started before it answers, which delivery needs.
+        for _ in {1..60}; do
+            if "$mimux" status >/dev/null 2>&1; then
+                server_running=1
+                break
+            fi
+            sleep 0.5
+        done
     fi
     # Only GNOME keeps a window minimized from its first frame; elsewhere it would show.
     if (( ${#ask_environment[@]} )) && printf '%s\n' "${ask_environment[@]}" | grep -q '^XDG_CURRENT_DESKTOP=.*GNOME'; then
@@ -293,7 +300,7 @@ update *args:
             --artifact "$build/mimux-gui" --artifact "$build/mimux-pet" --artifact "$build/git-tools" \
             --artifact "$build/pwf" --artifact "$build/pwf-nvim" --artifact "$build/pwf-mcp"
     elif [[ $(uname -s) == Linux ]]; then
-        echo "The server is not running, so the other box keeps its build; start it with \`mimux up\` and run \`just update\` again." >&2
+        echo "The server is not answering, so the other box keeps its build; start it with \`mimux up\` and run \`just update\` again." >&2
     fi
 
 # Run the hot-reloading hermetic development server.
