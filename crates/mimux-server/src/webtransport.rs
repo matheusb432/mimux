@@ -34,6 +34,8 @@ mod held_updates;
 mod modules;
 mod remote_hosts;
 mod terminal;
+#[cfg(test)]
+mod tests;
 mod workspace;
 
 pub(crate) type StreamReader = tokio_util::codec::FramedRead<CountedRecvStream, FrameCodec>;
