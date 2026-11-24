@@ -63,6 +63,7 @@ exclude = [
     "vendor/libghostty-vt",
     "vendor/libghostty-vt-sys",
     "vendor/wtransport",
+    "vendor/wtransport-proto",
 ]
 default-members = [
     "crates/mimux",
@@ -615,3 +616,5 @@ opt-level = 3
 [patch.crates-io]
 # Patched copy of wtransport 0.7.2; see vendor/wtransport/MIMUX-PATCH.md.
 wtransport = { path = "vendor/wtransport" }
+# Patched copy of wtransport-proto 0.7.2; see vendor/wtransport-proto/MIMUX-PATCH.md.
+wtransport-proto = { path = "vendor/wtransport-proto" }
