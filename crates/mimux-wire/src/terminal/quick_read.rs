@@ -130,6 +130,7 @@ impl Perform for PathTokenCollector {
         self.push(character);
     }
 
+    // ast-grep-ignore: execute-function-signature -- vte::Perform names this callback.
     fn execute(&mut self, _byte: u8) {
         self.finish();
     }

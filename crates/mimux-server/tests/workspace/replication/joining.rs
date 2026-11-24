@@ -221,7 +221,7 @@ fn refused_keys(refused: &[pb::WorkspaceRefusedRecord]) -> Vec<(String, String)>
 async fn a_join_stops_before_changing_either_box_when_the_gus_would_refuse_a_write() {
     let relay = Relay::start().await;
     let (tower, gus) = unjoined_peers(&relay).await;
-    gus.execute(
+    gus.execute_statement(
         "CREATE TRIGGER refuse_beta BEFORE INSERT ON project WHEN NEW.project_id = 'BET' \
          BEGIN SELECT RAISE(ABORT, 'refused for the test'); END",
     )

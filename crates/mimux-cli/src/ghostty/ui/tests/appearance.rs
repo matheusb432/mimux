@@ -40,14 +40,14 @@ async fn leaving_the_shader_editor_keeps_selections_and_ends_browsing_previews()
         .position(|field| *field == Field::Shader)
         .unwrap();
     picker.select_row(shader_row);
-    picker.execute(PickerCommand::Activate).unwrap();
+    picker.apply_command(PickerCommand::Activate).unwrap();
     assert_eq!(picker.screen(), Screen::Shaders);
 
     assert_eq!(
         press(&mut picker, KeyCode::Char('r'), KeyModifiers::NONE),
         None
     );
-    picker.execute(PickerCommand::Down).unwrap();
+    picker.apply_command(PickerCommand::Down).unwrap();
     let draft = &picker.desktop.as_ref().unwrap().draft;
     assert_eq!(shader_names(draft), Some(vec!["tail".to_owned()]));
     assert_eq!(
@@ -62,9 +62,9 @@ async fn leaving_the_shader_editor_keeps_selections_and_ends_browsing_previews()
         Some(vec!["tail".to_owned()])
     );
 
-    picker.execute(PickerCommand::Activate).unwrap();
+    picker.apply_command(PickerCommand::Activate).unwrap();
     for command in [PickerCommand::Down, PickerCommand::Activate] {
-        picker.execute(command).unwrap();
+        picker.apply_command(command).unwrap();
     }
     assert_eq!(picker.screen(), Screen::Appearance);
     assert_eq!(
@@ -84,9 +84,9 @@ async fn selecting_a_shader_changes_the_draft_until_ctrl_s_saves_it_with_the_res
         .position(|field| *field == Field::Shader)
         .unwrap();
     picker.select_row(shader_row);
-    picker.execute(PickerCommand::Activate).unwrap();
+    picker.apply_command(PickerCommand::Activate).unwrap();
     for command in [PickerCommand::Down, PickerCommand::Toggle] {
-        picker.execute(command).unwrap();
+        picker.apply_command(command).unwrap();
     }
     assert!(picker.pending.is_none());
     let draft = &picker.desktop.as_ref().unwrap().draft;
@@ -96,7 +96,7 @@ async fn selecting_a_shader_changes_the_draft_until_ctrl_s_saves_it_with_the_res
 
     let save = press(&mut picker, KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
     assert_eq!(save, PickerCommand::Save);
-    picker.execute(save).unwrap();
+    picker.apply_command(save).unwrap();
     assert!(
         picker
             .pending
@@ -112,22 +112,22 @@ async fn appearance_rows_edit_the_window_the_window_row_selects() {
     picker.section = Section::Appearance;
     let row = |field| Field::ALL.iter().position(|row| *row == field).unwrap();
     picker.select_row(row(Field::EditedWindow));
-    picker.execute(PickerCommand::Right).unwrap();
+    picker.apply_command(PickerCommand::Right).unwrap();
     assert_eq!(picker.edited_window, DesktopWindow::Quake);
-    picker.execute(PickerCommand::Reset).unwrap();
+    picker.apply_command(PickerCommand::Reset).unwrap();
     assert_eq!(picker.edited_window, DesktopWindow::Quake);
 
     picker.select_row(row(Field::FontSize));
-    picker.execute(PickerCommand::Left).unwrap();
+    picker.apply_command(PickerCommand::Left).unwrap();
 
     picker.select_row(row(Field::Shader));
-    picker.execute(PickerCommand::Activate).unwrap();
+    picker.apply_command(PickerCommand::Activate).unwrap();
     for command in [PickerCommand::Down, PickerCommand::Toggle] {
-        picker.execute(command).unwrap();
+        picker.apply_command(command).unwrap();
     }
     assert!(picker.dismiss());
     picker.select_row(row(Field::Animation));
-    picker.execute(PickerCommand::Right).unwrap();
+    picker.apply_command(PickerCommand::Right).unwrap();
 
     let draft = &picker.desktop.as_ref().unwrap().draft;
     assert_eq!(
@@ -143,7 +143,7 @@ async fn appearance_rows_edit_the_window_the_window_row_selects() {
         );
     }
 
-    picker.execute(PickerCommand::Reset).unwrap();
+    picker.apply_command(PickerCommand::Reset).unwrap();
     let draft = &picker.desktop.as_ref().unwrap().draft;
     assert_eq!(draft.quake.animate, None);
     assert!(draft.quake.shaders.is_some());

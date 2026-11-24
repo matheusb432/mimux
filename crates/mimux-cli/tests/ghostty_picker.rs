@@ -51,7 +51,8 @@ struct Desktop {
 
 #[zbus::interface(name = "io.github.mimux.Desktop1")]
 impl Desktop {
-    async fn execute(&self, input: &str) -> zbus::fdo::Result<String> {
+    #[zbus(name = "Execute")]
+    async fn apply_action(&self, input: &str) -> zbus::fdo::Result<String> {
         let action = serde_json::from_str(input)
             .map_err(|error| zbus::fdo::Error::InvalidArgs(error.to_string()))?;
         let (reply, receive) = oneshot::channel();

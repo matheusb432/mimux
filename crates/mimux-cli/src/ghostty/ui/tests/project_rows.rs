@@ -28,12 +28,12 @@ fn each_project_shows_one_host_offer_that_arrows_move_between_hosts() {
     assert!(text.contains("↵ start"), "{text}");
 
     let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-    picker.execute(right).unwrap();
+    picker.apply_command(right).unwrap();
     assert_eq!(picker.selected_row(), 3);
     let text = row_text(&mut picker, 3);
     assert!(text.contains("+ ◀ rig ▶ mux"), "{text}");
     assert!(text.contains("◌ offline"), "{text}");
-    picker.execute(PickerCommand::Activate).unwrap();
+    picker.apply_command(PickerCommand::Activate).unwrap();
     assert!(
         picker.notice
             == Some(Notice::Failure(
@@ -47,7 +47,7 @@ fn each_project_shows_one_host_offer_that_arrows_move_between_hosts() {
     picker.set_query(String::new());
     let left = press(&mut picker, KeyCode::Left, KeyModifiers::NONE).unwrap();
     picker.select_row(3);
-    picker.execute(left).unwrap();
+    picker.apply_command(left).unwrap();
     assert!(row_text(&mut picker, 3).contains("notebook ▶ mux-3"));
 }
 
@@ -108,7 +108,7 @@ fn remote_rows_carry_their_host_and_reflect_its_reachability() {
     );
 
     let kill = press(&mut picker, KeyCode::Char('k'), KeyModifiers::CONTROL).unwrap();
-    picker.execute(kill).unwrap();
+    picker.apply_command(kill).unwrap();
     assert_eq!(
         picker
             .kill_pending

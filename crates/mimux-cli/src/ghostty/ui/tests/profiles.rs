@@ -32,7 +32,7 @@ async fn the_project_editor_filters_reorders_and_discards_its_draft() {
     type_text(&mut picker, "web");
     assert_eq!(picker.query, "");
     let add = press(&mut picker, KeyCode::Enter, KeyModifiers::NONE).unwrap();
-    picker.execute(add).unwrap();
+    picker.apply_command(add).unwrap();
     assert_eq!(
         press(&mut picker, KeyCode::Esc, KeyModifiers::NONE),
         Some(PickerCommand::Cancel)
@@ -44,7 +44,7 @@ async fn the_project_editor_filters_reorders_and_discards_its_draft() {
     assert_eq!(editor.selected_entry().unwrap().project_id.as_ref(), "WEB");
 
     let reorder = press(&mut picker, KeyCode::Up, KeyModifiers::SHIFT).unwrap();
-    picker.execute(reorder).unwrap();
+    picker.apply_command(reorder).unwrap();
     let editor = picker.projects_editor.as_ref().unwrap();
     assert_eq!(editor.selected_row(), 2);
 

@@ -335,7 +335,7 @@ impl Peer {
     }
 
     /// Writes to the server's database beside it, as another process on the box would.
-    async fn execute(&self, statement: &'static str) {
+    async fn execute_statement(&self, statement: &'static str) {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(self.database()))

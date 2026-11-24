@@ -120,7 +120,7 @@ impl State {
         Ok(connected)
     }
 
-    async fn execute(&self, operation: Operation) -> Result<Value, OperationError> {
+    async fn run_operation(&self, operation: Operation) -> Result<Value, OperationError> {
         let client = self.client().await?;
         match operation {
             Operation::ListRecords(params) => {
@@ -161,7 +161,7 @@ fn dispatch(state: &Arc<State>, writer: &Arc<StdoutWriter>, notification: Notifi
             (Err(_), _) => Err(OperationError::Busy),
             (Ok(_permit), Err(error)) => Err(error),
             (Ok(_permit), Ok(operation)) => {
-                tokio::time::timeout(REQUEST_TIMEOUT, state.execute(operation))
+                tokio::time::timeout(REQUEST_TIMEOUT, state.run_operation(operation))
                     .await
                     .unwrap_or(Err(OperationError::TimedOut(REQUEST_TIMEOUT.as_secs())))
             }

@@ -280,9 +280,9 @@ async fn a_peers_later_edit_survives_a_deletion_read_a_page_before_it() {
     assert_eq!(tower.scalar::<i64>(TABLET_LAYOUTS).await, 1);
 
     relay.cut("gus");
-    gus.execute("DELETE FROM terminal_layout WHERE title = 'Tablet'")
+    gus.execute_statement("DELETE FROM terminal_layout WHERE title = 'Tablet'")
         .await;
-    gus.execute(
+    gus.execute_statement(
         "WITH RECURSIVE counter (value) AS ( \
              SELECT 0 UNION ALL SELECT value + 1 FROM counter WHERE value < 299 \
          ) \
@@ -292,7 +292,7 @@ async fn a_peers_later_edit_survives_a_deletion_read_a_page_before_it() {
          FROM counter",
     )
     .await;
-    gus.execute("UPDATE profile SET name = 'renamed' WHERE name = 'work'")
+    gus.execute_statement("UPDATE profile SET name = 'renamed' WHERE name = 'work'")
         .await;
     relay.route("gus", gus.server.port());
     tower.sync().await;
@@ -310,7 +310,7 @@ async fn a_peers_later_edit_survives_a_deletion_read_a_page_before_it() {
 async fn a_page_this_box_fails_to_apply_shows_as_refused_with_why() {
     let relay = Relay::start().await;
     let (tower, gus) = peers(&relay).await;
-    gus.execute(
+    gus.execute_statement(
         "CREATE TRIGGER refuse_cursor BEFORE UPDATE ON replica_peer \
          BEGIN SELECT RAISE(ABORT, 'the cursor is held for the test'); END",
     )

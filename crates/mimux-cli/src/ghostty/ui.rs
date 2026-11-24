@@ -970,12 +970,12 @@ impl Picker {
     }
 
     fn run(&mut self, command: PickerCommand) {
-        if let Err(error) = self.execute(command) {
+        if let Err(error) = self.apply_command(command) {
             self.notice = Some(Notice::Failure(format!("{error:#}")));
         }
     }
 
-    fn execute(&mut self, command: PickerCommand) -> anyhow::Result<()> {
+    fn apply_command(&mut self, command: PickerCommand) -> anyhow::Result<()> {
         if self.desktop.is_none() {
             if command == PickerCommand::Refresh {
                 self.refresh();

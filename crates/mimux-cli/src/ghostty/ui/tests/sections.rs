@@ -90,12 +90,12 @@ fn pet_settings_follow_the_pet_and_send_keyboard_and_mouse_changes() -> anyhow::
     picker.pet = PetSection::new(Some(directory.path().to_owned()));
     picker.section = Section::Usage;
     let show = press(&mut picker, KeyCode::Char('5'), KeyModifiers::NONE).unwrap();
-    picker.execute(show)?;
+    picker.apply_command(show)?;
     assert_eq!(picker.section, Section::Pet);
     assert!(row_text(&mut picker, 0).contains("Shown"));
     picker.select_row(1);
     let change = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-    picker.execute(change)?;
+    picker.apply_command(change)?;
     let mut bytes = [0; 1024];
     let count = socket.recv(&mut bytes)?;
     assert_eq!(
@@ -122,7 +122,7 @@ fn pet_settings_follow_the_pet_and_send_keyboard_and_mouse_changes() -> anyhow::
             forward: true,
         })
         .unwrap();
-    picker.execute(action)?;
+    picker.apply_command(action)?;
     let count = socket.recv(&mut bytes)?;
     assert_eq!(
         serde_json::from_slice::<DeskRequest>(&bytes[..count])?,
@@ -166,12 +166,12 @@ fn ask_shows_the_configured_launcher_and_arrows_and_clicks_save_another() -> any
     );
     picker.section = Section::Pet;
     let show = press(&mut picker, KeyCode::Char('6'), KeyModifiers::NONE).unwrap();
-    picker.execute(show)?;
+    picker.apply_command(show)?;
     assert_eq!(picker.section, Section::Ask);
     assert!(row_text(&mut picker, 0).contains("claude"));
 
     let change = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-    picker.execute(change)?;
+    picker.apply_command(change)?;
     assert_eq!(
         std::fs::read_to_string(&configuration)?,
         "[ask]\nlauncher = \"claude-alt\"\n"
@@ -194,7 +194,7 @@ fn ask_shows_the_configured_launcher_and_arrows_and_clicks_save_another() -> any
             forward: false,
         })
         .unwrap();
-    picker.execute(action)?;
+    picker.apply_command(action)?;
     assert_eq!(
         std::fs::read_to_string(&configuration)?,
         "[ask]\nlauncher = \"claude\"\n"
@@ -213,19 +213,19 @@ fn usage_lists_the_subagents_row_below_agent_rows_and_arrows_save_it() -> anyhow
     picker.usage = section;
     for _ in 0..2 {
         let next = press(&mut picker, KeyCode::Tab, KeyModifiers::NONE).unwrap();
-        picker.execute(next)?;
+        picker.apply_command(next)?;
     }
     let usage = press(&mut picker, KeyCode::Char('4'), KeyModifiers::NONE).unwrap();
-    picker.execute(usage)?;
+    picker.apply_command(usage)?;
     let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
-    picker.execute(down)?;
+    picker.apply_command(down)?;
     let orbit = row_text(&mut picker, 1);
     for expected in ["Subagents", "Orbiting sparks", "circle the project icon"] {
         assert!(orbit.contains(expected), "{orbit:?} lacks {expected:?}");
     }
 
     let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-    picker.execute(right)?;
+    picker.apply_command(right)?;
 
     assert_eq!(
         usage_display::read_choices(&state).subagent_mark,
@@ -251,10 +251,10 @@ fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_s
     picker.usage = section;
     for _ in 0..2 {
         let next = press(&mut picker, KeyCode::Tab, KeyModifiers::NONE).unwrap();
-        picker.execute(next)?;
+        picker.apply_command(next)?;
     }
     let usage = press(&mut picker, KeyCode::Char('4'), KeyModifiers::NONE).unwrap();
-    picker.execute(usage)?;
+    picker.apply_command(usage)?;
     assert_eq!(picker.section, Section::Usage);
     assert_eq!(picker.screen(), Screen::Usage);
     let agent_rows = row_text(&mut picker, 0);
@@ -265,14 +265,14 @@ fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_s
         );
     }
     let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-    picker.execute(right)?;
+    picker.apply_command(right)?;
     assert_eq!(
         usage_display::read_choices(&state).agent_rows,
         SidebarAgentRows::Compact
     );
     // Past the Subagents row, which its own test covers.
     let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
-    picker.execute(down)?;
+    picker.apply_command(down)?;
     picker
         .usage
         .follow(UsageFeed::Following(usage::tests::snapshot(&[(
@@ -281,7 +281,7 @@ fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_s
             usage::tests::sampled(),
         )])));
     let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
-    picker.execute(down)?;
+    picker.apply_command(down)?;
     let main = ClaudeAccountName::try_new("main".to_owned())?;
     let saved = || usage_display::read_accounts_shown(&state).visibility(&main);
 
@@ -290,7 +290,7 @@ fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_s
         assert!(sidebar.contains(expected), "{sidebar:?} lacks {expected:?}");
     }
     let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-    picker.execute(right)?;
+    picker.apply_command(right)?;
     assert_eq!(
         usage_display::read_choices(&state).sidebar_windows,
         SidebarUsageWindows::WeekWithFiveHour
@@ -298,13 +298,13 @@ fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_s
     let week = row_text(&mut picker, 2);
     assert!(week.contains("Week, 5h beside"), "{week:?}");
     let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
-    picker.execute(down)?;
+    picker.apply_command(down)?;
     let shown = row_text(&mut picker, 3);
     for expected in ["main", "Claude", "Show", "shown · current"] {
         assert!(shown.contains(expected), "{shown:?} lacks {expected:?}");
     }
     let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-    picker.execute(right)?;
+    picker.apply_command(right)?;
     assert_eq!(saved(), AccountVisibility::Hide);
     let hidden = row_text(&mut picker, 3);
     assert!(
@@ -326,7 +326,7 @@ fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_s
         })
         .context("the row offers its previous choice")?;
     let left = picker.click(previous).unwrap();
-    picker.execute(left)?;
+    picker.apply_command(left)?;
     assert_eq!(saved(), AccountVisibility::Show);
     assert!(picker.notice.is_none());
     picker.selected_rows[Section::Usage.index()] = 5;

@@ -94,15 +94,15 @@ fn catalog_refresh_updates_filtered_choices_and_clamps_the_selected_row() {
 async fn arrows_climb_to_the_section_tabs_and_typing_returns_to_the_search() {
     let mut picker = picker();
     for command in [PickerCommand::Down, PickerCommand::Up, PickerCommand::Up] {
-        picker.execute(command).unwrap();
+        picker.apply_command(command).unwrap();
     }
     assert_eq!(picker.screen(), Screen::Tabs);
 
     let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-    picker.execute(right).unwrap();
+    picker.apply_command(right).unwrap();
     assert_eq!(picker.section, Section::Profiles);
     let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
-    picker.execute(down).unwrap();
+    picker.apply_command(down).unwrap();
     assert_eq!(picker.screen(), Screen::Profiles);
 
     picker.section = Section::Sessions;
@@ -134,12 +134,12 @@ async fn killing_requires_a_running_session_and_confirmation() {
     let mut picker = picker();
     type_text(&mut picker, "mux-1");
     let kill = press(&mut picker, KeyCode::Char('k'), KeyModifiers::CONTROL).unwrap();
-    picker.execute(kill).unwrap();
+    picker.apply_command(kill).unwrap();
     assert_eq!(picker.kill_pending, None);
     assert!(matches!(picker.notice, Some(Notice::Hint(_))));
 
     picker.set_query("gtl-1".to_owned());
-    picker.execute(kill).unwrap();
+    picker.apply_command(kill).unwrap();
     assert_eq!(
         picker
             .kill_pending
