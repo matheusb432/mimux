@@ -404,22 +404,30 @@ async function checks(record) {
     },
   );
 
-  await record("a pin keeps the quake shown when focus leaves", async () => {
-    await standIn("SetPinned", new GLib.Variant("(b)", [true]));
-    await shell("Show");
-    await waitFor(
-      "the quake to show",
-      async () => (await shellState()) === "shown",
-    );
-    Main.activateWindow(
-      windowTitled("Other window"),
-      global.get_current_time(),
-    );
-    await sleep(900);
-    expect((await shellState()) === "shown", "the pinned quake stays");
-    await shoot("pinned");
-    await standIn("SetPinned", new GLib.Variant("(b)", [false]));
-  });
+  await record(
+    "a pin keeps the quake shown and above when focus leaves",
+    async () => {
+      await standIn("SetPinned", new GLib.Variant("(b)", [true]));
+      await shell("Show");
+      await waitFor(
+        "the quake to show",
+        async () => (await shellState()) === "shown",
+      );
+      Main.activateWindow(
+        windowTitled("Other window"),
+        global.get_current_time(),
+      );
+      await sleep(900);
+      expect((await shellState()) === "shown", "the pinned quake stays");
+      expect(quakeWindow().is_above(), "the pinned quake stays above");
+      await shoot("pinned");
+      await standIn("SetPinned", new GLib.Variant("(b)", [false]));
+      await waitFor(
+        "the quake to leave the top",
+        () => !quakeWindow().is_above(),
+      );
+    },
+  );
 
   await record("the quake's own dialog does not hide it", async () => {
     await shell("Show");

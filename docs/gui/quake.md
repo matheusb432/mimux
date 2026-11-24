@@ -112,7 +112,7 @@ The quake reads them at launch, as it reads its startup projects; an invalid val
 - **Monitor.** A hidden quake shows on the primary monitor, the pointer's, or the one whose window has focus; a quake that shows stays on its monitor.
 - **Size.** Drag the quake's inner edge, or resize it as any window, and it remembers that size for the monitor, by its connector such as `DP-1`, in `gui/<port>/quake-sizes.json`, and docks at it there afterwards; [the dock](../../crates/mimux-gui/src/quake/dock.rs) owns how many monitors it remembers.
 - **Autohide.** With `autohide` on, the quake hides a moment after focus moves to another window on its monitor, but not to one of its own dialogs or windows, a clipboard helper, or Clawd, and not while a pointer button is held, since a drag may drop files on it; it hides once the button is released elsewhere.
-  Ghostty's `toggle_window_float_on_top` keybinding pins the quake so autohide leaves it shown, and unpins it again; GNOME shows Quake pinned or Quake unpinned.
+  Ghostty's `toggle_window_float_on_top` keybinding pins the quake, which keeps it above other windows and stops autohide from hiding it, and unpins it again; GNOME shows Quake pinned or Quake unpinned.
 
 ## Mimux Shell
 

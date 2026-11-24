@@ -268,6 +268,7 @@ export class QuakeController {
     this.#clearLaunchTimer();
     window.stick();
     hideFromWindowLists(window);
+    this.#keepAboveWhilePinned();
     this.#windowSignals = [
       window.connect("unmanaged", () => {
         this.#release();
@@ -367,6 +368,7 @@ export class QuakeController {
     this.#shadow?.destroy();
     this.#shadow = null;
     showInWindowLists(window);
+    window.unmake_above();
     this.#window = null;
     this.#adoptedAtMs = null;
   }
@@ -967,7 +969,16 @@ export class QuakeController {
         Gio.ThemedIcon.new("view-pin-symbolic"),
         label,
       );
+      this.#keepAboveWhilePinned();
       this.focusChanged();
+    }
+  }
+
+  #keepAboveWhilePinned() {
+    if (this.#link.pinned) {
+      this.#window.make_above();
+    } else {
+      this.#window.unmake_above();
     }
   }
 
