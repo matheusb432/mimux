@@ -176,23 +176,93 @@ message GetRecursiveRepositoryStatusesResponse {
 
 message GetWorktreeStatusesRequest {
   string repository_path = 1;
-  // Also include clean worktrees that are only behind the local comparison branch.
-  bool include_inactive = 2;
+  reserved 2;
+  reserved "include_inactive";
 }
 
 message GetWorktreeStatusesResponse {
-  // Local branch name, or HEAD when an unregistered invocation is detached.
-  string comparison = 1;
+  reserved 1;
+  reserved "comparison";
+  WorktreeBase base = 3;
+  // The branch the primary checkout is compared with; absent without a registered project.
+  optional string primary_comparison = 4;
+  // The primary checkout first, then worktrees with unpushed commits, then the rest.
   repeated WorktreeStatus worktrees = 2;
+}
+
+// What linked worktrees are compared with to count their own commits.
+message WorktreeBase {
+  oneof base {
+    WorktreePrimaryBranch primary_branch = 1;
+    WorktreePrimaryDetached primary_detached = 2;
+    // The comparison branch, when no primary checkout holds a commit.
+    string comparison = 3;
+  }
+}
+
+message WorktreePrimaryBranch {
+  string primary = 1;
+  string branch = 2;
+}
+
+message WorktreePrimaryDetached {
+  string primary = 1;
+  string commit = 2;
 }
 
 message WorktreeStatus {
   string path = 1;
   // Branch name or HEAD for a detached worktree; absent when unreadable.
   optional string head = 2;
-  // Absent when the local comparison could not be read.
-  WorktreeDivergence divergence = 3;
+  reserved 3;
+  reserved "divergence";
+  WorktreeBaseDivergence base = 5;
+  WorktreeUpstream upstream = 6;
   RepositoryStatusChanges changes = 4;
+}
+
+message WorktreeBaseDivergence {
+  oneof divergence {
+    WorktreeDivergence counted = 1;
+    // The primary checkout of a repository without a registered project has no base.
+    Empty no_base = 2;
+    Empty unavailable = 3;
+  }
+}
+
+// The worktree's commits against its branch's upstream, as the last fetch recorded it.
+message WorktreeUpstream {
+  oneof state {
+    WorktreeTrackedUpstream tracked = 1;
+    WorktreeGoneUpstream gone = 2;
+    WorktreeNoUpstream no_upstream = 3;
+    Empty unavailable = 4;
+  }
+}
+
+message WorktreeUpstreamBranch {
+  // Absent for a local branch.
+  optional string remote = 1;
+  // Its short name, such as origin/main.
+  string name = 2;
+}
+
+message WorktreeTrackedUpstream {
+  WorktreeUpstreamBranch branch = 1;
+  WorktreeDivergence counts = 2;
+}
+
+// The configured upstream branch no longer exists.
+message WorktreeGoneUpstream {
+  WorktreeUpstreamBranch branch = 1;
+  // Commits on no remote-tracking branch.
+  uint64 local_only = 2;
+}
+
+// No upstream is configured, or the worktree is detached.
+message WorktreeNoUpstream {
+  // Commits on no remote-tracking branch.
+  uint64 local_only = 1;
 }
 
 message WorktreeDivergence {

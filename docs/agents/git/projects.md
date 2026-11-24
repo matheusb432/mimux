@@ -79,9 +79,7 @@ Missing branches, unborn repositories, and unrelated histories produce typed com
 A tab pins the commit IDs it shows; Refresh in the tab context menu resolves them again, and enabling Live there follows branch and setting changes.
 Pausing or unmanaging a project preserves its snapshots.
 
-Worktree status compares all worktrees to one pinned local tip, regardless of upstream configuration or remote refs.
-An unregistered invocation uses its current branch, or HEAD when detached.
-It hides clean worktrees that are only behind unless all worktrees are requested, keeps dirty or unreadable worktrees visible, and sorts worktrees with commits ahead first, alphabetically by worktree name within each group.
+Worktree status compares the primary checkout with its project's setting and the linked worktrees with the primary checkout's branch; [Project status](project-status.md) owns what `gtl s -w` counts.
 
 `UpdateViewerProject` requires the comparison setting read by the caller as a precondition.
 The server sorts the managed catalogue before paging it.

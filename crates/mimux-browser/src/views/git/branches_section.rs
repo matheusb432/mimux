@@ -181,10 +181,15 @@ fn WorktreeLineView(worktree: WorktreeLine) -> impl IntoView {
                         view! {
                             <span class="home-branch-divergence">
                                 {counts} " "
-                                <span class="home-branch-comparison">{worktree.comparison}</span>
+                                <span class="home-branch-comparison">{worktree.base}</span>
                             </span>
                         }
                     })}
+                {worktree
+                    .upstream
+                    .into_iter()
+                    .map(|mark| view! { <MarkChip mark /> })
+                    .collect_view()}
             </span> <span class="home-branches-action"></span>
         </div>
     }
@@ -225,6 +230,17 @@ fn MarkChip(mark: BranchMark) -> impl IntoView {
         BranchMark::RemoteUnknown(remote) => view! {
             "? "
             <RemoteTag remote />
+        }
+        .into_any(),
+        BranchMark::LocalOnly(commits) => view! {
+            {divergence_label(commits, 0)}
+            " "
+            {td_string!(locale, git.local)}
+        }
+        .into_any(),
+        BranchMark::UpstreamUnknown => view! {
+            "? "
+            {td_string!(locale, git.upstream)}
         }
         .into_any(),
     };
@@ -311,5 +327,9 @@ fn mark_title(locale: Locale, mark: &BranchMark) -> String {
             remote = remote_text(locale, remote)
         )
         .to_owned(),
+        BranchMark::LocalOnly(commits) => {
+            td_string!(locale, git.local_only, count = *commits).to_owned()
+        }
+        BranchMark::UpstreamUnknown => td_string!(locale, git.upstream_unknown).to_owned(),
     }
 }

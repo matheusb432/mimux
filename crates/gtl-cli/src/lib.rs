@@ -665,9 +665,7 @@ fn run_status(args: &StatusArgs) -> ExitCode {
         Err(error) => return managed_exit(&status_path_error(&error)),
     };
     if args.worktree {
-        managed_exit(&commands::managed::run_status_worktrees(
-            &root, args.all, &options,
-        ))
+        managed_exit(&commands::managed::run_status_worktrees(&root, &options))
     } else if args.recursive {
         managed_exit(&commands::managed::run_status_recursive(&root, &options))
     } else {

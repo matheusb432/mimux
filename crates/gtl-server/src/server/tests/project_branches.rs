@@ -6,7 +6,10 @@ use gtl_models::{
     projects::branches::{
         CheckoutHead, PeerSync, ProjectBranches, ProjectCheckout, RemoteDivergence, RemotePeerSync,
     },
-    repository::status::StatusChanges,
+    repository::{
+        status::StatusChanges,
+        worktree_status::{BaseDivergence, UpstreamDivergence},
+    },
 };
 use gtl_wire::{
     proto::project_branches::decode_snapshot,
@@ -170,18 +173,24 @@ async fn the_watch_compares_branches_with_github_and_the_other_box_and_push_catc
         return Err(format!("unexpected checkout: {project:?}").into());
     };
     assert_eq!(name.as_ref(), "main");
-    assert_eq!(linked.comparison.as_ref(), "main");
+    assert_eq!(linked.base.label(), "main");
     assert_eq!(linked.worktrees.len(), 1);
     assert_eq!(
         linked.worktrees[0].head,
         Some(GitHead::try_from("feature".to_owned())?)
     );
     assert_eq!(
-        linked.worktrees[0].divergence,
-        Some(AheadBehind {
+        linked.worktrees[0].base,
+        BaseDivergence::Counted(AheadBehind {
             ahead: CommitCount::new(1),
             behind: CommitCount::new(0),
         })
+    );
+    assert_eq!(
+        linked.worktrees[0].upstream,
+        UpstreamDivergence::NoUpstream {
+            local_only: CommitCount::new(3),
+        }
     );
 
     let pushed = projects

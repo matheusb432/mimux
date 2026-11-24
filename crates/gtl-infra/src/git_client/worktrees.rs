@@ -38,8 +38,10 @@ pub(super) fn may_have_linked(path: &RepositoryRoot) -> bool {
 fn parse(output: &str) -> anyhow::Result<Vec<GitWorktree>> {
     output
         .split("\0\0")
-        .filter(|record| !record.is_empty() && !record.split('\0').any(|field| field == "bare"))
-        .map(|record| {
+        .filter(|record| !record.is_empty())
+        .enumerate()
+        .filter(|(_, record)| !record.split('\0').any(|field| field == "bare"))
+        .map(|(index, record)| {
             let path = record
                 .split('\0')
                 .find_map(|field| field.strip_prefix("worktree "))
@@ -66,7 +68,12 @@ fn parse(output: &str) -> anyhow::Result<Vec<GitWorktree>> {
                 .filter(|id| !unavailable && !id.bytes().all(|byte| byte == b'0'))
                 .map(CommitId::try_new)
                 .transpose()?;
-            Ok(GitWorktree { path, head, commit })
+            Ok(GitWorktree {
+                path,
+                is_primary: index == 0,
+                head,
+                commit,
+            })
         })
         .collect()
 }
@@ -82,6 +89,12 @@ mod tests {
             "worktree //fixture.invalid/repo with space\0HEAD {id}\0branch refs/heads/topic\0\0worktree //fixture.invalid/detached\0HEAD {id}\0detached\0\0worktree //fixture.invalid/missing\0HEAD {id}\0branch refs/heads/missing\0prunable gitdir file points to non-existent location\0\0worktree //fixture.invalid/bare\0bare\0\0"
         ))?;
         assert_eq!(facts.len(), 3);
+        assert!(facts[0].is_primary);
+        assert!(!facts[1].is_primary);
+        let bare = parse(&format!(
+            "worktree //fixture.invalid/bare\0bare\0\0worktree //fixture.invalid/linked\0HEAD {id}\0detached\0\0"
+        ))?;
+        assert!(!bare[0].is_primary);
         assert_eq!(
             facts[0].path.as_ref(),
             std::path::Path::new("//fixture.invalid/repo with space")

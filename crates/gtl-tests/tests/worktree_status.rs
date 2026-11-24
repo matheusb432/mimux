@@ -158,101 +158,118 @@ fn row<'a>(statuses: &'a Value, name: &str) -> Result<&'a Value> {
 }
 
 #[test]
-fn worktree_status_uses_local_history_filters_and_alphabetical_groups() -> Result<()> {
+fn worktree_status_compares_with_the_primary_branch_and_upstreams() -> Result<()> {
     let fixture = Fixture::new()?;
     let _server = common::ServerHarness::start(None, None)?;
-    assert_default_and_all(&fixture)?;
-    assert_current_branch_fallback(&fixture)?;
-    assert_remote_independence(&fixture)?;
+    let initial = assert_base_and_order(&fixture)?;
+    assert_same_report_from_any_worktree(&fixture, &initial)?;
+    assert_upstreams(&fixture, &initial)?;
     assert_project_comparison(&fixture)?;
     assert_invalid_requests(&fixture)?;
     assert_warmed_status_mutations(&fixture)?;
     Ok(())
 }
 
-fn assert_default_and_all(fixture: &Fixture) -> Result<()> {
+fn base(statuses: &Value, name: &str) -> Result<(Value, Value)> {
+    let base = &row(statuses, name)?["Base"];
+    anyhow::ensure!(base["State"] == "Counted", "{name} base: {base}");
+    Ok((base["Ahead"].clone(), base["Behind"].clone()))
+}
+
+fn assert_base_and_order(fixture: &Fixture) -> Result<Value> {
     let report = status(&fixture.repository, &["s", "-w", "--json"])?;
-    assert_eq!(report["Comparison"], "trunk");
+    assert_eq!(report["Base"]["Kind"], "PrimaryBranch");
+    assert_eq!(report["Base"]["Branch"], "trunk");
+    assert!(report["PrimaryComparison"].is_null());
     assert_eq!(
         names(&report)?,
         [
+            "repo",
             "alpha",
+            "behind",
             "detached",
-            "zulu",
             "dirty-staged",
             "dirty-unstaged",
             "dirty-untracked",
             "equal",
-            "repo",
+            "with space",
+            "zulu",
             "unavailable",
-            "with space"
         ]
     );
-    for (name, ahead, behind) in [("alpha", 1, 1), ("zulu", 3, 1), ("equal", 0, 0)] {
-        assert_eq!(row(&report, name)?["Ahead"], ahead);
-        assert_eq!(row(&report, name)?["Behind"], behind);
+    for (name, ahead, behind) in [
+        ("alpha", 1, 1),
+        ("zulu", 3, 1),
+        ("equal", 0, 0),
+        ("behind", 0, 1),
+        ("detached", 1, 1),
+    ] {
+        assert_eq!(base(&report, name)?, (ahead.into(), behind.into()));
     }
     for name in ["dirty-staged", "dirty-unstaged", "dirty-untracked"] {
         assert_eq!(row(&report, name)?["Dirty"], true);
-        assert_eq!(row(&report, name)?["Ahead"], 0);
-        assert_eq!(row(&report, name)?["Behind"], 1);
+        assert_eq!(base(&report, name)?, (0.into(), 1.into()));
     }
-    assert_eq!(row(&report, "detached")?["Branch"], "detached");
-    assert!(row(&report, "unavailable")?["Ahead"].is_null());
-    assert!(row(&report, "unavailable")?["Dirty"].is_null());
-    let all = status(
-        &fixture.repository,
-        &["status", "--worktree", "--all", "--json"],
-    )?;
+    assert_eq!(row(&report, "repo")?["Base"]["State"], "NoBase");
     assert_eq!(
-        names(&all)?,
-        [
-            "alpha",
-            "detached",
-            "zulu",
-            "behind",
-            "dirty-staged",
-            "dirty-unstaged",
-            "dirty-untracked",
-            "equal",
-            "repo",
-            "unavailable",
-            "with space"
-        ]
+        row(&report, "zulu")?["Upstream"],
+        serde_json::json!({"State": "NoUpstream", "LocalOnly": 4})
     );
-    assert_eq!(row(&all, "behind")?["Ahead"], 0);
-    assert_eq!(row(&all, "behind")?["Behind"], 1);
+    assert_eq!(row(&report, "detached")?["Branch"], "detached");
+    assert_eq!(row(&report, "unavailable")?["Base"]["State"], "Unavailable");
+    assert_eq!(
+        row(&report, "unavailable")?["Upstream"]["State"],
+        "Unavailable"
+    );
+    assert!(row(&report, "unavailable")?["Dirty"].is_null());
     command(&fixture.repository, &["s", "-w", "--color", "never"])
         .assert()
         .success()
         .stderr("")
         .stdout(contains(
-            "Compared with local trunk\n[⇡1 ⇣1]  alpha alpha\n",
+            "Base: trunk, checked out in repo; repo has no comparison branch\nBase ",
         ))
-        .stdout(contains("[⇣1!]  dirty-staged dirty-staged"));
+        .stdout(contains("[⇡1 ⇣1]"))
+        .stdout(contains("[no upstream, 1 local!]"));
     command(&fixture.repository, &["s", "-w", "--color", "always"])
         .assert()
         .success()
         .stdout(contains("\u{1b}["));
-    Ok(())
+    Ok(report)
 }
 
-fn assert_current_branch_fallback(fixture: &Fixture) -> Result<()> {
+fn assert_same_report_from_any_worktree(fixture: &Fixture, initial: &Value) -> Result<()> {
     let nested = fixture.path("alpha").join("nested");
     fs::create_dir(&nested)?;
-    let report = status(&nested, &["s", "-w", "--json"])?;
-    assert_eq!(report["Comparison"], "alpha");
-    assert_eq!(row(&report, "alpha")?["Ahead"], 0);
-    assert_eq!(row(&report, "repo")?["Ahead"], 1);
-    assert_eq!(row(&report, "repo")?["Behind"], 1);
-    let detached = status(&fixture.path("detached"), &["s", "-w", "--json"])?;
-    assert_eq!(detached["Comparison"], "HEAD");
-    assert_eq!(row(&detached, "detached")?["Ahead"], 0);
+    assert_eq!(&status(&nested, &["s", "-w", "--json"])?, initial);
+    assert_eq!(
+        &status(&fixture.path("detached"), &["s", "-w", "--json"])?,
+        initial
+    );
+    git(&fixture.repository, &["checkout", "-q", "--detach"])?;
+    let detached = status(&fixture.path("alpha"), &["s", "-w", "--json"])?;
+    assert_eq!(detached["Base"]["Kind"], "PrimaryDetached");
+    assert_eq!(base(&detached, "alpha")?, (1.into(), 1.into()));
+    git(&fixture.repository, &["checkout", "-q", "trunk"])?;
     Ok(())
 }
 
-fn assert_remote_independence(fixture: &Fixture) -> Result<()> {
-    let expected = status(&fixture.repository, &["s", "-w", "--json"])?;
+fn track(fixture: &Fixture, branch: &str) -> Result<()> {
+    git(
+        &fixture.repository,
+        &["config", &format!("branch.{branch}.remote"), "origin"],
+    )?;
+    git(
+        &fixture.repository,
+        &[
+            "config",
+            &format!("branch.{branch}.merge"),
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+}
+
+fn assert_upstreams(fixture: &Fixture, initial: &Value) -> Result<()> {
     git(
         &fixture.repository,
         &[
@@ -262,52 +279,66 @@ fn assert_remote_independence(fixture: &Fixture) -> Result<()> {
             &fixture.path("missing-remote").to_string_lossy(),
         ],
     )?;
-    for branch in ["trunk", "alpha", "zulu"] {
+    for (branch, tip) in [("trunk", "trunk"), ("alpha", "alpha~1")] {
         git(
             &fixture.repository,
-            &[
-                "update-ref",
-                &format!("refs/remotes/origin/{branch}"),
-                branch,
-            ],
-        )?;
-        git(
-            &fixture.repository,
-            &["config", &format!("branch.{branch}.remote"), "origin"],
-        )?;
-        git(
-            &fixture.repository,
-            &[
-                "config",
-                &format!("branch.{branch}.merge"),
-                &format!("refs/heads/{branch}"),
-            ],
+            &["update-ref", &format!("refs/remotes/origin/{branch}"), tip],
         )?;
     }
+    for branch in ["trunk", "alpha", "zulu"] {
+        track(fixture, branch)?;
+    }
+    let tracked = status(&fixture.repository, &["s", "-w", "--json"])?;
     assert_eq!(
-        status(&fixture.path("alpha"), &["s", "--json"])?[0]["Ahead"],
-        0
+        row(&tracked, "repo")?["Upstream"],
+        serde_json::json!({"State": "Tracked", "Name": "origin/trunk", "Ahead": 0, "Behind": 0})
+    );
+    assert_eq!(row(&tracked, "alpha")?["Upstream"]["Ahead"], 1);
+    assert_eq!(
+        row(&tracked, "zulu")?["Upstream"],
+        serde_json::json!({"State": "Gone", "Name": "origin/zulu", "LocalOnly": 3})
     );
     assert_eq!(
-        status(&fixture.repository, &["s", "-w", "--json"])?,
-        expected
+        row(&tracked, "behind")?["Upstream"],
+        serde_json::json!({"State": "NoUpstream", "LocalOnly": 0})
     );
+    assert_eq!(
+        names(&tracked)?,
+        [
+            "repo",
+            "alpha",
+            "detached",
+            "zulu",
+            "behind",
+            "dirty-staged",
+            "dirty-unstaged",
+            "dirty-untracked",
+            "equal",
+            "unavailable",
+            "with space",
+        ]
+    );
+    for name in ["alpha", "zulu", "behind", "equal"] {
+        assert_eq!(base(&tracked, name)?, base(initial, name)?);
+    }
+    command(&fixture.repository, &["s", "-w", "--color", "never"])
+        .assert()
+        .success()
+        .stdout(contains("[gone, 3 local]"));
+
     git(
         &fixture.repository,
         &["update-ref", "refs/remotes/origin/trunk", "zulu"],
     )?;
-    git(
-        &fixture.repository,
-        &["update-ref", "-d", "refs/remotes/origin/alpha"],
-    )?;
-    assert_eq!(
-        status(&fixture.repository, &["s", "-w", "--json"])?,
-        expected
-    );
+    let moved = status(&fixture.repository, &["s", "-w", "--json"])?;
+    assert_eq!(row(&moved, "repo")?["Upstream"]["Ahead"], 1);
+    assert_eq!(row(&moved, "repo")?["Upstream"]["Behind"], 3);
+    assert_eq!(row(&moved, "zulu")?["Upstream"]["LocalOnly"], 0);
+
     git(&fixture.repository, &["remote", "remove", "origin"])?;
     assert_eq!(
-        status(&fixture.repository, &["s", "-w", "--json"])?,
-        expected
+        &status(&fixture.repository, &["s", "-w", "--json"])?,
+        initial
     );
     Ok(())
 }
@@ -339,23 +370,27 @@ fn assert_project_comparison(fixture: &Fixture) -> Result<()> {
         .stderr(contains("main"));
     set_comparison(&fixture.repository, "main", "trunk")?;
     let primary = status(&fixture.repository, &["s", "-w", "--json"])?;
-    let linked = status(&fixture.path("alpha"), &["s", "-w", "--json"])?;
-    assert_eq!(linked, primary);
-    assert_eq!(linked["Comparison"], "trunk");
+    assert_eq!(primary["PrimaryComparison"], "trunk");
+    assert_eq!(base(&primary, "repo")?, (0.into(), 0.into()));
+    assert_eq!(
+        status(&fixture.path("alpha"), &["s", "-w", "--json"])?,
+        primary
+    );
     common::register_project("LN", "linked", &fixture.path("alpha"))?;
     set_comparison(&fixture.path("alpha"), "main", "zulu")?;
-    let separate = status(&fixture.path("alpha"), &["s", "-w", "--json"])?;
-    assert_eq!(separate["Comparison"], "zulu");
-    assert_eq!(row(&separate, "zulu")?["Ahead"], 0);
     assert_eq!(
-        status(&fixture.repository, &["s", "-w", "--json"])?,
+        status(&fixture.path("alpha"), &["s", "-w", "--json"])?,
         primary
     );
     Ok(())
 }
 
 fn assert_invalid_requests(fixture: &Fixture) -> Result<()> {
-    for arguments in [&["s", "--all"][..], &["s", "-r", "-w"]] {
+    for arguments in [
+        &["s", "--all"][..],
+        &["s", "-r", "-w"],
+        &["s", "-w", "--all"],
+    ] {
         command(&fixture.repository, arguments)
             .assert()
             .code(2)
@@ -377,8 +412,7 @@ fn assert_invalid_requests(fixture: &Fixture) -> Result<()> {
     command(&fixture.repository, &["s", "--help"])
         .assert()
         .success()
-        .stdout(contains("--worktree"))
-        .stdout(contains("--all"));
+        .stdout(contains("--worktree"));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -388,7 +422,6 @@ fn assert_invalid_requests(fixture: &Fixture) -> Result<()> {
             let result = client
                 .get_worktree_statuses(gtl_wire::v1::GetWorktreeStatusesRequest {
                     repository_path: "relative".into(),
-                    include_inactive: false,
                 })
                 .await;
             let gtl_client::ClientError::Rpc(status) =
@@ -400,11 +433,11 @@ fn assert_invalid_requests(fixture: &Fixture) -> Result<()> {
 }
 
 fn assert_warmed_status_mutations(fixture: &Fixture) -> Result<()> {
-    let arguments = &["s", "-w", "--all", "--json"];
+    let arguments = &["s", "-w", "--json"];
     let path = fixture.add_worktree("cache-check", "trunk")?;
     let clean = status(&fixture.repository, arguments)?;
     assert_eq!(row(&clean, "cache-check")?["Dirty"], false);
-    assert_eq!(row(&clean, "cache-check")?["Ahead"], 0);
+    assert_eq!(base(&clean, "cache-check")?, (0.into(), 0.into()));
 
     fs::write(path.join("base.txt"), "edit\n")?;
     let edited = status(&fixture.repository, arguments)?;
@@ -423,25 +456,23 @@ fn assert_warmed_status_mutations(fixture: &Fixture) -> Result<()> {
 
     git(&path, &["commit", "--allow-empty", "-m", "advance feature"])?;
     let advanced = status(&fixture.repository, arguments)?;
-    assert_eq!(row(&advanced, "cache-check")?["Ahead"], 1);
-    assert_eq!(row(&advanced, "cache-check")?["Behind"], 0);
+    assert_eq!(base(&advanced, "cache-check")?, (1.into(), 0.into()));
     git(&fixture.repository, &["pack-refs", "--all"])?;
     assert_eq!(status(&fixture.repository, arguments)?, advanced);
     git(
         &fixture.repository,
-        &["commit", "--allow-empty", "-m", "advance comparison"],
+        &["commit", "--allow-empty", "-m", "advance base"],
     )?;
-    let comparison = status(&fixture.repository, arguments)?;
-    assert_eq!(row(&comparison, "cache-check")?["Ahead"], 1);
-    assert_eq!(row(&comparison, "cache-check")?["Behind"], 1);
+    let moved_base = status(&fixture.repository, arguments)?;
+    assert_eq!(base(&moved_base, "cache-check")?, (1.into(), 1.into()));
 
     set_comparison(&fixture.repository, "trunk", "cache-check")?;
     let configured = status(&fixture.repository, arguments)?;
-    assert_eq!(configured["Comparison"], "cache-check");
-    assert_eq!(row(&configured, "cache-check")?["Ahead"], 0);
-    assert_eq!(row(&configured, "cache-check")?["Behind"], 0);
+    assert_eq!(configured["PrimaryComparison"], "cache-check");
+    assert_eq!(base(&configured, "repo")?, (1.into(), 1.into()));
+    assert_eq!(base(&configured, "cache-check")?, (1.into(), 1.into()));
     set_comparison(&fixture.repository, "cache-check", "trunk")?;
-    assert_eq!(status(&fixture.repository, arguments)?, comparison);
+    assert_eq!(status(&fixture.repository, arguments)?, moved_base);
 
     let added = fixture.add_worktree("cache-added", "trunk")?;
     let with_added = status(&fixture.repository, arguments)?;
@@ -450,12 +481,15 @@ fn assert_warmed_status_mutations(fixture: &Fixture) -> Result<()> {
         &fixture.repository,
         &["worktree", "remove", &added.to_string_lossy()],
     )?;
-    assert_eq!(status(&fixture.repository, arguments)?, comparison);
+    assert_eq!(status(&fixture.repository, arguments)?, moved_base);
 
     fs::remove_dir_all(&path)?;
     let missing = status(&fixture.repository, arguments)?;
     assert!(row(&missing, "cache-check")?["Dirty"].is_null());
-    assert!(row(&missing, "cache-check")?["Ahead"].is_null());
+    assert_eq!(
+        row(&missing, "cache-check")?["Base"]["State"],
+        "Unavailable"
+    );
     git(&fixture.repository, &["worktree", "prune"])?;
     let pruned = status(&fixture.repository, arguments)?;
     assert!(!names(&pruned)?.contains(&"cache-check"));

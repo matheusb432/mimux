@@ -23,9 +23,12 @@ They keep refreshed stat information in memory instead, so clean filters such as
 A read records only stats that predate its start, because a stat it never compared could hide an edit or keep an undone edit reported as changed.
 Ahead counts and merge bases stay in process only for merge-free histories; other ranges use Git.
 
-`gtl s -w` compares the primary and linked worktrees with the project's local comparison branch, or the invocation worktree's branch when no project is registered.
-It reads worktree topology and commit IDs for every request and never uses remote tracking state.
-Unchanged worktrees reuse divergence between immutable commit IDs after validating metadata and watch generations.
+`gtl s -w` lists every worktree of the repository with two counts, the same from whichever worktree it runs in.
+The base count compares each linked worktree with the branch checked out in the primary checkout, or its commit when detached, and the primary checkout with its project's comparison branch, which it lacks without a registered project; with no primary checkout holding a commit, as in a bare repository, the linked worktrees compare with the comparison branch.
+The upstream count compares each branch with its configured upstream as the last fetch recorded it, or, without an upstream or once the upstream branch is gone, counts its commits on no remote-tracking branch; the command does not fetch.
+[`WorktreeStatuses`](../../../crates/gtl-models/src/repository/worktree_status.rs) owns the row order, and [`WorktreeStatus::has_work`](../../../crates/gtl-models/src/repository/worktree_status.rs) decides which linked worktrees the Branches panel shows.
+It reads worktree topology, commit IDs, and branch upstreams for every request.
+Unchanged worktrees reuse their counts while their commit, base tip, and upstream tip, or the set of remote-tracking tips for commits on no remote, stay the same, after validating metadata and watch generations.
 Shallow histories, grafts, replacement refs, and unsupported graph metadata use fresh Git comparisons.
 The server retains watched dirty summaries for at most four repositories and 64 worktrees per repository, using the same path-pinned status workers.
 Active catalogue repositories warm in the background; reconciliation refreshes one worktree at a time without holding the group lock during its scan.

@@ -105,8 +105,9 @@ message RemoteBranch {
 }
 
 message LinkedWorktrees {
-  // The local branch the worktrees are compared with.
-  string comparison = 1;
+  reserved 1;
+  reserved "comparison";
+  WorktreeBase base = 3;
   repeated WorktreeStatus worktrees = 2;
 }
 

@@ -4,6 +4,7 @@ pub mod metadata_stamp;
 pub mod status_context;
 pub mod status_workers;
 
+mod branch_upstreams;
 mod commit_search;
 mod parsing;
 mod revisions;
@@ -234,6 +235,21 @@ impl GitClient for HybridGitClient {
     ) -> anyhow::Result<GitEffect<GitStatusSnapshot>> {
         status_snapshot(repo_path, known_descendants)
     }
+    fn branch_upstreams(
+        &self,
+        repo_path: &RepositoryRoot,
+    ) -> anyhow::Result<gtl_application::ports::GitBranchUpstreams> {
+        branch_upstreams::read(repo_path)
+    }
+
+    fn local_only_commit_count(
+        &self,
+        repo_path: &RepositoryRoot,
+        commit: &gtl_models::diffs::CommitId,
+    ) -> anyhow::Result<CommitCount> {
+        branch_upstreams::count_local_only(repo_path, commit)
+    }
+
     fn ahead_behind(
         &self,
         repo_path: &RepositoryRoot,

@@ -10,7 +10,7 @@ use gtl_models::{
         GitObjectId, GitRange, GitRefName, GitRevision, RemoteName, RemoteUrl, TagName,
     },
     paths::{RepositoryRelativePath, RepositoryRoot},
-    repository::{PathCount, working_tree::CommitFile},
+    repository::{PathCount, working_tree::CommitFile, worktree_status::UpstreamBranch},
     tags::Tag,
 };
 
@@ -105,8 +105,46 @@ pub struct GitWorkingTree {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitWorktree {
     pub path: RepositoryRoot,
+    /// Whether it is the repository's primary checkout rather than a linked worktree.
+    pub is_primary: bool,
     pub head: Option<GitHead>,
     pub commit: Option<CommitId>,
+}
+
+/// Each local branch's configured upstream, and the remote-tracking branch tips, from one
+/// listing of the repository's refs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitBranchUpstreams {
+    pub upstreams: BTreeMap<BranchName, GitUpstreamTarget>,
+    pub remote_tips: RemoteTipsFingerprint,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitUpstreamTarget {
+    pub branch: UpstreamBranch,
+    /// Absent when the upstream branch no longer exists.
+    pub tip: Option<CommitId>,
+}
+
+/// Identifies the set of remote-tracking branch tips, which decides which commits are on no
+/// remote.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct RemoteTipsFingerprint(u64);
+
+impl RemoteTipsFingerprint {
+    #[must_use]
+    pub fn from_tips<'a>(tips: impl IntoIterator<Item = &'a CommitId>) -> Self {
+        use std::hash::{Hash as _, Hasher as _};
+        let tips = tips
+            .into_iter()
+            .map(AsRef::<str>::as_ref)
+            .collect::<BTreeSet<_>>();
+        let mut hasher = std::hash::DefaultHasher::new();
+        for tip in tips {
+            tip.hash(&mut hasher);
+        }
+        Self(hasher.finish())
+    }
 }
 
 /// Whether a completed repository snapshot found working-tree changes.
@@ -170,10 +208,16 @@ pub trait GitClient: Clone + Send + Sync + 'static {
         Ok(self
             .list_worktrees(path)?
             .into_iter()
-            .map(|path| {
+            .enumerate()
+            .map(|(index, path)| {
                 let head = self.current_branch(&path).ok();
                 let commit = self.resolve_commit_id(&path, &GitRevision::head()).ok();
-                GitWorktree { path, head, commit }
+                GitWorktree {
+                    path,
+                    is_primary: index == 0,
+                    head,
+                    commit,
+                }
             })
             .collect())
     }
@@ -288,6 +332,19 @@ pub trait GitClient: Clone + Send + Sync + 'static {
         repo_path: &RepositoryRoot,
         range: &GitRange,
     ) -> anyhow::Result<Option<AheadBehind>>;
+
+    fn branch_upstreams(&self, _repo_path: &RepositoryRoot) -> anyhow::Result<GitBranchUpstreams> {
+        Ok(GitBranchUpstreams::default())
+    }
+
+    /// Commits reachable from `commit` and from no remote-tracking branch.
+    fn local_only_commit_count(
+        &self,
+        _repo_path: &RepositoryRoot,
+        _commit: &CommitId,
+    ) -> anyhow::Result<CommitCount> {
+        anyhow::bail!("local-only commit counts are unavailable")
+    }
 
     fn working_tree(&self, repo_path: &RepositoryRoot)
     -> anyhow::Result<GitEffect<GitWorkingTree>>;

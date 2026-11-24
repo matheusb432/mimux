@@ -15,7 +15,10 @@ use gtl_models::{
         },
         catalogue::ProjectId,
     },
-    repository::status::StatusChanges,
+    repository::{
+        status::StatusChanges,
+        worktree_status::{BaseDivergence, UpstreamBranch, UpstreamDivergence},
+    },
 };
 use mimux_models::{agents::AgentTime, project::ProjectAppearance};
 
@@ -298,31 +301,34 @@ impl BranchMark {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorktreeLineView {
     pub branch: String,
-    /// The local branch it is compared with.
-    pub comparison: String,
-    /// Absent when the comparison could not be read.
-    pub ahead: Option<u64>,
-    pub behind: Option<u64>,
+    /// What it is compared with: the branch checked out in the primary checkout, or the
+    /// comparison branch when no primary checkout holds a commit.
+    pub base: String,
+    pub base_divergence: BaseDivergence,
+    pub upstream: UpstreamDivergence,
     pub changes: StatusChanges,
 }
 
 impl WorktreeLineView {
-    /// Its commits against the comparison branch and its changes, such as `↑1 ↓3 main` and `●2`.
+    /// Its commits against the base, its commits against its upstream or on no remote, and its
+    /// changes, such as `↑1 ↓3 main`, `↑2 GitHub`, `↑4 local` and `●2`.
     #[must_use]
     pub fn chips(&self) -> Vec<StatusChip> {
-        let comparison = &self.comparison;
+        let base = &self.base;
         let mut chips = Vec::new();
-        match (self.ahead, self.behind) {
-            (Some(0), Some(0)) => {}
-            (Some(ahead), Some(behind)) => {
-                chips.push(divergence_chip(ahead, behind, comparison, ""));
+        match self.base_divergence {
+            BaseDivergence::Counted(counts) if counts == AheadBehind::default() => {}
+            BaseDivergence::Counted(AheadBehind { ahead, behind }) => {
+                chips.push(divergence_chip(count(ahead), count(behind), base, ""));
             }
-            _ => chips.push(StatusChip::new(
+            BaseDivergence::NoBase => {}
+            BaseDivergence::Unavailable => chips.push(StatusChip::new(
                 ChipTone::Problem,
-                format!("? {comparison}"),
-                format!("How it compares with {comparison} could not be read"),
+                format!("? {base}"),
+                format!("How it compares with {base} could not be read"),
             )),
         }
+        chips.extend(upstream_chips(&self.upstream));
         match self.changes {
             StatusChanges::Clean => {}
             StatusChanges::Changed { tracked, untracked } => {
@@ -332,6 +338,55 @@ impl WorktreeLineView {
         }
         chips
     }
+}
+
+/// Its commits against its upstream, such as `↑2 GitHub`, or, without a usable upstream, its
+/// commits on no remote, such as `gone` and `↑4 local`.
+fn upstream_chips(upstream: &UpstreamDivergence) -> Vec<StatusChip> {
+    let local = |local_only: CommitCount| {
+        (local_only != CommitCount::default()).then(|| {
+            StatusChip::new(
+                ChipTone::Ahead,
+                format!("↑{local_only} local"),
+                format!("{} on no remote", commits(count(local_only))),
+            )
+        })
+    };
+    match upstream {
+        UpstreamDivergence::Tracked { counts, .. } if *counts == AheadBehind::default() => {
+            Vec::new()
+        }
+        UpstreamDivergence::Tracked { upstream, counts } => vec![divergence_chip(
+            count(counts.ahead),
+            count(counts.behind),
+            upstream_label(upstream).as_str(),
+            &format!(" ({}), as of its last fetch", upstream.name),
+        )],
+        UpstreamDivergence::Gone {
+            upstream,
+            local_only,
+        } => std::iter::once(StatusChip::new(
+            ChipTone::Absent,
+            "gone".to_owned(),
+            format!("Its upstream {} no longer exists", upstream.name),
+        ))
+        .chain(local(*local_only))
+        .collect(),
+        UpstreamDivergence::NoUpstream { local_only } => local(*local_only).into_iter().collect(),
+        UpstreamDivergence::Unavailable => vec![StatusChip::new(
+            ChipTone::Problem,
+            "? upstream".to_owned(),
+            "How it compares with its upstream could not be read".to_owned(),
+        )],
+    }
+}
+
+/// GitHub or the other box for a remote upstream, or the branch's name for a local one.
+fn upstream_label(upstream: &UpstreamBranch) -> RemoteLabel {
+    upstream.remote.as_ref().map_or_else(
+        || RemoteLabel::Other(upstream.name.to_string()),
+        RemoteLabel::new,
+    )
 }
 
 /// Such as `↑2 GitHub` or `↑2 ↓1 gus`, violet while it lacks commits and blue while it only
@@ -452,9 +507,9 @@ fn worktree_lines(linked: &LinkedWorktrees) -> Vec<WorktreeLineView> {
                 Some(GitHead::Detached) => "detached".to_owned(),
                 None => "unreadable".to_owned(),
             },
-            comparison: linked.comparison.to_string(),
-            ahead: worktree.divergence.map(|counts| count(counts.ahead)),
-            behind: worktree.divergence.map(|counts| count(counts.behind)),
+            base: linked.base.label(),
+            base_divergence: worktree.base,
+            upstream: worktree.upstream.clone(),
             changes: worktree.changes,
         })
         .collect()
@@ -701,7 +756,7 @@ impl AgentsPanel {
 
 #[cfg(test)]
 mod tests {
-    use gtl_models::repository::PathCount;
+    use gtl_models::{git::GitRefName, repository::PathCount};
 
     use super::*;
     use crate::window_shell::agents::AgentReply;
@@ -893,6 +948,83 @@ mod tests {
         assert_eq!(
             by_divergence.chip().tooltip,
             "Box sync holds this checkout: it has 2 commits tower lacks and tower has 1 commit it lacks"
+        );
+    }
+
+    #[test]
+    fn a_worktree_s_chips_count_its_commits_against_the_base_and_its_upstream() {
+        let counts = |ahead, behind| AheadBehind {
+            ahead: CommitCount::new(ahead),
+            behind: CommitCount::new(behind),
+        };
+        let origin = |name: &str| UpstreamBranch {
+            remote: Some(RemoteName::origin()),
+            name: GitRefName::try_new(name).unwrap(),
+        };
+        let line = |base_divergence, upstream, changes| WorktreeLineView {
+            branch: "feature".to_owned(),
+            base: "main".to_owned(),
+            base_divergence,
+            upstream,
+            changes,
+        };
+        let labels = |line: WorktreeLineView| {
+            line.chips()
+                .into_iter()
+                .map(|chip| (chip.label, chip.tone))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(line(
+                BaseDivergence::Counted(counts(2, 0)),
+                UpstreamDivergence::Tracked {
+                    upstream: origin("origin/feature"),
+                    counts: counts(1, 0),
+                },
+                StatusChanges::Clean,
+            )),
+            [
+                ("↑2 main".to_owned(), ChipTone::Ahead),
+                ("↑1 GitHub".to_owned(), ChipTone::Ahead),
+            ]
+        );
+        assert_eq!(
+            labels(line(
+                BaseDivergence::Counted(counts(0, 0)),
+                UpstreamDivergence::Gone {
+                    upstream: origin("origin/feature"),
+                    local_only: CommitCount::new(3),
+                },
+                StatusChanges::Clean,
+            )),
+            [
+                ("gone".to_owned(), ChipTone::Absent),
+                ("↑3 local".to_owned(), ChipTone::Ahead),
+            ]
+        );
+        assert_eq!(
+            labels(line(
+                BaseDivergence::Counted(counts(0, 1)),
+                UpstreamDivergence::NoUpstream {
+                    local_only: CommitCount::new(0),
+                },
+                StatusChanges::from_counts(PathCount::new(1), PathCount::new(0)),
+            )),
+            [
+                ("↓1 main".to_owned(), ChipTone::Behind),
+                ("●1".to_owned(), ChipTone::Changes),
+            ]
+        );
+        assert_eq!(
+            labels(line(
+                BaseDivergence::Unavailable,
+                UpstreamDivergence::Unavailable,
+                StatusChanges::Clean,
+            )),
+            [
+                ("? main".to_owned(), ChipTone::Problem),
+                ("? upstream".to_owned(), ChipTone::Problem),
+            ]
         );
     }
 

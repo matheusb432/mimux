@@ -652,16 +652,13 @@ pub struct StatusArgs {
     /// linked worktrees are skipped).
     #[arg(short = 'r', long)]
     pub recursive: bool,
-    /// Show this repository's worktrees against the project's local comparison branch, or
-    /// the current branch (HEAD when detached) when unrecognized. Ignores remotes and upstreams.
-    /// Worktrees with commits ahead come first; each group sorts alphabetically by worktree
-    /// name.
+    /// Show every worktree of this repository with two counts: commits ahead of and behind the
+    /// base, which is the branch checked out in the primary checkout (the primary checkout itself
+    /// is compared with the project's comparison branch), and commits ahead of and behind its
+    /// upstream as last fetched, or, without one, commits on no remote. The primary checkout
+    /// comes first, then worktrees with unpushed commits, then the rest, alphabetically.
     #[arg(short = 'w', long, conflicts_with = "recursive")]
     pub worktree: bool,
-    /// Include clean worktrees that are only behind the comparison branch. Dirty worktrees
-    /// and worktrees at the comparison tip are always shown.
-    #[arg(long, requires = "worktree")]
-    pub all: bool,
     #[command(flatten)]
     pub read: ManagedReadArgs,
 }

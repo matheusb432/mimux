@@ -380,8 +380,8 @@ fn worktree_rows(view: &BranchRowView) -> gtk4::Box {
     for worktree in &view.worktrees {
         let line = horizontal_box(6, "branch-worktree");
         line.set_tooltip_text(Some(&format!(
-            "A linked worktree on {}, compared with {}",
-            worktree.branch, worktree.comparison
+            "A linked worktree on {}, compared with {} and its upstream",
+            worktree.branch, worktree.base
         )));
         if let Some(icon) = &icon {
             let image = project_icon(icon, view.appearance.color(), WORKTREE_ICON_PX);

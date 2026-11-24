@@ -3,24 +3,29 @@ use std::path::PathBuf;
 use gtl_models::{
     diffs::CommitId,
     failure::ErrorMeta,
-    git::{AheadBehind, BranchName, GitHead, GitRange, GitRevision},
+    git::{BranchName, GitHead, GitRange, GitRevision},
     paths::RepositoryRoot,
     repository::{
         PathCount,
         status::StatusChanges,
-        worktree_status::{WorktreeStatus, WorktreeStatusFilter, WorktreeStatuses},
+        worktree_status::{
+            BaseDivergence, UpstreamBranch, UpstreamDivergence, WorktreeBase, WorktreeStatus,
+            WorktreeStatuses,
+        },
     },
 };
 
 use crate::{
-    ports::{GitClient, GitEffect, GitWorktree, ProjectComparisonReader},
-    projects::comparison::{self, ComparisonError},
+    ports::{
+        GitBranchUpstreams, GitClient, GitEffect, GitWorktree, ProjectComparisonReader,
+        RemoteTipsFingerprint,
+    },
+    projects::comparison::{self, ComparisonError, ConfiguredComparison},
     repositories::resolve_repository_root::{self, ResolveRepositoryRootError},
 };
 
 pub struct GetWorktreeStatuses {
     pub repository_path: PathBuf,
-    pub filter: WorktreeStatusFilter,
 }
 
 #[derive(Debug, thiserror::Error, ErrorMeta)]
@@ -46,23 +51,90 @@ pub fn execute(
     let worktrees = prepared
         .worktrees
         .iter()
-        .cloned()
-        .map(|worktree| read_status(worktree, &prepared.comparison_tip, git))
+        .map(|worktree| read_status(worktree, git))
         .collect();
     Ok(prepared.finish(worktrees))
 }
 
 pub struct PreparedWorktreeStatuses {
-    pub comparison: GitHead,
-    pub comparison_tip: CommitId,
-    pub worktrees: Vec<GitWorktree>,
-    pub filter: WorktreeStatusFilter,
+    pub base: WorktreeBase,
+    pub primary_comparison: Option<BranchName>,
+    pub worktrees: Vec<PreparedWorktree>,
 }
 
 impl PreparedWorktreeStatuses {
     #[must_use]
     pub fn finish(self, worktrees: Vec<WorktreeStatus>) -> WorktreeStatuses {
-        WorktreeStatuses::new(self.comparison, worktrees, self.filter)
+        WorktreeStatuses::new(self.base, self.primary_comparison, worktrees)
+    }
+}
+
+/// A worktree with the commits its counts compare against, which also identifies those counts
+/// for reuse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedWorktree {
+    pub worktree: GitWorktree,
+    /// Absent for the primary checkout of a repository without a registered project.
+    pub base_tip: Option<CommitId>,
+    pub upstream: PreparedUpstream,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreparedUpstream {
+    Tracked {
+        branch: UpstreamBranch,
+        tip: CommitId,
+    },
+    Gone {
+        branch: UpstreamBranch,
+        remote_tips: RemoteTipsFingerprint,
+    },
+    NoUpstream {
+        remote_tips: RemoteTipsFingerprint,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeCommits {
+    pub base: BaseDivergence,
+    pub upstream: UpstreamDivergence,
+}
+
+impl WorktreeCommits {
+    /// Whether every count was read, so the counts can be reused while their inputs hold.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.base != BaseDivergence::Unavailable && self.upstream != UpstreamDivergence::Unavailable
+    }
+}
+
+impl PreparedWorktree {
+    #[must_use]
+    pub const fn path(&self) -> &RepositoryRoot {
+        &self.worktree.path
+    }
+
+    #[must_use]
+    pub fn status(&self, commits: WorktreeCommits, changes: StatusChanges) -> WorktreeStatus {
+        WorktreeStatus {
+            path: self.worktree.path.clone(),
+            head: self.worktree.head.clone(),
+            base: commits.base,
+            upstream: commits.upstream,
+            changes,
+        }
+    }
+
+    /// Its status when nothing about it could be read.
+    #[must_use]
+    pub fn unavailable(&self) -> WorktreeStatus {
+        self.status(
+            WorktreeCommits {
+                base: BaseDivergence::Unavailable,
+                upstream: UpstreamDivergence::Unavailable,
+            },
+            StatusChanges::Unavailable,
+        )
     }
 }
 
@@ -72,71 +144,167 @@ pub fn prepare(
     comparisons: &impl ProjectComparisonReader,
 ) -> Result<PreparedWorktreeStatuses, GetWorktreeStatusesError> {
     let root = resolve_repository_root::execute(request.repository_path, git)?;
-    let (comparison, tip) = comparison_tip(&root, git, comparisons)?;
-    let worktrees = git.list_worktree_facts(&root)?;
+    let facts = git.list_worktree_facts(&root)?;
+    let primary = facts.iter().find(|worktree| worktree.is_primary);
+    let setting = comparison::configured_comparison(
+        primary.map_or(&root, |primary| &primary.path),
+        git,
+        comparisons,
+    )?;
+    let primary_comparison = setting
+        .project
+        .is_some()
+        .then(|| comparison_tip(&root, &setting, git))
+        .transpose()?;
+    let (base, base_tip) = match primary {
+        Some(primary) => primary_base(primary)?,
+        None => comparison_base(&root, &setting, primary_comparison.as_ref(), git)?,
+    };
+    let upstreams = git.branch_upstreams(&root)?;
+    let worktrees = facts
+        .into_iter()
+        .map(|worktree| PreparedWorktree {
+            base_tip: if worktree.is_primary {
+                primary_comparison.as_ref().map(|(_, tip)| tip.clone())
+            } else {
+                Some(base_tip.clone())
+            },
+            upstream: prepared_upstream(&upstreams, worktree.head.as_ref()),
+            worktree,
+        })
+        .collect();
     Ok(PreparedWorktreeStatuses {
-        comparison,
-        comparison_tip: tip,
+        base,
+        primary_comparison: primary_comparison.map(|(branch, _)| branch),
         worktrees,
-        filter: request.filter,
     })
+}
+
+/// The primary checkout's branch, or its commit when detached.
+fn primary_base(primary: &GitWorktree) -> Result<(WorktreeBase, CommitId), ComparisonError> {
+    let commit = primary
+        .commit
+        .clone()
+        .ok_or_else(|| ComparisonError::Unborn {
+            path: primary.path.clone(),
+        })?;
+    let base = match &primary.head {
+        Some(GitHead::Branch(branch)) => WorktreeBase::Branch {
+            primary: primary.path.clone(),
+            branch: branch.clone(),
+        },
+        Some(GitHead::Detached) | None => WorktreeBase::Detached {
+            primary: primary.path.clone(),
+            commit: commit.clone(),
+        },
+    };
+    Ok((base, commit))
+}
+
+/// The comparison branch, for a repository with no primary checkout.
+fn comparison_base(
+    root: &RepositoryRoot,
+    setting: &ConfiguredComparison,
+    primary_comparison: Option<&(BranchName, CommitId)>,
+    git: &impl GitClient,
+) -> Result<(WorktreeBase, CommitId), ComparisonError> {
+    let (branch, tip) = match primary_comparison {
+        Some(comparison) => comparison.clone(),
+        None => comparison_tip(root, setting, git)?,
+    };
+    Ok((WorktreeBase::Comparison { branch }, tip))
 }
 
 fn comparison_tip(
     root: &RepositoryRoot,
+    setting: &ConfiguredComparison,
     git: &impl GitClient,
-    comparisons: &impl ProjectComparisonReader,
-) -> Result<(GitHead, CommitId), ComparisonError> {
-    let setting = comparison::configured_comparison(root, git, comparisons)?;
-    let (head, revision) = if setting.project.is_some() {
-        let revision = setting.branch.revision();
-        if !git.revision_exists(root, &revision)? {
-            return Err(ComparisonError::MissingBranch {
-                path: root.clone(),
-                branch: setting.branch,
-                project: setting.project,
-            });
-        }
-        let branch =
-            BranchName::try_new(setting.branch.to_string()).map_err(anyhow::Error::from)?;
-        (GitHead::Branch(branch), revision)
-    } else {
-        let head = git.current_branch(root)?;
-        let revision = head
-            .branch()
-            .map_or_else(GitRevision::head, GitRevision::local_branch);
-        if !git.revision_exists(root, &revision)? {
-            return Err(ComparisonError::Unborn { path: root.clone() });
-        }
-        (head, revision)
-    };
-    Ok((head, git.resolve_commit_id(root, &revision)?))
+) -> Result<(BranchName, CommitId), ComparisonError> {
+    let revision = setting.branch.revision();
+    if !git.revision_exists(root, &revision)? {
+        return Err(ComparisonError::MissingBranch {
+            path: root.clone(),
+            branch: setting.branch.clone(),
+            project: setting.project.clone(),
+        });
+    }
+    let branch = BranchName::try_new(setting.branch.to_string()).map_err(anyhow::Error::from)?;
+    Ok((branch, git.resolve_commit_id(root, &revision)?))
 }
 
-pub fn read_status(worktree: GitWorktree, tip: &CommitId, git: &impl GitClient) -> WorktreeStatus {
-    let divergence = read_divergence(&worktree, tip, git);
-    let changes = read_changes(&worktree.path, git);
-    WorktreeStatus {
-        path: worktree.path,
-        head: worktree.head,
-        divergence,
-        changes,
+fn prepared_upstream(upstreams: &GitBranchUpstreams, head: Option<&GitHead>) -> PreparedUpstream {
+    let remote_tips = upstreams.remote_tips;
+    let target = head
+        .and_then(GitHead::branch)
+        .and_then(|branch| upstreams.upstreams.get(branch));
+    match target {
+        Some(target) => match &target.tip {
+            Some(tip) => PreparedUpstream::Tracked {
+                branch: target.branch.clone(),
+                tip: tip.clone(),
+            },
+            None => PreparedUpstream::Gone {
+                branch: target.branch.clone(),
+                remote_tips,
+            },
+        },
+        None => PreparedUpstream::NoUpstream { remote_tips },
     }
 }
 
-pub fn read_divergence(
-    worktree: &GitWorktree,
-    tip: &CommitId,
-    git: &impl GitClient,
-) -> Option<AheadBehind> {
-    worktree.commit.as_ref().and_then(|commit| {
+pub fn read_status(worktree: &PreparedWorktree, git: &impl GitClient) -> WorktreeStatus {
+    let commits = read_commits(worktree, git);
+    let changes = read_changes(&worktree.worktree.path, git);
+    worktree.status(commits, changes)
+}
+
+pub fn read_commits(worktree: &PreparedWorktree, git: &impl GitClient) -> WorktreeCommits {
+    let path = &worktree.worktree.path;
+    let Some(commit) = &worktree.worktree.commit else {
+        return WorktreeCommits {
+            base: match worktree.base_tip {
+                Some(_) => BaseDivergence::Unavailable,
+                None => BaseDivergence::NoBase,
+            },
+            upstream: UpstreamDivergence::Unavailable,
+        };
+    };
+    let divergence = |tip: &CommitId| {
         git.ahead_behind(
-            &worktree.path,
+            path,
             &GitRange::three_dot(&GitRevision::from(tip), &GitRevision::from(commit)),
         )
         .ok()
         .flatten()
-    })
+    };
+    let local_only = || git.local_only_commit_count(path, commit).ok();
+    let base = match &worktree.base_tip {
+        Some(tip) => divergence(tip).map_or(BaseDivergence::Unavailable, BaseDivergence::Counted),
+        None => BaseDivergence::NoBase,
+    };
+    let upstream = match &worktree.upstream {
+        PreparedUpstream::Tracked { branch, tip } => {
+            divergence(tip).map_or(UpstreamDivergence::Unavailable, |counts| {
+                UpstreamDivergence::Tracked {
+                    upstream: branch.clone(),
+                    counts,
+                }
+            })
+        }
+        PreparedUpstream::Gone { branch, .. } => {
+            local_only().map_or(UpstreamDivergence::Unavailable, |local_only| {
+                UpstreamDivergence::Gone {
+                    upstream: branch.clone(),
+                    local_only,
+                }
+            })
+        }
+        PreparedUpstream::NoUpstream { .. } => local_only()
+            .map_or(UpstreamDivergence::Unavailable, |local_only| {
+                UpstreamDivergence::NoUpstream { local_only }
+            }),
+    };
+    WorktreeCommits { base, upstream }
 }
 
 pub fn read_changes(path: &RepositoryRoot, git: &impl GitClient) -> StatusChanges {
@@ -161,22 +329,26 @@ mod tests {
     fn unavailable_worktree_remains_visible_without_graph_reads() {
         let git = ScriptedGitClient::new(vec![ScriptedGitClient::rejected("missing")]);
         let tip = CommitId::try_new("1234567890123456789012345678901234567890").unwrap();
-        let status = read_status(
-            GitWorktree {
+        let worktree = PreparedWorktree {
+            worktree: GitWorktree {
                 path: repository_root("//fixture.invalid/repositories/missing"),
+                is_primary: false,
                 head: None,
                 commit: None,
             },
-            &tip,
-            &git,
-        );
-        assert_eq!(status.divergence, None);
-        assert_eq!(status.changes, StatusChanges::Unavailable);
+            base_tip: Some(tip),
+            upstream: PreparedUpstream::NoUpstream {
+                remote_tips: RemoteTipsFingerprint::default(),
+            },
+        };
+        let status = read_status(&worktree, &git);
+        assert_eq!(status, worktree.unavailable());
         let prepared = PreparedWorktreeStatuses {
-            comparison: GitHead::Branch(branch_name("main")),
-            comparison_tip: tip,
+            base: WorktreeBase::Comparison {
+                branch: branch_name("main"),
+            },
+            primary_comparison: None,
             worktrees: Vec::new(),
-            filter: WorktreeStatusFilter::Active,
         };
         assert_eq!(prepared.finish(vec![status]).worktrees().len(), 1);
     }

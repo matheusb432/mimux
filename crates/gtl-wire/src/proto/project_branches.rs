@@ -1,6 +1,6 @@
 use gtl_models::{
-    git::{AheadBehind, BranchName, CommitCount, GitHead, RemoteName},
-    paths::{ProjectName, RepositoryRoot},
+    git::{AheadBehind, BranchName, CommitCount, RemoteName},
+    paths::ProjectName,
     projects::{
         branches::{
             CheckoutHead, LinkedWorktrees, ProjectBranches, ProjectBranchesSnapshot,
@@ -8,10 +8,12 @@ use gtl_models::{
         },
         catalogue::ProjectId,
     },
-    repository::worktree_status::WorktreeStatus,
 };
 
-use super::repository_status::{decode_changes, encode_changes};
+use super::{
+    repository_status::{decode_changes, encode_changes},
+    worktree_status::{decode_base, decode_status, encode_base, encode_status},
+};
 use crate::v1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -143,20 +145,8 @@ fn decode_remote(remote: v1::RemoteBranch) -> Result<RemoteBranch, ProjectBranch
 
 fn encode_linked(linked: &LinkedWorktrees) -> v1::LinkedWorktrees {
     v1::LinkedWorktrees {
-        comparison: linked.comparison.to_string(),
-        worktrees: linked
-            .worktrees
-            .iter()
-            .map(|status| v1::WorktreeStatus {
-                path: status.path.to_string(),
-                head: status.head.as_ref().map(ToString::to_string),
-                divergence: status.divergence.map(|counts| v1::WorktreeDivergence {
-                    ahead: counts.ahead.into_inner(),
-                    behind: counts.behind.into_inner(),
-                }),
-                changes: Some(encode_changes(status.changes)),
-            })
-            .collect(),
+        base: Some(encode_base(&linked.base)),
+        worktrees: linked.worktrees.iter().map(encode_status).collect(),
     }
 }
 
@@ -164,35 +154,26 @@ fn decode_linked(
     linked: v1::LinkedWorktrees,
 ) -> Result<LinkedWorktrees, ProjectBranchesCodecError> {
     Ok(LinkedWorktrees {
-        comparison: BranchName::try_new(linked.comparison)
+        base: decode_base(linked.base.ok_or(ProjectBranchesCodecError)?)
             .map_err(|_| ProjectBranchesCodecError)?,
         worktrees: linked
             .worktrees
             .into_iter()
-            .map(|status| {
-                Ok(WorktreeStatus {
-                    path: RepositoryRoot::try_new(status.path.into())
-                        .map_err(|_| ProjectBranchesCodecError)?,
-                    head: status
-                        .head
-                        .map(GitHead::try_from)
-                        .transpose()
-                        .map_err(|_| ProjectBranchesCodecError)?,
-                    divergence: status.divergence.map(|counts| AheadBehind {
-                        ahead: CommitCount::new(counts.ahead),
-                        behind: CommitCount::new(counts.behind),
-                    }),
-                    changes: decode_changes(status.changes.ok_or(ProjectBranchesCodecError)?)
-                        .map_err(|_| ProjectBranchesCodecError)?,
-                })
-            })
-            .collect::<Result<_, ProjectBranchesCodecError>>()?,
+            .map(|status| decode_status(status).map_err(|_| ProjectBranchesCodecError))
+            .collect::<Result<_, _>>()?,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use gtl_models::repository::status::StatusChanges;
+    use gtl_models::{
+        git::GitHead,
+        paths::RepositoryRoot,
+        repository::{
+            status::StatusChanges,
+            worktree_status::{BaseDivergence, UpstreamDivergence, WorktreeBase, WorktreeStatus},
+        },
+    };
 
     use super::*;
 
@@ -221,14 +202,23 @@ mod tests {
                     },
                     changes: StatusChanges::Unavailable,
                     linked: Some(LinkedWorktrees {
-                        comparison: BranchName::try_new("main".to_owned()).unwrap(),
+                        base: WorktreeBase::Branch {
+                            primary: RepositoryRoot::try_new(
+                                "//fixture.invalid/repositories/mimux".into(),
+                            )
+                            .unwrap(),
+                            branch: BranchName::try_new("main".to_owned()).unwrap(),
+                        },
                         worktrees: vec![WorktreeStatus {
                             path: RepositoryRoot::try_new(
                                 "//fixture.invalid/repositories/feature".into(),
                             )
                             .unwrap(),
                             head: Some(GitHead::try_from("feature".to_owned()).unwrap()),
-                            divergence: Some(counts(4, 0)),
+                            base: BaseDivergence::Counted(counts(4, 0)),
+                            upstream: UpstreamDivergence::NoUpstream {
+                                local_only: CommitCount::new(4),
+                            },
                             changes: StatusChanges::Clean,
                         }],
                     }),

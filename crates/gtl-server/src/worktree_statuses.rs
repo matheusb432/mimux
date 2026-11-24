@@ -5,10 +5,11 @@ use std::{
 };
 
 use gtl_application::{
-    ports::{GitClient as _, GitWorktree, ProjectComparisonReader},
+    ports::{GitClient as _, ProjectComparisonReader},
     projects::list_viewer_projects,
     repositories::get_worktree_statuses::{
-        self, GetWorktreeStatuses, GetWorktreeStatusesError, PreparedWorktreeStatuses,
+        self, GetWorktreeStatuses, GetWorktreeStatusesError, PreparedWorktree,
+        PreparedWorktreeStatuses, WorktreeCommits,
     },
 };
 use gtl_infra::{
@@ -19,13 +20,11 @@ use gtl_infra::{
     project_status_watch::{ProjectStatusWatch, ProjectStatusWatchObserver},
 };
 use gtl_models::{
-    diffs::CommitId,
-    git::AheadBehind,
     paths::RepositoryRoot,
     projects::catalogue::ProjectStatusFilter,
     repository::{
         status::StatusChanges,
-        worktree_status::{WorktreeStatus, WorktreeStatusFilter, WorktreeStatuses},
+        worktree_status::{WorktreeStatus, WorktreeStatuses},
     },
 };
 
@@ -59,14 +58,14 @@ struct Cache {
 struct Entry {
     slot: usize,
     changes: Option<CachedChanges>,
-    divergence: Option<CachedDivergence>,
+    commits: Option<CachedCommits>,
 }
 
-struct CachedDivergence {
-    comparison_tip: CommitId,
-    commit: CommitId,
+struct CachedCommits {
+    /// The worktree's commit and the tips its counts compare against.
+    worktree: PreparedWorktree,
     // Inserted only when one original-parentage guard spans the entire graph read.
-    counts: AheadBehind,
+    commits: WorktreeCommits,
 }
 
 struct CachedChanges {
@@ -121,9 +120,8 @@ fn read_prepared(
     let Some(group) = group else {
         let checks = workers.run(
             prepared.worktrees.iter().cloned().map(|worktree| {
-                let tip = prepared.comparison_tip.clone();
-                (worktree.path.clone(), move || {
-                    get_worktree_statuses::read_status(worktree, &tip, &HybridGitClient)
+                (worktree.path().clone(), move || {
+                    get_worktree_statuses::read_status(&worktree, &HybridGitClient)
                 })
             }),
             READ_DEADLINE,
@@ -132,7 +130,7 @@ fn read_prepared(
             .worktrees
             .iter()
             .zip(checks)
-            .map(|(worktree, check)| check.unwrap_or_else(|_| unavailable(worktree)))
+            .map(|(worktree, check)| check.unwrap_or_else(|_| worktree.unavailable()))
             .collect();
         return Ok(prepared.finish(statuses));
     };
@@ -143,7 +141,7 @@ fn read_prepared(
     let snapshots = prepared
         .worktrees
         .iter()
-        .map(|worktree| cache.changes(&worktree.path))
+        .map(|worktree| cache.changes(worktree.path()))
         .collect::<Vec<_>>();
     let statuses = read_pending(&prepared, &snapshots, &mut cache, workers);
     let statuses = prepared
@@ -152,9 +150,9 @@ fn read_prepared(
         .zip(snapshots)
         .zip(statuses)
         .map(|((worktree, snapshot), status)| {
-            let status = status.unwrap_or_else(|| unavailable(worktree));
+            let status = status.unwrap_or_else(|| worktree.unavailable());
             if let Some(snapshot) = snapshot.filter(|snapshot| snapshot.changes.is_none())
-                && let Some(entry) = cache.entries.get_mut(&worktree.path)
+                && let Some(entry) = cache.entries.get_mut(worktree.path())
             {
                 entry.changes = Some(CachedChanges {
                     changes: status.changes,
@@ -171,17 +169,15 @@ fn read_prepared(
 
 fn cached_ready_status(
     cache: &Cache,
-    worktree: &GitWorktree,
-    tip: &CommitId,
+    worktree: &PreparedWorktree,
     snapshot: Option<&Snapshot>,
     graph_stamp: Option<&RepositoryMetadataStamp>,
 ) -> Option<WorktreeStatus> {
     let graph_stamp = graph_stamp?;
     let snapshot = snapshot?;
     let changes = snapshot.changes?;
-    let divergence = cache.entries.get(&worktree.path)?.divergence.as_ref()?;
-    if divergence.comparison_tip != *tip
-        || worktree.commit.as_ref() != Some(&divergence.commit)
+    let cached = cache.entries.get(worktree.path())?.commits.as_ref()?;
+    if cached.worktree != *worktree
         || !graph_stamp.is_current()
         || !snapshot.observer.is_current()
         || !snapshot.stamp.is_current()
@@ -190,12 +186,7 @@ fn cached_ready_status(
     {
         return None;
     }
-    Some(WorktreeStatus {
-        path: worktree.path.clone(),
-        head: worktree.head.clone(),
-        divergence: Some(divergence.counts),
-        changes,
-    })
+    Some(worktree.status(cached.commits.clone(), changes))
 }
 
 fn read_pending(
@@ -205,19 +196,15 @@ fn read_pending(
     workers: &StatusWorkers,
 ) -> Vec<Option<WorktreeStatus>> {
     let graph_stamp = prepared.worktrees.first().and_then(|worktree| {
-        RepositoryMetadataStamp::worktree_divergence_reuse(worktree.path.as_ref())
+        RepositoryMetadataStamp::worktree_divergence_reuse(worktree.path().as_ref())
     });
     let mut statuses = vec![None; prepared.worktrees.len()];
     let mut pending = Vec::new();
     for (index, (worktree, snapshot)) in prepared.worktrees.iter().zip(snapshots).enumerate() {
         let changes = snapshot.as_ref().and_then(|snapshot| snapshot.changes);
-        if let Some(status) = cached_ready_status(
-            cache,
-            worktree,
-            &prepared.comparison_tip,
-            snapshot.as_ref(),
-            graph_stamp.as_ref(),
-        ) {
+        if let Some(status) =
+            cached_ready_status(cache, worktree, snapshot.as_ref(), graph_stamp.as_ref())
+        {
             statuses[index] = Some(status);
         } else {
             pending.push((index, worktree.clone(), changes));
@@ -227,48 +214,35 @@ fn read_pending(
         pending.iter().map(|(_, worktree, changes)| {
             let worktree = worktree.clone();
             let changes = *changes;
-            let tip = prepared.comparison_tip.clone();
-            (worktree.path.clone(), move || WorktreeStatus {
-                divergence: get_worktree_statuses::read_divergence(
-                    &worktree,
-                    &tip,
-                    &HybridGitClient,
-                ),
-                changes: changes.unwrap_or_else(|| {
-                    get_worktree_statuses::read_changes(&worktree.path, &HybridGitClient)
-                }),
-                path: worktree.path,
-                head: worktree.head,
+            (worktree.path().clone(), move || {
+                let commits = get_worktree_statuses::read_commits(&worktree, &HybridGitClient);
+                let changes = changes.unwrap_or_else(|| {
+                    get_worktree_statuses::read_changes(worktree.path(), &HybridGitClient)
+                });
+                (commits, changes)
             })
         }),
         READ_DEADLINE,
     );
     for ((index, worktree, _), check) in pending.into_iter().zip(checks) {
-        let status = check.unwrap_or_else(|_| unavailable(&worktree));
-        if let (Some(commit), Some(counts), Some(_), Some(entry)) = (
-            worktree.commit,
-            status.divergence,
-            graph_stamp.as_ref().filter(|stamp| stamp.is_current()),
-            cache.entries.get_mut(&worktree.path),
-        ) {
-            entry.divergence = Some(CachedDivergence {
-                comparison_tip: prepared.comparison_tip.clone(),
-                commit,
-                counts,
+        let Ok((commits, changes)) = check else {
+            statuses[index] = Some(worktree.unavailable());
+            continue;
+        };
+        if commits.is_complete()
+            && graph_stamp
+                .as_ref()
+                .is_some_and(RepositoryMetadataStamp::is_current)
+            && let Some(entry) = cache.entries.get_mut(worktree.path())
+        {
+            entry.commits = Some(CachedCommits {
+                worktree: worktree.clone(),
+                commits: commits.clone(),
             });
         }
-        statuses[index] = Some(status);
+        statuses[index] = Some(worktree.status(commits, changes));
     }
     statuses
-}
-
-fn unavailable(worktree: &gtl_application::ports::GitWorktree) -> WorktreeStatus {
-    WorktreeStatus {
-        path: worktree.path.clone(),
-        head: worktree.head.clone(),
-        divergence: None,
-        changes: StatusChanges::Unavailable,
-    }
 }
 
 fn group(
@@ -276,13 +250,13 @@ fn group(
     prepared: &PreparedWorktreeStatuses,
     evict_idle: bool,
 ) -> anyhow::Result<Option<Arc<Mutex<Cache>>>> {
-    let Some(primary) = prepared.worktrees.first() else {
+    let Some(primary) = prepared.worktrees.first().map(PreparedWorktree::path) else {
         return Ok(None);
     };
     let mut groups = groups
         .lock()
         .map_err(|_| anyhow::anyhow!("worktree status registry lock poisoned"))?;
-    if let Some(group) = groups.0.get_mut(&primary.path) {
+    if let Some(group) = groups.0.get_mut(primary) {
         group.seen_at = Instant::now();
         return Ok(Some(group.cache.clone()));
     }
@@ -308,7 +282,7 @@ fn group(
         slots_free: Vec::new(),
     }));
     groups.0.insert(
-        primary.path.clone(),
+        primary.clone(),
         Group {
             cache: cache.clone(),
             seen_at: Instant::now(),
@@ -373,7 +347,6 @@ fn warm_catalogue(
         }
         let request = GetWorktreeStatuses {
             repository_path: project.path.as_ref().to_path_buf(),
-            filter: WorktreeStatusFilter::All,
         };
         let prepared = match get_worktree_statuses::prepare(request, &HybridGitClient, database) {
             Ok(prepared) if prepared.worktrees.len() > 1 => prepared,
@@ -419,12 +392,12 @@ fn warm_prepared(
             };
             // A natively watched summary expires after `RECONCILE_INTERVAL`. One without a native
             // watch is never current, so every pass polls it at `WARMUP_INTERVAL`.
-            cache.changes(&worktree.path)
+            cache.changes(worktree.path())
         };
         let Some(snapshot) = snapshot.filter(|snapshot| snapshot.changes.is_none()) else {
             continue;
         };
-        let path = worktree.path.clone();
+        let path = worktree.path().clone();
         // A background scan never holds the group lock while waiting on status workers.
         let checks = workers.run(
             [(path.clone(), move || {
@@ -441,7 +414,7 @@ fn warm_prepared(
         let Ok(mut cache) = group.try_lock() else {
             continue;
         };
-        if let Some(entry) = cache.entries.get_mut(&worktree.path) {
+        if let Some(entry) = cache.entries.get_mut(worktree.path()) {
             entry.changes = Some(CachedChanges {
                 changes,
                 stamp: snapshot.stamp,
@@ -464,7 +437,7 @@ impl Cache {
         let wanted = prepared
             .worktrees
             .iter()
-            .map(|worktree| worktree.path.clone())
+            .map(|worktree| worktree.path().clone())
             .collect::<BTreeSet<_>>();
         let removed = self
             .entries
@@ -494,7 +467,7 @@ impl Cache {
                 Entry {
                     slot,
                     changes: None,
-                    divergence: None,
+                    commits: None,
                 },
             );
         }
@@ -531,10 +504,49 @@ impl Cache {
 
 #[cfg(test)]
 mod tests {
-    use gtl_application::ports::GitWorktree;
-    use gtl_models::{diffs::CommitId, git::GitHead, repository::PathCount};
+    use gtl_application::{
+        ports::{GitWorktree, RemoteTipsFingerprint},
+        repositories::get_worktree_statuses::PreparedUpstream,
+    };
+    use gtl_models::{
+        diffs::CommitId,
+        git::{AheadBehind, BranchName, GitHead},
+        repository::{
+            PathCount,
+            worktree_status::{BaseDivergence, WorktreeBase},
+        },
+    };
 
     use super::*;
+
+    fn prepared_worktree(
+        path: RepositoryRoot,
+        tip: CommitId,
+        commit: Option<CommitId>,
+    ) -> PreparedWorktree {
+        PreparedWorktree {
+            worktree: GitWorktree {
+                path,
+                is_primary: false,
+                head: commit.as_ref().map(|_| GitHead::Detached),
+                commit,
+            },
+            base_tip: Some(tip),
+            upstream: PreparedUpstream::NoUpstream {
+                remote_tips: RemoteTipsFingerprint::default(),
+            },
+        }
+    }
+
+    fn statuses(worktree: PreparedWorktree) -> PreparedWorktreeStatuses {
+        PreparedWorktreeStatuses {
+            base: WorktreeBase::Comparison {
+                branch: BranchName::main(),
+            },
+            primary_comparison: None,
+            worktrees: vec![worktree],
+        }
+    }
 
     fn prepared(name: &str) -> PreparedWorktreeStatuses {
         prepared_at(
@@ -544,16 +556,11 @@ mod tests {
     }
 
     fn prepared_at(path: RepositoryRoot) -> PreparedWorktreeStatuses {
-        PreparedWorktreeStatuses {
-            comparison: GitHead::Detached,
-            comparison_tip: CommitId::try_new("1234567890123456789012345678901234567890").unwrap(),
-            worktrees: vec![GitWorktree {
-                path,
-                head: None,
-                commit: None,
-            }],
-            filter: WorktreeStatusFilter::All,
-        }
+        statuses(prepared_worktree(
+            path,
+            CommitId::try_new("1234567890123456789012345678901234567890").unwrap(),
+            None,
+        ))
     }
 
     struct Warmed {
@@ -591,7 +598,7 @@ mod tests {
         fn is_native(&self) -> anyhow::Result<bool> {
             let group = group(&self.groups, &self.prepared, false)?.unwrap();
             let cache = group.lock().unwrap();
-            let entry = &cache.entries[&self.prepared.worktrees[0].path];
+            let entry = &cache.entries[self.prepared.worktrees[0].path()];
             Ok(cache.watch.is_native(entry.slot))
         }
 
@@ -606,7 +613,7 @@ mod tests {
             let mut cache = group.lock().unwrap();
             let entry = cache
                 .entries
-                .get_mut(&self.prepared.worktrees[0].path)
+                .get_mut(self.prepared.worktrees[0].path())
                 .unwrap();
             let cached = entry.changes.as_mut().unwrap();
             cached.changes = marker;
@@ -617,7 +624,7 @@ mod tests {
         fn cached_changes(&self) -> anyhow::Result<StatusChanges> {
             let group = group(&self.groups, &self.prepared, false)?.unwrap();
             let cache = group.lock().unwrap();
-            let entry = &cache.entries[&self.prepared.worktrees[0].path];
+            let entry = &cache.entries[self.prepared.worktrees[0].path()];
             Ok(entry.changes.as_ref().unwrap().changes)
         }
     }
@@ -630,7 +637,7 @@ mod tests {
         let (started, ready) = mpsc::channel();
         let (release, resume) = mpsc::channel();
         let blocker_workers = workers.clone();
-        let path = prepared.worktrees[0].path.clone();
+        let path = prepared.worktrees[0].path().clone();
         let blocker = std::thread::spawn(move || {
             blocker_workers.run(
                 [(path, move || {
@@ -676,22 +683,19 @@ mod tests {
             head.as_ref(),
         ]);
         let repository = TestRepository::open(linked);
-        let request = |comparison: &CommitId, commit: &CommitId| PreparedWorktreeStatuses {
-            comparison: GitHead::Detached,
-            comparison_tip: comparison.clone(),
-            worktrees: vec![GitWorktree {
-                path: repository.root(),
-                head: Some(GitHead::Detached),
-                commit: Some(commit.clone()),
-            }],
-            filter: WorktreeStatusFilter::All,
+        let request = |comparison: &CommitId, commit: &CommitId| {
+            statuses(prepared_worktree(
+                repository.root(),
+                comparison.clone(),
+                Some(commit.clone()),
+            ))
         };
         let groups = Arc::new(Mutex::new(Groups(BTreeMap::new())));
         let workers = StatusWorkers::start()?;
         let first = read_prepared(&groups, &workers, request(&base, &base))?;
         assert_eq!(
-            first.worktrees()[0].divergence,
-            Some(AheadBehind::default())
+            first.worktrees()[0].base,
+            BaseDivergence::Counted(AheadBehind::default())
         );
 
         let original_guard =
@@ -707,13 +711,16 @@ mod tests {
 
         let advanced_head = read_prepared(&groups, &workers, request(&base, &head))?;
         assert_eq!(
-            advanced_head.worktrees()[0].divergence.unwrap().ahead,
-            CommitCount::new(1)
+            advanced_head.worktrees()[0].base,
+            BaseDivergence::Counted(AheadBehind {
+                ahead: CommitCount::new(1),
+                behind: CommitCount::new(0),
+            })
         );
         let advanced_base = read_prepared(&groups, &workers, request(&head, &head))?;
         assert_eq!(
-            advanced_base.worktrees()[0].divergence,
-            Some(AheadBehind::default())
+            advanced_base.worktrees()[0].base,
+            BaseDivergence::Counted(AheadBehind::default())
         );
         std::fs::create_dir(primary.path().join(".git/refs/replace"))?;
         assert!(RepositoryMetadataStamp::worktree_divergence_reuse(repository.path()).is_none());
@@ -726,7 +733,6 @@ mod tests {
             cached_ready_status(
                 &cache,
                 &request(&head, &head).worktrees[0],
-                &head,
                 snapshot.as_ref(),
                 RepositoryMetadataStamp::worktree_divergence_reuse(repository.path()).as_ref(),
             )

@@ -33,9 +33,10 @@ pub use file_system_client::{
     FileSystemClient, FileSystemClientError, FileSystemClientErrorKind, FileSystemEntryKind,
 };
 pub use git_client::{
-    GitClient, GitCommitChanges, GitCommitReceipt, GitDiffFormat, GitDiffRequest, GitEffect,
-    GitFileChange, GitFileChangeKind, GitLineChanges, GitPushReceipt, GitRepositoryState,
-    GitStatusSnapshot, GitStatusUpstream, GitWorkingTree, GitWorkingTreeSummary, GitWorktree,
+    GitBranchUpstreams, GitClient, GitCommitChanges, GitCommitReceipt, GitDiffFormat,
+    GitDiffRequest, GitEffect, GitFileChange, GitFileChangeKind, GitLineChanges, GitPushReceipt,
+    GitRepositoryState, GitStatusSnapshot, GitStatusUpstream, GitUpstreamTarget, GitWorkingTree,
+    GitWorkingTreeSummary, GitWorktree, RemoteTipsFingerprint,
 };
 pub use html_renderer::{
     ArtifactCurrentReviewComment, ArtifactFileReview, ArtifactReview, ArtifactReviewComment,

@@ -5,7 +5,10 @@ use crate::{
     git::{AheadBehind, BranchName, CommitCount, RemoteName},
     paths::ProjectName,
     projects::catalogue::ProjectId,
-    repository::{status::StatusChanges, worktree_status::WorktreeStatus},
+    repository::{
+        status::StatusChanges,
+        worktree_status::{WorktreeBase, WorktreeStatus},
+    },
 };
 
 /// A branch's place relative to one remote's copy of it, as that remote's last fetch recorded it.
@@ -123,10 +126,10 @@ pub struct RemotePeerSync {
     pub sync: PeerSync,
 }
 
-/// The linked worktrees with work in them, compared with the project's comparison branch.
+/// The linked worktrees with work in them, each compared with the base and its upstream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedWorktrees {
-    pub comparison: BranchName,
+    pub base: WorktreeBase,
     pub worktrees: Vec<WorktreeStatus>,
 }
 

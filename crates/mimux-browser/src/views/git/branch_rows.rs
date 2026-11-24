@@ -15,7 +15,10 @@ use gtl_models::{
         },
         catalogue::ProjectId,
     },
-    repository::status::StatusChanges,
+    repository::{
+        status::StatusChanges,
+        worktree_status::{BaseDivergence, UpstreamBranch, UpstreamDivergence},
+    },
 };
 
 /// A remote as the rows name it: GitHub for `origin`, another box by its remote's name.
@@ -50,6 +53,10 @@ pub(crate) enum BranchMark {
     },
     NotOnRemote(RemoteLabel),
     RemoteUnknown(RemoteLabel),
+    /// Commits of a worktree's branch on no remote, while it has no upstream or its upstream is
+    /// gone.
+    LocalOnly(u64),
+    UpstreamUnknown,
 }
 
 /// What a checkout or worktree has checked out.
@@ -64,10 +71,13 @@ pub(crate) enum BranchHead {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WorktreeLine {
     pub(crate) head: BranchHead,
-    /// The local branch it is compared with.
-    pub(crate) comparison: String,
-    /// Commits ahead of and behind the comparison; absent when they could not be read.
+    /// What it is compared with: the branch checked out in the primary checkout, or the
+    /// comparison branch when no primary checkout holds a commit.
+    pub(crate) base: String,
+    /// Commits ahead of and behind the base; absent when they could not be read.
     pub(crate) divergence: Option<(u64, u64)>,
+    /// How it compares with its upstream, or its commits on no remote.
+    pub(crate) upstream: Vec<BranchMark>,
     pub(crate) changes: Option<BranchMark>,
 }
 
@@ -241,13 +251,52 @@ fn worktree_lines(linked: &LinkedWorktrees) -> Vec<WorktreeLine> {
                 Some(GitHead::Detached) => BranchHead::Detached,
                 None => BranchHead::Unreadable,
             },
-            comparison: linked.comparison.to_string(),
-            divergence: worktree
-                .divergence
-                .map(|counts| (counts.ahead.into_inner(), counts.behind.into_inner())),
+            base: linked.base.label(),
+            divergence: match worktree.base {
+                BaseDivergence::Counted(counts) => {
+                    Some((counts.ahead.into_inner(), counts.behind.into_inner()))
+                }
+                // Only the primary checkout, which has no line here, lacks a base.
+                BaseDivergence::NoBase => Some((0, 0)),
+                BaseDivergence::Unavailable => None,
+            },
+            upstream: upstream_marks(&worktree.upstream),
             changes: changes_mark(worktree.changes),
         })
         .collect()
+}
+
+fn upstream_marks(upstream: &UpstreamDivergence) -> Vec<BranchMark> {
+    let local = |local_only: CommitCount| {
+        (local_only != CommitCount::default())
+            .then(|| BranchMark::LocalOnly(local_only.into_inner()))
+    };
+    match upstream {
+        UpstreamDivergence::Tracked { counts, .. } if *counts == AheadBehind::default() => {
+            Vec::new()
+        }
+        UpstreamDivergence::Tracked { upstream, counts } => vec![BranchMark::Diverged {
+            remote: upstream_label(upstream),
+            ahead: counts.ahead.into_inner(),
+            behind: counts.behind.into_inner(),
+        }],
+        UpstreamDivergence::Gone {
+            upstream,
+            local_only,
+        } => std::iter::once(BranchMark::NotOnRemote(upstream_label(upstream)))
+            .chain(local(*local_only))
+            .collect(),
+        UpstreamDivergence::NoUpstream { local_only } => local(*local_only).into_iter().collect(),
+        UpstreamDivergence::Unavailable => vec![BranchMark::UpstreamUnknown],
+    }
+}
+
+/// GitHub or the other box for a remote upstream, or the branch's name for a local one.
+fn upstream_label(upstream: &UpstreamBranch) -> RemoteLabel {
+    upstream.remote.as_ref().map_or_else(
+        || RemoteLabel::OtherBox(upstream.name.to_string()),
+        RemoteLabel::new,
+    )
 }
 
 #[cfg(test)]
@@ -389,6 +438,57 @@ mod tests {
 
         assert_eq!(rows.rows, []);
         assert_eq!(rows.up_to_date, 1);
+    }
+
+    #[test]
+    fn a_worktree_s_upstream_marks_count_unpushed_commits_or_commits_on_no_remote() {
+        use gtl_models::git::GitRefName;
+        let origin = UpstreamBranch {
+            remote: Some(RemoteName::origin()),
+            name: GitRefName::try_new("origin/feature").unwrap(),
+        };
+        let counts = |ahead, behind| AheadBehind {
+            ahead: CommitCount::new(ahead),
+            behind: CommitCount::new(behind),
+        };
+        assert_eq!(
+            upstream_marks(&UpstreamDivergence::Tracked {
+                upstream: origin.clone(),
+                counts: counts(0, 0),
+            }),
+            []
+        );
+        assert_eq!(
+            upstream_marks(&UpstreamDivergence::Tracked {
+                upstream: origin.clone(),
+                counts: counts(2, 1),
+            }),
+            [BranchMark::Diverged {
+                remote: RemoteLabel::GitHub,
+                ahead: 2,
+                behind: 1,
+            }]
+        );
+        assert_eq!(
+            upstream_marks(&UpstreamDivergence::Gone {
+                upstream: origin,
+                local_only: CommitCount::new(3),
+            }),
+            [
+                BranchMark::NotOnRemote(RemoteLabel::GitHub),
+                BranchMark::LocalOnly(3)
+            ]
+        );
+        assert_eq!(
+            upstream_marks(&UpstreamDivergence::NoUpstream {
+                local_only: CommitCount::new(0),
+            }),
+            []
+        );
+        assert_eq!(
+            upstream_marks(&UpstreamDivergence::Unavailable),
+            [BranchMark::UpstreamUnknown]
+        );
     }
 
     #[test]

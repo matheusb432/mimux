@@ -29,7 +29,7 @@ use gtl_application::{
 use gtl_infra::git_client::HybridGitClient;
 use gtl_models::{
     failure::ProjectFailure,
-    git::{GitHead, RemoteName},
+    git::RemoteName,
     projects::{
         branches::{
             CheckoutHead, LinkedWorktrees, ProjectBranches, ProjectBranchesSnapshot,
@@ -38,7 +38,7 @@ use gtl_models::{
         catalogue::{ProjectId, ProjectStatusFilter},
         scope::{ProjectScope, ProjectScopeFilter},
     },
-    repository::{status::RepositoryStatus, worktree_status::WorktreeStatusFilter},
+    repository::status::RepositoryStatus,
 };
 use gtl_wire::viewer::projects::{ViewerProject, ViewerProjectStatusUpdate};
 use tokio::sync::{Notify, mpsc, watch};
@@ -703,24 +703,17 @@ fn read_linked(
         .read(
             GetWorktreeStatuses {
                 repository_path: path.as_ref().to_path_buf(),
-                filter: WorktreeStatusFilter::Active,
             },
             &state.database,
         )
         .inspect_err(|error| tracing::debug!(error = ?error, "linked worktrees unavailable"))
         .ok()?;
-    let GitHead::Branch(comparison) = statuses.comparison().clone() else {
-        return None;
-    };
-    let worktrees = statuses
-        .into_worktrees()
+    let (base, worktrees) = statuses.into_parts();
+    let worktrees = worktrees
         .into_iter()
-        .filter(|worktree| worktree.path != *path)
+        .filter(|worktree| base.primary() != Some(&worktree.path) && worktree.has_work())
         .collect::<Vec<_>>();
-    (!worktrees.is_empty()).then_some(LinkedWorktrees {
-        comparison,
-        worktrees,
-    })
+    (!worktrees.is_empty()).then_some(LinkedWorktrees { base, worktrees })
 }
 
 fn branches_of(entry: &Followed) -> Option<ProjectBranches> {

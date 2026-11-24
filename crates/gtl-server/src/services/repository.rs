@@ -16,7 +16,6 @@ use gtl_models::{
         recursive_push::{Dest, RepoOutcome, RepoTarget, SubreposPlan},
         status::StatusResult,
         traversal::RepositoryTraversalScope,
-        worktree_status::WorktreeStatusFilter,
     },
 };
 use gtl_wire::v1::{self, repository_service_server::RepositoryService};
@@ -225,11 +224,6 @@ impl RepositoryService for RepositoryGrpcService {
         let request = request.into_inner();
         let request = GetWorktreeStatuses {
             repository_path: absolute_path(request.repository_path, "repository_path")?,
-            filter: if request.include_inactive {
-                WorktreeStatusFilter::All
-            } else {
-                WorktreeStatusFilter::Active
-            },
         };
         let state = self.state.clone();
         let statuses = run_blocking(move || state.worktree_statuses.read(request, &state.database))

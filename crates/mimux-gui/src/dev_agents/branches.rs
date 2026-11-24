@@ -6,8 +6,13 @@ use std::{path::PathBuf, process::ExitCode, time::Duration};
 
 use gtk4::{glib, prelude::*};
 use gtl_models::{
+    git::{AheadBehind, CommitCount},
     projects::catalogue::ProjectId,
-    repository::{PathCount, status::StatusChanges},
+    repository::{
+        PathCount,
+        status::StatusChanges,
+        worktree_status::{BaseDivergence, UpstreamDivergence},
+    },
 };
 use mimux_gui::window_shell::agents::{
     BranchMark, BranchPush, BranchRowView, BranchesView, PushAllView, RemoteLabel, WorktreeLineView,
@@ -106,12 +111,22 @@ fn other_box() -> RemoteLabel {
     RemoteLabel::Other("gus".to_owned())
 }
 
-fn worktree(branch: &str, ahead: u64, behind: u64, changed: u64) -> WorktreeLineView {
+fn worktree(
+    branch: &str,
+    (ahead, behind): (u64, u64),
+    local_only: u64,
+    changed: u64,
+) -> WorktreeLineView {
     WorktreeLineView {
         branch: branch.to_owned(),
-        comparison: "main".to_owned(),
-        ahead: Some(ahead),
-        behind: Some(behind),
+        base: "main".to_owned(),
+        base_divergence: BaseDivergence::Counted(AheadBehind {
+            ahead: CommitCount::new(ahead),
+            behind: CommitCount::new(behind),
+        }),
+        upstream: UpstreamDivergence::NoUpstream {
+            local_only: CommitCount::new(local_only),
+        },
         changes: if changed == 0 {
             StatusChanges::Clean
         } else {
@@ -180,8 +195,8 @@ pub(super) fn view(confirming: bool) -> anyhow::Result<BranchesView> {
     });
     look("fern", &|row| {
         row.worktrees = vec![
-            worktree("fern-0233", 2, 0, 0),
-            worktree("fern-0240", 1, 3, 2),
+            worktree("fern-0233", (2, 0), 2, 0),
+            worktree("fern-0240", (1, 3), 0, 2),
         ];
     });
     look("harbor", &|row| {

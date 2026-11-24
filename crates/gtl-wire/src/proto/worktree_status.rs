@@ -1,7 +1,11 @@
 use gtl_models::{
-    git::{AheadBehind, CommitCount, GitHead},
+    diffs::CommitId,
+    git::{AheadBehind, BranchName, CommitCount, GitHead, GitRefName, RemoteName},
     paths::RepositoryRoot,
-    repository::worktree_status::{WorktreeStatus, WorktreeStatusFilter, WorktreeStatuses},
+    repository::worktree_status::{
+        BaseDivergence, UpstreamBranch, UpstreamDivergence, WorktreeBase, WorktreeStatus,
+        WorktreeStatuses,
+    },
 };
 
 use super::repository_status::{decode_changes, encode_changes};
@@ -14,54 +18,201 @@ pub struct WorktreeStatusCodecError;
 #[must_use]
 pub fn encode_statuses(statuses: &WorktreeStatuses) -> v1::GetWorktreeStatusesResponse {
     v1::GetWorktreeStatusesResponse {
-        comparison: statuses.comparison().to_string(),
-        worktrees: statuses
-            .worktrees()
-            .iter()
-            .map(|status| v1::WorktreeStatus {
-                path: status.path.to_string(),
-                head: status.head.as_ref().map(ToString::to_string),
-                divergence: status.divergence.map(|counts| v1::WorktreeDivergence {
-                    ahead: counts.ahead.into_inner(),
-                    behind: counts.behind.into_inner(),
-                }),
-                changes: Some(encode_changes(status.changes)),
-            })
-            .collect(),
+        base: Some(encode_base(statuses.base())),
+        primary_comparison: statuses.primary_comparison().map(ToString::to_string),
+        worktrees: statuses.worktrees().iter().map(encode_status).collect(),
     }
 }
 
 pub fn decode_statuses(
     response: v1::GetWorktreeStatusesResponse,
 ) -> Result<WorktreeStatuses, WorktreeStatusCodecError> {
-    let comparison =
-        GitHead::try_from(response.comparison).map_err(|_| WorktreeStatusCodecError)?;
+    let base = decode_base(response.base.ok_or(WorktreeStatusCodecError)?)?;
+    let primary_comparison = response
+        .primary_comparison
+        .map(BranchName::try_new)
+        .transpose()
+        .map_err(|_| WorktreeStatusCodecError)?;
     let worktrees = response
         .worktrees
         .into_iter()
-        .map(|status| {
-            Ok(WorktreeStatus {
-                path: RepositoryRoot::try_new(status.path.into())
-                    .map_err(|_| WorktreeStatusCodecError)?,
-                head: status
-                    .head
-                    .map(GitHead::try_from)
-                    .transpose()
-                    .map_err(|_| WorktreeStatusCodecError)?,
-                divergence: status.divergence.map(|counts| AheadBehind {
-                    ahead: CommitCount::new(counts.ahead),
-                    behind: CommitCount::new(counts.behind),
-                }),
-                changes: decode_changes(status.changes.ok_or(WorktreeStatusCodecError)?)
-                    .map_err(|_| WorktreeStatusCodecError)?,
-            })
-        })
-        .collect::<Result<Vec<_>, WorktreeStatusCodecError>>()?;
-    Ok(WorktreeStatuses::new(
-        comparison,
-        worktrees,
-        WorktreeStatusFilter::All,
-    ))
+        .map(decode_status)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(WorktreeStatuses::new(base, primary_comparison, worktrees))
+}
+
+#[must_use]
+pub fn encode_base(base: &WorktreeBase) -> v1::WorktreeBase {
+    use v1::worktree_base::Base;
+    v1::WorktreeBase {
+        base: Some(match base {
+            WorktreeBase::Branch { primary, branch } => {
+                Base::PrimaryBranch(v1::WorktreePrimaryBranch {
+                    primary: primary.to_string(),
+                    branch: branch.to_string(),
+                })
+            }
+            WorktreeBase::Detached { primary, commit } => {
+                Base::PrimaryDetached(v1::WorktreePrimaryDetached {
+                    primary: primary.to_string(),
+                    commit: commit.to_string(),
+                })
+            }
+            WorktreeBase::Comparison { branch } => Base::Comparison(branch.to_string()),
+        }),
+    }
+}
+
+pub fn decode_base(base: v1::WorktreeBase) -> Result<WorktreeBase, WorktreeStatusCodecError> {
+    use v1::worktree_base::Base;
+    let root =
+        |path: String| RepositoryRoot::try_new(path.into()).map_err(|_| WorktreeStatusCodecError);
+    let branch = |name: String| BranchName::try_new(name).map_err(|_| WorktreeStatusCodecError);
+    Ok(match base.base.ok_or(WorktreeStatusCodecError)? {
+        Base::PrimaryBranch(base) => WorktreeBase::Branch {
+            primary: root(base.primary)?,
+            branch: branch(base.branch)?,
+        },
+        Base::PrimaryDetached(base) => WorktreeBase::Detached {
+            primary: root(base.primary)?,
+            commit: CommitId::try_new(base.commit).map_err(|_| WorktreeStatusCodecError)?,
+        },
+        Base::Comparison(name) => WorktreeBase::Comparison {
+            branch: branch(name)?,
+        },
+    })
+}
+
+#[must_use]
+pub fn encode_status(status: &WorktreeStatus) -> v1::WorktreeStatus {
+    v1::WorktreeStatus {
+        path: status.path.to_string(),
+        head: status.head.as_ref().map(ToString::to_string),
+        base: Some(encode_base_divergence(status.base)),
+        upstream: Some(encode_upstream(&status.upstream)),
+        changes: Some(encode_changes(status.changes)),
+    }
+}
+
+pub fn decode_status(
+    status: v1::WorktreeStatus,
+) -> Result<WorktreeStatus, WorktreeStatusCodecError> {
+    Ok(WorktreeStatus {
+        path: RepositoryRoot::try_new(status.path.into()).map_err(|_| WorktreeStatusCodecError)?,
+        head: status
+            .head
+            .map(GitHead::try_from)
+            .transpose()
+            .map_err(|_| WorktreeStatusCodecError)?,
+        base: decode_base_divergence(status.base.ok_or(WorktreeStatusCodecError)?)?,
+        upstream: decode_upstream(status.upstream.ok_or(WorktreeStatusCodecError)?)?,
+        changes: decode_changes(status.changes.ok_or(WorktreeStatusCodecError)?)
+            .map_err(|_| WorktreeStatusCodecError)?,
+    })
+}
+
+const fn encode_counts(counts: AheadBehind) -> v1::WorktreeDivergence {
+    v1::WorktreeDivergence {
+        ahead: counts.ahead.into_inner(),
+        behind: counts.behind.into_inner(),
+    }
+}
+
+const fn decode_counts(counts: &v1::WorktreeDivergence) -> AheadBehind {
+    AheadBehind {
+        ahead: CommitCount::new(counts.ahead),
+        behind: CommitCount::new(counts.behind),
+    }
+}
+
+fn encode_base_divergence(base: BaseDivergence) -> v1::WorktreeBaseDivergence {
+    use v1::worktree_base_divergence::Divergence;
+    v1::WorktreeBaseDivergence {
+        divergence: Some(match base {
+            BaseDivergence::Counted(counts) => Divergence::Counted(encode_counts(counts)),
+            BaseDivergence::NoBase => Divergence::NoBase(v1::Empty {}),
+            BaseDivergence::Unavailable => Divergence::Unavailable(v1::Empty {}),
+        }),
+    }
+}
+
+fn decode_base_divergence(
+    base: v1::WorktreeBaseDivergence,
+) -> Result<BaseDivergence, WorktreeStatusCodecError> {
+    use v1::worktree_base_divergence::Divergence;
+    Ok(match base.divergence.ok_or(WorktreeStatusCodecError)? {
+        Divergence::Counted(counts) => BaseDivergence::Counted(decode_counts(&counts)),
+        Divergence::NoBase(_) => BaseDivergence::NoBase,
+        Divergence::Unavailable(_) => BaseDivergence::Unavailable,
+    })
+}
+
+fn encode_upstream_branch(branch: &UpstreamBranch) -> v1::WorktreeUpstreamBranch {
+    v1::WorktreeUpstreamBranch {
+        remote: branch.remote.as_ref().map(ToString::to_string),
+        name: branch.name.to_string(),
+    }
+}
+
+fn decode_upstream_branch(
+    branch: Option<v1::WorktreeUpstreamBranch>,
+) -> Result<UpstreamBranch, WorktreeStatusCodecError> {
+    let branch = branch.ok_or(WorktreeStatusCodecError)?;
+    Ok(UpstreamBranch {
+        remote: branch
+            .remote
+            .map(RemoteName::try_new)
+            .transpose()
+            .map_err(|_| WorktreeStatusCodecError)?,
+        name: GitRefName::try_new(branch.name).map_err(|_| WorktreeStatusCodecError)?,
+    })
+}
+
+fn encode_upstream(upstream: &UpstreamDivergence) -> v1::WorktreeUpstream {
+    use v1::worktree_upstream::State;
+    v1::WorktreeUpstream {
+        state: Some(match upstream {
+            UpstreamDivergence::Tracked { upstream, counts } => {
+                State::Tracked(v1::WorktreeTrackedUpstream {
+                    branch: Some(encode_upstream_branch(upstream)),
+                    counts: Some(encode_counts(*counts)),
+                })
+            }
+            UpstreamDivergence::Gone {
+                upstream,
+                local_only,
+            } => State::Gone(v1::WorktreeGoneUpstream {
+                branch: Some(encode_upstream_branch(upstream)),
+                local_only: local_only.into_inner(),
+            }),
+            UpstreamDivergence::NoUpstream { local_only } => {
+                State::NoUpstream(v1::WorktreeNoUpstream {
+                    local_only: local_only.into_inner(),
+                })
+            }
+            UpstreamDivergence::Unavailable => State::Unavailable(v1::Empty {}),
+        }),
+    }
+}
+
+fn decode_upstream(
+    upstream: v1::WorktreeUpstream,
+) -> Result<UpstreamDivergence, WorktreeStatusCodecError> {
+    use v1::worktree_upstream::State;
+    Ok(match upstream.state.ok_or(WorktreeStatusCodecError)? {
+        State::Tracked(tracked) => UpstreamDivergence::Tracked {
+            upstream: decode_upstream_branch(tracked.branch)?,
+            counts: decode_counts(&tracked.counts.ok_or(WorktreeStatusCodecError)?),
+        },
+        State::Gone(gone) => UpstreamDivergence::Gone {
+            upstream: decode_upstream_branch(gone.branch)?,
+            local_only: CommitCount::new(gone.local_only),
+        },
+        State::NoUpstream(none) => UpstreamDivergence::NoUpstream {
+            local_only: CommitCount::new(none.local_only),
+        },
+        State::Unavailable(_) => UpstreamDivergence::Unavailable,
+    })
 }
 
 #[cfg(test)]
@@ -70,32 +221,95 @@ mod tests {
 
     use super::*;
 
+    fn counted(ahead: u64, behind: u64) -> v1::WorktreeDivergence {
+        v1::WorktreeDivergence { ahead, behind }
+    }
+
+    fn status(path: &str, upstream: v1::worktree_upstream::State) -> v1::WorktreeStatus {
+        v1::WorktreeStatus {
+            path: format!("//fixture.invalid/repositories/{path}"),
+            head: Some(path.into()),
+            base: Some(v1::WorktreeBaseDivergence {
+                divergence: Some(v1::worktree_base_divergence::Divergence::Counted(counted(
+                    2, 1,
+                ))),
+            }),
+            upstream: Some(v1::WorktreeUpstream {
+                state: Some(upstream),
+            }),
+            changes: Some(encode_changes(StatusChanges::Clean)),
+        }
+    }
+
     fn response() -> v1::GetWorktreeStatusesResponse {
+        use v1::worktree_upstream::State;
+        let branch = |remote: Option<&str>, name: &str| v1::WorktreeUpstreamBranch {
+            remote: remote.map(Into::into),
+            name: name.into(),
+        };
         v1::GetWorktreeStatusesResponse {
-            comparison: "main".into(),
-            worktrees: vec![v1::WorktreeStatus {
-                path: "//fixture.invalid/repositories/feature".into(),
-                head: Some("feature".into()),
-                divergence: Some(v1::WorktreeDivergence {
-                    ahead: 2,
-                    behind: 1,
-                }),
-                changes: Some(encode_changes(StatusChanges::Clean)),
-            }],
+            base: Some(v1::WorktreeBase {
+                base: Some(v1::worktree_base::Base::PrimaryBranch(
+                    v1::WorktreePrimaryBranch {
+                        primary: "//fixture.invalid/repositories/primary".into(),
+                        branch: "main".into(),
+                    },
+                )),
+            }),
+            primary_comparison: Some("trunk".into()),
+            worktrees: vec![
+                status(
+                    "primary",
+                    State::Tracked(v1::WorktreeTrackedUpstream {
+                        branch: Some(branch(Some("origin"), "origin/main")),
+                        counts: Some(counted(0, 3)),
+                    }),
+                ),
+                status(
+                    "gone",
+                    State::Gone(v1::WorktreeGoneUpstream {
+                        branch: Some(branch(None, "trunk")),
+                        local_only: 4,
+                    }),
+                ),
+                status(
+                    "local",
+                    State::NoUpstream(v1::WorktreeNoUpstream { local_only: 1 }),
+                ),
+                status("unread", State::Unavailable(v1::Empty {})),
+            ],
         }
     }
 
     #[test]
-    fn preserves_local_counts_and_explicitly_unavailable_facts() {
+    fn preserves_bases_counts_upstreams_and_explicitly_unavailable_facts() {
         let original = response();
         assert_eq!(
             encode_statuses(&decode_statuses(original.clone()).unwrap()),
             original
         );
         let mut unavailable = original;
+        unavailable.base = Some(v1::WorktreeBase {
+            base: Some(v1::worktree_base::Base::PrimaryDetached(
+                v1::WorktreePrimaryDetached {
+                    primary: "//fixture.invalid/repositories/primary".into(),
+                    commit: "1234567890123456789012345678901234567890".into(),
+                },
+            )),
+        });
+        unavailable.primary_comparison = None;
         unavailable.worktrees[0].head = None;
-        unavailable.worktrees[0].divergence = None;
-        unavailable.worktrees[0].changes = Some(encode_changes(StatusChanges::Unavailable));
+        unavailable.worktrees[0].base = Some(v1::WorktreeBaseDivergence {
+            divergence: Some(v1::worktree_base_divergence::Divergence::NoBase(
+                v1::Empty {},
+            )),
+        });
+        unavailable.worktrees[1].base = Some(v1::WorktreeBaseDivergence {
+            divergence: Some(v1::worktree_base_divergence::Divergence::Unavailable(
+                v1::Empty {},
+            )),
+        });
+        unavailable.worktrees[1].changes = Some(encode_changes(StatusChanges::Unavailable));
         assert_eq!(
             encode_statuses(&decode_statuses(unavailable.clone()).unwrap()),
             unavailable
@@ -103,21 +317,22 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_paths_heads_and_missing_required_changes() {
-        let mut invalid = response();
-        invalid.comparison.clear();
-        assert!(decode_statuses(invalid).is_err());
-        let mut invalid = response();
-        invalid.worktrees[0].path = "relative".into();
-        assert!(decode_statuses(invalid).is_err());
-        let mut invalid = response();
-        invalid.worktrees[0].head = Some(String::new());
-        assert!(decode_statuses(invalid).is_err());
-        let mut invalid = response();
-        invalid.worktrees[0].changes = None;
-        assert!(decode_statuses(invalid).is_err());
-        let mut invalid = response();
-        invalid.worktrees[0].changes = Some(v1::RepositoryStatusChanges { state: None });
-        assert!(decode_statuses(invalid).is_err());
+    fn rejects_invalid_paths_heads_and_missing_required_facts() {
+        type Corruption = fn(&mut v1::GetWorktreeStatusesResponse);
+        let corruptions: [Corruption; 8] = [
+            |response| response.base = None,
+            |response| response.base = Some(v1::WorktreeBase { base: None }),
+            |response| response.primary_comparison = Some(String::new()),
+            |response| response.worktrees[0].path = "relative".into(),
+            |response| response.worktrees[0].head = Some(String::new()),
+            |response| response.worktrees[0].base = None,
+            |response| response.worktrees[0].upstream = None,
+            |response| response.worktrees[0].changes = None,
+        ];
+        for corrupt in corruptions {
+            let mut invalid = response();
+            corrupt(&mut invalid);
+            assert!(decode_statuses(invalid).is_err());
+        }
     }
 }
