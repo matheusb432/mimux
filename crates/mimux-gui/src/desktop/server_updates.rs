@@ -1,7 +1,8 @@
 //! What a window's task follows on the server, over one streaming connection: the selected
 //! profile's saved tabs when it follows them, the activity of the sessions it shows on every host,
 //! the tab title setting, remote host listings, every agent when it marks tabs or shows them, the
-//! agent thread history, Claude usage, and the configured apps' items when it shows those.
+//! agent thread history, Claude usage, the configured apps' items, and the changes of the catalogs
+//! it shows, when it shows those.
 //!
 //! A profile change reopens only the saved-tab stream. Any failure ends the connection; the
 //! desktop learns it is disconnected, the server's [`ServerLink`] reports the loss and when the
@@ -62,6 +63,9 @@ pub(crate) enum ServerUpdate {
     AppNames(Vec<(AppId, AppName)>),
     /// Each project's branch state, whole, each time the git module sends it.
     Branches(ProjectBranchesSnapshot),
+    /// Profiles or projects changed on the server since the window last read its catalog, or the
+    /// followed profile may be gone.
+    CatalogChanged,
 }
 
 /// What the task asks to follow; a change reaches the open connection's streams. Without a
@@ -77,6 +81,36 @@ pub(crate) struct Interests {
     /// Whether the window shows each project's branch state, as the session window's Agents
     /// panel does.
     pub branches: bool,
+    /// What the window holds of the server's profiles and projects, when it shows its catalog.
+    pub catalog: Option<HeldCatalog>,
+}
+
+/// How current the window's catalog is, which each opening of the catalog changes stream says, so
+/// the server names only changes since.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum HeldCatalog {
+    /// The window began reading its catalog then and knows no revisions yet.
+    ReadAt(Instant),
+    /// The revisions the window was last told to read.
+    Revisions(pb::CatalogRevisions),
+}
+
+impl HeldCatalog {
+    fn request(self, now: Instant) -> pb::WatchCatalogChangesRequest {
+        match self {
+            Self::ReadAt(read_at) => {
+                let held = now.saturating_duration_since(read_at).as_millis();
+                pb::WatchCatalogChangesRequest {
+                    known: None,
+                    held_for_ms: Some(u64::try_from(held).unwrap_or(u64::MAX)),
+                }
+            }
+            Self::Revisions(revisions) => pb::WatchCatalogChangesRequest {
+                known: Some(revisions),
+                held_for_ms: None,
+            },
+        }
+    }
 }
 
 /// Which agents a window follows.
@@ -260,6 +294,7 @@ async fn follow_streams(
     let mut usage = open_wanted(connection, interests.usage, USAGE_REQUEST).await?;
     let mut app_items = AppItemsFollower::open(connection, interests.app_items).await?;
     let mut branches = BranchesFollower::open(client, interests.branches).await;
+    let mut catalog_changes = CatalogChangesFollower::open(connection, interests.catalog).await?;
     loop {
         let update = tokio::select! {
             () = updates.closed() => return Ok(()),
@@ -281,15 +316,13 @@ async fn follow_streams(
                 continue;
             }
             Some(message) = profile_tabs_message(tabs.as_mut()) => {
-                let tabs = message?
-                    .context("the saved tab stream closed")?
-                    .tabs
-                    .context("server omitted profile tabs")?;
-                let selected = selected.context("saved tabs arrived without a subscription")?;
-                ServerUpdate::Desktop(DesktopEvent::snapshot(
-                    selected,
-                    ProfileTerminalTabs::try_from(tabs)?,
-                )?)
+                let Some(response) = message? else {
+                    // As the server does once the profile was deleted, which reading the catalog
+                    // finds out.
+                    let _ = updates.send(ServerUpdate::CatalogChanged).await;
+                    anyhow::bail!("the saved tab stream closed");
+                };
+                saved_tabs(selected, response)?
             }
             frame = activity.next() => {
                 let frame = frame.context("the activity stream closed")??;
@@ -310,6 +343,10 @@ async fn follow_streams(
             }
             feeds = app_items.next() => ServerUpdate::AppItems(feeds?),
             snapshot = branches.next() => ServerUpdate::Branches(snapshot),
+            changed = catalog_changes.next(&mut interests.catalog) => {
+                changed?;
+                ServerUpdate::CatalogChanged
+            }
             message = remote_hosts.message::<pb::WatchRemoteHostsResponse>() => {
                 let hosts: Vec<_> = message?
                     .context("the remote host stream closed")?
@@ -349,6 +386,18 @@ async fn profile_tabs_message(
         ),
         None => std::future::pending().await,
     }
+}
+
+fn saved_tabs(
+    selected: Option<DesktopSubscription>,
+    response: pb::WatchProfileTerminalTabsResponse,
+) -> anyhow::Result<ServerUpdate> {
+    let tabs = response.tabs.context("server omitted profile tabs")?;
+    let selected = selected.context("saved tabs arrived without a subscription")?;
+    Ok(ServerUpdate::Desktop(DesktopEvent::snapshot(
+        selected,
+        ProfileTerminalTabs::try_from(tabs)?,
+    )?))
 }
 
 /// Opens a stream the window may not want, such as agents for a window without them.
@@ -566,6 +615,49 @@ async fn usage_message(
     }
 }
 
+/// Changes of the catalog the window shows.
+struct CatalogChangesFollower {
+    /// Absent when the window shows no catalog, or once a server before catalog changes closed
+    /// the stream.
+    stream: Option<ClientStream>,
+}
+
+impl CatalogChangesFollower {
+    async fn open(
+        connection: &StreamConnection,
+        held: Option<HeldCatalog>,
+    ) -> anyhow::Result<Self> {
+        let Some(held) = held else {
+            return Ok(Self { stream: None });
+        };
+        let request = pb::stream_open::Request::CatalogChanges(held.request(Instant::now()));
+        Ok(Self {
+            stream: Some(connection.open(request).await?),
+        })
+    }
+
+    /// Waits until the window's catalog changed, noting in `held` the revisions it then reads;
+    /// never resolves without the stream.
+    async fn next(&mut self, held: &mut Option<HeldCatalog>) -> anyhow::Result<()> {
+        loop {
+            let Some(stream) = self.stream.as_mut() else {
+                return std::future::pending().await;
+            };
+            // As for agents, a server before catalog changes closes their stream.
+            let Some(changes) = stream.message::<pb::WatchCatalogChangesResponse>().await? else {
+                self.stream = None;
+                continue;
+            };
+            if let Some(revisions) = changes.revisions {
+                *held = Some(HeldCatalog::Revisions(revisions));
+            }
+            if changes.profiles || changes.projects {
+                return Ok(());
+            }
+        }
+    }
+}
+
 fn tab_title_mode(
     message: Option<pb::WatchSystemSettingsResponse>,
 ) -> anyhow::Result<ServerUpdate> {
@@ -654,6 +746,25 @@ mod tests {
         assert_eq!(backoff.next_delay(None), RECONNECT_DELAY_MIN);
     }
 
+    #[test]
+    fn a_window_claims_its_catalogs_age_until_it_knows_revisions() {
+        let read_at = Instant::now();
+        let launch = HeldCatalog::ReadAt(read_at).request(read_at + Duration::from_secs(2));
+        assert_eq!((launch.known, launch.held_for_ms), (None, Some(2_000)));
+
+        let revisions = pb::CatalogRevisions {
+            epoch: 1,
+            profiles: 2,
+            projects: 3,
+            terminal_configuration: 4,
+        };
+        let resumed = HeldCatalog::Revisions(revisions).request(read_at);
+        assert_eq!(
+            (resumed.known, resumed.held_for_ms),
+            (Some(revisions), None)
+        );
+    }
+
     #[tokio::test]
     async fn a_lost_server_reports_each_next_attempt_and_retries_at_once_on_request() {
         let runtime = tempfile::tempdir().unwrap();
@@ -677,6 +788,7 @@ mod tests {
                 usage: false,
                 app_items: false,
                 branches: false,
+                catalog: None,
             },
             updates,
         ));

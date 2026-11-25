@@ -7,6 +7,7 @@ mod app_items;
 mod appearance;
 mod appearance_traffic;
 mod ask;
+mod catalog_changes;
 mod desktop;
 mod file_preview;
 mod frame_rig;

@@ -24,7 +24,7 @@ pub mod sessions;
 mod settings;
 mod startup;
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, time::Instant};
 
 use anyhow::Context as _;
 use mimux_application::ghostty::{
@@ -33,7 +33,9 @@ use mimux_application::ghostty::{
         DesktopClient as _, DesktopRenderer as _, DesktopSettings as _, NativeSessionTab,
         NativeTabCloseReason, NativeTabProject, NativeTabUpdate,
     },
-    quake_sessions, require_persistent_sessions,
+    quake_sessions,
+    read_available_catalog::{self, AvailableCatalog},
+    require_persistent_sessions,
     select_desktop_profile::{self, SelectDesktopProfile},
     session_tab_title,
     start_catalog_session::{self, CatalogMembership, StartCatalogSession, StartedCatalogSession},
@@ -59,9 +61,10 @@ use crate::{
     },
     desktop::{
         agents,
+        catalog_refresh::CatalogRefresh,
         client::RpcDesktopClient,
         renderer::ShellRenderer,
-        server_updates::{AgentsInterest, Interests, ServerUpdate},
+        server_updates::{AgentsInterest, HeldCatalog, Interests, ServerUpdate},
         settings::DesktopSettingsFile,
         uploads,
     },
@@ -96,6 +99,9 @@ pub struct QuakeTask {
     base: ScratchSessionBase,
     profile_id: ProfileId,
     catalog: TerminalCatalog,
+    /// When the first reading of the catalog began.
+    catalog_read_at: Instant,
+    catalog_refresh: CatalogRefresh,
     sessions: QuakeSessions,
     /// The session the quake showed last, which it shows again at launch.
     shown: Option<HostSession>,
@@ -142,6 +148,7 @@ impl QuakeTask {
             &client,
         )
         .await?;
+        let catalog_read_at = Instant::now();
         let mut catalog = client.catalog(profile_id).await?;
         let mut local_sessions = client.local_sessions().await?;
         let startup = startup_sessions(
@@ -181,6 +188,8 @@ impl QuakeTask {
             base,
             profile_id,
             catalog,
+            catalog_read_at,
+            catalog_refresh: CatalogRefresh::default(),
             sessions,
             shown,
             startup_scratch: startup.scratch,
@@ -245,6 +254,7 @@ impl QuakeTask {
                 usage: false,
                 app_items: true,
                 branches: false,
+                catalog: Some(HeldCatalog::ReadAt(self.catalog_read_at)),
             },
         );
         let restored = self.restore(&renderer).await;
@@ -275,6 +285,7 @@ impl QuakeTask {
                 event = events.recv() => Input::Window(event),
                 Some(update) = follower.next() => Input::Server(update),
                 () = self.connection.retry_due() => Input::RetryReconnect,
+                () = self.catalog_refresh.due() => Input::CatalogRefresh,
             };
             if let Input::Window(Some(event)) = &input {
                 self.connection.clear_failure_for(event);
@@ -300,6 +311,7 @@ impl QuakeTask {
                 Input::Window(Some(event)) => self.answer_window(event, &renderer).await,
                 Input::Server(update) => self.follow(update, &renderer).await,
                 Input::RetryReconnect => self.retry_reconnect(&renderer).await,
+                Input::CatalogRefresh => self.follow_catalog().await,
             };
             self.report(result);
             replace_if_changed(&activity, self.activity_subscriptions(viewed.as_ref()));
@@ -722,6 +734,9 @@ impl QuakeTask {
             }
             // The quake's inbox holds only what needs the owner now, without usage or branches.
             ServerUpdate::Usage(_) | ServerUpdate::Branches(_) => {}
+            ServerUpdate::CatalogChanged => {
+                self.catalog_refresh.changed(tokio::time::Instant::now());
+            }
         }
         Ok(())
     }
@@ -862,6 +877,35 @@ impl QuakeTask {
             })
     }
 
+    /// Reads the catalog the server named as changed, moving to the profile that replaces
+    /// the quake's own when that was deleted.
+    async fn follow_catalog(&mut self) -> anyhow::Result<()> {
+        let read = read_available_catalog::execute(self.profile_id, &self.client).await;
+        let followed = read.and_then(
+            |AvailableCatalog {
+                 profile_id,
+                 catalog,
+             }| {
+                self.catalog = catalog;
+                if profile_id == self.profile_id {
+                    return Ok(());
+                }
+                self.profile_id = profile_id;
+                self.save()
+            },
+        );
+        self.catalog_refresh
+            .settle(&followed, tokio::time::Instant::now());
+        match followed {
+            // The window already says it lost the server.
+            Err(error) if !self.connection.connected() => {
+                tracing::debug!(error = format!("{error:#}"), "the catalog was not read");
+                Ok(())
+            }
+            followed => followed,
+        }
+    }
+
     async fn refresh_catalog(&mut self) -> anyhow::Result<()> {
         self.catalog = self.client.catalog(self.profile_id).await?;
         Ok(())
@@ -944,11 +988,12 @@ impl QuakeTask {
 }
 
 /// What the quake waits on: the window's events, `None` once it dropped their sender, the
-/// server's updates, and the next try of a failed reconnect.
+/// server's updates, the next try of a failed reconnect, and the next reading of the catalog.
 enum Input {
     Window(Option<ShellEvent>),
     Server(ServerUpdate),
     RetryReconnect,
+    CatalogRefresh,
 }
 
 fn session_on(host: Option<&RemoteHost>, name: SessionName) -> HostSession {

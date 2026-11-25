@@ -24,7 +24,9 @@ pub mod open_desktop_session;
 pub mod ports;
 pub mod preview_desktop_appearance;
 pub mod quake_sessions;
+pub mod read_available_catalog;
 pub mod reconcile_desktop_tabs;
+pub mod refresh_desktop_catalog;
 pub mod require_desktop_shader;
 pub mod require_persistent_sessions;
 pub mod resolve_quake_startup_projects;
@@ -153,6 +155,12 @@ impl Desktop {
     #[must_use]
     pub const fn catalog(&self) -> &TerminalCatalog {
         &self.catalog
+    }
+
+    /// Whether the saved tab stream delivered since the server was last lost.
+    #[must_use]
+    pub const fn connected(&self) -> bool {
+        self.connected
     }
 
     #[must_use]

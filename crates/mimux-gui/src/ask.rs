@@ -187,6 +187,7 @@ impl AskTask {
                 usage: false,
                 app_items: false,
                 branches: false,
+                catalog: None,
             },
         );
         // The Ask window shows no picker.
@@ -557,7 +558,8 @@ impl AskTask {
             | ServerUpdate::Usage(_)
             | ServerUpdate::AppItems(_)
             | ServerUpdate::AppNames(_)
-            | ServerUpdate::Branches(_) => {}
+            | ServerUpdate::Branches(_)
+            | ServerUpdate::CatalogChanged => {}
         }
     }
 

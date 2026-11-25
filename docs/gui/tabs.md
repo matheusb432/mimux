@@ -6,6 +6,7 @@ The window shows the selected profile's saved tabs, the same tabs the phone and 
 It opens on the session palette and shows the first saved tab once the tabs are restored; with no saved tab, the palette stays.
 
 The window remembers its profile; its first launch uses the server's active profile.
+Edits of profiles and projects from any client or box, such as a new name, icon, or color, a creation, or a deletion, show within a moment, in the quake too, as [its catalog follower](../../crates/mimux-gui/src/desktop/catalog_refresh.rs) reads the catalog again; a window whose profile was deleted moves to the server's active profile, else to the first.
 The header's profile selector lists each profile with its projects' colors and its project and open tab counts, and marks the profile in use with a check and In use.
 Up and Down choose a profile, Enter or a click uses it, as `--profile` does, and Esc closes the selector; Edit projects… opens the palette's project editor.
 The selector counts the open tabs of the other profiles each time it opens, so their counts appear a moment later; [its rows](../../crates/mimux-gui/src/window_shell/profile_selector.rs) own what it lists.

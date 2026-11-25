@@ -9,6 +9,7 @@
 
 pub(crate) mod agents;
 pub mod appearance;
+pub(crate) mod catalog_refresh;
 pub mod client;
 pub(crate) mod renderer;
 pub mod requests;
@@ -17,7 +18,10 @@ pub(crate) mod settings;
 mod task_picker;
 pub(crate) mod uploads;
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use anyhow::Context as _;
 use mimux_application::ghostty::{
@@ -28,6 +32,7 @@ use mimux_application::ghostty::{
     move_desktop_tabs::{self, MoveDesktopTabs},
     open_available_desktop_session::{self, OpenedAvailableSession},
     open_desktop_session::{self, OpenDesktopSession},
+    refresh_desktop_catalog,
     select_desktop_profile::{self, SelectDesktopProfile},
 };
 use mimux_models::{
@@ -49,10 +54,11 @@ use self::{
         AppearanceEditor, AppearanceRequest, AppearanceRequestKind, AppearanceRequests,
         AwaitingAppearanceRequests, change_watch::SharedAppearanceWatch, shared,
     },
+    catalog_refresh::CatalogRefresh,
     client::RpcDesktopClient,
     renderer::ShellRenderer,
     requests::{DesktopRequest, DesktopRequests, PickerAction},
-    server_updates::{AgentsInterest, Interests, ServerUpdate},
+    server_updates::{AgentsInterest, HeldCatalog, Interests, ServerUpdate},
     settings::DesktopSettingsFile,
     task_picker::{StartedTaskSession, TaskDrafts},
 };
@@ -100,6 +106,9 @@ pub struct DesktopTask {
     /// The owner of the appearance editor's previews: this process.
     editor_owner: PreviewOwner,
     appearance: Option<AppearanceRequests>,
+    /// When the first reading of the catalog began.
+    catalog_read_at: Instant,
+    catalog_refresh: CatalogRefresh,
 }
 
 impl DesktopTask {
@@ -139,6 +148,7 @@ impl DesktopTask {
         }
         let editor_owner = PreviewOwner::try_new(std::process::id())
             .context("the process id cannot own appearance previews")?;
+        let catalog_read_at = Instant::now();
         let desktop = initialize_desktop::execute(
             InitializeDesktop {
                 requested_profile: profile,
@@ -158,6 +168,8 @@ impl DesktopTask {
             requests: None,
             editor_owner,
             appearance: None,
+            catalog_read_at,
+            catalog_refresh: CatalogRefresh::default(),
         })
     }
 
@@ -196,7 +208,12 @@ impl DesktopTask {
         let (subscription, subscription_interest) = watch::channel(self.desktop.subscription());
         let (activity, activity_interest) =
             watch::channel(self.desktop.activity_subscriptions(None));
-        let follower = follow(&self.access, subscription_interest, activity_interest);
+        let follower = follow(
+            &self.access,
+            subscription_interest,
+            activity_interest,
+            HeldCatalog::ReadAt(self.catalog_read_at),
+        );
         let (task_sessions_sender, task_sessions) = mpsc::channel(TASK_SESSION_CAPACITY);
         let task_drafts = TaskDrafts::start(self.client.clone(), commands.clone());
         let mut window = WindowRequests {
@@ -235,6 +252,7 @@ impl DesktopTask {
                     self.end_preview_without_processes().await.unwrap_or(Ok(()))
                 }
                 Input::Server(update) => self.follow(update, &renderer).await,
+                Input::CatalogRefresh => self.refresh_catalog().await,
                 Input::Request(request) => {
                     self.answer_request(request, &renderer).await;
                     Ok(())
@@ -423,6 +441,7 @@ impl DesktopTask {
         tokio::select! {
             event = sources.events.recv() => Input::Window(event),
             Some(update) = sources.follower.next() => Input::Server(update),
+            () = self.catalog_refresh.due() => Input::CatalogRefresh,
             Some(started) = sources.task_sessions.recv() => Input::TaskSession(started),
             Some(request) = next_request(&mut self.requests) => Input::Request(request),
             request = next_editor_request(&mut self.appearance) => Input::Editor(request),
@@ -610,6 +629,27 @@ impl DesktopTask {
                 renderer.notify(ShellCommand::Branches(snapshot)).await;
                 Ok(())
             }
+            ServerUpdate::CatalogChanged => {
+                self.catalog_refresh.changed(tokio::time::Instant::now());
+                Ok(())
+            }
+        }
+    }
+
+    /// Reads the catalog the server named as changed, which the next publishing shows.
+    async fn refresh_catalog(&mut self) -> anyhow::Result<()> {
+        let refreshed =
+            refresh_desktop_catalog::execute((), &mut self.desktop, &self.client, &self.settings)
+                .await;
+        self.catalog_refresh
+            .settle(&refreshed, tokio::time::Instant::now());
+        match refreshed {
+            // The window already says it lost the server.
+            Err(error) if !self.desktop.connected() => {
+                tracing::debug!(error = format!("{error:#}"), "the catalog was not read");
+                Ok(())
+            }
+            refreshed => refreshed,
         }
     }
 
@@ -820,12 +860,13 @@ impl Published {
 }
 
 /// What the desktop waits on: the window's events, `None` once it dropped their sender, the
-/// server's updates, settings pickers' requests, the appearance editor's requests, `None` once
-/// it is dropped, the time to read the shared appearance again, and a session the task picker
-/// started, whose tab opens.
+/// server's updates, when the catalog should be read again, settings pickers' requests, the
+/// appearance editor's requests, `None` once it is dropped, the time to read the shared appearance
+/// again, and a session the task picker started, whose tab opens.
 enum Input {
     Window(Option<ShellEvent>),
     Server(ServerUpdate),
+    CatalogRefresh,
     Request(DesktopRequest),
     Editor(Option<AppearanceRequest>),
     SharedAppearanceChanged,
@@ -879,11 +920,12 @@ fn opened_in_profile(opened: anyhow::Result<OpenedAvailableSession>) -> anyhow::
 }
 
 /// Follows the selected profile's saved tabs, the activity of the sessions the window shows,
-/// and every agent with the thread history, for the Agents panel.
+/// every agent with the thread history, for the Agents panel, and changes of the catalog.
 fn follow(
     access: &ServerAccess,
     subscription: watch::Receiver<DesktopSubscription>,
     activity: watch::Receiver<TerminalActivitySubscriptions>,
+    catalog: HeldCatalog,
 ) -> ServerFollower {
     ServerFollower::spawn(
         access.clone(),
@@ -894,6 +936,7 @@ fn follow(
             usage: true,
             app_items: true,
             branches: true,
+            catalog: Some(catalog),
         },
     )
 }
