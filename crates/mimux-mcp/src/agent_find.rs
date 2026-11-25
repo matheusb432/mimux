@@ -75,6 +75,30 @@ pub(crate) async fn execute(
     Ok(render_live(&snapshot?, caller.pane().map(CallerPane::id)))
 }
 
+/// The agents `snapshot` lists for this machine, or for `host`; none while a host is pending or
+/// unreachable.
+pub(crate) fn host_agents<'a>(
+    snapshot: &'a AgentsSnapshot,
+    host: Option<&RemoteHost>,
+) -> &'a [AgentStatus] {
+    match host {
+        None => snapshot.local.as_slice(),
+        Some(host) => snapshot
+            .remote_hosts
+            .iter()
+            .find(|observed| &observed.host == host)
+            .map_or_default(|observed| observed_agents(&observed.observation)),
+    }
+}
+
+/// The agents a host's observation lists; none while it is pending or unreachable.
+pub(crate) fn observed_agents(observation: &RemoteHostAgentsObservation) -> &[AgentStatus] {
+    match observation {
+        RemoteHostAgentsObservation::Observed(agents) => agents.as_slice(),
+        RemoteHostAgentsObservation::Pending | RemoteHostAgentsObservation::Unreachable(_) => &[],
+    }
+}
+
 fn render_live(snapshot: &AgentsSnapshot, caller_pane: Option<TerminalPaneId>) -> String {
     let mut text = String::new();
     for host in &snapshot.remote_hosts {
@@ -100,11 +124,9 @@ fn render_live(snapshot: &AgentsSnapshot, caller_pane: Option<TerminalPaneId>) -
         listed = true;
     }
     for host in &snapshot.remote_hosts {
-        if let RemoteHostAgentsObservation::Observed(agents) = &host.observation {
-            for agent in agents.as_slice() {
-                render_agent(agent, Some(&host.host), false, &mut text);
-                listed = true;
-            }
+        for agent in observed_agents(&host.observation) {
+            render_agent(agent, Some(&host.host), false, &mut text);
+            listed = true;
         }
     }
     if !listed {

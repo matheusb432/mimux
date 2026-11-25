@@ -6,10 +6,7 @@ use std::{fmt::Write as _, path::Path, time::Duration};
 use mimux_client::{MimuxClient, RpcError, RpcErrorKind, host_request};
 use mimux_models::{
     RemoteHost, SessionName,
-    agents::{
-        AgentConversationId, AgentHarness, AgentStatus, AgentThreadKey, AgentsSnapshot,
-        RemoteHostAgentsObservation,
-    },
+    agents::{AgentConversationId, AgentHarness, AgentStatus, AgentThreadKey},
     claude_usage::{ClaudeAccountUsage, ClaudeUsageSnapshot},
     task_session::{AgentAccountName, AgentChoice, AgentModelName, AgentPrompt},
     terminal::{TerminalCaptureLineCount, TerminalCommandLine, shell_word, shell_words},
@@ -404,23 +401,6 @@ impl Awaited {
     }
 }
 
-/// The agents `snapshot` lists for this machine, or for `host`.
-fn host_agents<'a>(snapshot: &'a AgentsSnapshot, host: Option<&RemoteHost>) -> &'a [AgentStatus] {
-    match host {
-        None => snapshot.local.as_slice(),
-        Some(host) => snapshot
-            .remote_hosts
-            .iter()
-            .find(|observed| &observed.host == host)
-            .and_then(|observed| match &observed.observation {
-                RemoteHostAgentsObservation::Observed(agents) => Some(agents.as_slice()),
-                RemoteHostAgentsObservation::Pending
-                | RemoteHostAgentsObservation::Unreachable(_) => None,
-            })
-            .unwrap_or_default(),
-    }
-}
-
 /// How the wait ended.
 enum Outcome {
     Reported(Box<AgentStatus>),
@@ -482,7 +462,7 @@ async fn dispatch_with(
             } else {
                 None
             };
-            let earlier = host_agents(&before, host.as_ref())
+            let earlier = agent_find::host_agents(&before, host.as_ref())
                 .iter()
                 .filter(|agent| agent.session == ran.session && agent.pane == ran.pane)
                 .map(|agent| agent.thread.conversation.clone())
@@ -630,7 +610,7 @@ async fn wait_for(
             Ok(None) => break WaitEnd::TimedOut { waited: wait },
             Err(error) => break WaitEnd::FeedLost(error.to_string()),
         };
-        let found = host_agents(&snapshot, target.host.as_ref())
+        let found = agent_find::host_agents(&snapshot, target.host.as_ref())
             .iter()
             .find(|agent| awaited.finds(agent));
         if let Some(agent) = found {
@@ -711,7 +691,7 @@ fn render(report: &Report) -> String {
 #[cfg(test)]
 mod tests {
     use mimux_models::{
-        agents::{AgentActivity, AgentStatuses, ClaudeHome},
+        agents::{AgentActivity, AgentStatuses, AgentsSnapshot, ClaudeHome},
         claude_usage::{ClaudeAccount, ClaudeAccountName, ClaudeUsage},
     };
     use serde_json::json;
@@ -992,7 +972,7 @@ mod tests {
         let session = |name: &str| SessionName::try_new(name.to_owned()).unwrap();
         let conversation = |id: &str| AgentConversationId::try_new(id.to_owned()).unwrap();
         let found = |awaited: Awaited| {
-            host_agents(&snapshot, None)
+            agent_find::host_agents(&snapshot, None)
                 .iter()
                 .find(|agent| awaited.finds(agent))
                 .map(|agent| agent.thread.conversation.to_string())

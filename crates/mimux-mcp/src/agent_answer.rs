@@ -6,14 +6,13 @@ use mimux_models::{
     agents::{
         AgentActivityRevision, AgentAnswer, AgentConversationId, AgentFreeAnswer, AgentHarness,
         AgentQuestionAnswer, AgentQuestionAnswers, AgentStatus, AgentsSnapshot,
-        RemoteHostAgentsObservation,
     },
 };
 use mimux_wire::{agents::AgentAnswerRequest, pb};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::{ToolError, connection::Server, vocabulary};
+use crate::{ToolError, agent_find, connection::Server, vocabulary};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -124,13 +123,9 @@ fn find<'a>(
 ) -> Option<(Option<&'a RemoteHost>, &'a AgentStatus)> {
     let local = snapshot.local.as_slice().iter().map(|agent| (None, agent));
     let remote = snapshot.remote_hosts.iter().flat_map(|host| {
-        let agents = match &host.observation {
-            RemoteHostAgentsObservation::Observed(agents) => agents.as_slice(),
-            RemoteHostAgentsObservation::Pending | RemoteHostAgentsObservation::Unreachable(_) => {
-                &[]
-            }
-        };
-        agents.iter().map(move |agent| (Some(&host.host), agent))
+        agent_find::observed_agents(&host.observation)
+            .iter()
+            .map(move |agent| (Some(&host.host), agent))
     });
     local
         .chain(remote)

@@ -102,15 +102,16 @@ impl Feeds {
     }
 
     /// Every agent this machine knows. Unless `local_only`, it waits a bounded time for hosts
-    /// whose agents are still pending and returns them as pending once that time passes.
+    /// whose agents are still pending and returns them as pending once that time passes or the
+    /// feed stops, since the snapshot already read stays complete for this machine.
     pub(crate) async fn agents(&self, local_only: bool) -> Result<AgentsSnapshot, ToolError> {
         let mut watch = self.watch_agents(local_only).await?;
         let mut snapshot = watch.first().await?;
         let deadline = Instant::now() + HOST_AGENTS_WAIT_MAX;
         while has_pending_hosts(&snapshot) {
-            match watch.next_before(deadline).await? {
-                Some(next) => snapshot = next,
-                None => break,
+            match watch.next_before(deadline).await {
+                Ok(Some(next)) => snapshot = next,
+                Ok(None) | Err(_) => break,
             }
         }
         Ok(snapshot)

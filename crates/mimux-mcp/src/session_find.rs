@@ -6,7 +6,7 @@ use mimux_client::{MimuxClient, request};
 use mimux_models::{
     HostSession, ProfileTerminalTabs, ProjectId, ProjectName, RemoteHost, RemoteHostListing,
     RemoteHostSessions, SessionName,
-    agents::{AgentHarness, AgentStatus, AgentsSnapshot, RemoteHostAgentsObservation},
+    agents::{AgentHarness, AgentStatus, AgentsSnapshot},
     terminal_catalog::{
         TerminalCatalog,
         search::{self, SearchableSession},
@@ -18,7 +18,7 @@ use serde::Deserialize;
 use tonic::Code;
 
 use crate::{
-    ToolError,
+    ToolError, agent_find,
     caller::Caller,
     connection::{Connection, Server},
     panes::{self, PaneListing, SessionPanes},
@@ -427,20 +427,7 @@ fn session_agents<'a>(
     snapshot: &'a AgentsSnapshot,
     session: &'a HostSession,
 ) -> impl Iterator<Item = &'a AgentStatus> {
-    let agents = match session.host() {
-        None => snapshot.local.as_slice(),
-        Some(host) => snapshot
-            .remote_hosts
-            .iter()
-            .find(|observed| &observed.host == host)
-            .and_then(|observed| match &observed.observation {
-                RemoteHostAgentsObservation::Observed(agents) => Some(agents.as_slice()),
-                RemoteHostAgentsObservation::Pending
-                | RemoteHostAgentsObservation::Unreachable(_) => None,
-            })
-            .unwrap_or_default(),
-    };
-    agents
+    agent_find::host_agents(snapshot, session.host())
         .iter()
         .filter(move |agent| &agent.session == session.name())
 }
@@ -541,7 +528,7 @@ fn row_text(row: &SessionRow<'_>) -> String {
 mod tests {
     use mimux_models::{
         ProfileId, ProfileTerminalTab, ProjectAppearance, RemoteHostConnection,
-        agents::{AgentActivity, AgentStatuses, RemoteHostAgents},
+        agents::{AgentActivity, AgentStatuses, RemoteHostAgents, RemoteHostAgentsObservation},
         terminal_catalog::TerminalCatalogSession,
     };
 
