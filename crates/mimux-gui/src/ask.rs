@@ -265,6 +265,7 @@ impl AskTask {
             | ShellEvent::Agent(_)
             | ShellEvent::Upload(_)
             | ShellEvent::TaskPicker(_)
+            | ShellEvent::CatalogEditor(_)
             | ShellEvent::Viewed(_)
             | ShellEvent::WindowClosing => Ok(()),
         }

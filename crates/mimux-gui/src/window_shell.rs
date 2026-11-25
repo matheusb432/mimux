@@ -18,12 +18,13 @@
 //! decides, as [`uploads`] describes; the stored or original paths are pasted into that tab.
 //!
 //! Each feature over the tabs, such as the [`palette`], the [`task_picker`], [`uploads`], the
-//! [`tab_menu`], and the [`agents`] panel, keeps the shell methods that drive it beside its model
-//! in its own module, and so do the tab [`row`], [`tab_moves`], the [`side_panel`]s, the
-//! [`status_card`], the Settings tab, tab navigation, and the tabs' terminals; this one keeps the
-//! tabs, the desktop's requests, selection, visibility, and teardown.
+//! [`tab_menu`], the [`catalog_editor`], and the [`agents`] panel, keeps the shell methods that
+//! drive it beside its model in its own module, and so do the tab [`row`], [`tab_moves`], the
+//! [`side_panel`]s, the [`status_card`], the Settings tab, tab navigation, and the tabs' terminals;
+//! this one keeps the tabs, the desktop's requests, selection, visibility, and teardown.
 
 pub mod agents;
+pub mod catalog_editor;
 mod desktop_messages;
 pub mod host_monogram;
 pub mod local_shell;
@@ -58,6 +59,7 @@ use tokio::sync::mpsc;
 
 use self::{
     agents::{AgentReplyEffect, AgentsPanel},
+    catalog_editor::CatalogEditor,
     palette::{Palette, PaletteOpening},
     profile_selector::ProfileSummaries,
     side_panel::{SidePanel, SidePanelSlot},
@@ -140,6 +142,7 @@ pub struct WindowShell {
     palette_requested: Option<PaletteOpening>,
     /// Boxed, since futures hold the shell across awaits and Clippy bounds their size.
     task_picker: Box<TaskPicker>,
+    catalog_editor: CatalogEditor,
     enter_key: EnterKey,
     /// Why the last tab move did not save, until it faded or the next move.
     tab_move_failure: Option<TabMoveFailure>,
@@ -188,6 +191,7 @@ impl WindowShell {
                 palette_shown: true,
                 palette_requested: None,
                 task_picker: Box::default(),
+                catalog_editor: CatalogEditor::default(),
                 enter_key: EnterKey::default(),
                 tab_move_failure: None,
                 tab_move_failures: 0,
@@ -216,7 +220,11 @@ impl WindowShell {
                     self.open_startup_target(target);
                 }
             }
-            ShellCommand::Catalog(catalog) => self.catalog = Some(catalog),
+            ShellCommand::Catalog(catalog) => {
+                self.catalog_editor.observe(&catalog);
+                self.catalog = Some(catalog);
+            }
+            ShellCommand::CatalogRead => self.catalog_read(),
             ShellCommand::Palette(reply) => {
                 let effect = self.palette.reply(reply);
                 self.apply_palette_effect(effect);
@@ -267,6 +275,7 @@ impl WindowShell {
                 });
             }
             ShellCommand::TaskPicker(reply) => self.task_picker_reply(reply),
+            ShellCommand::CatalogEditor(reply) => self.catalog_editor_reply(reply),
             ShellCommand::RestoreTaskPicker(state) => self.restore_task_picker(state),
             ShellCommand::ServerConnected(connector) => self.server_connected(*connector),
         }
@@ -608,11 +617,13 @@ impl WindowShell {
     }
 
     /// Closes every terminal without reporting closes, so saved tabs survive the window, and
-    /// refuses further requests. The window stays until [`Self::retired`] holds.
+    /// refuses further requests, except that the card's last look is still saved. The window stays
+    /// until [`Self::retired`] holds.
     pub fn teardown(&mut self) {
         if self.closing {
             return;
         }
+        self.abandon_catalog_editor();
         self.send(ShellEvent::WindowClosing);
         self.closing = true;
         let ids: Vec<_> = self.terminals.keys().copied().collect();
@@ -626,10 +637,16 @@ impl WindowShell {
         self.closing
     }
 
-    /// Whether every closed terminal's workers stopped.
+    /// Whether every closed terminal's workers stopped, and the desktop of a closing window stored
+    /// the look chosen last.
     #[must_use]
     pub fn retired(&self) -> bool {
-        self.retiring.is_empty()
+        self.retiring.is_empty() && !self.catalog_editor.stores_look_at_close()
+    }
+
+    /// The desktop stopped, so it stores nothing more.
+    pub const fn desktop_stopped(&mut self) {
+        self.catalog_editor.desktop_stopped();
     }
 
     /// Tabs whose surfaces must stay: open tabs and those still retiring.

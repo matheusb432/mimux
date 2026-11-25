@@ -7,11 +7,12 @@ fn the_settings_row_follows_the_sessions_and_opens_the_settings_tab() {
     let mut fixture = Fixture::new();
     let rows = fixture.labeled_rows();
     assert_eq!(
-        rows[rows.len() - 3..],
+        rows[rows.len() - 4..],
         [
             "Commands: Settings -> Open settings",
             "Commands: Appearance -> Show appearance",
             "Commands: Hosts -> Inspect hosts",
+            "Commands: New project… -> Create",
         ]
     );
     assert_eq!(fixture.selected().as_deref(), Some("alpha"));
@@ -78,12 +79,13 @@ fn the_upload_row_precedes_settings_and_picks_files_or_says_why_it_cannot() {
     fixture.upload = UploadOffer::Available("Pastes their paths into notes".to_owned());
     let rows = fixture.labeled_rows();
     assert_eq!(
-        rows[rows.len() - 4..],
+        rows[rows.len() - 5..],
         [
             "Commands: Upload files… -> Choose files",
             "Commands: Settings -> Open settings",
             "Commands: Appearance -> Show appearance",
             "Commands: Hosts -> Inspect hosts",
+            "Commands: New project… -> Create",
         ]
     );
 
@@ -122,4 +124,15 @@ fn the_upload_row_precedes_settings_and_picks_files_or_says_why_it_cannot() {
 
     fixture.upload = UploadOffer::Unavailable;
     assert_eq!(fixture.labeled_rows(), Vec::<String>::new());
+}
+
+#[test]
+fn the_new_project_row_opens_the_card_that_creates_one() {
+    let mut fixture = Fixture::new();
+    fixture.search("new pro");
+    fixture.command(PaletteCommand::Last);
+    assert_eq!(
+        fixture.command(PaletteCommand::Activate),
+        Some(PaletteEffect::EditCatalog(CatalogEditorTarget::NewProject))
+    );
 }

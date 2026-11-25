@@ -9,6 +9,7 @@
 
 pub(crate) mod agents;
 pub mod appearance;
+pub(crate) mod catalog_editor;
 pub(crate) mod catalog_refresh;
 pub mod client;
 pub(crate) mod renderer;
@@ -69,6 +70,7 @@ use crate::{
     window_shell::{
         DesktopStatus, ProfileChoice, RequestedProfile, ScratchFolder, ShellCommand, ShellEvent,
         agents::{AgentOutcome, AgentReply, AgentRequest},
+        catalog_editor::{CatalogEditorReply, CatalogEditorRequest},
         palette::{PaletteOutcome, PaletteReply, PaletteRequest, PaletteRequestKind},
     },
 };
@@ -220,6 +222,7 @@ impl DesktopTask {
             viewed: None,
             summarizing: None,
             palette_reply: None,
+            catalog_editor_reply: None,
             commands,
             task_sessions: task_sessions_sender,
             task_drafts,
@@ -242,6 +245,9 @@ impl DesktopTask {
         loop {
             self.publish(&mut published, window.palette_reply.take(), &renderer)
                 .await;
+            if let Some(reply) = window.catalog_editor_reply.take() {
+                renderer.notify(ShellCommand::CatalogEditor(reply)).await;
+            }
             let result = match self.next_input(&mut sources, published.previewing()).await {
                 Input::Window(None | Some(ShellEvent::WindowClosing)) => break,
                 Input::Window(Some(event)) => {
@@ -252,7 +258,10 @@ impl DesktopTask {
                     self.end_preview_without_processes().await.unwrap_or(Ok(()))
                 }
                 Input::Server(update) => self.follow(update, &renderer).await,
-                Input::CatalogRefresh => self.refresh_catalog().await,
+                Input::CatalogRefresh => {
+                    self.follow_catalog(&renderer).await;
+                    Ok(())
+                }
                 Input::Request(request) => {
                     self.answer_request(request, &renderer).await;
                     Ok(())
@@ -305,6 +314,9 @@ impl DesktopTask {
             ShellEvent::Palette(request) => {
                 window.palette_reply = Some(self.answer_palette(request, renderer).await);
                 Ok(())
+            }
+            ShellEvent::CatalogEditor(request) => {
+                self.answer_catalog_editor(request, window, renderer).await
             }
             ShellEvent::Upload(request) => {
                 uploads::answer(&self.access, request, &window.commands);
@@ -636,21 +648,28 @@ impl DesktopTask {
         }
     }
 
-    /// Reads the catalog the server named as changed, which the next publishing shows.
-    async fn refresh_catalog(&mut self) -> anyhow::Result<()> {
-        let refreshed =
+    /// Reads the catalog the server named as changed, which the next publishing shows; a failure is
+    /// logged and read again.
+    async fn follow_catalog(&mut self, renderer: &ShellRenderer) {
+        if let Err(error) = self.read_catalog(renderer).await {
+            self.catalog_refresh.log(&error);
+        }
+    }
+
+    async fn read_catalog(&mut self, renderer: &ShellRenderer) -> anyhow::Result<()> {
+        let read =
             refresh_desktop_catalog::execute((), &mut self.desktop, &self.client, &self.settings)
                 .await;
-        self.catalog_refresh
-            .settle(&refreshed, tokio::time::Instant::now());
-        match refreshed {
-            // The window already says it lost the server.
-            Err(error) if !self.desktop.connected() => {
-                tracing::debug!(error = format!("{error:#}"), "the catalog was not read");
-                Ok(())
-            }
-            refreshed => refreshed,
+        let stale = self
+            .catalog_refresh
+            .settle(&read, tokio::time::Instant::now());
+        if let Some(stale) = stale {
+            self.desktop.withdraw_error(&stale);
         }
+        if read.is_ok() {
+            renderer.notify(ShellCommand::CatalogRead).await;
+        }
+        read
     }
 
     /// Opens an agent's session as the palette opens a session outside the profile, here and
@@ -716,6 +735,33 @@ impl DesktopTask {
                 }
             }
         }));
+    }
+
+    /// Edits profiles and projects for the window's card; its failure goes back to the card, and
+    /// the window's catalog and profile summaries follow what changed.
+    async fn answer_catalog_editor(
+        &mut self,
+        request: CatalogEditorRequest,
+        window: &mut WindowRequests,
+        renderer: &ShellRenderer,
+    ) -> anyhow::Result<()> {
+        let answer = catalog_editor::answer(&self.client, request).await;
+        window.catalog_editor_reply = Some(answer.reply);
+        if !answer.catalog_changed {
+            return Ok(());
+        }
+        let read = self.read_catalog(renderer).await;
+        self.summarize_profiles(&mut window.summarizing, &window.commands);
+        match read {
+            // The window already says it lost the server.
+            Err(error) if !self.desktop.connected() => self.catalog_refresh.log(&error),
+            Err(error) => {
+                self.catalog_refresh.report(&error);
+                return Err(error);
+            }
+            Ok(()) => {}
+        }
+        Ok(())
     }
 
     async fn select_profile(&mut self, profile: RequestedProfile) -> anyhow::Result<()> {
@@ -900,6 +946,8 @@ struct WindowRequests {
     summarizing: Option<JoinHandle<()>>,
     /// The palette's answer, which the window takes after the catalog its request changed.
     palette_reply: Option<PaletteReply>,
+    /// The card's answer, which the window takes after the catalog its request changed.
+    catalog_editor_reply: Option<CatalogEditorReply>,
     /// Reaches the window from work the desktop answers off its loop.
     commands: mpsc::Sender<ShellCommand>,
     /// Hands the loop a session the task picker started, whose tab it opens.

@@ -36,6 +36,8 @@ pub struct WindowCapabilities {
     pub settings_tab: bool,
     /// The pwf task picker.
     pub task_picker: bool,
+    /// The card that edits profiles and projects.
+    pub catalog_editor: bool,
     /// Ctrl+hover path marks, Ctrl+click, and the file viewer card with its folder tree.
     pub path_peeks: bool,
     /// The session palette and closing tabs from the keyboard.
@@ -58,6 +60,7 @@ impl WindowCapabilities {
         agents_panel: true,
         settings_tab: true,
         task_picker: true,
+        catalog_editor: true,
         path_peeks: true,
         session_palette: true,
         session_list: false,
@@ -72,6 +75,7 @@ impl WindowCapabilities {
         agents_panel: false,
         settings_tab: false,
         task_picker: false,
+        catalog_editor: true,
         path_peeks: true,
         session_palette: true,
         session_list: true,
@@ -86,6 +90,7 @@ impl WindowCapabilities {
         agents_panel: false,
         settings_tab: false,
         task_picker: false,
+        catalog_editor: false,
         path_peeks: false,
         session_palette: false,
         session_list: false,

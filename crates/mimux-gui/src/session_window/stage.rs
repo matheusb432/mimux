@@ -4,12 +4,16 @@
 
 use std::rc::{Rc, Weak};
 
-use gtk4::prelude::*;
+use gtk4::{glib, prelude::*};
 
-use super::{SessionWindow, agents_chrome::AgentsChrome, weak_handler};
+use super::{
+    SessionWindow, agents_chrome::AgentsChrome, catalog_editor::catalog_editor_handlers,
+    weak_handler,
+};
 use crate::{
     agents_column::ColumnChange,
     appearance_panel_widget::ShaderStrip,
+    catalog_editor_view::CatalogEditorOverlay,
     content_area::ContentArea,
     glass_look::{self, BandGlass, ColumnGlass, GlassLook},
     host_edge::HostEdgeBand,
@@ -102,6 +106,9 @@ impl SessionWindow {
         if self.task_picker.is_open() {
             self.task_picker.glass().refresh();
         }
+        if self.catalog_editor.is_open() {
+            self.catalog_editor.glass().refresh();
+        }
     }
 }
 
@@ -111,33 +118,41 @@ pub(super) struct StageCards {
     pub(super) drop_card: DropCard,
     pub(super) palette: Rc<SessionPalette>,
     pub(super) task_picker: Rc<TaskPickerOverlay>,
+    pub(super) catalog_editor: Rc<CatalogEditorOverlay>,
     pub(super) shader_strip: Rc<ShaderStrip>,
 }
 
-/// Adds the Appearance panel's shader strip, the drop card, the palette, and the task picker over
-/// `stage`, in that order, the window blurring the terminal beneath the strip and the palette's and
-/// the picker's cards.
-pub(super) fn stage_cards(session: &Weak<SessionWindow>, stage: &gtk4::Overlay) -> StageCards {
+/// Adds the Appearance panel's shader strip, the drop card, the palette, the task picker, and the
+/// catalog editor over `stage`, in that order, the window blurring the terminal beneath the strip
+/// and the cards. The editor's choices open on `layer`.
+pub(super) fn stage_cards(
+    session: &Weak<SessionWindow>,
+    stage: &gtk4::Overlay,
+    layer: &OverlayLayer,
+) -> StageCards {
     let cards = StageCards {
         drop_card: DropCard::new(),
-        palette: SessionPalette::new(Rc::new(weak_handler(
-            session,
-            SessionWindow::palette_command,
-        ))),
+        palette: SessionPalette::new(
+            Rc::new(weak_handler(session, SessionWindow::palette_command)),
+            glib::host_name().to_string(),
+        ),
         task_picker: TaskPickerOverlay::new(Rc::new(weak_handler(
             session,
             SessionWindow::task_picker_command,
         ))),
+        catalog_editor: CatalogEditorOverlay::new(layer, catalog_editor_handlers(session)),
         shader_strip: ShaderStrip::new(),
     };
     stage.add_overlay(cards.shader_strip.widget());
     stage.add_overlay(cards.drop_card.widget());
     stage.add_overlay(cards.palette.widget());
     stage.add_overlay(cards.task_picker.widget());
+    stage.add_overlay(cards.catalog_editor.widget());
     for glass in [
         cards.shader_strip.glass(),
         cards.palette.glass(),
         cards.task_picker.glass(),
+        cards.catalog_editor.glass(),
     ] {
         glass.follow_backdrop(stage, card_backdrop_handler(session.clone()));
     }

@@ -15,6 +15,10 @@ pub(crate) enum TabAction {
     TogglePalette,
     /// Shows the palette's project editor for the selected profile.
     EditProjects,
+    /// Shows the card that edits the selected profile.
+    EditProfile,
+    /// Shows the card that creates a profile.
+    NewProfile,
     Select,
     Close,
     /// Opens a stopped tab's session again.
@@ -24,10 +28,12 @@ pub(crate) enum TabAction {
 }
 
 impl TabAction {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::New,
         Self::TogglePalette,
         Self::EditProjects,
+        Self::EditProfile,
+        Self::NewProfile,
         Self::Select,
         Self::Close,
         Self::Reopen,
@@ -40,6 +46,8 @@ impl TabAction {
             Self::New => "win.new-tab",
             Self::TogglePalette => "win.toggle-palette",
             Self::EditProjects => "win.edit-projects",
+            Self::EditProfile => "win.edit-profile",
+            Self::NewProfile => "win.new-profile",
             Self::Select => "win.select-tab",
             Self::Close => "win.close-tab",
             Self::Reopen => "win.reopen-tab",
@@ -57,7 +65,11 @@ impl TabAction {
             Self::Select | Self::Close | Self::Reopen | Self::Retry => {
                 Some(glib::VariantTy::UINT64)
             }
-            Self::New | Self::TogglePalette | Self::EditProjects => None,
+            Self::New
+            | Self::TogglePalette
+            | Self::EditProjects
+            | Self::EditProfile
+            | Self::NewProfile => None,
         }
     }
 }

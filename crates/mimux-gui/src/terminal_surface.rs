@@ -248,7 +248,7 @@ impl<Id: Copy + Eq + Hash + Send + Sync + 'static> TerminalSurface<Id> {
             panel: glass,
             ..self.shared.link.read(|view| view.panes_glass)
         };
-        self.set_panes_glass(panes);
+        self.set_panes_glass(&panes);
     }
 
     /// Blurs the custom shader picture beneath `card`'s `glass` from the next frame on, or
@@ -258,14 +258,16 @@ impl<Id: Copy + Eq + Hash + Send + Sync + 'static> TerminalSurface<Id> {
         match card {
             StageCard::Palette => panes.palette = glass,
             StageCard::TaskPicker => panes.task_picker = glass,
+            StageCard::CatalogEditor => panes.catalog_editor = glass,
             StageCard::ShaderStrip => panes.shader_strip = glass,
         }
-        self.set_panes_glass(panes);
+        self.set_panes_glass(&panes);
     }
 
-    fn set_panes_glass(&self, panes: PanesGlass) {
-        if self.shared.link.read(|view| view.panes_glass != panes) {
-            self.shared.change_geometry(|view| view.panes_glass = panes);
+    fn set_panes_glass(&self, panes: &PanesGlass) {
+        if self.shared.link.read(|view| view.panes_glass != *panes) {
+            self.shared
+                .change_geometry(|view| view.panes_glass = *panes);
         }
     }
 

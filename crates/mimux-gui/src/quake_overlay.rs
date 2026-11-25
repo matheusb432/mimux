@@ -52,7 +52,7 @@ pub(crate) struct QuakeOverlay {
 }
 
 impl QuakeOverlay {
-    pub(crate) fn new(handler: QuakeHandler) -> Rc<Self> {
+    pub(crate) fn new(handler: QuakeHandler, local_host: String) -> Rc<Self> {
         let notice = CardNotice::new("quake-notice");
         let rows = CardRows::new("quake-rows", RowsReveal::AfterLayout);
         // The stage, which allocates the list no taller than itself, decides where it scrolls.
@@ -92,7 +92,7 @@ impl QuakeOverlay {
             rows,
             footer,
             handler,
-            local_host: glib::host_name().to_string(),
+            local_host,
             shown: RefCell::new(None),
             monograms: RefCell::default(),
         });

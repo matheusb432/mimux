@@ -433,6 +433,23 @@ fn the_task_picker_takes_its_keys_before_the_window_keybindings_and_leaves_them_
 }
 
 #[test]
+fn the_catalog_editors_chords_are_no_default_keybindings() {
+    let defaults = bindings(&[]);
+    for (key, character) in [
+        (Key::Digit1, '1'),
+        (Key::Digit2, '2'),
+        (Key::S, 's'),
+        (Key::Z, 'z'),
+    ] {
+        assert_eq!(
+            window_effects(&defaults, &letter(key, character, Modifiers::CONTROL)),
+            [],
+            "{key:?}"
+        );
+    }
+}
+
+#[test]
 fn font_size_changes_clamp_as_ghostty_does() {
     assert_eq!(FontSizeChange::Increase(1.0).apply(12.0, 13.0), 13.0);
     assert_eq!(FontSizeChange::Increase(-4.0).apply(12.0, 13.0), 12.0);

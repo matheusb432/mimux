@@ -26,7 +26,7 @@ use mimux_models::{
 
 use self::{
     host_rows::{host_rows, hosts_row},
-    profile_pages::{ProjectsPage, profile_rows},
+    profile_pages::{ProjectsPage, new_profile_row, new_project_row, profile_rows},
     requests::{Pending, PendingKind},
     session_rows::{appearance_row, session_rows, settings_row, upload_row},
     view::RowAction,
@@ -41,7 +41,7 @@ pub use self::{
         PaletteView, RowIcon, RowKey,
     },
 };
-use super::tabs::NativeTabId;
+use super::{catalog_editor::CatalogEditorTarget, tabs::NativeTabId};
 
 /// Bounds what the search field holds.
 pub const QUERY_CHARS_MAX: usize = 64;
@@ -73,6 +73,8 @@ pub enum PaletteCommand {
     NextPage,
     /// Opens the selected profile's project editor.
     EditProjects,
+    /// Opens the card that edits the selected row's profile or project.
+    EditRow,
     /// Moves the selected member one place toward the start or the end.
     MoveProject {
         toward_start: bool,
@@ -138,6 +140,8 @@ pub(super) enum PaletteEffect {
     ToggleAppearance,
     /// Picks files to upload for the tab behind the palette.
     PickUploads,
+    /// Opens the card that edits or creates a profile or project in the palette's place.
+    EditCatalog(CatalogEditorTarget),
 }
 
 /// Whether the window has a Settings tab to offer, and whether it is open.
@@ -325,6 +329,7 @@ impl Palette {
             PaletteCommand::CloseTab => return self.close_tab(&rows.rows),
             PaletteCommand::NextPage => self.next_page(),
             PaletteCommand::EditProjects => return self.edit_projects(&rows.rows),
+            PaletteCommand::EditRow => return self.edit_row(&rows.rows),
             PaletteCommand::MoveProject { toward_start } => self.move_project(toward_start),
             PaletteCommand::SaveProjects => return self.save_projects(),
             PaletteCommand::Dismiss => return self.dismiss(context),
@@ -422,6 +427,7 @@ impl Palette {
                         settings_row(context.settings, &self.query, &rows.rows),
                         appearance_row(context.appearance, &self.query, &rows.rows),
                         hosts_row(catalog, &self.query, &rows.rows),
+                        new_project_row(&self.query, &rows.rows),
                     ];
                     for row in commands.into_iter().flatten() {
                         rows.closest = rows.closest.or(Some(rows.rows.len()));
@@ -442,15 +448,23 @@ impl Palette {
                 }),
                 closest: Some(0),
             },
-            Page::Profiles => PageRows {
-                rows: profile_rows(context, &self.filter),
-                closest: Some(0),
-            },
+            Page::Profiles => {
+                let mut rows = profile_rows(context, &self.filter);
+                rows.extend(new_profile_row(&self.filter, &rows));
+                PageRows {
+                    rows,
+                    closest: Some(0),
+                }
+            }
             Page::Projects(page) => PageRows {
-                rows: page
-                    .editor
-                    .as_ref()
-                    .map_or_default(|editor| editor.rows(&self.filter)),
+                rows: page.editor.as_ref().map_or_default(|editor| {
+                    let mut rows = editor.rows(&self.filter);
+                    // A new project joins the profile the window shows.
+                    if context.profile_id == Some(page.profile_id) {
+                        rows.extend(new_project_row(&self.filter, &rows));
+                    }
+                    rows
+                }),
                 closest: Some(0),
             },
         }

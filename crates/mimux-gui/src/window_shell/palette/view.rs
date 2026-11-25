@@ -11,7 +11,7 @@ use super::{
     profile_pages::{ProjectsEditor, profile_name},
     session_rows::kill_confirmation,
 };
-use crate::window_shell::tabs::NativeTabId;
+use crate::window_shell::{catalog_editor::CatalogEditorTarget, tabs::NativeTabId};
 
 /// Text with the characters that matched the search marked.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -85,6 +85,8 @@ pub enum RowIcon {
     Settings,
     Appearance,
     Host,
+    /// Creates a profile or project.
+    Create,
 }
 
 /// Identifies a row across updates, so the selection follows it.
@@ -98,6 +100,8 @@ pub enum RowKey {
     Appearance,
     Hosts,
     Host(RemoteHost),
+    NewProject,
+    NewProfile,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -120,6 +124,8 @@ pub(super) enum RowAction {
     RetryHost,
     /// The tab behind the palette takes no files, for this reason.
     UploadRefused(String),
+    /// Opens the card that creates a profile or project.
+    Create(CatalogEditorTarget),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -144,6 +150,21 @@ pub struct PaletteRow {
     pub(super) killable: bool,
     /// The sessions a host offer can move between, in catalog order.
     pub(super) offer_hosts: Vec<HostSession>,
+}
+
+impl PaletteRow {
+    /// The profile or project the row names, which its card edits.
+    #[must_use]
+    pub fn edit_target(&self) -> Option<CatalogEditorTarget> {
+        match &self.key {
+            RowKey::Profile(id) => Some(CatalogEditorTarget::Profile(*id)),
+            RowKey::Project(id) if self.icon != RowIcon::MissingProject => {
+                Some(CatalogEditorTarget::Project(id.clone()))
+            }
+            RowKey::Session(_) => self.project.clone().map(CatalogEditorTarget::Project),
+            _ => None,
+        }
+    }
 }
 
 /// The inline confirmation that replaces the row of a session about to be killed.
@@ -304,7 +325,8 @@ impl Palette {
             ],
             Page::Profiles => vec![
                 hint("Enter", "use profile"),
-                hint("→", "edit projects"),
+                hint("F2", "edit profile"),
+                hint("→", "its projects"),
                 hint("Tab", "sessions"),
                 hint("Esc", "back"),
             ],
@@ -318,6 +340,7 @@ impl Palette {
                     },
                 ),
                 hint("Shift ↑ ↓", "reorder"),
+                hint("F2", "edit project"),
                 hint("Ctrl S", "save"),
                 hint("Esc", "back"),
             ],
@@ -334,6 +357,7 @@ fn session_row_hints(row: &PaletteRow) -> Vec<FooterHint> {
         row.killable
             .then(|| ("Ctrl Del", "kill session".to_owned())),
         row.tab.is_some().then(|| ("Del", "close tab".to_owned())),
+        row.edit_target().map(|_| ("F2", "edit project".to_owned())),
     ]
     .into_iter()
     .flatten()

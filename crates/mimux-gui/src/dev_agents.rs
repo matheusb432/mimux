@@ -56,7 +56,9 @@ use crate::{
     dev_glass_light::{self, GlassLightPreset},
     dev_scene::{self, SceneExit},
     glass_look,
-    invocation::{DevAgentsArguments, DevAgentsScene, DevFrameBudgetArguments},
+    invocation::{
+        DevAgentsArguments, DevAgentsScene, DevCatalogEditorState, DevFrameBudgetArguments,
+    },
     motion,
     overlay_layer::OverlayLayer,
     side_panel_view::SlotPanel,
@@ -157,7 +159,12 @@ pub(crate) fn run(arguments: &DevAgentsArguments) -> anyhow::Result<ExitCode> {
             column_width: arguments.width.unsigned_abs(),
             output: arguments.output.clone(),
             drag_log: arguments.drag_log.clone(),
-            panel: scene_panel(arguments.scene),
+            panel: scene_panel(arguments.scene, arguments.catalog_editor),
+            size: if matches!(arguments.scene, DevAgentsScene::PanelCatalogEditor) {
+                arguments.catalog_editor.window_size()
+            } else {
+                glass::WINDOW_SIZE_PX
+            },
             stylesheet: arguments.stylesheet.clone(),
             tab_glow: arguments.tab_glow.map_or(
                 crate::tab_row::TabGlowLook::WINDOW,
@@ -237,7 +244,10 @@ const fn inbox_scene(scene: DevAgentsScene) -> Option<inbox::InboxScene> {
 }
 
 /// The window's panel `scene` opens, in the window's chrome.
-const fn scene_panel(scene: DevAgentsScene) -> Option<glass::ScenePanel> {
+const fn scene_panel(
+    scene: DevAgentsScene,
+    state: DevCatalogEditorState,
+) -> Option<glass::ScenePanel> {
     match scene {
         DevAgentsScene::PanelChrome => Some(glass::ScenePanel::Chrome),
         DevAgentsScene::PanelUsage => Some(glass::ScenePanel::Usage),
@@ -247,6 +257,9 @@ const fn scene_panel(scene: DevAgentsScene) -> Option<glass::ScenePanel> {
         DevAgentsScene::PanelAppearance => Some(glass::ScenePanel::Appearance),
         DevAgentsScene::PanelShaders => Some(glass::ScenePanel::Shaders),
         DevAgentsScene::PanelPalette => Some(glass::ScenePanel::Card(glass::CardKind::Palette)),
+        DevAgentsScene::PanelCatalogEditor => Some(glass::ScenePanel::Card(
+            glass::CardKind::CatalogEditor(state),
+        )),
         DevAgentsScene::PanelPaletteProfiles => {
             Some(glass::ScenePanel::Card(glass::CardKind::PaletteProfiles))
         }
@@ -276,6 +289,7 @@ const fn glass_shader(scene: DevAgentsScene) -> Option<bool> {
         | DevAgentsScene::PanelShaders
         | DevAgentsScene::PanelPalette
         | DevAgentsScene::PanelPaletteProfiles
+        | DevAgentsScene::PanelCatalogEditor
         | DevAgentsScene::PanelTaskPicker
         | DevAgentsScene::PanelScratch
         | DevAgentsScene::PanelTabGlow => Some(true),
@@ -1007,6 +1021,7 @@ const fn usage_windows(scene: DevAgentsScene) -> SidebarUsageWindows {
         | DevAgentsScene::PanelShaders
         | DevAgentsScene::PanelPalette
         | DevAgentsScene::PanelPaletteProfiles
+        | DevAgentsScene::PanelCatalogEditor
         | DevAgentsScene::PanelTaskPicker
         | DevAgentsScene::PanelScratch
         | DevAgentsScene::PanelTabGlow
@@ -1051,6 +1066,7 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
         | DevAgentsScene::PanelShaders
         | DevAgentsScene::PanelPalette
         | DevAgentsScene::PanelPaletteProfiles
+        | DevAgentsScene::PanelCatalogEditor
         | DevAgentsScene::PanelTaskPicker
         | DevAgentsScene::PanelScratch
         | DevAgentsScene::PanelTabGlow
@@ -1081,23 +1097,7 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
             ..triage
         },
         DevAgentsScene::ClosedSearch => closed_search_scene(triage)?,
-        DevAgentsScene::Stale => {
-            let (stale_working, stale_review) = stale_rows()?;
-            AgentsPanelView {
-                needing_owner: Vec::new(),
-                to_review: stale_review,
-                working: calm_working()?
-                    .into_iter()
-                    .take(1)
-                    .chain(stale_working)
-                    .collect(),
-                unreachable: vec![(
-                    RemoteHost::try_new("gus".to_owned())?,
-                    "Reconnecting…".to_owned(),
-                )],
-                ..triage
-            }
-        }
+        DevAgentsScene::Stale => stale_scene(triage)?,
         DevAgentsScene::GlassLong => AgentsPanelView {
             working: long_working()?,
             ..calm
@@ -1124,6 +1124,25 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
             usage: triage.usage,
             ..AgentsPanelView::default()
         },
+    })
+}
+
+/// Threads of a host that does not answer, whose rows are stale.
+fn stale_scene(triage: AgentsPanelView) -> anyhow::Result<AgentsPanelView> {
+    let (stale_working, stale_review) = stale_rows()?;
+    Ok(AgentsPanelView {
+        needing_owner: Vec::new(),
+        to_review: stale_review,
+        working: calm_working()?
+            .into_iter()
+            .take(1)
+            .chain(stale_working)
+            .collect(),
+        unreachable: vec![(
+            RemoteHost::try_new("gus".to_owned())?,
+            "Reconnecting…".to_owned(),
+        )],
+        ..triage
     })
 }
 

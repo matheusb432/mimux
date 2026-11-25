@@ -54,7 +54,7 @@ pub use self::{
         TaskPickerTaskPreview, TaskPickerTaskRow, TaskPickerView,
     },
 };
-use super::{ShellEvent, WindowShell, palette::Notice};
+use super::{ShellEvent, WindowShell, catalog_editor::Leave, palette::Notice};
 
 /// Bounds what the search field holds: room for a new task's title with a body many times the
 /// usual one in pwf's shorthand. At four bytes a character at most, it stays within the bytes
@@ -872,7 +872,7 @@ impl WindowShell {
         if self.closing || !self.capabilities.task_picker {
             return false;
         }
-        if !self.task_picker.is_shown() {
+        if !self.task_picker.is_shown() && !self.leave_catalog_editor(Leave::TaskPicker) {
             if self.palette_shown() && self.picker_closable() {
                 self.dismiss_picker();
             }

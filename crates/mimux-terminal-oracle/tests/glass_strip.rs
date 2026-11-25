@@ -143,13 +143,13 @@ impl<'gl> Scene<'gl> {
     fn draw_glass(&mut self, strip: Option<GlassStrip>, pane: Option<GlassPane>) -> RgbaImage {
         let mut panes = [None; GLASS_PANES_MAX];
         panes[0] = pane;
-        self.draw_panes(strip, panes)
+        self.draw_panes(strip, &panes)
     }
 
     fn draw_panes(
         &mut self,
         strip: Option<GlassStrip>,
-        panes: [Option<GlassPane>; GLASS_PANES_MAX],
+        panes: &[Option<GlassPane>; GLASS_PANES_MAX],
     ) -> RgbaImage {
         self.render(strip, panes);
         read_image(&self.target, self.gl).expect("the frame reads back")
@@ -217,7 +217,7 @@ impl<'gl> Scene<'gl> {
     pub(super) fn render(
         &mut self,
         strip: Option<GlassStrip>,
-        panes: [Option<GlassPane>; GLASS_PANES_MAX],
+        panes: &[Option<GlassPane>; GLASS_PANES_MAX],
     ) {
         self.renderer
             .draw(
@@ -228,7 +228,7 @@ impl<'gl> Scene<'gl> {
                     settings: self.builder.settings(),
                     surface: self.surface,
                     glass: strip,
-                    glass_panes: panes,
+                    glass_panes: *panes,
                     shader_clock: ShaderClock::Advance,
                 },
             )
@@ -691,7 +691,7 @@ fn panes_in_one_frame_each_blur_their_own_area_from_any_index() {
     let mut panes = [None; GLASS_PANES_MAX];
     panes[0] = Some(first);
     panes[GLASS_PANES_MAX - 1] = Some(last);
-    let both = scene.draw_panes(None, panes);
+    let both = scene.draw_panes(None, &panes);
     assert_eq!(
         pixels_within(&both, PANE),
         pixels_within(&first_alone, PANE),
@@ -708,7 +708,7 @@ fn panes_in_one_frame_each_blur_their_own_area_from_any_index() {
         "the panes blurred beyond themselves"
     );
     assert_eq!(
-        scene.draw_panes(None, panes),
+        scene.draw_panes(None, &panes),
         both,
         "a second frame with both panes drew otherwise"
     );
@@ -771,7 +771,7 @@ fn a_larger_framebuffer_keeps_its_pixels_beyond_the_surface() {
         let strip = Some(strip(STRIP_WIDTH, 1.0));
         let mut panes = [None; GLASS_PANES_MAX];
         panes[0] = Some(pane(PANE, PANE_CORNER_RADIUS, 1.0));
-        let fitted = scene.draw_panes(strip, panes);
+        let fitted = scene.draw_panes(strip, &panes);
         let SurfaceGeometry { width, height, .. } = scene.surface;
         let larger = OffscreenTarget::new(gl, width + MARGIN, height + MARGIN).unwrap();
         larger.bind(gl);
@@ -781,7 +781,7 @@ fn a_larger_framebuffer_keeps_its_pixels_beyond_the_surface() {
             gl.clear(glow::COLOR_BUFFER_BIT);
         }
         let blank = read_image(&larger, gl).unwrap();
-        scene.render(strip, panes);
+        scene.render(strip, &panes);
         let drawn = read_image(&larger, gl).unwrap();
         // GL counts rows from the bottom, so the surface covers the image's bottom left.
         let in_surface = |x: u32, y: u32| x < width && y >= MARGIN;

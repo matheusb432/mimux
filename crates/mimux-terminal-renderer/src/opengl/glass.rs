@@ -31,7 +31,7 @@ use super::{
 };
 
 /// How many panes a frame blurs beside its strip.
-pub const GLASS_PANES_MAX: usize = 5;
+pub const GLASS_PANES_MAX: usize = 6;
 /// The copies are this many times smaller than the pane on each axis.
 const QUARTER: f32 = 4.0;
 /// The copy's two halvings average 4 × 4 blocks, whose variance on each axis is (4² − 1) / 12
@@ -542,7 +542,7 @@ impl GlassPasses {
     pub(super) unsafe fn draw<P: DrawProbe + ?Sized>(
         &mut self,
         gl: &glow::Context,
-        (strip, panes): (Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
+        (strip, panes): &(Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
         source: GlassSource,
         picture: Picture,
         full_screen_vertices: glow::VertexArray,
@@ -551,7 +551,7 @@ impl GlassPasses {
         let strip = strip.map(|strip| strip.pane(picture.height));
         let mut blurred = [None; 1 + GLASS_PANES_MAX];
         for ((slot, pane), blur) in std::iter::once(strip)
-            .chain(panes)
+            .chain(panes.iter().copied())
             .enumerate()
             .zip(&mut blurred)
         {

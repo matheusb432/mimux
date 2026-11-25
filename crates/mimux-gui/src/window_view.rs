@@ -13,6 +13,7 @@ use mimux_gui::{
             AgentResumePromptView, AgentsPanelView, BranchesView, current_agent_time,
             inbox::{InboxStripView, InboxView},
         },
+        catalog_editor::CatalogEditorView,
         host_monogram::HostMonograms,
         lost_server::LostServerView,
         palette::PaletteView,
@@ -74,6 +75,8 @@ pub(crate) struct WindowView {
     pub(crate) palette: Option<PaletteView>,
     /// Shown over the stage, the palette included, which dims while a terminal shows behind it.
     pub(crate) task_picker: Option<TaskPickerView>,
+    /// The card that edits profiles and projects, shown over the stage as the task picker is.
+    pub(crate) catalog_editor: Option<CatalogEditorView>,
     /// Shown over the terminal while files hover over it.
     pub(crate) drop_card: Option<DropCardView>,
     /// Shown at the tab row's end while a batch uploads and once it finished.
@@ -198,6 +201,7 @@ impl WindowView {
             profile_id: status.profile_id,
             palette: shell.palette_view(),
             task_picker: shell.task_picker_view(),
+            catalog_editor: shell.catalog_editor_view(),
             drop_card: shell.drop_card(),
             upload_status: shell.upload_status().cloned(),
             lost_server,

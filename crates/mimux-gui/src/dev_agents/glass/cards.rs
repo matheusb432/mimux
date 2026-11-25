@@ -1,7 +1,8 @@
-//! The card scenes of `mimux-gui dev-agents`: the session palette or the task picker over the
-//! glass scenes' terminal in the session window's chrome, with the Agents column closed, so the
-//! terminal alone lies beneath the card. The terminal blurs beneath the card as the session
-//! window's does, and the card draws its tint for glass there; without a shader it stays opaque.
+//! The card scenes of `mimux-gui dev-agents`: the session palette, the task picker, or the catalog
+//! editor over the glass scenes' terminal in the session window's chrome, with the Agents column
+//! closed, so the terminal alone lies beneath the card. The terminal blurs beneath the card as the
+//! session window's does, and the card draws its tint for glass there; without a shader it stays
+//! opaque.
 
 use std::rc::{Rc, Weak};
 
@@ -18,9 +19,13 @@ use mimux_models::{
     terminal_catalog::{TerminalCatalog, TerminalCatalogSession},
 };
 
+use super::catalog_editor;
 use crate::{
+    catalog_editor_view::{CatalogEditorHandlers, CatalogEditorOverlay},
+    dev_tab_menu::INVENTED_HOST,
     dev_task_picker, glass_look,
-    invocation::DevTaskPickerScene,
+    invocation::{DevCatalogEditorState, DevTaskPickerScene},
+    overlay_layer::OverlayLayer,
     session_palette::SessionPalette,
     stage_card_glass::{CardBackdrop, StageCardGlass},
     task_picker_view::TaskPickerOverlay,
@@ -34,29 +39,46 @@ pub(in crate::dev_agents) enum CardKind {
     /// The palette on its Profiles page.
     PaletteProfiles,
     TaskPicker,
+    /// The card that edits profiles and projects, in one of its states.
+    CatalogEditor(DevCatalogEditorState),
 }
 
 /// A card over the stage with what it shows once opened.
 pub(super) enum SceneCard {
     Palette(Rc<SessionPalette>, Box<PaletteView>),
     TaskPicker(Rc<TaskPickerOverlay>, Box<TaskPickerView>),
+    CatalogEditor(Rc<CatalogEditorOverlay>, Box<catalog_editor::SceneEditor>),
 }
 
 impl SceneCard {
     /// The closed card of `kind` over `stage`, the terminal `surface` blurring beneath it.
     pub(super) fn new(
         kind: CardKind,
-        stage: &gtk4::Overlay,
+        (stage, layer): (&gtk4::Overlay, &OverlayLayer),
         surface: &Rc<TerminalSurface<()>>,
     ) -> anyhow::Result<Self> {
         let card = match kind {
             CardKind::Palette | CardKind::PaletteProfiles => {
-                let palette = SessionPalette::new(Rc::new(|_| {}));
+                let palette = SessionPalette::new(Rc::new(|_| {}), INVENTED_HOST.to_owned());
                 stage.add_overlay(palette.widget());
                 palette
                     .glass()
                     .follow_backdrop(stage, glass_follower(surface));
                 Self::Palette(palette, Box::new(palette_view(kind)?))
+            }
+            CardKind::CatalogEditor(shown) => {
+                let editor = CatalogEditorOverlay::new(
+                    layer,
+                    CatalogEditorHandlers {
+                        command: Rc::new(|_| {}),
+                        choose_folder: Rc::new(|| {}),
+                    },
+                );
+                stage.add_overlay(editor.widget());
+                editor
+                    .glass()
+                    .follow_backdrop(stage, glass_follower(surface));
+                Self::CatalogEditor(editor, Box::new(catalog_editor::editor(shown)?))
             }
             CardKind::TaskPicker => {
                 let picker = TaskPickerOverlay::new(Rc::new(|_| {}));
@@ -80,6 +102,10 @@ impl SceneCard {
             Self::TaskPicker(picker, view) => {
                 picker.show(Some(view), true);
             }
+            Self::CatalogEditor(overlay, editor) => {
+                overlay.show(Some(&editor.view), true);
+                overlay.search(editor.searched);
+            }
         }
     }
 
@@ -91,6 +117,9 @@ impl SceneCard {
             }
             Self::TaskPicker(picker, _) => {
                 picker.show(None, true);
+            }
+            Self::CatalogEditor(overlay, _) => {
+                overlay.show(None, true);
             }
         }
     }
@@ -158,7 +187,7 @@ fn palette_view(kind: CardKind) -> anyhow::Result<PaletteView> {
     })
 }
 
-fn invented_profiles() -> anyhow::Result<Vec<Profile>> {
+pub(super) fn invented_profiles() -> anyhow::Result<Vec<Profile>> {
     [
         (1, "Work", "compass", "#628ee8"),
         (2, "Writing", "feather", "#e6a23c"),

@@ -9,9 +9,14 @@ use mimux_models::{
 use super::{
     Highlighted, Notice, Page, Palette, PaletteContext, PaletteEffect, PalettePage,
     PaletteRequestKind, PaletteRow, PaletteSection, ProfileProjects, ProfileProjectsUpdate,
-    RowAction, RowIcon, RowKey, requests::PendingKind,
+    RowAction, RowIcon, RowKey,
+    requests::PendingKind,
+    session_rows::{command_row, command_title},
 };
-use crate::window_shell::profile_selector::count_label;
+use crate::window_shell::{catalog_editor::CatalogEditorTarget, profile_selector::count_label};
+
+pub(super) const NEW_PROFILE_TITLE: &str = "New profile…";
+pub(super) const NEW_PROJECT_TITLE: &str = "New project…";
 
 pub(super) struct ProjectsPage {
     pub profile_id: ProfileId,
@@ -177,6 +182,31 @@ pub(super) fn profile_rows(context: &PaletteContext<'_>, filter: &str) -> Vec<Pa
         .collect()
 }
 
+/// The row that creates a profile, which follows `listed` as the Settings row follows sessions.
+pub(super) fn new_profile_row(filter: &str, listed: &[PaletteRow]) -> Option<PaletteRow> {
+    Some(command_row(
+        RowKey::NewProfile,
+        RowIcon::Create,
+        command_title(NEW_PROFILE_TITLE, filter, listed)?,
+        "Groups the projects you use together",
+        "Create",
+        RowAction::Create(CatalogEditorTarget::NewProfile),
+    ))
+}
+
+/// The row that creates a project in the profile the window shows, which follows `listed` as the
+/// Settings row follows sessions.
+pub(super) fn new_project_row(filter: &str, listed: &[PaletteRow]) -> Option<PaletteRow> {
+    Some(command_row(
+        RowKey::NewProject,
+        RowIcon::Create,
+        command_title(NEW_PROJECT_TITLE, filter, listed)?,
+        "Adds a folder to this profile",
+        "Create",
+        RowAction::Create(CatalogEditorTarget::NewProject),
+    ))
+}
+
 pub(super) fn profile_name(context: &PaletteContext<'_>, profile_id: ProfileId) -> Option<String> {
     context
         .catalog?
@@ -195,6 +225,32 @@ impl Palette {
             return None;
         };
         self.show_page(PalettePage::Projects(profile_id))
+    }
+
+    /// Opens the card for the selected row's profile or project.
+    pub(super) fn edit_row(&mut self, rows: &[PaletteRow]) -> Option<PaletteEffect> {
+        let target = self
+            .selected_index(rows)
+            .and_then(|index| rows.get(index))?
+            .edit_target()?;
+        self.edit_catalog(target)
+    }
+
+    /// Opens the card for `target` in the palette's place, unless project changes wait to be
+    /// saved.
+    pub(super) fn edit_catalog(&mut self, target: CatalogEditorTarget) -> Option<PaletteEffect> {
+        (!self.refuse_unsaved_projects()).then_some(PaletteEffect::EditCatalog(target))
+    }
+
+    /// Whether the project editor holds unsaved changes, which the notice then asks to settle.
+    pub(in crate::window_shell) fn refuse_unsaved_projects(&mut self) -> bool {
+        let unsaved = self.editor_mut().is_some_and(|editor| editor.dirty());
+        if unsaved {
+            self.notice = Some(Notice::Hint(
+                "Save the project changes with Ctrl+S, or press Esc to discard them.".to_owned(),
+            ));
+        }
+        unsaved
     }
 
     fn editor_mut(&mut self) -> Option<&mut ProjectsEditor> {

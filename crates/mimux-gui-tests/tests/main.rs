@@ -8,6 +8,7 @@ mod appearance;
 mod appearance_traffic;
 mod ask;
 mod catalog_changes;
+mod catalog_editor;
 mod desktop;
 mod file_preview;
 mod frame_rig;

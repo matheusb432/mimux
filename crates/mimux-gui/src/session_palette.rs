@@ -88,7 +88,8 @@ struct ShownConfirmation {
 }
 
 impl SessionPalette {
-    pub(crate) fn new(handler: PaletteHandler) -> Rc<Self> {
+    /// A closed palette that names this machine `local_host`.
+    pub(crate) fn new(handler: PaletteHandler, local_host: String) -> Rc<Self> {
         let search = gtk4::Text::builder()
             .hexpand(true)
             .css_classes(["palette-search"])
@@ -140,7 +141,7 @@ impl SessionPalette {
             empty,
             footer,
             handler,
-            local_host: glib::host_name().to_string(),
+            local_host,
             shown: RefCell::new(None),
             monograms: RefCell::default(),
             confirmation: RefCell::new(None),
@@ -380,13 +381,17 @@ impl SessionPalette {
                 }
             }
             PaletteSection::Profiles => {
+                widget.append(&self.edit_button(index, "Edit the profile"));
                 widget.append(&self.row_button(
-                    "document-edit-symbolic",
+                    "view-list-symbolic",
                     "Edit the profile's projects",
                     vec![PaletteCommand::Select(index), PaletteCommand::EditProjects],
                 ));
             }
             PaletteSection::Members => {
+                if row.edit_target().is_some() {
+                    widget.append(&self.edit_button(index, "Edit the project"));
+                }
                 for (icon, tooltip, toward_start) in [
                     ("go-up-symbolic", "Move up", true),
                     ("go-down-symbolic", "Move down", false),
@@ -401,10 +406,10 @@ impl SessionPalette {
                     ));
                 }
             }
-            PaletteSection::Sessions
-            | PaletteSection::StartNew
-            | PaletteSection::Commands
-            | PaletteSection::Available => {}
+            PaletteSection::StartNew | PaletteSection::Available => {
+                widget.append(&self.edit_button(index, "Edit the project"));
+            }
+            PaletteSection::Sessions | PaletteSection::Commands => {}
         }
         let click = gtk4::GestureClick::new();
         click.connect_released(glib::clone!(
@@ -599,6 +604,15 @@ impl SessionPalette {
         widget
     }
 
+    /// Opens the card that edits the row's profile or project.
+    fn edit_button(self: &Rc<Self>, index: usize, tooltip: &str) -> gtk4::Button {
+        self.row_button(
+            "document-edit-symbolic",
+            tooltip,
+            vec![PaletteCommand::Select(index), PaletteCommand::EditRow],
+        )
+    }
+
     fn row_button(
         self: &Rc<Self>,
         icon: &str,
@@ -643,6 +657,7 @@ fn row_icon(row: &PaletteRow) -> gtk4::Box {
         RowIcon::Settings => named_icon("emblem-system-symbolic"),
         RowIcon::Appearance => named_icon("applications-graphics-symbolic"),
         RowIcon::Host => named_icon("network-server-symbolic"),
+        RowIcon::Create => named_icon("list-add-symbolic"),
     });
     set_class(&tile, "new", row.section == PaletteSection::StartNew);
     tile

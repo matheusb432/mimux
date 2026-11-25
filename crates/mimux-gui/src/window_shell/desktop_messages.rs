@@ -20,6 +20,7 @@ use tokio::sync::oneshot;
 
 use super::{
     agents::{AgentReply, AgentRequest},
+    catalog_editor::{CatalogEditorReply, CatalogEditorRequest},
     palette::{PaletteReply, PaletteRequest},
     profile_selector::ProfileSummaries,
     tabs::UpdateTabsError,
@@ -73,6 +74,9 @@ pub enum ShellCommand {
     Status(DesktopStatus),
     /// The selected profile's terminal choices, which the palette lists.
     Catalog(TerminalCatalog),
+    /// The desktop read its catalog again after the server named a change of profiles or projects,
+    /// also one the catalog leaves out.
+    CatalogRead,
     /// The desktop finished a palette request.
     Palette(PaletteReply),
     /// The sessions outside every project running on this machine and configured hosts, which a
@@ -103,6 +107,8 @@ pub enum ShellCommand {
     MoveFailed(String),
     /// The desktop read tasks or finished a dispatch for the task picker.
     TaskPicker(TaskPickerReply),
+    /// The desktop answered a request of the card that edits profiles and projects.
+    CatalogEditor(CatalogEditorReply),
     /// What the task picker remembered at a previous launch, which the desktop read as it
     /// started.
     RestoreTaskPicker(TaskPickerState),
@@ -177,6 +183,9 @@ pub enum ShellEvent {
     /// The task picker asks the desktop; a [`ShellCommand::TaskPicker`] answers each fetch and
     /// dispatch.
     TaskPicker(TaskPickerRequest),
+    /// The card that edits profiles and projects asks the desktop; a
+    /// [`ShellCommand::CatalogEditor`] answers each request, in order.
+    CatalogEditor(CatalogEditorRequest),
     /// The session the window shows, which the server counts as viewed.
     Viewed(Option<HostSession>),
     /// The user summoned the Ask window from the window in focus, which showed this tab, or from

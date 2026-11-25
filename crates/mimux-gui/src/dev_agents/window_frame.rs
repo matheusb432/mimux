@@ -103,6 +103,7 @@ fn window_view(
         lost_server: None,
         palette: None,
         task_picker: None,
+        catalog_editor: None,
         drop_card: None,
         upload_status: None,
         host_monograms: HostMonograms::default(),

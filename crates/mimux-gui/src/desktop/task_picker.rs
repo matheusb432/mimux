@@ -397,7 +397,7 @@ fn tracker_reason_failure(reason: Option<ErrorReason>, message: &str) -> Option<
 }
 
 /// Why a request failed: the server's own message, or that it is outdated or did not answer.
-fn server_failure(error: &RpcError) -> String {
+pub(super) fn server_failure(error: &RpcError) -> String {
     server_code_failure(error.code(), error.reason()).map_or_else(
         || {
             if error.message().is_empty() {

@@ -8,7 +8,7 @@ It opens on the session palette and shows the first saved tab once the tabs are 
 The window remembers its profile; its first launch uses the server's active profile.
 Edits of profiles and projects from any client or box, such as a new name, icon, or color, a creation, or a deletion, show within a moment, in the quake too, as [its catalog follower](../../crates/mimux-gui/src/desktop/catalog_refresh.rs) reads the catalog again; a window whose profile was deleted moves to the server's active profile, else to the first.
 The header's profile selector button shows the profile's icon in its color, and the selector lists each profile with its icon, its projects' colors, and its project and open tab counts, and marks the profile in use with a check and In use.
-Up and Down choose a profile, Enter or a click uses it, as `--profile` does, and Esc closes the selector; Edit projects… opens the palette's project editor.
+Up and Down choose a profile, Enter or a click uses it, as `--profile` does, and Esc closes the selector; Edit projects… opens the palette's project editor, and Edit profile… and New profile… the [card](catalog-editor.md#catalog-editor) that edits the profile in use or creates one.
 The selector counts the open tabs of the other profiles each time it opens, so their counts appear a moment later; [its rows](../../crates/mimux-gui/src/window_shell/profile_selector.rs) own what it lists.
 The terminal keeps the keyboard after the profile selector closes and after a tab's close button.
 Sessions in both profiles keep their tabs and terminals; only sessions entering or leaving the profile open or close tabs.
@@ -50,6 +50,7 @@ Right-click a tab for its menu, headed by its session's name and its program's t
 
 - Reopen or Retry now, while the tab's card offers it.
 - New session in the tab's project, which starts the project's lowest numbered session that neither runs nor has a tab on the tab's machine, as the palette's Start new does, and shows it in a new tab right after the clicked one; it says why it waits while the tab's host is offline or has not answered yet.
+- Edit project…, which opens [the card](catalog-editor.md#catalog-editor) that edits the tab's project.
 - Close tab, as its close button does.
 - Kill session, while the session runs: the first click turns it into a red Kill ‹session›?, and the second ends the session on its machine, as the palette's kill does; Esc or a click outside keeps it. It waits while the tab's host is offline.
 - One section per agent thread in the session, under its title and maker's mark: Show in Agents panel opens the panel at its row, which lights for a moment, unfolding the Closed list when the row sits there; and Pin to top or Unpin pins the session as the row's menu does.

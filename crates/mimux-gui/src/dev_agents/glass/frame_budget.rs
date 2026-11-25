@@ -170,6 +170,7 @@ pub(in crate::dev_agents) fn run(
         output: measure.output.clone(),
         drag_log: None,
         panel: Some(ScenePanel::Card(CardKind::Palette)),
+        size: super::WINDOW_SIZE_PX,
         stylesheet: None,
         tab_glow: TabGlowLook::WINDOW,
     };

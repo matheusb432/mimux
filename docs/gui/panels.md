@@ -2,7 +2,7 @@
 
 ## Panels
 
-Menus, lists, and details open as panels inside their window, on one overlay layer over the whole window, rather than as separate popup surfaces: the profile selector, a tab's and an Agents row's menus, a question's options, the usage details, an agent's task, the [Appearance panel's](configuration.md#appearance-panel) Animation and Shader rate choices, and the menu of text.
+Menus, lists, and details open as panels inside their window, on one overlay layer over the whole window, rather than as separate popup surfaces: the profile selector, a tab's and an Agents row's menus, a question's options, the usage details, an agent's task, the [Appearance panel's](configuration.md#appearance-panel) Animation and Shader rate choices, the [catalog editor's](catalog-editor.md#catalog-editor) choices, and the menu of text.
 A panel takes no grab, so screenshots and the rest of the window keep working while it shows; one panel shows at a time, and opening another closes it.
 A choice list opens below its button, marks the chosen choice and starts the keyboard there, and closes once a choice is made.
 Right-clicking a text field or selectable text while no panel shows, or pressing the Menu key or Shift+F10 there, opens its menu with Cut, Copy, Paste, Delete, and Select all, or Copy and Select all for text that cannot be edited, in place of GTK's own menu; within a panel or the paste confirmation's preview it opens none, and Ctrl+C copies a selection.
@@ -22,7 +22,7 @@ A panel that lies over the terminal alone, while the terminal runs [custom shade
 
 ## Glass light
 
-The glass family, the session window's top bar, the Agents sidebar, the panels, the session palette, and the task picker, catches light: a bright hairline along its top edge, a sheen fading down from it, and a lit edge where it meets the terminal, the top bar's bottom edge and the sidebar's edge toward the terminal, while a panel's and a card's border takes the edge's light.
+The glass family, the session window's top bar, the Agents sidebar, the panels, the session palette, the task picker, and the catalog editor, catches light: a bright hairline along its top edge, a sheen fading down from it, and a lit edge where it meets the terminal, the top bar's bottom edge and the sidebar's edge toward the terminal, while a panel's and a card's border takes the edge's light.
 A faint, still frost grain lies inside the glass, over its tint and under its content, so the glass reads as a material over dark or flat pictures.
 Light and grain keep the glass's smoked darkness and show the same whether or not the terminal runs custom shaders.
 The header's window controls and its own buttons, the Agents, profile selector, new tab, command palette, and Branches buttons, are flat icons on the glass: a soft fill with the tabs' rounded corners shows under the pointer, deepens while pressed and while the Agents sidebar or the Branches panel is open, and turns coral on close.

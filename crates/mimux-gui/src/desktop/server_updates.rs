@@ -315,15 +315,17 @@ async fn follow_streams(
                 send_frame(&mut activity, subscribe_frame(&mut interests.activity)).await?;
                 continue;
             }
-            Some(message) = profile_tabs_message(tabs.as_mut()) => {
-                let Some(response) = message? else {
-                    // As the server does once the profile was deleted, which reading the catalog
-                    // finds out.
+            Some(message) = profile_tabs_message(tabs.as_mut()) => match message {
+                Ok(Some(response)) => saved_tabs(selected, response)?,
+                // The server resets the stream of a deleted profile, also at each reconnect, so
+                // reading the catalog must not wait for its changes stream to say so.
+                ended => {
                     let _ = updates.send(ServerUpdate::CatalogChanged).await;
-                    anyhow::bail!("the saved tab stream closed");
-                };
-                saved_tabs(selected, response)?
-            }
+                    return Err(ended.err().unwrap_or_else(|| {
+                        anyhow::anyhow!("the saved tab stream closed")
+                    }));
+                }
+            },
             frame = activity.next() => {
                 let frame = frame.context("the activity stream closed")??;
                 followed_activity = decode_following(&followed_activity, &frame)?;

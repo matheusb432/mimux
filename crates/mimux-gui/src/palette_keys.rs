@@ -45,6 +45,7 @@ pub(crate) fn palette_command(
         _ if is_kill(key, modifiers) => PaletteCommand::Kill,
         gdk::Key::Delete if page == PalettePage::Sessions => PaletteCommand::CloseTab,
         gdk::Key::s | gdk::Key::S if control && projects => PaletteCommand::SaveProjects,
+        gdk::Key::F2 => PaletteCommand::EditRow,
         gdk::Key::F5 => PaletteCommand::Refresh,
         _ => return None,
     })
@@ -115,6 +116,12 @@ mod tests {
                 Some(PaletteCommand::SaveProjects),
             ),
             (gdk::Key::s, plain, projects, None),
+            (
+                gdk::Key::F2,
+                plain,
+                PalettePage::Profiles,
+                Some(PaletteCommand::EditRow),
+            ),
             (gdk::Key::BackSpace, plain, sessions, None),
             (
                 gdk::Key::Return,

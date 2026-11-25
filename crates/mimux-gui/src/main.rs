@@ -12,6 +12,7 @@ mod agents_resume_modal;
 mod agents_sidebar;
 #[cfg(target_os = "linux")]
 mod appearance_icon;
+#[cfg(target_os = "linux")]
 mod appearance_panel_widget;
 #[cfg(target_os = "linux")]
 mod application;
@@ -21,6 +22,8 @@ mod ask_header;
 mod backend;
 #[cfg(target_os = "linux")]
 mod branches_panel;
+#[cfg(target_os = "linux")]
+mod catalog_editor_view;
 #[cfg(target_os = "linux")]
 mod choice_button;
 #[cfg(target_os = "linux")]
@@ -98,6 +101,8 @@ mod launch_timing;
 #[cfg(target_os = "linux")]
 mod launcher_entry;
 #[cfg(target_os = "linux")]
+mod look_picker;
+#[cfg(target_os = "linux")]
 mod lost_server_panel;
 #[cfg(target_os = "linux")]
 mod motion;
@@ -111,7 +116,6 @@ mod overlay_layer;
 mod palette_keys;
 #[cfg(target_os = "linux")]
 mod profile_selector;
-#[cfg(target_os = "linux")]
 #[cfg(target_os = "linux")]
 mod quake_keys;
 #[cfg(target_os = "linux")]

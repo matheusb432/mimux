@@ -9,6 +9,7 @@ Each page below describes one area of its behavior; open the one a task touches.
 | Commands, connecting to the server, OpenGL setup, logs, remembered state files, and launcher entries | [Launch](gui/launch.md) |
 | Profiles, the tab row, tab marks, dragging and moving tabs, the tab menu, and closing tabs and the window | [Sessions, profiles, and tabs](gui/tabs.md) |
 | The session palette: switching, attaching, starting, and killing sessions, hosts, and editing a profile's projects | [Session palette](gui/palette.md) |
+| The card that edits, creates, and deletes profiles and projects, and chooses their icons and colors | [Catalog editor](gui/catalog-editor.md) |
 | The task picker that starts `pwf session` on tasks and adds tasks | [Task picker](gui/task-picker.md) |
 | Keyboard, mouse, selection, clipboard, keybindings, clickable paths, and dropped or picked files | [Input](gui/input.md) |
 | The Agents sidebar, its rows and answers, and Claude and Codex usage | [Agents panel](gui/agents.md) |

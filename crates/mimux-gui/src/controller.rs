@@ -216,6 +216,13 @@ impl ServerConnection {
         self.message = format!("{error:#}");
     }
 
+    /// Clears the failure `message` once what failed worked; a later one stays.
+    pub(crate) fn withdraw(&mut self, message: &str) {
+        if self.connected() && self.message == message {
+            self.message.clear();
+        }
+    }
+
     /// Clears the last request's failure when `event` is a request whose outcome replaces it;
     /// while the task reconnects, the message says so instead.
     pub(crate) fn clear_failure_for(&mut self, event: &ShellEvent) {
@@ -261,7 +268,8 @@ const fn replaces_failure(event: &ShellEvent) -> bool {
         | ShellEvent::SummarizeProfiles
         | ShellEvent::Agent(_)
         | ShellEvent::MoveTabs(_)
-        | ShellEvent::TaskPicker(_) => false,
+        | ShellEvent::TaskPicker(_)
+        | ShellEvent::CatalogEditor(_) => false,
     }
 }
 
@@ -387,5 +395,9 @@ mod tests {
             connection.connected(),
             "a failed request keeps the connection"
         );
+        connection.withdraw("an earlier failure");
+        assert_eq!(connection.message(), "opening a tab: starting quake-1");
+        connection.withdraw("opening a tab: starting quake-1");
+        assert_eq!(connection.message(), "");
     }
 }

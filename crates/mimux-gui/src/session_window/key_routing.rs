@@ -49,6 +49,11 @@ impl SessionWindow {
                 if let Some(routed) = session.task_picker_key(controller, key, keycode, modifiers) {
                     return routed;
                 }
+                if let Some(routed) =
+                    session.catalog_editor_key(controller, key, keycode, modifiers)
+                {
+                    return routed;
+                }
                 if key == gdk::Key::Escape
                     && is_plain(modifiers)
                     && !session.side_panel_has_focus()
@@ -155,6 +160,7 @@ impl SessionWindow {
             open: [
                 (Surface::Resume, self.resume_open()),
                 (Surface::TaskPicker, self.task_picker.is_open()),
+                (Surface::CatalogEditor, self.catalog_editor.is_open()),
                 (Surface::Palette, self.palette.is_open()),
                 (Surface::QuakeList, quake_list_open),
                 (Surface::Inbox, self.inbox_holds_keyboard()),
@@ -168,6 +174,7 @@ impl SessionWindow {
         match keyboard_target(&holders, moment) {
             Some(KeyboardTarget::Terminal) => self.content.focus_terminal(),
             Some(KeyboardTarget::TaskPicker) => self.task_picker.focus(),
+            Some(KeyboardTarget::CatalogEditor) => self.catalog_editor.focus(),
             Some(KeyboardTarget::Palette) => self.palette.focus(),
             Some(KeyboardTarget::QuakeList) => {
                 if let Some(list) = &self.session_list {

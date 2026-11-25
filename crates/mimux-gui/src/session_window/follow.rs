@@ -135,8 +135,12 @@ fn spawn_desktop_watch(
         let Some(session) = session.upgrade() else {
             return;
         };
+        session.shell.borrow_mut().desktop_stopped();
         match outcome {
-            Ok(Ok(())) if session.shell.borrow().is_closing() => return,
+            Ok(Ok(())) if session.shell.borrow().is_closing() => {
+                session.destroy_if_retired();
+                return;
+            }
             Ok(Ok(())) => eprintln!("the desktop stopped while the window was open"),
             Ok(Err(error)) => eprintln!("the desktop failed: {error:#}"),
             Err(error) => eprintln!("the desktop task ended abnormally: {error}"),

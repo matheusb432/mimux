@@ -2,8 +2,9 @@
 //! tab's state by [`tab_menu`].
 //!
 //! Every tab offers Close; a session tab offers Kill while its session runs, and Reopen or Retry
-//! while its card offers one. In the session window, a project's tab also offers a new session of
-//! its project on the tab's host, and one section per agent thread in its session. Kill takes two
+//! while its card offers one, and a project's tab the card that edits its project. In the session
+//! window, a project's tab also offers a new session of its project on the tab's host, and one
+//! section per agent thread in its session. Kill takes two
 //! clicks: the first turns its item into a confirmation, as [`KillStep`] says, and the second
 //! carries the [`TabMenuCommand`] that kills.
 
@@ -16,6 +17,7 @@ use mimux_models::{
 
 use super::{
     WindowCapabilities, WindowShell,
+    catalog_editor::CatalogEditorTarget,
     row::{TabRowEntry, TabRowKey},
     status_card::StatusCardAction,
     tabs::{self, NativeTabId},
@@ -60,6 +62,7 @@ pub enum TabMenuItemKind {
     Reopen,
     Retry,
     NewSession,
+    EditProject,
     Close,
     Kill,
     ShowAgent,
@@ -123,6 +126,8 @@ pub enum TabMenuCommand {
     Kill(HostSession),
     /// Starts this session of the tab's project and shows it.
     NewSession(HostSession),
+    /// Opens the card that edits the tab's project.
+    EditProject(ProjectId),
     /// Opens the Agents panel at the agent's row.
     ShowAgent(AgentKey),
     /// Pins the session's agents to the top of the Agents panel, or unpins them.
@@ -193,6 +198,15 @@ pub fn tab_menu(context: &TabMenuContext<'_>) -> TabMenuView {
             session.host(),
             &project.id,
             project.name.as_ref(),
+        ));
+    }
+    if context.window.catalog_editor
+        && let Some(project) = &entry.project
+    {
+        items.push(TabMenuItem::run(
+            TabMenuItemKind::EditProject,
+            TabMenuCommand::EditProject(project.id.clone()),
+            "Edit project…",
         ));
     }
     items.push(close);
@@ -380,6 +394,9 @@ impl WindowShell {
                     insert_after,
                     show: true,
                 });
+            }
+            TabMenuCommand::EditProject(id) => {
+                self.open_catalog_editor(CatalogEditorTarget::Project(id));
             }
             TabMenuCommand::ShowAgent(key) => self.reveal_agent(&key),
             TabMenuCommand::TogglePin(session) => self.toggle_agent_pin(session),

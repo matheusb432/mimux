@@ -40,6 +40,8 @@ pub mod start_catalog_session;
 pub use apply_desktop_event::DesktopEvent;
 use ports::NativeTabProject;
 
+const SYNCED_MESSAGE: &str = "Synced";
+
 /// The title a native session tab shows: the label `mode` composes from the session's name and
 /// its program's `title`. A tab on another host leads with its host, and while that host is
 /// offline names only its session.
@@ -188,6 +190,13 @@ impl Desktop {
 
     pub fn report_error(&mut self, error: &anyhow::Error) {
         self.message = format!("{error:#}");
+    }
+
+    /// Withdraws the failure `message` once what failed worked; a later message stays.
+    pub fn withdraw_error(&mut self, message: &str) {
+        if self.connected && self.message == message {
+            SYNCED_MESSAGE.clone_into(&mut self.message);
+        }
     }
 
     /// Takes the values the renderer's own configuration resolves to after that configuration

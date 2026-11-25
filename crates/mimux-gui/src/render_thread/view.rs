@@ -82,6 +82,7 @@ pub(crate) struct PanesGlass {
     pub(crate) panel: Option<PanelGlass>,
     pub(crate) palette: Option<PanelGlass>,
     pub(crate) task_picker: Option<PanelGlass>,
+    pub(crate) catalog_editor: Option<PanelGlass>,
     pub(crate) shader_strip: Option<PanelGlass>,
 }
 
@@ -92,10 +93,11 @@ impl PanesGlass {
         band: Option<BandGlass>,
         pixels: SurfacePixels,
     ) -> [Option<GlassPane>; GLASS_PANES_MAX] {
-        let [panel, palette, task_picker, shader_strip] = [
+        let [panel, palette, task_picker, catalog_editor, shader_strip] = [
             self.panel,
             self.palette,
             self.task_picker,
+            self.catalog_editor,
             self.shader_strip,
         ]
         .map(|glass| glass.map(|glass| glass.pane(pixels)));
@@ -104,6 +106,7 @@ impl PanesGlass {
             panel,
             palette,
             task_picker,
+            catalog_editor,
             shader_strip,
         ]
     }

@@ -146,7 +146,7 @@ fn draw_both_ways(
         let mut frames = Vec::new();
         for _ in 0..2 {
             destination.bind_filled(gl);
-            scene.render(glass, panes);
+            scene.render(glass, &panes);
             frames.push(destination.bytes(gl));
         }
         destination.destroy(gl);
@@ -202,7 +202,7 @@ fn a_custom_shader_that_discards_leaves_none_of_the_framebuffers_earlier_pixels(
             };
             let destination = TextureDestination::new(gl, views, scene.surface, through_view);
             destination.bind_filled(gl);
-            scene.render(None, [None; GLASS_PANES_MAX]);
+            scene.render(None, &[None; GLASS_PANES_MAX]);
             let bytes = destination.bytes(gl);
             let row_bytes = scene.surface.width as usize * 4;
             let half = row_bytes / 2 / 4 * 4;

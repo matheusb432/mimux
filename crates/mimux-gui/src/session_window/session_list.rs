@@ -6,6 +6,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
+use gtk4::glib;
 use mimux_gui::quake::list::{QuakeContext, QuakeList, QuakeListCommand, QuakeListView};
 
 use super::{SessionWindow, weak_handler};
@@ -20,8 +21,10 @@ impl SessionList {
     /// Adds the list over `stage`, above the overlays already there; a press elsewhere on the
     /// stage closes it.
     pub(super) fn new(session: &Weak<SessionWindow>, stage: &gtk4::Overlay) -> Self {
-        let overlay =
-            QuakeOverlay::new(Rc::new(weak_handler(session, SessionWindow::quake_command)));
+        let overlay = QuakeOverlay::new(
+            Rc::new(weak_handler(session, SessionWindow::quake_command)),
+            glib::host_name().to_string(),
+        );
         stage.add_overlay(overlay.widget());
         overlay.close_on_press_outside(stage);
         Self {
@@ -32,8 +35,8 @@ impl SessionList {
 
     /// Draws the list; returns whether it let the keyboard go now.
     pub(super) fn show(&self, view: &WindowView, list: Option<&QuakeListView>) -> bool {
-        self.overlay
-            .show(list, view.palette.is_none(), &view.host_monograms)
+        let uncovered = view.palette.is_none() && view.catalog_editor.is_none();
+        self.overlay.show(list, uncovered, &view.host_monograms)
     }
 }
 
@@ -53,6 +56,12 @@ impl SessionWindow {
         let Some(list) = &self.session_list else {
             return;
         };
+        if matches!(command, QuakeListCommand::Toggle | QuakeListCommand::NewTab)
+            && !self.shell.borrow_mut().close_catalog_editor()
+        {
+            self.refresh();
+            return;
+        }
         let effect = {
             let shell = self.shell.borrow();
             list.model

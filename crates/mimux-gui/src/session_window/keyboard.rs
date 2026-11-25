@@ -11,6 +11,7 @@ pub(super) enum Surface {
     /// The Resume confirmation, which takes every key while it shows.
     Resume,
     TaskPicker,
+    CatalogEditor,
     Palette,
     /// The quake's session list.
     QuakeList,
@@ -59,6 +60,7 @@ pub(super) enum KeyboardMoment {
 pub(super) enum KeyboardTarget {
     Terminal,
     TaskPicker,
+    CatalogEditor,
     Palette,
     QuakeList,
     Inbox,
@@ -90,6 +92,7 @@ pub(super) fn keyboard_target(
         Some(Surface::Resume) => None,
         // A card keeps the keyboard it takes as it opens.
         Some(Surface::TaskPicker) => card(KeyboardTarget::TaskPicker),
+        Some(Surface::CatalogEditor) => card(KeyboardTarget::CatalogEditor),
         Some(Surface::Palette) => card(KeyboardTarget::Palette),
         Some(Surface::QuakeList) => card(KeyboardTarget::QuakeList),
         Some(Surface::Inbox) => card(KeyboardTarget::Inbox),
@@ -116,9 +119,10 @@ pub(super) fn keyboard_target(
 mod tests {
     use super::*;
 
-    const SURFACES: [Surface; 7] = [
+    const SURFACES: [Surface; 8] = [
         Surface::Resume,
         Surface::TaskPicker,
+        Surface::CatalogEditor,
         Surface::Palette,
         Surface::QuakeList,
         Surface::Inbox,
@@ -129,6 +133,7 @@ mod tests {
     const N: Option<KeyboardTarget> = None;
     const T: Option<KeyboardTarget> = Some(KeyboardTarget::Terminal);
     const TP: Option<KeyboardTarget> = Some(KeyboardTarget::TaskPicker);
+    const C: Option<KeyboardTarget> = Some(KeyboardTarget::CatalogEditor);
     const P: Option<KeyboardTarget> = Some(KeyboardTarget::Palette);
     const L: Option<KeyboardTarget> = Some(KeyboardTarget::QuakeList);
     const I: Option<KeyboardTarget> = Some(KeyboardTarget::Inbox);
@@ -153,7 +158,7 @@ mod tests {
 
     /// Every combination of what could hold the keyboard.
     fn every_holders() -> impl Iterator<Item = KeyboardHolders> {
-        (0..1_u16 << 8).map(|bits| {
+        (0..1_u16 << 9).map(|bits| {
             holders(
                 bits & 1 != 0,
                 SURFACES
@@ -175,15 +180,15 @@ mod tests {
             .collect();
         #[rustfmt::skip]
         let table = [
-            //                                Resume TaskPicker Palette QuakeList Inbox Viewer Appearance Terminal EmptyPage
-            (KeyboardMoment::Released,        [N,    N,         N,      N,        N,    N,     N,         T,       N]),
-            (KeyboardMoment::PastedOnContent, [N,    N,         N,      N,        N,    N,     N,         T,       N]),
-            (redrawn(false, false),           [N,    N,         N,      N,        N,    N,     N,         N,       N]),
-            (redrawn(false, true),            [N,    N,         N,      N,        N,    N,     N,         T,       N]),
-            (redrawn(true, false),            [N,    N,         N,      N,        N,    T,     T,         T,       N]),
-            (redrawn(true, true),             [N,    N,         N,      N,        N,    T,     T,         T,       N]),
-            (panel_changed(false),            [N,    TP,        P,      L,        I,    N,     T,         T,       N]),
-            (panel_changed(true),             [N,    N,         N,      N,        N,    N,     N,         N,       N]),
+            //                                Resume TaskPicker CatalogEditor Palette QuakeList Inbox Viewer Appearance Terminal EmptyPage
+            (KeyboardMoment::Released,        [N,    N,         N,             N,      N,        N,    N,     N,         T,       N]),
+            (KeyboardMoment::PastedOnContent, [N,    N,         N,             N,      N,        N,    N,     N,         T,       N]),
+            (redrawn(false, false),           [N,    N,         N,             N,      N,        N,    N,     N,         N,       N]),
+            (redrawn(false, true),            [N,    N,         N,             N,      N,        N,    N,     N,         T,       N]),
+            (redrawn(true, false),            [N,    N,         N,             N,      N,        N,    T,     T,         T,       N]),
+            (redrawn(true, true),             [N,    N,         N,             N,      N,        N,    T,     T,         T,       N]),
+            (panel_changed(false),            [N,    TP,        C,             P,      L,        I,    N,     T,         T,       N]),
+            (panel_changed(true),             [N,    N,         N,             N,      N,        N,    N,     N,         N,       N]),
         ];
         for (moment, targets) in table {
             for (holders, target) in columns.iter().zip(targets) {

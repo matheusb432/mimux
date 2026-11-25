@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use gtk4::{glib, prelude::*, subclass::prelude::*};
 use mimux_gui::window_shell::{host_monogram::HostMonograms, row::TabRowEntry};
+use mimux_models::{ProjectAppearance, ProjectColor, rgb_color::RgbColor};
 
 use crate::{
     dev_tab_menu,
@@ -88,5 +89,47 @@ fn the_shown_tabs_glow_climbs_in_dims_in_the_background_and_rests_without_tickin
     row.show(&showing(&entries, 2), &HostMonograms::default());
     assert_eq!((level(1), level(2)), (None, Some(1.0)));
     assert!(!ticking());
+    window.destroy();
+}
+
+#[test]
+#[ignore = "requires GTK on a private display"]
+fn an_open_tabs_underline_follows_its_projects_color() {
+    gtk4::init().unwrap();
+    let invented = dev_tab_menu::invented_row(DevTabMenuScene::Live).unwrap();
+    let mut entries = invented.entries;
+    let row = TabRow::new(&OverlayLayer::new(), PanelSide::Below, invented.hooks);
+    let window = gtk4::Window::builder()
+        .child(row.widget())
+        .default_width(900)
+        .build();
+    row.show(&entries, &HostMonograms::default());
+    window.present();
+    let strip = &row.strip;
+    let first_color = || {
+        strip
+            .imp()
+            .underlines
+            .borrow()
+            .first()
+            .map(|drawn| drawn.rgb)
+    };
+    assert!(run_until(|| first_color().is_some()));
+
+    let violet = ProjectColor::from_rgb(0x9a, 0x7b, 0xe8);
+    let recolored = entries[0].project.as_ref().unwrap().id.clone();
+    for project in entries
+        .iter_mut()
+        .filter_map(|entry| entry.project.as_mut())
+    {
+        if project.id == recolored {
+            let icon = project.appearance.icon().clone();
+            project.appearance = ProjectAppearance::with_color_override(icon, violet);
+        }
+    }
+    row.show(&entries, &HostMonograms::default());
+    assert!(run_until(
+        || first_color() == Some(RgbColor::from(violet).components())
+    ));
     window.destroy();
 }

@@ -1,0 +1,163 @@
+/* The icon grid and color swatches that choose a profile's or project's look, which
+   [their widgets](look_picker.rs) build, on the stage cards' dark glass: hairline fields and chips
+   as the task picker's, lit by the corner's blue where chosen, and the look's own color everywhere
+   an icon draws. */
+
+entry.look-search {
+  min-height: 34px;
+  border-radius: 8px;
+  color: white;
+  background-color: rgba(0, 0, 0, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+entry.look-search:focus-within {
+  outline: none;
+  background-color: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.6);
+}
+
+button.look-chip {
+  min-height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  font-size: 0.9em;
+  font-weight: 400;
+  color: rgba(255, 255, 255, 0.66);
+  background: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+button.look-chip:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+button.look-chip:checked {
+  color: white;
+  background-color: rgba(120, 174, 237, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.look-caption {
+  font-size: 0.85em;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.look-empty {
+  font-size: 0.93em;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+gridview.icon-grid {
+  background: none;
+}
+
+gridview.icon-grid > child {
+  padding: 2px 0;
+  border-radius: 10px;
+  background: none;
+  outline: none;
+}
+
+.icon-cell {
+  border-radius: 9px;
+}
+
+gridview.icon-grid > child:hover > .icon-cell {
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+gridview.icon-grid > child:focus-visible > .icon-cell {
+  background-color: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.55);
+}
+
+.icon-cell.selected,
+gridview.icon-grid > child:hover > .icon-cell.selected {
+  background-color: rgba(120, 174, 237, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+gridview.icon-grid > child:focus-visible > .icon-cell.selected {
+  background-color: rgba(120, 174, 237, 0.26);
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.55);
+}
+
+.icon-cell.taken > image {
+  opacity: 0.25;
+}
+
+button.color-swatch {
+  min-width: 0;
+  min-height: 0;
+  padding: 4px;
+  border: none;
+  border-radius: 999px;
+  color: white;
+  background: none;
+  box-shadow: none;
+}
+
+button.color-swatch:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+button.color-swatch.selected {
+  box-shadow: inset 0 0 0 2px white;
+}
+
+button.color-swatch:focus-visible {
+  outline: none;
+  background-color: rgba(120, 174, 237, 0.4);
+}
+
+button.color-swatch:disabled {
+  opacity: 1;
+  filter: none;
+}
+
+button.color-swatch.taken > overlay > :first-child {
+  opacity: 0.3;
+}
+
+.color-swatch-strike {
+  color: rgba(255, 255, 255, 0.75);
+  opacity: 0;
+}
+
+button.color-swatch.taken .color-swatch-strike {
+  opacity: 1;
+}
+
+.look-hex {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background-color: rgba(0, 0, 0, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+.look-hex.selected {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6);
+}
+
+.look-hex:focus-within {
+  background-color: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.6);
+}
+
+.look-hex.invalid {
+  box-shadow: inset 0 0 0 1px rgba(255, 157, 143, 0.75);
+}
+
+entry.look-hex-entry {
+  min-height: 0;
+  padding: 0;
+  font-family: monospace;
+  font-size: 0.92em;
+  color: white;
+  background: none;
+  box-shadow: none;
+  outline: none;
+}

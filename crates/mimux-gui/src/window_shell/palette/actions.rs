@@ -3,7 +3,7 @@
 
 use super::{
     Notice, Page, Palette, PaletteContext, PaletteEffect, PalettePage, PaletteRequestKind,
-    PaletteRow, RowAction, RowKey, profile_pages::ProjectsEditor, requests::PendingKind,
+    PaletteRow, RowAction, RowKey, requests::PendingKind,
 };
 
 impl Palette {
@@ -53,6 +53,7 @@ impl Palette {
             RowAction::OpenSettings => Some(PaletteEffect::OpenSettings),
             RowAction::ToggleAppearance => Some(PaletteEffect::ToggleAppearance),
             RowAction::PickUploads => Some(PaletteEffect::PickUploads),
+            RowAction::Create(target) => self.edit_catalog(target),
             RowAction::ShowHosts => self.show_page(PalettePage::Hosts),
             RowAction::RetryHost => {
                 self.notice = Some(Notice::Hint("Retrying host connections…".to_owned()));
@@ -120,14 +121,9 @@ impl Palette {
             Page::Sessions => PalettePage::Profiles,
             Page::Profiles | Page::Hosts | Page::Projects(_) => PalettePage::Sessions,
         };
-        if matches!(&self.page, Page::Projects(page) if page.editor.as_ref().is_some_and(ProjectsEditor::dirty))
-        {
-            self.notice = Some(Notice::Hint(
-                "Save the project changes with Ctrl+S, or press Esc to discard them.".to_owned(),
-            ));
-            return;
+        if !self.refuse_unsaved_projects() {
+            self.show_page(next);
         }
-        self.show_page(next);
     }
 
     pub(super) fn dismiss(&mut self, context: &PaletteContext<'_>) -> Option<PaletteEffect> {

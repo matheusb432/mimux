@@ -16,7 +16,7 @@ use super::{
     current_agent_time,
     jumps::WaitingAgent,
 };
-use crate::window_shell::{ScratchFolder, WindowShell, palette::FooterHint};
+use crate::window_shell::{ScratchFolder, WindowShell, catalog_editor::Leave, palette::FooterHint};
 
 /// Whether the sheet is open and which row it selects.
 #[derive(Debug, Default)]
@@ -218,7 +218,7 @@ impl WindowShell {
     /// Shows the session of the agent that needs the owner longest, or with the agent shown
     /// already, moves it to the back of the line and shows the next, as [`super::jumps`]
     /// decides; does nothing while no agent needs the owner. A tab still attaching shows its
-    /// session.
+    /// session. A shown catalog editor gives way first.
     pub fn jump_to_waiting_agent(&mut self) {
         if self.closing || !self.offers_agents_inbox() {
             return;
@@ -240,6 +240,9 @@ impl WindowShell {
                 })
                 .collect()
         };
+        if !waiting.is_empty() && self.leave_catalog_editor(Leave::WaitingAgent) {
+            return;
+        }
         let shown = self
             .tabs
             .shown_in_row()

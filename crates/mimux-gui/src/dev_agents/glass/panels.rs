@@ -204,7 +204,7 @@ pub(super) fn compose(
     changes.replace(Rc::downgrade(&column));
     let card = panel
         .card()
-        .map(|kind| SceneCard::new(kind, &stage, &surface))
+        .map(|kind| SceneCard::new(kind, (&stage, &layer), &surface))
         .transpose()?;
     let header = header(&layer, &scene.view)?;
     let mut row = scene_row(panel)?;
@@ -222,7 +222,7 @@ pub(super) fn compose(
         runtime,
         scene.column_width,
     )?;
-    let (width, height) = WINDOW_SIZE_PX;
+    let (width, height) = scene.size;
     let slot = appearance_slot(&stage, appearance.as_ref());
     let content = top_bar::new(
         &[header.widget().upcast_ref(), tab_row.widget().upcast_ref()],

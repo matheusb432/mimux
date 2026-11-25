@@ -1,7 +1,7 @@
 //! The header's profile selector, after the MUX-0303 detailed list pick, on the window's overlay
 //! layer: each profile with its icon, its projects' colors and its project and open tab counts, a
-//! check and In use on the profile in use, Use profile with Enter on the keyboard's row, Edit
-//! projects…, and the keys it takes.
+//! check and In use on the profile in use, Use profile with Enter on the keyboard's row, the rows
+//! that edit the profile in use, its projects, or a new profile, and the keys it takes.
 //!
 //! The rows are the panel's items, so Up and Down move the keyboard's row, which starts on the
 //! profile in use, Enter or a click runs it, and Esc closes the selector.
@@ -22,6 +22,20 @@ use crate::{
 const CARD_WIDTH: i32 = 420;
 const ICON_PX: i32 = 16;
 const PROFILE_ICON_PX: i32 = 20;
+/// The rows after the profiles: each one's label, icon, and action.
+const COMMAND_ROWS: [(&str, &str, TabAction); 3] = [
+    (
+        "Edit projects…",
+        "view-list-symbolic",
+        TabAction::EditProjects,
+    ),
+    (
+        "Edit profile…",
+        "document-edit-symbolic",
+        TabAction::EditProfile,
+    ),
+    ("New profile…", "list-add-symbolic", TabAction::NewProfile),
+];
 const FOOTER_KEYS: [(&str, &str); 3] = [
     ("↑ ↓", "choose"),
     ("Enter", "use profile"),
@@ -34,7 +48,7 @@ pub(crate) struct ProfileSelector {
     /// The detailed name of the stateful action that selects a profile by id.
     select_profile: String,
     rows: RefCell<Vec<ProfileSelectorRow>>,
-    /// A button per profile, then Edit projects….
+    /// A button per profile, then the commands'.
     buttons: RefCell<Vec<gtk4::Button>>,
     opened: Box<dyn Fn()>,
 }
@@ -117,16 +131,18 @@ impl ProfileSelector {
             self.rows_box.remove(&child);
         }
         self.panel.clear_items();
-        let mut buttons = Vec::with_capacity(rows.len() + 1);
+        let mut buttons = Vec::with_capacity(rows.len() + COMMAND_ROWS.len());
         for (index, row) in rows.iter().enumerate() {
-            let button = self.row_button(&profile_row(row), Some(index));
+            let button = self.row_button(&profile_row(row), SelectorRow::Profile(index));
             self.rows_box.append(&button);
             buttons.push(button);
         }
         self.rows_box.append(&separator());
-        let edit = self.row_button(&edit_row(), None);
-        self.rows_box.append(&edit);
-        buttons.push(edit);
+        for (label, icon, action) in COMMAND_ROWS {
+            let button = self.row_button(&command_row(label, icon), SelectorRow::Command(action));
+            self.rows_box.append(&button);
+            buttons.push(button);
+        }
         for button in &buttons {
             self.panel.add_item(button);
         }
@@ -145,18 +161,18 @@ impl ProfileSelector {
         }
     }
 
-    fn row_button(self: &Rc<Self>, content: &gtk4::Box, profile: Option<usize>) -> gtk4::Button {
+    fn row_button(self: &Rc<Self>, content: &gtk4::Box, row: SelectorRow) -> gtk4::Button {
         let button = gtk4::Button::builder()
             .child(content)
             .css_classes(["flat", "profile-selector-row"])
             .build();
-        if profile.is_none() {
+        if matches!(row, SelectorRow::Command(_)) {
             button.add_css_class("edit");
         }
         let selector = Rc::downgrade(self);
         button.connect_clicked(move |_| {
             if let Some(selector) = selector.upgrade() {
-                selector.activate(profile);
+                selector.activate(row);
             }
         });
         button
@@ -171,27 +187,38 @@ impl ProfileSelector {
             .cloned()
     }
 
-    /// Closes the selector, then runs the row: the profile at `profile`, or Edit projects….
-    fn activate(&self, profile: Option<usize>) {
-        let profile = profile.and_then(|index| self.rows.borrow().get(index).cloned());
+    /// Closes the selector, then runs the row.
+    fn activate(&self, row: SelectorRow) {
+        let profile = match row {
+            SelectorRow::Profile(index) => self.rows.borrow().get(index).cloned(),
+            SelectorRow::Command(_) => None,
+        };
         self.panel.close();
         let widget = self.panel.widget();
-        match profile {
-            Some(profile) if profile.in_use => {}
-            Some(profile) => {
+        match (row, profile) {
+            (SelectorRow::Profile(_), None) => {}
+            (_, Some(profile)) if profile.in_use => {}
+            (_, Some(profile)) => {
                 let target = profile.profile_id.to_string().to_variant();
                 if let Err(error) = widget.activate_action(&self.select_profile, Some(&target)) {
                     eprintln!("selecting the profile {}: {error}", profile.name);
                 }
             }
-            None => {
-                if let Err(error) = widget.activate_action(TabAction::EditProjects.detailed(), None)
-                {
-                    eprintln!("opening the project editor: {error}");
+            (SelectorRow::Command(action), None) => {
+                if let Err(error) = widget.activate_action(action.detailed(), None) {
+                    eprintln!("activating {}: {error}", action.detailed());
                 }
             }
         }
     }
+}
+
+/// What a row does.
+#[derive(Clone, Copy, Debug)]
+enum SelectorRow {
+    /// Uses the profile at this index of the shown rows.
+    Profile(usize),
+    Command(TabAction),
 }
 
 fn separator() -> gtk4::Separator {
@@ -270,27 +297,22 @@ fn profile_row(row: &ProfileSelectorRow) -> gtk4::Box {
     widget
 }
 
-fn edit_row() -> gtk4::Box {
+fn command_row(label: &str, icon: &str) -> gtk4::Box {
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(12)
         .css_classes(["profile-selector-edit"])
         .build();
-    // Its icon stands below the profiles' icons, after their checks' column.
+    // Their icons stand below the profiles' icons, after their checks' column.
     content.append(&gtk4::Image::builder().pixel_size(ICON_PX).build());
     content.append(
         &gtk4::Image::builder()
-            .icon_name("document-edit-symbolic")
+            .icon_name(icon)
             .pixel_size(ICON_PX)
             .width_request(PROFILE_ICON_PX)
             .css_classes(["profile-selector-edit-icon"])
             .build(),
     );
-    content.append(
-        &gtk4::Label::builder()
-            .label("Edit projects…")
-            .xalign(0.0)
-            .build(),
-    );
+    content.append(&gtk4::Label::builder().label(label).xalign(0.0).build());
     content
 }

@@ -200,6 +200,9 @@ pub(crate) struct DevAgentsArguments {
     /// window draws it.
     #[arg(long, value_enum)]
     pub tab_glow: Option<TabGlowPreset>,
+    /// What the catalog editor shows in its panel scene.
+    #[arg(long, value_enum, default_value_t)]
+    pub catalog_editor: DevCatalogEditorState,
     /// How rows mark their running subagents.
     #[arg(long, value_enum, default_value_t)]
     pub subagent_mark: crate::dev_agents::DevSubagentMark,
@@ -241,6 +244,48 @@ pub(crate) struct DevAgentsArguments {
     /// The light on the glass.
     #[arg(long, value_enum, default_value_t)]
     pub glass_light: GlassLightPreset,
+}
+
+/// A state of the card that edits profiles and projects.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub(crate) enum DevCatalogEditorState {
+    /// A project's look, with a color of its own.
+    #[default]
+    ProjectLook,
+    /// The look after a choice saved, which Undo steps back.
+    ProjectUndo,
+    /// The look after a save failed.
+    LookFailure,
+    ProjectDetails,
+    /// Details with fields that do not parse, and the extensions quick read includes.
+    FieldErrors,
+    DeleteProject,
+    /// A folder and session change asking before it saves.
+    FolderWarning,
+    /// A profile's look, searching, with a color and an icon other profiles use.
+    ProfileLook,
+    /// A profile's details, renamed to a name another profile has.
+    ProfileDetails,
+    /// A project to create, once its folder is chosen.
+    NewProject,
+    NewProfile,
+    LoadFailure,
+    /// A look in a window as short as a low quake.
+    ShortLook,
+    /// Details in a window as short as a low quake.
+    ShortDetails,
+    /// A delete confirmation in a window as short as a low quake.
+    ShortDelete,
+}
+
+impl DevCatalogEditorState {
+    /// The window's size in logical pixels.
+    pub(crate) const fn window_size(self) -> (i32, i32) {
+        match self {
+            Self::ShortLook | Self::ShortDetails | Self::ShortDelete => (1000, 420),
+            _ => (1000, 820),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -323,6 +368,9 @@ pub(crate) enum DevAgentsScene {
     PanelPalette,
     /// The same window with the session palette on its Profiles page.
     PanelPaletteProfiles,
+    /// The same window, sized for the state, with the catalog editor in the `--catalog-editor`
+    /// state.
+    PanelCatalogEditor,
     /// The same window with the Agents column closed and the task picker open on invented tasks.
     PanelTaskPicker,
     /// The same window, with GTK's animations on, showing in turn project tabs and a tab outside

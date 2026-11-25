@@ -25,6 +25,7 @@ mod agents_inbox;
 mod batches;
 mod bottom_tabs_frame;
 mod branches;
+mod catalog_editor;
 mod chrome_preview;
 mod conversation_frame;
 mod expiry;
@@ -88,6 +89,7 @@ use crate::{
     appearance_panel_widget::ShaderStrip,
     backend::WindowLink,
     branches_panel::BranchesPanel,
+    catalog_editor_view::CatalogEditorOverlay,
     config_reload::ConfigReload,
     content_area::ContentArea,
     glass_light::{self, GlassLight},
@@ -344,6 +346,7 @@ pub(crate) struct SessionWindow {
     palette: Rc<SessionPalette>,
     /// Shows the session window's task picker; other windows never open it.
     task_picker: Rc<TaskPickerOverlay>,
+    catalog_editor: Rc<CatalogEditorOverlay>,
     drop_card: DropCard,
     files_picked: FilesPicked,
     /// Clears a finished upload's status once it has shown long enough.
@@ -417,7 +420,7 @@ impl SessionWindow {
                         inbox,
                     },
             } = Chrome::new(capabilities, session, inputs, parts, column_width, files);
-            let cards = stage_cards(session, &stage);
+            let cards = stage_cards(session, &stage, &layer);
             let shaders = (Rc::clone(&cards.shader_strip), Rc::clone(&shader_pictures));
             add_appearance_panel(session, &slot, &layer, appearance, shaders);
             let style = style::load(&WidgetExt::display(&window), colors);
@@ -445,6 +448,7 @@ impl SessionWindow {
                 slot,
                 palette: cards.palette,
                 task_picker: cards.task_picker,
+                catalog_editor: cards.catalog_editor,
                 shader_strip: cards.shader_strip,
                 shader_pictures: Rc::clone(&shader_pictures),
                 drop_card: cards.drop_card,

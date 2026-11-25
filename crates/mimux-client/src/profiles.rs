@@ -46,6 +46,16 @@ impl MimuxClient {
         Ok(())
     }
 
+    /// The active profile, made the first one, or a new one named Default, when there is none.
+    pub async fn ensure_active_profile(&self) -> Result<ProfileId, RpcError> {
+        let response = self
+            .profiles()
+            .ensure_active_profile(request(pb::EnsureActiveProfileRequest {}))
+            .await?
+            .into_inner();
+        ProfileId::try_new(response.profile_id).map_err(|_| RpcError::invalid_response())
+    }
+
     pub async fn delete_profile(&self, profile_id: ProfileId) -> Result<(), RpcError> {
         self.profiles()
             .delete_profile(request(pb::DeleteProfileRequest {

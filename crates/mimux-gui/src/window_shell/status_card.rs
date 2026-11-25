@@ -117,6 +117,7 @@ impl WindowShell {
         if self.closing
             || self.palette_shown()
             || self.task_picker_shown()
+            || self.catalog_editor_shown()
             || self.lost_server_covers()
         {
             return None;

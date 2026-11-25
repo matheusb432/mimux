@@ -7,6 +7,7 @@ use super::{
 };
 use crate::window_shell::{
     RequestedProfile, ShellEvent, WindowShell,
+    catalog_editor::Leave,
     row::TabLabel,
     side_panel::SidePanel,
     tabs::{PickerKind, Selection, SessionTab},
@@ -37,53 +38,52 @@ impl WindowShell {
     }
 
     fn request_sessions(&mut self, scope: SessionsScope) {
-        if self.closing {
-            return;
-        }
-        if self.palette_shown {
-            self.with_lifted(
-                |shell| &mut shell.palette,
-                |palette, shell| palette.show_sessions(scope, &shell.palette_context()),
-            );
-        } else {
-            self.request_opening(PaletteOpening {
-                page: PalettePage::Sessions,
-                scope,
-            });
-        }
+        self.request_opening(PaletteOpening {
+            page: PalettePage::Sessions,
+            scope,
+        });
     }
 
     /// Shows the palette on `page`, asking the desktop for the picker when it is not shown.
     pub fn request_palette(&mut self, page: PalettePage) {
-        if self.closing {
-            return;
-        }
-        if self.palette_shown {
-            let effect = self.palette.show_page(page);
-            self.apply_palette_effect(effect);
-        } else {
-            self.request_opening(PaletteOpening {
-                page,
-                scope: SessionsScope::Every,
-            });
-        }
+        self.request_opening(PaletteOpening {
+            page,
+            scope: SessionsScope::Every,
+        });
     }
 
+    /// Shows the palette on `opening` once a shown catalog editor gave way to it.
     fn request_opening(&mut self, opening: PaletteOpening) {
-        self.palette_requested = Some(opening);
-        self.send(ShellEvent::NewTab);
+        if !self.closing && !self.leave_catalog_editor(Leave::Palette(opening)) {
+            self.show_palette(opening);
+        }
     }
 
-    /// Whether the palette shows: while the picker is selected, except while the lost-server
-    /// panel takes the place of the startup picker, which waits for the server.
+    pub(in crate::window_shell) fn show_palette(&mut self, opening: PaletteOpening) {
+        if !self.palette_shown {
+            self.palette_requested = Some(opening);
+            self.send(ShellEvent::NewTab);
+        } else if opening.page == PalettePage::Sessions {
+            self.with_lifted(
+                |shell| &mut shell.palette,
+                |palette, shell| palette.show_sessions(opening.scope, &shell.palette_context()),
+            );
+        } else {
+            let effect = self.palette.show_page(opening.page);
+            self.apply_palette_effect(effect);
+        }
+    }
+
+    /// Whether the palette shows: while the picker is selected, except beneath the catalog editor
+    /// and while the lost-server panel takes the place of the startup picker, which waits for the
+    /// server.
     #[must_use]
     pub fn palette_shown(&self) -> bool {
-        self.palette_shown
-            && !self.closing
-            && !(matches!(
-                self.tabs.selection(),
-                Selection::Picker(PickerKind::Startup)
-            ) && self.lost_server_covers())
+        let waits_for_server = matches!(
+            self.tabs.selection(),
+            Selection::Picker(PickerKind::Startup)
+        ) && self.lost_server_covers();
+        self.palette_shown && !self.closing && !self.catalog_editor.is_shown() && !waits_for_server
     }
 
     /// What the palette shows; `None` while it is hidden.
@@ -169,6 +169,9 @@ impl WindowShell {
                 self.dismiss_picker();
             }
             Some(PaletteEffect::PickUploads) => self.pick_uploads(),
+            Some(PaletteEffect::EditCatalog(target)) => {
+                self.open_catalog_editor(target);
+            }
         }
     }
 }

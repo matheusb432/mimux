@@ -15,6 +15,7 @@ use crate::{
             AgentRequestKind,
             tests::threads::{awaiting, closed_at, history, thread},
         },
+        catalog_editor::{CatalogEditorCommand, CatalogEditorTarget, ProfileEdit},
     },
 };
 
@@ -356,6 +357,42 @@ fn the_jump_lands_on_the_longest_waiting_and_defers_it_once_it_shows() {
         ["lumen"],
         "the quake opens the session it lacks"
     );
+}
+
+#[test]
+fn the_jump_closes_the_catalog_editor_and_asks_first_about_unsaved_details() {
+    let mut window = quake(waiting_three());
+    let before = shown(&window);
+    let open = |window: &mut HeadlessWindow, name: &str| {
+        window
+            .shell
+            .open_catalog_editor(CatalogEditorTarget::NewProfile);
+        window
+            .shell
+            .catalog_editor_command(CatalogEditorCommand::EditProfile(ProfileEdit::Name(
+                name.to_owned(),
+            )));
+    };
+    open(&mut window, "Work");
+    window.shell.jump_to_waiting_agent();
+    assert!(window.shell.catalog_editor_shown());
+    assert_eq!(shown(&window), before);
+    window
+        .shell
+        .catalog_editor_command(CatalogEditorCommand::Confirm);
+    assert!(!window.shell.catalog_editor_shown());
+    assert_eq!(shown(&window).as_deref(), Some("quill"));
+
+    window.sent();
+    open(&mut window, "");
+    window.shell.jump_to_waiting_agent();
+    assert!(!window.shell.catalog_editor_shown());
+    assert_eq!(opened(window.sent()), ["lumen"]);
+
+    let mut idle = quake(Vec::new());
+    open(&mut idle, "");
+    idle.shell.jump_to_waiting_agent();
+    assert!(idle.shell.catalog_editor_shown(), "no agent waits");
 }
 
 #[test]

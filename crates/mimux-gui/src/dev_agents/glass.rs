@@ -11,6 +11,7 @@
 //! so an audition's tunings can be drawn without rebuilding.
 
 mod cards;
+mod catalog_editor;
 mod drag;
 pub(super) mod frame_budget;
 mod panels;
@@ -56,7 +57,7 @@ use crate::{
 
 const APPLICATION_ID: &str = "io.github.mimux.Gui.DevAgents.Glass";
 /// The window's size in logical pixels, the MUX-0340 concept pictures' at scale 2.
-const WINDOW_SIZE_PX: (i32, i32) = (1360, 860);
+pub(super) const WINDOW_SIZE_PX: (i32, i32) = (1360, 860);
 const TERMINAL_WIDTH_MIN_PX: u32 = 320;
 /// The grid the shell starts on, before the surface lays it out.
 const GRID_INITIAL: (NonZeroU16, NonZeroU16) = (
@@ -108,6 +109,8 @@ pub(super) struct GlassScene {
     pub(super) drag_log: Option<PathBuf>,
     /// The window's panel the scene opens, in the window's chrome.
     pub(super) panel: Option<ScenePanel>,
+    /// The window's size in logical pixels, for a panel scene.
+    pub(super) size: (i32, i32),
     /// Rules loaded over the window's stylesheet.
     pub(super) stylesheet: Option<PathBuf>,
     /// How strongly the shown tab glows, in a scene with the window's chrome.

@@ -97,6 +97,10 @@ impl RpcDesktopClient {
     pub const fn new(access: ServerAccess, client: MimuxClient) -> Self {
         Self { access, client }
     }
+
+    pub(super) const fn mimux(&self) -> &MimuxClient {
+        &self.client
+    }
 }
 
 impl DesktopClient for RpcDesktopClient {

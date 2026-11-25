@@ -9,6 +9,7 @@ use mimux_gui::{
     quake::list::QuakeListCommand,
     window_shell::{
         RequestedProfile, WindowShell,
+        catalog_editor::CatalogEditorTarget,
         palette::{PaletteCommand, PalettePage},
         tab_menu::TabMenuCommand,
         tabs::NativeTabId,
@@ -68,6 +69,9 @@ impl SessionWindow {
 
     pub(super) fn palette_command(&self, command: PaletteCommand) {
         self.shell.borrow_mut().palette_command(command);
+        if self.shell.borrow().catalog_editor_shown() {
+            self.close_quake_list();
+        }
         self.refresh();
     }
 
@@ -119,6 +123,15 @@ fn apply_tab_action(shell: &mut WindowShell, action: TabAction, tab: Option<Nati
             Some(profile_id) => shell.request_palette(PalettePage::Projects(profile_id)),
             None => return false,
         },
+        (TabAction::EditProfile, _) => match shell.status().profile_id {
+            Some(profile_id) => {
+                return shell.open_catalog_editor(CatalogEditorTarget::Profile(profile_id));
+            }
+            None => return false,
+        },
+        (TabAction::NewProfile, _) => {
+            return shell.open_catalog_editor(CatalogEditorTarget::NewProfile);
+        }
         (TabAction::Select, Some(id)) => shell.select(id),
         (TabAction::Close, Some(id)) => shell.close_by_user(id),
         (TabAction::Reopen, Some(id)) => shell.reopen(id),

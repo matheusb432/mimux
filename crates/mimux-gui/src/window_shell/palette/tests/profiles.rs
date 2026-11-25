@@ -105,3 +105,58 @@ fn the_project_editor_toggles_reorders_and_saves_against_the_members_it_read() {
         Some(Notice::Success("Saved Work's projects.".to_owned()))
     );
 }
+
+#[test]
+fn rows_open_the_card_for_the_profile_or_project_they_name() {
+    let mut fixture = Fixture::new();
+    assert_eq!(fixture.selected().as_deref(), Some("alpha"));
+    assert_eq!(
+        fixture.command(PaletteCommand::EditRow),
+        Some(PaletteEffect::EditCatalog(CatalogEditorTarget::Project(
+            project_id("ALP")
+        )))
+    );
+
+    fixture.command(PaletteCommand::NextPage);
+    fixture.command(PaletteCommand::Down);
+    assert_eq!(
+        fixture.command(PaletteCommand::EditRow),
+        Some(PaletteEffect::EditCatalog(CatalogEditorTarget::Profile(
+            ProfileId::try_new(2).unwrap()
+        )))
+    );
+    fixture.command(PaletteCommand::Last);
+    assert_eq!(fixture.command(PaletteCommand::EditRow), None);
+    assert_eq!(
+        fixture.command(PaletteCommand::Activate),
+        Some(PaletteEffect::EditCatalog(CatalogEditorTarget::NewProfile))
+    );
+}
+
+#[test]
+fn unsaved_members_keep_the_palette_and_a_missing_member_has_no_card() {
+    let mut fixture = Fixture::new();
+    let load = request(fixture.open(
+        PalettePage::Projects(ProfileId::try_new(1).unwrap()),
+        SessionsScope::Every,
+    ));
+    fixture.palette.reply(PaletteReply {
+        id: load.id,
+        outcome: PaletteOutcome::ProfileProjects(ProfileProjects {
+            profile: profile(1, "Work", &["GON", "ALP"]),
+            projects: projects(),
+        }),
+    });
+    assert_eq!(fixture.command(PaletteCommand::EditRow), None);
+    fixture.command(PaletteCommand::Down);
+    assert_eq!(
+        fixture.command(PaletteCommand::EditRow),
+        Some(PaletteEffect::EditCatalog(CatalogEditorTarget::Project(
+            project_id("ALP")
+        )))
+    );
+    fixture.command(PaletteCommand::MoveProject { toward_start: true });
+    assert_eq!(fixture.command(PaletteCommand::EditRow), None);
+    assert!(matches!(fixture.view().notice, Some(Notice::Hint(_))));
+    assert_eq!(fixture.view().scope, "Projects in Work, unsaved");
+}

@@ -41,6 +41,8 @@ use crate::{
     tab_row::{TabGlowLook, TabRow, tab_menu::TabMenuHooks},
 };
 
+/// What the scenes name this machine.
+pub(crate) const INVENTED_HOST: &str = "desk";
 const APPLICATION_ID: &str = "io.github.mimux.Gui.DevTabMenu";
 const WINDOW_WIDTH_PX: i32 = 980;
 const QUAKE_WIDTH_PX: i32 = 640;
@@ -171,7 +173,10 @@ fn open_window(
     let terminal = invented_terminal(quake);
     let stage = gtk4::Overlay::builder().child(&terminal).build();
     let list = list_view.map(|view| {
-        let list = QuakeOverlay::new(Rc::new(|command| eprintln!("list: {command:?}")));
+        let list = QuakeOverlay::new(
+            Rc::new(|command| eprintln!("list: {command:?}")),
+            INVENTED_HOST.to_owned(),
+        );
         stage.add_overlay(list.widget());
         (list, view)
     });

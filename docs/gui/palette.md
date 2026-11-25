@@ -12,6 +12,7 @@ Each row shows its project's icon in the project's color, as the PWA's picker do
 Each project offers a session on one reachable configured host; Left and Right, or the arrows around its host, move the offer between reachable hosts, and the window remembers the choice for the project.
 The Hosts command opens each configured host's connection status, last seen, Retry action, and expandable diagnostics. Searching a host's full name also reveals it while it is offline. Offline hosts stay out of ordinary creation offers and unsaved session suggestions; open remote tabs remain available. [Sessions on other hosts](../connections.md#sessions-on-other-hosts) describes discovery and outage behavior shared with the PWA.
 Active projects outside the profile follow its members, dimmed and marked outside this profile; Enter adds the project to the profile and opens the session.
+F2 opens [the card that edits the row's project](catalog-editor.md#catalog-editor), as does the pencil on a Start new row.
 Ctrl+Delete or Ctrl+K asks inline before killing a running session, on this machine or through its host's Mimux; Enter or Kill session confirms and Esc keeps it.
 Delete, or the row's close button, closes the session's tab and keeps the session.
 Esc closes the confirmation, then clears the search, then closes the palette, which stays while no session tab can take its place.
@@ -20,11 +21,14 @@ F5 asks the server for fresh host listings and says so; rows change as hosts ans
 Changes run one at a time; searching and moving stay available meanwhile.
 
 Tab switches to Profiles, each with its icon in its color, where Enter uses the highlighted profile and returns to its sessions.
-Right, or the row's edit button, opens the profile's projects: its members in order, then active projects outside it, filtered by name, ID, or path.
+F2, or the row's pencil, opens [the card that edits the profile](catalog-editor.md#catalog-editor), and New profile… the card that creates one.
+Right, or the row's list button, opens the profile's projects: its members in order, then active projects outside it, filtered by name, ID, or path.
 Enter adds or removes the highlighted project, Shift+Up and Shift+Down reorder members, and Ctrl+S saves them for every client, as the PWA's project manager does.
 A save fails when another client changed the members since the editor read them; the editor then reads them again and keeps its changes, so saving again replaces that change.
+F2, or the row's pencil, opens the card for the highlighted project, and New project…, while the window shows that profile, the card that creates one; both wait while member changes are unsaved.
 Esc clears the filter, then leaves the editor and discards unsaved changes.
 [The palette keys](../../crates/mimux-gui/src/palette_keys.rs) are fixed, since Ghostty has no keybinding actions for them; window keybindings, such as switching tabs, still act while the palette shows.
 
 Upload files…, beside Settings and Appearance, hides the palette and asks for files in a dialog for the tab behind it, which receives them as [dropped files](input.md#uploading-files) do; its row says where they go, or why that tab takes none.
+New project… opens the card that creates a project in the shown profile.
 Settings opens the session window's [Settings tab](configuration.md#settings), and Appearance shows or hides the [Appearance panel](configuration.md#appearance-panel).

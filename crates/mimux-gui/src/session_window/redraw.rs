@@ -121,8 +121,8 @@ impl SessionWindow {
         list_released || resume_released || inbox_released
     }
 
-    /// Shows the palette and the task picker as `view` asks; returns whether one closed and
-    /// neither shows.
+    /// Shows the palette, the task picker, and the catalog editor as `view` asks; returns whether
+    /// one closed and none shows.
     fn show_pickers(&self, view: &WindowView, terminal_shown: bool) -> bool {
         let palette_closed =
             self.palette
@@ -130,11 +130,15 @@ impl SessionWindow {
         let task_picker_closed = self
             .task_picker
             .show(view.task_picker.as_ref(), terminal_shown);
+        let catalog_editor_closed = self
+            .catalog_editor
+            .show(view.catalog_editor.as_ref(), terminal_shown);
         // The shown tab, and with it whether the terminal blurs, may have changed beneath them.
         self.refresh_card_glass();
-        (palette_closed || task_picker_closed)
+        (palette_closed || task_picker_closed || catalog_editor_closed)
             && !self.palette.is_open()
             && !self.task_picker.is_open()
+            && !self.catalog_editor.is_open()
     }
 
     /// Reads what the window draws from `shell`, with what its frame and features read beside

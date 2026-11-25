@@ -15,10 +15,10 @@ use mimux_models::{
 };
 use resvg::{tiny_skia, usvg};
 
-/// Bounds the rasterized icons kept for reuse, at 9 KiB each for 24 logical pixels at scale 2. An
-/// icon grid holds about 300 cells built, so it scrolls and changes color within this; rasterizing
-/// one again takes about 45 µs.
-const TEXTURES_MAX: usize = 512;
+/// Bounds the rasterized icons kept for reuse, at 8 KiB each for an icon grid's cell at scale 2.
+/// The grid holds about 450 cells built, so this keeps them in two colors; rasterizing one again
+/// takes about 45 µs.
+pub(crate) const TEXTURES_MAX: usize = 1024;
 
 macro_rules! icon_body {
     (KeyboardEscape) => {

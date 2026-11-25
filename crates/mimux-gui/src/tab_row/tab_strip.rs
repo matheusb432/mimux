@@ -161,6 +161,8 @@ impl TabStrip {
             self.order_slots();
             self.queue_resize();
         } else if redrawn {
+            // Laying the tabs out again reads their projects' runs and colors.
+            self.queue_allocate();
             self.queue_draw();
         }
         self.follow_focus(focused.as_ref(), focused_came, clock);

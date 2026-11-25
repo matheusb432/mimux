@@ -31,6 +31,7 @@ pub(crate) const CARD_CORNER_RADIUS_PX: f32 = 16.0;
 pub(crate) enum StageCard {
     Palette,
     TaskPicker,
+    CatalogEditor,
     /// The Appearance panel's shader strip over the bottom of the terminal.
     ShaderStrip,
 }

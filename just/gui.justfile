@@ -230,6 +230,34 @@ panels output='.artifacts/panels' *args:
     [[ $status == 0 ]] || exit "$status"
     just gui tab-menu "$output/tab-menu" "${@:2}"
 
+# Open the catalog editor, the card that edits profiles and projects, over invented ones in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, and write the window into `output`, one picture per state over a terminal running an animated shader that blurs beneath the card, then each again over a terminal without one as a `-plain` picture, with contact sheets of them: a project's look, the look after a choice saved and after one failed, its details, details that do not parse, the delete and folder confirmations, a profile's look while it searches, its details, a new project, a new profile, a project that was not read, and a look, details, and a delete confirmation in a window as short as a low quake. `MIMUX_CATALOG_EDITOR_STATES` picks the states. Arguments after `output`, such as `--glass-light bold`, reach each scene.
+[linux]
+[script('bash')]
+catalog-editor output='.artifacts/catalog-editor' *args:
+    set -Eeuo pipefail
+    cargo build --quiet -p mimux-gui
+    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    output=$(realpath -m "{{ output }}")
+    mkdir -p "$output"
+    states=${MIMUX_CATALOG_EDITOR_STATES:-project-look project-undo look-failure project-details field-errors delete-project folder-warning profile-look profile-details new-project new-profile load-failure short-look short-details short-delete}
+    scenes='status=0
+    for shader in shader plain; do
+      for state in $3; do
+        picture=$state
+        plain=()
+        [[ $shader == shader ]] || { picture=$state-plain; plain=(--plain); }
+        "$1" dev-agents --scene panel-catalog-editor --catalog-editor "$state" "${plain[@]}" --output "$2/$picture.png" "${@:4}" || status=1
+        echo "$2/$picture.png"
+      done
+    done
+    exit "$status"'
+    started=$(date +%s.%N)
+    status=0
+    gnome-shell/harness/session.sh --monitor {{ scene_monitor }} --scale {{ scene_scale }} --runtime-max 900 \
+      -- bash -c "$scenes" bash "$gui" "$output" "$states" "${@:2}" || status=$?
+    just gui _contact-sheets "$output" "$started"
+    exit "$status"
+
 # Draw invented terminal text in a private headless GNOME Shell at 100%, 125%, 150%, and 200%, in a window with GTK's title bar and shadow at 125% and 150%, and at 125% switched to 150% with the window open, and fail unless each screenshot shows the terminal's frame pixel for pixel, writing each run's screen, frame, and differences into a directory of `output` named after it. `MIMUX_GUI_FRAME_HANDOFF` in the caller's environment reaches the window.
 [linux]
 [script('bash')]

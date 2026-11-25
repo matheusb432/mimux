@@ -145,6 +145,7 @@ fn a_live_project_tab_offers_a_new_session_close_and_kill() {
         items(&view),
         [
             ("New session in Alpha", Some("alpha-1"), true),
+            ("Edit project…", None, true),
             ("Close tab", None, true),
             ("Kill session", None, true),
         ]
@@ -193,6 +194,7 @@ fn a_stopped_tab_reopens_and_a_disconnected_one_retries_without_kill_once_its_se
         [
             ("Reopen", None, true),
             ("New session in Alpha", Some("alpha-2"), true),
+            ("Edit project…", None, true),
             ("Close tab", None, true),
         ]
     );
@@ -221,6 +223,7 @@ fn a_tab_on_an_offline_host_names_why_it_cannot_kill_or_start() {
         items(&view),
         [
             ("New session in Alpha", Some("notebook is offline"), false),
+            ("Edit project…", None, true),
             ("Close tab", None, true),
             ("Kill session", Some("notebook is offline"), false),
         ]
@@ -294,7 +297,7 @@ fn each_agent_thread_gets_a_section() {
 }
 
 #[test]
-fn the_quake_offers_close_kill_and_reopen_without_project_or_agent_items() {
+fn the_quake_offers_its_projects_card_without_new_sessions_or_agent_items() {
     let scratch = local("quake-1");
     let mut entry = entry(&scratch, false);
     entry.project = None;
@@ -327,7 +330,11 @@ fn the_quake_offers_close_kill_and_reopen_without_project_or_agent_items() {
     });
     assert_eq!(
         items(&view),
-        [("Close tab", None, true), ("Kill session", None, true)]
+        [
+            ("Edit project…", None, true),
+            ("Close tab", None, true),
+            ("Kill session", None, true),
+        ]
     );
 }
 

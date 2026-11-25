@@ -16,6 +16,8 @@ const FAILURES_MAX: u32 = 5;
 pub(crate) struct CatalogRefresh {
     due_at: Option<Instant>,
     failures: u32,
+    /// The failed reading the window's status named last.
+    reported: Option<String>,
 }
 
 impl CatalogRefresh {
@@ -34,16 +36,33 @@ impl CatalogRefresh {
         }
     }
 
-    /// The reading that was due ended at `now`.
-    pub(crate) fn settle(&mut self, read: &anyhow::Result<()>, now: Instant) {
+    /// A reading of the catalog ended at `now`; returns the failure the status named that this
+    /// reading makes stale.
+    pub(crate) fn settle(&mut self, read: &anyhow::Result<()>, now: Instant) -> Option<String> {
         self.due_at = None;
         if read.is_ok() {
             self.failures = 0;
-            return;
+            return self.reported.take();
         }
         self.failures += 1;
         if self.failures < FAILURES_MAX {
             self.due_at = Some(now + RETRY_DELAY);
+        }
+        None
+    }
+
+    /// Notes that the window's status names `error`, since the reading followed the user's edit.
+    pub(crate) fn report(&mut self, error: &anyhow::Error) {
+        self.reported = Some(format!("{error:#}"));
+    }
+
+    /// Logs why a reading nobody asked for failed, louder once no retry is due.
+    pub(crate) fn log(&self, error: &anyhow::Error) {
+        let error = format!("{error:#}");
+        if self.due_at.is_some() {
+            tracing::debug!(error, "the catalog was not read and is read again soon");
+        } else {
+            tracing::warn!(error, "the catalog was not read");
         }
     }
 }
@@ -62,6 +81,20 @@ mod tests {
 
         refresh.settle(&Ok(()), first + CHANGES_GATHER_DURATION);
         assert_eq!(refresh.due_at, None);
+    }
+
+    #[test]
+    fn a_reading_makes_the_reported_failure_stale_once() {
+        let now = Instant::now();
+        let error = anyhow::anyhow!("the server is gone").context("reading the catalog");
+        let mut refresh = CatalogRefresh::default();
+        refresh.report(&error);
+        assert_eq!(refresh.settle(&Err(error), now), None);
+        assert_eq!(
+            refresh.settle(&Ok(()), now).as_deref(),
+            Some("reading the catalog: the server is gone")
+        );
+        assert_eq!(refresh.settle(&Ok(()), now), None);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 use mimux_gui::window_shell::{
     WindowShell,
-    palette::{HostChip, Notice, PaletteCommand, PalettePage, PaletteRow, PaletteView},
+    palette::{HostChip, Notice, PaletteCommand, PalettePage, PaletteRow, PaletteView, RowKey},
 };
 use support::{
     desktop::{Fixture, keys, selected, shows, tab},
@@ -204,7 +204,12 @@ async fn the_palette_saves_project_membership_and_switches_profiles() {
     fixture
         .window
         .until("loaded Work's projects", |shell| {
-            view(shell).rows.len() == 3
+            view(shell)
+                .rows
+                .iter()
+                .filter(|row| matches!(row.key, RowKey::Project(_)))
+                .count()
+                == 3
         })
         .await;
     search(&mut fixture, "gam");

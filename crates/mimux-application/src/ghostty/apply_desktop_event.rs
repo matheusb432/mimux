@@ -6,7 +6,7 @@ use mimux_models::{
 };
 
 use super::{
-    Desktop, DesktopSubscription, close_desktop_session,
+    Desktop, DesktopSubscription, SYNCED_MESSAGE, close_desktop_session,
     focus_desktop::{self, FocusDesktop},
     is_picker_key,
     ports::{DesktopClient, DesktopRenderer, DesktopSettings, NativeTabCloseReason},
@@ -86,7 +86,7 @@ pub async fn execute(
                 client.reconnect().await?;
             }
             desktop.connected = true;
-            "Synced".clone_into(&mut desktop.message);
+            SYNCED_MESSAGE.clone_into(&mut desktop.message);
             match client.catalog(desktop.profile_id).await {
                 Ok(catalog) => desktop.catalog = catalog,
                 Err(error) => desktop.report_error(&error),

@@ -602,7 +602,7 @@ impl CellRenderer {
         probe: &mut P,
     ) -> Result<CustomShaderOutput, CellRendererError> {
         let SurfaceGeometry { width, height, .. } = frame.surface;
-        let glass_motion = self.glass_motion((frame.glass, frame.glass_panes));
+        let glass_motion = self.glass_motion(&(frame.glass, frame.glass_panes));
         // SAFETY: guaranteed by the caller.
         unsafe {
             // Without custom shaders the target keeps the cell passes' picture between frames;
@@ -665,7 +665,13 @@ impl CellRenderer {
             let glass = if glass_motion == GlassMotion::Absent {
                 Ok(())
             } else {
-                self.draw_glass(gl, (frame.glass, frame.glass_panes), source, picture, probe)
+                self.draw_glass(
+                    gl,
+                    &(frame.glass, frame.glass_panes),
+                    source,
+                    picture,
+                    probe,
+                )
             };
             probe.stage_ended(gl, DrawStage::GlassDrawn);
 
@@ -763,13 +769,13 @@ impl CellRenderer {
     /// drawn before's, which it replaces; absent when the frame blurs no glass.
     fn glass_motion(
         &mut self,
-        glass: (Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
+        glass: &(Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
     ) -> GlassMotion {
-        let before = std::mem::replace(&mut self.glass_drawn, glass);
+        let before = std::mem::replace(&mut self.glass_drawn, *glass);
         let (strip, panes) = glass;
         if !self.draws_glass() || (strip.is_none() && panes.iter().all(Option::is_none)) {
             GlassMotion::Absent
-        } else if before == glass {
+        } else if before == *glass {
             GlassMotion::Resting
         } else {
             GlassMotion::Moving
@@ -787,7 +793,7 @@ impl CellRenderer {
     unsafe fn draw_glass<P: DrawProbe + ?Sized>(
         &mut self,
         gl: &glow::Context,
-        glass: (Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
+        glass: &(Option<GlassStrip>, [Option<GlassPane>; GLASS_PANES_MAX]),
         source: GlassSource,
         picture: Picture,
         probe: &mut P,

@@ -171,6 +171,7 @@ const fn icon_name(kind: TabMenuItemKind) -> &'static str {
     match kind {
         TabMenuItemKind::Reopen | TabMenuItemKind::Retry => "view-refresh-symbolic",
         TabMenuItemKind::NewSession => "list-add-symbolic",
+        TabMenuItemKind::EditProject => "document-edit-symbolic",
         TabMenuItemKind::Close => "window-close-symbolic",
         TabMenuItemKind::Kill => "process-stop-symbolic",
         TabMenuItemKind::ShowAgent => "sidebar-show-symbolic",

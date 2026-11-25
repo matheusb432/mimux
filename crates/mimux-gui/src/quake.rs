@@ -60,7 +60,7 @@ use crate::{
         replace_if_changed, session_tab_key,
     },
     desktop::{
-        agents,
+        agents, catalog_editor,
         catalog_refresh::CatalogRefresh,
         client::RpcDesktopClient,
         renderer::ShellRenderer,
@@ -73,6 +73,7 @@ use crate::{
         DesktopStatus, LaunchTabs, ProfileChoice, RequestedProfile, ScratchFolder, ShellCommand,
         ShellEvent,
         agents::AgentRequest,
+        catalog_editor::{CatalogEditorReply, CatalogEditorRequest},
         palette::{PaletteOutcome, PaletteReply, PaletteRequest, PaletteRequestKind},
     },
 };
@@ -263,6 +264,7 @@ impl QuakeTask {
         let mut catalog = PublishedOnce::default();
         let mut outside = PublishedOnce::default();
         let mut reply: Option<PaletteReply> = None;
+        let mut catalog_editor_reply = None;
         loop {
             status
                 .notify(&renderer, &self.status(), ShellCommand::Status)
@@ -280,6 +282,9 @@ impl QuakeTask {
             // After the catalog, so the palette lists what its request changed.
             if let Some(reply) = reply.take() {
                 renderer.notify(ShellCommand::Palette(reply)).await;
+            }
+            if let Some(reply) = catalog_editor_reply.take() {
+                renderer.notify(ShellCommand::CatalogEditor(reply)).await;
             }
             let input = tokio::select! {
                 event = events.recv() => Input::Window(event),
@@ -300,6 +305,10 @@ impl QuakeTask {
                     reply = Some(self.answer_palette(request, &renderer).await);
                     Ok(())
                 }
+                Input::Window(Some(ShellEvent::CatalogEditor(request))) => {
+                    self.answer_catalog_editor(request, &mut catalog_editor_reply, &renderer)
+                        .await
+                }
                 Input::Window(Some(ShellEvent::Upload(request))) => {
                     uploads::answer(&self.access, request, &window_commands);
                     Ok(())
@@ -311,7 +320,10 @@ impl QuakeTask {
                 Input::Window(Some(event)) => self.answer_window(event, &renderer).await,
                 Input::Server(update) => self.follow(update, &renderer).await,
                 Input::RetryReconnect => self.retry_reconnect(&renderer).await,
-                Input::CatalogRefresh => self.follow_catalog().await,
+                Input::CatalogRefresh => {
+                    self.follow_catalog(&renderer).await;
+                    Ok(())
+                }
             };
             self.report(result);
             replace_if_changed(&activity, self.activity_subscriptions(viewed.as_ref()));
@@ -365,6 +377,7 @@ impl QuakeTask {
             | ShellEvent::Agent(_)
             | ShellEvent::MoveTabs(_)
             | ShellEvent::Palette(_)
+            | ShellEvent::CatalogEditor(_)
             | ShellEvent::Upload(_)
             | ShellEvent::TaskPicker(_)
             | ShellEvent::Viewed(_)
@@ -617,9 +630,10 @@ impl QuakeTask {
                 .await?
             }
         };
-        self.catalog = self.client.catalog(profile_id).await?;
-        self.profile_id = profile_id;
-        self.save()
+        let catalog = self.client.catalog(profile_id).await?;
+        self.use_profile(profile_id)?;
+        self.catalog = catalog;
+        Ok(())
     }
 
     /// Runs a palette request; its failure goes back to the palette instead of the status.
@@ -655,6 +669,31 @@ impl QuakeTask {
             id: request.id,
             outcome: outcome.unwrap_or_else(|error| PaletteOutcome::Failed(format!("{error:#}"))),
         }
+    }
+
+    /// Edits profiles and projects for the window's card; its failure goes back to the card, and
+    /// the quake's catalog follows what changed.
+    async fn answer_catalog_editor(
+        &mut self,
+        request: CatalogEditorRequest,
+        reply: &mut Option<CatalogEditorReply>,
+        renderer: &ShellRenderer,
+    ) -> anyhow::Result<()> {
+        let answer = catalog_editor::answer(&self.client, request).await;
+        *reply = Some(answer.reply);
+        if !answer.catalog_changed {
+            return Ok(());
+        }
+        match self.read_catalog(renderer).await {
+            // The window already says it lost the server.
+            Err(error) if !self.connection.connected() => self.catalog_refresh.log(&error),
+            Err(error) => {
+                self.catalog_refresh.report(&error);
+                return Err(error);
+            }
+            Ok(()) => {}
+        }
+        Ok(())
     }
 
     /// Opens a catalog session, starting it in its project first when its machine does not run
@@ -877,37 +916,46 @@ impl QuakeTask {
             })
     }
 
-    /// Reads the catalog the server named as changed, moving to the profile that replaces
-    /// the quake's own when that was deleted.
-    async fn follow_catalog(&mut self) -> anyhow::Result<()> {
-        let read = read_available_catalog::execute(self.profile_id, &self.client).await;
-        let followed = read.and_then(
-            |AvailableCatalog {
-                 profile_id,
-                 catalog,
-             }| {
-                self.catalog = catalog;
-                if profile_id == self.profile_id {
-                    return Ok(());
-                }
-                self.profile_id = profile_id;
-                self.save()
-            },
-        );
-        self.catalog_refresh
-            .settle(&followed, tokio::time::Instant::now());
-        match followed {
-            // The window already says it lost the server.
-            Err(error) if !self.connection.connected() => {
-                tracing::debug!(error = format!("{error:#}"), "the catalog was not read");
-                Ok(())
-            }
-            followed => followed,
+    /// Reads the catalog the server named as changed; a failure is logged and read again.
+    async fn follow_catalog(&mut self, renderer: &ShellRenderer) {
+        if let Err(error) = self.read_catalog(renderer).await {
+            self.catalog_refresh.log(&error);
         }
     }
 
+    async fn read_catalog(&mut self, renderer: &ShellRenderer) -> anyhow::Result<()> {
+        let read = self.refresh_catalog().await;
+        let stale = self
+            .catalog_refresh
+            .settle(&read, tokio::time::Instant::now());
+        if let Some(stale) = stale {
+            self.connection.withdraw(&stale);
+        }
+        if read.is_ok() {
+            renderer.notify(ShellCommand::CatalogRead).await;
+        }
+        read
+    }
+
+    /// Reads the catalog again, moving to the profile that replaces the quake's own when that was
+    /// deleted.
     async fn refresh_catalog(&mut self) -> anyhow::Result<()> {
-        self.catalog = self.client.catalog(self.profile_id).await?;
+        let AvailableCatalog {
+            profile_id,
+            catalog,
+        } = read_available_catalog::execute(self.profile_id, &self.client).await?;
+        self.use_profile(profile_id)?;
+        self.catalog = catalog;
+        Ok(())
+    }
+
+    /// Saves the quake's profile, then uses it.
+    fn use_profile(&mut self, profile_id: ProfileId) -> anyhow::Result<()> {
+        if profile_id == self.profile_id {
+            return Ok(());
+        }
+        self.settings.save(&self.settings_with(profile_id))?;
+        self.profile_id = profile_id;
         Ok(())
     }
 
@@ -929,15 +977,19 @@ impl QuakeTask {
     }
 
     fn save(&self) -> anyhow::Result<()> {
-        self.settings.save(&QuakeSettings {
-            profile: Some(self.profile_id),
+        self.settings.save(&self.settings_with(self.profile_id))
+    }
+
+    fn settings_with(&self, profile_id: ProfileId) -> QuakeSettings {
+        QuakeSettings {
+            profile: Some(profile_id),
             sessions: self.sessions.as_slice().to_vec(),
             shown: self
                 .shown
                 .clone()
                 .filter(|session| self.sessions.contains(session)),
             startup_scratch: self.startup_scratch.clone(),
-        })
+        }
     }
 
     fn report(&mut self, result: anyhow::Result<()>) {
