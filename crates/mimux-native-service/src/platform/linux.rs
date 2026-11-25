@@ -153,8 +153,29 @@ fn unit_contents(server: &Path, port: u16, autostart_enabled: bool) -> String {
     format!(
         "[Unit]\nDescription={}\n[Service]\nExecStart={} --port {port}\nKillMode=mixed\nRestart=on-failure\nRestartSec=2s{install}",
         service_label().to_script_name(),
-        server.display(),
+        exec_word(&server.to_string_lossy()),
     )
+}
+
+/// `word` as one `ExecStart` argument: double-quoted, since systemd splits unquoted words at
+/// whitespace, with its `%` specifiers and `$` variables escaped so a path holding them stays
+/// literal.
+fn exec_word(word: &str) -> String {
+    let mut quoted = String::with_capacity(word.len() + 2);
+    quoted.push('"');
+    for character in word.chars() {
+        match character {
+            '"' | '\\' => {
+                quoted.push('\\');
+                quoted.push(character);
+            }
+            '%' => quoted.push_str("%%"),
+            '$' => quoted.push_str("$$"),
+            _ => quoted.push(character),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 fn uninstall_service(manager: &dyn ServiceManager) -> Result<(), Error> {
@@ -197,15 +218,23 @@ fn reload_native_user_manager() -> Result<(), Error> {
 mod tests {
     use std::path::Path;
 
-    use super::unit_contents;
+    use super::{exec_word, unit_contents};
 
     #[test]
     fn the_unit_restarts_a_crashed_server_and_stops_only_the_server() {
         let unit = unit_contents(Path::new("/bin/mimux-server"), 7681, true);
 
-        assert!(unit.contains("ExecStart=/bin/mimux-server --port 7681\n"));
+        assert!(unit.contains("ExecStart=\"/bin/mimux-server\" --port 7681\n"));
         assert!(unit.contains("\nKillMode=mixed\n"));
         assert!(unit.contains("\nRestart=on-failure\n"));
         assert!(unit.ends_with("[Install]\nWantedBy=default.target"));
+    }
+
+    #[test]
+    fn an_exec_word_keeps_spaces_specifiers_variables_and_quotes_literal() {
+        assert_eq!(
+            exec_word(r#"/home/a b/100%/$HOME/"q"\x"#),
+            r#""/home/a b/100%%/$$HOME/\"q\"\\x""#
+        );
     }
 }

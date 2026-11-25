@@ -27,8 +27,14 @@ pub fn login_shell() -> Option<OsString> {
     if status != 0 || found.is_null() {
         return None;
     }
-    // A found entry is initialized, and its shell points into `buffer`, which is still alive.
-    let shell = unsafe { std::ffi::CStr::from_ptr((*found).pw_shell) };
+    // A found entry is initialized, and its shell, unless null, points into `buffer`, which is
+    // still alive.
+    let shell = unsafe { (*found).pw_shell };
+    if shell.is_null() {
+        return None;
+    }
+    // `shell` is a non-null, NUL-terminated string in `buffer`.
+    let shell = unsafe { std::ffi::CStr::from_ptr(shell) };
     let shell = OsStr::from_bytes(shell.to_bytes());
     (!shell.is_empty()).then(|| shell.to_owned())
 }
