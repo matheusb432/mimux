@@ -32,6 +32,7 @@ mod catalog_changes;
 mod claude_usage;
 mod held_updates;
 mod modules;
+mod phone_card;
 mod remote_hosts;
 mod terminal;
 #[cfg(test)]
@@ -316,12 +317,8 @@ async fn dispatch(
         Some(pb::stream_open::Request::ProfileTabs(request)) => {
             let held = held_fingerprint(request.held_fingerprint);
             let updates = crate::grpc::profile_terminal_tabs::watch(&state, request).await;
-            forward_updates(
-                socket,
-                feed,
-                updates.map(|updates| answer_held(updates, held)),
-            )
-            .await;
+            let updates = updates.map(|updates| answer_held(updates, held));
+            forward_updates(socket, feed, updates).await;
         }
         Some(pb::stream_open::Request::SystemSettings(request)) => {
             let held = held_fingerprint(request.held_fingerprint);
@@ -367,6 +364,9 @@ async fn dispatch(
         }
         Some(pb::stream_open::Request::Usage(_)) => {
             forward_updates(socket, feed, Ok(claude_usage::watch(&state))).await;
+        }
+        Some(pb::stream_open::Request::PhoneCard(_)) => {
+            forward_updates(socket, feed, Ok(phone_card::watch(&state.phone_card))).await;
         }
         Some(pb::stream_open::Request::Workspace(request)) => {
             forward_updates(
@@ -435,6 +435,7 @@ fn stream_kind(request: Option<&pb::stream_open::Request>) -> TrafficStreamKind 
         Some(Request::Agents(_)) => TrafficStreamKind::Agents,
         Some(Request::AppItems(_)) => TrafficStreamKind::AppItems,
         Some(Request::Usage(_)) => TrafficStreamKind::Usage,
+        Some(Request::PhoneCard(_)) => TrafficStreamKind::PhoneCard,
         Some(Request::Workspace(_)) => TrafficStreamKind::Workspace,
         Some(Request::GitBranches(_)) => TrafficStreamKind::GitBranches,
         Some(Request::TaskChanges(_)) => TrafficStreamKind::TaskChanges,

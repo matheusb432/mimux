@@ -927,6 +927,11 @@
         "lan_enabled_on_another_port": "O acesso pela rede local está ativo em outra porta. Desative-o antes de trocar a porta.",
         "starting": "O Mimux ainda está iniciando. Tente novamente em instantes.",
         "unexpected": "A solicitação de conexão falhou. Tente novamente."
+      },
+      "phone_card": {
+        "unconfigured": "Este computador não tem a chave dele.",
+        "busy": "Há pedidos demais pendentes. Tente de novo.",
+        "unexpected": "O servidor não conseguiu mudá-lo. Tente de novo."
       }
     },
     "client": {
@@ -1710,6 +1715,31 @@
     "pushed_count_one": "{{ count }} branch enviado",
     "pushed_count_other": "{{ count }} branches enviados",
     "push_all_failed": "Não foi possível enviar todos: {{ reason }}"
+  },
+  "phone_card": {
+    "switch_on": "Cartão do celular: ligado",
+    "switch_off": "Cartão do celular: desligado",
+    "turn_on_failed": "Não foi possível mostrar o cartão do celular.",
+    "turn_off_failed": "Não foi possível desligar o cartão do celular.",
+    "end_failed": "O cartão pode ficar no celular por algum tempo.",
+    "updates_left_one": "Resta {{ count }} atualização neste mês.",
+    "updates_left_other": "Restam {{ count }} atualizações neste mês.",
+    "offline": "Não foi possível acessar o serviço do cartão.",
+    "unavailable": "O serviço do cartão respondeu com um erro.",
+    "rate_limited": "O serviço do cartão pediu menos atualizações.",
+    "hourly_limit": "O cartão já foi enviado tantas vezes quanto o celular aceita em uma hora.",
+    "card_limit": "O serviço do cartão já tem todos os cartões que permite.",
+    "account_unreadable": "Não foi possível ler a resposta do serviço do cartão sobre a conta.",
+    "quota_spent": "As atualizações do cartão deste mês acabaram.",
+    "key_refused": "O serviço do cartão recusou a chave.",
+    "rejected": "O serviço do cartão recusou o pedido.",
+    "card_gone": "O cartão não existe mais.",
+    "key_missing": "Não há arquivo de chave.",
+    "key_unreadable": "Não foi possível ler o arquivo de chave.",
+    "key_readable_by_others": "Outros usuários podem ler o arquivo de chave; use o modo 600.",
+    "key_too_large": "O arquivo de chave é grande demais para uma chave.",
+    "key_empty": "O arquivo de chave está vazio.",
+    "key_malformed": "O arquivo de chave tem caracteres que uma chave não pode ter."
   },
   "tasks": {
     "loading": "Carregando tarefas…",

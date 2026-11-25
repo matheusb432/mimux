@@ -15,6 +15,7 @@ mod git_module;
 mod grpc_endpoints;
 mod local_socket;
 mod ops_cli;
+mod phone_card;
 mod process_lifecycle;
 mod profile_terminal_tabs_persistence;
 mod profiles_persistence;

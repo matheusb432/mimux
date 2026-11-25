@@ -157,10 +157,10 @@ impl SessionConnection {
         let (abort, registration) = futures_util::future::AbortHandle::new_pair();
         let future = async move {
             let opened = futures_util::future::Abortable::new(
-                bounded(
+                Box::pin(bounded(
                     open_session(client, generation, opening_transport),
                     STREAM_CONNECTION_OPEN_TIMEOUT_MS,
-                ),
+                )),
                 registration,
             )
             .await;

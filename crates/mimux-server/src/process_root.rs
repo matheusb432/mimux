@@ -3,8 +3,10 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use anyhow::Context as _;
 use clap::Parser as _;
 use mimux_application::{
-    agents::open_agent_store, ports::FileSystemProbe as _,
-    profile_terminal_tabs::adopt_local_machine_name, system_settings::get_system_settings,
+    agents::open_agent_store,
+    ports::{FileSystemProbe as _, PhoneCardPublisher},
+    profile_terminal_tabs::adopt_local_machine_name,
+    system_settings::get_system_settings,
 };
 use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle, terminal::TerminalInstancePort};
 use mimux_replica_application::open_replica_store;
@@ -17,6 +19,7 @@ use crate::{
         MultiplexerExecutables, compose_driver, compose_terminal, resolve_terminal_shell_lifecycle,
         terminal_instance_port,
     },
+    phone_card::{PhoneCardAgents, PhoneCardMonitor},
     state::{AppState, ConfiguredAutostartManager, DynTerminal, StreamState},
 };
 
@@ -242,6 +245,15 @@ async fn compose_agent_transcripts(
     .ok()
 }
 
+/// Fronts the local apps and publishes the phone card, which keeps its key, from `home`.
+fn compose_home(state: AppState, hermetic: bool, home: PathBuf) -> AppState {
+    let publisher = crate::phone_card::compose_publisher(hermetic, &home);
+    state.with_phone_card(publisher).with_apps(
+        crate::apps::configured_apps(hermetic),
+        crate::apps::compose_starter(hermetic, home),
+    )
+}
+
 /// Follows the usage of `accounts` and the account choice native surfaces save on this machine.
 fn compose_usage(
     state: AppState,
@@ -345,11 +357,8 @@ async fn serve(
         compose_agent_transcripts(state_directory, claude_accounts.clone(), home.clone()).await;
     let state = compose_usage(state, arguments.hermetic, claude_accounts)
         .with_agent_transcripts(transcripts)
-        .with_apps(
-            crate::apps::configured_apps(arguments.hermetic),
-            crate::apps::compose_starter(arguments.hermetic, home),
-        )
         .with_resource_monitors(state_directory.resource_monitors());
+    let state = compose_home(state, arguments.hermetic, home);
     // Reusing an ephemeral TCP port number for UDP can collide with another UDP socket, so
     // `--port 0` leaves both choices to the system; clients learn the UDP port at bootstrap.
     let transport = crate::webtransport::TransportRuntime::bind(SocketAddr::new(
@@ -960,6 +969,12 @@ async fn serve_application(
     let usage_worker = spawn_usage(&state, &activity_cancellation);
     let transcripts_worker = spawn_agent_transcripts(&state, &activity_cancellation);
     let sleep_hold_worker = spawn_sleep_hold(&state, &activity_cancellation);
+    let phone_card_worker = spawn_phone_card(
+        &state.phone_card,
+        state.phone_card.publisher(),
+        state.agents.clone(),
+        &activity_cancellation,
+    );
     let activity_worker = spawn_activity_monitor(
         LocalActivity {
             monitor: state.terminal_activity,
@@ -996,6 +1011,7 @@ async fn serve_application(
     }
     workers.extend(transcripts_worker.map(|worker| ("joining the transcript index", worker)));
     workers.extend(sleep_hold_worker.map(|worker| ("joining the sleep hold", worker)));
+    workers.extend(phone_card_worker.map(|worker| ("joining the phone card", worker)));
     workers.extend([
         ("joining remote host listings", remote_hosts_worker),
         ("joining agent monitor", agents_worker),
@@ -1051,6 +1067,22 @@ const fn spawn_sleep_hold(
     _cancellation: &tokio_util::sync::CancellationToken,
 ) -> Option<tokio::task::JoinHandle<()>> {
     None
+}
+
+/// Shows the phone card while a client has it on, until `cancellation`, which ends it; without a
+/// publisher nothing runs.
+fn spawn_phone_card<Publisher: PhoneCardPublisher>(
+    phone_card: &PhoneCardMonitor,
+    publisher: Option<Publisher>,
+    agents: impl PhoneCardAgents,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
+    Some(tokio::spawn(phone_card.clone().run(
+        publisher?,
+        agents,
+        crate::agents::now,
+        cancellation.clone(),
+    )))
 }
 
 /// Keeps the transcript index caught up until `cancellation`.
@@ -1128,7 +1160,10 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+    use crate::phone_card::stand_in::{self, StandInAgents, StandInPublisher};
 
     #[tokio::test]
     async fn a_failed_worker_is_reported_once_every_worker_finished() {
@@ -1147,6 +1182,42 @@ mod tests {
         assert!(*finishing.borrow_and_update());
         let error = format!("{:#}", joined.unwrap_err());
         assert!(error.starts_with("joining the failed worker"), "{error}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn joining_the_phone_card_at_shutdown_waits_for_its_end() {
+        let phone_card = PhoneCardMonitor::new(None);
+        let (publisher, mut requests) = StandInPublisher::new();
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let worker = spawn_phone_card(
+            &phone_card,
+            Some(publisher),
+            StandInAgents::new(stand_in::local(Vec::new())),
+            &cancellation,
+        );
+        assert!(phone_card.turn_on().await.unwrap().is_on());
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(stand_in::Request::Start(_))
+        ));
+
+        cancellation.cancel();
+        join_workers(worker.map(|worker| ("joining the phone card", worker)))
+            .await
+            .unwrap();
+        assert_eq!(requests.try_recv(), Ok(stand_in::Request::End));
+    }
+
+    #[tokio::test]
+    async fn no_phone_card_runs_without_a_publisher() {
+        let publisher = crate::phone_card::compose_publisher(true, Path::new("/nonexistent"));
+        let worker = spawn_phone_card(
+            &PhoneCardMonitor::new(None),
+            publisher,
+            StandInAgents::new(stand_in::local(Vec::new())),
+            &tokio_util::sync::CancellationToken::new(),
+        );
+        assert!(worker.is_none());
     }
 
     #[test]

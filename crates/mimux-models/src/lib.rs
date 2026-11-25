@@ -16,6 +16,7 @@ mod fuzzy_match;
 pub mod ghostty;
 pub mod host_path;
 pub mod patch_field;
+pub mod phone_card;
 pub mod profile_terminal_tabs;
 pub mod profiles;
 pub mod project;

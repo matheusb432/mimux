@@ -6,6 +6,7 @@ pub(crate) mod claude_usage;
 mod client_start;
 mod connections;
 mod desk_presence;
+mod phone_card;
 mod remote_hosts;
 mod resource_monitors;
 mod syntax_highlight;

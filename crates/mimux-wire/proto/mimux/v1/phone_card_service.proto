@@ -1,0 +1,109 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+// The card on the owner's phone that shows what agents on every machine need from them, which the
+// machine holding the card service's key publishes while it is turned on.
+service PhoneCardService {
+  rpc GetPhoneCard(GetPhoneCardRequest) returns (GetPhoneCardResponse);
+  // Shows the card, answering once the card service took it or refused; turning on a card that
+  // shows changes nothing, and turning it on again replaces an end that did not arrive yet. A card
+  // that could not be shown, or may not be yet, answers `off` with its `last_failure`.
+  // Without a key it fails with `ERROR_REASON_PHONE_CARD_UNCONFIGURED`. The card outlasts a
+  // request that ends before its answer.
+  rpc TurnOnPhoneCard(TurnOnPhoneCardRequest) returns (TurnOnPhoneCardResponse);
+  // Takes the card off the phone; turning off a card that does not show changes nothing. When the
+  // card service did not take the end, `last_failure` says why until it does: the server keeps
+  // asking unless asking again cannot help, until the card goes stale by itself.
+  rpc TurnOffPhoneCard(TurnOffPhoneCardRequest) returns (TurnOffPhoneCardResponse);
+}
+
+message GetPhoneCardRequest {}
+
+message GetPhoneCardResponse {
+  PhoneCardState state = 1;
+}
+
+message TurnOnPhoneCardRequest {}
+
+message TurnOnPhoneCardResponse {
+  PhoneCardState state = 1;
+}
+
+message TurnOffPhoneCardRequest {}
+
+message TurnOffPhoneCardResponse {
+  PhoneCardState state = 1;
+}
+
+message PhoneCardState {
+  oneof state {
+    // The machine holds no key, so clients hide the card.
+    PhoneCardUnconfigured unconfigured = 1;
+    PhoneCardOff off = 2;
+    PhoneCardOn on = 3;
+  }
+}
+
+message PhoneCardUnconfigured {}
+
+message PhoneCardOff {
+  // Why the latest card ended early, never showed, or could not be ended.
+  PhoneCardFailure last_failure = 1;
+  // The updates left when the card last showed; absent until then.
+  PhoneCardBudget budget = 2;
+}
+
+message PhoneCardOn {
+  // When the card ends at the latest, in microseconds since the Unix epoch.
+  int64 until_unix_micros = 1;
+  PhoneCardBudget budget = 2;
+  // Why the latest update did not arrive, until one does.
+  PhoneCardFailure last_failure = 3;
+}
+
+message PhoneCardBudget {
+  // The updates the card service still accepts this month; absent while it caps none.
+  optional uint32 updates_left = 1;
+  // When the month's updates start again, in microseconds since the Unix epoch, when known.
+  optional int64 resets_at_unix_micros = 2;
+}
+
+message PhoneCardFailure {
+  // A client reads a kind it does not know as unavailable.
+  PhoneCardFailureKind kind = 1;
+  // For a rate limit, how long the card service asked to wait, when it said; for the hourly limit,
+  // how long until the phone takes the card again.
+  optional uint64 retry_after_seconds = 2;
+  // For a spent quota, when it resets, in microseconds since the Unix epoch, when known.
+  optional int64 resets_at_unix_micros = 3;
+}
+
+enum PhoneCardFailureKind {
+  PHONE_CARD_FAILURE_KIND_UNSPECIFIED = 0;
+  // The card service could not be reached.
+  PHONE_CARD_FAILURE_KIND_OFFLINE = 1;
+  // The card service answered with an error.
+  PHONE_CARD_FAILURE_KIND_UNAVAILABLE = 2;
+  PHONE_CARD_FAILURE_KIND_RATE_LIMITED = 3;
+  PHONE_CARD_FAILURE_KIND_QUOTA_SPENT = 4;
+  // The card service refused the key.
+  PHONE_CARD_FAILURE_KIND_KEY_REFUSED = 5;
+  // The card service refused the request.
+  PHONE_CARD_FAILURE_KIND_REJECTED = 6;
+  // The card service no longer holds the card.
+  PHONE_CARD_FAILURE_KIND_CARD_GONE = 7;
+  PHONE_CARD_FAILURE_KIND_KEY_MISSING = 8;
+  PHONE_CARD_FAILURE_KIND_KEY_UNREADABLE = 9;
+  // Other users may read the key file.
+  PHONE_CARD_FAILURE_KIND_KEY_READABLE_BY_OTHERS = 10;
+  PHONE_CARD_FAILURE_KIND_KEY_TOO_LARGE = 11;
+  PHONE_CARD_FAILURE_KIND_KEY_EMPTY = 12;
+  PHONE_CARD_FAILURE_KIND_KEY_MALFORMED = 13;
+  // The phone takes no more sends of the card this hour.
+  PHONE_CARD_FAILURE_KIND_HOURLY_LIMIT = 14;
+  // The card service holds as many cards as it allows.
+  PHONE_CARD_FAILURE_KIND_CARD_LIMIT = 15;
+  // The card service's answer about the account could not be read.
+  PHONE_CARD_FAILURE_KIND_ACCOUNT_UNREADABLE = 16;
+}

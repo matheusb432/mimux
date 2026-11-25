@@ -43,6 +43,24 @@ The fetcher runs one worker per account [`usage.accounts`](../../crates/mimux-in
 A Codex account, which `harness = "codex"` lists, reads through [its own `codex app-server`](../../crates/mimux-infra/src/claude_usage/codex_app_server.rs) with `CODEX_HOME` set to the account's home and the API key variables removed; it places each rate-limit window by its length, since a plan with only a weekly limit reports it first.
 Hermetic mode uses [the null adapter](../../crates/mimux-infra/src/hermetic.rs).
 
+## Phone card
+
+The phone card is an iPhone Live Activity, a Lock Screen card that updates in place, with the threads to review, waiting, and failed on every box; [the card model](../../crates/mimux-models/src/phone_card.rs) orders its tiles, puts those that need the owner first, and holds counts alone, with no names or agent text.
+An agent [whose failed turn mimux continues](terminal/agents.md#agent-status) does not count as failed.
+[The server's worker](../../crates/mimux-server/src/phone_card/worker.rs) shows the card while [the phone card service](../../crates/mimux-wire/proto/mimux/v1/phone_card_service.proto) has it on, and the stream `WatchPhoneCard` carries its state; the card is off when the server starts, and ends as it stops.
+While the card shows, the worker follows every host's agents, [holding a lost host's last ones](../../crates/mimux-application/src/phone_card/remote_agents_hold.rs) for a while so a restart of either server does not move the counts.
+
+[The send policy](../../crates/mimux-application/src/phone_card/send_policy.rs) decides when to send, end, or stop, and owns the spacing, the sends an hour, the card's duration and idle end, and the updates kept in reserve to end it.
+Turning the card on reads the updates left this month from the card service, and each request since counts as one, including those that may have arrived; the lower of the two counts holds within a month.
+Turning it on is refused while a rate limit's wait lasts or the hour's sends, starts and ends included, are used up; both span cards, until the server stops.
+A failure that may pass is retried with growing waits, any other ends the card, and both keep their reason in the state clients read; agent tracking does not depend on either.
+An end that did not arrive, or that of a start that may have, stays pending after its request is answered: the worker retries it, whatever the hour's sends, until it arrives, cannot arrive, or the card goes stale, and a card turned on meanwhile replaces it.
+
+[The port](../../crates/mimux-application/src/ports/phone_card_publisher.rs) takes a provider-neutral card, and [its adapter](../../crates/mimux-infra/src/pushward.rs) publishes through PushWard with [the key](../../crates/mimux-infra/src/pushward/key.rs) in `~/.config/mimux/pushward-api-key`, which each request reads again and which must be readable by its owner alone.
+PushWard ends a card that its server stopped updating.
+Without the key file the state is unconfigured, clients hide the card, and nothing is contacted; opening the stream or reading the state looks for the file again.
+Hermetic servers have no publisher, and tests use a stand-in HTTP server.
+
 ## pwf tasks
 
 [The task tracker](../../crates/mimux-server/src/tasks_module/tracker.rs) answers [the task tracker port](../../crates/mimux-application/src/ports/task_tracker.rs) through the tasks module in process: one instance on [the server's state](../../crates/mimux-server/src/state.rs), shared by the agent monitor, which names agents' linked tasks, and by [the task tracker service](../../crates/mimux-wire/proto/mimux/v1/task_tracker_service.proto).

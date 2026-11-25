@@ -24,6 +24,7 @@ use mimux_wire::pb::{
     RunTerminalCommandRequest, SendTerminalInputRequest, StartScratchTerminalSessionRequest,
     agent_service_client::AgentServiceClient, app_service_client::AppServiceClient,
     connection_service_client::ConnectionServiceClient, file_service_client::FileServiceClient,
+    phone_card_service_client::PhoneCardServiceClient,
     profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
@@ -58,6 +59,9 @@ const _: () = assert!(
 /// Leaves joining two boxes' workspaces time to pull both, back up both databases, and have the
 /// other box adopt the merge, which its server bounds within five minutes of the pulls.
 const WORKSPACE_JOIN_REQUEST_TIMEOUT: Duration = Duration::from_mins(10);
+/// Leaves turning the phone card on or off time for the requests it sends the card service, after
+/// one already under way.
+const PHONE_CARD_REQUEST_TIMEOUT: Duration = Duration::from_secs(75);
 /// Leaves an upload time to reach the server and answer, beyond sending its bytes.
 const UPLOAD_REQUEST_TIMEOUT_BASE: Duration = Duration::from_mins(5);
 /// The slowest rate a transfer still finishes at: a weak mobile link, about half a megabit per
@@ -216,7 +220,8 @@ impl RpcError {
                 | ErrorReason::ResourceMonitorUnavailable
                 | ErrorReason::TaskTrackerNotInstalled
                 | ErrorReason::TaskTrackerUnreachable
-                | ErrorReason::TaskTrackerFailed,
+                | ErrorReason::TaskTrackerFailed
+                | ErrorReason::PhoneCardUnconfigured,
             ) => RpcErrorKind::Unavailable,
             Some(_) => RpcErrorKind::Unexpected,
             None => match self.code {
@@ -392,6 +397,12 @@ pub fn workspace_join_request<T>(message: T) -> Request<T> {
     request_with_timeout(message, WORKSPACE_JOIN_REQUEST_TIMEOUT)
 }
 
+/// A request to turn the phone card on or off, which answers once the card service has.
+#[must_use]
+pub fn phone_card_request<T>(message: T) -> Request<T> {
+    request_with_timeout(message, PHONE_CARD_REQUEST_TIMEOUT)
+}
+
 pub fn upload_request<T>(message: T, data_size_bytes: u64) -> Request<T> {
     request_with_timeout(message, upload_request_timeout(data_size_bytes))
 }
@@ -458,6 +469,8 @@ pub struct MimuxClient {
     connections: ConnectionServiceClient<ClientTransport>,
     files: FileServiceClient<ClientTransport>,
     terminal_actions: TerminalActionServiceClient<ClientTransport>,
+    /// Boxed, since every client holds one and few use it.
+    phone_card: Box<PhoneCardServiceClient<ClientTransport>>,
     profiles: ProfileServiceClient<ClientTransport>,
     profile_terminal_tabs: ProfileTerminalTabServiceClient<ClientTransport>,
     projects: ProjectServiceClient<ClientTransport>,
@@ -605,6 +618,11 @@ impl MimuxClient {
             terminal_actions: TerminalActionServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            phone_card: Box::new(
+                PhoneCardServiceClient::new(transport.clone())
+                    .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                    .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            ),
             profiles: ProfileServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
@@ -732,6 +750,11 @@ impl MimuxClient {
     #[must_use]
     pub fn terminal_sessions(&self) -> TerminalSessionServiceClient<ClientTransport> {
         self.terminal_sessions.clone()
+    }
+
+    #[must_use]
+    pub fn phone_card(&self) -> PhoneCardServiceClient<ClientTransport> {
+        (*self.phone_card).clone()
     }
 
     #[must_use]

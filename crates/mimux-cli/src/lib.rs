@@ -21,6 +21,7 @@ mod json;
 mod lifecycle;
 mod monitor;
 mod output;
+mod phone_card;
 mod process;
 mod profile;
 mod project;

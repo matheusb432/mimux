@@ -40,6 +40,7 @@ use crate::{
         agents::usage_strip::UsageStrip,
         details::details_project::DetailsProjectPlaceholders,
         git::home_branches::HomeBranches,
+        phone_card::phone_card_switch::PhoneCardSwitch,
         profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
         projects::api::query::{invalidate_project_queries, use_list_projects},
         settings::system_settings::SystemSettingsContext,
@@ -101,6 +102,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                     <GuidedTourButton tour=home_tour::HOME_TOUR anchor=home_tour::GUIDE_ANCHOR />
                 </div>
                 <div class="terminal-picker-actions">
+                    <PhoneCardSwitch />
                     <ManageProjectsAction />
                     <HeaderIconButton
                         aria_label=t_string!(i18n, common.settings)

@@ -156,6 +156,7 @@ fn AuthenticatedAppShell() -> impl IntoView {
     catalog_changes::follow_catalog_changes();
     crate::views::agents::agents_feed::provide_agents_feed();
     crate::views::details::app_items_feed::provide_app_items_feed();
+    crate::views::phone_card::phone_card_feed::provide_phone_card();
     provide_file_listing_generation();
     let system_settings = provide_system_settings(&grpc_client);
     crate::views::settings::push_device::provide_registration_refresh(&grpc_client);

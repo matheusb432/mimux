@@ -276,23 +276,22 @@ mod tests {
         );
     }
 
-    #[test]
-    fn thread_counts_include_history_and_leave_closed_agents_session_marks_intact() {
+    /// A history whose owner closed `closed_key`'s thread, and where another awaits review.
+    fn history_closing(closed_key: &AgentThreadKey) -> AgentThreadHistory {
         use crate::agents::{
             AgentThreadEnd, AgentThreadEndReason, AgentThreadHost, AgentThreadListing,
             AgentThreadReviewState,
             thread::tests::{host, thread, version},
         };
 
-        let live = agent("closed", "harbor", AgentActivity::Done(None));
         let mut closed = thread("tower", version(1, 1), 0);
-        closed.key = live.thread.clone();
+        closed.key = closed_key.clone();
         let mut ended = thread("gus", version(1, 1), 1);
         ended.ended = Some(AgentThreadEnd {
             at: AgentTime::from_unix_micros(2),
             reason: AgentThreadEndReason::ProcessGone,
         });
-        let history = AgentThreadHistory {
+        AgentThreadHistory {
             unclosed: vec![AgentThreadListing {
                 thread: ended,
                 state: AgentThreadReviewState::AwaitingReview,
@@ -310,7 +309,13 @@ mod tests {
                 closed_unlisted: false,
                 sync: None,
             }],
-        };
+        }
+    }
+
+    #[test]
+    fn thread_counts_include_history_and_leave_closed_agents_session_marks_intact() {
+        let live = agent("closed", "harbor", AgentActivity::Done(None));
+        let history = history_closing(&live.thread);
         let mut snapshot = AgentsSnapshot {
             local: AgentStatuses::try_new(vec![live.clone()]).unwrap(),
             remote_hosts: Vec::new(),
@@ -342,6 +347,45 @@ mod tests {
                 working: 1,
                 to_review: 1,
                 needs_owner: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn the_phone_card_counts_threads_to_review_as_the_summary_does_and_leaves_closed_ones_out() {
+        use crate::phone_card::PhoneCardCounts;
+
+        let failed = agent(
+            "closed",
+            "harbor",
+            AgentActivity::Errored(AgentFailure {
+                kind: AgentText::from_text("billing_error").unwrap(),
+                message: None,
+            }),
+        );
+        let history = history_closing(&failed.thread);
+        let answered = AgentStatus {
+            turn_started_at: Some(AgentTime::from_unix_micros(1)),
+            ..agent(
+                "answered",
+                "harbor",
+                AgentActivity::Done(Some(AgentTurnEnding::Answered)),
+            )
+        };
+        let snapshot = AgentsSnapshot {
+            local: AgentStatuses::try_new(vec![failed, answered]).unwrap(),
+            remote_hosts: Vec::new(),
+        };
+        let shown = AgentsSummary::new(&snapshot, Some(&history))
+            .counts()
+            .to_review;
+        assert_eq!(shown, 2);
+        assert_eq!(
+            PhoneCardCounts::new(&snapshot, Some(&history)),
+            PhoneCardCounts {
+                to_review: 2,
+                waiting: 0,
+                failed: 0,
             }
         );
     }

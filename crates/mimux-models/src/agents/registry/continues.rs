@@ -134,21 +134,16 @@ impl AgentRegistry {
             .collect()
     }
 
-    /// Leaves the failed turn a taken continue could not reach to its owner. Returns whether that
-    /// turn is still the failed one.
+    /// Stops a taken continue that could not reach its turn from reading as a retry. Returns
+    /// whether the turn it names still read so.
     pub fn abandon_continue(
         &mut self,
         thread: &AgentThreadKey,
         revision: AgentActivityRevision,
     ) -> bool {
-        let Some(record) = self.agents.get_mut(thread) else {
-            return false;
-        };
-        if record.revision() != revision {
-            return false;
-        }
-        record.continues.settle();
-        true
+        self.agents.get_mut(thread).is_some_and(|record| {
+            record.revision() == revision && std::mem::take(&mut record.continues.typing)
+        })
     }
 }
 

@@ -85,14 +85,87 @@ impl AgentMonitor {
                     "continuing a failed turn did not happen"
                 );
                 let mut state = self.lock();
-                if !state.registry.abandon_continue(&thread, revision) {
-                    return;
+                if state.registry.abandon_continue(&thread, revision) {
+                    self.publish(&state);
                 }
-                self.publish(&state);
-                if !self.raise_attention(&state, &thread) {
+                let still_failed = state
+                    .registry
+                    .version_of(&thread)
+                    .is_some_and(|version| version.activity_revision == revision);
+                if still_failed && !self.raise_attention(&state, &thread) {
                     state.attention_pending.insert(thread);
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_infra::agent_processes::AgentHomes;
+    use mimux_models::{
+        SessionName,
+        agents::{
+            AgentConversationId, AgentEvent, AgentFailure, AgentHarness, AgentPaneObservation,
+            AgentReport, AgentTaskIds, AgentText, AgentThreadAdoption, AgentThreadKey,
+        },
+        terminal_activity::{TerminalForeground, TerminalPaneId},
+    };
+
+    use super::*;
+    use crate::remote_hosts::RemoteHosts;
+
+    #[tokio::test]
+    async fn a_continue_that_cannot_be_typed_stops_reading_as_a_retry_and_raises_attention_once() {
+        let (attention, mut raised) = tokio::sync::mpsc::channel(8);
+        let monitor = AgentMonitor::new(
+            None,
+            RemoteHosts::new(Vec::new(), mimux_infra::ssh::SshRemoteHosts::default()),
+            crate::tasks_module::ModuleTaskTracker::default(),
+            Some(attention),
+            None,
+            AgentHomes::default(),
+        );
+        let report = |at, event| {
+            let report = AgentReport {
+                thread: AgentThreadKey {
+                    harness: AgentHarness::ClaudeCode,
+                    conversation: AgentConversationId::try_new("orchard".to_owned()).unwrap(),
+                },
+                pane: TerminalPaneId::new(1),
+                observed_at: AgentTime::from_unix_micros(at),
+                tasks: AgentTaskIds::default(),
+                claude_home: None,
+                working_directory: None,
+                event,
+            };
+            monitor.apply_report(report, AgentThreadAdoption::Fresh);
+        };
+        report(1, AgentEvent::PromptSubmitted);
+        monitor.lock().registry.observe_panes(
+            &[AgentPaneObservation {
+                pane: TerminalPaneId::new(1),
+                session: SessionName::try_new("orchard".to_owned()).unwrap(),
+                foreground: TerminalForeground::from_process_name("claude"),
+            }],
+            AgentTime::from_unix_micros(2),
+        );
+        report(
+            3,
+            AgentEvent::TurnFailed(AgentFailure {
+                kind: AgentText::from_text("server_error").unwrap(),
+                message: AgentText::from_text("API Error: Connection error."),
+            }),
+        );
+        let local = monitor.subscribe_local();
+        assert!(local.borrow().as_slice()[0].retrying);
+        assert!(raised.try_recv().is_err(), "a retried failure");
+
+        for due in monitor.take_due(now()) {
+            monitor.continue_turn(due).await;
+        }
+        assert!(!local.borrow().as_slice()[0].retrying);
+        assert!(raised.try_recv().is_ok());
+        assert!(raised.try_recv().is_err());
     }
 }

@@ -45,6 +45,8 @@ pub enum Command {
     Settings(crate::settings::Arguments),
     /// Manage the server push key and push subscriptions.
     Push(crate::push::Arguments),
+    /// Show what agents need on the phone's Lock Screen, on demand.
+    PhoneCard(crate::phone_card::Arguments),
     /// Upload files through the server's ordinary upload API.
     File(crate::file::Arguments),
     /// Serve Mimux to a coding agent as a Model Context Protocol server on stdio.

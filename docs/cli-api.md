@@ -330,6 +330,20 @@ mimux monitor wait a1b2c3d4
 mimux monitor report a1b2c3d4 --top 5
 ```
 
+## Phone card
+
+[Browser owner](../crates/mimux-browser/src/views/phone_card/phone_card_switch.rs), [RPC contract](../crates/mimux-wire/proto/mimux/v1/phone_card_service.proto), [CLI owner](../crates/mimux-cli/src/phone_card.rs).
+None writes the database, and they act on the machine whose server answers; [Backend](agents/backend.md#phone-card) owns what the card shows, when it ends, and its key file.
+
+| RPC | CLI action | Effect |
+| -- | -- | -- |
+| `TurnOnPhoneCard` | `phone-card on [--json]` | Shows the card on the owner's phone, answering once the card service took it or refused; a card that shows stays as it is. |
+| `TurnOffPhoneCard` | `phone-card off [--json]` | Takes the card off the phone, answering after the first attempt; the server retries one that failed, and `status` keeps the failure until the card is off. |
+| `GetPhoneCard` | `phone-card status [--json]` | Reads whether the card shows and until when, the updates left this month, and the last failure. |
+
+`on` exits as unavailable when the card stays off, printing the state and the reason, and fails as unavailable on a machine without a key.
+`--json` returns a versioned report, `schema_version: 1`, holding `state` (`unconfigured`, `off`, or `on`), `until`, `updates` with `left` and `resets_at`, and `last_failure` with `kind` and `message`; times are RFC 3339, `until`, `updates`, and `last_failure` are `null` when there are none, and `left` is `null` while the card service caps no updates.
+
 ## Concurrency and verification
 
 The CLI forwards observed profile membership, appearance/layout selections, action configurations, and control revisions.

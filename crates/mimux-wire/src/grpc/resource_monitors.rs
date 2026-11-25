@@ -427,6 +427,7 @@ impl From<TrafficStreamKind> for pb::TrafficStreamKind {
             TrafficStreamKind::Agents => Self::Agents,
             TrafficStreamKind::AppItems => Self::AppItems,
             TrafficStreamKind::Usage => Self::Usage,
+            TrafficStreamKind::PhoneCard => Self::PhoneCard,
             TrafficStreamKind::Workspace => Self::Workspace,
             TrafficStreamKind::GitBranches => Self::GitBranches,
             TrafficStreamKind::TaskChanges => Self::TaskChanges,

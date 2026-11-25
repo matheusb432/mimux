@@ -998,6 +998,18 @@ fn with_path(
     error.path.as_deref().map_or_else(absent, present)
 }
 
+/// Presents an RPC error of turning the phone card on or off in `locale`.
+#[must_use]
+pub fn phone_card_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::PhoneCardUnconfigured => {
+            td_string!(locale, errors.api.phone_card.unconfigured).to_owned()
+        }
+        ErrorReason::Busy => td_string!(locale, errors.api.phone_card.busy).to_owned(),
+        _ => td_string!(locale, errors.api.phone_card.unexpected).to_owned(),
+    }
+}
+
 #[must_use]
 pub fn terminal_controls_error_message(locale: Locale, error: &ErrorDetail) -> String {
     match error_reason(error) {

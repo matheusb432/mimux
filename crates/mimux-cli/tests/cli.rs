@@ -36,6 +36,7 @@ fn help_exposes_the_installation_and_access_commands() -> TestResult {
         "profile",
         "settings",
         "push",
+        "phone-card",
         "file",
         "ghostty",
     ] {

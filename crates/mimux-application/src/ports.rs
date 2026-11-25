@@ -11,6 +11,7 @@ pub mod file_upload_store;
 pub mod git_projects;
 pub mod local_app_sockets;
 pub mod local_app_starter;
+pub mod phone_card_publisher;
 pub mod project_file_visibility;
 pub mod push_gateway;
 pub mod remote_host_client;
@@ -41,6 +42,9 @@ pub use file_upload_store::{FileUploadStore, FileUploadStoreError, FileUploadSto
 pub use git_projects::GitProjects;
 pub use local_app_sockets::{AppSocketError, LocalAppSockets};
 pub use local_app_starter::{AppStartError, LocalAppStarter};
+pub use phone_card_publisher::{
+    PHONE_CARD_START_REQUESTS, PhoneCardAttempts, PhoneCardPublishError, PhoneCardPublisher,
+};
 pub use project_file_visibility::ProjectFileVisibility;
 pub use push_gateway::{PushGateway, PushGatewayError};
 pub use remote_host_client::{

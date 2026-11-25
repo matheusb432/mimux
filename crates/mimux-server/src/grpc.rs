@@ -14,6 +14,7 @@ use mimux_wire::{
     pb::{
         ErrorDetail, ErrorReason, agent_service_server::AgentServiceServer,
         app_service_server::AppServiceServer, file_service_server::FileServiceServer,
+        phone_card_service_server::PhoneCardServiceServer,
         profile_service_server::ProfileServiceServer,
         profile_terminal_tab_service_server::ProfileTerminalTabServiceServer,
         project_service_server::ProjectServiceServer,
@@ -38,6 +39,7 @@ mod apps;
 pub(crate) mod connections;
 mod files;
 mod host_forward;
+mod phone_card;
 pub(crate) mod profile_terminal_tabs;
 mod profiles;
 mod projects;
@@ -53,6 +55,7 @@ mod workspace;
 use agents::AgentApi;
 use apps::AppApi;
 use files::FileApi;
+use phone_card::PhoneCardApi;
 use profile_terminal_tabs::ProfileTerminalTabApi;
 use profiles::ProfileApi;
 use projects::ProjectApi;
@@ -108,6 +111,7 @@ impl GrpcApi {
             TerminalActionServiceServer::new(TerminalActionApi::new(state.clone()))
                 .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let phone_card_server = phone_card_server(state.clone());
         let profile_server = ProfileServiceServer::new(ProfileApi::new(state.clone()))
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
@@ -143,9 +147,6 @@ impl GrpcApi {
 
         let (health_reporter, health_server) = tonic_health::server::health_reporter();
         report_serving(&health_reporter).await;
-        health_reporter
-            .set_service_status("", tonic_health::ServingStatus::Serving)
-            .await;
         let health_server = health_server
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
@@ -160,6 +161,7 @@ impl GrpcApi {
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(agent_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(app_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(command_palette_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(phone_card_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(profile_server))
                 .add_service(
                     tonic_web::GrpcWebLayer::new().named_layer(profile_terminal_tab_server),
@@ -326,6 +328,9 @@ impl GrpcHealth {
             .set_not_serving::<TerminalActionServiceServer<TerminalActionApi>>()
             .await;
         self.reporter
+            .set_not_serving::<PhoneCardServiceServer<PhoneCardApi>>()
+            .await;
+        self.reporter
             .set_not_serving::<ProfileServiceServer<ProfileApi>>()
             .await;
         self.reporter
@@ -393,13 +398,22 @@ fn reflection_builder(
     builder
 }
 
-/// Reports every application service as serving.
+fn phone_card_server(state: AppState) -> PhoneCardServiceServer<PhoneCardApi> {
+    PhoneCardServiceServer::new(PhoneCardApi::new(state))
+        .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+        .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE)
+}
+
+/// Reports the server and every application service as serving.
 async fn report_serving(reporter: &HealthReporter) {
     reporter.set_serving::<AgentServiceServer<AgentApi>>().await;
     reporter.set_serving::<AppServiceServer<AppApi>>().await;
     reporter.set_serving::<FileServiceServer<FileApi>>().await;
     reporter
         .set_serving::<TerminalActionServiceServer<TerminalActionApi>>()
+        .await;
+    reporter
+        .set_serving::<PhoneCardServiceServer<PhoneCardApi>>()
         .await;
     reporter
         .set_serving::<ProfileServiceServer<ProfileApi>>()
@@ -426,6 +440,9 @@ async fn report_serving(reporter: &HealthReporter) {
         .set_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
         .await;
     reporter.set_serving::<UsageServiceServer<UsageApi>>().await;
+    reporter
+        .set_service_status("", tonic_health::ServingStatus::Serving)
+        .await;
 }
 
 /// Refuses a request that a paired device's credential made rather than this computer's own,

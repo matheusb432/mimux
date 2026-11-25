@@ -17,6 +17,7 @@ pub fn HeaderIconButton(
     #[prop(optional, into)] aria_expanded: MaybeProp<bool>,
     #[prop(optional, into)] aria_pressed: MaybeProp<bool>,
     #[prop(optional, into)] disabled: Signal<bool>,
+    #[prop(optional, into)] aria_busy: Signal<bool>,
     #[prop(optional)] preserve_focus: bool,
 ) -> impl IntoView {
     view! {
@@ -28,6 +29,7 @@ pub fn HeaderIconButton(
             aria_expanded=aria_expanded
             aria_pressed=aria_pressed
             disabled=disabled
+            aria_busy=aria_busy
             preserve_focus
             on_click=on_click
         >

@@ -63,6 +63,9 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
             crate::settings::run(resolved_port(cli.port)?, arguments).await
         }
         Command::Push(arguments) => crate::push::run(resolved_port(cli.port)?, arguments).await,
+        Command::PhoneCard(arguments) => {
+            crate::phone_card::run(resolved_port(cli.port)?, arguments).await
+        }
         Command::File(arguments) => crate::file::run(resolved_port(cli.port)?, arguments).await,
         // The server answers the tool list without configuration and resolves the port on each
         // call until one connects, so a broken configuration fails calls rather than the start.

@@ -26,6 +26,7 @@ use crate::{
     catalog_revisions::{Catalog, CatalogLedger},
     claude_usage::ClaudeUsageMonitor,
     file_operations::FileOperationAdmission,
+    phone_card::PhoneCardMonitor,
     remote_hosts::RemoteHosts,
     resource_monitors::ResourceMonitors,
 };
@@ -172,6 +173,7 @@ pub struct AppState {
     pub(crate) git: crate::git_module::GitSlot,
     pub(crate) claude_usage: ClaudeUsageMonitor,
     pub(crate) usage_display: crate::usage_display::UsageDisplayFollower,
+    pub(crate) phone_card: PhoneCardMonitor,
     /// The local apps the configuration listed at startup.
     pub(crate) apps: Arc<mimux_models::apps::LocalApps>,
     pub(crate) app_sockets: mimux_infra::apps::LocalAppSocketClient,
@@ -252,6 +254,7 @@ impl AppState {
             git: crate::git_module::GitSlot::default(),
             claude_usage: ClaudeUsageMonitor::new(Vec::new(), None, None),
             usage_display: crate::usage_display::UsageDisplayFollower::new(None),
+            phone_card: PhoneCardMonitor::new(None),
             apps: Arc::default(),
             app_sockets: mimux_infra::apps::LocalAppSocketClient,
             app_starter: mimux_infra::apps::LocalAppProcesses::direct(PathBuf::from("/")),
@@ -368,6 +371,16 @@ impl AppState {
         default_home: Option<mimux_models::agents::ClaudeHome>,
     ) -> Self {
         self.claude_usage = ClaudeUsageMonitor::new(accounts, client, default_home);
+        self
+    }
+
+    /// Publishes the card on the owner's phone through `publisher`, or not at all without one.
+    #[must_use]
+    pub(crate) fn with_phone_card(
+        mut self,
+        publisher: Option<mimux_infra::pushward::PushWard>,
+    ) -> Self {
+        self.phone_card = PhoneCardMonitor::new(publisher);
         self
     }
 

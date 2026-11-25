@@ -80,8 +80,30 @@ fn an_abandoned_continue_stops_the_retry_of_the_turn_it_names() {
     assert!(status(&mut registry).retrying);
 
     let failed = registry.agents[&thread("main")].revision();
+    assert!(!registry.abandon_continue(&thread("main"), failed));
+    assert!(
+        status(&mut registry).retrying,
+        "its continue is not typed yet"
+    );
+    due(&mut registry, 100 * SECOND);
     assert!(registry.abandon_continue(&thread("main"), failed));
     assert!(!status(&mut registry).retrying);
+}
+
+#[test]
+fn abandoning_a_continue_moves_neither_its_turn_nor_the_next_deadline() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(SECOND, AgentEvent::PromptSubmitted));
+    registry.apply(report(2 * SECOND, lost_connection()));
+    due(&mut registry, 17 * SECOND);
+    let failed = registry.agents[&thread("main")].revision();
+    registry.apply(report(18 * SECOND, lost_connection()));
+    let deadline = registry.next_deadline();
+    assert!(deadline.is_some());
+    let before = status(&mut registry);
+    registry.abandon_continue(&thread("main"), failed);
+    assert_eq!(registry.next_deadline(), deadline);
+    assert_eq!(status(&mut registry), before);
 }
 
 #[test]

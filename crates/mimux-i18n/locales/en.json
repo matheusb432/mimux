@@ -927,6 +927,11 @@
         "lan_enabled_on_another_port": "Local network access is running on another port. Disable it before changing the port.",
         "starting": "Mimux is still starting. Try again in a moment.",
         "unexpected": "The connection request failed. Try again."
+      },
+      "phone_card": {
+        "unconfigured": "This computer holds no key for it.",
+        "busy": "Too many requests are pending. Try again.",
+        "unexpected": "The server could not switch it. Try again."
       }
     },
     "client": {
@@ -1710,6 +1715,31 @@
     "pushed_count_one": "Pushed {{ count }} branch",
     "pushed_count_other": "Pushed {{ count }} branches",
     "push_all_failed": "Couldn't push all: {{ reason }}"
+  },
+  "phone_card": {
+    "switch_on": "Phone card: on",
+    "switch_off": "Phone card: off",
+    "turn_on_failed": "Couldn't show the phone card.",
+    "turn_off_failed": "Couldn't turn off the phone card.",
+    "end_failed": "The card may stay on the phone for a while.",
+    "updates_left_one": "{{ count }} update left this month.",
+    "updates_left_other": "{{ count }} updates left this month.",
+    "offline": "The card service could not be reached.",
+    "unavailable": "The card service answered with an error.",
+    "rate_limited": "The card service asked for fewer updates.",
+    "hourly_limit": "The card was sent as often as the phone accepts within an hour.",
+    "card_limit": "The card service holds as many cards as it allows.",
+    "account_unreadable": "The card service's answer about the account could not be read.",
+    "quota_spent": "This month's card updates are used up.",
+    "key_refused": "The card service refused the key.",
+    "rejected": "The card service refused the request.",
+    "card_gone": "The card no longer exists.",
+    "key_missing": "There is no key file.",
+    "key_unreadable": "The key file could not be read.",
+    "key_readable_by_others": "Other users can read the key file; make it mode 600.",
+    "key_too_large": "The key file is too large to hold a key.",
+    "key_empty": "The key file is empty.",
+    "key_malformed": "The key file holds characters a key cannot have."
   },
   "tasks": {
     "loading": "Loading tasks…",

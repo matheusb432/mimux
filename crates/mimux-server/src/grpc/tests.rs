@@ -1,13 +1,16 @@
 use std::{error::Error, path::PathBuf, sync::Arc, time::Duration};
 
+use mimux_models::phone_card::{PhoneCardBudget, PhoneCardState};
 use mimux_wire::pb::{
     AddProfileProjectsRequest, CloseProfileTerminalTabsRequest, CreateProfileRequest,
     CreateProjectRequest, DisableAutostartRequest, EnableAutostartRequest, ErrorDetail,
-    ErrorReason, FileIconTheme, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
-    GetUploadFileConstraintsResponse, HostSessionName, MoveProfileProjectRequest,
-    OpenProfileTerminalTabRequest, ProjectMoveDirection, ReorderProjectTerminalTabsRequest,
-    SetFileIconThemeRequest, SetTerminalTabTitleModeRequest, TerminalTabTitleMode,
+    ErrorReason, FileIconTheme, GetPhoneCardRequest, GetSystemSettingsRequest,
+    GetUploadFileConstraintsRequest, GetUploadFileConstraintsResponse, HostSessionName,
+    MoveProfileProjectRequest, OpenProfileTerminalTabRequest, ProjectMoveDirection,
+    ReorderProjectTerminalTabsRequest, SetFileIconThemeRequest, SetTerminalTabTitleModeRequest,
+    TerminalTabTitleMode, TurnOffPhoneCardRequest, TurnOnPhoneCardRequest,
     WatchProfileTerminalTabsRequest, file_service_client::FileServiceClient,
+    phone_card_service_client::PhoneCardServiceClient,
     profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
@@ -29,7 +32,10 @@ use tonic_reflection::pb::v1::{
 };
 
 use super::{GrpcApi, serve};
-use crate::state::{AppState, ConfiguredAutostartManager, StreamState};
+use crate::{
+    phone_card::stand_in::{self, StandInAgents, StandInPublisher},
+    state::{AppState, ConfiguredAutostartManager, StreamState},
+};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -41,6 +47,7 @@ const SERVICE_NAMES: &[&str] = &[
     "mimux.v1.ConnectionService",
     "mimux.v1.PushNotificationService",
     "mimux.v1.ResourceMonitorService",
+    "mimux.v1.PhoneCardService",
     "mimux.v1.ProfileService",
     "mimux.v1.ProfileTerminalTabService",
     "mimux.v1.ProjectService",
@@ -178,6 +185,65 @@ async fn serves_application_health_reflection_and_grpc_web() -> TestResult {
     assert_reflection_describes_application_services(server.channel.clone()).await?;
     assert_grpc_web_file_constraints(server.address).await?;
 
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_phone_card_turns_on_and_off_once_a_machine_holds_its_key() -> TestResult {
+    let server = TestServer::start().await?;
+    let mut phone_card = PhoneCardServiceClient::new(server.channel.clone());
+    let refused = phone_card
+        .turn_on_phone_card(TurnOnPhoneCardRequest {})
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    let detail = ErrorDetail::decode(refused.details())?;
+    assert_eq!(detail.reason(), ErrorReason::PhoneCardUnconfigured);
+    let unconfigured = phone_card
+        .turn_off_phone_card(TurnOffPhoneCardRequest {})
+        .await?
+        .into_inner()
+        .state;
+    assert_eq!(unconfigured, Some(PhoneCardState::Unconfigured.into()));
+
+    let (publisher, mut requests) = StandInPublisher::new();
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let worker = tokio::spawn(server.state.phone_card.clone().run(
+        publisher,
+        StandInAgents::new(stand_in::local(Vec::new())),
+        crate::agents::now,
+        cancellation.clone(),
+    ));
+    let on = phone_card
+        .turn_on_phone_card(TurnOnPhoneCardRequest {})
+        .await?
+        .into_inner()
+        .state
+        .ok_or("the response held no state")?;
+    assert!(PhoneCardState::try_from(on)?.is_on());
+    let read = phone_card
+        .get_phone_card(GetPhoneCardRequest {})
+        .await?
+        .into_inner()
+        .state;
+    assert_eq!(read, Some(on));
+    let off = phone_card
+        .turn_off_phone_card(TurnOffPhoneCardRequest {})
+        .await?
+        .into_inner()
+        .state
+        .ok_or("the response held no state")?;
+    let off_again = PhoneCardState::Off {
+        last_failure: None,
+        budget: Some(PhoneCardBudget::Unlimited),
+    };
+    assert_eq!(PhoneCardState::try_from(off)?, off_again);
+    let started = requests.recv().await.ok_or("no request arrived")?;
+    assert!(matches!(started, stand_in::Request::Start(_)));
+    assert_eq!(requests.recv().await, Some(stand_in::Request::End));
+
+    cancellation.cancel();
+    worker.await?;
     server.stop().await
 }
 

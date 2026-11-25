@@ -69,6 +69,7 @@ pub enum TrafficStreamKind {
     Agents,
     AppItems,
     Usage,
+    PhoneCard,
     Workspace,
     GitBranches,
     TaskChanges,
@@ -78,7 +79,7 @@ pub enum TrafficStreamKind {
 }
 
 impl TrafficStreamKind {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Terminal,
         Self::Activity,
         Self::ProfileTabs,
@@ -88,6 +89,7 @@ impl TrafficStreamKind {
         Self::Agents,
         Self::AppItems,
         Self::Usage,
+        Self::PhoneCard,
         Self::Workspace,
         Self::GitBranches,
         Self::TaskChanges,
@@ -107,6 +109,7 @@ impl TrafficStreamKind {
             Self::Agents => "agents",
             Self::AppItems => "app_items",
             Self::Usage => "usage",
+            Self::PhoneCard => "phone_card",
             Self::Workspace => "workspace",
             Self::GitBranches => "git_branches",
             Self::TaskChanges => "task_changes",

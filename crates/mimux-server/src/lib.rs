@@ -20,6 +20,7 @@ pub mod mux;
 mod observability;
 pub mod ops;
 pub mod paths;
+mod phone_card;
 pub mod picker;
 mod process_root;
 mod recent_files;

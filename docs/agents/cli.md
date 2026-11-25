@@ -38,6 +38,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | Machine output and exit status | [Output](../../crates/mimux-cli/src/output.rs) and [errors](../../crates/mimux-cli/src/error.rs) |
 | Local app listing | [App commands](../../crates/mimux-cli/src/apps.rs); [Apps](apps.md) owns the contract |
 | The MCP server coding agents run as `mimux mcp` | [MCP crate](../../crates/mimux-mcp/src/lib.rs); [MCP](mcp.md) owns the contract |
+| The phone card's switch and status, `mimux phone-card` | [Phone card commands](../../crates/mimux-cli/src/phone_card.rs); [Backend](backend.md#phone-card) owns the contract |
 | Resource monitor recordings, reports, waits, and snapshots | [Monitor commands](../../crates/mimux-cli/src/monitor.rs); [Backend](backend.md#resource-monitors) owns the contract |
 | Requests another machine's server relays to this one, for files, terminal paths, terminal panes, and thread resumes | [Forward](../../crates/mimux-cli/src/forward.rs); [Files](files.md#browsing-and-uploads) owns the contract |
 | Delivering builds to the other boxes | [CLI command](../../crates/mimux-cli/src/project/deliver.rs), which checks the project's setting and runs the sibling [`mimux-server deliver`](../../crates/mimux-server/src/build_delivery.rs) over [the delivery operation](../../crates/mimux-application/src/build_delivery/deliver_build.rs) and [its Git, SSH, and `rsync` adapters](../../crates/mimux-infra/src/build_delivery.rs); [the CLI API map](../cli-api.md#delivering-builds-to-the-other-boxes) owns the contract |
