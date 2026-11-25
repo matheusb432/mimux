@@ -15,8 +15,8 @@ use mimux_gui::{
 };
 
 use crate::{
+    appearance_icon::project_icon,
     motion::Motion,
-    project_icon::project_icon,
     quake_keys,
     session_mark::SessionMarkView,
     stage_card::{CardNotice, CardRows, HintFooter, OutsidePress, RowsReveal, on_press_outside},

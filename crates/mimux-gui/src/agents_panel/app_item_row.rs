@@ -16,7 +16,7 @@ use super::{
     AgentsPanelCommand, AgentsPanelHandler, MAKER_MARK_PX, PROJECT_ICON_PX, RowColumn, RowFrame,
     ask_detail_label, line_label, notice_label, show_text,
 };
-use crate::{input_activation, project_icon::ProjectIconImage};
+use crate::{appearance_icon::AppearanceIconImage, input_activation};
 
 /// The mark an app without a usable icon wears.
 const APP_MARK_FALLBACK_ICON: &str = "application-x-executable-symbolic";
@@ -55,7 +55,7 @@ impl AppMarks {
 /// One waiting item's row, which keeps its widgets while the item waits.
 pub(super) struct AppItemRow {
     frame: RowFrame,
-    project: ProjectIconImage,
+    project: AppearanceIconImage,
     title: gtk4::Label,
     app_mark: gtk4::Image,
     elapsed: gtk4::Label,
@@ -67,7 +67,7 @@ pub(super) struct AppItemRow {
 
 impl AppItemRow {
     pub(super) fn new(handler: &AgentsPanelHandler) -> Rc<Self> {
-        let project = ProjectIconImage::new(PROJECT_ICON_PX);
+        let project = AppearanceIconImage::new(PROJECT_ICON_PX);
         let title = line_label("agent-session");
         title.set_hexpand(true);
         let app_mark = gtk4::Image::builder()
@@ -171,7 +171,7 @@ impl AppItemRow {
             }
         }
         self.project
-            .show(view.appearance.icon(), view.appearance.color());
+            .show_project(view.appearance.icon(), view.appearance.color());
         self.title.set_label(&view.title);
         self.title.set_tooltip_text(Some(&view.title));
         let texture = view

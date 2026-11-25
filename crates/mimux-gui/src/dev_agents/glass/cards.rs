@@ -6,10 +6,15 @@
 use std::rc::{Rc, Weak};
 
 use mimux_gui::window_shell::{
-    ShellCommand, host_monogram::HostMonograms, palette::PaletteView, task_picker::TaskPickerView,
+    ShellCommand,
+    host_monogram::HostMonograms,
+    palette::{PaletteCommand, PaletteView},
+    task_picker::TaskPickerView,
 };
 use mimux_models::{
-    HostSession, ProjectAppearance, ProjectColor, ProjectIcon, ProjectId, ProjectName, SessionName,
+    HostSession, Profile, ProfileFileFilter, ProfileId, ProfileName, ProjectAppearance,
+    ProjectColor, ProjectIcon, ProjectId, ProjectName, SessionName,
+    profiles::appearance::ProfileAppearance,
     terminal_catalog::{TerminalCatalog, TerminalCatalogSession},
 };
 
@@ -26,6 +31,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::dev_agents) enum CardKind {
     Palette,
+    /// The palette on its Profiles page.
+    PaletteProfiles,
     TaskPicker,
 }
 
@@ -43,13 +50,13 @@ impl SceneCard {
         surface: &Rc<TerminalSurface<()>>,
     ) -> anyhow::Result<Self> {
         let card = match kind {
-            CardKind::Palette => {
+            CardKind::Palette | CardKind::PaletteProfiles => {
                 let palette = SessionPalette::new(Rc::new(|_| {}));
                 stage.add_overlay(palette.widget());
                 palette
                     .glass()
                     .follow_backdrop(stage, glass_follower(surface));
-                Self::Palette(palette, Box::new(palette_view()?))
+                Self::Palette(palette, Box::new(palette_view(kind)?))
             }
             CardKind::TaskPicker => {
                 let picker = TaskPickerOverlay::new(Rc::new(|_| {}));
@@ -108,8 +115,8 @@ fn glass_follower(
 
 /// The palette as a fresh window opens it on invented sessions: Atlas's two running sessions
 /// first, Orbit's on its own, Harbor's to start, and Quill's outside the profile, then the
-/// window's commands.
-fn palette_view() -> anyhow::Result<PaletteView> {
+/// window's commands; or, for [`CardKind::PaletteProfiles`], its invented profiles.
+fn palette_view(kind: CardKind) -> anyhow::Result<PaletteView> {
     let session = |project: (&str, &str, &str, (u8, u8, u8)), name: &str, live, in_profile| {
         let (id, project_name, icon, (red, green, blue)) = project;
         anyhow::Ok(TerminalCatalogSession {
@@ -130,7 +137,7 @@ fn palette_view() -> anyhow::Result<PaletteView> {
     let harbor = ("HAR", "Harbor", "anchor", (0x45, 0xc4, 0xa0));
     let quill = ("QUI", "Quill", "feather", (0xd8, 0xa6, 0x57));
     let catalog = TerminalCatalog {
-        profiles: Vec::new(),
+        profiles: invented_profiles()?,
         sessions: vec![
             session(atlas, "atlas", true, true)?,
             session(atlas, "atlas-2", true, true)?,
@@ -142,8 +149,30 @@ fn palette_view() -> anyhow::Result<PaletteView> {
     };
     dev_task_picker::with_headless_shell(|shell, _| {
         shell.handle(ShellCommand::Catalog(catalog));
+        if kind == CardKind::PaletteProfiles {
+            shell.palette_command(PaletteCommand::NextPage);
+        }
         shell
             .palette_view()
             .ok_or_else(|| anyhow::anyhow!("a fresh window shows no palette"))
     })
+}
+
+fn invented_profiles() -> anyhow::Result<Vec<Profile>> {
+    [
+        (1, "Work", "compass", "#628ee8"),
+        (2, "Writing", "feather", "#e6a23c"),
+        (3, "Everything", "layers-3", "#9a7be8"),
+    ]
+    .into_iter()
+    .map(|(id, name, icon, color)| {
+        Ok(Profile::try_new(
+            ProfileId::try_new(id)?,
+            ProfileName::try_new(name.to_owned())?,
+            [ProjectId::try_new("ATL".to_owned())?],
+            ProfileFileFilter::ProfileProjects,
+            ProfileAppearance::try_new(icon, color)?,
+        )?)
+    })
+    .collect()
 }

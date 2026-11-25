@@ -68,7 +68,6 @@ pub(crate) struct WindowView {
     pub(crate) server_lost: bool,
     pub(crate) profile_selector: Vec<ProfileSelectorRow>,
     pub(crate) profile_id: Option<ProfileId>,
-    pub(crate) profile_name: Option<String>,
     /// Shown over the page, hiding the tabs' status cards, while the server is lost.
     pub(crate) lost_server: Option<LostServerView>,
     /// Shown over the page, which dims while a terminal shows behind it.
@@ -197,7 +196,6 @@ impl WindowView {
             server_lost,
             profile_selector: shell.profile_selector(),
             profile_id: status.profile_id,
-            profile_name: status.profile_name().map(str::to_owned),
             palette: shell.palette_view(),
             task_picker: shell.task_picker_view(),
             drop_card: shell.drop_card(),

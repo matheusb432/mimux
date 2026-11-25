@@ -22,9 +22,9 @@ use mimux_gui::window_shell::{
 };
 
 use crate::{
+    appearance_icon::{profile_icon, project_icon},
     motion::Motion,
     palette_keys,
-    project_icon::project_icon,
     stage_card::{
         CARD_HINT_SPACING_PX, CardNotice, CardPlacement, CardRows, GuardedText, HintFooter,
         RowsReveal, StageCardLayer,
@@ -638,7 +638,7 @@ fn row_icon(row: &PaletteRow) -> gtk4::Box {
     let tile = row_icon_tile(&match &row.icon {
         RowIcon::Project { icon, color } => project_icon(icon, *color, ICON_PX),
         RowIcon::MissingProject => named_icon("dialog-question-symbolic"),
-        RowIcon::Profile => named_icon("folder-symbolic"),
+        RowIcon::Profile(appearance) => profile_icon(*appearance, ICON_PX),
         RowIcon::Upload => named_icon("document-send-symbolic"),
         RowIcon::Settings => named_icon("emblem-system-symbolic"),
         RowIcon::Appearance => named_icon("applications-graphics-symbolic"),

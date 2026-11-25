@@ -3,7 +3,10 @@
 
 use std::collections::HashMap;
 
-use mimux_models::{ProfileId, ProjectColor, ProjectId, terminal_catalog::TerminalCatalog};
+use mimux_models::{
+    ProfileId, ProjectColor, ProjectId, profiles::appearance::ProfileAppearance,
+    terminal_catalog::TerminalCatalog,
+};
 
 use super::{RequestedProfile, ShellEvent, WindowShell};
 
@@ -24,6 +27,7 @@ pub struct ProfileSummaries {
 pub struct ProfileSelectorRow {
     pub profile_id: ProfileId,
     pub name: String,
+    pub appearance: ProfileAppearance,
     /// The members' colors in profile order, leaving out members whose color is unknown.
     pub project_colors: Vec<ProjectColor>,
     /// Such as `4 projects · 9 open tabs`; the tab count is left out until known.
@@ -72,6 +76,7 @@ pub fn profile_selector_rows(
             ProfileSelectorRow {
                 profile_id: id,
                 name: profile.name().to_string(),
+                appearance: profile.appearance(),
                 project_colors,
                 detail: match tabs {
                     Some(tabs) => format!("{projects} · {}", count_label(tabs, "open tab")),
@@ -118,7 +123,7 @@ mod tests {
 
     use mimux_models::{
         Profile, ProfileFileFilter, ProfileName, ProjectAppearance, ProjectIcon, ProjectName,
-        profiles::appearance::ProfileAppearance, terminal_catalog::TerminalCatalogSession,
+        terminal_catalog::TerminalCatalogSession,
     };
 
     use super::*;
@@ -176,6 +181,10 @@ mod tests {
         assert_eq!(in_use, [false, true, false]);
         assert_eq!(rows[1].detail, "2 projects · 9 open tabs");
         assert_eq!(rows[1].project_colors, [TEAL, VIOLET]);
+        assert_eq!(
+            rows[1].appearance,
+            ProfileAppearance::try_new("code", "#ef72a8").unwrap()
+        );
     }
 
     #[test]

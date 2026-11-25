@@ -247,6 +247,9 @@ const fn scene_panel(scene: DevAgentsScene) -> Option<glass::ScenePanel> {
         DevAgentsScene::PanelAppearance => Some(glass::ScenePanel::Appearance),
         DevAgentsScene::PanelShaders => Some(glass::ScenePanel::Shaders),
         DevAgentsScene::PanelPalette => Some(glass::ScenePanel::Card(glass::CardKind::Palette)),
+        DevAgentsScene::PanelPaletteProfiles => {
+            Some(glass::ScenePanel::Card(glass::CardKind::PaletteProfiles))
+        }
         DevAgentsScene::PanelTaskPicker => {
             Some(glass::ScenePanel::Card(glass::CardKind::TaskPicker))
         }
@@ -272,6 +275,7 @@ const fn glass_shader(scene: DevAgentsScene) -> Option<bool> {
         | DevAgentsScene::PanelAppearance
         | DevAgentsScene::PanelShaders
         | DevAgentsScene::PanelPalette
+        | DevAgentsScene::PanelPaletteProfiles
         | DevAgentsScene::PanelTaskPicker
         | DevAgentsScene::PanelScratch
         | DevAgentsScene::PanelTabGlow => Some(true),
@@ -1002,6 +1006,7 @@ const fn usage_windows(scene: DevAgentsScene) -> SidebarUsageWindows {
         | DevAgentsScene::PanelAppearance
         | DevAgentsScene::PanelShaders
         | DevAgentsScene::PanelPalette
+        | DevAgentsScene::PanelPaletteProfiles
         | DevAgentsScene::PanelTaskPicker
         | DevAgentsScene::PanelScratch
         | DevAgentsScene::PanelTabGlow
@@ -1045,6 +1050,7 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
         | DevAgentsScene::PanelAppearance
         | DevAgentsScene::PanelShaders
         | DevAgentsScene::PanelPalette
+        | DevAgentsScene::PanelPaletteProfiles
         | DevAgentsScene::PanelTaskPicker
         | DevAgentsScene::PanelScratch
         | DevAgentsScene::PanelTabGlow

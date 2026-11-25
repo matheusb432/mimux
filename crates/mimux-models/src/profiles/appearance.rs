@@ -1,51 +1,46 @@
-use std::collections::HashSet;
-
 use thiserror::Error;
 
-use crate::rgb_color::{RgbColor, preset_color::PresetColor};
-
-macro_rules! profile_icon_options {
-    ($(($id:literal, $label:literal, $icon:ident),)*) => {
-        const ICON_OPTIONS: &[(&str, &str)] = &[$(($id, stringify!($icon)),)*];
-    };
-}
-
-crate::appearance_icon_catalog!(profile_icon_options);
+use crate::{
+    appearance_icons::AppearanceIcon,
+    rgb_color::{RgbColor, preset_color::PresetColor},
+};
 
 /// Uses one canonical identity for aliases of the same glyph.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct ProfileIcon(usize);
+pub struct ProfileIcon(AppearanceIcon);
 
 impl ProfileIcon {
     pub fn try_new(value: &str) -> Result<Self, ProfileAppearanceError> {
-        let (_, glyph) = ICON_OPTIONS
-            .iter()
-            .find(|(id, _)| *id == value)
-            .ok_or(ProfileAppearanceError::Icon)?;
-        let index = ICON_OPTIONS
-            .iter()
-            .position(|(_, candidate)| candidate == glyph)
-            .ok_or(ProfileAppearanceError::Icon)?;
-        Ok(Self(index))
+        AppearanceIcon::find_by_id(value)
+            .map(Self::from)
+            .ok_or(ProfileAppearanceError::Icon)
     }
 
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        ICON_OPTIONS[self.0].0
+    pub fn as_str(self) -> &'static str {
+        self.0.id()
     }
 
     /// Locates the icon in this build's shared catalog; persist `as_str()` instead.
     #[must_use]
     pub const fn catalog_index(self) -> usize {
-        self.0
+        self.0.catalog_index()
     }
 
     pub fn all() -> impl Iterator<Item = Self> {
-        let mut glyphs = HashSet::new();
-        ICON_OPTIONS
-            .iter()
-            .enumerate()
-            .filter_map(move |(index, (_, glyph))| glyphs.insert(glyph).then_some(Self(index)))
+        AppearanceIcon::distinct().map(Self)
+    }
+}
+
+impl From<AppearanceIcon> for ProfileIcon {
+    fn from(icon: AppearanceIcon) -> Self {
+        Self(icon.canonical())
+    }
+}
+
+impl From<ProfileIcon> for AppearanceIcon {
+    fn from(icon: ProfileIcon) -> Self {
+        icon.0
     }
 }
 
@@ -104,6 +99,8 @@ pub enum ProfileAppearanceError {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     #[test]

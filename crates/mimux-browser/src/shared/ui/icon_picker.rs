@@ -3,7 +3,10 @@ use std::num::NonZeroUsize;
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, use_i18n};
-use mimux_models::rgb_color::RgbColor;
+use mimux_models::{
+    appearance_icons::search::{AppearanceIconCategory, AppearanceIconSearch},
+    rgb_color::RgbColor,
+};
 
 use super::{
     badge::{Badge, BadgeTone},
@@ -36,26 +39,6 @@ impl IconPickerOption {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum IconPickerCategory {
-    #[default]
-    All,
-    Gaming,
-    Food,
-    Animals,
-    Build,
-}
-
-impl IconPickerCategory {
-    const ALL: [Self; 5] = [
-        Self::All,
-        Self::Gaming,
-        Self::Food,
-        Self::Animals,
-        Self::Build,
-    ];
-}
-
 /// Renders a searchable, categorized, and paginated icon catalogue.
 #[component]
 pub fn IconPicker(
@@ -74,14 +57,13 @@ pub fn IconPicker(
     let search_test_id = StoredValue::new(search_test_id);
     let option_test_id = StoredValue::new(option_test_id);
     let query = RwSignal::new(String::new());
-    let category = RwSignal::new(IconPickerCategory::default());
+    let category = RwSignal::new(AppearanceIconCategory::default());
     let filtered_options = Memo::new(move |_| {
-        let query = query.get().trim().to_ascii_lowercase();
-        let category = category.get();
+        let search = AppearanceIconSearch::new(&query.get(), category.get());
         options.with_value(|options| {
             options
                 .iter()
-                .filter(|option| icon_matches(option, &query, category))
+                .filter(|option| search.matches(option.id, option.label))
                 .copied()
                 .collect::<Vec<_>>()
         })
@@ -93,7 +75,7 @@ pub fn IconPicker(
     let pagination_data =
         use_pagination(filtered_option_count, ICON_PICKER_PAGE_SIZE, page_initial);
     Effect::new(
-        move |filter_previous: Option<(String, IconPickerCategory)>| {
+        move |filter_previous: Option<(String, AppearanceIconCategory)>| {
             let filter = (query.get(), category.get());
             if filter_previous.is_some_and(|previous| previous != filter) {
                 pagination_data.first();
@@ -226,7 +208,7 @@ fn IconPickerHeader(
 #[component]
 fn IconPickerFilters(
     query: RwSignal<String>,
-    category: RwSignal<IconPickerCategory>,
+    category: RwSignal<AppearanceIconCategory>,
     match_count: Signal<usize>,
     search_test_id: String,
 ) -> impl IntoView {
@@ -252,7 +234,7 @@ fn IconPickerFilters(
             presentation=TabRailPresentation::Embedded
             aria_label=t_string!(i18n, icon_picker.categories).to_owned()
         >
-            {IconPickerCategory::ALL
+            {AppearanceIconCategory::ALL
                 .into_iter()
                 .map(|candidate| {
                     let active = Signal::derive(move || category.get() == candidate);
@@ -382,97 +364,18 @@ fn IconPickerChoices(
     }
 }
 
-fn icon_category_label(locale: Locale, category: IconPickerCategory) -> String {
+fn icon_category_label(locale: Locale, category: AppearanceIconCategory) -> String {
     match category {
-        IconPickerCategory::All => td_string!(locale, icon_picker.category_all).to_owned(),
-        IconPickerCategory::Gaming => td_string!(locale, icon_picker.category_gaming).to_owned(),
-        IconPickerCategory::Food => td_string!(locale, icon_picker.category_food).to_owned(),
-        IconPickerCategory::Animals => td_string!(locale, icon_picker.category_animals).to_owned(),
-        IconPickerCategory::Build => td_string!(locale, icon_picker.category_build).to_owned(),
-    }
-}
-
-fn icon_matches(option: &IconPickerOption, query: &str, category: IconPickerCategory) -> bool {
-    (query.is_empty()
-        || option.id.contains(query)
-        || option.label.to_ascii_lowercase().contains(query))
-        && match category {
-            IconPickerCategory::All => true,
-            IconPickerCategory::Gaming => icon_id_contains_any(
-                option.id,
-                &[
-                    "badge",
-                    "chess",
-                    "crosshair",
-                    "dice",
-                    "game",
-                    "goal",
-                    "joystick",
-                    "medal",
-                    "puzzle",
-                    "shield",
-                    "sword",
-                    "target",
-                    "trophy",
-                ],
-            ),
-            IconPickerCategory::Food => icon_id_contains_any(
-                option.id,
-                &[
-                    "apple",
-                    "banana",
-                    "cake",
-                    "candy",
-                    "carrot",
-                    "cherry",
-                    "coffee",
-                    "cookie",
-                    "cooking",
-                    "croissant",
-                    "egg",
-                    "fish",
-                    "grape",
-                    "ice-cream",
-                    "lemon",
-                    "milk",
-                    "pizza",
-                    "popcorn",
-                    "salad",
-                    "sandwich",
-                    "soup",
-                    "utensils",
-                    "wine",
-                ],
-            ),
-            IconPickerCategory::Animals => icon_id_contains_any(
-                option.id,
-                &[
-                    "bird", "bug", "cat", "chicken", "cow", "dog", "fish", "horse", "paw", "pig",
-                    "rabbit", "rat", "snail", "squirrel", "turtle", "worm",
-                ],
-            ),
-            IconPickerCategory::Build => icon_id_contains_any(
-                option.id,
-                &[
-                    "braces",
-                    "code",
-                    "component",
-                    "container",
-                    "database",
-                    "git",
-                    "layers",
-                    "package",
-                    "server",
-                    "settings",
-                    "terminal",
-                    "wrench",
-                ],
-            ),
+        AppearanceIconCategory::All => td_string!(locale, icon_picker.category_all).to_owned(),
+        AppearanceIconCategory::Gaming => {
+            td_string!(locale, icon_picker.category_gaming).to_owned()
         }
-}
-
-fn icon_id_contains_any(icon_id: &str, terms: &[&str]) -> bool {
-    terms.iter().any(|term| icon_id.contains(term))
+        AppearanceIconCategory::Food => td_string!(locale, icon_picker.category_food).to_owned(),
+        AppearanceIconCategory::Animals => {
+            td_string!(locale, icon_picker.category_animals).to_owned()
+        }
+        AppearanceIconCategory::Build => td_string!(locale, icon_picker.category_build).to_owned(),
+    }
 }
 
 fn icon_page(options: &[IconPickerOption], selected_id: &str, page_size: NonZeroUsize) -> u32 {
@@ -494,30 +397,6 @@ mod tests {
         IconPickerOption::new("pizza", "Pizza", icondata::LuPizza),
         IconPickerOption::new("terminal", "Terminal", icondata::LuSquareTerminal),
     ];
-
-    #[test]
-    fn filtering_combines_text_and_category_matches() {
-        assert!(icon_matches(
-            &OPTIONS[0],
-            "gamepad",
-            IconPickerCategory::Gaming,
-        ));
-        assert!(!icon_matches(
-            &OPTIONS[0],
-            "gamepad",
-            IconPickerCategory::Food,
-        ));
-        assert!(icon_matches(
-            &OPTIONS[3],
-            "terminal",
-            IconPickerCategory::Build,
-        ));
-        assert!(icon_matches(
-            &OPTIONS[1],
-            "git branch",
-            IconPickerCategory::All,
-        ));
-    }
 
     #[test]
     fn selected_icon_page_uses_the_catalog_position() {

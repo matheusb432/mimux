@@ -100,7 +100,6 @@ fn window_view(
         server_lost: false,
         profile_selector: Vec::new(),
         profile_id: None,
-        profile_name: Some("Work".to_owned()),
         lost_server: None,
         palette: None,
         task_picker: None,

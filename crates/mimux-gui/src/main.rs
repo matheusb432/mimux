@@ -11,6 +11,7 @@ mod agents_resume_modal;
 #[cfg(target_os = "linux")]
 mod agents_sidebar;
 #[cfg(target_os = "linux")]
+mod appearance_icon;
 mod appearance_panel_widget;
 #[cfg(target_os = "linux")]
 mod application;
@@ -111,7 +112,6 @@ mod palette_keys;
 #[cfg(target_os = "linux")]
 mod profile_selector;
 #[cfg(target_os = "linux")]
-mod project_icon;
 #[cfg(target_os = "linux")]
 mod quake_keys;
 #[cfg(target_os = "linux")]

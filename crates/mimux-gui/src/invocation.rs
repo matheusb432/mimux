@@ -321,6 +321,8 @@ pub(crate) enum DevAgentsScene {
     /// The same window with the Agents column closed and the session palette open on invented
     /// sessions.
     PanelPalette,
+    /// The same window with the session palette on its Profiles page.
+    PanelPaletteProfiles,
     /// The same window with the Agents column closed and the task picker open on invented tasks.
     PanelTaskPicker,
     /// The same window, with GTK's animations on, showing in turn project tabs and a tab outside

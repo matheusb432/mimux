@@ -356,6 +356,25 @@ opt-level = 3
 [profile.dev.package.zstd-sys]
 opt-level = 3
 
+# mimux-gui rasterizes an icon grid's cells as it scrolls; unoptimized, one takes about 1 ms.
+[profile.dev.package.resvg]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
+[profile.dev.package.usvg]
+opt-level = 3
+
+[profile.dev.package.roxmltree]
+opt-level = 3
+
+[profile.dev.package.svgtypes]
+opt-level = 3
+
 [profile.browser-dev]
 inherits = "dev"
 debug = false
@@ -371,6 +390,26 @@ codegen-units = 16
 
 # The pet rasterises every frame on the CPU, which size optimisation slows.
 [profile.release.package.mimux-pet]
+opt-level = 3
+
+# mimux-gui rasterizes an icon grid's cells as it scrolls: about 45 µs each, 240 µs when optimized
+# for size.
+[profile.release.package.resvg]
+opt-level = 3
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+
+[profile.release.package.usvg]
+opt-level = 3
+
+[profile.release.package.roxmltree]
+opt-level = 3
+
+[profile.release.package.svgtypes]
 opt-level = 3
 
 # Preview images decode and re-encode megapixels per read, which size optimisation slows.

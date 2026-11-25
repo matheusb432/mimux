@@ -46,9 +46,9 @@ use self::{
     tab_strip::{ProjectUnderline, StripEntry, TabStrip, UNDERLINE_ROOM_PX},
 };
 use crate::{
+    appearance_icon::AppearanceIconImage,
     motion,
     overlay_layer::{OverlayLayer, PanelSide},
-    project_icon::ProjectIconImage,
     session_mark::{SessionMarkView, mark_class, mark_description},
     symbolic_icon::SymbolicIconImage,
     tab_actions::TabAction,
@@ -212,7 +212,7 @@ struct Tab {
     id: NativeTabId,
     content: TabContent,
     mark: SessionMarkView,
-    icon: ProjectIconImage,
+    icon: AppearanceIconImage,
     glyph: SymbolicIconImage,
     /// Holds the project icon or the scratch glyph, whichever shows.
     icon_slot: gtk4::Box,
@@ -229,7 +229,7 @@ impl Tab {
     fn new(id: NativeTabId, menu: Weak<TabMenu>) -> Self {
         let target = id.get().to_variant();
         let mark = SessionMarkView::new();
-        let icon = ProjectIconImage::new(TAB_ICON_PX);
+        let icon = AppearanceIconImage::new(TAB_ICON_PX);
         icon.widget().set_visible(false);
         let glyph = SymbolicIconImage::new(TAB_ICON_PX);
         glyph.widget().set_valign(gtk4::Align::Center);
@@ -306,7 +306,8 @@ impl Tab {
             .map(|project| (&project.appearance, project.appearance.terminal_tab_title()));
         let (icon_shown, glyph_shown) = match tab_title {
             Some((appearance, title)) if title.shows_icon() => {
-                self.icon.show(appearance.icon(), appearance.color());
+                self.icon
+                    .show_project(appearance.icon(), appearance.color());
                 (true, false)
             }
             Some(_) => (false, false),

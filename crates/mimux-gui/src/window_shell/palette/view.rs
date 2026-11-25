@@ -1,7 +1,10 @@
 //! What the palette shows: its rows with their icons, hosts, and Enter actions, the selection,
 //! the kill confirmation, notices, and the keys its footer names.
 
-use mimux_models::{HostSession, ProfileId, ProjectColor, ProjectIcon, ProjectId, RemoteHost};
+use mimux_models::{
+    HostSession, ProfileId, ProjectColor, ProjectIcon, ProjectId, RemoteHost,
+    profiles::appearance::ProfileAppearance,
+};
 
 use super::{
     Page, Palette, PaletteContext, PalettePage, SessionsScope,
@@ -76,7 +79,8 @@ pub enum RowIcon {
     },
     /// A profile member missing from the project list.
     MissingProject,
-    Profile,
+    /// A profile's icon in its color.
+    Profile(ProfileAppearance),
     Upload,
     Settings,
     Appearance,

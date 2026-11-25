@@ -204,7 +204,7 @@ git-window output='.artifacts/git-window':
     just gui _contact-sheets "$output/scene" "$started"
     exit "$status"
 
-# Open each of the window's panels over invented agents and tabs in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, and write the window into `output`, one picture per panel, with contact sheets of them: none, so its header and tab row show over the terminal, the usage details, a question's options, the profile selector, a tab's menu with agents, the Appearance panel's Animation choices, its shader strip over invented shaders with their pictures, the session palette, and the task picker, each over a terminal running an animated shader that blurs beneath the panel, then the terminal framed while the shown tab shows its scratch, and the window without a panel, the palette, the picker, and the scratch frame again over a terminal without one, as `-plain` pictures; then the tab menu's scenes from `tab-menu`, over invented terminal text, into `output/tab-menu`. Arguments after `output`, such as `--glass-light bold`, reach each scene.
+# Open each of the window's panels over invented agents and tabs in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, and write the window into `output`, one picture per panel, with contact sheets of them: none, so its header and tab row show over the terminal, the usage details, a question's options, the profile selector, a tab's menu with agents, the Appearance panel's Animation choices, its shader strip over invented shaders with their pictures, the session palette and its Profiles page, and the task picker, each over a terminal running an animated shader that blurs beneath the panel, then the terminal framed while the shown tab shows its scratch, and the window without a panel, the palette, the picker, and the scratch frame again over a terminal without one, as `-plain` pictures; then the tab menu's scenes from `tab-menu`, over invented terminal text, into `output/tab-menu`. Arguments after `output`, such as `--glass-light bold`, reach each scene.
 [linux]
 [script('bash')]
 panels output='.artifacts/panels' *args:
@@ -214,7 +214,7 @@ panels output='.artifacts/panels' *args:
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     scenes='status=0
-    for picture in chrome usage answers profile tab-menu appearance shaders palette task-picker scratch chrome-plain palette-plain task-picker-plain scratch-plain; do
+    for picture in chrome usage answers profile tab-menu appearance shaders palette palette-profiles task-picker scratch chrome-plain palette-plain task-picker-plain scratch-plain; do
       panel=${picture%-plain}
       plain=()
       [[ $picture == "$panel" ]] || plain=(--plain)

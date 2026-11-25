@@ -1,3 +1,9 @@
+//! The icons profiles and projects choose from, which each client draws with its own renderer.
+
+pub mod search;
+
+use std::collections::HashSet;
+
 /// The catalog's `KeyboardEscape` icon on Lucide's 24-pixel grid, which no Lucide icon draws.
 pub const KEYBOARD_ESCAPE_SVG: &str =
     r#"<path d="M9 4a8 8 0 1 1-5 5"/><path d="M3 9V3h6M3 3l9 9"/>"#;
@@ -1533,4 +1539,67 @@ macro_rules! appearance_icon_catalog {
             ("keyboard-tab", "Tab key", KeyboardTab),
         }
     };
+}
+
+macro_rules! appearance_icons {
+    ($(($id:literal, $label:literal, $icon:ident),)*) => {
+        /// Each icon's ID and the glyph that draws it, which aliases share.
+        static ICONS: &[(&str, &str)] = &[$(($id, stringify!($icon)),)*];
+
+        /// Each icon's label in catalog order, apart from [`ICONS`] so a client that names its
+        /// icons itself links none of these.
+        static LABELS: &[&str] = &[$($label,)*];
+    };
+}
+
+crate::appearance_icon_catalog!(appearance_icons);
+
+/// One icon of the shared appearance catalog.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct AppearanceIcon(usize);
+
+impl AppearanceIcon {
+    /// Every icon in catalog order, aliases of one glyph included.
+    pub fn all() -> impl ExactSizeIterator<Item = Self> {
+        (0..ICONS.len()).map(Self)
+    }
+
+    /// The first icon of each glyph, in catalog order.
+    pub fn distinct() -> impl Iterator<Item = Self> {
+        let mut glyphs = HashSet::new();
+        Self::all().filter(move |icon| glyphs.insert(icon.glyph()))
+    }
+
+    #[must_use]
+    pub fn find_by_id(id: &str) -> Option<Self> {
+        Self::all().find(|icon| icon.id() == id)
+    }
+
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        ICONS[self.0].0
+    }
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        LABELS[self.0]
+    }
+
+    /// Locates the icon in this build's catalog; persist [`Self::id`] instead.
+    #[must_use]
+    pub const fn catalog_index(self) -> usize {
+        self.0
+    }
+
+    /// The first icon that draws this one's glyph.
+    #[must_use]
+    pub(crate) fn canonical(self) -> Self {
+        Self::all()
+            .find(|icon| icon.glyph() == self.glyph())
+            .unwrap_or(self)
+    }
+
+    fn glyph(self) -> &'static str {
+        ICONS[self.0].1
+    }
 }

@@ -6953,6 +6953,7 @@ dependencies = [
  "prost",
  "pulldown-cmark",
  "reis",
+ "resvg",
  "rustix 1.1.4",
  "serde",
  "serde_json",

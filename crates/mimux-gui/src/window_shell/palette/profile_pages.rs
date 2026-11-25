@@ -152,7 +152,7 @@ pub(super) fn profile_rows(context: &PaletteContext<'_>, filter: &str) -> Vec<Pa
             PaletteRow {
                 key: RowKey::Profile(profile.id()),
                 section: PaletteSection::Profiles,
-                icon: RowIcon::Profile,
+                icon: RowIcon::Profile(profile.appearance()),
                 title: Highlighted::plain(profile.name().to_string()),
                 program: None,
                 detail: Highlighted::plain(format!(

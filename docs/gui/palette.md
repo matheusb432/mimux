@@ -19,7 +19,7 @@ A click runs a row's Enter action, and a click outside the palette acts as Esc.
 F5 asks the server for fresh host listings and says so; rows change as hosts answer.
 Changes run one at a time; searching and moving stay available meanwhile.
 
-Tab switches to Profiles, where Enter uses the highlighted profile and returns to its sessions.
+Tab switches to Profiles, each with its icon in its color, where Enter uses the highlighted profile and returns to its sessions.
 Right, or the row's edit button, opens the profile's projects: its members in order, then active projects outside it, filtered by name, ID, or path.
 Enter adds or removes the highlighted project, Shift+Up and Shift+Down reorder members, and Ctrl+S saves them for every client, as the PWA's project manager does.
 A save fails when another client changed the members since the editor read them; the editor then reads them again and keeps its changes, so saving again replaces that change.

@@ -11,11 +11,12 @@ use gtk4::{glib, prelude::*};
 use mimux_gui::window_shell::profile_selector::ProfileSelectorRow;
 
 use crate::{
-    overlay_layer::OverlayLayer, profile_selector::ProfileSelector, tab_actions::TabAction,
-    window_view::WindowView,
+    appearance_icon::AppearanceIconImage, overlay_layer::OverlayLayer,
+    profile_selector::ProfileSelector, tab_actions::TabAction, window_view::WindowView,
 };
 
 const PROFILE_PLACEHOLDER: &str = "Profile";
+const PROFILE_ICON_PX: i32 = 16;
 /// The style class that makes a header button a flat icon on the glass, as the window controls
 /// are, which [the glass light](crate::glass_light) draws.
 const HEADER_BUTTON_CSS_CLASS: &str = "header-button";
@@ -24,6 +25,8 @@ pub(crate) struct WindowHeader {
     bar: libadwaita::HeaderBar,
     notice: ConnectionNotice,
     profile_button: gtk4::Button,
+    /// Hidden until the window knows its profile.
+    profile_icon: AppearanceIconImage,
     profile_name: gtk4::Label,
     profile_selector: Rc<ProfileSelector>,
     agents_button: gtk4::ToggleButton,
@@ -66,7 +69,9 @@ impl WindowHeader {
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(6)
             .build();
-        profile_content.append(&gtk4::Image::from_icon_name("folder-symbolic"));
+        let profile_icon = AppearanceIconImage::new(PROFILE_ICON_PX);
+        profile_icon.widget().set_visible(false);
+        profile_content.append(profile_icon.widget());
         profile_content.append(&profile_name);
         profile_content.append(&gtk4::Image::from_icon_name("pan-down-symbolic"));
         let profile_selector =
@@ -135,6 +140,7 @@ impl WindowHeader {
             bar,
             notice,
             profile_button,
+            profile_icon,
             profile_name,
             profile_selector,
             agents_button,
@@ -186,13 +192,18 @@ impl WindowHeader {
     pub(crate) fn show(&self, view: &WindowView) {
         self.notice
             .show(view.connection_notice.as_deref(), view.server_lost);
-        self.show_profiles(view.profile_name.as_deref(), &view.profile_selector);
+        self.show_profiles(&view.profile_selector);
     }
 
-    /// Names the profile in use, `name`, and lists `rows` in the profile selector.
-    pub(crate) fn show_profiles(&self, name: Option<&str>, rows: &[ProfileSelectorRow]) {
+    /// Names the profile in use beside its icon, and lists `rows` in the profile selector.
+    pub(crate) fn show_profiles(&self, rows: &[ProfileSelectorRow]) {
+        let in_use = rows.iter().find(|row| row.in_use);
         self.profile_name
-            .set_label(name.unwrap_or(PROFILE_PLACEHOLDER));
+            .set_label(in_use.map_or(PROFILE_PLACEHOLDER, |row| &row.name));
+        self.profile_icon.widget().set_visible(in_use.is_some());
+        if let Some(row) = in_use {
+            self.profile_icon.show_profile(row.appearance);
+        }
         self.profile_selector.show(rows);
         self.profile_button.set_sensitive(!rows.is_empty());
     }

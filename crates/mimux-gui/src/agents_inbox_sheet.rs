@@ -24,11 +24,11 @@ use mimux_models::agents::{AgentAnswer, SessionMark};
 
 use crate::{
     agents_panel::context_ring::ContextRing,
+    appearance_icon::project_icon,
     harness_icon::harness_icon,
     inbox_keys::{self, SheetKey},
     input_activation,
     motion::Motion,
-    project_icon::project_icon,
     session_mark::SessionMarkView,
     stage_card::{
         CardRows, HintFooter, OutsidePress, RowsReveal, hint_wrap::HintWrap, on_press_outside,

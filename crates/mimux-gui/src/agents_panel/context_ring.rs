@@ -18,7 +18,7 @@ use super::{
     subagent_mark::OrbitMarks,
     usage::{USAGE_CLASSES, usage_class},
 };
-use crate::project_icon::ProjectIconImage;
+use crate::appearance_icon::AppearanceIconImage;
 
 /// The gap between the icon's edge and the ring's inner edge.
 const RING_GAP_PX: f32 = 1.0;
@@ -59,12 +59,12 @@ impl RingShare {
 /// The icon and its ring, which redraws only when its share or icon changes.
 pub(crate) struct ContextRing {
     ring: RingedIcon,
-    icon: ProjectIconImage,
+    icon: AppearanceIconImage,
 }
 
 impl ContextRing {
     pub(crate) fn new() -> Self {
-        let icon = ProjectIconImage::new(PROJECT_ICON_PX);
+        let icon = AppearanceIconImage::new(PROJECT_ICON_PX);
         let ring: RingedIcon = glib::Object::new();
         ring.add_css_class("context-ring");
         icon.widget().set_parent(&ring);
@@ -88,7 +88,7 @@ impl ContextRing {
         percent: Option<u8>,
         orbit: Option<(OrbitMarks, &str)>,
     ) {
-        self.icon.show(icon, color);
+        self.icon.show_project(icon, color);
         let imp = self.ring.imp();
         let share = RingShare::from_percent(percent);
         let share_changed = imp.share.replace(share) != share;

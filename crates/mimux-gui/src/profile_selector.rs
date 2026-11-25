@@ -1,7 +1,7 @@
 //! The header's profile selector, after the MUX-0303 detailed list pick, on the window's overlay
-//! layer: each profile with its projects' colors and its project and open tab counts, a check and
-//! In use on the profile in use, Use profile with Enter on the keyboard's row, Edit projects…, and
-//! the keys it takes.
+//! layer: each profile with its icon, its projects' colors and its project and open tab counts, a
+//! check and In use on the profile in use, Use profile with Enter on the keyboard's row, Edit
+//! projects…, and the keys it takes.
 //!
 //! The rows are the panel's items, so Up and Down move the keyboard's row, which starts on the
 //! profile in use, Enter or a click runs it, and Esc closes the selector.
@@ -13,6 +13,7 @@ use mimux_gui::window_shell::profile_selector::ProfileSelectorRow;
 use mimux_models::rgb_color::RgbColor;
 
 use crate::{
+    appearance_icon::profile_icon,
     overlay_layer::{OverlayLayer, OverlayPanel, PanelAnchor, PanelSide},
     tab_actions::TabAction,
     widget_parts::{color_dot, keycap},
@@ -20,6 +21,7 @@ use crate::{
 
 const CARD_WIDTH: i32 = 420;
 const ICON_PX: i32 = 16;
+const PROFILE_ICON_PX: i32 = 20;
 const FOOTER_KEYS: [(&str, &str); 3] = [
     ("↑ ↓", "choose"),
     ("Enter", "use profile"),
@@ -212,6 +214,7 @@ fn profile_row(row: &ProfileSelectorRow) -> gtk4::Box {
         check.set_icon_name(Some("object-select-symbolic"));
     }
     widget.append(&check);
+    widget.append(&profile_icon(row.appearance, PROFILE_ICON_PX));
     let name = gtk4::Label::builder()
         .label(&row.name)
         .xalign(0.0)
@@ -273,10 +276,13 @@ fn edit_row() -> gtk4::Box {
         .spacing(12)
         .css_classes(["profile-selector-edit"])
         .build();
+    // Its icon stands below the profiles' icons, after their checks' column.
+    content.append(&gtk4::Image::builder().pixel_size(ICON_PX).build());
     content.append(
         &gtk4::Image::builder()
             .icon_name("document-edit-symbolic")
             .pixel_size(ICON_PX)
+            .width_request(PROFILE_ICON_PX)
             .css_classes(["profile-selector-edit-icon"])
             .build(),
     );

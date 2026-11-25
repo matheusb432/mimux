@@ -30,6 +30,7 @@ use mimux_gui::{
 use mimux_models::{
     ProfileId, ProjectColor, TerminalTabTitleMode,
     ghostty::{Appearance, DesktopWindow, InheritedAppearance, shader_catalog::ShaderRole},
+    profiles::appearance::ProfileAppearance,
 };
 
 use super::{
@@ -336,7 +337,7 @@ fn header(layer: &OverlayLayer, view: &AgentsPanelView) -> anyhow::Result<Rc<Win
         || {},
         crate::window_header::HeaderPanelToggles::ignored(),
     ));
-    header.show_profiles(Some("Work"), &invented_profiles()?);
+    header.show_profiles(&invented_profiles()?);
     header.show_agents(view.needing_owner.len(), view.to_review.len(), true);
     Ok(header)
 }
@@ -626,10 +627,12 @@ pub(super) fn dense_text() -> String {
 
 /// Three invented profiles, the first in use.
 fn invented_profiles() -> anyhow::Result<Vec<ProfileSelectorRow>> {
-    let profile = |id: i64, name: &str, colors: &[(u8, u8, u8)], detail: &str, in_use| {
+    let profile = |id: i64, name: &str, look, colors: &[(u8, u8, u8)], detail: &str, in_use| {
+        let (icon, color) = look;
         anyhow::Ok(ProfileSelectorRow {
             profile_id: ProfileId::try_new(id)?,
             name: name.to_owned(),
+            appearance: ProfileAppearance::try_new(icon, color)?,
             project_colors: colors
                 .iter()
                 .map(|&(red, green, blue)| ProjectColor::from_rgb(red, green, blue))
@@ -646,14 +649,23 @@ fn invented_profiles() -> anyhow::Result<Vec<ProfileSelectorRow>> {
         profile(
             1,
             "Work",
+            ("compass", "#628ee8"),
             &[atlas, orbit, harbor],
             "3 projects · 7 open tabs",
             true,
         )?,
-        profile(2, "Writing", &[quill], "1 project · 2 open tabs", false)?,
+        profile(
+            2,
+            "Writing",
+            ("feather", "#e6a23c"),
+            &[quill],
+            "1 project · 2 open tabs",
+            false,
+        )?,
         profile(
             3,
             "Everything",
+            ("layers-3", "#9a7be8"),
             &[atlas, orbit, harbor, quill],
             "4 projects",
             false,

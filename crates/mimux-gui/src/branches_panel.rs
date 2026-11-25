@@ -17,7 +17,7 @@ use mimux_gui::window_shell::agents::{
 use mimux_models::ProjectIcon;
 
 use crate::{
-    project_icon::{ProjectIconImage, project_icon},
+    appearance_icon::{AppearanceIconImage, project_icon},
     side_panel_view::SlotPanel,
     stage_card::hint_wrap::HintWrap,
 };
@@ -220,8 +220,8 @@ impl BranchesPanel {
     }
 
     fn card(&self, view: &BranchRowView) -> gtk4::Box {
-        let icon = ProjectIconImage::new(PROJECT_ICON_PX);
-        icon.show(view.appearance.icon(), view.appearance.color());
+        let icon = AppearanceIconImage::new(PROJECT_ICON_PX);
+        icon.show_project(view.appearance.icon(), view.appearance.color());
         let name = text_label("branch-project");
         name.set_label(&view.name);
         name.set_tooltip_text(Some(&format!("{} ({})", view.name, view.project)));
