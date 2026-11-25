@@ -2,9 +2,11 @@ use std::rc::Rc;
 
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
-use mimux_client::{MimuxClient, request};
-use mimux_models::{ProfileId, profiles::appearance::ProfileAppearance};
-use mimux_wire::pb::UpdateProfileAppearanceRequest;
+use mimux_client::MimuxClient;
+use mimux_models::{
+    ProfileId,
+    profiles::{appearance::ProfileAppearance, update::ObservedChange},
+};
 
 use super::query::reconcile_profile_queries_after_mutation;
 use crate::shared::grpc::RequestError;
@@ -28,14 +30,14 @@ pub(crate) fn use_update_profile_appearance(
         let on_result = Rc::clone(&on_result);
         async move {
             let result = grpc_client
-                .profiles()
-                .update_profile_appearance(request(UpdateProfileAppearanceRequest {
-                    profile_id: *input.profile_id.as_ref(),
-                    appearance: Some(input.appearance.into()),
-                    appearance_observed: Some(input.appearance_observed.into()),
-                }))
+                .update_profile_appearance(
+                    input.profile_id,
+                    ObservedChange {
+                        observed: input.appearance_observed,
+                        replacement: input.appearance,
+                    },
+                )
                 .await
-                .map(|_| ())
                 .map_err(RequestError::from);
             on_result(input.appearance, result.clone());
             reconcile_profile_queries_after_mutation(query_client, &result).await;

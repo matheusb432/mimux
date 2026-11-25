@@ -2,12 +2,14 @@ use crate::terminal_layout::ProjectTerminalLayout;
 pub mod catalogue;
 pub mod changes;
 pub mod checkout;
+pub mod metadata;
 pub mod new_project;
 pub mod quick_read;
 pub mod reference;
 pub mod session_index;
 pub mod session_selection;
 pub mod terminal_tab_title;
+pub mod text_draft;
 pub mod update_warnings;
 pub mod upload_directory;
 

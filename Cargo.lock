@@ -6806,7 +6806,6 @@ dependencies = [
  "num-traits",
  "nutype",
  "prost",
- "prost-types",
  "pulldown-cmark",
  "pwf-models",
  "pwf-wire",

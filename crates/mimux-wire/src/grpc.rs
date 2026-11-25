@@ -7,6 +7,7 @@ mod client_start;
 mod connections;
 mod desk_presence;
 mod phone_card;
+mod profile_update;
 mod remote_hosts;
 mod resource_monitors;
 mod syntax_highlight;
@@ -44,6 +45,7 @@ use mimux_models::{
         TerminalLayoutId, TerminalLayoutTitle,
     },
 };
+pub use profile_update::{PROFILE_NAME_PATH, PROFILE_PROJECTS_PATH};
 pub use syntax_highlight::{DecodeSyntaxHighlightError, decode_syntax_highlight};
 pub use terminal_controls::decode_terminal_control_opacity_behavior;
 use thiserror::Error;

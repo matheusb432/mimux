@@ -63,12 +63,17 @@ message UpdateProfileRequest {
   ProfilePreconditions preconditions = 4;
 }
 
+// What replaces each field that `update_mask` selects, `name` or `projects`.
 message ProfileChanges {
   ProfileProjectIds projects = 1;
+  optional string name = 2;
 }
 
+// What the client last read of each field that `update_mask` selects. An update whose changes are
+// already in place succeeds whatever it observed.
 message ProfilePreconditions {
   ProfileProjectIds projects = 1;
+  optional string name = 2;
 }
 
 message ProfileProjectIds {

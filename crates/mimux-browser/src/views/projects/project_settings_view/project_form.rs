@@ -8,7 +8,10 @@ use mimux_i18n::{Locale, list_files_error_message, use_i18n};
 use mimux_models::{
     Project, ProjectChanges, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName, ProjectName,
     ProjectPath, ProjectPushNotifications, ViewableFileExtensions,
-    project::upload_directory::ProjectUploadDirectory,
+    project::{
+        metadata::ProjectMetadata, text_draft::ProjectTextDraft,
+        upload_directory::ProjectUploadDirectory,
+    },
 };
 use mimux_ui_contracts::test_ids;
 use upload_directory_field::UploadDirectoryField;
@@ -32,10 +35,7 @@ use crate::{
         },
     },
     views::{
-        projects::{
-            ProjectMetadata,
-            api::{ProjectDirectory, list_project_directory},
-        },
+        projects::api::{ProjectDirectory, list_project_directory},
         settings::push_device::{self, PushDeviceState},
     },
 };
@@ -71,137 +71,54 @@ enum ProjectFormField {
 
 type ProjectFormErrors = FieldErrors<ProjectFormField, ()>;
 
-#[derive(Clone, Debug, Default, PartialEq)]
-struct ProjectFormValues {
-    project_id: String,
-    display_name: String,
-    directory: String,
-    mux_session_name: String,
-}
-
-impl ProjectFormValues {
-    fn from_project(project: &Project) -> Self {
-        Self {
-            project_id: project.id().to_string(),
-            display_name: project.display_name().to_string(),
-            directory: project.path().to_string(),
-            mux_session_name: project.mux_session_name().to_string(),
+fn validate(
+    values: &ProjectTextDraft,
+    quick_read_mode: mimux_models::ProjectQuickReadMode,
+    viewable_extensions: ViewableFileExtensions,
+    file_ignore_mode: ProjectFileIgnoreMode,
+    upload_directory: ProjectUploadDirectory,
+    push_notifications: ProjectPushNotifications,
+) -> Result<ValidatedProjectForm, ProjectFormErrors> {
+    let mut errors = FieldErrors::new();
+    let project_id = validate_field(
+        &mut errors,
+        ProjectFormField::ProjectId,
+        ProjectId::try_new(values.project_id.clone()),
+    );
+    let display_name = validate_field(
+        &mut errors,
+        ProjectFormField::DisplayName,
+        ProjectName::try_new(values.display_name.clone()),
+    );
+    let directory = validate_field(
+        &mut errors,
+        ProjectFormField::Directory,
+        ProjectPath::try_new(values.directory.clone().into()),
+    );
+    let mux_session_name = validate_field(
+        &mut errors,
+        ProjectFormField::MuxSessionName,
+        ProjectMuxSessionName::try_new(values.mux_session_name.clone()),
+    );
+    match (project_id, display_name, directory, mux_session_name) {
+        (Some(project_id), Some(display_name), Some(directory), Some(mux_session_name)) => {
+            Ok(ValidatedProjectForm {
+                project_id,
+                metadata: ProjectMetadata {
+                    display_name,
+                    directory,
+                    mux_session_name,
+                    viewable_extensions,
+                    quick_read_mode,
+                    file_ignore_mode,
+                    upload_directory,
+                    push_notifications,
+                    terminal_layout: mimux_models::terminal_layout::ProjectTerminalLayout::default(
+                    ),
+                },
+            })
         }
-    }
-
-    fn suggested_from_directory(directory: &ProjectPath) -> Self {
-        let name = directory
-            .as_ref()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        let letters = name
-            .chars()
-            .filter(char::is_ascii_alphabetic)
-            .map(|letter| letter.to_ascii_uppercase());
-        let is_vowel = |letter: &char| matches!(letter, 'A' | 'E' | 'I' | 'O' | 'U' | 'Y');
-        let candidate: String = letters
-            .clone()
-            .filter(|letter| !is_vowel(letter))
-            .chain(letters.filter(is_vowel))
-            .take(4)
-            .collect();
-        let project_id = ProjectId::try_new(candidate).map_or_default(|id| id.to_string());
-        Self {
-            mux_session_name: project_id.to_ascii_lowercase(),
-            project_id,
-            display_name: ProjectName::try_new(name.to_owned())
-                .map_or_default(|name| name.to_string()),
-            directory: directory.to_string(),
-        }
-    }
-
-    fn suggested_from_directory_text(directory: String) -> Self {
-        ProjectPath::try_new(directory.into())
-            .map_or_default(|path| Self::suggested_from_directory(&path))
-    }
-
-    fn with_directory(&self, directory: String, suggest: bool) -> Self {
-        let mut next = self.clone();
-        next.directory.clone_from(&directory);
-        if !suggest {
-            return next;
-        }
-        let previous = Self::suggested_from_directory_text(self.directory.clone());
-        let suggested = Self::suggested_from_directory_text(directory);
-        for (current, old, suggestion) in [
-            (
-                &mut next.project_id,
-                previous.project_id,
-                suggested.project_id,
-            ),
-            (
-                &mut next.display_name,
-                previous.display_name,
-                suggested.display_name,
-            ),
-            (
-                &mut next.mux_session_name,
-                previous.mux_session_name,
-                suggested.mux_session_name,
-            ),
-        ] {
-            if current.is_empty() || *current == old {
-                *current = suggestion;
-            }
-        }
-        next
-    }
-
-    fn validated(
-        &self,
-        quick_read_mode: mimux_models::ProjectQuickReadMode,
-        viewable_extensions: ViewableFileExtensions,
-        file_ignore_mode: ProjectFileIgnoreMode,
-        upload_directory: ProjectUploadDirectory,
-        push_notifications: ProjectPushNotifications,
-    ) -> Result<ValidatedProjectForm, ProjectFormErrors> {
-        let mut errors = FieldErrors::new();
-        let project_id = validate_field(
-            &mut errors,
-            ProjectFormField::ProjectId,
-            ProjectId::try_new(self.project_id.clone()),
-        );
-        let display_name = validate_field(
-            &mut errors,
-            ProjectFormField::DisplayName,
-            ProjectName::try_new(self.display_name.clone()),
-        );
-        let directory = validate_field(
-            &mut errors,
-            ProjectFormField::Directory,
-            ProjectPath::try_new(self.directory.clone().into()),
-        );
-        let mux_session_name = validate_field(
-            &mut errors,
-            ProjectFormField::MuxSessionName,
-            ProjectMuxSessionName::try_new(self.mux_session_name.clone()),
-        );
-        match (project_id, display_name, directory, mux_session_name) {
-            (Some(project_id), Some(display_name), Some(directory), Some(mux_session_name)) => {
-                Ok(ValidatedProjectForm {
-                    project_id,
-                    metadata: ProjectMetadata {
-                        display_name,
-                        directory,
-                        mux_session_name,
-                        viewable_extensions,
-                        quick_read_mode,
-                        file_ignore_mode,
-                        upload_directory,
-                        push_notifications,
-                        terminal_layout:
-                            mimux_models::terminal_layout::ProjectTerminalLayout::default(),
-                    },
-                })
-            }
-            _ => Err(errors),
-        }
+        _ => Err(errors),
     }
 }
 
@@ -218,19 +135,18 @@ fn validate_field<T, Error>(
     }
 }
 
-impl ProjectFormValues {
-    /// Field errors without the settings edited outside these text fields, which cannot fail here.
-    fn validation_errors(&self) -> ProjectFormErrors {
-        self.validated(
-            mimux_models::ProjectQuickReadMode::default(),
-            ViewableFileExtensions::default(),
-            ProjectFileIgnoreMode::default(),
-            ProjectUploadDirectory::default(),
-            ProjectPushNotifications::default(),
-        )
-        .err()
-        .unwrap_or_default()
-    }
+/// Field errors without the settings edited outside these text fields, which cannot fail here.
+fn validation_errors(values: &ProjectTextDraft) -> ProjectFormErrors {
+    validate(
+        values,
+        mimux_models::ProjectQuickReadMode::default(),
+        ViewableFileExtensions::default(),
+        ProjectFileIgnoreMode::default(),
+        ProjectUploadDirectory::default(),
+        ProjectPushNotifications::default(),
+    )
+    .err()
+    .unwrap_or_default()
 }
 
 #[derive(Debug)]
@@ -305,8 +221,8 @@ pub(super) fn ProjectForm(
     let push_device_state = LocalResource::new(push_device::current_state);
     let push_device_subscribed =
         Signal::derive(move || push_device_state.get() == Some(PushDeviceState::Subscribed));
-    let initial_values = project.map_or_else(ProjectFormValues::default, |project| {
-        ProjectFormValues::from_project(&project)
+    let initial_values = project.map_or_else(ProjectTextDraft::default, |project| {
+        ProjectTextDraft::from_project(&project)
     });
     let saved_values = StoredValue::new(initial_values.clone());
     let project_id = RwSignal::new(initial_values.project_id);
@@ -317,13 +233,13 @@ pub(super) fn ProjectForm(
     let mux_session_name = RwSignal::new(initial_values.mux_session_name);
     let submission_attempted = RwSignal::new(false);
     let locale = Signal::derive(move || i18n.get_locale());
-    let values = Memo::new(move |_| ProjectFormValues {
+    let values = Memo::new(move |_| ProjectTextDraft {
         project_id: project_id.get(),
         display_name: display_name.get(),
         directory: directory.get(),
         mux_session_name: mux_session_name.get(),
     });
-    let errors = Memo::new(move |_| values.with(ProjectFormValues::validation_errors));
+    let errors = Memo::new(move |_| values.with(validation_errors));
 
     let project_id_error = visible_field_error(
         submission_attempted,
@@ -357,7 +273,8 @@ pub(super) fn ProjectForm(
         let Ok(upload_directory) = upload_directory.get_untracked() else {
             return;
         };
-        let Ok(mut validated) = values.get_untracked().validated(
+        let Ok(mut validated) = validate(
+            &values.get_untracked(),
             quick_read_mode.get_untracked(),
             viewable_extensions.get_untracked(),
             file_ignore_mode.get_untracked(),
@@ -403,7 +320,7 @@ pub(super) fn ProjectForm(
     });
     let fields_disabled = pending;
     let select_directory = Callback::new(move |path: String| {
-        let values = ProjectFormValues {
+        let values = ProjectTextDraft {
             project_id: project_id.get_untracked(),
             display_name: display_name.get_untracked(),
             directory: directory.get_untracked(),
@@ -742,82 +659,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn directory_suggestions_use_the_basename_and_a_deterministic_id() {
-        let values = ProjectFormValues::suggested_from_directory(
-            &ProjectPath::try_new("/any/path/my-project".into()).unwrap(),
-        );
-        assert_eq!(values.display_name, "my-project");
-        assert_eq!(values.project_id, "MPRJ");
-        assert_eq!(values.mux_session_name, "mprj");
-    }
-
-    #[test]
-    fn directory_edits_update_suggestions_without_overwriting_custom_fields() {
-        let suggested = ProjectFormValues::default().with_directory("/srv/mobile".to_owned(), true);
-        let mut customized = suggested.clone();
-        customized.display_name = "My workspace".to_owned();
-        customized.mux_session_name = "custom-session".to_owned();
-        let changed = customized.with_directory("/srv/terminal".to_owned(), true);
-        assert_eq!(changed.project_id, "TRMN");
-        assert_eq!(changed.display_name, "My workspace");
-        assert_eq!(changed.mux_session_name, "custom-session");
-        assert_eq!(changed.directory, "/srv/terminal");
-
-        let updated = suggested.with_directory("/srv/terminal".to_owned(), false);
-        assert_eq!(updated.project_id, suggested.project_id);
-        assert_eq!(updated.display_name, suggested.display_name);
-        assert_eq!(updated.mux_session_name, suggested.mux_session_name);
-        let invalid = customized.with_directory("relative/path".to_owned(), true);
-        assert_eq!(invalid.directory, "relative/path");
-        assert_eq!(invalid.project_id, "");
-        assert_eq!(invalid.display_name, "My workspace");
-        assert_eq!(invalid.mux_session_name, "custom-session");
-
-        let cleared = suggested.with_directory(String::new(), true);
-        assert_eq!(cleared.project_id, "");
-        assert_eq!(cleared.display_name, "");
-        assert_eq!(cleared.mux_session_name, "");
-        let replaced = cleared.with_directory("/srv/terminal".to_owned(), true);
-        assert_eq!(replaced.project_id, "TRMN");
-        assert_eq!(replaced.display_name, "terminal");
-        assert_eq!(replaced.mux_session_name, "trmn");
-    }
-
-    #[test]
-    fn directory_suggestions_fill_short_ids_with_remaining_letters() {
-        for (directory, expected) in [
-            ("/src/api/", "PAI"),
-            ("/src/ae", "AE"),
-            ("/src/rust2", "RSTU"),
-        ] {
-            let values = ProjectFormValues::suggested_from_directory(
-                &ProjectPath::try_new(directory.into()).unwrap(),
-            );
-            assert_eq!(values.project_id, expected);
-            assert_eq!(values.mux_session_name, expected.to_ascii_lowercase());
-        }
-    }
-
-    #[test]
-    fn directory_suggestions_leave_unparseable_fields_empty() {
-        for directory in ["/", "/src/x", "/src/123", "/src/日本語"] {
-            let values = ProjectFormValues::suggested_from_directory(
-                &ProjectPath::try_new(directory.into()).unwrap(),
-            );
-            assert!(
-                values.project_id.is_empty(),
-                "unexpected ID for {directory}"
-            );
-            assert_eq!(values.mux_session_name, "");
-        }
-        let root =
-            ProjectFormValues::suggested_from_directory(&ProjectPath::try_new("/".into()).unwrap());
-        assert_eq!(root.display_name, "");
-    }
-
-    #[test]
     fn validation_uses_domain_newtypes_and_normalizes_values() {
-        let form = ProjectFormValues {
+        let form = ProjectTextDraft {
             project_id: " mux ".to_owned(),
             display_name: " Mimux ".to_owned(),
             directory: "/srv/mimux".to_owned(),
@@ -827,15 +670,15 @@ mod tests {
             ViewableFileExtensions::try_new([".MD", "rs", "md"].map(str::to_owned).to_vec())
                 .unwrap();
 
-        let validated = form
-            .validated(
-                mimux_models::ProjectQuickReadMode::Include,
-                viewable_extensions,
-                ProjectFileIgnoreMode::ShowAll,
-                ProjectUploadDirectory::default(),
-                ProjectPushNotifications::Disabled,
-            )
-            .unwrap();
+        let validated = validate(
+            &form,
+            mimux_models::ProjectQuickReadMode::Include,
+            viewable_extensions,
+            ProjectFileIgnoreMode::ShowAll,
+            ProjectUploadDirectory::default(),
+            ProjectPushNotifications::Disabled,
+        )
+        .unwrap();
 
         assert_eq!(validated.project_id.as_ref(), "MUX");
         assert_eq!(validated.metadata.display_name.as_ref(), "Mimux");
@@ -863,7 +706,7 @@ mod tests {
 
     #[test]
     fn validation_assigns_each_failure_to_its_field() {
-        let errors = ProjectFormValues::default().validation_errors();
+        let errors = validation_errors(&ProjectTextDraft::default());
 
         for field in [
             ProjectFormField::ProjectId,

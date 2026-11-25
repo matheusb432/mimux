@@ -807,6 +807,11 @@
         "terminal_tab_limit_reached": "Close some terminal tabs before adding these projects (maximum 32 per profile).",
         "unexpected": "The profile projects could not be saved. Try again."
       },
+      "rename_profile": {
+        "profile_not_found": "This profile no longer exists.",
+        "conflict": "The profile was renamed elsewhere. Review its name and save again.",
+        "unexpected": "The profile could not be renamed. Try again."
+      },
       "delete_profile": {
         "profile_not_found": "This profile no longer exists.",
         "unexpected": "The profile could not be deleted. Try again."

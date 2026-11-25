@@ -2,9 +2,8 @@ use std::rc::Rc;
 
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
-use mimux_client::{MimuxClient, request};
+use mimux_client::MimuxClient;
 use mimux_models::{ProjectAppearance, ProjectId};
-use mimux_wire::pb::SetProjectAppearanceRequest;
 
 use super::query::reconcile_project_queries_after_mutation;
 use crate::shared::grpc::RequestError;
@@ -13,27 +12,6 @@ use crate::shared::grpc::RequestError;
 pub(crate) struct SetProjectAppearance {
     pub project_id: ProjectId,
     pub appearance: ProjectAppearance,
-}
-
-async fn set_project_appearance(
-    grpc_client: &MimuxClient,
-    input: &SetProjectAppearance,
-) -> Result<(), RequestError> {
-    grpc_client
-        .projects()
-        .set_project_appearance(request(SetProjectAppearanceRequest {
-            project_id: input.project_id.to_string(),
-            icon: input.appearance.icon().as_str().to_owned(),
-            terminal_tab_title: i32::from(mimux_wire::pb::ProjectTerminalTabTitle::from(
-                input.appearance.terminal_tab_title(),
-            )),
-            color_override: input
-                .appearance
-                .color_override()
-                .map(|color| color.to_string()),
-        }))
-        .await?;
-    Ok(())
 }
 
 pub(crate) fn use_set_project_appearance(
@@ -48,7 +26,10 @@ pub(crate) fn use_set_project_appearance(
         let input = input.clone();
         let on_result = Rc::clone(&on_result);
         async move {
-            let result = set_project_appearance(&grpc_client, &input).await;
+            let result = grpc_client
+                .set_project_appearance(&input.project_id, &input.appearance)
+                .await
+                .map_err(RequestError::from);
             on_result(result.clone());
             reconcile_project_queries_after_mutation(query_client, &grpc_client, &result).await;
         }

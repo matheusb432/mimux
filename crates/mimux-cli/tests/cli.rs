@@ -200,6 +200,14 @@ fn project_and_profile_mutations_reject_invalid_inputs_before_effects() -> TestR
         &["profile", "add", r#"{"name":"Work","unknown":true}"#],
         &["profile", "get", "0"],
         &["profile", "edit", "1", r#"{"projects":["MUX"]}"#],
+        &["profile", "edit", "1", r#"{"name":"Job"}"#],
+        &[
+            "profile",
+            "edit",
+            "1",
+            r#"{"name":" ","name_observed":"Job"}"#,
+        ],
+        &["profile", "edit", "1", "{}"],
         &[
             "profile",
             "edit",

@@ -42,7 +42,8 @@ async fn update(
     update_profile::execute(
         UpdateProfile {
             profile_id,
-            projects: projects_update(observed, replacement),
+            name: None,
+            projects: Some(projects_update(observed, replacement)),
         },
         &mut connection,
     )
@@ -118,7 +119,7 @@ async fn update_rejects_a_stale_observation_without_writing() {
         .await
         .unwrap_err();
 
-    assert!(matches!(error, UpdateProfileError::Conflict));
+    assert!(matches!(error, UpdateProfileError::ProjectsConflict));
     assert_eq!(
         profile_project_ids(&get(&database, profile_id).await),
         ["ONE", "TWO"]
@@ -225,7 +226,8 @@ async fn update_rejects_an_added_thirty_first_project_without_writing() {
     let error = update_profile::execute(
         UpdateProfile {
             profile_id,
-            projects,
+            name: None,
+            projects: Some(projects),
         },
         &mut connection,
     )
@@ -264,7 +266,8 @@ async fn update_can_remove_from_a_profile_created_above_the_limit() {
     update_profile::execute(
         UpdateProfile {
             profile_id,
-            projects,
+            name: None,
+            projects: Some(projects),
         },
         &mut connection,
     )

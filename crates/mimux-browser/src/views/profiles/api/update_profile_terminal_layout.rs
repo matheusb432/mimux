@@ -2,9 +2,10 @@ use std::rc::Rc;
 
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
-use mimux_client::{MimuxClient, request};
-use mimux_models::{ProfileId, terminal_layout::TerminalLayoutId};
-use mimux_wire::pb;
+use mimux_client::MimuxClient;
+use mimux_models::{
+    ProfileId, profiles::update::ObservedChange, terminal_layout::TerminalLayoutId,
+};
 
 use super::query::reconcile_profile_queries_after_mutation;
 use crate::shared::grpc::RequestError;
@@ -27,20 +28,15 @@ pub(crate) fn use_update_profile_terminal_layout(
         let input = input.clone();
         let on_result = on_result.clone();
         async move {
-            let encode = |id: Option<TerminalLayoutId>| {
-                Some(pb::ProfileTerminalLayout {
-                    terminal_layout_id: id.map(|id| *id.as_ref()),
-                })
-            };
             let result = grpc_client
-                .profiles()
-                .update_profile_terminal_layout(request(pb::UpdateProfileTerminalLayoutRequest {
-                    profile_id: *input.profile.as_ref(),
-                    terminal_layout: encode(input.layout),
-                    terminal_layout_observed: encode(input.observed),
-                }))
+                .update_profile_terminal_layout(
+                    input.profile,
+                    ObservedChange {
+                        observed: input.observed,
+                        replacement: input.layout,
+                    },
+                )
                 .await
-                .map(|_| ())
                 .map_err(RequestError::from);
             on_result(input.layout, result.clone());
             reconcile_profile_queries_after_mutation(query_client, &result).await;

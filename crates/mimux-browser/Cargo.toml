@@ -42,7 +42,6 @@ wasm-bindgen-futures = { workspace = true }
 console_error_panic_hook = "0.1"
 js-sys = { workspace = true }
 send_wrapper = "0.6"
-prost-types = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tonic = { workspace = true }

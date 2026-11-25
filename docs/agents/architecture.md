@@ -23,7 +23,8 @@
 | Installed command parsing, output, and process composition | [CLI](../../crates/mimux-cli/src/lib.rs) |
 | Model Context Protocol server that `mimux mcp` runs for coding agents, a frontend over the client library | [MCP server](../../crates/mimux-mcp/src/lib.rs); [MCP](mcp.md) owns its contracts |
 | CLI and server binary packaging | [Distribution manifest](../../crates/mimux/Cargo.toml) |
-| Reusable gRPC client for the CLI, native client, MCP server, and browser | [Client library](../../crates/mimux-client/src/lib.rs) |
+| Reusable gRPC client for the CLI, native client, MCP server, and browser | [Client library](../../crates/mimux-client/src/lib.rs), with typed [profile](../../crates/mimux-client/src/profiles.rs) and [project](../../crates/mimux-client/src/projects.rs) edits |
+| Project form drafts, folder-name suggestions, and the changes a form selects | [Text draft](../../crates/mimux-models/src/project/text_draft.rs) and [metadata](../../crates/mimux-models/src/project/metadata.rs) |
 | Local configuration, port, credential, and connection discovery for native processes | [Local server](../../crates/mimux-client/src/local_server.rs) |
 | Terminal emulation, render snapshots, and input encoding over libghostty-vt | [Terminal engine](../../crates/mimux-terminal-engine/src/lib.rs) |
 | Sans-I/O connection and reconnect state | [Transport](../../crates/mimux-transport/src/lib.rs) |

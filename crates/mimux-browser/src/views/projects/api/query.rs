@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{Project, ProjectId};
-use mimux_wire::pb::{self, GetProjectRequest, ListProjectsRequest};
+use mimux_wire::pb::{self, ListProjectsRequest};
 
 use crate::{
     app::catalog_changes::catalog_query_options,
@@ -91,19 +91,7 @@ fn project_query(
 ) -> QueryScopeLocal<ProjectId, Result<Project, RequestError>> {
     QueryScopeLocal::new(move |project_id: ProjectId| {
         let grpc_client = grpc_client.clone();
-        async move {
-            grpc_client
-                .projects()
-                .get_project(request(GetProjectRequest {
-                    project_id: project_id.to_string(),
-                }))
-                .await?
-                .into_inner()
-                .project
-                .ok_or(RequestError::InvalidResponse)?
-                .try_into()
-                .map_err(|_| RequestError::InvalidResponse)
-        }
+        async move { Ok(grpc_client.get_project(&project_id).await?) }
     })
     .with_options(catalog_query_options())
 }

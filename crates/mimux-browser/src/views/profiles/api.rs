@@ -1,6 +1,7 @@
 pub(crate) mod create_profile;
 pub(crate) mod delete_profile;
 pub(crate) mod query;
+pub(crate) mod save_profile_details;
 pub(crate) mod set_active_profile;
 pub(crate) mod set_profile_file_filter;
 pub(crate) mod update_profile;

@@ -6,7 +6,9 @@ use mimux_i18n::{
     resume_project_error_message, set_project_appearance_error_message,
     update_project_error_message, use_i18n,
 };
-use mimux_models::{Project, ProjectChanges, ProjectId, ProjectUpdateWarnings};
+use mimux_models::{
+    Project, ProjectChanges, ProjectId, ProjectUpdateWarnings, project::metadata::ProjectMetadata,
+};
 use mimux_ui_contracts::test_ids;
 
 use super::{
@@ -42,14 +44,11 @@ use crate::{
         },
         unsaved_changes::use_unsaved_changes,
     },
-    views::projects::{
-        ProjectMetadata,
-        api::{
-            SetProjectAppearance, UpdateProject,
-            query::{invalidate_project_queries, use_get_project},
-            unacknowledged_warnings, use_delete_project, use_pause_project, use_resume_project,
-            use_set_project_appearance, use_update_project,
-        },
+    views::projects::api::{
+        SetProjectAppearance, UpdateProject,
+        query::{invalidate_project_queries, use_get_project},
+        unacknowledged_warnings, use_delete_project, use_pause_project, use_resume_project,
+        use_set_project_appearance, use_update_project,
     },
 };
 

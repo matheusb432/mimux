@@ -117,3 +117,30 @@ fn profile_api_commands_persist_membership_settings_and_tabs() -> TestResult {
     assert!(!fixture.systemctl_log.exists());
     Ok(())
 }
+
+#[test]
+fn profile_edit_renames_a_profile_whose_name_was_observed() -> TestResult {
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let port = server.port;
+    let work =
+        result_id(&fixture.api_json(port, &["profile", "add", r#"{"name":"Work"}"#, "--json"])?)?;
+    let rename = r#"{"name":"Job","name_observed":"Work"}"#;
+    fixture.api_success(port, &["profile", "edit", &work, rename])?;
+    fixture.api_success(port, &["profile", "edit", &work, rename])?;
+    fixture.api_failure(
+        port,
+        &[
+            "profile",
+            "edit",
+            &work,
+            r#"{"name":"Office","name_observed":"Work"}"#,
+        ],
+        4,
+    )?;
+    assert_eq!(
+        fixture.api_json(port, &["profile", "get", &work])?["name"],
+        "Job"
+    );
+    Ok(())
+}

@@ -2,9 +2,8 @@ use std::rc::Rc;
 
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
-use mimux_client::{MimuxClient, request};
+use mimux_client::MimuxClient;
 use mimux_models::{NewProject, ProfileId};
-use mimux_wire::pb::CreateProjectRequest;
 
 use super::query::reconcile_project_queries_after_mutation;
 use crate::shared::grpc::RequestError;
@@ -13,20 +12,6 @@ use crate::shared::grpc::RequestError;
 pub(crate) struct CreateProject {
     pub(crate) profile_id: Option<ProfileId>,
     pub(crate) project: NewProject,
-}
-
-async fn create_project(
-    grpc_client: &MimuxClient,
-    input: &CreateProject,
-) -> Result<(), RequestError> {
-    grpc_client
-        .projects()
-        .create_project(request(CreateProjectRequest {
-            project: Some((&input.project).into()),
-            profile_id: input.profile_id.map(|id| *id.as_ref()),
-        }))
-        .await?;
-    Ok(())
 }
 
 pub(crate) fn use_create_project(
@@ -41,7 +26,10 @@ pub(crate) fn use_create_project(
         let input = input.clone();
         let on_result = Rc::clone(&on_result);
         async move {
-            let result = create_project(&grpc_client, &input).await;
+            let result = grpc_client
+                .create_project(&input.project, input.profile_id)
+                .await
+                .map_err(RequestError::from);
             reconcile_project_queries_after_mutation(query_client, &grpc_client, &result).await;
             if input.profile_id.is_some() {
                 crate::views::profiles::api::query::reconcile_profile_queries_after_mutation(

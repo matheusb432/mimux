@@ -807,6 +807,11 @@
         "terminal_tab_limit_reached": "Feche algumas abas de terminal antes de adicionar estes projetos (máximo de 32 por perfil).",
         "unexpected": "Não foi possível salvar os projetos do perfil. Tente novamente."
       },
+      "rename_profile": {
+        "profile_not_found": "Este perfil não existe mais.",
+        "conflict": "O perfil foi renomeado em outro lugar. Revise o nome e salve novamente.",
+        "unexpected": "Não foi possível renomear o perfil. Tente novamente."
+      },
       "delete_profile": {
         "profile_not_found": "Este perfil não existe mais.",
         "unexpected": "Não foi possível excluir o perfil. Tente novamente."

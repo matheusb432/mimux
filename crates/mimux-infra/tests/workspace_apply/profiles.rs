@@ -214,3 +214,68 @@ async fn a_profiles_projects_take_positions_from_whether_each_is_paused_here() {
         positioned(&[("GAM", Some(0)), ("BET", Some(1)), ("ALP", None)])
     );
 }
+
+fn profile_record(
+    sync_rev: u64,
+    id: &SharedId,
+    offset: i64,
+    name: &str,
+    color: &str,
+) -> WorkspaceRecord {
+    record(
+        sync_rev,
+        WorkspaceRecordId::Profile(id.clone()),
+        version(offset),
+        Some(WorkspaceRecordValue::Profile(ProfileValue {
+            name: name.to_owned(),
+            file_filter: "profile_projects".to_owned(),
+            appearance_icon: "folder-git-2".to_owned(),
+            appearance_color: color.to_owned(),
+            terminal_layout: None,
+        })),
+    )
+}
+
+/// A profile that took another's former name waits only until that rename arrives.
+#[tokio::test]
+async fn a_profile_that_took_a_renamed_profiles_name_applies_in_either_order() {
+    let database = database().await;
+    let work = shared_id(
+        &database,
+        "SELECT shared_id FROM profile WHERE name = 'work'",
+    )
+    .await;
+    let taker = SharedId::from_random_bytes([7; 16]);
+
+    let early = apply(
+        &database,
+        vec![profile_record(1, &taker, 2, "work", "#405060")],
+    )
+    .await;
+    assert!(
+        matches!(
+            early.parked.as_slice(),
+            [(WorkspaceRecordId::Profile(id), ReplicaApplyRefusal::Clash(_))] if *id == taker
+        ),
+        "{early:?}"
+    );
+
+    let applied = apply(
+        &database,
+        vec![profile_record(2, &work, 1, "renamed", "#102030")],
+    )
+    .await;
+    assert!(applied.parked.is_empty(), "{applied:?}");
+    let names: Vec<(String, String)> =
+        sqlx::query_as("SELECT name, shared_id FROM profile ORDER BY position")
+            .fetch_all(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        names,
+        [
+            ("renamed".to_owned(), work.as_str().to_owned()),
+            ("work".to_owned(), taker.as_str().to_owned()),
+        ]
+    );
+}

@@ -213,6 +213,56 @@ async fn import_gives_the_snapshots_profiles_this_machines_ids_by_name() {
     );
 }
 
+#[tokio::test]
+async fn import_gives_a_renamed_profile_its_id_over_another_that_took_its_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = migrated_database(&directory.path().join("source"), &["work"], None).await;
+    let snapshot = directory.path().join("snapshot.db");
+    mimux_infra::snapshot::export_database_snapshot(&source, &snapshot)
+        .await
+        .unwrap();
+    let receiver_home = directory.path().join("receiver");
+    let receiver = migrated_database(&receiver_home, &["other"], None).await;
+    let pool = mimux_infra::db::build_runtime_pool(&receiver)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "UPDATE profile SET name = 'work', appearance_icon = 'heart'; \
+         INSERT INTO profile (name, position, appearance_icon) VALUES ('job', 1, 'terminal');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE profile SET shared_id = ?1 WHERE name = 'job'")
+        .bind(profile_shared_id(&source, "work").await)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let renamed_id = profile_ids(&receiver).await[0].1;
+    let staged = directory.path().join("staged.db");
+
+    mimux_infra::snapshot::stage_database_snapshot(&snapshot, &staged, &receiver)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        profile_ids(&staged).await,
+        [("work".to_owned(), renamed_id)]
+    );
+}
+
+async fn profile_shared_id(database: &Path, profile_name: &str) -> String {
+    let pool = mimux_infra::db::build_runtime_pool(database).await.unwrap();
+    let shared_id = sqlx::query_scalar("SELECT shared_id FROM profile WHERE name = ?1")
+        .bind(profile_name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    shared_id
+}
+
 async fn seed_profile_project(database: &Path, profile_name: &str) {
     let pool = mimux_infra::db::build_runtime_pool(database).await.unwrap();
     sqlx::query(

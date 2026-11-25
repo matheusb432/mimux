@@ -1,7 +1,11 @@
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
     Profile, ProfileId, ProfileProjectsDraft, ProfileProjectsDraftError, Project, ProjectColor,
-    ProjectId, profiles::ProfileProjectMembership,
+    ProjectId,
+    profiles::{
+        ProfileProjectMembership,
+        update::{ObservedChange, ProfileUpdate},
+    },
 };
 use mimux_wire::pb;
 
@@ -70,12 +74,12 @@ impl ProfileProjectsEditor {
 
     /// Sends the draft with the membership it replaces; true when there was a change to save.
     pub(super) async fn save(&mut self, client: &MimuxClient) -> anyhow::Result<bool> {
-        let Some(update) = self.update_request() else {
+        let Some(update) = self.update() else {
             return Ok(false);
         };
         client
             .profiles()
-            .update_profile(request(update))
+            .update_profile(request((&update).into()))
             .await
             .map_err(|status| crate::rpc::error(&status))?;
         self.saved = self.draft.clone();
@@ -184,33 +188,16 @@ impl ProfileProjectsEditor {
         }
     }
 
-    fn update_request(&self) -> Option<pb::UpdateProfileRequest> {
-        if !self.dirty() {
-            return None;
-        }
-        let ids = |draft: &ProfileProjectsDraft| pb::ProfileProjectIds {
-            project_ids: draft
-                .project_ids()
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-        };
-        let mut update = pb::UpdateProfileRequest {
-            profile_id: *self.profile.id().as_ref(),
-            changes: Some(pb::ProfileChanges {
-                projects: Some(ids(&self.draft)),
-            }),
-            preconditions: Some(pb::ProfilePreconditions {
-                projects: Some(ids(&self.saved)),
-            }),
-            ..pb::UpdateProfileRequest::default()
-        };
-        update
-            .update_mask
-            .get_or_insert_default()
-            .paths
-            .push("projects".to_owned());
-        Some(update)
+    fn update(&self) -> Option<ProfileUpdate> {
+        self.dirty().then(|| {
+            ProfileUpdate::replace_projects(
+                self.profile.id(),
+                ObservedChange {
+                    observed: self.saved.project_ids().to_vec(),
+                    replacement: self.draft.project_ids().to_vec(),
+                },
+            )
+        })
     }
 }
 
@@ -396,22 +383,22 @@ pub(super) mod tests {
     #[test]
     fn the_update_replaces_membership_against_the_loaded_order() {
         let mut editor = editor();
-        assert_eq!(editor.update_request(), None);
+        assert_eq!(editor.update(), None);
 
         editor.select_row(1);
         editor.move_selected(true);
         assert!(editor.dirty());
-        let update = editor.update_request().unwrap();
+        let update = editor.update().unwrap();
 
-        assert_eq!(update.profile_id, 1);
-        assert_eq!(update.update_mask.unwrap().paths, ["projects"]);
         assert_eq!(
-            update.changes.unwrap().projects.unwrap().project_ids,
-            ["GTW", "NTS", "OLD"]
-        );
-        assert_eq!(
-            update.preconditions.unwrap().projects.unwrap().project_ids,
-            ["NTS", "GTW", "OLD"]
+            update,
+            ProfileUpdate::replace_projects(
+                ProfileId::try_new(1).unwrap(),
+                ObservedChange {
+                    observed: ["NTS", "GTW", "OLD"].map(project_id).to_vec(),
+                    replacement: ["GTW", "NTS", "OLD"].map(project_id).to_vec(),
+                },
+            )
         );
     }
 }

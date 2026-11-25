@@ -4,7 +4,11 @@ use clap::{Args, Subcommand};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
     Profile, ProfileFileFilter, ProfileId, ProfileName, ProjectId, ProjectMoveDirection,
-    connections::ConfiguredServerPort, profiles::appearance::ProfileAppearance,
+    connections::ConfiguredServerPort,
+    profiles::{
+        appearance::ProfileAppearance,
+        update::{ObservedChange, ProfileUpdate},
+    },
 };
 use mimux_wire::pb;
 use serde::Deserialize;
@@ -40,13 +44,14 @@ enum Command {
     Active,
     /// Create and select the initial profile when the workspace has none.
     EnsureActive,
-    /// Replace project membership with an explicit observed-order precondition.
-    #[command(after_long_help = r#"Example:
+    /// Rename the profile, replace its ordered projects, or both, each with what was observed.
+    #[command(after_long_help = r#"Examples:
+  mimux profile edit 1 '{"name":"Work","name_observed":"Job"}'
   mimux profile edit 1 '{"projects":["MUX","APP"],"projects_observed":["MUX"]}'"#)]
     Edit {
         id: ProfileId,
         #[arg(value_name = "JSON_PAYLOAD")]
-        payload: Json<pb::UpdateProfileRequest>,
+        payload: Json<ProfileEdit>,
     },
     /// Delete a profile and its saved tabs.
     Delete { id: ProfileId },
@@ -165,11 +170,14 @@ pub(crate) async fn run(
         Command::Get { id } => return get(&client, id).await,
         Command::Active => return active(&client).await,
         Command::Edit { id, payload } => {
-            let mut value = payload.0;
-            value.profile_id = id.into_inner();
+            let update = ProfileUpdate {
+                profile_id: id,
+                name: payload.0.name,
+                projects: payload.0.projects,
+            };
             client
                 .profiles()
-                .update_profile(request(value))
+                .update_profile(request((&update).into()))
                 .await
                 .map_err(|status| rpc::error(&status))?;
             id
@@ -453,9 +461,8 @@ pub(crate) struct AddJson {
 impl DecodeJson for pb::CreateProfileRequest {
     type Input = AddJson;
     fn decode(input: AddJson) -> Result<Self, String> {
-        let name = ProfileName::try_new(input.name).map_err(|error| error.to_string())?;
         Ok(Self {
-            profile_name: name.to_string(),
+            profile_name: profile_name(input.name)?.to_string(),
         })
     }
 }
@@ -463,14 +470,39 @@ impl DecodeJson for pb::CreateProfileRequest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EditJson {
-    projects: Vec<String>,
-    projects_observed: Vec<String>,
+    name: Option<String>,
+    name_observed: Option<String>,
+    projects: Option<Vec<String>>,
+    projects_observed: Option<Vec<String>>,
 }
 
-fn project_ids(values: Vec<String>) -> Result<Vec<String>, String> {
+fn profile_name(value: String) -> Result<ProfileName, String> {
+    ProfileName::try_new(value).map_err(|error| error.to_string())
+}
+
+/// A change and what it observed, which come together or not at all.
+fn observed_change<Raw, T>(
+    field: &str,
+    replacement: Option<Raw>,
+    observed: Option<Raw>,
+    decode: impl Fn(Raw) -> Result<T, String>,
+) -> Result<Option<ObservedChange<T>>, String> {
+    match (observed, replacement) {
+        (None, None) => Ok(None),
+        (Some(observed), Some(replacement)) => Ok(Some(ObservedChange {
+            observed: decode(observed)?,
+            replacement: decode(replacement)?,
+        })),
+        (Some(_), None) | (None, Some(_)) => {
+            Err(format!("{field} and {field}_observed must come together"))
+        }
+    }
+}
+
+fn project_ids(values: Vec<String>) -> Result<Vec<ProjectId>, String> {
     let values = values
         .into_iter()
-        .map(|value| crate::cli::parse_project_id(&value).map(|id| id.to_string()))
+        .map(|value| crate::cli::parse_project_id(&value))
         .collect::<Result<Vec<_>, _>>()?;
     let mut unique = HashSet::new();
     if values.iter().any(|value| !unique.insert(value)) {
@@ -479,28 +511,26 @@ fn project_ids(values: Vec<String>) -> Result<Vec<String>, String> {
     Ok(values)
 }
 
-impl DecodeJson for pb::UpdateProfileRequest {
+#[derive(Clone, Debug)]
+pub(crate) struct ProfileEdit {
+    name: Option<ObservedChange<ProfileName>>,
+    projects: Option<ObservedChange<Vec<ProjectId>>>,
+}
+
+impl DecodeJson for ProfileEdit {
     type Input = EditJson;
     fn decode(input: EditJson) -> Result<Self, String> {
-        let mut value = Self {
-            changes: Some(pb::ProfileChanges {
-                projects: Some(pb::ProfileProjectIds {
-                    project_ids: project_ids(input.projects)?,
-                }),
-            }),
-            preconditions: Some(pb::ProfilePreconditions {
-                projects: Some(pb::ProfileProjectIds {
-                    project_ids: project_ids(input.projects_observed)?,
-                }),
-            }),
-            ..Self::default()
-        };
-        value
-            .update_mask
-            .get_or_insert_default()
-            .paths
-            .push("projects".into());
-        Ok(value)
+        let name = observed_change("name", input.name, input.name_observed, profile_name)?;
+        let projects = observed_change(
+            "projects",
+            input.projects,
+            input.projects_observed,
+            project_ids,
+        )?;
+        if name.is_none() && projects.is_none() {
+            return Err("name a change: name or projects, with what was observed".into());
+        }
+        Ok(Self { name, projects })
     }
 }
 

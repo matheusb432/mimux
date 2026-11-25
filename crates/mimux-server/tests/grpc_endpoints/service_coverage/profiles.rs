@@ -82,6 +82,7 @@ async fn profile_service_rpcs_manage_profiles_and_follow_project_pauses() {
                 projects: Some(ProfileProjectIds {
                     project_ids: vec!["ONE".to_owned(), "TWO".to_owned()],
                 }),
+                ..Default::default()
             }),
             update_mask: Some(FieldMask {
                 paths: vec!["projects".to_owned()],
@@ -90,6 +91,7 @@ async fn profile_service_rpcs_manage_profiles_and_follow_project_pauses() {
                 projects: Some(ProfileProjectIds {
                     project_ids: vec!["TWO".to_owned(), "ONE".to_owned()],
                 }),
+                ..Default::default()
             }),
         })
         .await

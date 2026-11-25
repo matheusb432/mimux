@@ -4,6 +4,10 @@
 
 use std::time::{Duration, Instant};
 
+use mimux_models::{
+    ProfileId, ProfileName,
+    profiles::update::{ObservedChange, ProfileUpdate},
+};
 use mimux_wire::pb;
 
 use super::{
@@ -113,6 +117,49 @@ async fn reordered_tabs_and_profiles_reach_the_other_box() {
         tower.wait_for(PROFILE_ORDER, &"work".to_owned()).await,
         "work"
     );
+}
+
+#[tokio::test]
+async fn a_renamed_profile_keeps_its_identity_on_the_other_box() {
+    let relay = Relay::start().await;
+    let (tower, gus) = peers(&relay).await;
+    let gus_work = profile_id(&gus, "work").await;
+    let mut changes = support::open_stream(
+        gus.server.port(),
+        pb::stream_open::Request::CatalogChanges(pb::WatchCatalogChangesRequest::default()),
+    )
+    .await;
+    changes
+        .message::<pb::WatchCatalogChangesResponse>()
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut profiles = pb::profile_service_client::ProfileServiceClient::new(tower.channel().await);
+    profiles
+        .update_profile(pb::UpdateProfileRequest::from(&ProfileUpdate::rename(
+            ProfileId::try_new(profile_id(&tower, "work").await).unwrap(),
+            ObservedChange {
+                observed: ProfileName::try_new("work".to_owned()).unwrap(),
+                replacement: ProfileName::try_new("renamed".to_owned()).unwrap(),
+            },
+        )))
+        .await
+        .unwrap();
+
+    let renamed = "renamed play".to_owned();
+    assert_eq!(gus.wait_for(PROFILE_ORDER, &renamed).await, renamed);
+    let renamed_id: i64 = gus
+        .scalar("SELECT profile_id FROM profile WHERE name = 'renamed'")
+        .await;
+    assert_eq!(renamed_id, gus_work);
+    let moved = tokio::time::timeout(STREAM_WAIT_MAX, async {
+        while let Ok(Some(response)) = changes.message::<pb::WatchCatalogChangesResponse>().await
+            && !response.profiles
+        {}
+    })
+    .await;
+    assert!(moved.is_ok(), "gus announces the profile tower renamed");
 }
 
 #[tokio::test]

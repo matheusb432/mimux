@@ -500,7 +500,7 @@ pub(super) async fn acquire_database_connection(
 pub(super) fn invalid_argument(field: &'static str) -> Status {
     let message = match field {
         "profile_id" => "profile ID is invalid",
-        "profile_name" => "profile name is invalid",
+        "profile_name" | "changes.name" | "preconditions.name" => "profile name is invalid",
         "project_id" => "project ID is invalid",
         "project_ids" => "project IDs are invalid",
         "adjacent_project_id" => "adjacent project ID is invalid",

@@ -110,6 +110,101 @@ async fn catalog_changes_name_the_catalogs_each_committed_change_touches() {
 }
 
 #[tokio::test]
+async fn a_renamed_profile_moves_the_profile_catalog_and_leaves_its_tabs_stream_quiet() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let channel = connect(server.port()).await;
+    let mut profiles = ProfileServiceClient::new(channel.clone());
+    let mut tabs =
+        pb::profile_terminal_tab_service_client::ProfileTerminalTabServiceClient::new(channel);
+    ProjectServiceClient::new(connect(server.port()).await)
+        .create_project(support::create_project_request(&support::new_project(
+            "TST",
+            "Test",
+            home.path().join("test"),
+            "test",
+        )))
+        .await
+        .unwrap();
+    let profile_id = profiles
+        .create_profile(CreateProfileRequest {
+            profile_name: "work".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .profile_id;
+    profiles
+        .add_profile_projects(AddProfileProjectsRequest {
+            profile_id,
+            project_ids: vec!["TST".to_owned()],
+        })
+        .await
+        .unwrap();
+    let mut catalogs = support::open_stream(
+        server.port(),
+        pb::stream_open::Request::CatalogChanges(pb::WatchCatalogChangesRequest::default()),
+    )
+    .await;
+    assert_eq!(next_catalog_changes(&mut catalogs).await, EVERY);
+    let mut tabs_stream = support::open_stream(
+        server.port(),
+        pb::stream_open::Request::ProfileTabs(pb::WatchProfileTerminalTabsRequest {
+            profile_id,
+            held_fingerprint: None,
+        }),
+    )
+    .await;
+    assert_eq!(next_tab_count(&mut tabs_stream).await, 0);
+
+    profiles
+        .update_profile(UpdateProfileRequest {
+            profile_id,
+            changes: Some(ProfileChanges {
+                name: Some("job".to_owned()),
+                ..Default::default()
+            }),
+            update_mask: Some(FieldMask {
+                paths: vec!["name".to_owned()],
+            }),
+            preconditions: Some(ProfilePreconditions {
+                name: Some("work".to_owned()),
+                ..Default::default()
+            }),
+        })
+        .await
+        .unwrap();
+    assert_eq!(next_catalog_changes(&mut catalogs).await, PROFILES);
+
+    tabs.open_profile_terminal_tab(pb::OpenProfileTerminalTabRequest {
+        host: None,
+        profile_id,
+        session_name: "test".to_owned(),
+        insert_after: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        next_tab_count(&mut tabs_stream).await,
+        1,
+        "the first update after the rename is the opened tab's"
+    );
+}
+
+async fn next_tab_count(stream: &mut support::streaming::ClientStream) -> usize {
+    let response: pb::WatchProfileTerminalTabsResponse =
+        tokio::time::timeout(Duration::from_secs(3), stream.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    response.tabs.unwrap().tabs.len()
+}
+
+#[tokio::test]
 async fn reopened_catalog_streams_name_only_catalogs_changed_while_closed() {
     let home = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();

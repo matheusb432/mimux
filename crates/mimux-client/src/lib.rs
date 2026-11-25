@@ -7,6 +7,8 @@ pub mod desktop_bus;
 pub mod gateway_route;
 #[cfg(all(not(target_arch = "wasm32"), feature = "local-server"))]
 pub mod local_server;
+pub mod profiles;
+pub mod projects;
 pub mod resumable_upload;
 pub mod streamed_upload;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-streaming"))]
@@ -187,6 +189,7 @@ impl RpcError {
                 | ErrorReason::ProfileAppearanceConflict
                 | ErrorReason::ProfileAppearancesExhausted
                 | ErrorReason::ProfileLayoutConflict
+                | ErrorReason::ProfileNameConflict
                 | ErrorReason::ProfileTerminalSessionNotManaged
                 | ErrorReason::ResourceMonitorLimitReached
                 | ErrorReason::ResourceMonitorNotRunning

@@ -45,7 +45,7 @@ const COMMITTED_CHANGES_CAPACITY: usize = 64;
 pub(crate) enum CommittedChange {
     /// One profile's project membership, or its deletion.
     ProfileMembership(ProfileId),
-    /// Profile creation, appearance, layout or file-filter selection, or the shared active
+    /// Profile creation, name, appearance, layout or file-filter selection, or the shared active
     /// profile; none of these change saved tabs.
     ProfileSettings,
     /// Any project mutation.

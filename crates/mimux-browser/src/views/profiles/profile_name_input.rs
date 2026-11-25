@@ -1,3 +1,5 @@
+use leptos_i18n::td_string;
+use mimux_i18n::{Locale, profile_create_duplicate_name};
 use mimux_models::{Profile, ProfileName, ProfileNameError};
 use thiserror::Error;
 
@@ -9,18 +11,27 @@ pub(super) enum ProfileNameInputError {
     Duplicate(ProfileName),
 }
 
+/// The name a profile takes, unless it is blank or one of `others` has it.
 pub(super) fn validate_profile_name(
-    profiles: &[Profile],
+    others: &[Profile],
     profile_name_input: &str,
 ) -> Result<ProfileName, ProfileNameInputError> {
     let profile_name = ProfileName::try_new(profile_name_input.to_string())?;
-    if profiles
-        .iter()
-        .any(|profile| profile.name() == &profile_name)
-    {
+    if others.iter().any(|profile| profile.name() == &profile_name) {
         return Err(ProfileNameInputError::Duplicate(profile_name));
     }
     Ok(profile_name)
+}
+
+pub(super) fn profile_name_input_error(locale: Locale, error: &ProfileNameInputError) -> String {
+    match error {
+        ProfileNameInputError::Invalid(ProfileNameError::Blank) => {
+            td_string!(locale, profile_create.blank_name).to_owned()
+        }
+        ProfileNameInputError::Duplicate(existing) => {
+            profile_create_duplicate_name(locale, existing.as_str())
+        }
+    }
 }
 
 #[cfg(test)]

@@ -2,9 +2,8 @@ use std::rc::Rc;
 
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
-use mimux_client::{MimuxClient, request};
+use mimux_client::MimuxClient;
 use mimux_models::{ProfileFileFilter, ProfileId};
-use mimux_wire::pb::{self, SetProfileFileFilterRequest};
 
 use super::query::reconcile_profile_queries_after_mutation;
 use crate::shared::grpc::RequestError;
@@ -13,24 +12,6 @@ use crate::shared::grpc::RequestError;
 pub(crate) struct SetProfileFileFilter {
     pub profile_id: ProfileId,
     pub file_filter: ProfileFileFilter,
-}
-
-async fn set_profile_file_filter(
-    grpc_client: &MimuxClient,
-    input: &SetProfileFileFilter,
-) -> Result<(), RequestError> {
-    let file_filter = match input.file_filter {
-        ProfileFileFilter::ProfileProjects => pb::ProfileFileFilter::ProfileProjects,
-        ProfileFileFilter::AllFiles => pb::ProfileFileFilter::AllFiles,
-    };
-    grpc_client
-        .profiles()
-        .set_profile_file_filter(request(SetProfileFileFilterRequest {
-            profile_id: *input.profile_id.as_ref(),
-            file_filter: file_filter.into(),
-        }))
-        .await?;
-    Ok(())
 }
 
 pub(crate) fn use_set_profile_file_filter(
@@ -45,7 +26,10 @@ pub(crate) fn use_set_profile_file_filter(
         let input = input.clone();
         let on_result = Rc::clone(&on_result);
         async move {
-            let result = set_profile_file_filter(&grpc_client, &input).await;
+            let result = grpc_client
+                .set_profile_file_filter(input.profile_id, input.file_filter)
+                .await
+                .map_err(RequestError::from);
             on_result(result.clone());
             reconcile_profile_queries_after_mutation(query_client, &result).await;
         }

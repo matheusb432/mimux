@@ -403,11 +403,14 @@ async fn adding_a_project_rejects_tab_overflow_without_changing_membership() {
     let error = update_profile::execute(
         update_profile::UpdateProfile {
             profile_id: personal,
-            projects: update_profile::ProfileProjectsUpdate::try_new(
-                project_ids.clone(),
-                project_ids.into_iter().chain([mux_id]).collect(),
-            )
-            .unwrap(),
+            name: None,
+            projects: Some(
+                update_profile::ProfileProjectsUpdate::try_new(
+                    project_ids.clone(),
+                    project_ids.into_iter().chain([mux_id]).collect(),
+                )
+                .unwrap(),
+            ),
         },
         &mut connection,
     )

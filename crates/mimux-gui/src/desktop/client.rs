@@ -8,6 +8,7 @@ use mimux_client::{MimuxClient, RpcError, host_request, request, streaming::Stre
 use mimux_models::{
     HostSession, Profile, ProfileId, Project, ProjectId, ProjectPath, RemoteHost,
     ScratchSessionBase, SessionName, TerminalShellLifecycle, TerminalTabTitleMode,
+    profiles::update::{ObservedChange, ProfileUpdate},
     task_session::TaskSessionOptions,
     task_tracker::{
         TrackedTask, TrackedTaskDraft, TrackedTaskListing, TrackedTaskRequestId,
@@ -423,18 +424,7 @@ impl RpcDesktopClient {
     }
 
     pub async fn project(&self, project: &ProjectId) -> anyhow::Result<Project> {
-        let project = self
-            .client
-            .projects()
-            .get_project(request(pb::GetProjectRequest {
-                project_id: project.to_string(),
-            }))
-            .await
-            .map_err(rpc_error)?
-            .into_inner()
-            .project
-            .with_context(|| format!("project {project} no longer exists"))?;
-        Ok(Project::try_from(project)?)
+        Ok(self.client.get_project(project).await?)
     }
 
     /// The active tasks of every pwf project, as this machine's pwf lists them.
@@ -612,30 +602,16 @@ impl RpcDesktopClient {
         profile_id: ProfileId,
         project_ids: &[ProjectId],
         observed: &[ProjectId],
-    ) -> Result<(), tonic::Status> {
-        let ids = |ids: &[ProjectId]| pb::ProfileProjectIds {
-            project_ids: ids.iter().map(ToString::to_string).collect(),
-        };
-        let mut request_value = pb::UpdateProfileRequest {
-            profile_id: *profile_id.as_ref(),
-            changes: Some(pb::ProfileChanges {
-                projects: Some(ids(project_ids)),
-            }),
-            preconditions: Some(pb::ProfilePreconditions {
-                projects: Some(ids(observed)),
-            }),
-            ..pb::UpdateProfileRequest::default()
-        };
-        request_value
-            .update_mask
-            .get_or_insert_default()
-            .paths
-            .push("projects".to_owned());
+    ) -> Result<(), RpcError> {
         self.client
-            .profiles()
-            .update_profile(request(request_value))
-            .await?;
-        Ok(())
+            .update_profile(&ProfileUpdate::replace_projects(
+                profile_id,
+                ObservedChange {
+                    observed: observed.to_vec(),
+                    replacement: project_ids.to_vec(),
+                },
+            ))
+            .await
     }
 }
 
@@ -759,11 +735,11 @@ fn scratch_command_error(status: tonic::Status) -> ScratchCommandError {
 
 /// Says `conflict` when the server refused for `reason`, and what it said otherwise.
 fn conflict_or_rpc_error(
-    status: tonic::Status,
+    error: impl Into<RpcError>,
     reason: pb::ErrorReason,
     conflict: &'static str,
 ) -> anyhow::Error {
-    let error = mimux_client::RpcError::from(status);
+    let error = error.into();
     if error.reason() == Some(reason) {
         anyhow::anyhow!(conflict)
     } else {

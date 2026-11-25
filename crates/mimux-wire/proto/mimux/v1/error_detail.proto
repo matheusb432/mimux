@@ -150,4 +150,6 @@ enum ErrorReason {
   ERROR_REASON_AGENT_DIALOG_OPEN = 80;
   // This machine holds no key for the phone card's service.
   ERROR_REASON_PHONE_CARD_UNCONFIGURED = 81;
+  // The profile's name changed since the client observed it.
+  ERROR_REASON_PROFILE_NAME_CONFLICT = 82;
 }

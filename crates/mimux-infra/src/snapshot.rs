@@ -41,11 +41,12 @@ const MACHINE_STATE_CLEAR_STATEMENTS: [&str; 15] = [
     "DELETE FROM agent_sync_peer",
 ];
 
-/// The snapshot's profiles take this machine's ids for its profiles of the same name, and the
-/// rest ids above every id either side holds, so an id this machine keeps, such as its active
-/// profile or a window's remembered one, names the same profile after the handoff or none.
+/// The snapshot's profiles take this machine's ids for its profiles of the same shared ID, so that
+/// a rename on either side keeps them, then for those of the same name, and the rest ids above
+/// every id either side holds, so an id this machine keeps, such as its active profile or a
+/// window's remembered one, names the same profile after the handoff or none.
 /// Foreign keys stay deferred until commit while profile ids and memberships move.
-const PROFILE_ID_KEEP_STATEMENTS: [&str; 9] = [
+const PROFILE_ID_KEEP_STATEMENTS: [&str; 10] = [
     "PRAGMA defer_foreign_keys = ON",
     "CREATE TEMP TABLE profile_id_map ( \
          snapshot_profile_id INTEGER PRIMARY KEY, \
@@ -54,7 +55,13 @@ const PROFILE_ID_KEEP_STATEMENTS: [&str; 9] = [
     "INSERT INTO temp.profile_id_map (snapshot_profile_id, local_profile_id) \
      SELECT main_profile.profile_id, live_profile.profile_id \
      FROM main.profile AS main_profile \
-     JOIN live.profile AS live_profile ON live_profile.name = main_profile.name",
+     JOIN live.profile AS live_profile ON live_profile.shared_id = main_profile.shared_id",
+    "INSERT INTO temp.profile_id_map (snapshot_profile_id, local_profile_id) \
+     SELECT main_profile.profile_id, live_profile.profile_id \
+     FROM main.profile AS main_profile \
+     JOIN live.profile AS live_profile ON live_profile.name = main_profile.name \
+     WHERE main_profile.profile_id NOT IN (SELECT snapshot_profile_id FROM temp.profile_id_map) \
+       AND live_profile.profile_id NOT IN (SELECT local_profile_id FROM temp.profile_id_map)",
     "INSERT INTO temp.profile_id_map (snapshot_profile_id, local_profile_id) \
      SELECT profile_id, \
          max( \

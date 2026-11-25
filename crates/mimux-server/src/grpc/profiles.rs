@@ -13,19 +13,20 @@ use mimux_application::profiles::{
     update_profile_appearance::{self, UpdateProfileAppearanceError},
     update_profile_terminal_layout::{self, UpdateProfileTerminalLayoutError},
 };
-use mimux_models::{ProfileName, ProjectId};
+use mimux_models::{ProfileName, ProjectId, profiles::update::ObservedChange};
 use mimux_wire::{
-    decode_profile_file_filter, decode_project_move_direction,
+    PROFILE_NAME_PATH, PROFILE_PROJECTS_PATH, decode_profile_file_filter,
+    decode_project_move_direction,
     pb::{
         AddProfileProjectsRequest, AddProfileProjectsResponse, CreateProfileRequest,
         CreateProfileResponse, DeleteProfileProjectRequest, DeleteProfileProjectResponse,
         DeleteProfileRequest, DeleteProfileResponse, ErrorDetail, ErrorReason,
         GetActiveProfileRequest, GetActiveProfileResponse, GetProfileRequest, GetProfileResponse,
         ListProfilesRequest, ListProfilesResponse, MoveProfileProjectRequest,
-        MoveProfileProjectResponse, SetActiveProfileRequest, SetActiveProfileResponse,
-        SetProfileFileFilterRequest, SetProfileFileFilterResponse, UpdateProfileAppearanceRequest,
-        UpdateProfileAppearanceResponse, UpdateProfileRequest, UpdateProfileResponse,
-        profile_service_server::ProfileService,
+        MoveProfileProjectResponse, ProfileChanges, ProfilePreconditions, SetActiveProfileRequest,
+        SetActiveProfileResponse, SetProfileFileFilterRequest, SetProfileFileFilterResponse,
+        UpdateProfileAppearanceRequest, UpdateProfileAppearanceResponse, UpdateProfileRequest,
+        UpdateProfileResponse, profile_service_server::ProfileService,
     },
 };
 use tonic::{Code, Request, Response, Status};
@@ -198,14 +199,16 @@ impl ProfileService for ProfileApi {
         request: Request<UpdateProfileRequest>,
     ) -> Result<Response<UpdateProfileResponse>, Status> {
         let command = decode_update_profile(request.into_inner())?;
-        let profile_id = command.profile_id;
+        let change = if command.projects.is_some() {
+            CommittedChange::ProfileMembership(command.profile_id)
+        } else {
+            CommittedChange::ProfileSettings
+        };
         let mut connection = acquire_database_connection(&self.state.database).await?;
         update_profile::execute(command, &mut connection)
             .await
             .map_err(update_profile_status)?;
-        self.state
-            .committed_changes
-            .publish(CommittedChange::ProfileMembership(profile_id));
+        self.state.committed_changes.publish(change);
         Ok(Response::new(UpdateProfileResponse {}))
     }
 
@@ -349,35 +352,68 @@ fn decode_update_profile(
         .update_mask
         .ok_or_else(|| invalid_argument("update_mask"))?
         .paths;
-    if paths != ["projects"] {
+    let mut changes = request.changes.unwrap_or_default();
+    let mut preconditions = request.preconditions.unwrap_or_default();
+    let mut name = None;
+    let mut projects = None;
+    for path in &paths {
+        match path.as_str() {
+            PROFILE_NAME_PATH if name.is_none() => {
+                name = Some(decode_name_change(&mut changes, &mut preconditions)?);
+            }
+            PROFILE_PROJECTS_PATH if projects.is_none() => {
+                projects = Some(decode_projects_change(&mut changes, &mut preconditions)?);
+            }
+            _ => return Err(invalid_argument("update_mask")),
+        }
+    }
+    if paths.is_empty() {
         return Err(invalid_argument("update_mask"));
     }
-    let project_ids_replacement = request
-        .changes
-        .and_then(|changes| changes.projects)
+
+    Ok(update_profile::UpdateProfile {
+        profile_id: decode_profile_id(request.profile_id)?,
+        name,
+        projects,
+    })
+}
+
+fn decode_name_change(
+    changes: &mut ProfileChanges,
+    preconditions: &mut ProfilePreconditions,
+) -> Result<ObservedChange<ProfileName>, Status> {
+    let decode = |name: Option<String>, field| {
+        name.and_then(|name| ProfileName::try_new(name).ok())
+            .ok_or_else(|| invalid_argument(field))
+    };
+    Ok(ObservedChange {
+        observed: decode(preconditions.name.take(), "preconditions.name")?,
+        replacement: decode(changes.name.take(), "changes.name")?,
+    })
+}
+
+fn decode_projects_change(
+    changes: &mut ProfileChanges,
+    preconditions: &mut ProfilePreconditions,
+) -> Result<update_profile::ProfileProjectsUpdate, Status> {
+    let project_ids_replacement = changes
+        .projects
+        .take()
         .ok_or_else(|| invalid_argument("changes.projects"))?
         .project_ids
         .into_iter()
         .map(|project_id| decode_project_id(project_id, "changes.projects.project_ids"))
         .collect::<Result<Vec<_>, _>>()?;
-    let project_ids_observed = request
-        .preconditions
-        .and_then(|preconditions| preconditions.projects)
+    let project_ids_observed = preconditions
+        .projects
+        .take()
         .ok_or_else(|| invalid_argument("preconditions.projects"))?
         .project_ids
         .into_iter()
         .map(|project_id| decode_project_id(project_id, "preconditions.projects.project_ids"))
         .collect::<Result<Vec<_>, _>>()?;
-    let projects = update_profile::ProfileProjectsUpdate::try_new(
-        project_ids_observed,
-        project_ids_replacement,
-    )
-    .map_err(|_| invalid_argument("projects"))?;
-
-    Ok(update_profile::UpdateProfile {
-        profile_id: decode_profile_id(request.profile_id)?,
-        projects,
-    })
+    update_profile::ProfileProjectsUpdate::try_new(project_ids_observed, project_ids_replacement)
+        .map_err(|_| invalid_argument("projects"))
 }
 
 fn list_profiles_status(error: ListProfilesError) -> Status {
@@ -422,6 +458,17 @@ fn get_profile_status(error: GetProfileError) -> Status {
     }
 }
 
+fn profile_already_exists(profile_name: &ProfileName) -> Status {
+    status(
+        Code::AlreadyExists,
+        "profile already exists",
+        ErrorDetail {
+            profile_name: Some(profile_name.to_string()),
+            ..error_detail(ErrorReason::ProfileAlreadyExists)
+        },
+    )
+}
+
 fn create_profile_status(error: CreateProfileError) -> Status {
     match error {
         CreateProfileError::AppearancesExhausted => status(
@@ -429,14 +476,7 @@ fn create_profile_status(error: CreateProfileError) -> Status {
             "all profile appearances are in use",
             error_detail(ErrorReason::ProfileAppearancesExhausted),
         ),
-        CreateProfileError::AlreadyExists(profile_name) => status(
-            Code::AlreadyExists,
-            "profile already exists",
-            ErrorDetail {
-                profile_name: Some(profile_name.as_str().to_owned()),
-                ..error_detail(ErrorReason::ProfileAlreadyExists)
-            },
-        ),
+        CreateProfileError::AlreadyExists(profile_name) => profile_already_exists(&profile_name),
         CreateProfileError::Unexpected(error) => logged_status(
             "creating profile failed",
             &error,
@@ -507,7 +547,13 @@ fn update_profile_status(error: UpdateProfileError) -> Status {
                 ..error_detail(ErrorReason::ProjectNotFound)
             },
         ),
-        UpdateProfileError::Conflict => status(
+        UpdateProfileError::NameConflict => status(
+            Code::Aborted,
+            "profile name changed",
+            error_detail(ErrorReason::ProfileNameConflict),
+        ),
+        UpdateProfileError::NameInUse(profile_name) => profile_already_exists(&profile_name),
+        UpdateProfileError::ProjectsConflict => status(
             Code::Aborted,
             "profile projects changed",
             error_detail(ErrorReason::ProjectOrderConflict),

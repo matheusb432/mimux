@@ -2,25 +2,11 @@ use std::rc::Rc;
 
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
-use mimux_client::{MimuxClient, request};
+use mimux_client::MimuxClient;
 use mimux_models::ProfileId;
-use mimux_wire::pb::DeleteProfileRequest;
 
 use super::query::reconcile_profile_queries_after_mutation;
 use crate::shared::grpc::RequestError;
-
-async fn delete_profile(
-    grpc_client: &MimuxClient,
-    profile_id: ProfileId,
-) -> Result<(), RequestError> {
-    grpc_client
-        .profiles()
-        .delete_profile(request(DeleteProfileRequest {
-            profile_id: *profile_id.as_ref(),
-        }))
-        .await?;
-    Ok(())
-}
 
 pub(crate) fn use_delete_profile(
     on_result: impl Fn(Result<(), RequestError>) + 'static,
@@ -34,7 +20,10 @@ pub(crate) fn use_delete_profile(
         let profile_id = *profile_id;
         let on_result = Rc::clone(&on_result);
         async move {
-            let result = delete_profile(&grpc_client, profile_id).await;
+            let result = grpc_client
+                .delete_profile(profile_id)
+                .await
+                .map_err(RequestError::from);
             on_result(result.clone());
             reconcile_profile_queries_after_mutation(query_client, &result).await;
         }

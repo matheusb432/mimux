@@ -507,6 +507,23 @@ pub fn update_profile_error_message(locale: Locale, error: &ErrorDetail) -> Stri
     }
 }
 
+/// Presents a profile-rename RPC error in `locale`.
+#[must_use]
+pub fn rename_profile_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::ProfileNotFound => {
+            td_string!(locale, errors.api.rename_profile.profile_not_found).to_owned()
+        }
+        ErrorReason::ProfileAlreadyExists if error.profile_name.is_some() => {
+            create_profile_error_message(locale, error)
+        }
+        ErrorReason::ProfileNameConflict => {
+            td_string!(locale, errors.api.rename_profile.conflict).to_owned()
+        }
+        _ => td_string!(locale, errors.api.rename_profile.unexpected).to_owned(),
+    }
+}
+
 /// Presents a profile-deletion RPC error in `locale`.
 #[must_use]
 pub fn delete_profile_error_message(locale: Locale, error: &ErrorDetail) -> String {
@@ -1070,7 +1087,7 @@ mod tests {
         get_command_palette_menu_graph_error_message, list_files_error_message,
         list_profiles_error_message, list_projects_error_message,
         move_profile_project_error_message, pause_project_error_message,
-        profile_picker_project_count, read_file_error_message,
+        profile_picker_project_count, read_file_error_message, rename_profile_error_message,
         replace_command_palette_menu_graph_error_message, resolve_locale,
         resume_project_error_message, set_active_profile_error_message,
         set_profile_file_filter_error_message, set_project_appearance_error_message,
@@ -1305,6 +1322,19 @@ mod tests {
         assert_eq!(
             upload_file_error_message(Locale::pt_BR, &already_exists),
             "Já existe um arquivo em /srv/work/notes.md.",
+        );
+    }
+
+    #[test]
+    fn profile_rename_errors_name_the_conflict_in_both_locales() {
+        let name_conflict = detail(ErrorReason::ProfileNameConflict);
+        assert_eq!(
+            rename_profile_error_message(Locale::en, &name_conflict),
+            "The profile was renamed elsewhere. Review its name and save again.",
+        );
+        assert_eq!(
+            rename_profile_error_message(Locale::pt_BR, &name_conflict),
+            "O perfil foi renomeado em outro lugar. Revise o nome e salve novamente.",
         );
     }
 

@@ -2,6 +2,10 @@
 @use "../../../../shared/styles/management" as management;
 
 @mixin details {
+  .profile-details-name {
+    @include management.field(1.5, false);
+  }
+
   .profile-details-danger {
     margin-top: ui.space(6);
   }

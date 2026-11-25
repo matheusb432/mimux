@@ -2,9 +2,7 @@ use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{Profile, ProfileId};
-use mimux_wire::pb::{
-    self, ErrorReason, GetActiveProfileRequest, GetProfileRequest, ListProfilesRequest,
-};
+use mimux_wire::pb::{self, ErrorReason, GetActiveProfileRequest, ListProfilesRequest};
 
 use crate::{
     app::catalog_changes::catalog_query_options,
@@ -157,6 +155,8 @@ pub(crate) async fn reconcile_profile_queries_after_mutation<T>(
                 || error.has_api_reason(ErrorReason::ProfileAppearanceInUse)
                 || error.has_api_reason(ErrorReason::ProfileAppearanceConflict)
                 || error.has_api_reason(ErrorReason::ProfileLayoutConflict)
+                || error.has_api_reason(ErrorReason::ProfileNameConflict)
+                || error.has_api_reason(ErrorReason::ProfileAlreadyExists)
         }
     };
     if !requires_reconciliation {
@@ -242,15 +242,7 @@ async fn get_active_profile() -> Result<Option<Profile>, RequestError> {
 }
 
 async fn get_profile(profile_id: ProfileId) -> Result<Profile, RequestError> {
-    expect_context::<MimuxClient>()
-        .profiles()
-        .get_profile(request(GetProfileRequest {
-            profile_id: *profile_id.as_ref(),
-        }))
-        .await?
-        .into_inner()
-        .profile
-        .ok_or(RequestError::InvalidResponse)?
-        .try_into()
-        .map_err(|_| RequestError::InvalidResponse)
+    Ok(expect_context::<MimuxClient>()
+        .get_profile(profile_id)
+        .await?)
 }

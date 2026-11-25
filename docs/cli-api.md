@@ -102,7 +102,7 @@ mimux project deliver --dry-run --artifact target/install/release/mimux
 | -- | -- | -- |
 | `EnsureActiveProfile` | `profile ensure-active` | Initializes or selects an active workspace when necessary. |
 | `CreateProfile` | `profile add JSON` | Creates a named profile. |
-| `UpdateProfile` | `profile edit ID JSON` | Replaces ordered project membership using the observed membership as a precondition. |
+| `UpdateProfile` | `profile edit ID JSON` | Renames the profile, replaces its ordered project membership, or both at once, each with its observed value as a precondition. |
 | `MoveProfileProject` | `profile projects move ID JSON` | Moves a project using its observed position and neighbor. |
 | `DeleteProfile` | `profile delete ID` | Deletes the profile, memberships, and saved tabs. |
 | `SetProfileFileFilter` | `profile file-filter ID FILTER` | Selects `profile_projects` or `all_files`. |
@@ -123,6 +123,7 @@ The tabs list command reads the initial authenticated WebTransport snapshot and 
 ```sh
 mimux profile add '{"name":"Work"}' --json
 mimux profile projects add 1 MUX APP
+mimux profile edit 1 '{"name":"Job","name_observed":"Work"}'
 mimux profile edit 1 '{"projects":["MUX"],"projects_observed":["MUX","APP"]}'
 mimux profile projects move 1 '{"project_id":"APP","position":1,"direction":"up","adjacent_project_id":"MUX"}'
 mimux profile layout 1 '{"terminal_layout":{"terminal_layout_id":2},"terminal_layout_observed":{"terminal_layout_id":null}}'
@@ -131,7 +132,7 @@ mimux profile tabs open 1 mimux
 ```
 
 Positions start at zero.
-Use the project order, appearance, and nullable layout ID from `profile get` when constructing preconditions.
+Use the name, project order, appearance, and nullable layout ID from `profile get` when constructing preconditions.
 The [profile model](../crates/mimux-models/src/profiles.rs) and [appearance model](../crates/mimux-models/src/profiles/appearance.rs) own accepted values.
 
 ## Terminal configuration: eighteen database mutations
@@ -346,7 +347,7 @@ None writes the database, and they act on the machine whose server answers; [Bac
 
 ## Concurrency and verification
 
-The CLI forwards observed profile membership, appearance/layout selections, action configurations, and control revisions.
+The CLI forwards observed profile names, membership, appearance/layout selections, action configurations, and control revisions.
 It does not fetch a newer precondition to overwrite concurrent edits or retry mutations automatically.
 The existing RPCs decide whether a retry that already reached the requested state succeeds.
 Fetch current state after ambiguous transport failure before preparing a different edit.

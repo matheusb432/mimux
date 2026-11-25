@@ -1,10 +1,13 @@
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{
-    delete_profile_error_message, set_active_profile_error_message,
+    delete_profile_error_message, rename_profile_error_message, set_active_profile_error_message,
     set_profile_file_filter_error_message, use_i18n,
 };
-use mimux_models::{Profile, ProfileFileFilter, ProfileId, ProfileName};
+use mimux_models::{
+    Profile, ProfileFileFilter, ProfileId, ProfileName, profiles::update::ObservedChange,
+};
+use mimux_ui_contracts::test_ids;
 
 use crate::{
     app::application_navigation::use_app_navigation,
@@ -20,52 +23,80 @@ use crate::{
                 ConfirmationDialogTriggerPresentation, DialogActions,
             },
             eyebrow::Eyebrow,
+            field_label::FieldLabel,
             icon_button::{IconButton, IconButtonTone, IconButtonVariant},
             list_item_text::ListItemText,
             lucide_icon::LucideIcon,
+            text_input::{TextInput, TextInputSurface},
         },
         unsaved_changes::use_unsaved_changes,
     },
-    views::profiles::api::{
-        delete_profile::use_delete_profile,
-        query::use_get_active_profile,
-        set_active_profile::use_set_active_profile,
-        set_profile_file_filter::{SetProfileFileFilter, use_set_profile_file_filter},
+    views::profiles::{
+        api::{
+            delete_profile::use_delete_profile,
+            query::{ProfilesResource, use_get_active_profile, use_list_profiles},
+            save_profile_details::{
+                ProfileDetailChange, SaveProfileDetails, use_save_profile_details,
+            },
+            set_active_profile::use_set_active_profile,
+        },
+        profile_name_input::{
+            ProfileNameInputError, profile_name_input_error, validate_profile_name,
+        },
     },
 };
 
+const PROFILE_NAME_INPUT_ID: &str = "profile-details-name";
+
+/// Each field keeps its own draft, so a change another client saves reaches the fields left
+/// unedited here.
 #[derive(Clone, Copy)]
 pub(super) struct ProfileDetailsEditorState {
     profile_id: ProfileId,
-    saved: RwSignal<Option<ProfileFileFilter>>,
-    draft: RwSignal<Option<ProfileFileFilter>>,
-    save: Action<SetProfileFileFilter, ()>,
+    profiles: ProfilesResource,
+    name_saved: RwSignal<Option<ProfileName>>,
+    name_draft: RwSignal<String>,
+    file_filter_saved: RwSignal<Option<ProfileFileFilter>>,
+    file_filter_draft: RwSignal<Option<ProfileFileFilter>>,
+    save: Action<SaveProfileDetails, ()>,
 }
 
 impl ProfileDetailsEditorState {
     pub(super) fn new(profile_id: ProfileId) -> Self {
-        let saved = RwSignal::new(None);
-        let draft = RwSignal::new(None);
+        let name_saved = RwSignal::new(None);
+        let file_filter_saved = RwSignal::new(None);
         let i18n = use_i18n();
         let toasts = expect_context::<ToastContext>();
-        let save = use_set_profile_file_filter(move |result| match result {
-            Ok(()) => {
-                if let Some(value) = draft.try_get_untracked() {
-                    saved.try_set(value);
-                }
-                toasts.success(t_string!(i18n, profile_detail.details_saved));
+        let save = use_save_profile_details(move |result| {
+            for change in &result.saved {
+                mark_saved(change, name_saved, file_filter_saved);
             }
-            Err(error) => toasts.error(report_request_error(
-                "saving profile file visibility failed",
-                i18n.get_locale_untracked(),
-                &error,
-                set_profile_file_filter_error_message,
-            )),
+            let locale = i18n.get_locale_untracked();
+            match &result.failed {
+                None => toasts.success(td_string!(locale, profile_detail.details_saved)),
+                Some((ProfileDetailChange::Name(_), error)) => toasts.error(report_request_error(
+                    "renaming a profile failed",
+                    locale,
+                    error,
+                    rename_profile_error_message,
+                )),
+                Some((ProfileDetailChange::FileFilter(_), error)) => {
+                    toasts.error(report_request_error(
+                        "saving profile file visibility failed",
+                        locale,
+                        error,
+                        set_profile_file_filter_error_message,
+                    ));
+                }
+            }
         });
         let state = Self {
             profile_id,
-            saved,
-            draft,
+            profiles: use_list_profiles(),
+            name_saved,
+            name_draft: RwSignal::new(String::new()),
+            file_filter_saved,
+            file_filter_draft: RwSignal::new(None),
             save,
         };
         use_unsaved_changes(move || state.dirty());
@@ -73,25 +104,98 @@ impl ProfileDetailsEditorState {
     }
 
     pub(super) fn reconcile(self, profile: &Profile) {
-        if !untrack(move || self.dirty()) {
-            self.draft.set(Some(profile.file_filter()));
+        if !untrack(move || self.name_dirty()) {
+            self.name_draft.set(profile.name().to_string());
         }
-        self.saved.set(Some(profile.file_filter()));
+        self.name_saved.set(Some(profile.name().clone()));
+        if !untrack(move || self.file_filter_dirty()) {
+            self.file_filter_draft.set(Some(profile.file_filter()));
+        }
+        self.file_filter_saved.set(Some(profile.file_filter()));
     }
 
     pub(super) fn discard(self) {
-        self.draft.set(self.saved.get_untracked());
+        self.name_draft.set(self.name_saved.with_untracked(|name| {
+            name.as_ref()
+                .map_or_else(String::new, |name| name.as_str().to_owned())
+        }));
+        self.file_filter_draft
+            .set(self.file_filter_saved.get_untracked());
+    }
+
+    fn name_dirty(self) -> bool {
+        self.name_saved.with(|saved| {
+            self.name_draft.with(|draft| {
+                saved
+                    .as_ref()
+                    .is_some_and(|saved| saved.as_str() != draft.trim())
+            })
+        })
+    }
+
+    fn file_filter_dirty(self) -> bool {
+        self.file_filter_draft.get() != self.file_filter_saved.get()
     }
 
     fn dirty(self) -> bool {
-        self.draft.get() != self.saved.get()
+        self.name_dirty() || self.file_filter_dirty()
+    }
+
+    fn name_validation(self) -> Result<ProfileName, ProfileNameInputError> {
+        let others: Vec<_> = self
+            .profiles
+            .get()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|profile| profile.id() != self.profile_id)
+            .collect();
+        self.name_draft
+            .with(|draft| validate_profile_name(&others, draft))
+    }
+
+    /// The edited fields to save, or none while an edited name is unusable.
+    fn changes(self) -> Vec<ProfileDetailChange> {
+        let mut changes = Vec::new();
+        if self.name_dirty() {
+            let (Some(observed), Ok(replacement)) = (self.name_saved.get(), self.name_validation())
+            else {
+                return Vec::new();
+            };
+            changes.push(ProfileDetailChange::Name(ObservedChange {
+                observed,
+                replacement,
+            }));
+        }
+        if self.file_filter_dirty()
+            && let Some(file_filter) = self.file_filter_draft.get()
+        {
+            changes.push(ProfileDetailChange::FileFilter(file_filter));
+        }
+        changes
+    }
+}
+
+/// The page may be gone by the time a save answers.
+fn mark_saved(
+    change: &ProfileDetailChange,
+    name_saved: RwSignal<Option<ProfileName>>,
+    file_filter_saved: RwSignal<Option<ProfileFileFilter>>,
+) {
+    match change {
+        ProfileDetailChange::Name(name) => {
+            name_saved.try_set(Some(name.replacement.clone()));
+        }
+        ProfileDetailChange::FileFilter(file_filter) => {
+            file_filter_saved.try_set(Some(*file_filter));
+        }
     }
 }
 
 #[component]
 pub(super) fn ProfileDetailsSave(state: ProfileDetailsEditorState) -> impl IntoView {
     let i18n = use_i18n();
-    let disabled = Signal::derive(move || !state.dirty() || state.save.pending().get());
+    let disabled = Signal::derive(move || state.changes().is_empty() || state.save.pending().get());
     view! {
         <IconButton
             variant=IconButtonVariant::Primary
@@ -102,14 +206,12 @@ pub(super) fn ProfileDetailsSave(state: ProfileDetailsEditorState) -> impl IntoV
                 if disabled.get_untracked() {
                     return;
                 }
-                if let Some(file_filter) = state.draft.get_untracked() {
-                    state
-                        .save
-                        .dispatch_local(SetProfileFileFilter {
-                            profile_id: state.profile_id,
-                            file_filter,
-                        });
-                }
+                state
+                    .save
+                    .dispatch_local(SaveProfileDetails {
+                        profile_id: state.profile_id,
+                        changes: untrack(move || state.changes()),
+                    });
             })
         >
             <LucideIcon icon=icondata::LuSave size=18 />
@@ -130,6 +232,15 @@ pub(super) fn ProfileDetailsEditor(
         profile_detail.show_all_files_for,
         profile_name = profile_name.as_str()
     );
+    let name_error = Signal::derive(move || {
+        if !state.name_dirty() {
+            return None;
+        }
+        state
+            .name_validation()
+            .err()
+            .map(|error| profile_name_input_error(i18n.get_locale(), &error))
+    });
     view! {
         <div class="profile-details-heading">
             <Eyebrow>{t_string!(i18n, profile_detail.profile_eyebrow)}</Eyebrow>
@@ -140,15 +251,34 @@ pub(super) fn ProfileDetailsEditor(
             </Show>
         </div>
         <div class="ui-form-panel">
+            <div class="profile-details-name">
+                <FieldLabel
+                    for_id=PROFILE_NAME_INPUT_ID
+                    label=t_string!(i18n, profile_create.name)
+                />
+                <TextInput
+                    id=PROFILE_NAME_INPUT_ID
+                    name="name"
+                    value=state.name_draft
+                    surface=TextInputSurface::Raised
+                    required=true
+                    error=name_error
+                    on_input=Callback::new(move |value| state.name_draft.set(value))
+                    test_id=test_ids::PROFILE_DETAILS_NAME_INPUT.value()
+                    placeholder=t_string!(i18n, profile_create.name_placeholder)
+                    aria_label=t_string!(i18n, profile_create.name_aria_label)
+                    disabled=state.save.pending()
+                />
+            </div>
             <Checkbox
                 checked=Signal::derive(move || {
-                    state.draft.get() == Some(ProfileFileFilter::AllFiles)
+                    state.file_filter_draft.get() == Some(ProfileFileFilter::AllFiles)
                 })
                 aria_label=filter_label
                 disabled=state.save.pending()
                 on_change=Callback::new(move |all| {
                     state
-                        .draft
+                        .file_filter_draft
                         .set(
                             Some(
                                 if all {

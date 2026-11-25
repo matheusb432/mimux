@@ -109,7 +109,7 @@ Its search field runs [the closed thread search](../../crates/mimux-browser/src/
 [Home's phone card switch](../../crates/mimux-browser/src/views/phone_card/phone_card_switch.rs) turns [the phone card](backend.md#phone-card) on or off from the app bar, lit while the card shows, and follows [its stream](../../crates/mimux-browser/src/views/phone_card/phone_card_feed.rs), so a switch from the CLI or the card's own end shows there too.
 It is present while the box in use reports a card to switch, so a box without the key or a server without the card has none.
 One request runs at a time, and one that leaves the card off after a failure, or fails itself, shows a toast with [the reason and the updates left](../../crates/mimux-browser/src/views/phone_card/phone_card_request.rs).
-Manage profile combines layout selection and project membership; appearance and details expand in place.
+Manage profile combines layout selection and project membership; appearance and details, its name included, expand in place.
 Projects opens the catalog for creation, editing, and deletion.
 The Profiles overview route redirects to Home.
 

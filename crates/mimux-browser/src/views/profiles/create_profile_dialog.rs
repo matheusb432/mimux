@@ -1,16 +1,13 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
-use mimux_i18n::{
-    create_profile_error_message, profile_create_added, profile_create_duplicate_name, use_i18n,
-};
-use mimux_models::{ProfileId, ProfileName, ProfileNameError};
+use mimux_i18n::{create_profile_error_message, profile_create_added, use_i18n};
+use mimux_models::{ProfileId, ProfileName};
 use mimux_ui_contracts::test_ids;
 
-mod name_input;
-
-use name_input::{ProfileNameInputError, validate_profile_name};
-
-use super::api::{create_profile::use_create_profile, query::use_list_profiles};
+use super::{
+    api::{create_profile::use_create_profile, query::use_list_profiles},
+    profile_name_input::{profile_name_input_error, validate_profile_name},
+};
 use crate::shared::{
     grpc::report_request_error,
     toast::toast_context::ToastContext,
@@ -94,16 +91,9 @@ fn AddProfileForm(
         if !attempted.get() {
             return None;
         }
-        match validation() {
-            Ok(_) => None,
-            Err(ProfileNameInputError::Invalid(ProfileNameError::Blank)) => {
-                Some(t_string!(i18n, profile_create.blank_name).to_owned())
-            }
-            Err(ProfileNameInputError::Duplicate(existing)) => Some(profile_create_duplicate_name(
-                i18n.get_locale(),
-                existing.as_str(),
-            )),
-        }
+        validation()
+            .err()
+            .map(|error| profile_name_input_error(i18n.get_locale(), &error))
     });
     let submit = move || {
         if create_profile.pending().get_untracked() {

@@ -127,6 +127,7 @@ pub mod test_ids {
     define_test_id!(PROFILE_APPEARANCE_SAVE, "profile-appearance-save");
     define_test_id!(PROFILE_APPEARANCE_ERROR, "profile-appearance-error");
     define_test_id!(PROFILE_DETAILS_SECTION, "profile-details-section");
+    define_test_id!(PROFILE_DETAILS_NAME_INPUT, "profile-details-name-input");
     define_test_id!(PROFILE_ICON_SEARCH, "profile-icon-search");
     define_test_id!(PROFILE_COLOR_INPUT, "profile-color-input");
     define_test_id!(PROFILE_CREATE_TRIGGER, "profile-create-trigger");

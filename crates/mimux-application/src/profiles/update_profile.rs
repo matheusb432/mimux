@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use anyhow::Context;
-use mimux_models::{ProfileId, ProjectId};
-use sqlx::{QueryBuilder, Sqlite};
+use mimux_models::{ProfileId, ProfileName, ProjectId, profiles::update::ObservedChange};
+use sqlx::{QueryBuilder, Sqlite, error::ErrorKind};
 use thiserror::Error;
 
 use crate::{
@@ -53,7 +53,8 @@ pub enum ProfileProjectsUpdateError {
 #[derive(Debug)]
 pub struct UpdateProfile {
     pub profile_id: ProfileId,
-    pub projects: ProfileProjectsUpdate,
+    pub name: Option<ObservedChange<ProfileName>>,
+    pub projects: Option<ProfileProjectsUpdate>,
 }
 
 #[derive(Debug, Error)]
@@ -62,8 +63,12 @@ pub enum UpdateProfileError {
     ProfileNotFound(ProfileId),
     #[error("project not found: {0}")]
     ProjectNotFound(ProjectId),
+    #[error("profile name changed")]
+    NameConflict,
+    #[error("profile already exists: {0}")]
+    NameInUse(ProfileName),
     #[error("profile projects changed")]
-    Conflict,
+    ProjectsConflict,
     #[error("profile project limit reached")]
     ProjectLimitReached,
     #[error("profile terminal tab limit reached")]
@@ -78,6 +83,8 @@ enum UpdateState {
     Applied,
 }
 
+/// Applies the selected changes together, each while its field still is what the caller observed.
+/// A change already in place counts as applied, so repeating an update succeeds.
 #[cqrsy::command]
 pub async fn execute(
     command: UpdateProfile,
@@ -86,18 +93,68 @@ pub async fn execute(
     let mut transaction = database::begin_write(connection)
         .await
         .context("starting profile update transaction")?;
-    let profile_id = *command.profile_id.as_ref();
-    let profile_exists = sqlx::query_scalar!(
-        "SELECT EXISTS(SELECT 1 FROM profile WHERE profile_id = ?1) AS `exists!: bool`",
-        profile_id,
+    let name_current = sqlx::query_scalar!(
+        "SELECT name FROM profile WHERE profile_id = ?1",
+        command.profile_id.as_ref(),
     )
-    .fetch_one(&mut *transaction)
+    .fetch_optional(&mut *transaction)
     .await
-    .context("checking profile for update")?;
-    if !profile_exists {
-        return Err(UpdateProfileError::ProfileNotFound(command.profile_id));
+    .context("reading profile for update")?
+    .ok_or(UpdateProfileError::ProfileNotFound(command.profile_id))?;
+    if let Some(name) = command.name {
+        let name_current =
+            ProfileName::try_new(name_current).context("validating stored profile name")?;
+        update_name(&mut transaction, command.profile_id, &name_current, name).await?;
     }
+    if let Some(projects) = command.projects {
+        update_projects(&mut transaction, command.profile_id, &projects).await?;
+    }
+    transaction
+        .commit()
+        .await
+        .context("committing profile update transaction")?;
+    Ok(())
+}
 
+async fn update_name(
+    transaction: &mut sqlx::Transaction<'_, Sqlite>,
+    profile_id: ProfileId,
+    name_current: &ProfileName,
+    name: ObservedChange<ProfileName>,
+) -> Result<(), UpdateProfileError> {
+    match classify_update(name_current, &name.observed, &name.replacement)
+        .ok_or(UpdateProfileError::NameConflict)?
+    {
+        UpdateState::Applied => return Ok(()),
+        UpdateState::Apply => {}
+    }
+    let update = sqlx::query!(
+        "UPDATE profile SET name = ?1 WHERE profile_id = ?2",
+        name.replacement.as_str(),
+        profile_id.as_ref(),
+    )
+    .execute(&mut **transaction)
+    .await;
+    match update {
+        Ok(_) => Ok(()),
+        // The name is the only unique column this statement writes.
+        Err(error)
+            if error.as_database_error().is_some_and(|database_error| {
+                database_error.kind() == ErrorKind::UniqueViolation
+            }) =>
+        {
+            Err(UpdateProfileError::NameInUse(name.replacement))
+        }
+        Err(error) => Err(anyhow::Error::new(error).context("renaming profile").into()),
+    }
+}
+
+async fn update_projects(
+    transaction: &mut sqlx::Transaction<'_, Sqlite>,
+    profile_id: ProfileId,
+    projects: &ProfileProjectsUpdate,
+) -> Result<(), UpdateProfileError> {
+    let profile_id = *profile_id.as_ref();
     let project_ids_current = sqlx::query_scalar!(
         r#"
         SELECT project.project_id AS "project_id!"
@@ -111,7 +168,7 @@ pub async fn execute(
         "#,
         profile_id,
     )
-    .fetch_all(&mut *transaction)
+    .fetch_all(&mut **transaction)
     .await
     .context("reading profile projects before update")?
     .into_iter()
@@ -119,47 +176,41 @@ pub async fn execute(
     .collect::<Result<Vec<_>, _>>()
     .context("validating stored profile projects before update")?;
 
-    match classify_update(&project_ids_current, &command.projects)? {
-        UpdateState::Applied => {
-            transaction
-                .commit()
-                .await
-                .context("committing idempotent profile update")?;
-            return Ok(());
-        }
+    match classify_update(
+        project_ids_current.as_slice(),
+        projects.project_ids_observed(),
+        projects.project_ids_replacement(),
+    )
+    .ok_or(UpdateProfileError::ProjectsConflict)?
+    {
+        UpdateState::Applied => return Ok(()),
         UpdateState::Apply => {}
     }
 
-    let project_added = command
-        .projects
+    let project_added = projects
         .project_ids_replacement()
         .iter()
         .any(|project_id| !project_ids_current.contains(project_id));
     replace_profile_projects(
-        &mut transaction,
+        transaction,
         profile_id,
         &project_ids_current,
-        command.projects.project_ids_replacement(),
+        projects.project_ids_replacement(),
     )
     .await?;
     let profile_project_count = sqlx::query_scalar!(
         "SELECT COUNT(*) FROM profile_project WHERE profile_id = ?1",
         profile_id,
     )
-    .fetch_one(&mut *transaction)
+    .fetch_one(&mut **transaction)
     .await
     .context("counting profile projects after update")?;
     if profile_project_limit_reached_after_addition(project_added, profile_project_count) {
         return Err(UpdateProfileError::ProjectLimitReached);
     }
-    if profile_terminal_tab_limit_reached(&mut transaction, profile_id).await? {
+    if profile_terminal_tab_limit_reached(transaction, profile_id).await? {
         return Err(UpdateProfileError::TerminalTabLimitReached);
     }
-
-    transaction
-        .commit()
-        .await
-        .context("committing profile update transaction")?;
     Ok(())
 }
 
@@ -241,17 +292,19 @@ fn validate_project_ids(project_ids: &[ProjectId]) -> Result<(), ProfileProjects
     Ok(())
 }
 
-fn classify_update(
-    project_ids_current: &[ProjectId],
-    update: &ProfileProjectsUpdate,
-) -> Result<UpdateState, UpdateProfileError> {
-    if project_ids_current == update.project_ids_replacement() {
-        return Ok(UpdateState::Applied);
+/// What is left to do, or none when the field is neither what was observed nor the replacement.
+fn classify_update<T: PartialEq + ?Sized>(
+    current: &T,
+    observed: &T,
+    replacement: &T,
+) -> Option<UpdateState> {
+    if current == replacement {
+        Some(UpdateState::Applied)
+    } else if current == observed {
+        Some(UpdateState::Apply)
+    } else {
+        None
     }
-    if project_ids_current == update.project_ids_observed() {
-        return Ok(UpdateState::Apply);
-    }
-    Err(UpdateProfileError::Conflict)
 }
 
 async fn validate_projects_available(
@@ -305,30 +358,13 @@ mod tests {
             .collect()
     }
 
-    fn update(observed: &[&str], replacement: &[&str]) -> ProfileProjectsUpdate {
-        ProfileProjectsUpdate::try_new(
-            observed.iter().map(|value| project_id(value)).collect(),
-            replacement.iter().map(|value| project_id(value)).collect(),
-        )
-        .unwrap()
-    }
-
     #[test]
     fn classifies_applied_retries_and_concurrent_changes() {
-        let update = update(&["ONE", "TWO"], &["TWO", "ONE"]);
+        let classify = |current| classify_update(current, "observed", "replacement");
 
-        assert_eq!(
-            classify_update(&[project_id("ONE"), project_id("TWO")], &update).unwrap(),
-            UpdateState::Apply
-        );
-        assert_eq!(
-            classify_update(&[project_id("TWO"), project_id("ONE")], &update).unwrap(),
-            UpdateState::Applied
-        );
-        assert!(matches!(
-            classify_update(&[project_id("ONE")], &update),
-            Err(UpdateProfileError::Conflict)
-        ));
+        assert_eq!(classify("observed"), Some(UpdateState::Apply));
+        assert_eq!(classify("replacement"), Some(UpdateState::Applied));
+        assert_eq!(classify("another"), None);
     }
 
     #[test]

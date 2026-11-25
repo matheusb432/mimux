@@ -8,7 +8,10 @@ mod use_project_gesture;
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{update_profile_error_message, use_i18n};
-use mimux_models::{Profile, ProfileId, ProfileProjectsDraft, ProjectId};
+use mimux_models::{
+    Profile, ProfileId, ProfileProjectsDraft, ProjectId,
+    profiles::update::{ObservedChange, ProfileUpdate},
+};
 
 pub(crate) use self::project_editor::{ProfileProjectsEditor, ProfileProjectsEditorPresentation};
 use crate::{
@@ -23,8 +26,7 @@ use crate::{
         },
     },
     views::profiles::{
-        api::update_profile::{UpdateProfile, use_update_profile},
-        profile_appearance::ProfileAppearanceMark,
+        api::update_profile::use_update_profile, profile_appearance::ProfileAppearanceMark,
     },
 };
 
@@ -108,22 +110,22 @@ impl ProfileProjectsEditorState {
         self.mutate(|draft| draft.move_to(project_id, destination));
     }
 
-    pub(crate) fn update(self, profile_id: ProfileId) -> Option<UpdateProfile> {
-        let project_ids = self
+    pub(crate) fn update(self, profile_id: ProfileId) -> Option<ProfileUpdate> {
+        let replacement = self
             .draft
             .with_untracked(|draft| draft.as_ref().map(|draft| draft.project_ids().to_vec()));
-        let project_ids_observed = self
+        let observed = self
             .saved
             .with_untracked(|saved| saved.as_ref().map(|saved| saved.project_ids().to_vec()));
-        match (project_ids, project_ids_observed) {
-            (Some(project_ids), Some(project_ids_observed))
-                if project_ids != project_ids_observed =>
-            {
-                Some(UpdateProfile {
+        match (observed, replacement) {
+            (Some(observed), Some(replacement)) if observed != replacement => {
+                Some(ProfileUpdate::replace_projects(
                     profile_id,
-                    project_ids,
-                    project_ids_observed,
-                })
+                    ObservedChange {
+                        observed,
+                        replacement,
+                    },
+                ))
             }
             _ => None,
         }

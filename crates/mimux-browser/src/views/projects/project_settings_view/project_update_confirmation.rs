@@ -1,16 +1,15 @@
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, use_i18n};
-use mimux_models::{ProjectUpdateWarning, ProjectUpdateWarnings};
+use mimux_models::{
+    ProjectUpdateWarning, ProjectUpdateWarnings, project::metadata::ProjectMetadata,
+};
 use mimux_ui_contracts::test_ids;
 
-use crate::{
-    shared::ui::{
-        dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
-        icon_button::{IconButton, IconButtonVariant},
-        lucide_icon::LucideIcon,
-    },
-    views::projects::ProjectMetadata,
+use crate::shared::ui::{
+    dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
+    icon_button::{IconButton, IconButtonVariant},
+    lucide_icon::LucideIcon,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]

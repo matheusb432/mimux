@@ -12,6 +12,7 @@ use crate::ProjectId;
 pub mod appearance;
 mod project_order;
 mod projects_draft;
+pub mod update;
 
 use appearance::ProfileAppearance;
 pub use project_order::{ProjectBeside, move_project_beside};
