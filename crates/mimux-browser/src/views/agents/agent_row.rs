@@ -461,6 +461,7 @@ pub(crate) fn test_agent(session: &str, activity: AgentActivity) -> AgentStatus 
         claude_home: None,
         silent_since: None,
         typed_answer: None,
+        retrying: false,
     }
 }
 

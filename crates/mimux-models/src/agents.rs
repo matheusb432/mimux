@@ -994,6 +994,9 @@ pub struct AgentStatus {
     /// An answer typed into the question dialog the agent waits on, while that dialog stays
     /// open; a machine that predates it sends none.
     pub typed_answer: Option<AgentTypedAnswer>,
+    /// Whether its machine continues the turn that failed by itself, which waits or is being
+    /// typed; a machine that predates it sends none.
+    pub retrying: bool,
 }
 
 impl AgentStatus {

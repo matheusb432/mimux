@@ -647,6 +647,7 @@ impl From<&AgentStatus> for pb::Agent {
             answer_typed_at_unix_micros: agent
                 .typed_answer
                 .map(|typed| typed.typed_at().unix_micros()),
+            retrying: agent.retrying,
         }
     }
 }
@@ -729,6 +730,7 @@ impl TryFrom<pb::Agent> for AgentStatus {
             typed_answer: agent
                 .answer_typed_at_unix_micros
                 .map(|typed_at| AgentTypedAnswer::new(AgentTime::from_unix_micros(typed_at))),
+            retrying: agent.retrying,
         })
     }
 }
@@ -1590,6 +1592,7 @@ mod tests {
         agent.title = AgentText::from_text("orchard");
         agent.thread.harness = AgentHarness::Codex;
         agent.typed_answer = Some(AgentTypedAnswer::new(AgentTime::from_unix_micros(6)));
+        agent.retrying = true;
         let encoded = pb::Agent::from(&agent);
         assert_eq!(AgentStatus::try_from(encoded.clone()), Ok(agent.clone()));
 

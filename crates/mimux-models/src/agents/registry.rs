@@ -288,7 +288,7 @@ impl AgentRecord {
         self.activity = activity;
         self.revision = self.revision.next();
         self.activity_changed_at = at;
-        self.continues.due_at = None;
+        self.continues.settle();
         (true, needs_owner)
     }
 
@@ -1103,6 +1103,7 @@ impl AgentRegistry {
                     claude_home: record.claude_home.clone(),
                     silent_since: record.silence.since(),
                     typed_answer: record.typed_answer,
+                    retrying: record.continues.is_retrying(),
                 })
             })
             .collect();

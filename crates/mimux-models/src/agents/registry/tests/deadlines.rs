@@ -48,6 +48,43 @@ fn a_transient_failure_waits_for_a_continue_instead_of_raising_attention() {
 }
 
 #[test]
+fn a_failed_turn_reads_as_retrying_until_its_continue_starts_it_again() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(SECOND, AgentEvent::PromptSubmitted));
+    registry.apply(report(2 * SECOND, lost_connection()));
+    assert!(status(&mut registry).retrying);
+    due(&mut registry, 17 * SECOND);
+    assert!(status(&mut registry).retrying);
+    registry.apply(report(18 * SECOND, AgentEvent::PromptSubmitted));
+    assert!(!status(&mut registry).retrying);
+}
+
+#[test]
+fn a_turn_no_continue_will_retry_does_not_read_as_retrying() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(SECOND, AgentEvent::PromptSubmitted));
+    registry.apply(report(2 * SECOND, failed("billing_error", None)));
+    assert!(!status(&mut registry).retrying);
+}
+
+#[test]
+fn an_abandoned_continue_stops_the_retry_of_the_turn_it_names() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(SECOND, AgentEvent::PromptSubmitted));
+    registry.apply(report(2 * SECOND, lost_connection()));
+    due(&mut registry, 17 * SECOND);
+    let failed = registry.agents[&thread("main")].revision();
+    registry.apply(report(18 * SECOND, AgentEvent::PromptSubmitted));
+    registry.apply(report(19 * SECOND, lost_connection()));
+    assert!(!registry.abandon_continue(&thread("main"), failed));
+    assert!(status(&mut registry).retrying);
+
+    let failed = registry.agents[&thread("main")].revision();
+    assert!(registry.abandon_continue(&thread("main"), failed));
+    assert!(!status(&mut registry).retrying);
+}
+
+#[test]
 fn continues_wait_longer_each_time_and_stop_at_the_cap_with_attention() {
     let mut registry = AgentRegistry::default();
     registry.apply(report(SECOND, AgentEvent::PromptSubmitted));

@@ -238,6 +238,9 @@ message Agent {
   // When an answer was typed into the question dialog the agent waits on, while Claude Code has
   // not reported that dialog closing; earlier versions send none.
   optional int64 answer_typed_at_unix_micros = 24;
+  // Whether the agent's machine continues the turn that failed by itself; earlier versions send
+  // none.
+  bool retrying = 25;
 }
 
 // A linked pwf task; its title and status are both present when the agent's machine resolved it.

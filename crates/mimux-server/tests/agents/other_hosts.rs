@@ -59,6 +59,7 @@ fn remote_agent() -> AgentStatus {
         claude_home: None,
         silent_since: None,
         typed_answer: None,
+        retrying: false,
     }
 }
 

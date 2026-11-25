@@ -28,6 +28,20 @@ pub(super) struct AgentTurnContinues {
     pub(super) due_at: Option<AgentTime>,
     /// Whether the prompt a continue submits has yet to report, so its start is not the owner's.
     prompt_pending: bool,
+    /// Whether a taken continue is being typed, until the turn moves or it is abandoned.
+    typing: bool,
+}
+
+impl AgentTurnContinues {
+    pub(super) const fn is_retrying(&self) -> bool {
+        self.due_at.is_some() || self.typing
+    }
+
+    /// Ends the retry of a turn that moved on.
+    pub(super) const fn settle(&mut self) {
+        self.due_at = None;
+        self.typing = false;
+    }
 }
 
 /// A continue due for a failed turn, which answers the activity revision it names.
@@ -83,6 +97,7 @@ impl AgentRecord {
             }
             AgentTurnMove::Failed { transient } => {
                 continues.prompt_pending = false;
+                continues.typing = false;
                 // A continue types Claude Code's prompt, which Codex's does not read alike.
                 let continuing = transient
                     && harness == AgentHarness::ClaudeCode
@@ -109,6 +124,7 @@ impl AgentRegistry {
                 continues.due_at = None;
                 continues.sent = continues.sent.saturating_add(1);
                 continues.prompt_pending = true;
+                continues.typing = true;
                 Some(AgentContinue {
                     thread: thread.clone(),
                     revision,
@@ -116,6 +132,23 @@ impl AgentRegistry {
                 })
             })
             .collect()
+    }
+
+    /// Leaves the failed turn a taken continue could not reach to its owner. Returns whether that
+    /// turn is still the failed one.
+    pub fn abandon_continue(
+        &mut self,
+        thread: &AgentThreadKey,
+        revision: AgentActivityRevision,
+    ) -> bool {
+        let Some(record) = self.agents.get_mut(thread) else {
+            return false;
+        };
+        if record.revision() != revision {
+            return false;
+        }
+        record.continues.settle();
+        true
     }
 }
 

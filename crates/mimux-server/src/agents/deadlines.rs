@@ -85,11 +85,11 @@ impl AgentMonitor {
                     "continuing a failed turn did not happen"
                 );
                 let mut state = self.lock();
-                let still_failed = state
-                    .registry
-                    .version_of(&thread)
-                    .is_some_and(|version| version.activity_revision == revision);
-                if still_failed && !self.raise_attention(&state, &thread) {
+                if !state.registry.abandon_continue(&thread, revision) {
+                    return;
+                }
+                self.publish(&state);
+                if !self.raise_attention(&state, &thread) {
                     state.attention_pending.insert(thread);
                 }
             }
