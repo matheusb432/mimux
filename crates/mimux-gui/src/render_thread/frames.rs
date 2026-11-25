@@ -5,12 +5,12 @@
 //! A texture lent as a DMABUF returns to the pool once its [lease](PoolLease) drops: when GTK
 //! releases the texture it built from it, or when a newer frame replaced it before the main thread
 //! took it. The pool draws into a released texture again at once, since GTK releases it only
-//! after the GPU work that read it finished.
+//! after the GPU work that read it finished, until [the pool makes new ones](TextureRotation).
 
 use std::{
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use glow::HasContext as _;
@@ -27,6 +27,12 @@ use crate::surface_layout::SurfacePixels;
 /// Free textures the pool keeps for the next frame, as `GtkGLArea` keeps one; GTK and the frame
 /// slot hold the others until they release them.
 const FREE_TEXTURES_MAX: usize = 1;
+/// How long the pool draws into a texture before it makes a new one, and the pause between frames
+/// after which it does so at once. On NVIDIA a texture exported as a DMABUF may come to draw into
+/// other memory than GTK reads (flutter/flutter#195821 reports it), and GTK then shows an old
+/// picture; a new texture exports new memory, so a stale one leaves the window in bounded time.
+const TEXTURE_LIFE_MAX: Duration = Duration::from_secs(30);
+const DRAWING_PAUSE_MIN: Duration = Duration::from_secs(5);
 /// Bounds each wait for the GPU to finish a frame, before it leaves the thread or before the
 /// next one draws.
 const GPU_WAIT_MAX: Duration = Duration::from_secs(1);
@@ -358,6 +364,7 @@ pub(super) struct PooledTexture {
     /// encode their linear colors straight into the texture; `None` where the driver made none.
     srgb_view: Option<glow::Texture>,
     size: TextureSize,
+    generation: TextureGeneration,
     export: Option<ExportedTexture>,
 }
 
@@ -379,9 +386,43 @@ impl PooledTexture {
     }
 }
 
+/// Textures made since the pool last drew into new ones.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct TextureGeneration(u64);
+
+/// Moves the pool to a new [`TextureGeneration`] after a pause in drawing or once its textures
+/// reach [their life](TEXTURE_LIFE_MAX).
+#[derive(Debug, Default)]
+struct TextureRotation {
+    generation: TextureGeneration,
+    started: Option<Instant>,
+    last_frame: Option<Instant>,
+}
+
+impl TextureRotation {
+    /// The generation a frame drawn at `now` uses textures of.
+    fn generation_at(&mut self, now: Instant) -> TextureGeneration {
+        let paused = self
+            .last_frame
+            .is_some_and(|last| now.saturating_duration_since(last) >= DRAWING_PAUSE_MIN);
+        let aged = self
+            .started
+            .is_some_and(|started| now.saturating_duration_since(started) >= TEXTURE_LIFE_MAX);
+        if paused || aged || self.started.is_none() {
+            if self.started.is_some() {
+                self.generation = TextureGeneration(self.generation.0.wrapping_add(1));
+            }
+            self.started = Some(now);
+        }
+        self.last_frame = Some(now);
+        self.generation
+    }
+}
+
 /// Textures the render thread draws frames into, reused once their leases drop.
 #[derive(Default)]
 struct TexturePool {
+    rotation: TextureRotation,
     free: Vec<PooledTexture>,
     lent: Vec<PooledTexture>,
     /// Lent textures whose leases dropped, on any thread: GDK may release a texture on any.
@@ -413,12 +454,15 @@ impl TexturePool {
         context: &CanvasContext,
         size: TextureSize,
     ) -> Result<PooledTexture, String> {
+        let generation = self.rotation.generation_at(Instant::now());
         // SAFETY: guaranteed by the caller.
         unsafe {
             self.reclaim(gl, context);
             let mut found = None;
             for texture in std::mem::take(&mut self.free) {
-                if found.is_none() && texture.size == size {
+                if texture.generation != generation {
+                    texture.delete(gl, context);
+                } else if found.is_none() && texture.size == size {
                     found = Some(texture);
                 } else if texture.size == size {
                     self.free.push(texture);
@@ -436,6 +480,7 @@ impl TexturePool {
                             texture: viewed.texture,
                             srgb_view: Some(viewed.view),
                             size,
+                            generation,
                             export: None,
                         });
                     }
@@ -476,6 +521,7 @@ impl TexturePool {
                 texture,
                 srgb_view: None,
                 size,
+                generation,
                 export: None,
             })
         }
@@ -505,7 +551,8 @@ impl TexturePool {
         }
     }
 
-    /// Keeps `texture` for a later frame, or frees it when the pool holds enough.
+    /// Keeps `texture` for a later frame, or frees it when the pool holds enough or has moved to
+    /// a newer generation.
     ///
     /// # Safety
     ///
@@ -516,7 +563,7 @@ impl TexturePool {
         context: &CanvasContext,
         texture: PooledTexture,
     ) {
-        if self.free.len() < FREE_TEXTURES_MAX {
+        if texture.generation == self.rotation.generation && self.free.len() < FREE_TEXTURES_MAX {
             self.free.push(texture);
         } else {
             // SAFETY: guaranteed by the caller.
@@ -540,6 +587,43 @@ impl TexturePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_in_quick_succession_share_textures() {
+        let mut rotation = TextureRotation::default();
+        let start = Instant::now();
+        let first = rotation.generation_at(start);
+        let later = rotation.generation_at(start + Duration::from_millis(16));
+        assert_eq!(first, later);
+    }
+
+    #[test]
+    fn a_pause_in_drawing_makes_the_next_frame_use_new_textures() {
+        let mut rotation = TextureRotation::default();
+        let start = Instant::now();
+        let first = rotation.generation_at(start);
+        let rested = rotation.generation_at(start + DRAWING_PAUSE_MIN);
+        assert_ne!(first, rested);
+        assert_eq!(
+            rested,
+            rotation.generation_at(start + DRAWING_PAUSE_MIN + Duration::from_millis(16))
+        );
+    }
+
+    #[test]
+    fn textures_drawn_into_without_pause_reach_their_life() {
+        let mut rotation = TextureRotation::default();
+        let start = Instant::now();
+        let first = rotation.generation_at(start);
+        let mut now = start;
+        let step = Duration::from_secs(1);
+        while now + step < start + TEXTURE_LIFE_MAX {
+            now += step;
+            assert_eq!(first, rotation.generation_at(now));
+        }
+        now += step;
+        assert_ne!(first, rotation.generation_at(now));
+    }
 
     #[test]
     fn the_handoff_variable_names_dmabuf_or_readback() {
