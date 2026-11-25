@@ -72,7 +72,7 @@ impl Caller {
 
     /// The caller's pane on the server `panes` lists: the one of its own socket, or the caller's
     /// pane when the listing names no server, as a Mimux that lists none or predates the socket.
-    fn pane_on(&self, panes: &PaneListing) -> Option<TerminalPaneId> {
+    pub(crate) fn pane_on(&self, panes: &PaneListing) -> Option<TerminalPaneId> {
         match &panes.server {
             Some(ListedServer::Tmux(socket)) => self.panes.tmux_pane_at(socket.as_ref()),
             Some(ListedServer::HerdrCore(socket)) => {

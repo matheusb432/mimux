@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use mimux_client::request;
+use mimux_client::{MimuxClient, request};
 use mimux_models::{
     RemoteHost,
     agents::{
@@ -16,12 +16,7 @@ use mimux_wire::pb;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::{
-    ToolError,
-    caller::{Caller, CallerPane},
-    connection::Server,
-    vocabulary,
-};
+use crate::{ToolError, caller::Caller, connection::Server, panes, vocabulary};
 
 const CLOSED_LIMIT_DEFAULT: usize = 10;
 
@@ -70,9 +65,18 @@ pub(crate) async fn execute(
         return Ok(render_closed(&page, vocabulary::now()));
     }
     let feeds = connection.feeds().await?;
-    let snapshot = feeds.agents(false).await;
+    let (snapshot, caller_pane) =
+        tokio::join!(feeds.agents(false), caller_pane(&connection.client, caller));
     feeds.close().await;
-    Ok(render_live(&snapshot?, caller.pane().map(CallerPane::id)))
+    Ok(render_live(&snapshot?, caller_pane))
+}
+
+/// The caller's pane on the multiplexer server whose agents this machine tracks, which its pane
+/// listing names; a caller in another server's pane has none there.
+async fn caller_pane(client: &MimuxClient, caller: &Caller) -> Option<TerminalPaneId> {
+    caller.pane()?;
+    let panes = panes::list(client, None).await.unwrap_or_default();
+    caller.pane_on(&panes)
 }
 
 /// The agents `snapshot` lists for this machine, or for `host`; none while a host is pending or
