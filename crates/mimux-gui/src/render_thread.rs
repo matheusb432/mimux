@@ -611,6 +611,8 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
         frame_probe::mark_render(probe, target.gl(), RenderStage::Started);
         self.dirty = false;
         let Some(texture) = target.bind(pixels) else {
+            // Nothing was drawn, so the change waits for the next wake.
+            self.dirty = true;
             return;
         };
         frame_probe::mark_render(probe, target.gl(), RenderStage::TargetBound);
@@ -637,6 +639,7 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
         let finished = target.finish(texture);
         frame_probe::mark_render(probe, target.gl(), RenderStage::Finished);
         let Some(frame) = finished else {
+            self.dirty = true;
             return;
         };
         {
