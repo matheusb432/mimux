@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use gtl_parser::{UnifiedDiffLineClassifier, UnifiedDiffLineKind};
 use lru::LruCache;
 use sha2::{Digest as _, Sha256};
 
@@ -108,14 +109,18 @@ impl<Line: AsRef<str>> FromIterator<Line> for DiffSourceLines {
         let mut ends = Vec::with_capacity(lines.size_hint().0);
         let mut digest = Sha256::new();
         digest.update(b"gtl.diff.source-entries.v1\0");
+        let mut classifier = UnifiedDiffLineClassifier::default();
         let mut renamed = false;
         let mut added = false;
         let mut deleted = false;
         for line in lines {
             let line = line.as_ref();
-            renamed |= line.starts_with("rename from ") || line.starts_with("rename to ");
-            added |= line.starts_with("new file ") || line == "--- /dev/null";
-            deleted |= line.starts_with("deleted file ") || line == "+++ /dev/null";
+            // Hunk bodies can hold header-like text, such as a removed `-- /dev/null` line.
+            if classifier.classify(line) == UnifiedDiffLineKind::Meta {
+                renamed |= line.starts_with("rename from ") || line.starts_with("rename to ");
+                added |= line.starts_with("new file ") || line == "--- /dev/null";
+                deleted |= line.starts_with("deleted file ") || line == "+++ /dev/null";
+            }
             text.push_str(line);
             ends.push(text.len());
             digest.update((line.len() as u64).to_be_bytes());
@@ -250,6 +255,32 @@ mod tests {
         pool.intern(&mut second);
         assert!(!Arc::ptr_eq(&first.storage, &second.storage));
         assert_eq!(second.iter().collect::<Vec<_>>(), ["a", "bc"]);
+    }
+
+    #[test]
+    fn status_reads_only_file_headers() {
+        let modified = [
+            "--- a/script.sql",
+            "+++ b/script.sql",
+            "@@ -1,2 +1,2 @@",
+            "--- /dev/null",
+            "+++ /dev/null",
+            " keep",
+        ]
+        .into_iter()
+        .collect::<DiffSourceLines>();
+        let added = [
+            "new file mode 100644",
+            "--- /dev/null",
+            "+++ b/new.sql",
+            "@@ -0,0 +1 @@",
+            "+x",
+        ]
+        .into_iter()
+        .collect::<DiffSourceLines>();
+
+        assert_eq!(modified.status(), FileStatus::Modified);
+        assert_eq!(added.status(), FileStatus::Added);
     }
 
     #[test]
