@@ -4,6 +4,7 @@
 pub mod accounts;
 mod claude_code;
 mod codex_app_server;
+mod json_lines_probe;
 
 use std::path::{Path, PathBuf};
 

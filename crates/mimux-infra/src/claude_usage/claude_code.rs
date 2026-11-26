@@ -14,17 +14,15 @@ use anyhow::Context as _;
 use mimux_application::ports::{ClaudeRenewalFailure, ClaudeUsageFailure, ClaudeUsageFetchError};
 use mimux_models::{agents::ClaudeHome, claude_usage::UsageWindows};
 use serde::Deserialize;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
-use super::{UsageResponse, default_home_in};
-use crate::child_process_log::{ChildExit, ChildProcessLog, ChildProcessVerbosity};
+use super::{
+    UsageResponse, default_home_in,
+    json_lines_probe::{ProbeEnd, find_executable, run_probe},
+};
 
 const EXECUTABLE_NAME: &str = "claude";
 /// Long enough for a cold start that renews the login.
 const PROBE_DURATION_MAX: Duration = Duration::from_secs(30);
-const EXIT_DURATION_MAX: Duration = Duration::from_secs(5);
-/// Far more than the initialize and usage answers; the probe reads no more of a runaway stream.
-const OUTPUT_BYTES_MAX: u64 = 8 * 1024 * 1024;
 const INITIALIZE_REQUEST_ID: &str = "mimux-initialize";
 const USAGE_REQUEST_ID: &str = "mimux-usage";
 /// Hooks have no part in reading usage, and must not report a session nobody started.
@@ -50,16 +48,9 @@ impl ClaudeCodeProbe {
     /// A probe running the first `claude` on `path`, else the native installer's
     /// `~/.local/bin/claude`; `None` when neither is installed.
     pub(super) fn find(path: Option<&OsStr>, home_directory: Option<&Path>) -> Option<Self> {
-        let on_path = path
-            .into_iter()
-            .flat_map(std::env::split_paths)
-            .map(|directory| directory.join(EXECUTABLE_NAME));
         let installed = home_directory.map(|home| home.join(".local/bin").join(EXECUTABLE_NAME));
-        let executable = on_path
-            .chain(installed)
-            .find(|candidate| is_executable(candidate))?;
         Some(Self {
-            executable,
+            executable: find_executable(EXECUTABLE_NAME, path, installed)?,
             default_home: home_directory.and_then(default_home_in),
         })
     }
@@ -68,38 +59,43 @@ impl ClaudeCodeProbe {
         &self,
         home: &ClaudeHome,
     ) -> Result<UsageWindows, ClaudeUsageFetchError> {
-        let mut command = self.command(home);
-        let log = ChildProcessLog::for_tokio_command(&command, ChildProcessVerbosity::Debug);
-        let mut child = command
-            .spawn()
-            .inspect_err(|error| log.spawn_failed(error))
-            .map_err(|error| {
-                renewal_error(
-                    ClaudeRenewalFailure::LoginExpired,
-                    anyhow::Error::new(error).context("could not start Claude Code"),
-                )
-            })?;
-        let pid = child.id();
-        log.spawned(pid);
-        let answer = tokio::time::timeout(PROBE_DURATION_MAX, exchange(&mut child))
-            .await
-            .unwrap_or_else(|_| {
-                Err(renewal_error(
-                    ClaudeRenewalFailure::Failed,
-                    anyhow::anyhow!(
-                        "Claude Code did not answer within {} seconds",
-                        PROBE_DURATION_MAX.as_secs()
-                    ),
-                ))
-            });
-        drop(child.stdin.take());
-        if let Ok(Ok(status)) = tokio::time::timeout(EXIT_DURATION_MAX, child.wait()).await {
-            log.exited(pid, &ChildExit::from(status));
-        } else {
-            log.signaled(pid, "SIGKILL");
-            let _ = child.kill().await;
+        let requests = [
+            serde_json::json!({
+                "type": "control_request",
+                "request_id": INITIALIZE_REQUEST_ID,
+                "request": {"subtype": "initialize"},
+            }),
+            serde_json::json!({
+                "type": "control_request",
+                "request_id": USAGE_REQUEST_ID,
+                "request": {"subtype": "get_usage", "skip_behaviors": true},
+            }),
+        ];
+        match run_probe(
+            self.command(home),
+            &requests,
+            usage_answer,
+            PROBE_DURATION_MAX,
+        )
+        .await
+        {
+            Ok(answer) => answer,
+            Err(ProbeEnd::Unstarted(error)) => Err(renewal_error(
+                ClaudeRenewalFailure::LoginExpired,
+                anyhow::Error::new(error).context("could not start Claude Code"),
+            )),
+            Err(ProbeEnd::TimedOut) => Err(renewal_error(
+                ClaudeRenewalFailure::Failed,
+                anyhow::anyhow!(
+                    "Claude Code did not answer within {} seconds",
+                    PROBE_DURATION_MAX.as_secs()
+                ),
+            )),
+            Err(ProbeEnd::Exited) => Err(renewal_error(
+                ClaudeRenewalFailure::Failed,
+                anyhow::anyhow!("Claude Code exited before answering"),
+            )),
         }
-        answer
     }
 
     fn command(&self, home: &ClaudeHome) -> tokio::process::Command {
@@ -142,46 +138,6 @@ fn renewal_error(failure: ClaudeRenewalFailure, detail: anyhow::Error) -> Claude
         failure: ClaudeUsageFailure::Renewal(failure),
         detail: detail.context("the stored Claude login could not read usage, so Claude Code ran"),
     }
-}
-
-async fn exchange(
-    child: &mut tokio::process::Child,
-) -> Result<UsageWindows, ClaudeUsageFetchError> {
-    let exited = || {
-        renewal_error(
-            ClaudeRenewalFailure::Failed,
-            anyhow::anyhow!("Claude Code exited before answering"),
-        )
-    };
-    let stdout = child.stdout.take().ok_or_else(exited)?;
-    let stdin = child.stdin.as_mut().ok_or_else(exited)?;
-    for request in [
-        serde_json::json!({
-            "type": "control_request",
-            "request_id": INITIALIZE_REQUEST_ID,
-            "request": {"subtype": "initialize"},
-        }),
-        serde_json::json!({
-            "type": "control_request",
-            "request_id": USAGE_REQUEST_ID,
-            "request": {"subtype": "get_usage", "skip_behaviors": true},
-        }),
-    ] {
-        let line = format!("{request}\n");
-        if stdin.write_all(line.as_bytes()).await.is_err() {
-            return Err(exited());
-        }
-    }
-    if stdin.flush().await.is_err() {
-        return Err(exited());
-    }
-    let mut lines = BufReader::new(stdout.take(OUTPUT_BYTES_MAX)).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        if let Some(answer) = usage_answer(&line) {
-            return answer;
-        }
-    }
-    Err(exited())
 }
 
 #[derive(Deserialize)]
@@ -252,19 +208,6 @@ fn usage_answer(line: &str) -> Option<Result<UsageWindows, ClaudeUsageFetchError
             )))
         }
         ControlResponse::Success { .. } | ControlResponse::Error { .. } => None,
-    }
-}
-
-pub(super) fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        path.metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
     }
 }
 

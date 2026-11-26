@@ -19,10 +19,9 @@ use mimux_models::{
     claude_usage::{UsagePercent, UsageWindow, UsageWindows},
 };
 use serde::Deserialize;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::AsyncReadExt as _;
 
-use super::claude_code::is_executable;
-use crate::child_process_log::{ChildExit, ChildProcessLog, ChildProcessVerbosity};
+use super::json_lines_probe::{ProbeEnd, find_executable, run_probe};
 
 const EXECUTABLE_NAME: &str = "codex";
 /// Where per-user installers put `codex`, under the home directory, for a service whose `PATH`
@@ -37,9 +36,6 @@ const INSTALLED_DIRECTORIES: [&str; 6] = [
 ];
 /// Long enough for a cold start through a JavaScript runtime.
 const PROBE_DURATION_MAX: Duration = Duration::from_secs(30);
-const EXIT_DURATION_MAX: Duration = Duration::from_secs(5);
-/// Far more than the initialize and usage answers; the probe reads no more of a runaway stream.
-const OUTPUT_BYTES_MAX: u64 = 8 * 1024 * 1024;
 const AUTH_FILE_BYTES_MAX: u64 = 64 * 1024;
 const INITIALIZE_REQUEST_ID: u64 = 1;
 const USAGE_REQUEST_ID: u64 = 2;
@@ -57,51 +53,59 @@ impl CodexAppServerProbe {
     /// A probe running the first `codex` on `path`, else one a per-user installer put under the
     /// home directory; `None` when none is installed.
     pub(super) fn find(path: Option<&OsStr>, home_directory: Option<&Path>) -> Option<Self> {
-        let on_path = path
-            .into_iter()
-            .flat_map(std::env::split_paths)
-            .map(|directory| directory.join(EXECUTABLE_NAME));
         let installed = home_directory.into_iter().flat_map(|home| {
             INSTALLED_DIRECTORIES
                 .iter()
                 .map(move |directory| home.join(directory).join(EXECUTABLE_NAME))
         });
-        let executable = on_path
-            .chain(installed)
-            .find(|candidate| is_executable(candidate))?;
-        Some(Self { executable })
+        Some(Self {
+            executable: find_executable(EXECUTABLE_NAME, path, installed)?,
+        })
     }
 
     pub(super) async fn fetch_usage(
         &self,
         home: &ClaudeHome,
     ) -> Result<UsageWindows, ClaudeUsageFetchError> {
-        let mut command = self.command(home);
-        let log = ChildProcessLog::for_tokio_command(&command, ChildProcessVerbosity::Debug);
-        let mut child = command
-            .spawn()
-            .inspect_err(|error| log.spawn_failed(error))
-            .map_err(|error| {
-                failed(anyhow::Error::new(error).context("could not start `codex app-server`"))
-            })?;
-        let pid = child.id();
-        log.spawned(pid);
-        let answer = tokio::time::timeout(PROBE_DURATION_MAX, exchange(&mut child))
-            .await
-            .unwrap_or_else(|_| {
-                Err(failed(anyhow::anyhow!(
-                    "`codex app-server` did not answer within {} seconds",
-                    PROBE_DURATION_MAX.as_secs()
-                )))
-            });
-        drop(child.stdin.take());
-        if let Ok(Ok(status)) = tokio::time::timeout(EXIT_DURATION_MAX, child.wait()).await {
-            log.exited(pid, &ChildExit::from(status));
-        } else {
-            log.signaled(pid, "SIGKILL");
-            let _ = child.kill().await;
+        let requests = [
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": INITIALIZE_REQUEST_ID,
+                "method": "initialize",
+                "params": {"clientInfo": {
+                    "name": "mimux",
+                    "title": "Mimux",
+                    "version": env!("CARGO_PKG_VERSION"),
+                }},
+            }),
+            serde_json::json!({"jsonrpc": "2.0", "method": "initialized"}),
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": USAGE_REQUEST_ID,
+                "method": "account/rateLimits/read",
+                "params": null,
+            }),
+        ];
+        match run_probe(
+            self.command(home),
+            &requests,
+            usage_answer,
+            PROBE_DURATION_MAX,
+        )
+        .await
+        {
+            Ok(answer) => answer,
+            Err(ProbeEnd::Unstarted(error)) => Err(failed(
+                anyhow::Error::new(error).context("could not start `codex app-server`"),
+            )),
+            Err(ProbeEnd::TimedOut) => Err(failed(anyhow::anyhow!(
+                "`codex app-server` did not answer within {} seconds",
+                PROBE_DURATION_MAX.as_secs()
+            ))),
+            Err(ProbeEnd::Exited) => Err(failed(anyhow::anyhow!(
+                "`codex app-server` exited before answering"
+            ))),
         }
-        answer
     }
 
     fn command(&self, home: &ClaudeHome) -> tokio::process::Command {
@@ -144,52 +148,6 @@ fn failed(detail: anyhow::Error) -> ClaudeUsageFetchError {
         failure: ClaudeUsageFailure::Failed,
         detail,
     }
-}
-
-async fn exchange(
-    child: &mut tokio::process::Child,
-) -> Result<UsageWindows, ClaudeUsageFetchError> {
-    let exited = || {
-        failed(anyhow::anyhow!(
-            "`codex app-server` exited before answering"
-        ))
-    };
-    let stdout = child.stdout.take().ok_or_else(exited)?;
-    let stdin = child.stdin.as_mut().ok_or_else(exited)?;
-    for message in [
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": INITIALIZE_REQUEST_ID,
-            "method": "initialize",
-            "params": {"clientInfo": {
-                "name": "mimux",
-                "title": "Mimux",
-                "version": env!("CARGO_PKG_VERSION"),
-            }},
-        }),
-        serde_json::json!({"jsonrpc": "2.0", "method": "initialized"}),
-        serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": USAGE_REQUEST_ID,
-            "method": "account/rateLimits/read",
-            "params": null,
-        }),
-    ] {
-        let line = format!("{message}\n");
-        if stdin.write_all(line.as_bytes()).await.is_err() {
-            return Err(exited());
-        }
-    }
-    if stdin.flush().await.is_err() {
-        return Err(exited());
-    }
-    let mut lines = BufReader::new(stdout.take(OUTPUT_BYTES_MAX)).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        if let Some(answer) = usage_answer(&line) {
-            return answer;
-        }
-    }
-    Err(exited())
 }
 
 #[derive(Deserialize)]
@@ -349,7 +307,7 @@ printf '%s\n' "$*" "${{CODEX_HOME-unset}}" "${{OPENAI_API_KEY-unset}}" > '{recor
 while IFS= read -r line; do
   case "$line" in
     *'"initialize"'*) printf '%s\n' '{{"id":1,"result":{{}}}}' ;;
-    *'rateLimits/read'*) printf '%s\n' '{{"method":"remoteControl/status/changed","params":{{}}}}' '{{"id":2,"result":{{"rateLimits":{{"primary":{{"usedPercent":12.5,"windowDurationMins":10080}}}}}}}}' ;;
+    *'rateLimits/read'*) printf '\377\n'; printf '%s\n' '{{"method":"remoteControl/status/changed","params":{{}}}}' '{{"id":2,"result":{{"rateLimits":{{"primary":{{"usedPercent":12.5,"windowDurationMins":10080}}}}}}}}' ;;
   esac
 done
 "#,
