@@ -757,7 +757,7 @@ impl Tasks {
             task.abort();
         }
         drop(self.statuses.take());
-        self.pushes.finish().await?;
+        self.pushes.finish(WRITES_WAIT_MAX).await?;
         tokio::time::timeout(WRITES_WAIT_MAX, async {
             for task in [
                 self.preferences.take(),

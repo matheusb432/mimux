@@ -5,6 +5,7 @@ use std::{
     collections::{HashMap, VecDeque},
     pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
 
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
@@ -211,19 +212,22 @@ impl Pushes {
         report(app, job.origin, push, format!("{}: {text}", job.name));
     }
 
-    /// Stops following pushes, waiting only for starts the server has not acknowledged, since
-    /// the server owns a started push.
-    pub async fn finish(mut self) -> anyhow::Result<()> {
+    /// Stops following pushes, waiting at most `wait_max` only for starts the server has not
+    /// acknowledged, since the server owns a started push; reports the first start that failed.
+    pub async fn finish(self, wait_max: Duration) -> anyhow::Result<()> {
         for step in &self.plans {
             step.task.abort();
         }
         for step in &self.watches {
             step.task.abort();
         }
-        while let Some((_, result)) = self.starts.next().await {
-            result??;
-        }
-        Ok(())
+        let starts = self.starts.collect::<Vec<_>>();
+        let results = tokio::time::timeout(wait_max, starts).await.map_err(|_| {
+            anyhow::anyhow!("the server did not confirm a push started before the terminal closed")
+        })?;
+        results
+            .into_iter()
+            .try_for_each(|(_, result)| result?.map(drop))
     }
 }
 
@@ -367,6 +371,48 @@ mod tests {
             request: review.request,
             preview: review.preview,
         }))
+    }
+
+    fn starting(pushes: &mut Pushes, id: u64, task: JoinHandle<anyhow::Result<PushStart>>) {
+        pushes.starts.push(StepTask {
+            push: PushId::new(id),
+            task,
+        });
+    }
+
+    #[tokio::test]
+    async fn quitting_waits_a_bounded_time_for_an_unacknowledged_start() {
+        let mut pushes = Pushes::default();
+        starting(&mut pushes, 0, tokio::spawn(std::future::pending()));
+        let error = pushes.finish(Duration::from_millis(10)).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the server did not confirm a push started before the terminal closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn quitting_lets_every_start_reach_the_server_and_reports_the_first_failure() {
+        let mut pushes = Pushes::default();
+        starting(
+            &mut pushes,
+            0,
+            tokio::spawn(async { Err(anyhow::anyhow!("the connection closed")) }),
+        );
+        let acknowledged = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = acknowledged.clone();
+        starting(
+            &mut pushes,
+            1,
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(review(true).start())
+            }),
+        );
+        let error = pushes.finish(Duration::from_secs(5)).await.unwrap_err();
+        assert_eq!(error.to_string(), "the connection closed");
+        assert!(acknowledged.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
