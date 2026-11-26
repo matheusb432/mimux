@@ -10,6 +10,7 @@ use std::{
 use pwf_models::task::{TaskId, TaskStatus};
 
 use super::sync_artifact::SyncConflictName;
+use crate::file_transaction::rename_without_replacing;
 
 const DONE_FOLDER_NAME: &str = "done";
 /// Bounds each folder listing; a task directory holds at most 10,000 task files plus sidecars.
@@ -223,27 +224,6 @@ fn create_folder(folder: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && folder.is_dir() => Ok(()),
         result => result,
     }
-}
-
-/// Renames a file or directory, failing with `AlreadyExists` when the destination exists.
-fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
-        match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-            Ok(()) => return Ok(()),
-            // Some filesystems cannot refuse replacement atomically; check before renaming.
-            Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS) => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    if to.symlink_metadata().is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("{} already exists", to.display()),
-        ));
-    }
-    fs::rename(from, to)
 }
 
 #[cfg(test)]

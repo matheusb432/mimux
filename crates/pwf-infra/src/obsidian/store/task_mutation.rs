@@ -17,7 +17,7 @@ use super::{ObsidianStore, ObsidianStoreError};
 use crate::{
     file_transaction::{
         FileSnapshot, FileState, FileTransaction, FileTransactionError, MissingFileSnapshot,
-        PresentFileSnapshot, snapshot,
+        PresentFileSnapshot, rename_without_replacing, snapshot,
     },
     obsidian::{MarkdownFile, task_attachments::task_attachments, trash::task_trash_destinations},
 };
@@ -36,7 +36,7 @@ impl DirectoryRemoval {
                 (path, result)
             }
             Self::Move { from, to } => {
-                let result = std::fs::rename(&from, &to);
+                let result = rename_without_replacing(&from, &to);
                 (from, result)
             }
         };

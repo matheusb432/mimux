@@ -374,11 +374,34 @@ fn commit_rename(
     source_path: PathBuf,
     destination_path: PathBuf,
 ) -> Result<(), FileTransactionError> {
-    fs::rename(&source_path, &destination_path).map_err(|source| FileTransactionError::Rename {
-        source_path,
-        destination_path,
-        source,
+    rename_without_replacing(&source_path, &destination_path).map_err(|source| {
+        FileTransactionError::Rename {
+            source_path,
+            destination_path,
+            source,
+        }
     })
+}
+
+/// Renames a file or directory, failing with `AlreadyExists` when the destination exists.
+pub(crate) fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(()),
+            // Some filesystems cannot refuse replacement atomically; check before renaming.
+            Err(rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if to.symlink_metadata().is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already exists", to.display()),
+        ));
+    }
+    fs::rename(from, to)
 }
 
 fn validate_destination_parent(destination_path: &Path) -> Result<(), FileTransactionError> {
@@ -727,6 +750,25 @@ mod tests {
             Err(FileTransactionError::Changed { .. })
         ));
         assert_eq!(fs::read_to_string(path).unwrap(), "changed\n");
+    }
+
+    #[test]
+    fn renaming_keeps_an_existing_empty_destination_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("FOO-0001");
+        let destination = directory.path().join("trash");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("notes.md"), "notes").unwrap();
+        fs::create_dir(&destination).unwrap();
+
+        let error = super::rename_without_replacing(&source, &destination).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            fs::read_to_string(source.join("notes.md")).unwrap(),
+            "notes"
+        );
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
     }
 
     #[test]
