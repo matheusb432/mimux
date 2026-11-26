@@ -25,7 +25,9 @@ use super::{
 use crate::{
     app::application_navigation::{AppNavigation, use_app_navigation},
     shared::{
-        grpc::module_status_message, toast::toast_context::ToastContext,
+        grpc::module_status_message,
+        haptic_feedback::{HapticFeedback, use_haptic_feedback},
+        toast::toast_context::ToastContext,
         ui::cardinal_direction::CardinalDirection,
     },
     views::{
@@ -50,6 +52,7 @@ struct TerminalActionExecution {
     paste_interaction: StoredValue<TerminalPasteInteraction>,
     selection_interaction: StoredValue<TerminalSelectionInteraction>,
     tool_companions: ToolCompanionRequests,
+    haptic_feedback: HapticFeedback,
 }
 
 /// Opening sessions' tool companions: whether a request is on its way, so a second tap cannot
@@ -87,6 +90,7 @@ impl TerminalActionExecution {
                 toasts: expect_context(),
                 locale,
             },
+            haptic_feedback: use_haptic_feedback(),
         }
     }
 
@@ -233,13 +237,9 @@ impl TerminalActionExecution {
                 self.terminal_sessions,
                 TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::Tab)),
             ),
-            TerminalBuiltInAction::Control => {
-                toggle_modifier(self.terminal_sessions, TerminalModifier::Ctrl)
-            }
-            TerminalBuiltInAction::Alt => {
-                toggle_modifier(self.terminal_sessions, TerminalModifier::Alt)
-            }
-            TerminalBuiltInAction::Interrupt => send_interrupt(self.terminal_sessions),
+            TerminalBuiltInAction::Control => self.toggle_modifier(TerminalModifier::Ctrl),
+            TerminalBuiltInAction::Alt => self.toggle_modifier(TerminalModifier::Alt),
+            TerminalBuiltInAction::Interrupt => self.send_interrupt(),
             TerminalBuiltInAction::Backspace => send_input(
                 self.terminal_sessions,
                 TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::Backspace)),
@@ -337,6 +337,32 @@ impl TerminalActionExecution {
             .try_with_active_capabilities_untracked(|capabilities| (capabilities.show)(attached));
     }
 
+    fn toggle_modifier(self, modifier: TerminalModifier) -> bool {
+        if !terminal_input_available_untracked(self.terminal_sessions) {
+            return false;
+        }
+        self.terminal_sessions.armed_modifier.update(|current| {
+            *current = if *current == Some(modifier) {
+                None
+            } else {
+                Some(modifier)
+            };
+        });
+        self.haptic_feedback.tap();
+        true
+    }
+
+    fn send_interrupt(self) -> bool {
+        let activated = send_input(
+            self.terminal_sessions,
+            TerminalInput::Key(TerminalKey::Interrupt),
+        );
+        if activated {
+            self.haptic_feedback.tap();
+        }
+        activated
+    }
+
     /// Shows the shown session's companion for `tool` in its tab, starting it as needed, or the
     /// session again from that companion.
     fn toggle_tool(self, tool: TerminalTool) -> bool {
@@ -416,45 +442,4 @@ pub(super) fn send_arrow_key(
         terminal_sessions,
         TerminalInput::Key(terminal_arrow_key(direction)),
     );
-}
-
-fn toggle_modifier(terminal_sessions: TerminalSessionsContext, modifier: TerminalModifier) -> bool {
-    if !terminal_input_available_untracked(terminal_sessions) {
-        return false;
-    }
-    terminal_sessions.armed_modifier.update(|current| {
-        *current = if *current == Some(modifier) {
-            None
-        } else {
-            Some(modifier)
-        };
-    });
-    haptic();
-    true
-}
-
-fn send_interrupt(terminal_sessions: TerminalSessionsContext) -> bool {
-    let activated = send_input(
-        terminal_sessions,
-        TerminalInput::Key(TerminalKey::Interrupt),
-    );
-    if activated {
-        haptic();
-    }
-    activated
-}
-
-fn haptic() {
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let navigator = window.navigator();
-    let has_vibrate = js_sys::Reflect::has(
-        navigator.as_ref(),
-        &wasm_bindgen::JsValue::from_str("vibrate"),
-    )
-    .unwrap_or(false);
-    if has_vibrate {
-        let _ = navigator.vibrate_with_duration(10);
-    }
 }
