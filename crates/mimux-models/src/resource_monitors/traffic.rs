@@ -519,13 +519,17 @@ impl TrafficUsage {
     /// Gives `client` its place, and returns the client its traffic counts under: itself, or
     /// other clients once the tally keeps as many apart as it can.
     pub fn admit_client(&mut self, client: TrafficClient) -> TrafficClient {
-        self.entry(client).client.clone()
+        if self.entry(&client).client == client {
+            client
+        } else {
+            TrafficClient::Others
+        }
     }
 
     /// Gives `route` its place under the admitted `client`, and returns the route its calls count
     /// under: itself, or other methods once the client's tally keeps as many apart as it can.
     pub fn admit_route(&mut self, client: &TrafficClient, route: TrafficRoute) -> TrafficRoute {
-        let entry = self.entry(client.clone());
+        let entry = self.entry(client);
         let index = entry.route_index(route);
         entry.routes[index].0.clone()
     }
@@ -536,22 +540,22 @@ impl TrafficUsage {
         kind: TrafficStreamKind,
         bytes: TrafficBytes,
     ) {
-        let counted = &mut self.entry(client.clone()).streams[kind.index()];
+        let counted = &mut self.entry(client).streams[kind.index()];
         *counted = counted.saturating_add(bytes);
     }
 
     pub fn add_call(&mut self, client: &TrafficClient, route: TrafficRoute, call: CallTraffic) {
-        let counted = self.entry(client.clone()).route(route);
+        let counted = self.entry(client).route(route);
         *counted = counted.saturating_add(call);
     }
 
     pub fn add_quic(&mut self, client: &TrafficClient, quic: QuicTraffic) {
-        let entry = self.entry(client.clone());
+        let entry = self.entry(client);
         entry.quic = entry.quic.saturating_add(quic);
     }
 
     pub fn add_sessions_open(&mut self, client: &TrafficClient, sessions: u32) {
-        let entry = self.entry(client.clone());
+        let entry = self.entry(client);
         entry.sessions_open = entry.sessions_open.saturating_add(sessions);
     }
 
@@ -583,25 +587,31 @@ impl TrafficUsage {
     }
 
     fn add_client(&mut self, traffic: &ClientTraffic) {
-        let client = traffic.client.clone();
+        let client = &traffic.client;
         for (kind, bytes) in traffic.streams() {
-            self.add_stream(&client, kind, bytes);
+            self.add_stream(client, kind, bytes);
         }
         for (route, call) in &traffic.routes {
-            self.add_call(&client, route.clone(), *call);
+            self.add_call(client, route.clone(), *call);
         }
-        self.add_quic(&client, traffic.quic);
-        self.add_sessions_open(&client, traffic.sessions_open);
+        self.add_quic(client, traffic.quic);
+        self.add_sessions_open(client, traffic.sessions_open);
     }
 
-    fn entry(&mut self, client: TrafficClient) -> &mut ClientTraffic {
-        let index = match self.clients.iter().position(|known| known.client == client) {
+    fn entry(&mut self, client: &TrafficClient) -> &mut ClientTraffic {
+        let index = match self
+            .clients
+            .iter()
+            .position(|known| known.client == *client)
+        {
             Some(index) => index,
-            None if self.clients.len() < TRAFFIC_CLIENTS_MAX || client == TrafficClient::Others => {
-                self.clients.push(ClientTraffic::new(client));
+            None if self.clients.len() < TRAFFIC_CLIENTS_MAX
+                || *client == TrafficClient::Others =>
+            {
+                self.clients.push(ClientTraffic::new(client.clone()));
                 self.clients.len() - 1
             }
-            None => return self.entry(TrafficClient::Others),
+            None => return self.entry(&TrafficClient::Others),
         };
         &mut self.clients[index]
     }
