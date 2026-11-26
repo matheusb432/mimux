@@ -338,15 +338,10 @@ impl ProjectService for ProjectGrpcService {
         };
         let state = self.state.clone();
         let user_settings = project_settings_reader(&state).await?;
-        let result = push_repositories::execute(
-            request,
-            &state.git,
-            &state.projects,
-            &state.clock,
-            &user_settings,
-        )
-        .await
-        .into_grpc()?;
+        let result =
+            push_repositories::execute(request, &state.git, &state.projects, &user_settings)
+                .await
+                .into_grpc()?;
         if mode == GitEffectMode::Apply {
             state.project_branches.pushed_every();
         }

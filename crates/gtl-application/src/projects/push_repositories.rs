@@ -6,12 +6,12 @@ use gtl_models::{
     failure::ErrorMeta,
     git::{CommitCount, GitEffectMode, GitRange, RemoteName},
     paths::ProjectName,
-    projects::{ProjectRepository, push_ledger::PushLedger, scope::ProjectScope},
+    projects::{ProjectRepository, scope::ProjectScope},
 };
 
 use crate::{
     ports::{
-        Clock, GitClient, GitEffect, ProjectClient, ProjectClientError, UserSettingsLoadError,
+        GitClient, GitEffect, ProjectClient, ProjectClientError, UserSettingsLoadError,
         UserSettingsReader,
     },
     projects::remote_sync::{self, Preflight, RepoSyncResult, SyncExit, SyncStatus},
@@ -31,7 +31,6 @@ pub struct PushRepositoriesOk {
     pub selected: Vec<RepoSyncResult>,
     pub excluded: Vec<ProjectName>,
     pub exit: SyncExit,
-    pub ledger: PushLedger,
 }
 
 #[derive(Debug, thiserror::Error, ErrorMeta)]
@@ -53,7 +52,6 @@ pub async fn execute(
     request: PushRepositories,
     git: &impl GitClient,
     projects: &impl ProjectClient,
-    clock: &impl Clock,
     user_settings: &impl UserSettingsReader,
 ) -> Result<PushRepositoriesOk, PushRepositoriesError> {
     let settings = user_settings.load()?;
@@ -68,21 +66,16 @@ pub async fn execute(
         .collect::<Vec<_>>()
         .await;
     let mut completed = tasks.into_iter().collect::<anyhow::Result<Vec<_>>>()?;
-    completed.sort_by_key(|(index, _, _)| *index);
-    let mut selected = Vec::with_capacity(completed.len());
-    let mut ledger = PushLedger::default();
-    for (_, repo_name, outcome) in completed {
-        if let Some(ahead) = outcome.ledger_ahead {
-            ledger.record(repo_name, ahead, clock.now().map_err(anyhow::Error::from)?);
-        }
-        selected.push(outcome.result);
-    }
+    completed.sort_by_key(|(index, _)| *index);
+    let selected = completed
+        .into_iter()
+        .map(|(_, result)| result)
+        .collect::<Vec<_>>();
     let exit = remote_sync::classify_exit(&selected);
     Ok(PushRepositoriesOk {
         selected,
         excluded: selection.excluded,
         exit,
-        ledger,
     })
 }
 
@@ -91,63 +84,38 @@ async fn push_repository(
     repo: ProjectRepository,
     mode: GitEffectMode,
     git: impl GitClient,
-) -> anyhow::Result<(usize, ProjectName, PushOneOutcome)> {
-    tokio::task::spawn_blocking(move || {
-        let outcome = push_one(&git, &repo, mode);
-        (index, repo.name, outcome)
-    })
-    .await
-    .map_err(anyhow::Error::from)
-}
-
-pub(super) struct PushOneOutcome {
-    pub(super) result: RepoSyncResult,
-    ledger_ahead: Option<CommitCount>,
+) -> anyhow::Result<(usize, RepoSyncResult)> {
+    tokio::task::spawn_blocking(move || (index, push_one(&git, &repo, mode)))
+        .await
+        .map_err(anyhow::Error::from)
 }
 
 pub(super) fn push_one(
     git: &impl GitClient,
     repo: &ProjectRepository,
     mode: GitEffectMode,
-) -> PushOneOutcome {
+) -> RepoSyncResult {
     let branch = match remote_sync::preflight(git, repo, "detached HEAD - nothing to push") {
-        Preflight::Done(result) => {
-            return PushOneOutcome {
-                result,
-                ledger_ahead: None,
-            };
-        }
+        Preflight::Done(result) => return result,
         Preflight::Ready { branch } => branch,
     };
 
-    let ahead = synced_ahead(git, repo);
-    if ahead.is_some_and(|count| count == CommitCount::default()) {
-        return PushOneOutcome {
-            result: remote_sync::result(
-                repo,
-                Some(&branch),
-                SyncStatus::UpToDate,
-                "up to date (already synced)",
-            ),
-            ledger_ahead: Some(CommitCount::default()),
-        };
+    if synced_ahead(git, repo).is_some_and(|count| count == CommitCount::default()) {
+        return remote_sync::result(
+            repo,
+            Some(&branch),
+            SyncStatus::UpToDate,
+            "up to date (already synced)",
+        );
     }
 
     let outcome = match git.push_branch(&repo.path, &RemoteName::origin(), &branch, mode) {
         Ok(outcome) => outcome,
         Err(error) => {
-            return PushOneOutcome {
-                result: remote_sync::result(
-                    repo,
-                    Some(&branch),
-                    SyncStatus::Fail,
-                    &error.to_string(),
-                ),
-                ledger_ahead: None,
-            };
+            return remote_sync::result(repo, Some(&branch), SyncStatus::Fail, &error.to_string());
         }
     };
-    let result = match outcome {
+    match outcome {
         GitEffect::Rejected(detail) => remote_sync::result(
             repo,
             Some(&branch),
@@ -165,10 +133,6 @@ pub(super) fn push_one(
             };
             remote_sync::result(repo, Some(&branch), status, receipt.detail())
         }
-    };
-    PushOneOutcome {
-        result,
-        ledger_ahead: Some(ahead.unwrap_or_default()),
     }
 }
 
@@ -213,7 +177,7 @@ fn last_non_empty_line(output: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use gtl_models::{
-        projects::{ProjectRepository, push_ledger::PushLedgerEntry},
+        projects::ProjectRepository,
         settings::{PushAllExclusions, UserSettings},
     };
 
@@ -222,8 +186,8 @@ mod tests {
         ports::ProjectCatalogueUnavailableError,
         projects::push_repositories,
         utils::{
-            FakeProjectClient, FixedClock, FixedUserSettingsStore, ProjectGitScript,
-            SequenceUserSettingsStore, SyncOutput,
+            FakeProjectClient, FixedUserSettingsStore, ProjectGitScript, SequenceUserSettingsStore,
+            SyncOutput,
         },
     };
 
@@ -253,14 +217,7 @@ mod tests {
     ) -> Result<PushRepositoriesOk, PushRepositoriesError> {
         let projects = FakeProjectClient { repos, error: None };
         let git = remote.git_client();
-        push_repositories::execute(
-            push_request(mode),
-            &git,
-            &projects,
-            &FixedClock::from_raw("2026-07-03T00:00:00Z"),
-            &settings,
-        )
-        .await
+        push_repositories::execute(push_request(mode), &git, &projects, &settings).await
     }
 
     fn settings_excluding(projects: &[&str]) -> FixedUserSettingsStore {
@@ -302,17 +259,6 @@ mod tests {
         assert_eq!(response.selected[0].status, SyncStatus::UpToDate);
         assert_eq!(response.selected[0].detail, "up to date (already synced)");
         assert_eq!(response.exit, SyncExit::Clean);
-        assert_eq!(
-            response.ledger.entries(),
-            &[PushLedgerEntry {
-                repository_name: crate::utils::project_name("a"),
-                ahead: CommitCount::default(),
-                checked_at: gtl_models::timestamps::MachineTimestamp::try_from(
-                    "2026-07-03T00:00:00Z",
-                )
-                .unwrap(),
-            }]
-        );
     }
 
     #[tokio::test]
@@ -339,17 +285,6 @@ mod tests {
         assert_eq!(response.selected[0].status, SyncStatus::Pushed);
         assert_eq!(response.selected[0].detail, "abc..def  main -> main");
         assert_eq!(response.exit, SyncExit::Clean);
-        assert_eq!(
-            response.ledger.entries(),
-            &[PushLedgerEntry {
-                repository_name: crate::utils::project_name("a"),
-                ahead: CommitCount::new(2),
-                checked_at: gtl_models::timestamps::MachineTimestamp::try_from(
-                    "2026-07-03T00:00:00Z",
-                )
-                .unwrap(),
-            }]
-        );
     }
 
     #[tokio::test]
@@ -540,7 +475,6 @@ mod tests {
             ["a", "b"]
         );
         assert_eq!(response.exit, SyncExit::Clean);
-        assert_eq!(response.ledger.entries(), []);
     }
 
     #[tokio::test]
@@ -549,7 +483,6 @@ mod tests {
             push_request(req()),
             &ProjectGitScript::default().git_client(),
             &FakeProjectClient::default(),
-            &FixedClock::from_raw("2026-07-03T00:00:00Z"),
             &SequenceUserSettingsStore::new([]),
         )
         .await
@@ -570,7 +503,6 @@ mod tests {
                 repos: Vec::new(),
                 error: Some("boom".into()),
             },
-            &FixedClock::from_raw("2026-07-03T00:00:00Z"),
             &FixedUserSettingsStore::default(),
         )
         .await

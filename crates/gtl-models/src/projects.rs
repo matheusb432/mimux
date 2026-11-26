@@ -8,7 +8,6 @@ use crate::{
 pub mod branches;
 pub mod catalogue;
 pub mod comparison;
-pub mod push_ledger;
 pub mod scope;
 
 /// One active project resolved to an absolute local Git repository path.

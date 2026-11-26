@@ -46,7 +46,7 @@ pub async fn execute(
         .ok_or(PushProjectBranchError::NotFound(request.project_id))?;
     let git = git.clone();
     let mode = request.mode;
-    tokio::task::spawn_blocking(move || push_one(&git, &repository, mode).result)
+    tokio::task::spawn_blocking(move || push_one(&git, &repository, mode))
         .await
         .map_err(|error| PushProjectBranchError::Unexpected(error.into()))
 }
