@@ -36,6 +36,14 @@ fn font_size_rejects_out_of_range() {
 }
 
 #[test]
+fn unset_preferences_load_as_valid_defaults() {
+    assert_eq!(
+        load_terminal_settings(" ", ""),
+        TerminalSettingsLoad::Valid(TerminalSettings::default())
+    );
+}
+
+#[test]
 fn malformed_font_size_repairs_to_default() {
     let load = load_terminal_settings("huge", "");
     let (settings, issues) = repaired_settings(load);

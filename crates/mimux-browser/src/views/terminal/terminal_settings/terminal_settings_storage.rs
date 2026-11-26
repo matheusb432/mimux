@@ -26,23 +26,29 @@ pub fn provide_terminal_settings() -> TerminalSettingsContext {
     let (raw_font, set_raw_font) = TERMINAL_FONT_SIZE_STORAGE_KEY.use_value();
     let (raw_theme, set_raw_theme) = TERMINAL_THEME_STORAGE_KEY.use_value();
 
-    let settings = RwSignal::new(TerminalSettings::default());
+    // Derived synchronously, so the first render, and the terminals it mounts, use the stored
+    // preferences rather than the defaults.
+    let load = Memo::new(move |_| {
+        raw_font.with(|font| {
+            raw_theme.with(|theme| load_terminal_settings(font.as_str(), theme.as_str()))
+        })
+    });
+    let settings = Memo::new(move |_| load.with(|load| load.settings().clone()));
     let issues = RwSignal::new(Vec::<TerminalSettingsIssue>::new());
 
+    // Stores the repaired values; the issues stay for the page's life, since the rewritten
+    // storage loads as valid.
     Effect::new(move |_| {
-        let font = raw_font.get();
-        let theme = raw_theme.get();
-        let load = load_terminal_settings(font.as_str(), theme.as_str());
-        let (next, next_issues) = match load {
-            TerminalSettingsLoad::Valid(settings) => (settings, Vec::new()),
-            TerminalSettingsLoad::Repaired { settings, issues } => {
-                set_raw_font.set(RawStorageValue::new(settings.font_size().to_storage()));
-                set_raw_theme.set(RawStorageValue::new(settings.terminal_theme().to_storage()));
-                (settings, issues)
-            }
+        let TerminalSettingsLoad::Repaired {
+            settings: repaired,
+            issues: repair_issues,
+        } = load.get()
+        else {
+            return;
         };
-        settings.set(next);
-        issues.set(next_issues);
+        set_raw_font.set(RawStorageValue::new(repaired.font_size().to_storage()));
+        set_raw_theme.set(RawStorageValue::new(repaired.terminal_theme().to_storage()));
+        issues.set(repair_issues);
     });
 
     let context = TerminalSettingsContext {

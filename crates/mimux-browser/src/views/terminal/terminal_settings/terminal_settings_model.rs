@@ -23,9 +23,14 @@ impl TerminalFontSize {
         Ok(Self(px))
     }
 
-    /// Parses stored input, repairing invalid values to the default or nearest bound.
+    /// Parses stored input, treating empty input as unset and repairing invalid values to the
+    /// default or nearest bound.
     pub fn repair(raw: &str) -> (Self, Option<TerminalSettingsIssue>) {
-        let Ok(px) = raw.trim().parse::<i64>() else {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return (Self::DEFAULT, None);
+        }
+        let Ok(px) = raw.parse::<i64>() else {
             return (
                 Self::DEFAULT,
                 Some(TerminalSettingsIssue::InvalidFontSize { raw: raw.into() }),
@@ -180,6 +185,14 @@ pub enum TerminalSettingsLoad {
         settings: TerminalSettings,
         issues: Vec<TerminalSettingsIssue>,
     },
+}
+
+impl TerminalSettingsLoad {
+    pub fn settings(&self) -> &TerminalSettings {
+        match self {
+            Self::Valid(settings) | Self::Repaired { settings, .. } => settings,
+        }
+    }
 }
 
 /// Loads all terminal preferences and reports repaired storage values.
