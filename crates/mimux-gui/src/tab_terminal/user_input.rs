@@ -31,6 +31,9 @@ use super::{
 /// `selection_scroll_ms` in `src/termio/Thread.zig`.
 pub(super) const SELECTION_AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(15);
 const BRACKETED_PASTE_END: &str = "\x1b[201~";
+/// The most rows or columns one scroll moves, a grid's largest extent, so a runaway delta cannot
+/// queue reports or arrows without end.
+const SCROLL_CELLS_MAX: u16 = u16::MAX;
 /// What a program without bracketed paste reads as Enter, as Ghostty's `isSafe` counts them.
 const LINE_BREAKS: [char; 2] = ['\r', '\n'];
 /// Where Ghostty reports a pointer that left the surface.
@@ -785,7 +788,7 @@ fn whole_cells(
     pixels: f64,
     cell_size: f64,
 ) -> Option<isize> {
-    if pixels == 0.0 {
+    if pixels == 0.0 || !pixels.is_finite() {
         return None;
     }
     let pending = *remainder + pixels;
@@ -801,11 +804,12 @@ fn whole_cells(
         // cell once a touchpad scroll moves.
         ScrollDistance::Pixels(_) => 0.0,
     };
+    let cells_max = f64::from(SCROLL_CELLS_MAX);
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "a scroll moves far fewer cells than isize holds"
+        reason = "the cells are whole and clamped to SCROLL_CELLS_MAX"
     )]
-    Some(cells as isize)
+    Some(cells.clamp(-cells_max, cells_max) as isize)
 }
 
 /// Ghostty selects a rectangle while Control or Super and Alt are held.
@@ -1247,6 +1251,23 @@ mod tests {
             .collect();
         assert_eq!(eighths[0], b"");
         assert_eq!(eighths.concat(), b"\x1b[A".repeat(3));
+    }
+
+    #[test]
+    fn a_scroll_of_no_finite_distance_moves_nothing_and_leaves_later_scrolls_whole() {
+        let mut surface = Surface::new(10, 3);
+        surface.engine.feed(b"\x1b[?1049h");
+        for distance in [
+            ScrollDistance::Pixels(f64::INFINITY),
+            ScrollDistance::Notches(f64::NEG_INFINITY),
+            ScrollDistance::Notches(f64::NAN),
+        ] {
+            assert_eq!(surface.wheel(distance).program, b"");
+        }
+        assert_eq!(
+            surface.wheel(ScrollDistance::Notches(1.0)).program,
+            b"\x1b[A".repeat(3)
+        );
     }
 
     #[test]
