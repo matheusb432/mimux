@@ -96,7 +96,8 @@ fn report(event: &DeliveryEvent<'_>, install_command: &InstallCommand) {
                     source.root.display()
                 ),
                 InstallSite::Worktree(divergence) => println!(
-                    "{host}: {divergence}; checking {head} out in a temporary worktree beside                      the checkout, {action} `{install_command}`"
+                    "{host}: {divergence}; checking {head} out in a temporary worktree beside \
+                     the checkout, {action} `{install_command}`"
                 ),
             }
         }
