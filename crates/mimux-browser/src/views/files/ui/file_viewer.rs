@@ -800,16 +800,21 @@ fn UnsupportedPreview(location: FileLocation, extent: RwSignal<FileReadExtent>) 
 #[component]
 fn DownloadLink(content: Rc<FileContent>, name: String) -> impl IntoView {
     let i18n = use_i18n();
-    let object_url = ObjectUrl::try_new(content.bytes(), content.content_type()).ok();
-    let href = object_url.as_ref().map(|url| url.as_str().to_owned());
-    on_cleanup(move || drop(object_url));
-    href.map(|href| {
-        view! {
-            <a class="ui-button" data-variant="primary" data-size="compact" href=href download=name>
-                {move || t_string!(i18n, files.download)}
-            </a>
+    let object_url = match ObjectUrl::try_new(content.bytes(), content.content_type()) {
+        Ok(object_url) => object_url,
+        Err(error) => {
+            log_error("creating a download URL failed", error);
+            return invalid_preview_view(i18n.get_locale());
         }
-    })
+    };
+    let href = object_url.as_str().to_owned();
+    on_cleanup(move || drop(object_url));
+    view! {
+        <a class="ui-button" data-variant="primary" data-size="compact" href=href download=name>
+            {move || t_string!(i18n, files.download)}
+        </a>
+    }
+    .into_any()
 }
 
 fn invalid_preview_view(locale: Locale) -> AnyView {
