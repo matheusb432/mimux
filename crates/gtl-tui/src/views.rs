@@ -20,7 +20,6 @@ impl Views {
         self.0.last().copied().unwrap_or(View::Projects)
     }
 
-    #[cfg(test)]
     pub fn contains(&self, view: View) -> bool {
         self.0.contains(&view)
     }

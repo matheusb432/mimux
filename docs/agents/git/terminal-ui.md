@@ -14,6 +14,7 @@ A single comparison still ends the session when its first read fails, unless set
 The diff opens above the Overview, which `quit` returns to; bringing the Overview to the top closes the diff.
 `open_projects`, `open_overview`, and `open_settings` (`P`, `D`, and `,`) move a screen to the top; `quit` closes the top screen and quits from the last one, so toolbars name it Back or Quit.
 One diff is open at a time; opening a diff replaces it and carries over the progress of pushes it started.
+Closing the diff stops its read and releases its page session, which holds one of the server's `SESSION_COUNT_MAX` page readers.
 Projects, Settings, the Overview, and the diff derive geometry, hit targets, and toolbars in `prepare_frame` through `chrome::Page`.
 `crates/gtl-tui/src/help.rs` gives each screen a `?` help that lists only its own actions, navigation first, with its typing and mouse notes.
 

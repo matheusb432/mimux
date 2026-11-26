@@ -252,3 +252,32 @@ fn a_section_finishing_behind_a_loading_diff_waits_for_the_diff_content() {
     );
     assert_eq!(session.apply_and_draw(diff_content()), Pace::AtOnce);
 }
+
+fn pager(session: &Session) -> &crate::pager::Pager {
+    &session.app.diff.as_ref().unwrap().pager
+}
+
+#[tokio::test]
+async fn closing_the_diff_stops_its_read_and_releases_its_comparison() {
+    let (mut session, mut reads) = Session::listing_three_projects();
+    session.apply(section_content(reads.pop().unwrap()));
+    session.open_diff();
+    session.apply(diff_content());
+    session.tasks.snapshot = Some(tokio::spawn(std::future::pending()));
+
+    session.app.views.show(View::Settings);
+    session.tasks.sync(&mut session.app);
+    assert!(
+        session.tasks.snapshot.is_some(),
+        "a diff under Settings stays open"
+    );
+    assert!(pager(&session).has_loaded());
+
+    session.app.show(View::Overview);
+    session.tasks.sync(&mut session.app);
+    assert!(
+        session.tasks.snapshot.is_none(),
+        "the closed diff's read stops"
+    );
+    assert!(!pager(&session).has_loaded(), "its comparison is released");
+}

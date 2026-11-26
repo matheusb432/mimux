@@ -254,11 +254,19 @@ impl Tasks {
         })
     }
 
-    /// Starts the reads the shown screen needs and stops following statuses nobody sees.
+    /// Starts the reads the shown screen needs, stops following statuses nobody sees, and
+    /// releases a closed diff's page session, which holds one of the server's few readers.
     fn sync(&mut self, app: &mut App) {
         self.pushes.offer_waiting(app);
         self.sync_overview_reads(app);
-        if let Some(diff) = &app.diff {
+        if let Some(diff) = &mut app.diff
+            && !app.views.contains(View::Diff)
+        {
+            if let Some(task) = self.snapshot.take() {
+                task.abort();
+            }
+            diff.pager.release();
+        } else if let Some(diff) = &app.diff {
             if self.snapshot.is_none() && diff.pager.needs_context() {
                 self.snapshot = Some(backend::read_snapshot(
                     diff.request.clone(),

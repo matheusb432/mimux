@@ -337,6 +337,21 @@ impl Pager {
         }
     }
 
+    /// Drops the comparison, its page session, and the view of it once the diff closes, keeping
+    /// the preferences and push progress the next diff carries over.
+    pub fn release(&mut self) {
+        if !self.loaded && self.document.pages.is_none() {
+            return;
+        }
+        self.loaded = false;
+        self.document = Document::default();
+        self.layout = Layout::default();
+        self.search = Search::default();
+        self.selection = None;
+        self.pending_motion = None;
+        self.offset = 0;
+    }
+
     /// Shows preferences saved elsewhere, such as in Settings or the Overview's files sort.
     pub fn set_preferences(&mut self, preferences: TuiPreferences) {
         if self.files_sort != preferences.files_sort {
