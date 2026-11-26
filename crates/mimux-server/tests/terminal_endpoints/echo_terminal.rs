@@ -13,7 +13,7 @@ use mimux_wire::terminal::{
 };
 
 use super::{
-    SocketEvent, TestWebTransport, TimeoutAction, collect_terminal_output, common,
+    SocketEvent, TERMINAL_OUTPUT_WAIT_MAX, TestWebTransport, collect_terminal_output, common,
     connect_named_terminal, next_socket_event, open_named_terminal, send_terminal_input, support,
 };
 #[cfg(target_os = "linux")]
@@ -47,31 +47,26 @@ async fn receive_handshake(ws: &mut TestWebTransport) -> Result<TerminalServerFr
     }
 }
 
-async fn append_next_echo_output(
-    ws: &mut TestWebTransport,
-    output: &mut Vec<u8>,
-) -> Result<bool, String> {
-    match next_socket_event(ws, Duration::from_millis(300)).await {
-        SocketEvent::Frame(TerminalServerFrame::Output(data)) => {
-            output.extend_from_slice(data.as_bytes());
-            Ok(true)
-        }
-        SocketEvent::InvalidFrame(error) => Err(format!("output decode failed: {error}")),
-        SocketEvent::Frame(_) => Ok(true),
-        SocketEvent::Closed | SocketEvent::TimedOut => Ok(false),
-    }
-}
-
+/// Collects echo output until it holds an `x`, the socket closes, or `bound` passes.
 async fn collect_echo_output(
     ws: &mut TestWebTransport,
     bound: Duration,
 ) -> Result<Vec<u8>, String> {
     let deadline = tokio::time::Instant::now() + bound;
     let mut output = Vec::new();
-    while tokio::time::Instant::now() < deadline
-        && !output.contains(&b'x')
-        && append_next_echo_output(ws, &mut output).await?
-    {}
+    while !output.contains(&b'x') {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match next_socket_event(ws, remaining).await {
+            SocketEvent::Frame(TerminalServerFrame::Output(data)) => {
+                output.extend_from_slice(data.as_bytes());
+            }
+            SocketEvent::InvalidFrame(error) => {
+                return Err(format!("output decode failed: {error}"));
+            }
+            SocketEvent::Frame(_) => {}
+            SocketEvent::Closed | SocketEvent::TimedOut => break,
+        }
+    }
     Ok(output)
 }
 
@@ -88,13 +83,9 @@ async fn echo_term_bridges_without_resolving_or_touching_tmux() {
 
     send_terminal_input(&mut ws, b"hi\n".to_vec()).await;
 
-    let collected = collect_terminal_output(
-        &mut ws,
-        Duration::from_secs(1),
-        Duration::from_millis(300),
-        TimeoutAction::Stop,
-        |_| false,
-    )
+    let collected = collect_terminal_output(&mut ws, TERMINAL_OUTPUT_WAIT_MAX, |output| {
+        String::from_utf8_lossy(output).contains("hi")
+    })
     .await;
     let output = String::from_utf8_lossy(&collected);
     assert!(
@@ -127,13 +118,9 @@ async fn echo_term_teardown_kills_and_reaps_child() {
     // Confirm the child is serving before measuring teardown.
     send_terminal_input(&mut ws, b"hi\n".to_vec()).await;
 
-    let collected = collect_terminal_output(
-        &mut ws,
-        Duration::from_secs(1),
-        Duration::from_millis(300),
-        TimeoutAction::Stop,
-        |output| String::from_utf8_lossy(output).contains("hi"),
-    )
+    let collected = collect_terminal_output(&mut ws, TERMINAL_OUTPUT_WAIT_MAX, |output| {
+        String::from_utf8_lossy(output).contains("hi")
+    })
     .await;
     assert!(
         String::from_utf8_lossy(&collected).contains("hi"),
@@ -177,13 +164,9 @@ async fn echo_term_teardown_survives_nondraining_client() {
 
     // Establish a working bridge before applying backpressure.
     send_terminal_input(&mut ws, b"hi\n".to_vec()).await;
-    let collected = collect_terminal_output(
-        &mut ws,
-        Duration::from_secs(1),
-        Duration::from_millis(300),
-        TimeoutAction::Stop,
-        |output| output.contains(&b'i'),
-    )
+    let collected = collect_terminal_output(&mut ws, TERMINAL_OUTPUT_WAIT_MAX, |output| {
+        output.contains(&b'i')
+    })
     .await;
     assert!(
         String::from_utf8_lossy(&collected).contains("hi"),
@@ -232,24 +215,16 @@ async fn echo_accepts_input_larger_than_read_buffer() {
     let mut ws = connect_named_terminal(server.port(), mimux_server::ECHO_TERM).await;
     let payload = vec![b'x'; 64 * 1024];
     send_terminal_input(&mut ws, payload.clone()).await;
-    let collected = collect_terminal_output(
-        &mut ws,
-        Duration::from_secs(10),
-        Duration::from_millis(500),
-        TimeoutAction::Continue,
-        |output| output.len() >= payload.len(),
-    )
+    let collected = collect_terminal_output(&mut ws, Duration::from_secs(10), |output| {
+        output.len() >= payload.len()
+    })
     .await;
     assert!(collected.len() >= payload.len());
 
     send_terminal_input(&mut ws, b"done\n".to_vec()).await;
-    let done_output = collect_terminal_output(
-        &mut ws,
-        Duration::from_secs(10),
-        Duration::from_millis(500),
-        TimeoutAction::Continue,
-        |output| output.windows(5).any(|window| window == b"done\n"),
-    )
+    let done_output = collect_terminal_output(&mut ws, Duration::from_secs(10), |output| {
+        output.windows(5).any(|window| window == b"done\n")
+    })
     .await;
     assert!(
         done_output.windows(5).any(|window| window == b"done\n"),

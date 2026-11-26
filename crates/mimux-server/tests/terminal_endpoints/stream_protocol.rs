@@ -13,8 +13,9 @@ use mimux_wire::{
 };
 
 use super::{
-    collect_until_terminal_ready, common, connect_named_terminal, next_server_frame, open_terminal,
-    send_client_frame, send_terminal_input, session_name, support, terminal_open_request,
+    collect_until_output_contains, common, connect_named_terminal, next_server_frame,
+    open_terminal, send_client_frame, send_terminal_input, session_name, support,
+    terminal_open_request,
 };
 
 async fn assert_protocol_reset<S>(ws: &mut S)
@@ -61,7 +62,7 @@ async fn one_listener_serves_terminal_websocket_and_native_grpc() {
 
     let mut ws = connect_named_terminal(server.port(), mimux_server::ECHO_TERM).await;
     send_terminal_input(&mut ws, b"hello ws still upgrades\n".to_vec()).await;
-    let output = collect_until_terminal_ready(&mut ws, "ws still upgrades").await;
+    let output = collect_until_output_contains(&mut ws, &["ws still upgrades"]).await;
     assert!(String::from_utf8_lossy(&output).contains("ws still upgrades"));
 }
 
@@ -80,7 +81,7 @@ async fn foreground_probe_preserves_the_open_terminal_and_echoes_the_nonce() {
         );
     }
     send_terminal_input(&mut ws, b"same terminal after probe\n".to_vec()).await;
-    let output = collect_until_terminal_ready(&mut ws, "same terminal after probe").await;
+    let output = collect_until_output_contains(&mut ws, &["same terminal after probe"]).await;
     assert!(String::from_utf8_lossy(&output).contains("same terminal after probe"));
 }
 
@@ -95,7 +96,7 @@ async fn visibility_changes_keep_the_open_terminal() {
         send_client_frame(&mut ws, &TerminalClientFrame::Visibility(visibility.into())).await;
     }
     send_terminal_input(&mut ws, b"same terminal after hiding\n".to_vec()).await;
-    let output = collect_until_terminal_ready(&mut ws, "same terminal after hiding").await;
+    let output = collect_until_output_contains(&mut ws, &["same terminal after hiding"]).await;
     assert!(String::from_utf8_lossy(&output).contains("same terminal after hiding"));
 }
 

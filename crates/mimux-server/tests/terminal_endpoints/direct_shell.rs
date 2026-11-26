@@ -17,9 +17,9 @@ use mimux_wire::{
 };
 
 use super::{
-    Channel, TestWebTransport, TimeoutAction, collect_terminal_output,
-    collect_until_terminal_ready, common, connect_named_terminal, next_recent_files,
-    next_server_frame, open_named_terminal, send_terminal_input, support,
+    Channel, TestWebTransport, collect_terminal_output, collect_until_output_contains, common,
+    connect_named_terminal, next_recent_files, next_server_frame, open_named_terminal,
+    send_terminal_input, support,
 };
 
 fn assert_terminal_lifecycle(
@@ -37,13 +37,9 @@ fn assert_terminal_lifecycle(
 async fn assert_direct_shell_directory(ws: &mut TestWebTransport, directory: &Path) {
     send_terminal_input(ws, b"pwd\n".to_vec()).await;
     let expected_directory = directory.to_string_lossy().into_owned();
-    let output = collect_terminal_output(
-        ws,
-        Duration::from_secs(3),
-        Duration::from_millis(300),
-        TimeoutAction::Continue,
-        |output| String::from_utf8_lossy(output).contains(&expected_directory),
-    )
+    let output = collect_terminal_output(ws, Duration::from_secs(3), |output| {
+        String::from_utf8_lossy(output).contains(&expected_directory)
+    })
     .await;
     assert!(
         String::from_utf8_lossy(&output).contains(&expected_directory),
@@ -54,13 +50,9 @@ async fn assert_direct_shell_directory(ws: &mut TestWebTransport, directory: &Pa
 async fn assert_direct_shell_reaches_port(ws: &mut TestWebTransport, port: u16) {
     send_terminal_input(ws, b"echo port-${MIMUX_PORT-unset}\n".to_vec()).await;
     let expected = format!("port-{port}");
-    let output = collect_terminal_output(
-        ws,
-        Duration::from_secs(3),
-        Duration::from_millis(300),
-        TimeoutAction::Continue,
-        |output| String::from_utf8_lossy(output).contains(&expected),
-    )
+    let output = collect_terminal_output(ws, Duration::from_secs(3), |output| {
+        String::from_utf8_lossy(output).contains(&expected)
+    })
     .await;
     assert!(
         String::from_utf8_lossy(&output).contains(&expected),
@@ -209,13 +201,9 @@ async fn assert_direct_shell_reconnect_preserves_state(
         b"export MIMUX_RECONNECT_MARKER=preserved; printf 'MIMUX_SET\\n'\n".to_vec(),
     )
     .await;
-    let initialized = collect_terminal_output(
-        &mut ws,
-        Duration::from_secs(3),
-        Duration::from_millis(300),
-        TimeoutAction::Continue,
-        |output| String::from_utf8_lossy(output).contains("MIMUX_SET"),
-    )
+    let initialized = collect_terminal_output(&mut ws, Duration::from_secs(3), |output| {
+        String::from_utf8_lossy(output).contains("MIMUX_SET")
+    })
     .await;
     assert!(String::from_utf8_lossy(&initialized).contains("MIMUX_SET"));
     ws.close().await.unwrap();
@@ -242,13 +230,9 @@ async fn assert_direct_shell_reconnect_preserves_state(
         b"printf 'MIMUX_RECONNECTED=%s\\n' \"$MIMUX_RECONNECT_MARKER\"\n".to_vec(),
     )
     .await;
-    let output = collect_terminal_output(
-        &mut reconnected,
-        Duration::from_secs(3),
-        Duration::from_millis(300),
-        TimeoutAction::Continue,
-        |output| String::from_utf8_lossy(output).contains("MIMUX_RECONNECTED=preserved"),
-    )
+    let output = collect_terminal_output(&mut reconnected, Duration::from_secs(3), |output| {
+        String::from_utf8_lossy(output).contains("MIMUX_RECONNECTED=preserved")
+    })
     .await;
     assert!(
         String::from_utf8_lossy(&output).contains("MIMUX_RECONNECTED=preserved"),
@@ -296,13 +280,9 @@ async fn lan_switches_preserve_direct_shell_process_and_state() {
     let server = spawn_direct_shell_server(cwd.path(), &project, tmux_stub.path()).await;
     let mut socket = connect_named_terminal(server.port(), "work").await;
     send_terminal_input(&mut socket, b"export MIMUX_LAN_MARKER=preserved; sleep 120 & printf 'MIMUX_LAN_STATE=%s,%s,%s\\n' \"$$\" \"$!\" \"$PWD\"\n".to_vec()).await;
-    let initial = collect_terminal_output(
-        &mut socket,
-        Duration::from_secs(3),
-        Duration::from_millis(300),
-        TimeoutAction::Continue,
-        |output| direct_shell_state(output, &project).is_some(),
-    )
+    let initial = collect_terminal_output(&mut socket, Duration::from_secs(3), |output| {
+        direct_shell_state(output, &project).is_some()
+    })
     .await;
     let marker = direct_shell_state(&initial, &project).unwrap();
     let mut controls = ConnectionServiceClient::new(server.channel.clone());
@@ -330,13 +310,9 @@ async fn lan_switches_preserve_direct_shell_process_and_state() {
     )
     .await;
     let expected = format!("MIMUX_LAN_CHECK={marker},preserved");
-    let checked = collect_terminal_output(
-        &mut lan,
-        Duration::from_secs(3),
-        Duration::from_millis(300),
-        TimeoutAction::Continue,
-        |output| String::from_utf8_lossy(output).contains(&expected),
-    )
+    let checked = collect_terminal_output(&mut lan, Duration::from_secs(3), |output| {
+        String::from_utf8_lossy(output).contains(&expected)
+    })
     .await;
     assert!(String::from_utf8_lossy(&checked).contains(&expected));
     controls
@@ -350,13 +326,9 @@ async fn lan_switches_preserve_direct_shell_process_and_state() {
             .to_vec(),
     )
     .await;
-    let checked = collect_terminal_output(
-        &mut reconnected,
-        Duration::from_secs(3),
-        Duration::from_millis(300),
-        TimeoutAction::Continue,
-        |output| String::from_utf8_lossy(output).contains(&expected),
-    )
+    let checked = collect_terminal_output(&mut reconnected, Duration::from_secs(3), |output| {
+        String::from_utf8_lossy(output).contains(&expected)
+    })
     .await;
     assert!(String::from_utf8_lossy(&checked).contains(&expected));
 }
@@ -440,7 +412,11 @@ async fn deleting_a_direct_shell_ends_its_attachment_and_preserves_other_session
         b"printf '__SESSION_%s__\\n' BUSY; sleep 60\n".to_vec(),
     )
     .await;
-    collect_until_terminal_ready(&mut first, "__SESSION_BUSY__").await;
+    let busy = collect_until_output_contains(&mut first, &["__SESSION_BUSY__"]).await;
+    assert!(
+        String::from_utf8_lossy(&busy).contains("__SESSION_BUSY__"),
+        "the first shell never ran its command: {busy:?}"
+    );
     let mut client = TerminalSessionServiceClient::new(server.channel.clone());
     for name in ["", " work-1", "work-1 ", "work.1", "work:1"] {
         let invalid = client

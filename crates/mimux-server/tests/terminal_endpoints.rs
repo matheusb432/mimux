@@ -34,6 +34,9 @@ mod tool_sessions;
 mod withheld_output;
 use crate::support;
 
+/// How long a test waits for terminal output it expects; collection ends as soon as it arrives.
+const TERMINAL_OUTPUT_WAIT_MAX: Duration = Duration::from_secs(10);
+
 mod common {
     use super::*;
 
@@ -230,12 +233,6 @@ enum SocketEvent {
     TimedOut,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum TimeoutAction {
-    Continue,
-    Stop,
-}
-
 #[must_use]
 fn decode_socket_event(encoded: bytes::Bytes) -> SocketEvent {
     match decode_terminal_server_frame(encoded) {
@@ -255,59 +252,35 @@ where
     }
 }
 
-async fn append_next_output<S>(
-    ws: &mut S,
-    output: &mut Vec<u8>,
-    wait: Duration,
-    timeout_action: TimeoutAction,
-) -> bool
-where
-    S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
-{
-    match next_socket_event(ws, wait).await {
-        SocketEvent::Frame(TerminalServerFrame::Output(data)) => {
-            output.extend_from_slice(data.as_bytes());
-            true
-        }
-        SocketEvent::Frame(_) | SocketEvent::InvalidFrame(_) => true,
-        SocketEvent::Closed => false,
-        SocketEvent::TimedOut => timeout_action == TimeoutAction::Continue,
-    }
-}
-
-async fn collect_terminal_output<S, F>(
-    ws: &mut S,
-    bound: Duration,
-    wait: Duration,
-    timeout_action: TimeoutAction,
-    complete: F,
-) -> Vec<u8>
+/// Collects terminal output until `complete` accepts it, the socket closes, or `bound` passes.
+async fn collect_terminal_output<S, F>(ws: &mut S, bound: Duration, complete: F) -> Vec<u8>
 where
     S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
     F: Fn(&[u8]) -> bool,
 {
     let deadline = tokio::time::Instant::now() + bound;
     let mut output = Vec::new();
-    while tokio::time::Instant::now() < deadline
-        && !complete(&output)
-        && append_next_output(ws, &mut output, wait, timeout_action).await
-    {}
+    while !complete(&output) {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match next_socket_event(ws, remaining).await {
+            SocketEvent::Frame(TerminalServerFrame::Output(data)) => {
+                output.extend_from_slice(data.as_bytes());
+            }
+            SocketEvent::Frame(_) | SocketEvent::InvalidFrame(_) => {}
+            SocketEvent::Closed | SocketEvent::TimedOut => break,
+        }
+    }
     output
 }
 
-async fn collect_until_terminal_ready<S>(ws: &mut S, ready: &str) -> Vec<u8>
+/// Collects terminal output until it holds every one of `expected`.
+async fn collect_until_output_contains<S>(ws: &mut S, expected: &[&str]) -> Vec<u8>
 where
     S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
 {
-    collect_terminal_output(
-        ws,
-        Duration::from_millis(1500),
-        Duration::from_millis(300),
-        TimeoutAction::Stop,
-        |output| {
-            let output = String::from_utf8_lossy(output);
-            output.contains("hello") && output.contains(ready)
-        },
-    )
+    collect_terminal_output(ws, TERMINAL_OUTPUT_WAIT_MAX, |output| {
+        let output = String::from_utf8_lossy(output);
+        expected.iter().all(|text| output.contains(text))
+    })
     .await
 }

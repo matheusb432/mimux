@@ -7,8 +7,8 @@ use mimux_models::{RecentFilePath, RecentFiles};
 use mimux_wire::pb::project_service_client::ProjectServiceClient;
 
 use super::{
-    TimeoutAction, collect_terminal_output, common, connect_named_terminal, next_recent_files,
-    next_server_frame, send_terminal_input, support,
+    collect_terminal_output, common, connect_named_terminal, next_recent_files, next_server_frame,
+    send_terminal_input, support,
 };
 
 #[tokio::test]
@@ -211,13 +211,9 @@ async fn project_quick_read_policy_updates_live_streams_shared_by_two_profiles()
         }
     }
     send_terminal_input(&mut first, b"typing-while-disabled\n".to_vec()).await;
-    let echoed = collect_terminal_output(
-        &mut first,
-        Duration::from_secs(3),
-        Duration::from_millis(100),
-        TimeoutAction::Continue,
-        |bytes| String::from_utf8_lossy(bytes).contains("typing-while-disabled"),
-    )
+    let echoed = collect_terminal_output(&mut first, Duration::from_secs(3), |bytes| {
+        String::from_utf8_lossy(bytes).contains("typing-while-disabled")
+    })
     .await;
     assert!(String::from_utf8_lossy(&echoed).contains("typing-while-disabled"));
     let mut reconnected = connect_named_terminal(server.port(), "itest").await;
@@ -282,14 +278,7 @@ esac
         [tmp.path().join("seed.md").to_string_lossy()]
     );
     // Keep consuming the live log for several detection batches after the sole seed output.
-    collect_terminal_output(
-        &mut ws,
-        Duration::from_secs(5),
-        Duration::from_millis(200),
-        TimeoutAction::Continue,
-        |_| false,
-    )
-    .await;
+    collect_terminal_output(&mut ws, Duration::from_secs(5), |_| false).await;
     let calls = std::fs::read_to_string(&queries).unwrap().lines().count();
     assert_eq!(
         calls, 1,

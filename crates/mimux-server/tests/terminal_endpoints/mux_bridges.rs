@@ -7,10 +7,14 @@ use futures_util::{SinkExt, StreamExt};
 use mimux_wire::terminal::{TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame};
 
 use super::{
-    SocketEvent, TestWebTransport, TimeoutAction, collect_terminal_output,
-    collect_until_terminal_ready, common, connect_named_terminal, next_server_frame,
+    SocketEvent, TERMINAL_OUTPUT_WAIT_MAX, TestWebTransport, collect_terminal_output,
+    collect_until_output_contains, common, connect_named_terminal, next_server_frame,
     next_socket_event, open_named_terminal, send_terminal_input, session_name, support,
 };
+
+/// The createless attach the stub tmux echoes for the named live session `itest`.
+const ATTACH_ARGUMENTS: &str =
+    "-N -u -T sync set-option -w -t =itest: window-size smallest ; attach-session -t =itest";
 
 #[derive(Default)]
 struct TerminalExitObservation {
@@ -21,8 +25,9 @@ struct TerminalExitObservation {
 async fn record_next_exit(
     ws: &mut TestWebTransport,
     observation: &mut TerminalExitObservation,
+    wait: Duration,
 ) -> bool {
-    match next_socket_event(ws, Duration::from_millis(500)).await {
+    match next_socket_event(ws, wait).await {
         SocketEvent::Frame(TerminalServerFrame::Ended) => {
             observation.ended = true;
             true
@@ -31,14 +36,21 @@ async fn record_next_exit(
             observation.closed = true;
             false
         }
-        SocketEvent::Frame(_) | SocketEvent::InvalidFrame(_) | SocketEvent::TimedOut => true,
+        SocketEvent::Frame(_) | SocketEvent::InvalidFrame(_) => true,
+        SocketEvent::TimedOut => false,
     }
 }
 
 async fn observe_terminal_exit(ws: &mut TestWebTransport) -> TerminalExitObservation {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let deadline = tokio::time::Instant::now() + TERMINAL_OUTPUT_WAIT_MAX;
     let mut observation = TerminalExitObservation::default();
-    while tokio::time::Instant::now() < deadline && record_next_exit(ws, &mut observation).await {}
+    while record_next_exit(
+        ws,
+        &mut observation,
+        deadline.saturating_duration_since(tokio::time::Instant::now()),
+    )
+    .await
+    {}
     observation
 }
 
@@ -61,7 +73,7 @@ async fn tmux_named_session_bridges_the_real_server_boundary() {
     );
 
     send_terminal_input(&mut ws, b"hello\n".to_vec()).await;
-    let output = collect_until_terminal_ready(&mut ws, "TMUX_EXISTING_READY").await;
+    let output = collect_until_output_contains(&mut ws, &["hello", "TMUX_EXISTING_READY"]).await;
 
     assert!(
         String::from_utf8_lossy(&output).contains("hello"),
@@ -105,13 +117,10 @@ async fn term_attach_bridges_bytes_through_stub_tmux() {
     // Newline flushes `cat`; PTY echo can duplicate the token.
     send_terminal_input(&mut ws, b"hello\n".to_vec()).await;
 
-    let collected = collect_terminal_output(
-        &mut ws,
-        Duration::from_millis(1500),
-        Duration::from_millis(300),
-        TimeoutAction::Stop,
-        |_| false,
-    )
+    let collected = collect_terminal_output(&mut ws, TERMINAL_OUTPUT_WAIT_MAX, |output| {
+        let output = String::from_utf8_lossy(output);
+        output.contains(ATTACH_ARGUMENTS) && output.contains("hello")
+    })
     .await;
 
     let output = String::from_utf8_lossy(&collected);
@@ -119,9 +128,7 @@ async fn term_attach_bridges_bytes_through_stub_tmux() {
     // A named live session must use a non-starting attach command instead of the picker bridge's
     // attach-or-create command.
     assert!(
-        output.contains(
-            "-N -u -T sync set-option -w -t =itest: window-size smallest ; attach-session -t =itest"
-        ) && !output.contains("new-session -A -s itest"),
+        output.contains(ATTACH_ARGUMENTS) && !output.contains("new-session -A -s itest"),
         "expected createless tmux args marker in output (proves resolved session_name attach), got: {output:?}"
     );
     assert!(

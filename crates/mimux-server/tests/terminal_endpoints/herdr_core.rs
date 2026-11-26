@@ -18,7 +18,7 @@ use mimux_wire::{
 };
 
 use super::{
-    SocketEvent, TestWebTransport, TimeoutAction, collect_terminal_output, connect_named_terminal,
+    SocketEvent, TestWebTransport, collect_terminal_output, connect_named_terminal,
     next_server_frame, next_socket_event, open_named_terminal, send_client_frame,
     send_terminal_input, support,
 };
@@ -137,13 +137,9 @@ async fn session_names(
 }
 
 pub(super) async fn output_until(ws: &mut TestWebTransport, expected: &str) -> String {
-    let output = collect_terminal_output(
-        ws,
-        Duration::from_secs(10),
-        Duration::from_millis(500),
-        TimeoutAction::Continue,
-        |output| String::from_utf8_lossy(output).contains(expected),
-    )
+    let output = collect_terminal_output(ws, Duration::from_secs(10), |output| {
+        String::from_utf8_lossy(output).contains(expected)
+    })
     .await;
     let output = String::from_utf8_lossy(&output).into_owned();
     assert!(
