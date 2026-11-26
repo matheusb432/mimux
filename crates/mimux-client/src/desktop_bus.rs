@@ -3,7 +3,10 @@
 //! tells clients to ask again. [The wire contract](mimux_wire::ghostty::desktop_bus) owns the
 //! endpoint and its bounds.
 
-use std::time::Duration;
+use std::{
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 
 use mimux_models::connections::ConfiguredServerPort;
 use mimux_wire::ghostty::{
@@ -16,6 +19,16 @@ use mimux_wire::ghostty::{
 const EXECUTE_TIMEOUT: Duration = Duration::from_secs(REPLY_TIMEOUT.as_secs() + 5);
 /// Bounds asking the bus whether a window owns its name, which the bus answers itself.
 const NAME_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The session bus connection this process's `Execute` calls share, so a client that sends a
+/// request per keystroke authenticates to the bus once. A connection serves only the runtime
+/// whose tasks read its socket, and a call that fails on the connection itself replaces it.
+static EXECUTE_BUS: Mutex<Option<ExecuteBus>> = Mutex::new(None);
+
+struct ExecuteBus {
+    runtime: tokio::runtime::Id,
+    connection: zbus::Connection,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopRequestError {
@@ -71,8 +84,39 @@ pub async fn is_running(port: ConfiguredServerPort) -> zbus::Result<bool> {
 
 /// Calls the window's `Execute` method with a JSON action and returns its JSON answer.
 async fn call_execute(port: ConfiguredServerPort, request: String) -> zbus::Result<String> {
-    let bus = session_bus(EXECUTE_TIMEOUT).await?;
-    proxy(&bus, port).await?.call("Execute", &(request,)).await
+    let bus = execute_bus().await?;
+    let answer = proxy(&bus, port).await?.call("Execute", &(request,)).await;
+    if let Err(error) = &answer
+        && !is_answer(error)
+    {
+        EXECUTE_BUS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+    answer
+}
+
+/// The shared `Execute` connection for the current runtime, connecting when it has none.
+async fn execute_bus() -> zbus::Result<zbus::Connection> {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return session_bus(EXECUTE_TIMEOUT).await;
+    };
+    let runtime = handle.id();
+    if let Some(shared) = EXECUTE_BUS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .filter(|shared| shared.runtime == runtime)
+    {
+        return Ok(shared.connection.clone());
+    }
+    let connection = session_bus(EXECUTE_TIMEOUT).await?;
+    *EXECUTE_BUS.lock().unwrap_or_else(PoisonError::into_inner) = Some(ExecuteBus {
+        runtime,
+        connection: connection.clone(),
+    });
+    Ok(connection)
 }
 
 /// A session bus connection whose method calls fail once `method_timeout` passes unanswered.
@@ -81,6 +125,12 @@ async fn session_bus(method_timeout: Duration) -> zbus::Result<zbus::Connection>
         .method_timeout(method_timeout)
         .build()
         .await
+}
+
+/// Whether the bus or the window answered the call with an error, which leaves the connection
+/// usable.
+fn is_answer(error: &zbus::Error) -> bool {
+    matches!(error, zbus::Error::MethodError(..) | zbus::Error::FDO(_))
 }
 
 fn is_timeout(error: &zbus::Error) -> bool {
