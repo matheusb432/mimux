@@ -13,7 +13,10 @@ use std::{
 pub use changes::TerminalSessionActivitiesChanges;
 use thiserror::Error;
 
-use crate::{GatewayMachine, HostSession, RemoteHost, SessionName, text::printable_text};
+use crate::{
+    GatewayMachine, HostSession, RemoteHost, SessionName,
+    text::{bounded_text, printable_text},
+};
 
 /// Bounds this machine's sessions in one scan or snapshot.
 pub const TERMINAL_ACTIVITY_SESSIONS_MAX: usize = 1024;
@@ -155,7 +158,9 @@ impl fmt::Display for TerminalActivitySession {
 pub enum TerminalActivitySessionNameError {
     #[error(transparent)]
     Invalid(#[from] crate::SessionNameError),
-    #[error("terminal activity session name exceeds 256 bytes")]
+    #[error(
+        "terminal activity session name exceeds {TERMINAL_ACTIVITY_SESSION_NAME_BYTES_MAX} bytes"
+    )]
     TooLong,
 }
 
@@ -333,52 +338,13 @@ impl FromIterator<(TerminalPaneId, TerminalForeground)> for TerminalPaneForegrou
     }
 }
 
-/// A title a terminal program set, reduced to bounded, printable text.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct TerminalTitle(String);
-
-impl TerminalTitle {
-    /// Accepts only text that [`Self::from_text`] would keep unchanged.
-    pub fn try_new(value: String) -> Result<Self, TerminalTitleError> {
-        let mut space_previous = false;
-        if value.is_empty()
-            || value.starts_with(' ')
-            || value.ends_with(' ')
-            || value.chars().enumerate().any(|(index, character)| {
-                let invalid = index >= TERMINAL_TITLE_CHARS_MAX
-                    || character.is_control()
-                    || (character.is_whitespace() && (character != ' ' || space_previous));
-                space_previous = character == ' ';
-                invalid
-            })
-        {
-            return Err(TerminalTitleError);
-        }
-        Ok(Self(value))
-    }
-
-    /// Returns `None` when the text has nothing printable.
-    #[must_use]
-    pub fn from_text(raw: &str) -> Option<Self> {
-        printable_text(raw, TERMINAL_TITLE_CHARS_MAX).map(Self)
-    }
-}
-
-impl AsRef<str> for TerminalTitle {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for TerminalTitle {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
-#[error("terminal title is empty, unprintable, or too long")]
-pub struct TerminalTitleError;
+bounded_text!(
+    /// A title a terminal program set, reduced to bounded, printable text.
+    TerminalTitle,
+    TerminalTitleError,
+    TERMINAL_TITLE_CHARS_MAX,
+    "terminal title is empty, unprintable, or too long"
+);
 
 /// One pane found by a multiplexer scan. Only the pane a session displays carries its title and
 /// the tool in its foreground.

@@ -516,11 +516,11 @@ pub enum TerminalControlsError {
     Widget,
     #[error("unknown terminal control opacity behavior")]
     OpacityBehavior,
-    #[error("control dimensions must be finite and between 1 and 16384 pixels")]
+    #[error("control dimensions must be finite and between 1 and {DIMENSION_MAX} pixels")]
     Dimensions,
-    #[error("control coordinates must be finite and between 0 and 16384 pixels")]
+    #[error("control coordinates must be finite and between 0 and {DIMENSION_MAX} pixels")]
     Position,
-    #[error("a keyboard variant allows at most 12 controls")]
+    #[error("a keyboard variant allows at most {TERMINAL_CONTROLS_MAX} controls")]
     Limit,
     #[error("a keyboard variant cannot contain duplicate controls")]
     Duplicate,

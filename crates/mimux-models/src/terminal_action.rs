@@ -12,6 +12,8 @@ use crate::{
 };
 
 pub const TERMINAL_ACTIONS_MAX: usize = 256;
+const TERMINAL_ACTION_LABEL_BYTES_MAX: usize = 64;
+const TERMINAL_ACTION_TEXT_BYTES_MAX: usize = 512;
 
 #[nutype(
     validate(greater = 0),
@@ -29,7 +31,7 @@ impl TerminalActionLabel {
         if value.is_empty() {
             return Err(TerminalActionLabelError::Empty);
         }
-        if value.len() > 64 {
+        if value.len() > TERMINAL_ACTION_LABEL_BYTES_MAX {
             return Err(TerminalActionLabelError::TooLong);
         }
         if value.chars().any(char::is_control) {
@@ -56,7 +58,7 @@ impl std::fmt::Display for TerminalActionLabel {
 pub enum TerminalActionLabelError {
     #[error("text is empty")]
     Empty,
-    #[error("text exceeds 64 bytes")]
+    #[error("text exceeds {TERMINAL_ACTION_LABEL_BYTES_MAX} bytes")]
     TooLong,
     #[error("text contains control characters")]
     ControlCharacter,
@@ -104,7 +106,7 @@ impl TerminalActionText {
         if value.is_empty() {
             return Err(TerminalActionTextError::Empty);
         }
-        if value.len() > 512 {
+        if value.len() > TERMINAL_ACTION_TEXT_BYTES_MAX {
             return Err(TerminalActionTextError::TooLong);
         }
         if value.chars().any(char::is_control) {
@@ -131,7 +133,7 @@ impl std::fmt::Display for TerminalActionText {
 pub enum TerminalActionTextError {
     #[error("text is empty")]
     Empty,
-    #[error("text exceeds 512 bytes")]
+    #[error("text exceeds {TERMINAL_ACTION_TEXT_BYTES_MAX} bytes")]
     TooLong,
     #[error("text contains control characters")]
     ControlCharacter,
@@ -805,34 +807,12 @@ impl FromStr for TerminalBuiltInAction {
     type Err = TerminalBuiltInActionError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "escape" => Ok(Self::Escape),
-            "tab" => Ok(Self::Tab),
-            "control" => Ok(Self::Control),
-            "alt" => Ok(Self::Alt),
-            "interrupt" => Ok(Self::Interrupt),
-            "backspace" => Ok(Self::Backspace),
-            "left" => Ok(Self::Left),
-            "up" => Ok(Self::Up),
-            "down" => Ok(Self::Down),
-            "right" => Ok(Self::Right),
-            "home" => Ok(Self::Home),
-            "end" => Ok(Self::End),
-            "open_terminal_picker" => Ok(Self::OpenTerminalPicker),
-            "paste_clipboard" => Ok(Self::PasteClipboard),
-            "begin_selection" => Ok(Self::BeginSelection),
-            "open_settings" => Ok(Self::OpenSettings),
-            "cycle_theme" => Ok(Self::CycleTheme),
-            "previous_session" => Ok(Self::PreviousSession),
-            "next_session" => Ok(Self::NextSession),
-            "quick_upload" => Ok(Self::QuickUpload),
-            "toggle_tasks" => Ok(Self::ToggleTasks),
-            "toggle_pwf" => Ok(Self::TogglePwf),
-            "toggle_gtl" => Ok(Self::ToggleGtl),
-            _ => Err(TerminalBuiltInActionError {
+        Self::ALL
+            .into_iter()
+            .find(|action| action.as_str() == value)
+            .ok_or_else(|| TerminalBuiltInActionError {
                 value: value.to_string(),
-            }),
-        }
+            })
     }
 }
 

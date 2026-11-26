@@ -121,6 +121,8 @@ mod tests {
     fn sanitizes_unsafe_chars() {
         let n = SessionName::normalize("my session.x:y".to_string()).unwrap();
         assert_eq!(n.as_ref(), "my_session_x_y");
+        let wide = SessionName::normalize(" café ☕ ".to_string()).unwrap();
+        assert_eq!(wide.as_ref(), "caf___");
     }
 
     #[test]
