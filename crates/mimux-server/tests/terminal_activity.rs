@@ -45,11 +45,11 @@ root=$(dirname "$0")
 if [ "$3" = '-C' ]; then
   [ "$4" = 'attach-session' ] && [ "$5" = '-f' ] && [ "$7" = '-t' ] || exit 64
   name=${8#=}
+  : > "$root/output-$name"
   printf '%s\n' "$name" >> "$root/observers"
-  touch "$root/output-$name"
   read -r command
   printf 'mimux-output-observer-ready\n%%end 1 1 0\n'
-  exec tail -n 0 -f "$root/output-$name"
+  exec tail -c +1 -f "$root/output-$name"
 fi
 [ "$1" = '-N' ] && [ "$2" = '-u' ] && [ "$3" = 'list-panes' ] && [ "$4" = '-a' ] && [ "$5" = '-F' ] || exit 64
 printf 'scan\n' >> "$root/scans"
@@ -223,8 +223,6 @@ async fn wait_for_observer_starts(directory: &Path, name: &str, starts: usize) {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // The fixture starts following its output file just after it records the observer.
-    tokio::time::sleep(Duration::from_millis(500)).await;
 }
 
 fn scan_count(directory: &Path) -> usize {
