@@ -65,11 +65,13 @@ impl ProfileProjectsEditorState {
     }
 
     pub(crate) fn dirty(self) -> bool {
-        self.draft.get() != self.saved.get()
+        self.draft
+            .with(|draft| self.saved.with(|saved| draft != saved))
     }
 
     fn dirty_untracked(self) -> bool {
-        self.draft.get_untracked() != self.saved.get_untracked()
+        self.draft
+            .with_untracked(|draft| self.saved.with_untracked(|saved| draft != saved))
     }
 
     pub(super) fn project_ids(self) -> Vec<ProjectId> {
