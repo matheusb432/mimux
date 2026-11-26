@@ -1,8 +1,8 @@
 use leptos::prelude::*;
-use leptos_i18n::{Locale as _, t_string};
+use leptos_i18n::{Locale as _, t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::{
-    APPLICATION_LANGUAGE_OPTIONS, ApplicationLanguageContext, ApplicationLanguageSelection,
+    APPLICATION_LANGUAGE_OPTIONS, ApplicationLanguageContext, ApplicationLanguageSelection, Locale,
     use_i18n,
 };
 use mimux_models::{
@@ -15,6 +15,7 @@ use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
         error::{log_error, log_warning},
+        grpc::RequestError,
         theme::{
             application_theme_context::ThemeContext,
             application_theme_palette::{ApplicationThemeId, BUILTINS},
@@ -275,37 +276,69 @@ fn NetworkSavingSetting() -> impl IntoView {
     }
 }
 
-#[component]
-fn AutostartSetting(state: SystemSettingsContext) -> impl IntoView {
+/// What a computer setting's save says when it settles.
+#[derive(Clone, Copy)]
+struct SaveToasts<T> {
+    log_context: &'static str,
+    saved: fn(Locale, T) -> String,
+    failed: fn(Locale) -> String,
+}
+
+/// Saves a computer setting and toasts its outcome once, in the language shown when the save
+/// settles, then refreshes the settings shown, which the settings stream already does while open.
+fn save_computer_setting<T, Saved>(
+    state: SystemSettingsContext,
+    save: impl Fn(MimuxClient, T) -> Saved + 'static,
+    toasts_text: SaveToasts<T>,
+) -> Action<T, ()>
+where
+    T: Copy + 'static,
+    Saved: Future<Output = Result<(), RequestError>> + 'static,
+{
     let i18n = use_i18n();
     let grpc_client = expect_context::<MimuxClient>();
     let toasts = expect_context::<ToastContext>();
-    let save = Action::new_local(move |enabled: &bool| {
-        let grpc_client = grpc_client.clone();
-        let enabled = *enabled;
-        async move { set_autostart(&grpc_client, enabled).await.map(|()| enabled) }
-    });
-    Effect::new(move |_| {
-        let Some(result) = save.value().get() else {
-            return;
-        };
-        match result {
-            Ok(enabled) => {
-                state.refresh();
-                let message = if enabled {
-                    t_string!(i18n, system_settings.autostart_enabled_saved)
-                } else {
-                    t_string!(i18n, system_settings.autostart_disabled_saved)
-                };
-                toasts.success(message);
+    Action::new_local(move |value: &T| {
+        let saved = save(grpc_client.clone(), *value);
+        let value = *value;
+        let SaveToasts {
+            log_context,
+            saved: saved_text,
+            failed,
+        } = toasts_text;
+        async move {
+            let result = saved.await;
+            let locale = i18n.get_locale_untracked();
+            match result {
+                Ok(()) => toasts.success(saved_text(locale, value)),
+                Err(error) => {
+                    log_error(log_context, error);
+                    toasts.error(failed(locale));
+                }
             }
-            Err(error) => {
-                log_error("saving autostart", error);
-                toasts.error(t_string!(i18n, system_settings.autostart_save_failed));
-                state.refresh();
-            }
+            state.refresh();
         }
-    });
+    })
+}
+
+#[component]
+fn AutostartSetting(state: SystemSettingsContext) -> impl IntoView {
+    let i18n = use_i18n();
+    let save = save_computer_setting(
+        state,
+        |client, enabled| async move { set_autostart(&client, enabled).await },
+        SaveToasts {
+            log_context: "saving autostart",
+            saved: |locale, enabled| {
+                if enabled {
+                    td_string!(locale, system_settings.autostart_enabled_saved).to_owned()
+                } else {
+                    td_string!(locale, system_settings.autostart_disabled_saved).to_owned()
+                }
+            },
+            failed: |locale| td_string!(locale, system_settings.autostart_save_failed).to_owned(),
+        },
+    );
     let options = Memo::new(move |_| {
         vec![
             SelectOption::new(
@@ -376,29 +409,17 @@ fn AutostartSetting(state: SystemSettingsContext) -> impl IntoView {
 #[component]
 fn FileIconThemeSetting(state: SystemSettingsContext) -> impl IntoView {
     let i18n = use_i18n();
-    let grpc_client = expect_context::<MimuxClient>();
-    let toasts = expect_context::<ToastContext>();
-    let save = Action::new_local(move |theme: &FileIconTheme| {
-        let grpc_client = grpc_client.clone();
-        let theme = *theme;
-        async move { set_file_icon_theme(&grpc_client, theme).await }
-    });
-    Effect::new(move |_| {
-        let Some(result) = save.value().get() else {
-            return;
-        };
-        match result {
-            Ok(_) => {
-                state.refresh();
-                toasts.success(t_string!(i18n, system_settings.file_icon_theme_saved));
-            }
-            Err(error) => {
-                log_error("saving file icon theme", error);
-                toasts.error(t_string!(i18n, system_settings.file_icon_theme_save_failed));
-                state.refresh();
-            }
-        }
-    });
+    let save = save_computer_setting(
+        state,
+        |client, theme| async move { set_file_icon_theme(&client, theme).await.map(drop) },
+        SaveToasts {
+            log_context: "saving file icon theme",
+            saved: |locale, _| td_string!(locale, system_settings.file_icon_theme_saved).to_owned(),
+            failed: |locale| {
+                td_string!(locale, system_settings.file_icon_theme_save_failed).to_owned()
+            },
+        },
+    );
     let options = Memo::new(move |_| {
         vec![
             SelectOption::new(
@@ -469,32 +490,19 @@ fn FileIconThemeSetting(state: SystemSettingsContext) -> impl IntoView {
 #[component]
 fn TerminalTabTitleModeSetting(state: SystemSettingsContext) -> impl IntoView {
     let i18n = use_i18n();
-    let grpc_client = expect_context::<MimuxClient>();
-    let toasts = expect_context::<ToastContext>();
-    let save = Action::new_local(move |mode: &TerminalTabTitleMode| {
-        let grpc_client = grpc_client.clone();
-        let mode = *mode;
-        async move { set_terminal_tab_title_mode(&grpc_client, mode).await }
-    });
-    Effect::new(move |_| {
-        let Some(result) = save.value().get() else {
-            return;
-        };
-        match result {
-            Ok(_) => {
-                state.refresh();
-                toasts.success(t_string!(i18n, system_settings.terminal_tab_title_saved));
-            }
-            Err(error) => {
-                log_error("saving terminal tab title mode", error);
-                toasts.error(t_string!(
-                    i18n,
-                    system_settings.terminal_tab_title_save_failed
-                ));
-                state.refresh();
-            }
-        }
-    });
+    let save = save_computer_setting(
+        state,
+        |client, mode| async move { set_terminal_tab_title_mode(&client, mode).await.map(drop) },
+        SaveToasts {
+            log_context: "saving terminal tab title mode",
+            saved: |locale, _| {
+                td_string!(locale, system_settings.terminal_tab_title_saved).to_owned()
+            },
+            failed: |locale| {
+                td_string!(locale, system_settings.terminal_tab_title_save_failed).to_owned()
+            },
+        },
+    );
     let options = Memo::new(move |_| {
         TerminalTabTitleMode::ALL
             .map(|mode| {
@@ -556,29 +564,21 @@ fn TerminalTabTitleModeSetting(state: SystemSettingsContext) -> impl IntoView {
 #[component]
 fn TerminalShellLifecycleSetting(state: SystemSettingsContext) -> impl IntoView {
     let i18n = use_i18n();
-    let grpc_client = expect_context::<MimuxClient>();
-    let toasts = expect_context::<ToastContext>();
-    let save = Action::new_local(move |lifecycle: &TerminalShellLifecycle| {
-        let grpc_client = grpc_client.clone();
-        let lifecycle = *lifecycle;
-        async move { set_terminal_shell_lifecycle(&grpc_client, lifecycle).await }
-    });
-    Effect::new(move |_| {
-        let Some(result) = save.value().get() else {
-            return;
-        };
-        match result {
-            Ok(_) => {
-                state.refresh();
-                toasts.success(t_string!(i18n, system_settings.shell_lifecycle_saved));
-            }
-            Err(error) => {
-                log_error("saving terminal shell lifecycle", error);
-                toasts.error(t_string!(i18n, system_settings.shell_lifecycle_save_failed));
-                state.refresh();
-            }
-        }
-    });
+    let save = save_computer_setting(
+        state,
+        |client, lifecycle| async move {
+            set_terminal_shell_lifecycle(&client, lifecycle)
+                .await
+                .map(drop)
+        },
+        SaveToasts {
+            log_context: "saving terminal shell lifecycle",
+            saved: |locale, _| td_string!(locale, system_settings.shell_lifecycle_saved).to_owned(),
+            failed: |locale| {
+                td_string!(locale, system_settings.shell_lifecycle_save_failed).to_owned()
+            },
+        },
+    );
     let options = Memo::new(move |_| {
         TerminalShellLifecycle::ALL
             .map(|lifecycle| {
@@ -675,43 +675,39 @@ fn PushDeviceSetting() -> impl IntoView {
     let grpc_client = expect_context::<MimuxClient>();
     let toasts = expect_context::<ToastContext>();
     let state = LocalResource::new(push_device::current_state);
+    // The outcome is said once, when the change settles, in the language shown then.
     let change = Action::new_local(move |enabled: &bool| {
         let grpc_client = grpc_client.clone();
         let enabled = *enabled;
         async move {
-            if enabled {
+            let result = if enabled {
                 push_device::enable(&grpc_client).await
             } else {
                 push_device::disable(&grpc_client).await
+            };
+            let locale = i18n.get_locale_untracked();
+            match result {
+                Ok(()) if enabled => toasts.success(td_string!(
+                    locale,
+                    system_settings.push_device_enabled_saved
+                )),
+                Ok(()) => toasts.success(td_string!(
+                    locale,
+                    system_settings.push_device_disabled_saved
+                )),
+                Err(PushDeviceError::PermissionDenied) => {
+                    toasts.warning(td_string!(locale, system_settings.push_device_denied));
+                }
+                Err(PushDeviceError::Unsupported) => {
+                    toasts.warning(td_string!(locale, system_settings.push_device_unsupported));
+                }
+                Err(error) => {
+                    log_error("changing device push notifications", error);
+                    toasts.error(td_string!(locale, system_settings.push_device_save_failed));
+                }
             }
-            .map(|()| enabled)
+            state.refetch();
         }
-    });
-    Effect::new(move |_| {
-        let Some(result) = change.value().get() else {
-            return;
-        };
-        match result {
-            Ok(enabled) => {
-                let message = if enabled {
-                    t_string!(i18n, system_settings.push_device_enabled_saved)
-                } else {
-                    t_string!(i18n, system_settings.push_device_disabled_saved)
-                };
-                toasts.success(message);
-            }
-            Err(PushDeviceError::PermissionDenied) => {
-                toasts.warning(t_string!(i18n, system_settings.push_device_denied));
-            }
-            Err(PushDeviceError::Unsupported) => {
-                toasts.warning(t_string!(i18n, system_settings.push_device_unsupported));
-            }
-            Err(error) => {
-                log_error("changing device push notifications", error);
-                toasts.error(t_string!(i18n, system_settings.push_device_save_failed));
-            }
-        }
-        state.refetch();
     });
     let subscribed = Signal::derive(move || state.get() == Some(PushDeviceState::Subscribed));
     let unavailable_message = Signal::derive(move || match state.get() {
