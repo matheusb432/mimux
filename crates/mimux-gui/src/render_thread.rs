@@ -63,7 +63,7 @@ pub(crate) use self::{
         RenderStatus, RendererStart, TakenFrame,
     },
     frames::FrameHandoff,
-    geometry_wait::{CycleWork, LATE_IN_A_ROW_TO_SKIP, SKIPPING_AFTER_LATE_MAX, refresh_interval},
+    geometry_wait::{CycleWork, LATE_IN_A_ROW_TO_SKIP, SKIPPING_AFTER_LATE_MAX},
     view::{GeometryGeneration, PanesGlass, RenderView, ShownTab},
 };
 use self::{

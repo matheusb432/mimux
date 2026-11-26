@@ -327,7 +327,7 @@ impl ShaderPacing {
 }
 
 /// The time between refreshes at `refresh_millihertz`, or 60 Hz's when it is unknown.
-fn refresh_interval(refresh_millihertz: Option<NonZeroU32>) -> Duration {
+pub(crate) fn refresh_interval(refresh_millihertz: Option<NonZeroU32>) -> Duration {
     refresh_millihertz.map_or(REFRESH_UNKNOWN_INTERVAL, |refresh| {
         Duration::from_micros(MICROSECOND_MILLIHERTZ_PER_REFRESH / u64::from(refresh.get()))
     })

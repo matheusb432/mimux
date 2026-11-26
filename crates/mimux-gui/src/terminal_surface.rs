@@ -60,9 +60,9 @@ use crate::{
     glass_look::{BandGlass, ColumnGlass, PanelGlass},
     render_thread::{
         CycleWork, FrameHandoff, GdkEglDisplay, GeometryGeneration, PanesGlass, RenderLink,
-        RenderThread, RenderView, ShownTab, TakenFrame, refresh_interval,
+        RenderThread, RenderView, ShownTab, TakenFrame,
     },
-    shader_animation::MonitorRefresh,
+    shader_animation::{MonitorRefresh, refresh_interval},
     shader_workshop::ShaderWorkshop,
     stage_card_glass::StageCard,
     surface_layout::{StartColumn, SurfacePixels},

@@ -9,10 +9,7 @@
 //! refreshes. It waits again once such frames come well within that time, or once none came late
 //! for [`SKIPPING_AFTER_LATE_MAX`].
 
-use std::{
-    num::NonZeroU32,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 /// Late frames of a new geometry in a row after which the snapshot stops waiting.
 pub(crate) const LATE_IN_A_ROW_TO_SKIP: u8 = 3;
@@ -23,18 +20,6 @@ const PROMPT_IN_A_ROW_TO_WAIT: u8 = 8;
 pub(crate) const SKIPPING_AFTER_LATE_MAX: Duration = Duration::from_secs(1);
 /// How much each frame clock cycle moves [`CycleWork`]'s estimate toward its own work.
 const CYCLE_WORK_SMOOTHING: u32 = 8;
-/// The refresh assumed while the monitor's is unknown.
-const UNKNOWN_REFRESH: Duration = Duration::from_micros(16_667);
-const MICROSECOND_MILLIHERTZ_PER_REFRESH: u64 = 1_000_000_000;
-
-/// The refresh interval of a monitor refreshing at `refresh_millihertz`, or of a 60 Hz one when
-/// unknown.
-pub(crate) fn refresh_interval(refresh_millihertz: Option<NonZeroU32>) -> Duration {
-    refresh_millihertz.map_or(UNKNOWN_REFRESH, |refresh| {
-        Duration::from_micros(MICROSECOND_MILLIHERTZ_PER_REFRESH / u64::from(refresh.get()))
-    })
-}
-
 /// The main thread's recent work per frame clock cycle, besides waiting for terminal frames,
 /// smoothed over the last several cycles.
 #[derive(Clone, Copy, Debug, Default)]
@@ -205,9 +190,7 @@ mod tests {
 
     #[test]
     fn the_budget_is_the_refresh_the_smoothed_cycle_work_leaves() {
-        let refresh = refresh_interval(NonZeroU32::new(60_000));
-        assert_eq!(refresh, Duration::from_micros(16_666));
-        assert_eq!(refresh_interval(None), UNKNOWN_REFRESH);
+        let refresh = Duration::from_micros(16_666);
         let mut work = CycleWork::default();
         assert_eq!(work.wait_budget(refresh), refresh);
         for _ in 0..64 {
