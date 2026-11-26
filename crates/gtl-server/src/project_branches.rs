@@ -55,6 +55,8 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 const READS_CONCURRENT_MAX: usize = 8;
 /// Status updates that arrive this close together are read as one change.
 const STATUS_SETTLE: Duration = Duration::from_millis(200);
+/// The longest a steady run of status updates can hold back the next read.
+const STATUS_SETTLE_MAX: Duration = Duration::from_secs(2);
 const STATUS_UPDATES_PER_PROJECT: usize = 2;
 
 pub(crate) type SharedSnapshot = Option<Arc<BranchesRead>>;
@@ -522,7 +524,7 @@ async fn follow(state: AppState) {
                 PushedBranches::None => STATUS_SETTLE,
                 PushedBranches::Projects(_) | PushedBranches::Every => Duration::ZERO,
             };
-            drain_statuses(updates, &mut followed, settle).await;
+            drain_statuses(updates, &mut followed, settle, STATUS_SETTLE_MAX).await;
         }
         mark_pushed(&mut followed, pushed);
         read_branches(&state, &mut followed).await;
@@ -586,14 +588,21 @@ async fn next_status(
     }
 }
 
-/// Takes the updates that arrive until none follows within `settle`; a zero `settle` takes
-/// only those already waiting, so a pushed branch's state goes out at once.
+/// Takes the updates that arrive until none follows within `settle`, or until `settle_max`
+/// passed; a zero `settle` takes only those already waiting, so a pushed branch's state goes out
+/// at once.
 async fn drain_statuses(
     updates: &mut mpsc::Receiver<ViewerProjectStatusUpdate>,
     followed: &mut BTreeMap<ProjectId, Followed>,
     settle: Duration,
+    settle_max: Duration,
 ) {
-    while let Ok(Some(update)) = tokio::time::timeout(settle, updates.recv()).await {
+    let settled_by = tokio::time::Instant::now() + settle_max;
+    loop {
+        let quiet_by = (tokio::time::Instant::now() + settle).min(settled_by);
+        let Ok(Some(update)) = tokio::time::timeout_at(quiet_by, updates.recv()).await else {
+            return;
+        };
         record_status(followed, update);
     }
 }
@@ -730,4 +739,39 @@ fn branches_of(entry: &Followed) -> Option<ProjectBranches> {
         name: entry.project.name.clone(),
         checkout,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_steady_run_of_status_updates_stops_settling_at_its_limit() {
+        let (updates, mut received) = mpsc::channel(4);
+        let producer = tokio::spawn(send_updates_until_closed(updates));
+
+        let drained = tokio::time::timeout(
+            Duration::from_secs(5),
+            drain_statuses(
+                &mut received,
+                &mut BTreeMap::new(),
+                Duration::from_millis(100),
+                Duration::from_millis(200),
+            ),
+        )
+        .await;
+
+        assert!(drained.is_ok(), "draining outlasted its limit");
+        drop(received);
+        producer.await.unwrap();
+    }
+
+    /// Sends a status update every few milliseconds, faster than any settle period.
+    async fn send_updates_until_closed(updates: mpsc::Sender<ViewerProjectStatusUpdate>) {
+        let id = ProjectId::try_new("TST").unwrap();
+        let update = || ViewerProjectStatusUpdate::Unavailable(id.clone());
+        while updates.send(update()).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
 }
