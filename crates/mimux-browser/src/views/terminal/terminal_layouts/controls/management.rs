@@ -53,14 +53,11 @@ fn CreateArrangement() -> impl IntoView {
     let title = RwSignal::new(String::new());
     let error = RwSignal::new(String::new());
     let client = expect_context::<MimuxClient>();
-    let create = Action::new_local(move |title: &TerminalControlsTitle| {
-        let title = title.clone();
+    let create = Action::new_local(move |created_title: &TerminalControlsTitle| {
+        let created_title = created_title.clone();
         let client = client.clone();
-        async move { api::create_controls(&client, &title).await }
-    });
-    Effect::new(move |_| {
-        if let Some(result) = create.value().get() {
-            match result {
+        async move {
+            match api::create_controls(&client, &created_title).await {
                 Ok(_) => {
                     title.set(String::new());
                     error.set(String::new());
