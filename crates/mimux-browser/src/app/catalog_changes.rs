@@ -18,6 +18,7 @@ use crate::{
         foreground::{ForegroundContext, ForegroundGeneration, now_ms},
         grpc::RequestError,
         streaming::Updates,
+        wire_contract::use_wire_contract_check,
     },
     views::{
         profiles::api::query::invalidate_profile_queries_with_client,
@@ -54,6 +55,7 @@ pub(crate) fn follow_catalog_changes() {
     let grpc_client = expect_context::<MimuxClient>();
     let query_client = expect_context::<QueryClient>();
     let foreground = expect_context::<ForegroundContext>();
+    let request_wire_contract_check = use_wire_contract_check();
     let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
     Effect::new(move |previous: Option<Option<ForegroundGeneration>>| {
         let generation = foreground.is_visible().then(|| foreground.generation());
@@ -64,10 +66,13 @@ pub(crate) fn follow_catalog_changes() {
         if generation.is_some() {
             let (handle, registration) = AbortHandle::new_pair();
             abort_handle.set(Some(handle));
-            let grpc_client = grpc_client.clone();
-            let known = Rc::clone(&known);
+            let watch = watch_catalog_changes(
+                grpc_client.clone(),
+                query_client,
+                Rc::clone(&known),
+                Rc::clone(&request_wire_contract_check),
+            );
             spawn_local(async move {
-                let watch = watch_catalog_changes(grpc_client, query_client, known);
                 let _ = Abortable::new(watch, registration).await;
             });
         }
@@ -84,10 +89,13 @@ fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
     });
 }
 
+/// Reopens the stream with backoff; a frame this page cannot decode asks
+/// `request_wire_contract_check` whether the server was updated, so a stale page reloads.
 async fn watch_catalog_changes(
     grpc_client: MimuxClient,
     query_client: QueryClient,
     known: Rc<Cell<Option<CatalogRevisions>>>,
+    request_wire_contract_check: Rc<dyn Fn()>,
 ) {
     let mut down_reload = StreamDownReload::new(now_ms());
     let mut backoff = crate::shared::streaming::reconnect_backoff::ReconnectBackoff::new(
@@ -103,11 +111,21 @@ async fn watch_catalog_changes(
         let open_ms = match updates {
             Ok(updates) => {
                 let opened_at = crate::shared::foreground::now_ms();
-                consume_catalog_changes(updates, query_client, &grpc_client, &known).await;
+                consume_catalog_changes(
+                    updates,
+                    query_client,
+                    &grpc_client,
+                    &known,
+                    request_wire_contract_check.as_ref(),
+                )
+                .await;
                 down_reload = StreamDownReload::new(now_ms());
                 Some(crate::shared::foreground::now_ms().saturating_sub(opened_at))
             }
             Err(error) => {
+                if error.code() == tonic::Code::DataLoss {
+                    request_wire_contract_check();
+                }
                 log_warning(
                     "opening catalog changes stream failed",
                     RequestError::from(error),
@@ -139,6 +157,7 @@ async fn consume_catalog_changes(
     query_client: QueryClient,
     grpc_client: &MimuxClient,
     known: &Cell<Option<CatalogRevisions>>,
+    request_wire_contract_check: &dyn Fn(),
 ) {
     loop {
         match updates.message().await {
@@ -150,6 +169,9 @@ async fn consume_catalog_changes(
             }
             Ok(None) => return,
             Err(error) => {
+                if error.code() == tonic::Code::DataLoss {
+                    request_wire_contract_check();
+                }
                 log_warning("catalog changes stream failed", RequestError::from(error));
                 return;
             }

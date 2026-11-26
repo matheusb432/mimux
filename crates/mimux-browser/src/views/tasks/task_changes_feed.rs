@@ -1,6 +1,8 @@
 //! Follows the tasks module's task changes while a tasks sheet shows and the page is visible,
 //! counting each change to the sheet's project, so its list reads again.
 
+use std::rc::Rc;
+
 use futures_util::future::{AbortHandle, Abortable};
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
@@ -14,6 +16,7 @@ use crate::shared::{
     foreground::{ForegroundContext, ForegroundGeneration, now_ms},
     grpc::RequestError,
     streaming::{Updates, reconnect_backoff::ReconnectBackoff},
+    wire_contract::use_wire_contract_check,
 };
 
 const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
@@ -25,6 +28,7 @@ const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 30_000;
 pub(crate) fn use_task_changes(project: ProjectId) -> ReadSignal<u64> {
     let grpc_client = expect_context::<MimuxClient>();
     let foreground = expect_context::<ForegroundContext>();
+    let request_wire_contract_check = use_wire_contract_check();
     let revision = RwSignal::new(0_u64);
     let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
     Effect::new(move |previous: Option<Option<ForegroundGeneration>>| {
@@ -36,12 +40,14 @@ pub(crate) fn use_task_changes(project: ProjectId) -> ReadSignal<u64> {
         if generation.is_some() {
             let (handle, registration) = AbortHandle::new_pair();
             abort_handle.set(Some(handle));
-            let grpc_client = grpc_client.clone();
-            let project = project.clone();
+            let follow = follow_changes(
+                grpc_client.clone(),
+                project.clone(),
+                revision,
+                Rc::clone(&request_wire_contract_check),
+            );
             spawn_local(async move {
-                let _ =
-                    Abortable::new(follow_changes(grpc_client, project, revision), registration)
-                        .await;
+                let _ = Abortable::new(follow, registration).await;
             });
         }
         generation
@@ -58,7 +64,14 @@ fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
     });
 }
 
-async fn follow_changes(grpc_client: MimuxClient, project: ProjectId, revision: RwSignal<u64>) {
+/// Reopens the stream with backoff; a frame this page cannot decode asks
+/// `request_wire_contract_check` whether the server was updated, so a stale page reloads.
+async fn follow_changes(
+    grpc_client: MimuxClient,
+    project: ProjectId,
+    revision: RwSignal<u64>,
+    request_wire_contract_check: Rc<dyn Fn()>,
+) {
     let mut backoff = ReconnectBackoff::new(
         STREAM_RECONNECT_DELAY_INITIAL_MS,
         STREAM_RECONNECT_DELAY_MAX_MS,
@@ -77,10 +90,19 @@ async fn follow_changes(grpc_client: MimuxClient, project: ProjectId, revision: 
                 }
                 opened_before = true;
                 let opened_at = now_ms();
-                consume_changes(updates, &project, revision).await;
+                consume_changes(
+                    updates,
+                    &project,
+                    revision,
+                    request_wire_contract_check.as_ref(),
+                )
+                .await;
                 Some(now_ms().saturating_sub(opened_at))
             }
             Err(error) => {
+                if error.code() == tonic::Code::DataLoss {
+                    request_wire_contract_check();
+                }
                 log_warning(
                     "opening task changes stream failed",
                     RequestError::from(error),
@@ -96,6 +118,7 @@ async fn consume_changes(
     mut updates: Updates<WatchTaskChangesResponse>,
     project: &ProjectId,
     revision: RwSignal<u64>,
+    request_wire_contract_check: &dyn Fn(),
 ) {
     loop {
         match updates.message().await {
@@ -112,6 +135,9 @@ async fn consume_changes(
             Ok(Some(_)) => {}
             Ok(None) => return,
             Err(error) => {
+                if error.code() == tonic::Code::DataLoss {
+                    request_wire_contract_check();
+                }
                 log_warning("task changes stream failed", RequestError::from(error));
                 return;
             }
