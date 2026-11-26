@@ -88,9 +88,10 @@ impl BranchPushes {
     }
 
     /// Records the pushes that succeeded, for the projects `pushed` selects in the watch's
-    /// latest state.
+    /// latest state. A push outlives a visit to Home, so this does nothing once the section is
+    /// gone.
     fn record_pushed(self, pushed: impl Fn(&ProjectBranches) -> bool) {
-        let states = self.feed.with_untracked(|feed| match feed {
+        let Some(states) = self.feed.try_with_untracked(|feed| match feed {
             BranchesFeed::Known(snapshot) => snapshot
                 .projects()
                 .iter()
@@ -98,7 +99,9 @@ impl BranchPushes {
                 .cloned()
                 .collect(),
             BranchesFeed::Loading | BranchesFeed::Absent => Vec::new(),
-        });
+        }) else {
+            return;
+        };
         self.pushed.try_update(|recorded| recorded.record(states));
     }
 
