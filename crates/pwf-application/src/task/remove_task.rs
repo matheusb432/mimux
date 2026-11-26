@@ -7,7 +7,7 @@ use pwf_wire::{
     project::ProjectStatusFilter,
     task::{
         DeleteTask, DeleteTaskOutcome, StoredBlockedBy, TaskFilePath, TaskMutationResult,
-        TaskMutationSummary, TaskRecord,
+        TaskMutationSummary,
     },
 };
 
@@ -19,7 +19,9 @@ use crate::{
     ports::{
         confirmation::{ConfirmationClient, ConfirmationClientError},
         project_store::ProjectStore,
-        task_vault::{ExpectedTaskRevision, TaskMutationError, TaskVault, TaskWrite},
+        task_vault::{
+            ExpectedTaskRevision, TaskDependencyRecord, TaskMutationError, TaskVault, TaskWrite,
+        },
     },
     project::list_projects,
 };
@@ -231,23 +233,27 @@ fn project_dependents(
     project: &Project,
 ) -> Result<Vec<TaskId>, RemoveTaskError> {
     let records = store
-        .list_tasks(project)
+        .list_task_dependencies(project)
         .map_err(|error| RemoveTaskError::ReadDependents(anyhow::Error::new(error)))?;
     records
         .into_iter()
-        .filter_map(|record| dependent_id(record, target).transpose())
+        .filter_map(|(id, record)| dependent_id(id, record, target).transpose())
         .collect()
 }
 
-fn dependent_id(record: TaskRecord, target: &TaskId) -> Result<Option<TaskId>, RemoveTaskError> {
+fn dependent_id(
+    id: TaskId,
+    record: TaskDependencyRecord,
+    target: &TaskId,
+) -> Result<Option<TaskId>, RemoveTaskError> {
     match record.blocked_by {
         StoredBlockedBy::Valid(blocked_by) => Ok(blocked_by
             .iter()
             .any(|blocker| blocker == target)
-            .then_some(record.id)),
+            .then_some(id)),
         StoredBlockedBy::Absent => Ok(None),
         StoredBlockedBy::Malformed { raw, reason } => Err(RemoveTaskError::MalformedBlockedBy {
-            task: record.id,
+            task: id,
             path: Box::new(record.locator),
             raw: raw.into_boxed_str(),
             reason: reason.into_boxed_str(),
