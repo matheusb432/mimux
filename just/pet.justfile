@@ -32,14 +32,14 @@ _install-and-restart *args:
 [script('bash')]
 desktop *args:
     set -Eeuo pipefail
-    tests=$(cargo test --quiet --locked --jobs "$(( ($(nproc) + 1) / 2 ))" -p mimux-pet --test desktop --no-run --message-format=json |
+    tests=$(cargo test --quiet --locked --jobs "$(( ($(nproc) + 1) / 2 ))" -p mimux-pet --test desktop --no-run --message-format=json-render-diagnostics |
       grep '"kind":\["test"\]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
     [[ -x $tests ]] || { echo "could not find the built desktop tests" >&2; exit 1; }
     # Each test runs its own Mimux server, whose agents and usage the pet follows.
-    server=$(cargo build --quiet --locked -p mimux-server --bin mimux-dev --message-format=json |
+    server=$(cargo build --quiet --locked -p mimux-server --bin mimux-dev --message-format=json-render-diagnostics |
       grep '"kind":\["bin"\]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
     [[ -x $server ]] || { echo "could not find the built mimux-server" >&2; exit 1; }
-    gui=$(cargo build --quiet --locked -p mimux-gui --bin mimux-gui --message-format=json |
+    gui=$(cargo build --quiet --locked -p mimux-gui --bin mimux-gui --message-format=json-render-diagnostics |
       grep '"kind":\["bin"\]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
     [[ -x $gui ]] || { echo "could not find the built mimux-gui" >&2; exit 1; }
     unit="mimux-pet-desktop-$$-$RANDOM"

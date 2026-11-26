@@ -24,7 +24,7 @@ install *args:
 [script('bash')]
 gtk-tests *args:
     set -Eeuo pipefail
-    mapfile -t binaries < <(cargo test --quiet --locked -p mimux-gui --no-run --message-format=json |
+    mapfile -t binaries < <(cargo test --quiet --locked -p mimux-gui --no-run --message-format=json-render-diagnostics |
       jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null) | .executable')
     (( ${#binaries[@]} )) || { echo "could not find mimux-gui's built tests" >&2; exit 1; }
     state=$(mktemp -d -t mimux-gui-gtk-tests.XXXXXX)
@@ -50,6 +50,15 @@ gtk-tests *args:
     exit "$status"'
     gnome-shell/harness/session.sh --monitor 1360x860 --runtime-max 600 \
       -- env GIO_USE_VFS=local bash -c "$session" bash "$state/tests"
+
+# Build mimux-gui, and the other packages `-p` arguments name, showing Cargo's diagnostics, and print the path of mimux-gui's executable; arguments reach `cargo build`.
+[script('bash')]
+_built-gui *args:
+    set -Eeuo pipefail
+    gui=$(cargo build --quiet -p mimux-gui --message-format=json-render-diagnostics "$@" |
+      jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)
+    [[ -n $gui ]] || { echo "could not find the built mimux-gui" >&2; exit 1; }
+    realpath "$gui"
 
 # Tile the pictures a scene recipe wrote into `output` since `started`, in seconds since the epoch, in the order it wrote them, into contact sheets of at most six, `output/contact-sheet-N.png`, replacing the sheets an earlier run left there, and print their paths.
 [script('bash')]
@@ -77,8 +86,7 @@ _contact-sheets output started:
 [script('bash')]
 agents-preview *args:
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m .artifacts/agents-sidebar)
     mkdir -p "$output"
     scenes='status=0
@@ -105,8 +113,7 @@ agents-preview *args:
 [script('bash')]
 branches-preview output='.artifacts/branches-sidebar' *args:
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     scenes='status=0
@@ -127,8 +134,7 @@ branches-preview output='.artifacts/branches-sidebar' *args:
 [script('bash')]
 tab-menu output='.artifacts/tab-menu' *args:
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     scenes='status=0
@@ -149,8 +155,7 @@ tab-menu output='.artifacts/tab-menu' *args:
 [script('bash')]
 task-picker output='.artifacts/task-picker' *args:
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     scenes='status=0
@@ -171,8 +176,7 @@ task-picker output='.artifacts/task-picker' *args:
 [script('bash')]
 ask-chrome output='.artifacts/ask-chrome' *args:
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     started=$(date +%s.%N)
@@ -191,8 +195,7 @@ ask-chrome output='.artifacts/ask-chrome' *args:
 [script('bash')]
 git-window output='.artifacts/git-window':
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui -p mimux-server -p gtl-cli
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui -p mimux-server -p gtl-cli)
     output=$(realpath -m "{{ output }}")
     rm -rf "$output"
     mkdir -p "$output"
@@ -209,8 +212,7 @@ git-window output='.artifacts/git-window':
 [script('bash')]
 panels output='.artifacts/panels' *args:
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     scenes='status=0
@@ -235,8 +237,7 @@ panels output='.artifacts/panels' *args:
 [script('bash')]
 catalog-editor output='.artifacts/catalog-editor' *args:
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     states=${MIMUX_CATALOG_EDITOR_STATES:-project-look project-undo look-failure project-details field-errors delete-project folder-warning profile-look profile-details new-project new-profile load-failure short-look short-details short-delete}
@@ -263,8 +264,7 @@ catalog-editor output='.artifacts/catalog-editor' *args:
 [script('bash')]
 scale-check output='.artifacts/scale-check':
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m "{{ output }}")
     status=0
     check() {
@@ -289,8 +289,7 @@ scale-check output='.artifacts/scale-check':
 [script('bash')]
 tab-drag output='.artifacts/tab-drag':
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     started=$(date +%s.%N)
@@ -305,8 +304,7 @@ tab-drag output='.artifacts/tab-drag':
 [script('bash')]
 tab-glow output='.artifacts/tab-glow' *args:
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m "{{ output }}")
     shift
     mkdir -p "$output"
@@ -322,8 +320,7 @@ tab-glow output='.artifacts/tab-glow' *args:
 [script('bash')]
 agents-drag *args:
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m .artifacts/agents-sidebar-resize)
     mkdir -p "$output"
     # The scene's window, 1360x860, fits beside the top bar.
@@ -339,8 +336,7 @@ agents-drag *args:
 [script('bash')]
 shader-pacing seconds='5':
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     output=$(realpath -m .artifacts/shader-pacing)
     mkdir -p "$output"
     work=$(mktemp -d -t mimux-gui-shader-pacing.XXXXXX)
@@ -381,8 +377,7 @@ shader-pacing seconds='5':
 [script('bash')]
 frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
     set -Eeuo pipefail
-    cargo build --quiet --release -p mimux-gui
-    gui=$(realpath "$(cargo build --release -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui --release)
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     monitors=("${@:3}")
@@ -500,7 +495,6 @@ shell-install:
 [script('bash')]
 shell-check output='.artifacts/shell-check':
     set -Eeuo pipefail
-    cargo build --quiet -p mimux-gui
-    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    gui=$(just gui _built-gui)
     MIMUX_GUI="$gui" gnome-shell/harness/run.sh "{{ output }}"
     gnome-shell/harness/monitor-off.sh "{{ output }}/monitor-off"
