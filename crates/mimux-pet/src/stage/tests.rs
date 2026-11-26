@@ -143,8 +143,10 @@ fn every_act_paints_through_its_whole_course() {
     paint_poses(&mut stage, &idle(), CacheAlert::Quiet, 10);
     stage.put_down();
     paint_poses(&mut stage, &idle(), CacheAlert::Quiet, 10);
-    // Long enough to fall asleep and dream.
-    paint_poses(&mut stage, &idle(), CacheAlert::Quiet, 6100);
+    // Idling up to sleep repeats the idle poses above, so it goes unpainted; dozing off and a
+    // dream's every beat are painted.
+    stage.skip_to_dozing(&idle(), CacheAlert::Quiet);
+    paint_poses(&mut stage, &idle(), CacheAlert::Quiet, 100);
     assert_eq!(stage.pose().legs, Legs::Tucked, "he did not sit to sleep");
 }
 
