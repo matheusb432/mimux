@@ -20,8 +20,8 @@ use mimux_transport::{
 use mimux_wire::{
     pb,
     terminal::{
-        TERMINAL_DATA_BYTES_MAX, TerminalClientFrame, TerminalData, TerminalReconnectPolicy,
-        encode_terminal_client_frame,
+        TERMINAL_DATA_BYTES_MAX, TerminalClientFrame, TerminalData, TerminalDataError,
+        TerminalReconnectPolicy, encode_terminal_client_frame,
     },
 };
 use num_traits::ToPrimitive as _;
@@ -93,11 +93,11 @@ struct TerminalConnectionInner {
 struct ResumeInput(Vec<u8>);
 
 impl ResumeInput {
-    fn append(&mut self, data: &TerminalData) -> bool {
-        if self.0.len().saturating_add(data.len()) > TERMINAL_DATA_BYTES_MAX {
+    fn append(&mut self, bytes: &[u8]) -> bool {
+        if self.0.len().saturating_add(bytes.len()) > TERMINAL_DATA_BYTES_MAX {
             return false;
         }
-        self.0.extend_from_slice(data.as_bytes());
+        self.0.extend_from_slice(bytes);
         true
     }
 
@@ -527,15 +527,14 @@ fn detach_and_close(connection: &TerminalConnectionInner) {
 }
 
 fn send_input(connection: &Rc<TerminalConnectionInner>, bytes: &[u8]) {
-    let Ok(data) = TerminalData::try_new(bytes.to_vec()) else {
-        close_stream(connection);
+    if bytes.is_empty() {
         return;
-    };
+    }
     let buffered = connection
         .resume_input
         .borrow_mut()
         .as_mut()
-        .map(|input| input.append(&data));
+        .map(|input| input.append(bytes));
     if let Some(accepted) = buffered {
         if !accepted {
             connection
@@ -547,7 +546,21 @@ fn send_input(connection: &Rc<TerminalConnectionInner>, bytes: &[u8]) {
         }
         return;
     }
-    send_frame(connection, &TerminalClientFrame::Input(data));
+    for payload in input_payloads(bytes) {
+        let Ok(data) = payload else {
+            close_stream(connection);
+            return;
+        };
+        send_frame(connection, &TerminalClientFrame::Input(data));
+    }
+}
+
+/// Splits input into frame payloads, since a paste can exceed one frame; the PTY reads the frames
+/// as one byte stream.
+fn input_payloads(bytes: &[u8]) -> impl Iterator<Item = Result<TerminalData, TerminalDataError>> {
+    bytes
+        .chunks(TERMINAL_DATA_BYTES_MAX)
+        .map(|chunk| TerminalData::try_new(chunk.to_vec()))
 }
 
 fn flush_resume_input(connection: &Rc<TerminalConnectionInner>) {
@@ -755,13 +768,34 @@ mod tests {
     #[test]
     fn resume_input_preserves_order_and_rejects_overflow_without_truncating() {
         let mut input = ResumeInput::default();
-        assert!(input.append(&TerminalData::try_new(b"first".as_slice()).unwrap()));
-        assert!(input.append(&TerminalData::try_new(b"second".as_slice()).unwrap()));
-        assert!(
-            !input.append(&TerminalData::try_new(vec![b'x'; TERMINAL_DATA_BYTES_MAX]).unwrap())
-        );
+        assert!(input.append(b"first"));
+        assert!(input.append(b"second"));
+        assert!(!input.append(&vec![b'x'; TERMINAL_DATA_BYTES_MAX]));
         assert_eq!(input.into_data().unwrap().as_bytes(), b"firstsecond");
         assert!(ResumeInput::default().into_data().is_none());
+    }
+
+    #[test]
+    fn input_beyond_one_frame_splits_into_ordered_payloads() {
+        let bytes = (0..=2 * TERMINAL_DATA_BYTES_MAX)
+            .map(|index| u8::try_from(index % 251).unwrap())
+            .collect::<Vec<_>>();
+
+        let payloads = input_payloads(&bytes)
+            .map(Result::unwrap)
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            payloads.iter().map(TerminalData::len).collect::<Vec<_>>(),
+            [TERMINAL_DATA_BYTES_MAX, TERMINAL_DATA_BYTES_MAX, 1]
+        );
+        assert_eq!(
+            payloads
+                .iter()
+                .flat_map(|payload| payload.as_bytes().iter().copied())
+                .collect::<Vec<_>>(),
+            bytes
+        );
     }
 
     #[test]
