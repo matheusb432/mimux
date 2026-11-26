@@ -316,7 +316,8 @@ async fn validate_projects_available(
     }
 
     let mut query = QueryBuilder::<Sqlite>::new(
-        "SELECT project_id FROM project WHERE paused_at IS NULL AND project_id IN (",
+        "SELECT project_id FROM project \
+         WHERE paused_at IS NULL AND unmanaged_at IS NULL AND project_id IN (",
     );
     let mut separated = query.separated(", ");
     for project_id in project_ids {

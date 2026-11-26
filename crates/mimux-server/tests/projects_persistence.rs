@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use mimux_application::{
-    profiles::{add_profile_projects, create_profile, list_profiles},
+    profiles::{add_profile_projects, create_profile, list_profiles, update_profile},
     projects::{
         create_project, delete_project, get_project, list_projects, pause_project,
         project_selection::{ProjectOutcome, ProjectSelection, ProjectStateOutcome},
@@ -665,5 +665,48 @@ async fn unmanaging_hides_a_project_as_pausing_does_and_managing_restores_it_unl
             ("TWO".to_owned(), Some(0)),
         ],
         "a project still paused stays hidden once managed again"
+    );
+}
+
+#[tokio::test]
+async fn a_profile_update_refuses_an_unmanaged_project_as_it_does_a_paused_one() {
+    let database = database().await;
+    let mut connection = seed_work_profile(&database).await;
+    set_managed(&database, "TRI", false).await;
+    let profile_id = mimux_models::ProfileId::try_new(
+        sqlx::query_scalar("SELECT profile_id FROM profile WHERE name = 'work'")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let shown = ["ONE", "TWO", "OWN"].map(project_id).to_vec();
+    let with_unmanaged = ["ONE", "TWO", "OWN", "TRI"].map(project_id).to_vec();
+
+    let error = update_profile::execute(
+        update_profile::UpdateProfile {
+            profile_id,
+            name: None,
+            projects: Some(
+                update_profile::ProfileProjectsUpdate::try_new(shown, with_unmanaged).unwrap(),
+            ),
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(
+        error,
+        update_profile::UpdateProfileError::ProjectNotFound(project) if project == project_id("TRI")
+    ));
+    assert_eq!(
+        positions(&mut connection).await,
+        [
+            ("ONE".to_owned(), Some(0)),
+            ("OWN".to_owned(), Some(2)),
+            ("TRI".to_owned(), None),
+            ("TWO".to_owned(), Some(1)),
+        ]
     );
 }
