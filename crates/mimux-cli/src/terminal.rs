@@ -11,7 +11,6 @@ mod layout;
 mod menu;
 mod panes;
 mod relay;
-mod stdio_frames;
 
 #[cfg(target_os = "linux")]
 mod attach;

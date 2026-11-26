@@ -17,7 +17,6 @@ use std::{
 };
 
 use clap::{Args, Subcommand};
-use futures_util::StreamExt as _;
 use mimux_client::{host_request, request};
 use mimux_models::{
     agents::{
@@ -37,13 +36,13 @@ use mimux_wire::{
     claude_usage::ClaudeUsageReport,
     pb,
 };
-use tokio::io::AsyncWriteExt as _;
 
 use self::codex_client::{ClientEnvironment, ClientMatch};
 use crate::{
     error::Error,
     output::{ExitCode, Outcome},
     rpc,
+    stdio_frames::{self, ForwardEnd},
 };
 
 /// Bounds a report, so a stalled server cannot hold a hook.
@@ -541,62 +540,24 @@ fn file_tail(path: &Path, bytes_max: u64) -> Option<Vec<u8>> {
     Some(tail)
 }
 
-/// Resolves once standard input reaches its end. Tokio's standard input reads block runtime
-/// shutdown until they return, so a detached thread reads it instead; the process exits without
-/// waiting for that thread.
-pub(crate) fn input_closure() -> tokio::sync::oneshot::Receiver<()> {
-    let (closed, closure) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let mut discarded = [0; 256];
-        let mut input = std::io::stdin().lock();
-        while matches!(std::io::Read::read(&mut input, &mut discarded), Ok(read) if read > 0) {}
-        let _ = closed.send(());
-    });
-    closure
-}
-
 async fn watch(port: ConfiguredServerPort) -> Result<Outcome, Error> {
     let client = rpc::connect(port).await?;
-    let bootstrap = client
-        .connections()
-        .open_stream_connection(request(pb::OpenStreamConnectionRequest {}))
-        .await
-        .map_err(|status| rpc::error(&status))?
-        .into_inner();
-    let origin = format!("http://127.0.0.1:{port}");
-    let unavailable =
-        |error: mimux_client::streaming::StreamError| Error::Unavailable(error.to_string());
-    let connection = mimux_client::streaming::StreamConnection::connect(bootstrap, &origin)
-        .await
-        .map_err(unavailable)?;
-    let mut stream = connection
-        .open(pb::stream_open::Request::Agents(
-            watch_environment::watch_request(|name| std::env::var(name).ok()),
-        ))
-        .await
-        .map_err(unavailable)?;
-    let mut input_closed = input_closure();
-    let mut output = tokio::io::stdout();
-    let result = loop {
-        tokio::select! {
-            _ = &mut input_closed => break Ok(()),
-            frame = stream.next() => {
-                let Some(Ok(frame)) = frame else {
-                    break Err(Error::Unavailable("the server ended the agent stream".to_owned()));
-                };
-                let length = u32::try_from(frame.len())
-                    .map_err(|_| Error::Unexpected("an agent snapshot is too large".to_owned()))?;
-                let written = async {
-                    output.write_all(&length.to_be_bytes()).await?;
-                    output.write_all(&frame).await?;
-                    output.flush().await
-                };
-                if written.await.is_err() { break Ok(()); }
-            }
+    rpc::with_stream_connection(&client, port, async |connection| {
+        let stream = connection
+            .open(pb::stream_open::Request::Agents(
+                watch_environment::watch_request(|name| std::env::var(name).ok()),
+            ))
+            .await
+            .map_err(|error| rpc::stream_error(&error))?;
+        match stdio_frames::forward_until_input_closes(stream).await {
+            ForwardEnd::ReaderLeft => Ok(Outcome::silent()),
+            ForwardEnd::StreamEnded { failure, .. } => Err(Error::Unavailable(match failure {
+                None => "the server ended the agent stream".to_owned(),
+                Some(failure) => format!("the agent stream failed: {failure}"),
+            })),
         }
-    };
-    connection.close().await;
-    result.map(|()| Outcome::silent())
+    })
+    .await
 }
 
 #[cfg(test)]

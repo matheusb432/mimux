@@ -29,6 +29,7 @@ mod push;
 mod rpc;
 mod server;
 mod settings;
+mod stdio_frames;
 mod tailscale;
 mod terminal;
 mod workspace;

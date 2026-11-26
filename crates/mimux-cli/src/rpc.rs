@@ -1,5 +1,9 @@
-use mimux_client::MimuxClient;
+use mimux_client::{
+    MimuxClient, request,
+    streaming::{StreamConnection, StreamError},
+};
 use mimux_models::connections::ConfiguredServerPort;
+use mimux_wire::pb;
 
 use crate::error::Error;
 
@@ -51,6 +55,40 @@ fn project_update_warnings(error: &mimux_client::RpcError) -> String {
 
 pub(crate) async fn connect(port: ConfiguredServerPort) -> Result<MimuxClient, Error> {
     Ok(mimux_client::local_server::connect(port).await?)
+}
+
+pub(crate) fn stream_error(error: &StreamError) -> Error {
+    Error::Unavailable(error.to_string())
+}
+
+/// Opens a stream connection to the server at `port`. Close it before the runtime stops, since
+/// dropping it only schedules its closure; [`with_stream_connection`] does.
+pub(crate) async fn open_stream_connection(
+    client: &MimuxClient,
+    port: ConfiguredServerPort,
+) -> Result<StreamConnection, Error> {
+    let bootstrap = client
+        .connections()
+        .open_stream_connection(request(pb::OpenStreamConnectionRequest {}))
+        .await
+        .map_err(|status| error(&status))?
+        .into_inner();
+    StreamConnection::connect(bootstrap, &format!("http://127.0.0.1:{port}"))
+        .await
+        .map_err(|error| stream_error(&error))
+}
+
+/// Runs `run` over a stream connection to the server at `port`, and closes the connection
+/// whatever `run` returns.
+pub(crate) async fn with_stream_connection<T>(
+    client: &MimuxClient,
+    port: ConfiguredServerPort,
+    run: impl AsyncFnOnce(&StreamConnection) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let connection = open_stream_connection(client, port).await?;
+    let result = run(&connection).await;
+    connection.close().await;
+    result
 }
 
 #[cfg(test)]

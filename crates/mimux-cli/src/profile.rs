@@ -329,19 +329,7 @@ async fn tabs(
 ) -> Result<Outcome, Error> {
     let id = match command {
         TabsCommand::List { id } => {
-            let bootstrap = client
-                .connections()
-                .open_stream_connection(request(pb::OpenStreamConnectionRequest {}))
-                .await
-                .map_err(|status| rpc::error(&status))?
-                .into_inner();
-            let connection = mimux_client::streaming::StreamConnection::connect(
-                bootstrap,
-                &format!("http://127.0.0.1:{port}"),
-            )
-            .await
-            .map_err(|error| Error::Unavailable(error.to_string()))?;
-            let message = async {
+            let message = rpc::with_stream_connection(client, port, async |connection| {
                 let mut stream = connection
                     .open(pb::stream_open::Request::ProfileTabs(
                         pb::WatchProfileTerminalTabsRequest {
@@ -361,10 +349,9 @@ async fn tabs(
                 .ok_or_else(|| {
                     Error::Unexpected("profile tabs stream closed without a snapshot".into())
                 })
-            }
-            .await;
-            connection.close().await;
-            let tabs = message?
+            })
+            .await?;
+            let tabs = message
                 .tabs
                 .ok_or_else(|| Error::Unexpected("Mimux omitted profile tabs".into()))?;
             let tabs = mimux_models::ProfileTerminalTabs::try_from(tabs)

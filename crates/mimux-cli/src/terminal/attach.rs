@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
-use mimux_client::{request, streaming::StreamConnection};
+use mimux_client::streaming::StreamConnection;
 use mimux_models::{SessionName, connections::ConfiguredServerPort};
 use mimux_wire::{
     pb,
@@ -82,16 +82,13 @@ async fn attach(
     transport: &mut Option<StreamConnection>,
 ) -> anyhow::Result<AttachmentEnd> {
     let client = crate::rpc::connect(port).await?;
-    let bootstrap = client
-        .connections()
-        .open_stream_connection(request(pb::OpenStreamConnectionRequest {}))
-        .await?
-        .into_inner();
     let transport = transport.insert(
-        StreamConnection::connect(bootstrap, &format!("http://127.0.0.1:{port}"))
+        crate::rpc::open_stream_connection(&client, port)
             .await
             .context("opening terminal transport")?,
     );
+    // Listening before reading the size keeps a resize during the handshake.
+    let mut resize = signal(SignalKind::window_change())?;
     let mut stream = transport
         .open(pb::stream_open::Request::Terminal(encode_terminal_hello(
             &TerminalHello {
@@ -104,7 +101,8 @@ async fn attach(
         )))
         .await?;
     let hello = tokio::time::timeout(Duration::from_secs(15), stream.next())
-        .await?
+        .await
+        .context("the terminal handshake timed out")?
         .context("terminal stream closed before its handshake")??;
     let mut decoder = TerminalServerFrameDecoder::default();
     match decoder.decode(hello)? {
@@ -119,7 +117,6 @@ async fn attach(
         _ => anyhow::bail!("terminal returned an invalid handshake"),
     }
     terminal.discard_input()?;
-    let mut resize = signal(SignalKind::window_change())?;
     let mut input = [0; 8192];
     loop {
         let outgoing = tokio::select! {
@@ -130,7 +127,11 @@ async fn attach(
                 }
                 TerminalClientFrame::Input(TerminalData::try_new(Bytes::copy_from_slice(&input[..length]))?)
             }
-            _ = resize.recv() => TerminalClientFrame::Resize(Tty::dimensions()?),
+            _ = resize.recv() => match Tty::dimensions() {
+                Ok(dimensions) => TerminalClientFrame::Resize(dimensions),
+                // A terminal reports no size for a moment while it reflows; the next resize follows.
+                Err(_) => continue,
+            },
             frame = stream.next() => {
                 let frame = frame.context("terminal connection closed")??;
                 match decoder.decode(frame)? {
@@ -149,6 +150,7 @@ async fn attach(
             Duration::from_secs(15),
             stream.send(Bytes::from(encode_terminal_client_frame(&outgoing))),
         )
-        .await??;
+        .await
+        .context("the server stopped reading terminal input")??;
     }
 }

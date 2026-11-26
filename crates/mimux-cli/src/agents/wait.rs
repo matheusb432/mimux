@@ -111,22 +111,7 @@ async fn connect(
             missing.join(", ")
         )));
     }
-    let bootstrap = client
-        .connections()
-        .open_stream_connection(request(pb::OpenStreamConnectionRequest {}))
-        .await
-        .map_err(|status| rpc::error(&status))?
-        .into_inner();
-    mimux_client::streaming::StreamConnection::connect(
-        bootstrap,
-        &format!("http://127.0.0.1:{port}"),
-    )
-    .await
-    .map_err(|error| unavailable(&error))
-}
-
-fn unavailable(error: &mimux_client::streaming::StreamError) -> Error {
-    Error::Unavailable(error.to_string())
+    rpc::open_stream_connection(&client, port).await
 }
 
 /// Follows the agents stream until `watch` settles or `deadline` passes.
@@ -147,7 +132,7 @@ async fn follow(
     let Ok(opened) = opened else {
         return Ok(WaitOutcome::TimedOut);
     };
-    let mut stream = opened.map_err(|error| unavailable(&error))?;
+    let mut stream = opened.map_err(|error| rpc::stream_error(&error))?;
     let mut snapshot: Option<AgentsSnapshot> = None;
     loop {
         let message =
@@ -156,7 +141,7 @@ async fn follow(
             return Ok(WaitOutcome::TimedOut);
         };
         let response = message
-            .map_err(|error| unavailable(&error))?
+            .map_err(|error| rpc::stream_error(&error))?
             .ok_or_else(|| Error::Unavailable("the server ended the agent stream".to_owned()))?;
         let followed = follow_agents(snapshot.as_ref(), response)
             .map_err(|error| Error::Unexpected(format!("Mimux sent invalid agents: {error}")))?;

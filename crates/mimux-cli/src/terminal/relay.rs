@@ -2,7 +2,6 @@
 //! which runs it through `ssh` to show one of this machine's sessions on its tabs.
 
 use futures_util::{Sink, SinkExt as _, Stream, StreamExt as _};
-use mimux_client::{request, streaming::StreamConnection};
 use mimux_models::connections::ConfiguredServerPort;
 use mimux_wire::{
     pb,
@@ -12,11 +11,10 @@ use mimux_wire::{
 use prost::{Message as _, bytes::Bytes};
 use tokio::{io::AsyncWrite, sync::mpsc};
 
-use super::stdio_frames;
 use crate::{
     error::Error,
     output::{ExitCode, Outcome},
-    rpc,
+    rpc, stdio_frames,
 };
 
 pub(super) async fn run(port: ConfiguredServerPort) -> Result<Outcome, Error> {
@@ -26,29 +24,16 @@ pub(super) async fn run(port: ConfiguredServerPort) -> Result<Outcome, Error> {
     })??;
     let hello = local_hello(&hello)?;
     let client = rpc::connect(port).await?;
-    let bootstrap = client
-        .connections()
-        .open_stream_connection(request(pb::OpenStreamConnectionRequest {}))
-        .await
-        .map_err(|status| rpc::error(&status))?
-        .into_inner();
-    let unavailable =
-        |error: mimux_client::streaming::StreamError| Error::Unavailable(error.to_string());
-    let connection = StreamConnection::connect(bootstrap, &format!("http://127.0.0.1:{port}"))
-        .await
-        .map_err(unavailable)?;
-    let result = match connection
-        .open(pb::stream_open::Request::Terminal(hello))
-        .await
-    {
-        Ok(stream) => {
-            let (outgoing, incoming) = stream.split();
-            relay(input, tokio::io::stdout(), incoming, outgoing).await
-        }
-        Err(error) => Err(unavailable(error)),
-    };
-    connection.close().await;
-    result.map(|()| Outcome {
+    rpc::with_stream_connection(&client, port, async |connection| {
+        let (outgoing, incoming) = connection
+            .open(pb::stream_open::Request::Terminal(hello))
+            .await
+            .map_err(|error| rpc::stream_error(&error))?
+            .split();
+        relay(input, tokio::io::stdout(), incoming, outgoing).await
+    })
+    .await
+    .map(|()| Outcome {
         code: ExitCode::Success,
         stdout: String::new(),
         stderr: String::new(),

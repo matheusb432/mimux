@@ -5,7 +5,6 @@
 use std::time::Duration;
 
 use clap::Args;
-use mimux_client::request;
 use mimux_models::{
     agents::{AgentStatuses, AgentTime, AgentsActivity},
     connections::ConfiguredServerPort,
@@ -44,11 +43,7 @@ pub(super) async fn quiet(
     port: ConfiguredServerPort,
     arguments: QuietArguments,
 ) -> Result<Outcome, Error> {
-    let agents = tokio::time::timeout(AGENTS_READ_DURATION_MAX, read_local_agents(port))
-        .await
-        .map_err(|_| {
-            Error::Unavailable("this machine's agents did not arrive in time".to_owned())
-        })??;
+    let agents = read_local_agents(port).await?;
     let activity = AgentsActivity::from_statuses(&agents);
     let quiet = activity.rested_for(arguments.rest, super::now());
     let code = if quiet {
@@ -59,44 +54,38 @@ pub(super) async fn quiet(
     Outcome::json(code, &QuietReport::new(activity, quiet))
 }
 
-/// This machine's agents, from the agents stream's first response.
+/// This machine's agents, from the agents stream's first response, within
+/// [`AGENTS_READ_DURATION_MAX`].
 async fn read_local_agents(port: ConfiguredServerPort) -> Result<AgentStatuses, Error> {
-    let client = rpc::connect(port).await?;
-    let bootstrap = client
-        .connections()
-        .open_stream_connection(request(pb::OpenStreamConnectionRequest {}))
-        .await
-        .map_err(|status| rpc::error(&status))?
-        .into_inner();
-    let connection = mimux_client::streaming::StreamConnection::connect(
-        bootstrap,
-        &format!("http://127.0.0.1:{port}"),
-    )
+    let deadline = tokio::time::Instant::now() + AGENTS_READ_DURATION_MAX;
+    let late = |_| Error::Unavailable("this machine's agents did not arrive in time".to_owned());
+    let connection = tokio::time::timeout_at(deadline, async {
+        let client = rpc::connect(port).await?;
+        rpc::open_stream_connection(&client, port).await
+    })
     .await
-    .map_err(|error| unavailable(&error))?;
-    let response = async {
+    .map_err(late)??;
+    let response = tokio::time::timeout_at(deadline, async {
         let mut stream = connection
             .open(pb::stream_open::Request::Agents(pb::WatchAgentsRequest {
                 local_only: true,
                 ..pb::WatchAgentsRequest::default()
             }))
             .await
-            .map_err(|error| unavailable(&error))?;
+            .map_err(|error| rpc::stream_error(&error))?;
         stream
             .message::<pb::WatchAgentsResponse>()
             .await
-            .map_err(|error| unavailable(&error))?
+            .map_err(|error| rpc::stream_error(&error))?
             .ok_or_else(|| Error::Unavailable("the server ended the agent stream".to_owned()))
-    }
-    .await;
+    })
+    .await
+    .map_err(late)
+    .flatten();
     connection.close().await;
     let snapshot = follow_agents(None, response?)
         .map_err(|error| Error::Unexpected(format!("Mimux sent invalid agents: {error}")))?;
     Ok(snapshot.local)
-}
-
-fn unavailable(error: &mimux_client::streaming::StreamError) -> Error {
-    Error::Unavailable(error.to_string())
 }
 
 #[derive(Serialize)]

@@ -4,17 +4,16 @@
 use std::fmt::Write as _;
 
 use clap::{Args, Subcommand};
-use futures_util::StreamExt as _;
 use mimux_client::{request, workspace_join_request};
 use mimux_models::connections::ConfiguredServerPort;
 use mimux_wire::{pb, workspace::watch_environment};
 use serde_json::json;
-use tokio::io::AsyncWriteExt as _;
 
 use crate::{
     error::Error,
     output::{ExitCode, Outcome},
     rpc,
+    stdio_frames::{self, ForwardEnd},
 };
 
 #[derive(Debug, Args)]
@@ -398,52 +397,23 @@ async fn status(port: ConfiguredServerPort, json_output: bool) -> Result<Outcome
 
 async fn watch(port: ConfiguredServerPort) -> Result<Outcome, Error> {
     let client = rpc::connect(port).await?;
-    let bootstrap = client
-        .connections()
-        .open_stream_connection(request(pb::OpenStreamConnectionRequest {}))
-        .await
-        .map_err(|status| rpc::error(&status))?
-        .into_inner();
-    let origin = format!("http://127.0.0.1:{port}");
-    let unavailable =
-        |error: mimux_client::streaming::StreamError| Error::Unavailable(error.to_string());
-    let connection = mimux_client::streaming::StreamConnection::connect(bootstrap, &origin)
-        .await
-        .map_err(unavailable)?;
-    let mut stream = connection
-        .open(pb::stream_open::Request::Workspace(
-            watch_environment::watch_request(|name| std::env::var(name).ok()),
-        ))
-        .await
-        .map_err(unavailable)?;
-    let mut input_closed = crate::agents::input_closure();
-    let mut output = tokio::io::stdout();
-    let mut answered = false;
-    let result = loop {
-        tokio::select! {
-            _ = &mut input_closed => break Ok(()),
-            frame = stream.next() => {
-                let Some(Ok(frame)) = frame else {
-                    // A server that predates the stream closes it without a frame.
-                    let reason = if answered {
-                        "the server ended the workspace stream"
-                    } else {
-                        watch_environment::SERVER_PREDATES_MESSAGE
-                    };
-                    break Err(Error::Unavailable(reason.to_owned()));
-                };
-                answered = true;
-                let length = u32::try_from(frame.len())
-                    .map_err(|_| Error::Unexpected("a workspace frame is too large".to_owned()))?;
-                let written = async {
-                    output.write_all(&length.to_be_bytes()).await?;
-                    output.write_all(&frame).await?;
-                    output.flush().await
-                };
-                if written.await.is_err() { break Ok(()); }
-            }
-        }
-    };
-    connection.close().await;
-    result.map(|()| Outcome::silent())
+    rpc::with_stream_connection(&client, port, async |connection| {
+        let stream = connection
+            .open(pb::stream_open::Request::Workspace(
+                watch_environment::watch_request(|name| std::env::var(name).ok()),
+            ))
+            .await
+            .map_err(|error| rpc::stream_error(&error))?;
+        let (answered, failure) = match stdio_frames::forward_until_input_closes(stream).await {
+            ForwardEnd::ReaderLeft => return Ok(Outcome::silent()),
+            ForwardEnd::StreamEnded { answered, failure } => (answered, failure),
+        };
+        // A server that predates the stream closes it without a frame.
+        Err(Error::Unavailable(match failure {
+            _ if !answered => watch_environment::SERVER_PREDATES_MESSAGE.to_owned(),
+            None => "the server ended the workspace stream".to_owned(),
+            Some(failure) => format!("the workspace stream failed: {failure}"),
+        }))
+    })
+    .await
 }

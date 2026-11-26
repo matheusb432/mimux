@@ -25,7 +25,6 @@ use mimux_wire::{
     },
 };
 use tokio::sync::watch;
-use tonic::Request;
 
 /// How long the feed waits before reaching for the server again after losing it.
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
@@ -115,20 +114,19 @@ async fn open_usage_stream(
     port: ConfiguredServerPort,
 ) -> anyhow::Result<(StreamConnection, ClientStream)> {
     let client = crate::rpc::connect(port).await?;
-    let bootstrap = client
-        .connections()
-        .open_stream_connection(Request::new(pb::OpenStreamConnectionRequest {}))
-        .await
-        .map_err(|status| crate::rpc::error(&status))?
-        .into_inner();
-    let connection = StreamConnection::connect(bootstrap, &format!("http://127.0.0.1:{port}"))
+    let connection = crate::rpc::open_stream_connection(&client, port)
         .await
         .map_err(|error| anyhow::Error::from(error).context("could not reach the server"))?;
-    let stream = connection
+    match connection
         .open(pb::stream_open::Request::Usage(pb::WatchUsageRequest {}))
         .await
-        .map_err(|error| anyhow::Error::from(error).context("could not follow usage"))?;
-    Ok((connection, stream))
+    {
+        Ok(stream) => Ok((connection, stream)),
+        Err(error) => {
+            connection.close().await;
+            Err(anyhow::Error::from(error).context("could not follow usage"))
+        }
+    }
 }
 
 /// Whether an account has the current sample that Only when current asks for.

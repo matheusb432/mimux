@@ -3,7 +3,6 @@
 
 use clap::{Args, Subcommand};
 use futures_util::{Sink, SinkExt as _, Stream, StreamExt as _};
-use mimux_client::request;
 use mimux_models::connections::ConfiguredServerPort;
 use mimux_wire::{
     pb,
@@ -15,11 +14,10 @@ use mimux_wire::{
 use prost::bytes::Bytes;
 use tokio::{io::AsyncWrite, sync::mpsc};
 
-use super::stdio_frames;
 use crate::{
     error::Error,
     output::{ExitCode, Outcome},
-    rpc,
+    rpc, stdio_frames,
 };
 
 #[derive(Debug, Args)]
@@ -48,35 +46,25 @@ pub(super) async fn run(
 
 async fn watch(port: ConfiguredServerPort) -> Result<Outcome, Error> {
     let client = rpc::connect(port).await?;
-    let bootstrap = client
-        .connections()
-        .open_stream_connection(request(pb::OpenStreamConnectionRequest {}))
+    rpc::with_stream_connection(&client, port, async |connection| {
+        let (outgoing, incoming) = connection
+            .open(pb::stream_open::Request::Activity(true))
+            .await
+            .map_err(|error| rpc::stream_error(&error))?
+            .split();
+        relay(
+            stdio_frames::input_frames(
+                TERMINAL_ACTIVITY_CLIENT_FRAME_BYTES_MAX,
+                "an activity subscription",
+            ),
+            tokio::io::stdout(),
+            incoming,
+            outgoing,
+        )
         .await
-        .map_err(|status| rpc::error(&status))?
-        .into_inner();
-    let origin = format!("http://127.0.0.1:{port}");
-    let unavailable =
-        |error: mimux_client::streaming::StreamError| Error::Unavailable(error.to_string());
-    let connection = mimux_client::streaming::StreamConnection::connect(bootstrap, &origin)
-        .await
-        .map_err(unavailable)?;
-    let stream = connection
-        .open(pb::stream_open::Request::Activity(true))
-        .await
-        .map_err(unavailable)?;
-    let (outgoing, incoming) = stream.split();
-    let result = relay(
-        stdio_frames::input_frames(
-            TERMINAL_ACTIVITY_CLIENT_FRAME_BYTES_MAX,
-            "an activity subscription",
-        ),
-        tokio::io::stdout(),
-        incoming,
-        outgoing,
-    )
-    .await;
-    connection.close().await;
-    result.map(|()| Outcome {
+    })
+    .await
+    .map(|()| Outcome {
         code: ExitCode::Success,
         stdout: String::new(),
         stderr: String::new(),
@@ -110,8 +98,14 @@ async fn relay(
                 })?;
             }
             frame = incoming.next() => {
-                let Some(Ok(frame)) = frame else {
-                    return Err(Error::Unavailable("the server ended the activity stream".to_owned()));
+                let frame = match frame {
+                    None => {
+                        return Err(Error::Unavailable("the server ended the activity stream".to_owned()));
+                    }
+                    Some(Err(error)) => {
+                        return Err(Error::Unavailable(format!("the activity stream failed: {error}")));
+                    }
+                    Some(Ok(frame)) => frame,
                 };
                 let frame = deflater
                     .deflate(frame.to_vec())

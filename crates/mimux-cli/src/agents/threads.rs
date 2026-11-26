@@ -150,21 +150,7 @@ async fn read_history(
     client: &MimuxClient,
     port: ConfiguredServerPort,
 ) -> Result<AgentThreadHistory, Error> {
-    let bootstrap = client
-        .connections()
-        .open_stream_connection(request(pb::OpenStreamConnectionRequest {}))
-        .await
-        .map_err(|status| rpc::error(&status))?
-        .into_inner();
-    let unavailable =
-        |error: mimux_client::streaming::StreamError| Error::Unavailable(error.to_string());
-    let connection = mimux_client::streaming::StreamConnection::connect(
-        bootstrap,
-        &format!("http://127.0.0.1:{port}"),
-    )
-    .await
-    .map_err(unavailable)?;
-    let response = async {
+    let response = rpc::with_stream_connection(client, port, async |connection| {
         // This machine's agents only, so reading the threads observes no host's live agents.
         let mut stream = connection
             .open(pb::stream_open::Request::Agents(pb::WatchAgentsRequest {
@@ -173,19 +159,18 @@ async fn read_history(
                 ..pb::WatchAgentsRequest::default()
             }))
             .await
-            .map_err(unavailable)?;
+            .map_err(|error| rpc::stream_error(&error))?;
         tokio::time::timeout(
             THREADS_READ_DURATION_MAX,
             stream.message::<pb::WatchAgentsResponse>(),
         )
         .await
         .map_err(|_| Error::Unavailable("the agent threads did not arrive in time".to_owned()))?
-        .map_err(unavailable)?
+        .map_err(|error| rpc::stream_error(&error))?
         .ok_or_else(|| Error::Unexpected("the agents stream closed without threads".to_owned()))
-    }
-    .await;
-    connection.close().await;
-    let threads = response?
+    })
+    .await?;
+    let threads = response
         .threads
         .ok_or_else(|| Error::Unexpected("Mimux omitted the agent threads".to_owned()))?;
     AgentThreadHistory::try_from(threads)
