@@ -108,10 +108,9 @@ fn startup_created_change(id: &str, source: &str) -> NewTaskChange {
     change
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn batch_reads_only_latest_requested_changes_without_a_bind_count_limit(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn batch_reads_only_latest_requested_changes_without_a_bind_count_limit() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let log = SqliteTaskChangeLog::new(pool);
     assert_eq!(
         log.latest_changes(&BTreeSet::new()).await.unwrap(),
@@ -147,10 +146,9 @@ async fn batch_reads_only_latest_requested_changes_without_a_bind_count_limit(
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn startup_discards_batched_history_after_an_append_prunes_a_later_deletion(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn startup_discards_batched_history_after_an_append_prunes_a_later_deletion() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let (directory, files, project) = startup_files();
     let log = SqliteTaskChangeLog::new(pool.clone());
     log.record(requested("FOO-0002", TaskChangeKind::Deleted, None), None)
@@ -186,8 +184,9 @@ async fn startup_discards_batched_history_after_an_append_prunes_a_later_deletio
     assert_eq!(log.latest_change(&task_id("FOO-0002")).await.unwrap(), None);
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn startup_batch_failure_reports_no_committed_changes(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn startup_batch_failure_reports_no_committed_changes() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let (_directory, files, project) = startup_files();
     let log = SqliteTaskChangeLog::new(pool.clone());
     log.record(
@@ -228,10 +227,9 @@ async fn startup_batch_failure_reports_no_committed_changes(pool: sqlx::SqlitePo
     assert_eq!(count, 2);
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn startup_lookup_failure_after_an_append_reports_the_committed_prefix(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn startup_lookup_failure_after_an_append_reports_the_committed_prefix() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let (directory, files, project) = startup_files();
     let log = SqliteTaskChangeLog::new(pool.clone());
     log.record(
@@ -300,8 +298,9 @@ async fn prune_history_after_release(
     Ok(true)
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn changes_are_sequenced_attributed_and_read_after_a_cursor(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn changes_are_sequenced_attributed_and_read_after_a_cursor() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let log = SqliteTaskChangeLog::new(pool);
     let empty = log.read_page(None, page(1)).await.unwrap().bounds;
     assert_eq!((empty.first, empty.head), (None, ChangeSeq::BEFORE_FIRST));
@@ -360,8 +359,9 @@ async fn changes_are_sequenced_attributed_and_read_after_a_cursor(pool: sqlx::Sq
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn application_pages_start_at_the_head_and_reject_future_cursors(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn application_pages_start_at_the_head_and_reject_future_cursors() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let log = SqliteTaskChangeLog::new(pool);
     let latest = log
         .record(requested("FOO-0001", TaskChangeKind::Created, None), None)
@@ -396,8 +396,9 @@ async fn application_pages_start_at_the_head_and_reject_future_cursors(pool: sql
     ));
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn request_results_keep_the_first_outcome(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn request_results_keep_the_first_outcome() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let log = SqliteTaskChangeLog::new(pool);
     let id = RequestId::try_new("req-1").unwrap();
     assert_eq!(log.find_request(&id).await.unwrap(), None);
@@ -416,8 +417,9 @@ async fn request_results_keep_the_first_outcome(pool: sqlx::SqlitePool) {
     assert_eq!(recorded.task.id, task_id("FOO-0001"));
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn expired_request_ids_record_the_new_outcome(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn expired_request_ids_record_the_new_outcome() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let log = SqliteTaskChangeLog::new(pool.clone());
     let id = RequestId::try_new("req-1").unwrap();
     log.record(
@@ -444,8 +446,9 @@ async fn expired_request_ids_record_the_new_outcome(pool: sqlx::SqlitePool) {
     assert_eq!(recorded.task.id, task_id("FOO-0002"));
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn expired_history_is_pruned_without_lowering_the_head(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn expired_history_is_pruned_without_lowering_the_head() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let log = SqliteTaskChangeLog::new(pool.clone());
     for (task, request_id) in [("FOO-0001", "req-1"), ("FOO-0002", "req-2")] {
         log.record(
@@ -494,10 +497,10 @@ async fn expired_history_is_pruned_without_lowering_the_head(pool: sqlx::SqliteP
 async fn reading_a_page_keeps_its_successor_when_another_connection_prunes_history() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("changes.sqlite3");
-    let migrations = crate::database::build_migration_pool(&path).await.unwrap();
-    crate::database::migrate_database(&migrations)
+    crate::database::copy_migrated_database(&path)
         .await
         .unwrap();
+    let migrations = crate::database::build_migration_pool(&path).await.unwrap();
     migrations.close().await;
     let pool = crate::database::build_pool(&path).await.unwrap();
     let writer = SqliteTaskChangeLog::new(pool.clone());

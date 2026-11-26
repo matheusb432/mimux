@@ -8,7 +8,7 @@ The tasks module's tables live in mimux's database; mimux-migrator applies the t
 | -- | -- |
 | Ordered migration catalog and capture triggers | `crates/mimux-migrator/migrations_tasks/` |
 | Schema snapshot | `crates/pwf-infra/schema.sql`, refreshed by `just infra schema` |
-| Test databases | `FIXTURE_MIGRATOR` and `migrate_database` in `crates/pwf-infra/src/database.rs` |
+| Test databases | `FIXTURE_MIGRATOR`, `migrate_database`, and the template copies `migrated_test_database` and `copy_migrated_database` in `crates/pwf-infra/src/database.rs` |
 | pwf-server's legacy database | `crates/pwf-infra/src/database/legacy_import.rs` |
 
 ## Catalog

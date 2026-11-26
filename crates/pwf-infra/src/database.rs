@@ -64,6 +64,75 @@ pub async fn migrate_database(pool: &SqlitePool) -> anyhow::Result<()> {
         .context("applying the catalogs to a test database")
 }
 
+/// A database with core's and the tasks catalog applied, which lives as long as the returned
+/// directory. Tests do not need durability, so its pool skips fsyncs.
+#[cfg(any(test, feature = "testing"))]
+pub async fn migrated_test_database() -> anyhow::Result<(SqlitePool, tempfile::TempDir)> {
+    let directory = tempfile::tempdir().context("creating a test database directory")?;
+    let path = directory.path().join("pwf.sqlite3");
+    copy_migrated_database(&path).await?;
+    let pool = SqlitePool::connect_with(test_connect_options(&path))
+        .await
+        .with_context(|| format!("opening the test database {}", path.display()))?;
+    Ok((pool, directory))
+}
+
+/// Writes a database with core's and the tasks catalog applied at `path`, for a test that opens
+/// it through production's pool options.
+///
+/// Applying every migration takes seconds, mostly in fsyncs, and nextest runs each test in its
+/// own process, so the first test to need a catalog set migrates a template for it in the
+/// temporary directory and every test copies that template.
+#[cfg(any(test, feature = "testing"))]
+pub async fn copy_migrated_database(path: &Path) -> anyhow::Result<()> {
+    let template = migrated_template().await?;
+    std::fs::copy(&template, path).with_context(|| {
+        format!(
+            "copying the migrated template {} to {}",
+            template.display(),
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+#[cfg(any(test, feature = "testing"))]
+async fn migrated_template() -> anyhow::Result<PathBuf> {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+
+    let mut catalogs = DefaultHasher::new();
+    for migration in FIXTURE_MIGRATOR.iter() {
+        migration.version.hash(&mut catalogs);
+        migration.checksum.hash(&mut catalogs);
+    }
+    let directory = std::env::temp_dir();
+    let template = directory.join(format!("pwf-migrated-{:016x}.sqlite3", catalogs.finish()));
+    if template.exists() {
+        return Ok(template);
+    }
+    // Concurrent first tests each migrate their own staging copy and rename it into place, so a
+    // reader never sees a partly migrated template.
+    let staging = tempfile::NamedTempFile::new_in(&directory)
+        .with_context(|| format!("creating a template database in {}", directory.display()))?;
+    let pool = SqlitePool::connect_with(test_connect_options(staging.path()))
+        .await
+        .context("opening the template database")?;
+    migrate_database(&pool).await?;
+    pool.close().await;
+    staging
+        .persist(&template)
+        .with_context(|| format!("publishing the template database {}", template.display()))?;
+    Ok(template)
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn test_connect_options(path: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(path)
+        .foreign_keys(true)
+        .synchronous(sqlx::sqlite::SqliteSynchronous::Off)
+}
+
 pub async fn build_pool(path: &Path) -> anyhow::Result<SqlitePool> {
     let options = connect_options(path).create_if_missing(true);
     connect_pool(path, options, DATABASE_CONNECTIONS_MAX).await

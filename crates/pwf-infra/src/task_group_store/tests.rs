@@ -79,8 +79,9 @@ async fn projects(pool: &sqlx::SqlitePool, ids: &[&str]) -> SqliteProjectStore {
     projects
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn changes_create_nested_groups_and_assign_tasks(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn changes_create_nested_groups_and_assign_tasks() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     projects(&pool, &["FOO", "BAR"]).await;
     let store = SqliteTaskGroupStore::new(pool);
     store
@@ -154,8 +155,9 @@ async fn changes_create_nested_groups_and_assign_tasks(pool: sqlx::SqlitePool) {
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn point_reads_keep_all_groups_and_isolate_task_values(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn point_reads_keep_all_groups_and_isolate_task_values() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     projects(&pool, &["FOO", "BAR"]).await;
     let store = SqliteTaskGroupStore::new(pool);
     for (project, choice) in [
@@ -223,8 +225,9 @@ async fn point_reads_keep_all_groups_and_isolate_task_values(pool: sqlx::SqliteP
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn point_reads_observe_reassignment_and_ungrouped_fold_choices(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn point_reads_observe_reassignment_and_ungrouped_fold_choices() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     projects(&pool, &["FOO"]).await;
     let store = SqliteTaskGroupStore::new(pool);
     store
@@ -285,8 +288,9 @@ async fn point_reads_observe_reassignment_and_ungrouped_fold_choices(pool: sqlx:
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn removing_a_group_ungroups_members_and_lifts_subgroups(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn removing_a_group_ungroups_members_and_lifts_subgroups() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     projects(&pool, &["FOO"]).await;
     let store = SqliteTaskGroupStore::new(pool);
     store
@@ -330,8 +334,9 @@ async fn removing_a_group_ungroups_members_and_lifts_subgroups(pool: sqlx::Sqlit
     assert_eq!(read.members, [(task("FOO-0002"), name("api"))]);
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn failed_change_sets_leave_groups_unchanged(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn failed_change_sets_leave_groups_unchanged() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     projects(&pool, &["FOO"]).await;
     let store = SqliteTaskGroupStore::new(pool);
     for changes in [

@@ -27,7 +27,7 @@ The module's own crates test their SQL against the same catalog through gtl-infr
 
 ## Tasks module changes
 
-[pwf-tests](../../crates/pwf-tests/tests/main.rs) runs pwf's application operations against its SQLite and file adapters and drives the module's services through `serve_alone` on a local endpoint of the test's own; its tests open their database through [`migrated_database` or `copy_migrated_database`](../../crates/pwf-tests/tests/support/database.rs), which copy a template migrated once per catalog set rather than migrating per test as `sqlx::test` does; the module's crates test their SQL against core's and the tasks catalog through pwf-infra's `testing` feature.
+[pwf-tests](../../crates/pwf-tests/tests/main.rs) runs pwf's application operations against its SQLite and file adapters and drives the module's services through `serve_alone` on a local endpoint of the test's own; the module's crates test their SQL against core's and the tasks catalog through pwf-infra's `testing` feature, whose [`migrated_test_database` and `copy_migrated_database`](../../crates/pwf-infra/src/database.rs) copy a template migrated once per catalog set rather than migrating per test as `sqlx::test` does.
 [mimux-server's tasks module tests](../../crates/mimux-server/tests/tasks_module.rs) cover the local socket and the legacy database import through the isolated server, and [its task tracker tests](../../crates/mimux-server/tests/task_tracker.rs) the in-process tracker.
 `just tasks test-process` builds pwf's release binaries and [the test server](../../crates/pwf-tests/src/bin/pwf-test-server.rs) and runs pwf's process suites: the CLI contracts and user journeys, the Neovim plugin in headless Neovim, and the MCP server over stdio; `just test` leaves them out.
 

@@ -50,8 +50,9 @@ fn update(raw: &str, enabled: bool) -> UpdateProject {
     }
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn reads_share_project_values_and_batch_only_missing_ids(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn reads_share_project_values_and_batch_only_missing_ids() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let store = SqliteProjectStore::with_test_catalogue(pool, home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     store.add_project(fields("BAR"), &home()).await.unwrap();
@@ -85,8 +86,9 @@ async fn reads_share_project_values_and_batch_only_missing_ids(pool: sqlx::Sqlit
     assert_eq!(store.state.lock().await.reads, 3);
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn all_mutations_invalidate_lists_and_individual_reads(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn all_mutations_invalidate_lists_and_individual_reads() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let store = SqliteProjectStore::with_test_catalogue(pool, home());
     assert_eq!(
         store
@@ -174,8 +176,9 @@ async fn all_mutations_invalidate_lists_and_individual_reads(pool: sqlx::SqliteP
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn concurrent_cold_reads_execute_one_query(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn concurrent_cold_reads_execute_one_query() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let store = SqliteProjectStore::with_test_catalogue(pool, home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     let mut readers = tokio::task::JoinSet::new();
@@ -189,8 +192,9 @@ async fn concurrent_cold_reads_execute_one_query(pool: sqlx::SqlitePool) {
     assert_eq!(store.state.lock().await.reads, 1);
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn failed_writes_and_cancelled_transactions_leave_reads_current(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn failed_writes_and_cancelled_transactions_leave_reads_current() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let store = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     let original = store.get_project(query("FOO")).await.unwrap();
@@ -228,8 +232,9 @@ async fn failed_writes_and_cancelled_transactions_leave_reads_current(pool: sqlx
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn unrelated_invalid_rows_do_not_poison_selective_reads(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn unrelated_invalid_rows_do_not_poison_selective_reads() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let store = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     store.add_project(fields("BAD"), &home()).await.unwrap();
@@ -252,9 +257,11 @@ async fn unrelated_invalid_rows_do_not_poison_selective_reads(pool: sqlx::Sqlite
     assert_eq!(projects[0].id, id("FOO"));
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn source_changes_invalidate_the_joined_projection(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn source_changes_invalidate_the_joined_projection() {
     use pwf_models::project::{ProjectSource, ProjectSourceKind, ProjectSourceValue};
+
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let store = SqliteProjectStore::with_test_catalogue(pool, home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     assert!(
@@ -297,8 +304,9 @@ async fn source_changes_invalidate_the_joined_projection(pool: sqlx::SqlitePool)
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn task_sequence_reservations_are_unique_across_connections(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn task_sequence_reservations_are_unique_across_connections() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let first = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
     let second = SqliteProjectStore::with_test_catalogue(pool, home());
     first.add_project(fields("FOO"), &home()).await.unwrap();
@@ -352,9 +360,11 @@ async fn task_sequence_reservations_are_unique_across_connections(pool: sqlx::Sq
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn task_sequence_survives_a_title_change_and_stops_at_the_id_limit(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn task_sequence_survives_a_title_change_and_stops_at_the_id_limit() {
     use pwf_application::ports::project_store::TaskSequenceError;
+
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let store = SqliteProjectStore::with_test_catalogue(pool, home());
     let original = store.add_project(fields("FOO"), &home()).await.unwrap();
     store
@@ -437,8 +447,8 @@ async fn creation_seeds_once_and_reopened_stores_do_not_scan_or_reuse_ids() {
         .unwrap();
     }
     let database = directory.path().join("projects.sqlite3");
+    database::copy_migrated_database(&database).await.unwrap();
     let pool = database::build_pool(&database).await.unwrap();
-    database::migrate_database(&pool).await.unwrap();
     let projects = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
     projects
         .add_project(
@@ -512,8 +522,9 @@ async fn creation_seeds_once_and_reopened_stores_do_not_scan_or_reuse_ids() {
     assert_eq!(result.as_ref(), "FOO-0101");
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn failed_reservation_commit_does_not_return_an_id(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn failed_reservation_commit_does_not_return_an_id() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let store = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     store.advance_task_sequence(&id("FOO"), None).await.unwrap();
@@ -541,14 +552,13 @@ async fn failed_reservation_commit_does_not_return_an_id(pool: sqlx::SqlitePool)
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn adding_adopts_a_catalogue_project_of_the_same_title_and_refuses_another(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn adding_adopts_a_catalogue_project_of_the_same_title_and_refuses_another() {
     use pwf_application::project::add_project::AddProjectError;
 
     use crate::project_catalogue_fake::FakeProjectCatalogue;
 
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     FakeProjectCatalogue::insert(&pool, "FOO", "foo", "/work/foo", false)
         .await
         .unwrap();
@@ -579,10 +589,11 @@ async fn adding_adopts_a_catalogue_project_of_the_same_title_and_refuses_another
     ));
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn catalogue_changes_reach_cached_reads_and_ids_stay(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn catalogue_changes_reach_cached_reads_and_ids_stay() {
     use pwf_application::project::rename_project::RenameProjectError;
 
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let store = SqliteProjectStore::with_test_catalogue(pool, home());
     let added = store.add_project(fields("FOO"), &home()).await.unwrap();
     assert!(!store.get_project(query("FOO")).await.unwrap().is_paused);

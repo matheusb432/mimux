@@ -22,10 +22,9 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let pool = database::build_migration_pool(&directory.path().join("registry.sqlite3"))
-            .await
-            .unwrap();
-        database::migrate_database(&pool).await.unwrap();
+        let database = directory.path().join("registry.sqlite3");
+        database::copy_migrated_database(&database).await.unwrap();
+        let pool = database::build_migration_pool(&database).await.unwrap();
         for id in ["FOO", "AUX", "BAD"] {
             let path = directory.path().join(id);
             std::fs::create_dir(&path).unwrap();

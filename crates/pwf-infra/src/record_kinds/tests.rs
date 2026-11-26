@@ -78,8 +78,9 @@ async fn local_stamps(connection: &mut SqliteConnection) -> Vec<(String, String,
     .unwrap()
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn a_project_applies_and_reads_back_its_home_relative_paths(pool: SqlitePool) {
+#[tokio::test]
+async fn a_project_applies_and_reads_back_its_home_relative_paths() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let mut connection = applying(&pool).await;
     let project = name(TasksRecordKind::Project, "FOO");
 
@@ -104,8 +105,9 @@ async fn a_project_applies_and_reads_back_its_home_relative_paths(pool: SqlitePo
     assert_eq!(local_stamps(&mut connection).await, Vec::new());
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn an_older_boxs_project_value_applies_its_settings(pool: SqlitePool) {
+#[tokio::test]
+async fn an_older_boxs_project_value_applies_its_settings() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let mut connection = applying(&pool).await;
     apply(
         &mut connection,
@@ -123,8 +125,9 @@ async fn an_older_boxs_project_value_applies_its_settings(pool: SqlitePool) {
     assert_eq!(held, ("~/tasks/foo".to_owned(), None));
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn a_peers_project_that_clashes_with_another_here_parks(pool: SqlitePool) {
+#[tokio::test]
+async fn a_peers_project_that_clashes_with_another_here_parks() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let mut connection = applying(&pool).await;
     apply(
         &mut connection,
@@ -148,8 +151,9 @@ async fn a_peers_project_that_clashes_with_another_here_parks(pool: SqlitePool) 
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn records_of_a_missing_project_or_group_wait_for_it(pool: SqlitePool) {
+#[tokio::test]
+async fn records_of_a_missing_project_or_group_wait_for_it() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let mut connection = applying(&pool).await;
     let child = name(TasksRecordKind::TaskGroup, "FOO/docs");
 
@@ -191,8 +195,9 @@ async fn records_of_a_missing_project_or_group_wait_for_it(pool: SqlitePool) {
     assert_eq!(grouped, 1);
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn a_cycle_two_boxes_made_detaches_its_first_group_as_this_boxs_write(pool: SqlitePool) {
+#[tokio::test]
+async fn a_cycle_two_boxes_made_detaches_its_first_group_as_this_boxs_write() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let mut connection = applying(&pool).await;
     apply(
         &mut connection,
@@ -236,8 +241,9 @@ async fn a_cycle_two_boxes_made_detaches_its_first_group_as_this_boxs_write(pool
     );
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn a_deleted_project_takes_its_records_with_the_deletions_version(pool: SqlitePool) {
+#[tokio::test]
+async fn a_deleted_project_takes_its_records_with_the_deletions_version() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let mut connection = applying(&pool).await;
     apply(
         &mut connection,
@@ -281,8 +287,9 @@ async fn a_deleted_project_takes_its_records_with_the_deletions_version(pool: Sq
     assert_eq!(projects, 0);
 }
 
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn task_numbers_merge_by_maximum(pool: SqlitePool) {
+#[tokio::test]
+async fn task_numbers_merge_by_maximum() {
+    let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let mut connection = applying(&pool).await;
     apply(
         &mut connection,
