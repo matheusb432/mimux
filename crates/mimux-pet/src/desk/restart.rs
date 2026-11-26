@@ -15,7 +15,10 @@ use std::{
 
 use anyhow::Context;
 use mimux_client::local_server::pet_control::MONITOR_WAKE_NOTICE;
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::{
+    io::Errno,
+    process::{Pid, Signal, kill_process},
+};
 
 use super::launch::{
     PetStart, hidden_flag_path, hide_in, lock_path, runtime_directory, spawn_detached_pet,
@@ -103,7 +106,7 @@ pub fn running_pet() -> anyhow::Result<Option<RunningPet>> {
 pub fn restart(pet: &RunningPet, size: FrameSize) -> anyhow::Result<()> {
     let runtime_directory = runtime_directory()?;
     let was_hidden = hidden_flag_path(&runtime_directory).exists();
-    kill_process(pet.pid, Signal::TERM).context("could not stop the running Clawd")?;
+    signal_stop(pet.pid)?;
     wait_for_stop(&lock_path(&runtime_directory))?;
     match spawn_detached_pet(size, &runtime_directory, Some(&pet.environment))? {
         PetStart::Shown => {}
@@ -114,6 +117,15 @@ pub fn restart(pet: &RunningPet, size: FrameSize) -> anyhow::Result<()> {
         hide_in(&runtime_directory)?;
     }
     Ok(())
+}
+
+/// Asks the pet `pid` to stop the way a signal stops it. A pet that exited since it was found,
+/// as one quit from its menu meanwhile, needs no signal.
+fn signal_stop(pid: Pid) -> anyhow::Result<()> {
+    match kill_process(pid, Signal::TERM) {
+        Ok(()) | Err(Errno::SRCH) => Ok(()),
+        Err(error) => Err(error).context("could not stop the running Clawd"),
+    }
 }
 
 /// Waits until the stopped pet has let go of the lock, which it does as it exits.
@@ -187,6 +199,14 @@ mod tests {
             None,
             "a POSIX lock is no pet's"
         );
+    }
+
+    #[test]
+    fn a_pet_that_exited_before_its_signal_counts_as_stopped() -> anyhow::Result<()> {
+        // Above the kernel's largest process ID, so no process has it and none is signalled.
+        let gone = Pid::from_raw(i32::MAX).context("a positive process ID")?;
+
+        signal_stop(gone)
     }
 
     #[test]
