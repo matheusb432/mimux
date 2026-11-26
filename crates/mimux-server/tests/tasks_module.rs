@@ -76,7 +76,8 @@ async fn database(data_home: &Path) -> sqlx::SqlitePool {
 }
 
 #[tokio::test]
-async fn pwfs_clients_reach_the_tasks_module_on_the_local_socket() {
+async fn pwfs_clients_reach_the_tasks_module_on_the_local_socket_and_the_listener_refuses_them_unauthenticated()
+ {
     let root = tempfile::tempdir().unwrap();
     let data_home = data_home(root.path());
     support::seed_tasks(
@@ -119,6 +120,22 @@ async fn pwfs_clients_reach_the_tasks_module_on_the_local_socket() {
             .collect::<Vec<_>>(),
         ["ALP"]
     );
+    let unauthenticated =
+        tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+    let refused = pb::project_service_client::ProjectServiceClient::with_interceptor(
+        unauthenticated,
+        PwfRelease,
+    )
+    .list_projects(pb::ListProjectsRequest {
+        status: pb::ProjectStatusFilter::IncludingPaused as i32,
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::Unauthenticated, "{refused:?}");
 }
 
 #[tokio::test]

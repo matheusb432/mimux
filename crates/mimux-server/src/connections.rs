@@ -329,6 +329,7 @@ impl ProtectedRoute {
         if !(path.starts_with("/api/")
             || path.starts_with("/mimux.")
             || path.starts_with("/gtl.")
+            || path.starts_with("/pwf.")
             || path.starts_with("/grpc."))
         {
             return None;
@@ -653,6 +654,21 @@ mod tests {
                 ProtectedRoute::classify(&method, path),
                 route,
                 "{method} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_module_service_requires_a_credential() {
+        for service in gtl_server::SERVICE_NAMES
+            .iter()
+            .chain(&pwf_server::SERVICE_NAMES)
+        {
+            let path = format!("/{service}/Method");
+            assert_eq!(
+                ProtectedRoute::classify(&Method::POST, &path),
+                Some(ProtectedRoute::Rpc),
+                "{path}"
             );
         }
     }
