@@ -762,5 +762,13 @@ impl WindowShell {
     }
 }
 
+/// `text` cut to its first `chars_max` characters, as a field bounded in characters holds it.
+fn truncated_to_chars(mut text: String, chars_max: usize) -> String {
+    if let Some((cut, _)) = text.char_indices().nth(chars_max) {
+        text.truncate(cut);
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests;

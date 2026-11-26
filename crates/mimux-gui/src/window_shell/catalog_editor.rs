@@ -270,10 +270,7 @@ impl From<Option<CatalogEditorRequest>> for CardStep {
 }
 
 fn bounded_text(text: String) -> String {
-    match text.char_indices().nth(FIELD_CHARS_MAX) {
-        Some((end, _)) => text[..end].to_owned(),
-        None => text,
-    }
+    super::truncated_to_chars(text, FIELD_CHARS_MAX)
 }
 
 #[cfg(test)]

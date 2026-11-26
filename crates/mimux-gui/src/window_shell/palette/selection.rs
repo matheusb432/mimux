@@ -42,10 +42,8 @@ impl Palette {
         self.select_index(rows, index);
     }
 
-    pub(super) fn set_text(&mut self, mut text: String, context: &PaletteContext<'_>) {
-        if let Some((cut, _)) = text.char_indices().nth(QUERY_CHARS_MAX) {
-            text.truncate(cut);
-        }
+    pub(super) fn set_text(&mut self, text: String, context: &PaletteContext<'_>) {
+        let text = crate::window_shell::truncated_to_chars(text, QUERY_CHARS_MAX);
         if text == self.text() {
             return;
         }

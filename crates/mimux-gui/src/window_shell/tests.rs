@@ -206,3 +206,10 @@ fn window_with_tabs(names: &[&str]) -> Window {
     window.shell.select(first);
     window
 }
+
+#[test]
+fn bounded_text_keeps_whole_characters_up_to_its_limit() {
+    assert_eq!(truncated_to_chars("añbç".to_owned(), 3), "añb");
+    assert_eq!(truncated_to_chars("añb".to_owned(), 3), "añb");
+    assert_eq!(truncated_to_chars("añb".to_owned(), 0), "");
+}

@@ -459,15 +459,13 @@ impl TaskPicker {
         }
     }
 
-    fn set_text(&mut self, field: TaskPickerField, mut text: String) {
+    fn set_text(&mut self, field: TaskPickerField, text: String) {
         let (held, chars_max) = match field {
             TaskPickerField::Search => (&mut self.query, TASK_PICKER_QUERY_CHARS_MAX),
             TaskPickerField::Model => (&mut self.model, TASK_PICKER_MODEL_CHARS_MAX),
             TaskPickerField::Prompt => (&mut self.prompt, TASK_PICKER_PROMPT_CHARS_MAX),
         };
-        if let Some((cut, _)) = text.char_indices().nth(chars_max) {
-            text.truncate(cut);
-        }
+        let text = super::truncated_to_chars(text, chars_max);
         // The toolkit reports the text the picker wrote into a field back as a change.
         if text == *held {
             return;
