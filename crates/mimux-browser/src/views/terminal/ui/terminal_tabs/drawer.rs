@@ -38,14 +38,17 @@ pub(super) fn TerminalDrawer(
     let terminals = expect_context::<TerminalSessionsContext>();
     let projects = use_list_projects();
     let project = Memo::new(move |_| {
-        let project_id = active_tab.get()?.project_id?;
-        projects
-            .get()?
-            .ok()?
-            .into_iter()
-            .find(|project| project.id() == &project_id)
+        let project_id = active_tab.with(|tab| tab.as_ref()?.project_id.clone())?;
+        projects.with(|projects| {
+            projects
+                .as_ref()?
+                .as_ref()
+                .ok()?
+                .iter()
+                .find(|project| project.id() == &project_id)
+                .cloned()
+        })
     });
-    let unavailable = Signal::derive(move || project.get().is_none());
     let active_section = Memo::new(move |_| {
         terminals
             .active_terminal
@@ -81,7 +84,6 @@ pub(super) fn TerminalDrawer(
                     label=Signal::derive(move || t_string!(i18n, navigation.files).to_owned())
                     active_section
                     controls
-                    disabled=unavailable
                 >
                     <LucideIcon icon=icondata::LuFolder size=17 />
                 </TerminalDrawerMode>
@@ -91,7 +93,6 @@ pub(super) fn TerminalDrawer(
                         label=Signal::stored(app.name.to_string())
                         active_section
                         controls
-                        disabled=unavailable
                         test_id=test_ids::WORKSPACE_APP_MODE.value()
                     >
                         <AppMark icon=listed_icon(apps, app.id) size=17 />
@@ -155,7 +156,6 @@ fn TerminalDrawerMode(
     label: Signal<String>,
     active_section: Memo<ProjectSection>,
     controls: Disclosure,
-    #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional)] test_id: Option<&'static str>,
     /// The mode's icon.
     children: Children,
@@ -169,7 +169,6 @@ fn TerminalDrawerMode(
         <DrawerMode
             label
             selected
-            disabled
             test_id
             on_select=Callback::new(move |()| {
                 controls.close();

@@ -30,11 +30,6 @@
       }
     }
 
-    &:disabled {
-      cursor: default;
-      opacity: 35%;
-    }
-
     &[data-selected="true"] {
       color: var(--accent);
     }

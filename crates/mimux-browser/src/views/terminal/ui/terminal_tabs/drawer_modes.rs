@@ -49,7 +49,6 @@ pub(crate) fn DrawerMode(
     #[prop(into)] label: Signal<String>,
     #[prop(into)] selected: Signal<bool>,
     on_select: Callback<()>,
-    #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(default = None)] test_id: Option<&'static str>,
     /// The section's icon.
     children: Children,
@@ -61,12 +60,7 @@ pub(crate) fn DrawerMode(
             data-testid=test_id
             aria-pressed=move || selected.get().to_string()
             data-selected=move || selected.get().to_string()
-            prop:disabled=disabled
-            on:click=move |_| {
-                if !disabled.get_untracked() {
-                    on_select.run(());
-                }
-            }
+            on:click=move |_| on_select.run(())
         >
             <span class="terminal-drawer-mode-glyph" aria-hidden="true">
                 {children()}
