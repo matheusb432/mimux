@@ -15,14 +15,20 @@ use mimux_application::ports::{
 use mimux_models::{ProjectFileIgnoreMode, ProjectId};
 
 const PROJECT_CACHE_TTL: Duration = Duration::from_hours(24);
+/// How long a directory's ignore rules stand before its `.gitignore` is checked for edits.
+const IGNORE_FILE_RECHECK_INTERVAL: Duration = Duration::from_secs(2);
 const PROJECTS_CACHED_MAX: usize = 128;
 const DIRECTORIES_CACHED_PER_PROJECT_MAX: usize = 1_024;
 const DIRECTORY_FINGERPRINTS_CACHED_PER_PROJECT_MAX: usize = 1_024;
+/// Bounds the directories read to tell whether a subdirectory holds only ignored files, at what
+/// its cached result could hold; a subdirectory the scan cannot finish stays visible.
+const DIRECTORIES_SCANNED_MAX: usize = DIRECTORY_FINGERPRINTS_CACHED_PER_PROJECT_MAX;
 
 #[derive(Clone)]
 pub struct GitIgnoreFileVisibility<F> {
     file_system: Arc<F>,
     cache: Arc<Mutex<ProjectCaches>>,
+    ignore_file_recheck_interval: Duration,
 }
 
 impl<F> GitIgnoreFileVisibility<F>
@@ -31,9 +37,17 @@ where
 {
     #[must_use]
     pub fn new(file_system: F) -> Self {
+        Self::with_ignore_file_recheck_interval(file_system, IGNORE_FILE_RECHECK_INTERVAL)
+    }
+
+    fn with_ignore_file_recheck_interval(
+        file_system: F,
+        ignore_file_recheck_interval: Duration,
+    ) -> Self {
         Self {
             file_system: Arc::new(file_system),
             cache: Arc::new(Mutex::new(ProjectCaches::default())),
+            ignore_file_recheck_interval,
         }
     }
 
@@ -50,6 +64,7 @@ where
         let loaded = Arc::new(Mutex::new(ProjectRules::load(
             self.file_system.as_ref(),
             configured_root,
+            self.ignore_file_recheck_interval,
         )));
         let mut cache = lock(&self.cache);
         if let Some(rules) = cache.get(project_id, configured_root, Instant::now()) {
@@ -171,10 +186,15 @@ struct ProjectRules {
     directories: HashMap<PathBuf, CachedDirectory>,
     directory_fingerprints_cached: usize,
     use_sequence: u64,
+    ignore_file_recheck_interval: Duration,
 }
 
 impl ProjectRules {
-    fn load(file_system: &dyn FileSystem, configured_root: &Path) -> Self {
+    fn load(
+        file_system: &dyn FileSystem,
+        configured_root: &Path,
+        ignore_file_recheck_interval: Duration,
+    ) -> Self {
         let project_root = file_system
             .open(configured_root)
             .ok()
@@ -189,6 +209,7 @@ impl ProjectRules {
             directories: HashMap::new(),
             directory_fingerprints_cached: 0,
             use_sequence: 0,
+            ignore_file_recheck_interval,
         }
     }
 
@@ -262,8 +283,14 @@ impl ProjectRules {
         {
             return effectively_ignored;
         }
-        let visibility =
-            self.scan_directory(file_system, project_root, directory, inherited_matchers);
+        let mut scan_budget = DIRECTORIES_SCANNED_MAX;
+        let visibility = self.scan_directory(
+            file_system,
+            project_root,
+            directory,
+            inherited_matchers,
+            &mut scan_budget,
+        );
         let effectively_ignored = matches!(visibility, DirectoryVisibility::EffectivelyIgnored(_));
         self.cache_directory_visibility_result(file_system, directory, visibility);
         effectively_ignored
@@ -275,7 +302,12 @@ impl ProjectRules {
         project_root: &Path,
         directory: &Path,
         inherited_matchers: &[Arc<Gitignore>],
+        scan_budget: &mut usize,
     ) -> DirectoryVisibility {
+        let Some(budget_left) = scan_budget.checked_sub(1) else {
+            return DirectoryVisibility::Visible(None);
+        };
+        *scan_budget = budget_left;
         let Ok(opened) = file_system.open(directory) else {
             return DirectoryVisibility::Visible(None);
         };
@@ -316,7 +348,7 @@ impl ProjectRules {
                     .then(|| VisibleFileWitness { path: path.clone() });
                 return DirectoryVisibility::Visible(witness);
             }
-            match self.scan_directory(file_system, project_root, &path, &matchers) {
+            match self.scan_directory(file_system, project_root, &path, &matchers, scan_budget) {
                 DirectoryVisibility::Visible(witness) => {
                     return DirectoryVisibility::Visible(witness);
                 }
@@ -438,24 +470,55 @@ impl ProjectRules {
         directory: &Path,
     ) -> Option<Arc<Gitignore>> {
         let use_sequence = self.next_use_sequence();
+        let now = Instant::now();
         if let Some(cached) = self.directories.get_mut(directory) {
             cached.last_used = use_sequence;
-            return cached.matcher.clone();
+            if now.saturating_duration_since(cached.ignore_file.checked_at)
+                < self.ignore_file_recheck_interval
+            {
+                return cached.matcher.clone();
+            }
+            let stamp = IgnoreFileStamp::read(file_system, directory);
+            if stamp == cached.ignore_file.stamp {
+                cached.ignore_file.checked_at = now;
+                return cached.matcher.clone();
+            }
+            let matcher = load_ignore_file(file_system, directory);
+            cached.matcher.clone_from(&matcher);
+            cached.ignore_file = CheckedIgnoreFile {
+                stamp,
+                checked_at: now,
+            };
+            // Any cached visibility at or below this directory followed the replaced rules.
+            self.forget_directory_visibility();
+            return matcher;
         }
 
         if self.directories.len() >= DIRECTORIES_CACHED_PER_PROJECT_MAX {
             self.evict_least_recently_used(None);
         }
+        let stamp = IgnoreFileStamp::read(file_system, directory);
         let matcher = load_ignore_file(file_system, directory);
         self.directories.insert(
             directory.to_path_buf(),
             CachedDirectory {
                 matcher: matcher.clone(),
+                ignore_file: CheckedIgnoreFile {
+                    stamp,
+                    checked_at: now,
+                },
                 last_used: use_sequence,
                 visibility: None,
             },
         );
         matcher
+    }
+
+    fn forget_directory_visibility(&mut self) {
+        for cached in self.directories.values_mut() {
+            cached.visibility = None;
+        }
+        self.directory_fingerprints_cached = 0;
     }
 
     fn next_use_sequence(&mut self) -> u64 {
@@ -487,8 +550,30 @@ impl ProjectRules {
 
 struct CachedDirectory {
     matcher: Option<Arc<Gitignore>>,
+    ignore_file: CheckedIgnoreFile,
     last_used: u64,
     visibility: Option<CachedDirectoryVisibility>,
+}
+
+/// The `.gitignore` a directory's rules came from, as last seen.
+struct CheckedIgnoreFile {
+    stamp: IgnoreFileStamp,
+    checked_at: Instant,
+}
+
+/// A `.gitignore`'s metadata, or why it has none, read before its rules so a later edit
+/// changes it.
+#[derive(PartialEq, Eq)]
+struct IgnoreFileStamp(Result<FileMetadata, FileSystemErrorKind>);
+
+impl IgnoreFileStamp {
+    fn read(file_system: &dyn FileSystem, directory: &Path) -> Self {
+        Self(
+            file_system
+                .metadata(&directory.join(".gitignore"))
+                .map_err(|error| error.kind),
+        )
+    }
 }
 
 enum DirectoryVisibility {
@@ -778,6 +863,55 @@ mod tests {
         visible_names(&visibility, &project, &nested);
         assert_eq!(counts.open_count(&repository.path().join(".gitignore")), 1);
         assert_eq!(counts.open_count(&nested.join(".gitignore")), 1);
+    }
+
+    #[test]
+    fn an_edited_ignore_file_replaces_its_rules_and_what_they_hid() {
+        let project = tempfile::tempdir().unwrap();
+        let logs = project.path().join("logs");
+        std::fs::create_dir(project.path().join(".git")).unwrap();
+        std::fs::create_dir(&logs).unwrap();
+        std::fs::write(project.path().join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(project.path().join("debug.log"), "log\n").unwrap();
+        std::fs::write(project.path().join("notes.txt"), "notes\n").unwrap();
+        std::fs::write(logs.join("server.log"), "log\n").unwrap();
+        let visibility = GitIgnoreFileVisibility::with_ignore_file_recheck_interval(
+            LocalFileSystem,
+            Duration::ZERO,
+        );
+        assert_eq!(
+            visible_names(&visibility, project.path(), project.path()),
+            [".gitignore", "notes.txt"]
+        );
+
+        std::fs::write(project.path().join(".gitignore"), "*.txt\n# edited\n").unwrap();
+
+        assert_eq!(
+            visible_names(&visibility, project.path(), project.path()),
+            [".gitignore", "debug.log", "logs"]
+        );
+    }
+
+    #[test]
+    fn a_directory_too_large_to_scan_stays_visible() {
+        let project = tempfile::tempdir().unwrap();
+        let large = project.path().join("large");
+        let small = project.path().join("small");
+        std::fs::create_dir(project.path().join(".git")).unwrap();
+        std::fs::write(project.path().join(".gitignore"), "*.log\n").unwrap();
+        for index in 0..DIRECTORIES_SCANNED_MAX {
+            let nested = large.join(index.to_string());
+            std::fs::create_dir_all(&nested).unwrap();
+            std::fs::write(nested.join("entry.log"), "ignored\n").unwrap();
+        }
+        std::fs::create_dir_all(small.join("nested")).unwrap();
+        std::fs::write(small.join("nested").join("entry.log"), "ignored\n").unwrap();
+        let visibility = GitIgnoreFileVisibility::new(LocalFileSystem);
+
+        assert_eq!(
+            visible_names(&visibility, project.path(), project.path()),
+            [".gitignore", "large"]
+        );
     }
 
     #[test]

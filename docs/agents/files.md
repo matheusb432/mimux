@@ -36,6 +36,7 @@ An unresolved root must not offer home-directory uploads.
 Profile changes reload listings in place without navigation because hidden workspace views remain mounted.
 
 Hidden-file filtering applies before pagination and traversal and composes with project ignore rules.
+[Ignore rules](../../crates/mimux-infra/src/fs/project_file_visibility.rs) follow an edited `.gitignore` within seconds, and hide a directory whose files they all ignore only when a bounded scan of its tree finishes.
 The browser preference participates in request and cache identity across profiles.
 Explicit paths remain readable; opening a hidden directory filters its children.
 Listing and search share classification for symlinks and missing metadata.
