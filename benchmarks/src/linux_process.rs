@@ -30,16 +30,11 @@ impl ProcessTree {
     /// Returns an error when the root process or its procfs measurements cannot be read.
     pub fn rss_bytes(&self) -> Result<u64> {
         self.pids()?.into_iter().try_fold(0_u64, |total, pid| {
-            let statm = match fs::read_to_string(format!("/proc/{pid}/statm")) {
-                Ok(value) => value,
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::NotFound && pid != self.root_pid =>
-                {
-                    return Ok(total);
-                }
-                Err(error) => {
-                    return Err(error).with_context(|| format!("reading RSS for process {pid}"));
-                }
+            let Some(statm) = self
+                .read_process_file(pid, "statm")
+                .with_context(|| format!("reading RSS for process {pid}"))?
+            else {
+                return Ok(total);
             };
             let rss_pages = statm
                 .split_whitespace()
@@ -58,15 +53,24 @@ impl ProcessTree {
     /// Returns an error when the root process or its procfs measurements cannot be read.
     pub fn high_water_rss_bytes(&self) -> Result<u64> {
         self.pids()?.into_iter().try_fold(0_u64, |total, pid| {
-            let status = fs::read_to_string(format!("/proc/{pid}/status"))
-                .with_context(|| format!("reading memory high-water mark for process {pid}"))?;
+            let Some(status) = self
+                .read_process_file(pid, "status")
+                .with_context(|| format!("reading memory high-water mark for process {pid}"))?
+            else {
+                return Ok(total);
+            };
             let high_water_kib = status
                 .lines()
                 .find_map(|line| line.strip_prefix("VmHWM:"))
-                .and_then(|value| value.split_whitespace().next())
-                .context("process status omitted VmHWM")?
-                .parse::<u64>()
-                .context("parsing process memory high-water mark")?;
+                .and_then(|value| value.split_whitespace().next());
+            // An exited child that its parent has not reaped yet has no memory to report.
+            let high_water_kib = match high_water_kib {
+                Some(value) => value
+                    .parse::<u64>()
+                    .context("parsing process memory high-water mark")?,
+                None if pid != self.root_pid => return Ok(total),
+                None => anyhow::bail!("process status omitted VmHWM"),
+            };
             Ok(total.saturating_add(high_water_kib.saturating_mul(1_024)))
         })
     }
@@ -110,6 +114,18 @@ impl ProcessTree {
                 }
                 Ok(total)
             })
+    }
+
+    /// Reads `/proc/<pid>/<name>`, or `None` when a process other than the root has ended since
+    /// `pids` listed it.
+    fn read_process_file(&self, pid: u32, name: &str) -> std::io::Result<Option<String>> {
+        match fs::read_to_string(format!("/proc/{pid}/{name}")) {
+            Ok(contents) => Ok(Some(contents)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && pid != self.root_pid => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn pids(&self) -> Result<BTreeSet<u32>> {
@@ -167,7 +183,12 @@ fn page_size() -> Result<u64> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use std::{process::Command, sync::mpsc, thread, time::Duration};
+    use std::{
+        process::Command,
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
 
     use super::ProcessTree;
 
@@ -187,5 +208,29 @@ mod tests {
         release.send(()).unwrap();
         worker.join().unwrap();
         assert!(pids.unwrap().contains(&child));
+    }
+
+    #[test]
+    fn measures_a_tree_holding_an_exited_child_that_is_not_reaped_yet() {
+        let mut child = Command::new("true").spawn().unwrap();
+        let stat = format!("/proc/{}/stat", child.id());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&stat).is_ok_and(|stat| stat.contains(") Z ")) {
+            assert!(Instant::now() < deadline, "the child did not exit");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let tree = ProcessTree::new(std::process::id()).unwrap();
+
+        let measurements = (
+            tree.rss_bytes(),
+            tree.high_water_rss_bytes(),
+            tree.cpu_time_ns(),
+        );
+
+        child.wait().unwrap();
+        let (rss, high_water, cpu) = measurements;
+        assert!(rss.unwrap() > 0);
+        assert!(high_water.unwrap() > 0);
+        assert!(cpu.unwrap() > 0);
     }
 }
