@@ -455,19 +455,19 @@ impl LineNumberState {
             }
             UnifiedDiffLineKind::Added => {
                 let new = self.new;
-                self.new += 1;
+                self.new = self.new.saturating_add(1);
                 (DiffRowKind::Added, None, Some(SourceLineNumber::new(new)))
             }
             UnifiedDiffLineKind::Removed => {
                 let old = self.old;
-                self.old += 1;
+                self.old = self.old.saturating_add(1);
                 (DiffRowKind::Removed, Some(SourceLineNumber::new(old)), None)
             }
             UnifiedDiffLineKind::Context => {
                 let old = self.old;
                 let new = self.new;
-                self.old += 1;
-                self.new += 1;
+                self.old = self.old.saturating_add(1);
+                self.new = self.new.saturating_add(1);
                 (
                     DiffRowKind::Context,
                     Some(SourceLineNumber::new(old)),
@@ -624,6 +624,23 @@ mod tests {
             parsed.rows()[1].new_line_number(),
             Some(SourceLineNumber::new(7))
         );
+    }
+
+    #[test]
+    fn line_numbers_past_the_largest_hunk_start_saturate() {
+        let parsed = DiffParser::new().parse(lines(&[
+            "@@ -4294967295,2 +4294967295,3 @@",
+            " keep",
+            "-old",
+            "+new",
+        ]));
+        let line_numbers = parsed.rows()[1..]
+            .iter()
+            .map(|row| (row.old_line_number(), row.new_line_number()))
+            .collect::<Vec<_>>();
+        let max = Some(SourceLineNumber::new(u32::MAX));
+
+        assert_eq!(line_numbers, [(max, max), (max, None), (None, max)]);
     }
 
     #[test]
