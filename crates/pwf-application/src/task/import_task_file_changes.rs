@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pwf_models::{
     project::{Project, ProjectId},
@@ -60,25 +60,29 @@ pub async fn execute(
             source: anyhow::Error::new(source),
         })?;
     let candidates = candidates(command.previous, &observed);
-    let mut latest_batch = (command.previous.is_none() && candidates.len() > 1).then(BTreeMap::new);
+    let batched = command.previous.is_none() && candidates.len() > 1;
+    let mut latest_batch = BTreeMap::new();
+    let mut batch_end = 0;
     let mut changes = Vec::new();
     for (offset, candidate) in candidates.iter().enumerate() {
-        if latest_batch.is_some() && offset % STARTUP_HISTORY_BATCH_SIZE == 0 {
+        if batched && offset >= batch_end {
             let ids = candidates[offset..]
                 .iter()
                 .take(STARTUP_HISTORY_BATCH_SIZE)
                 .map(|candidate| candidate.id.clone())
-                .collect();
-            latest_batch = Some(log.latest_changes(&ids).await.map_err(|source| {
+                .collect::<BTreeSet<_>>();
+            batch_end = offset + ids.len();
+            latest_batch = log.latest_changes(&ids).await.map_err(|source| {
                 ImportTaskFileChangesError::Log {
                     source,
                     committed_changes: std::mem::take(&mut changes),
                 }
-            })?);
+            })?;
         }
-        let latest = match &mut latest_batch {
-            Some(latest) => Ok(latest.remove(candidate.id)),
-            None => log.latest_change(candidate.id).await,
+        let latest = if batched {
+            Ok(latest_batch.remove(candidate.id))
+        } else {
+            log.latest_change(candidate.id).await
         }
         .map_err(|source| ImportTaskFileChangesError::Log {
             source,
@@ -92,8 +96,8 @@ pub async fn execute(
                 }
             })?;
             changes.push(change);
-            // Appending can prune history needed by a later candidate.
-            latest_batch = None;
+            // Appending can prune history a later candidate needs, so the next one rereads.
+            batch_end = offset + 1;
         }
     }
     if !observed.complete

@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroUsize,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use pwf_application::{
@@ -26,6 +29,8 @@ use crate::support::project;
 #[derive(Default)]
 struct MemoryLog {
     changes: Mutex<Vec<TaskChange>>,
+    single_reads: AtomicUsize,
+    batch_reads: AtomicUsize,
 }
 
 impl MemoryLog {
@@ -76,6 +81,7 @@ impl TaskChangeLog for MemoryLog {
         &self,
         id: &TaskId,
     ) -> impl Future<Output = Result<Option<TaskChange>, TaskChangeLogError>> + Send {
+        self.single_reads.fetch_add(1, Ordering::Relaxed);
         let latest = self
             .changes
             .lock()
@@ -91,6 +97,7 @@ impl TaskChangeLog for MemoryLog {
         &self,
         ids: &BTreeSet<TaskId>,
     ) -> impl Future<Output = Result<BTreeMap<TaskId, TaskChange>, TaskChangeLogError>> + Send {
+        self.batch_reads.fetch_add(1, Ordering::Relaxed);
         let changes = self.changes.lock().unwrap();
         let latest = ids
             .iter()
@@ -235,6 +242,28 @@ async fn first_import_records_only_drift_from_logged_tasks() {
             ),
         ]
     );
+}
+
+#[tokio::test]
+async fn first_import_reads_the_log_in_batches_after_recording_drift() {
+    let log = MemoryLog::default();
+    let ids: Vec<String> = (1..=300).map(|number| format!("FOO-{number:04}")).collect();
+    for id in &ids {
+        log.record(request_change(id, TaskChangeKind::Created, Some('a')), None)
+            .await
+            .unwrap();
+    }
+    let observed: Vec<(&str, char)> = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (id.as_str(), if index % 100 == 0 { 'b' } else { 'a' }))
+        .collect();
+
+    import(&log, None, files(&observed, true)).await;
+
+    assert_eq!(log.kinds().len(), 303);
+    assert_eq!(log.single_reads.load(Ordering::Relaxed), 0);
+    assert!(log.batch_reads.load(Ordering::Relaxed) <= 6);
 }
 
 #[tokio::test]
