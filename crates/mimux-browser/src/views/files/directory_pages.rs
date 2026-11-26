@@ -126,7 +126,7 @@ impl DirectoryPages {
                         .entries
                         .len()
                         .saturating_add(page.entries.len())
-                        <= 100_000 =>
+                        <= DIRECTORY_CACHE_ENTRIES_MAX =>
             {
                 let names = self
                     .listing
