@@ -117,7 +117,7 @@ impl SplitDiffStream {
             DiffRowKind::Added => self.added.push(row),
             DiffRowKind::Meta | DiffRowKind::Hunk | DiffRowKind::Context => {
                 self.flush_pairs(output);
-                output.push(single_row(&row));
+                output.push(single_row(row));
             }
         }
     }
@@ -131,40 +131,36 @@ impl SplitDiffStream {
     }
 
     fn flush_pairs(&mut self, output: &mut Vec<SplitDiffRow>) {
-        for index in 0..self.removed.len().max(self.added.len()) {
-            let old = self.removed.get(index);
-            let new = self.added.get(index);
-
-            output.push(paired_row(old, new));
+        let mut removed = self.removed.drain(..);
+        let mut added = self.added.drain(..);
+        loop {
+            match (removed.next(), added.next()) {
+                (None, None) => break,
+                (old, new) => output.push(paired_row(old, new)),
+            }
         }
-        self.removed.clear();
-        self.added.clear();
     }
 }
 
-pub(crate) fn paired_row(old: Option<&DiffRow>, new: Option<&DiffRow>) -> SplitDiffRow {
-    let spans = changed_line_spans(old, new);
+pub(crate) fn paired_row(old: Option<DiffRow>, new: Option<DiffRow>) -> SplitDiffRow {
+    let spans = changed_line_spans(old.as_ref(), new.as_ref());
     SplitDiffRow::Pair {
         old: old.map(|row| split_cell(row, spans.old, true)),
         new: new.map(|row| split_cell(row, spans.new, false)),
     }
 }
 
-pub(crate) fn single_row(row: &DiffRow) -> SplitDiffRow {
+pub(crate) fn single_row(row: DiffRow) -> SplitDiffRow {
     match row.kind() {
-        DiffRowKind::Meta => SplitDiffRow::Meta {
-            text: row.text().to_owned(),
-        },
-        DiffRowKind::Hunk => SplitDiffRow::Hunk {
-            text: row.text().to_owned(),
-        },
+        DiffRowKind::Meta => SplitDiffRow::Meta { text: row.text },
+        DiffRowKind::Hunk => SplitDiffRow::Hunk { text: row.text },
         DiffRowKind::Context => SplitDiffRow::Context {
             old_line_number: row.old_line_number().unwrap_or_default(),
             new_line_number: row.new_line_number().unwrap_or_default(),
-            text: row.text().to_owned(),
-            syntax_tokens: row.syntax_tokens().to_vec(),
-            semantic_spans: row.semantic_spans().to_vec(),
             long_line_character_count: row.long_line_character_count(),
+            text: row.text,
+            syntax_tokens: row.syntax_tokens,
+            semantic_spans: row.semantic_spans,
         },
         DiffRowKind::Added => paired_row(None, Some(row)),
         DiffRowKind::Removed => paired_row(Some(row), None),
@@ -190,19 +186,27 @@ pub(crate) fn split_rows(rows: &[DiffRow]) -> Vec<SplitDiffRow> {
     output
 }
 
-fn split_cell(row: &DiffRow, intraline_spans: Vec<CharacterSpan>, old: bool) -> SplitDiffCell {
-    let semantic_spans = semantic_text_spans(row.body(), row.syntax_tokens(), &intraline_spans);
+fn split_cell(row: DiffRow, intraline_spans: Vec<CharacterSpan>, old: bool) -> SplitDiffCell {
+    // A row's own spans already flatten its syntax tokens, which is all a cell without intraline
+    // changes adds.
+    let line_number = if old {
+        row.old_line_number().unwrap_or_default()
+    } else {
+        row.new_line_number().unwrap_or_default()
+    };
+    let long_line_character_count = row.long_line_character_count();
+    let semantic_spans = if intraline_spans.is_empty() {
+        row.semantic_spans
+    } else {
+        semantic_text_spans(row.body(), row.syntax_tokens(), &intraline_spans)
+    };
     SplitDiffCell {
-        line_number: if old {
-            row.old_line_number().unwrap_or_default()
-        } else {
-            row.new_line_number().unwrap_or_default()
-        },
-        text: row.text().to_owned(),
-        syntax_tokens: row.syntax_tokens().to_vec(),
+        line_number,
+        text: row.text,
+        syntax_tokens: row.syntax_tokens,
         intraline_spans,
         semantic_spans,
-        long_line_character_count: row.long_line_character_count(),
+        long_line_character_count,
     }
 }
 

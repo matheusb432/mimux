@@ -76,9 +76,9 @@ pub struct DiffRow {
     kind: DiffRowKind,
     old_line_number: Option<SourceLineNumber>,
     new_line_number: Option<SourceLineNumber>,
-    text: String,
-    syntax_tokens: Vec<SyntaxToken>,
-    semantic_spans: Vec<SemanticTextSpan>,
+    pub(crate) text: String,
+    pub(crate) syntax_tokens: Vec<SyntaxToken>,
+    pub(crate) semantic_spans: Vec<SemanticTextSpan>,
     long_line_character_count: Option<CharacterCount>,
 }
 

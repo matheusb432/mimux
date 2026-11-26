@@ -328,8 +328,10 @@ fn project_split(row: IndexedDiffRow, needed: &[IndexedLine], parsed: &[DiffRow]
         &parsed[index]
     };
     match row {
-        IndexedDiffRow::Single(line) => crate::split::single_row(get(line)),
-        IndexedDiffRow::Pair { old, new } => crate::split::paired_row(old.map(get), new.map(get)),
+        IndexedDiffRow::Single(line) => crate::split::single_row(get(line).clone()),
+        IndexedDiffRow::Pair { old, new } => {
+            crate::split::paired_row(old.map(get).cloned(), new.map(get).cloned())
+        }
     }
 }
 
