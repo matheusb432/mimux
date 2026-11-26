@@ -57,6 +57,10 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 tonic = { workspace = true, features = ["router"] }
 tonic-web = { workspace = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# The streaming tests serve WebTransport with a self-signed identity.
+wtransport = { version = "0.7.2", default-features = false, features = ["ring", "self-signed"] }
+
 [features]
 default = []
 grpc-web = [
