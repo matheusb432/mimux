@@ -23,7 +23,7 @@ pub(in crate::views::files) struct ListDirectory {
     pub(in crate::views::files) show_hidden_files: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::views::files) enum FileEntryKind {
     Directory,
     File,
@@ -54,7 +54,7 @@ impl FileEntryKind {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::views::files) struct FileEntry {
     pub(in crate::views::files) name: String,
     pub(in crate::views::files) kind: FileEntryKind,

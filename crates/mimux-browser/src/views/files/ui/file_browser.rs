@@ -195,13 +195,15 @@ fn FileBrowserDirectory(
     let i18n = use_i18n();
     let navigation = expect_context::<FilesRouteContext>();
     let current_directory = navigation.current_directory();
-    let directory = Memo::new(move |_| {
-        pages.with(|pages| {
-            pages
-                .as_ref()
-                .and_then(|pages| pages.listing(&directory_request.get()))
-                .cloned()
-        })
+    // Loading another page changes only the entries, so the rows stay mounted and new ones append.
+    let directory = listing_memo(pages, directory_request, |listing| {
+        listing.map(|listing| (listing.path.clone(), listing.parent.clone()))
+    });
+    let entries = listing_memo(pages, directory_request, |listing| {
+        listing.map_or_default(|listing| listing.entries.clone())
+    });
+    let has_more = listing_memo(pages, directory_request, |listing| {
+        listing.is_some_and(|listing| listing.next_page_token.is_some())
     });
     move || {
         // A Transition may finish a queued render while its workspace section is closing.
@@ -235,22 +237,18 @@ fn FileBrowserDirectory(
             }
             .into_any(),
             (Some(_), _) => {
-                let Some(directory) = directory.get() else {
+                let Some((path, parent)) = directory.get() else {
                     return ().into_any();
                 };
-                let DirectoryListing {
-                    path,
-                    parent,
-                    entries,
-                    next_page_token,
-                } = directory;
+                // A refreshed listing mounts anew, so its rows' ages count from the refresh.
+                directory_request.track();
                 let filter_root = match navigation.current.get() {
                     Some(FilesRoute::Directory(directory)) => directory.project_root(),
                     Some(FilesRoute::Root) | None => None,
                 };
                 view! {
-                    <DirectoryRows path parent filter_root entries disabled=false />
-                    <DirectoryPageStatus pages has_more=next_page_token.is_some() retry=load_more />
+                    <DirectoryRows path parent filter_root entries=entries.into() disabled=false />
+                    <DirectoryPageStatus pages has_more=has_more.into() retry=load_more />
                 }
                 .into_any()
             }
@@ -259,10 +257,26 @@ fn FileBrowserDirectory(
     }
 }
 
+fn listing_memo<T: PartialEq + Send + Sync + 'static>(
+    pages: Signal<Option<Arc<DirectoryPages>>>,
+    directory_request: Memo<list_directory::ListDirectory>,
+    read: impl Fn(Option<&DirectoryListing>) -> T + Send + Sync + 'static,
+) -> Memo<T> {
+    Memo::new(move |_| {
+        pages.with(|pages| {
+            read(
+                pages
+                    .as_ref()
+                    .and_then(|pages| pages.listing(&directory_request.get())),
+            )
+        })
+    })
+}
+
 #[component]
 fn DirectoryPageStatus(
     pages: Signal<Option<Arc<DirectoryPages>>>,
-    has_more: bool,
+    has_more: Signal<bool>,
     retry: Callback<()>,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -276,7 +290,7 @@ fn DirectoryPageStatus(
             </div>
         }
         .into_any(),
-        Some(PageLoadState::Ready) if has_more => view! {
+        Some(PageLoadState::Ready) if has_more.get() => view! {
             <p class="files-more-entries" role="status">
                 {t_string!(i18n, files.more_entries)}
             </p>
@@ -533,7 +547,7 @@ fn ProfileFilterRows(roots: Vec<ProfileFileRoot>, disabled: bool) -> impl IntoVi
             }>
                 <QuietNoMatches />
             </Show>
-            <For each=move || ranked_roots.get() key=|ranked| ranked.root.path.clone() let:ranked>
+            <For each=move || ranked_roots.get() key=ranked_profile_root_key let:ranked>
                 {
                     let filter_root = ranked.root;
                     let path = filter_root.path.clone();
@@ -587,6 +601,22 @@ fn ProfileFilterRows(roots: Vec<ProfileFileRoot>, disabled: bool) -> impl IntoVi
         }
         .into_any()
     }
+}
+
+/// A match's highlighted characters in a row's name and its location.
+type MatchIndices = (Vec<usize>, Vec<usize>);
+
+/// Rows render their match once, so a changed highlight replaces its row.
+fn ranked_profile_root_key(ranked: &RankedProfileRoot) -> (String, Option<MatchIndices>) {
+    (
+        ranked.root.path.clone(),
+        ranked.matched.as_ref().map(|matched| {
+            (
+                matched.name_indices().to_vec(),
+                matched.location_indices().to_vec(),
+            )
+        }),
+    )
 }
 
 fn ranked_profile_roots(roots: Vec<ProfileFileRoot>, query: &str) -> Vec<RankedProfileRoot> {
@@ -779,13 +809,13 @@ fn DirectoryRows(
     path: String,
     parent: Option<String>,
     filter_root: Option<ProfileFileRoot>,
-    entries: Vec<FileEntry>,
+    entries: Signal<Vec<FileEntry>>,
     disabled: bool,
 ) -> impl IntoView {
     let files_state = expect_context::<FilesViewState>();
     let query = files_state.query();
     let dir = path.clone();
-    let entries_empty = entries.is_empty();
+    let entries_empty = Memo::new(move |_| entries.with(Vec::is_empty));
     let sort_order =
         expect_context::<crate::views::files::sort_order_storage::FileSortOrderContext>();
     let project_root_for_parent = filter_root.clone();
@@ -794,10 +824,12 @@ fn DirectoryRows(
     let parent_destination = parent_directory_destination(&path, parent, filter_root.as_ref());
     let displayed_entries = Memo::new(move |_| {
         let query = query.get();
-        let mut displayed = file_search::ranked_entries(&query, &entries)
-            .into_iter()
-            .map(|ranked| (entries[ranked.index].clone(), ranked.matched))
-            .collect::<Vec<_>>();
+        let mut displayed = entries.with(|entries| {
+            file_search::ranked_entries(&query, entries)
+                .into_iter()
+                .map(|ranked| (entries[ranked.index].clone(), ranked.matched))
+                .collect::<Vec<_>>()
+        });
         if file_search::normalized_query(&query).is_none() || file_search::is_absolute_query(&query)
         {
             sort_order.order.get().sort(&mut displayed, |(entry, _)| {
@@ -818,18 +850,17 @@ fn DirectoryRows(
                     />
                 }
             })}
-        {entries_empty
-            .then(|| {
-                view! { <EmptyDirectory path /> }
-            })}
+        <Show when=move || entries_empty.get()>
+            <EmptyDirectory path=path.clone() />
+        </Show>
         <Show when=move || {
-            !entries_empty && file_search::normalized_query(&query.get()).is_some()
+            !entries_empty.get() && file_search::normalized_query(&query.get()).is_some()
                 && !file_search::is_absolute_query(&query.get())
                 && displayed_entries.with(Vec::is_empty)
         }>
             <QuietNoMatches />
         </Show>
-        <For each=move || displayed_entries.get() key=|(entry, _)| entry.name.clone() let:displayed>
+        <For each=move || displayed_entries.get() key=displayed_entry_key let:displayed>
             {
                 let (entry, matched) = displayed;
                 view! {
@@ -845,6 +876,18 @@ fn DirectoryRows(
             }
         </For>
     }
+}
+
+/// Rows render their entry and match once, so a changed entry or highlight replaces its row.
+fn displayed_entry_key(
+    (entry, matched): &(FileEntry, Option<FileSearchMatch>),
+) -> (FileEntry, Option<Vec<usize>>) {
+    (
+        entry.clone(),
+        matched
+            .as_ref()
+            .map(|matched| matched.name_indices().to_vec()),
+    )
 }
 
 /// Why a directory listing with no visible entries shows as empty.
@@ -1281,6 +1324,38 @@ mod tests {
             Some(DirectoryDestination::Directory("/srv/work".into())),
         );
         assert_eq!(parent_directory_destination("/", None, None), None);
+    }
+
+    #[test]
+    fn directory_rows_are_replaced_when_their_entry_or_highlight_changes() {
+        let entry = FileEntry {
+            name: "banana".into(),
+            kind: FileEntryKind::File,
+            size: Some(1),
+            modified: Some(10),
+        };
+        let search = FileSearchMatcher::default();
+        let matched = |query: &str| {
+            search.match_path(
+                &FileSearchQuery::try_new(query.to_owned()).unwrap(),
+                "banana",
+                "banana",
+            )
+        };
+        let key = displayed_entry_key(&(entry.clone(), matched("a")));
+
+        assert_eq!(key, displayed_entry_key(&(entry.clone(), matched("a"))));
+        assert_ne!(key, displayed_entry_key(&(entry.clone(), matched("an"))));
+        assert_ne!(
+            key,
+            displayed_entry_key(&(
+                FileEntry {
+                    size: Some(2),
+                    ..entry
+                },
+                matched("a")
+            ))
+        );
     }
 
     #[test]
