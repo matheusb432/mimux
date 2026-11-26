@@ -192,10 +192,16 @@ fn atomic_write(final_path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
     );
     let tmp = final_path.with_file_name(unique);
-    fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
-    fs::rename(&tmp, final_path)
-        .with_context(|| format!("rename into {}", final_path.display()))?;
-    Ok(())
+    let written = fs::write(&tmp, bytes)
+        .with_context(|| format!("write {}", tmp.display()))
+        .and_then(|()| {
+            fs::rename(&tmp, final_path)
+                .with_context(|| format!("rename into {}", final_path.display()))
+        });
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Find an existing artifact for a pure commit range rendered under the same
@@ -377,6 +383,36 @@ mod tests {
         assert!(!first.path().exists());
         assert!(second.path().exists() && third.path().exists());
         assert_eq!(fs::read_to_string(third.path().as_path())?, "<p>third</p>");
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_temporary_file_in_the_store() -> anyhow::Result<()> {
+        let store = tempfile::tempdir()?;
+        let html = "<html>x</html>";
+        let generated_at = MachineTimestamp::try_from("2026-07-03T00:01:00Z")?;
+        let occupied = store.path().join(format!(
+            "{}-{}.html",
+            filename_datetime(&generated_at),
+            content_hash(html)
+        ));
+        fs::create_dir(&occupied)?;
+
+        let placed = place(
+            store.path(),
+            "repo0000",
+            html,
+            &sidecar(DiffKind::TwoDot, "a", "b"),
+        );
+
+        assert!(placed.is_err());
+        let temporary = fs::read_dir(store.path())?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|name| name.to_string_lossy().ends_with(".tmp"))
+            .collect::<Vec<_>>();
+        assert_eq!(temporary, Vec::<std::ffi::OsString>::new());
         Ok(())
     }
 
