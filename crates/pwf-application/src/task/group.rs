@@ -233,15 +233,15 @@ fn validate_ancestry(
     group: &TaskGroupName,
 ) -> Result<(), TaskGroupTreeError> {
     let mut ancestor = parents.get(group).and_then(Option::as_ref);
-    let mut depth = 1;
+    let mut chain = vec![group];
     while let Some(current) = ancestor {
-        if current == group {
+        if chain.contains(&current) {
             return Err(TaskGroupTreeError::Cycle {
-                group: group.clone(),
+                group: current.clone(),
             });
         }
-        depth += 1;
-        if depth > TaskGroupPath::DEPTH_MAX {
+        chain.push(current);
+        if chain.len() > TaskGroupPath::DEPTH_MAX {
             return Err(TaskGroupTreeError::TooDeep {
                 group: group.clone(),
             });
@@ -396,6 +396,10 @@ mod tests {
         assert!(matches!(
             groups(&[("a", Some("b")), ("b", Some("a"))]),
             Err(TaskGroupTreeError::Cycle { .. })
+        ));
+        assert!(matches!(
+            groups(&[("a", Some("b")), ("b", Some("c")), ("c", Some("b"))]),
+            Err(TaskGroupTreeError::Cycle { group }) if group == name("b")
         ));
         assert!(matches!(
             groups(&[("a", Some("missing"))]),
