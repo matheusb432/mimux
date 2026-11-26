@@ -106,6 +106,13 @@ struct TerminalStreamPolicy {
     multiplexer: Option<TerminalMultiplexer>,
 }
 
+/// Shuts a session down off the async workers, since it waits for its process to exit.
+async fn shutdown_session(session: Box<dyn TerminalSession>) {
+    if let Err(error) = tokio::task::spawn_blocking(move || session.shutdown()).await {
+        tracing::warn!(%error, "terminal shutdown worker failed");
+    }
+}
+
 async fn accept_terminal_socket(
     mut socket: StreamSocket,
     session: Box<dyn TerminalSession>,
@@ -115,6 +122,41 @@ async fn accept_terminal_socket(
     output_cadence: Option<TerminalOutputCadence>,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
+    let (encoder, recent_files, recent_files_sent) =
+        match send_handshake(&mut socket, policy, recent_files).await {
+            Ok(sent) => sent,
+            Err(error) => {
+                shutdown_session(session).await;
+                return Err(error);
+            }
+        };
+    stream::bridge(
+        socket,
+        session,
+        stream::BridgeOutput {
+            capture_label,
+            encoder,
+            recent_files,
+            recent_files_sent,
+            output_cadence,
+        },
+        cancellation,
+    )
+    .await;
+    Ok(())
+}
+
+/// Sends the server hello and, unless the client holds them, the session's recent files; returns
+/// the encoder that continues their compression history and the recent files sent.
+async fn send_handshake(
+    socket: &mut StreamSocket,
+    policy: TerminalStreamPolicy,
+    recent_files: Option<HeldRecentFiles>,
+) -> anyhow::Result<(
+    TerminalServerFrameEncoder,
+    Option<RecentFileBridge>,
+    mimux_models::RecentFiles,
+)> {
     let mut encoder = TerminalServerFrameEncoder::default();
     let hello = encoder.encode(&TerminalServerFrame::Hello {
         reconnect_policy: policy.reconnect,
@@ -143,20 +185,7 @@ async fn accept_terminal_socket(
         }
         None => (None, mimux_models::RecentFiles::default()),
     };
-    stream::bridge(
-        socket,
-        session,
-        stream::BridgeOutput {
-            capture_label,
-            encoder,
-            recent_files,
-            recent_files_sent,
-            output_cadence,
-        },
-        cancellation,
-    )
-    .await;
-    Ok(())
+    Ok((encoder, recent_files, recent_files_sent))
 }
 
 async fn handle_named_terminal_socket(
@@ -223,6 +252,7 @@ async fn handle_named_terminal_socket(
     let recent_files = match RecentFileBridge::new(session_name, &state).await {
         Ok(recent_files) => recent_files,
         Err(error) => {
+            shutdown_session(opened.session).await;
             close_terminal_error(socket, Error::Preparation(error)).await?;
             return Ok(());
         }
