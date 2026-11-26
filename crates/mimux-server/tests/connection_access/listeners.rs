@@ -57,6 +57,31 @@ async fn unpaired_clients_see_the_wire_contract_but_cannot_open_terminal_connect
 }
 
 #[tokio::test]
+async fn a_service_path_no_route_answers_is_refused_without_a_credential() {
+    let workspace = tempfile::tempdir().unwrap();
+    support::migrate_data_home(&workspace.path().join(".run/dev-state/data"));
+    let server = spawn_hermetic(workspace.path());
+    let response = reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{}/future.v1.UnknownService/Method",
+            server.port()
+        ))
+        .header("content-type", "application/grpc-web+proto")
+        .body(vec![0_u8; 5])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response
+            .headers()
+            .get("grpc-status")
+            .and_then(|status| status.to_str().ok()),
+        Some((tonic::Code::Unauthenticated as i32).to_string().as_str()),
+        "{response:?}"
+    );
+}
+
+#[tokio::test]
 async fn lan_changes_preserve_loopback_and_refuse_occupied_ports() {
     use mimux_wire::pb::{connection_service_client::ConnectionServiceClient, *};
     let workspace = tempfile::tempdir().unwrap();

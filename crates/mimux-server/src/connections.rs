@@ -294,6 +294,36 @@ enum CredentialCarrier {
     Cookie,
 }
 
+/// What answers a request: a route, such as each gRPC service, or the client asset fallback,
+/// which answers every path no route matches.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RequestHandler {
+    Route,
+    ClientAssets,
+}
+
+impl RequestHandler {
+    /// Axum names the matched route only for a request one of its routes answers, including in
+    /// middleware the router's `layer` applies.
+    fn from_request(request: &Request) -> Self {
+        if request
+            .extensions()
+            .get::<axum::extract::MatchedPath>()
+            .is_some()
+        {
+            Self::Route
+        } else {
+            Self::ClientAssets
+        }
+    }
+}
+
+/// The RPCs a browser calls before pairing.
+const PUBLIC_RPC_PATHS: [&str; 2] = [
+    "/mimux.v1.ConnectionService/GetConnectionAuthentication",
+    "/mimux.v1.ConnectionService/PairDevice",
+];
+
 /// A route behind connection authentication, which decides how its rejections are encoded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ProtectedRoute {
@@ -310,12 +340,15 @@ enum ProtectedRoute {
 }
 
 impl ProtectedRoute {
-    /// Returns `None` for browser assets, which need no credential.
-    fn classify(method: &Method, path: &str) -> Option<Self> {
+    /// Protects every request except reads of the client assets, which return `None`, and
+    /// [`PUBLIC_RPC_PATHS`], so a route nothing lists, such as a new module's service, needs a
+    /// credential.
+    fn classify(method: &Method, path: &str, handler: RequestHandler) -> Option<Self> {
         if path.starts_with(mimux_wire::apps::MOUNT_PREFIX) {
             return Some(Self::MountedApp);
         }
-        if matches!(*method, Method::GET | Method::HEAD) {
+        let read = matches!(*method, Method::GET | Method::HEAD);
+        if read {
             if matches!(
                 path,
                 mimux_wire::file_preview::PATH | mimux_wire::file_preview::MOUNT_PATH
@@ -326,18 +359,13 @@ impl ProtectedRoute {
                 return Some(Self::MountedFilePreview);
             }
         }
-        if !(path.starts_with("/api/")
-            || path.starts_with("/mimux.")
-            || path.starts_with("/gtl.")
-            || path.starts_with("/pwf.")
-            || path.starts_with("/grpc."))
-        {
+        if handler == RequestHandler::ClientAssets && (read || *method == Method::OPTIONS) {
             return None;
         }
-        Some(match path {
-            "/mimux.v1.ConnectionService/GetConnectionAuthentication"
-            | "/mimux.v1.ConnectionService/PairDevice" => Self::PublicRpc,
-            _ => Self::Rpc,
+        Some(if PUBLIC_RPC_PATHS.contains(&path) {
+            Self::PublicRpc
+        } else {
+            Self::Rpc
         })
     }
 
@@ -450,7 +478,11 @@ pub(crate) async fn protect(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let Some(route) = ProtectedRoute::classify(request.method(), request.uri().path()) else {
+    let Some(route) = ProtectedRoute::classify(
+        request.method(),
+        request.uri().path(),
+        RequestHandler::from_request(&request),
+    ) else {
         return next.run(request).await;
     };
     if route == ProtectedRoute::MountedApp {
@@ -601,60 +633,146 @@ mod tests {
     }
 
     #[test]
-    fn requests_are_classified_by_method_and_path() {
+    fn requests_need_a_credential_unless_listed_public() {
+        use RequestHandler::{ClientAssets, Route};
         let preview = mimux_wire::file_preview::PATH;
-        for (method, path, route) in [
-            (Method::GET, "/", None),
-            (Method::GET, "/assets/app.js", None),
-            (Method::GET, preview, Some(ProtectedRoute::FilePreview)),
-            (Method::HEAD, preview, Some(ProtectedRoute::FilePreview)),
-            (Method::POST, preview, Some(ProtectedRoute::Rpc)),
+        for (method, path, handler, route) in [
+            (Method::GET, "/", ClientAssets, None),
+            (Method::GET, "/assets/app.js", ClientAssets, None),
+            (Method::HEAD, "/files/notes", ClientAssets, None),
+            (Method::OPTIONS, "/assets/app.js", ClientAssets, None),
+            (Method::POST, "/", ClientAssets, Some(ProtectedRoute::Rpc)),
+            (
+                Method::POST,
+                "/future.v1.UnknownService/Method",
+                ClientAssets,
+                Some(ProtectedRoute::Rpc),
+            ),
+            (
+                Method::POST,
+                "/future.v1.UnlistedService/Method",
+                Route,
+                Some(ProtectedRoute::Rpc),
+            ),
+            (
+                Method::GET,
+                "/future.v1.UnlistedService/Method",
+                Route,
+                Some(ProtectedRoute::Rpc),
+            ),
+            (
+                Method::GET,
+                preview,
+                Route,
+                Some(ProtectedRoute::FilePreview),
+            ),
+            (
+                Method::HEAD,
+                preview,
+                Route,
+                Some(ProtectedRoute::FilePreview),
+            ),
+            (Method::POST, preview, Route, Some(ProtectedRoute::Rpc)),
+            (
+                Method::GET,
+                "/api/files/preview/grant/",
+                ClientAssets,
+                Some(ProtectedRoute::MountedFilePreview),
+            ),
             (
                 Method::POST,
                 "/mimux.v1.ConnectionService/PairDevice",
+                Route,
                 Some(ProtectedRoute::PublicRpc),
             ),
             (
                 Method::POST,
                 "/mimux.v1.ConnectionService/GetConnectionAuthentication",
+                Route,
                 Some(ProtectedRoute::PublicRpc),
             ),
             (
                 Method::POST,
                 "/mimux.v1.ConnectionService/ListPairedDevices",
-                Some(ProtectedRoute::Rpc),
-            ),
-            (
-                Method::POST,
-                "/gtl.v1.ProjectService/ListActiveProjects",
+                Route,
                 Some(ProtectedRoute::Rpc),
             ),
             (
                 Method::POST,
                 "/grpc.health.v1.Health/Check",
+                Route,
                 Some(ProtectedRoute::Rpc),
             ),
             (
                 Method::GET,
                 "/api/apps/grant/rounds/",
+                Route,
                 Some(ProtectedRoute::MountedApp),
             ),
             (
                 Method::OPTIONS,
                 "/api/apps/grant/rounds/note",
+                Route,
                 Some(ProtectedRoute::MountedApp),
             ),
             (
                 Method::DELETE,
                 "/api/apps/grant/",
+                ClientAssets,
                 Some(ProtectedRoute::MountedApp),
             ),
         ] {
             assert_eq!(
-                ProtectedRoute::classify(&method, path),
+                ProtectedRoute::classify(&method, path, handler),
                 route,
-                "{method} {path}"
+                "{method} {path} {handler:?}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn only_requests_no_route_answers_go_to_the_client_assets() {
+        use tower::ServiceExt as _;
+
+        let router = axum::Router::new()
+            .route(
+                "/future.v1.Service/{*rest}",
+                axum::routing::any(|| async {}),
+            )
+            .fallback(|| async {})
+            .layer(axum::middleware::from_fn(
+                |request: Request, _next: Next| async move {
+                    format!("{:?}", RequestHandler::from_request(&request))
+                },
+            ));
+        for (method, path, handler) in [
+            (
+                Method::POST,
+                "/future.v1.Service/Method",
+                RequestHandler::Route,
+            ),
+            (
+                Method::GET,
+                "/future.v1.Service/Method",
+                RequestHandler::Route,
+            ),
+            (
+                Method::POST,
+                "/future.v1.Other/Method",
+                RequestHandler::ClientAssets,
+            ),
+            (Method::GET, "/", RequestHandler::ClientAssets),
+        ] {
+            let request = Request::builder()
+                .method(&method)
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 64)
+                .await
+                .unwrap();
+            assert_eq!(body, format!("{handler:?}"), "{method} {path}");
         }
     }
 
@@ -666,7 +784,7 @@ mod tests {
         {
             let path = format!("/{service}/Method");
             assert_eq!(
-                ProtectedRoute::classify(&Method::POST, &path),
+                ProtectedRoute::classify(&Method::POST, &path, RequestHandler::Route),
                 Some(ProtectedRoute::Rpc),
                 "{path}"
             );
