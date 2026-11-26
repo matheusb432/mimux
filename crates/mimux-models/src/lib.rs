@@ -49,7 +49,7 @@ pub use files::{
     FILE_SEARCH_QUERY_CHARACTERS_MAX, FileSearchMatch, FileSearchMatchKind, FileSearchMatcher,
     FileSearchQuery, FileSearchQueryError, RECENT_FILES_MAX, RecentFilePath, RecentFilePathError,
     RecentFiles, RecentFilesError, UploadDirectoryPath, UploadDirectoryPathError, UploadFileBytes,
-    UploadFileBytesBuilder, UploadFileBytesError, UploadFileName, UploadFileNameError,
+    UploadFileBytesError, UploadFileName, UploadFileNameError,
 };
 pub use patch_field::PatchField;
 pub use profile_terminal_tabs::{

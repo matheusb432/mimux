@@ -708,32 +708,6 @@ pub struct UploadFileBytesError {
     pub max_size: u64,
 }
 
-#[derive(Debug, Default)]
-pub struct UploadFileBytesBuilder {
-    bytes: Vec<u8>,
-}
-
-impl UploadFileBytesBuilder {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn try_extend_from_slice(&mut self, bytes: &[u8]) -> Result<(), UploadFileBytesError> {
-        if bytes.len() > UploadFileBytes::SIZE_BYTES_MAX.saturating_sub(self.bytes.len()) {
-            return Err(upload_file_bytes_error());
-        }
-
-        self.bytes.extend_from_slice(bytes);
-        Ok(())
-    }
-
-    #[must_use]
-    pub fn finish(self) -> UploadFileBytes {
-        UploadFileBytes(self.bytes)
-    }
-}
-
 fn validate_upload_file_name(file_name: &str) -> Result<(), UploadFileNameError> {
     let is_invalid = file_name.is_empty()
         || matches!(file_name, "." | "..")
@@ -1028,18 +1002,6 @@ mod tests {
             validate_upload_file_size(UploadFileBytes::SIZE_BYTES_MAX + 1),
             Err(upload_file_bytes_error())
         );
-    }
-
-    #[test]
-    fn upload_bytes_builder_finishes_as_validated_bytes() {
-        let mut builder = UploadFileBytesBuilder::new();
-        builder.try_extend_from_slice(b"opaque ").unwrap();
-        builder.try_extend_from_slice(b"bytes").unwrap();
-
-        let bytes = builder.finish();
-
-        assert_eq!(bytes.as_slice(), b"opaque bytes");
-        assert_eq!(bytes.size_bytes_u64(), 12);
     }
 
     #[test]

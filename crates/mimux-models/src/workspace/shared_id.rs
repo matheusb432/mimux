@@ -79,11 +79,6 @@ impl ProfileSharedId {
     pub fn try_new(value: String) -> Result<Self, SharedIdError> {
         SharedId::try_new(value).map(Self)
     }
-
-    #[must_use]
-    pub const fn as_shared_id(&self) -> &SharedId {
-        &self.0
-    }
 }
 
 impl From<SharedId> for ProfileSharedId {
