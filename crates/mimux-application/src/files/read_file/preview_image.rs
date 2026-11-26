@@ -76,7 +76,12 @@ pub(super) fn downscale(
 
 fn encode(image: &DynamicImage, icc_profile: Option<Vec<u8>>) -> Option<PreviewImage> {
     let mut bytes = Vec::new();
-    if is_opaque(image) {
+    let translucent = image
+        .color()
+        .has_alpha()
+        .then(|| image.to_rgba8())
+        .filter(|pixels| pixels.pixels().any(|pixel| pixel.0[3] != u8::MAX));
+    let Some(pixels) = translucent else {
         let pixels = image.to_rgb8();
         let mut encoder = JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY);
         if let Some(icc_profile) = icc_profile {
@@ -94,8 +99,7 @@ fn encode(image: &DynamicImage, icc_profile: Option<Vec<u8>>) -> Option<PreviewI
             content_type: "image/jpeg",
             bytes,
         });
-    }
-    let pixels = image.to_rgba8();
+    };
     let mut encoder =
         PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, FilterType::Adaptive);
     if let Some(icc_profile) = icc_profile {
@@ -113,10 +117,6 @@ fn encode(image: &DynamicImage, icc_profile: Option<Vec<u8>>) -> Option<PreviewI
         content_type: "image/png",
         bytes,
     })
-}
-
-fn is_opaque(image: &DynamicImage) -> bool {
-    !image.color().has_alpha() || image.to_rgba8().pixels().all(|pixel| pixel.0[3] == u8::MAX)
 }
 
 #[cfg(test)]
