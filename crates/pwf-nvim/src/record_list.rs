@@ -168,7 +168,6 @@ fn collect(
     hidden: u64,
 ) -> Result<RecordListing, RecordListError> {
     let started = Instant::now();
-    let home = std::env::home_dir();
     let mut sources = tasks
         .iter()
         .flat_map(TaskNode::entries)
@@ -178,7 +177,7 @@ fn collect(
         })
         .collect::<Vec<_>>();
     for project in projects {
-        let directory = project_scope::expand_home(&project.tasks_path, home.as_deref())
+        let directory = pwf_client::project::expand_home(&project.tasks_path)
             .ok_or_else(|| RecordListError::Directory(project.tasks_path.clone()))?;
         for id in notes.keys() {
             if NoteId::try_new(id).is_ok_and(|id| id.project_id().as_ref() == project.id) {

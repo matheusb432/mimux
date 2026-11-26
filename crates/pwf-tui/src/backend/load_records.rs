@@ -1,10 +1,7 @@
-use std::{
-    io::Read as _,
-    path::{Path, PathBuf},
-};
+use std::{io::Read as _, path::PathBuf};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use pwf_client::{PwfClient, pb};
+use pwf_client::{PwfClient, pb, project::project_for_directory};
 use pwf_models::{
     note::NoteId,
     project::ProjectId,
@@ -114,8 +111,8 @@ pub(crate) async fn load_open_tasks(client: &PwfClient, scope: ProjectScope) -> 
     })
 }
 
-/// Lists the active projects and resolves a directory scope to the project containing it, or
-/// else the default scope.
+/// Lists the active projects and resolves a directory scope to the project
+/// [`project_for_directory`] selects for it, or else the default scope.
 async fn resolve_scope(
     client: &PwfClient,
     scope: ProjectScope,
@@ -142,10 +139,12 @@ async fn resolve_scope(
     };
     let (mut projects, scope) = tokio::task::spawn_blocking(move || {
         let scope = match scope {
-            ProjectScope::Directory(directory) => match infer_project(&projects, &directory)? {
-                Some(id) => ProjectScope::Project(id),
-                None => default_scope.map_or(ProjectScope::All, ProjectScope::Projects),
-            },
+            ProjectScope::Directory(directory) => {
+                match project_for_directory(&projects, &directory) {
+                    Some(project) => ProjectScope::Project(ProjectId::try_new(project.id.clone())?),
+                    None => default_scope.map_or(ProjectScope::All, ProjectScope::Projects),
+                }
+            }
             resolved => resolved,
         };
         let projects = projects
@@ -395,32 +394,6 @@ fn list_request(
     }
 }
 
-fn infer_project(projects: &[pb::Project], directory: &Path) -> Result<Option<ProjectId>> {
-    let directory =
-        std::fs::canonicalize(directory).context("Cannot resolve the working directory.")?;
-    let mut closest = None;
-    let mut depth = 0;
-    for project in projects {
-        let source = project
-            .source_value
-            .as_deref()
-            .filter(|_| project.source_kind.as_deref() == Some("directory"));
-        for raw in [Some(project.tasks_path.as_str()), source]
-            .into_iter()
-            .flatten()
-        {
-            let root = expand_home(raw)?;
-            let root = std::fs::canonicalize(&root).unwrap_or(root);
-            let root_depth = root.components().count();
-            if directory.starts_with(&root) && root_depth > depth {
-                closest = Some(ProjectId::try_new(project.id.clone())?);
-                depth = root_depth;
-            }
-        }
-    }
-    Ok(closest)
-}
-
 /// Lists one flat page of task summaries, such as blocker candidates.
 pub(super) async fn list_tasks<T>(
     client: &PwfClient,
@@ -496,15 +469,7 @@ fn read_note(path: &std::path::Path) -> Result<String> {
 }
 
 fn expand_home(raw: &str) -> Result<PathBuf> {
-    if raw == "~" {
-        return std::env::home_dir().context("Cannot resolve the home directory.");
-    }
-    if let Some(path) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        return Ok(std::env::home_dir()
-            .context("Cannot resolve the home directory.")?
-            .join(path));
-    }
-    Ok(PathBuf::from(raw))
+    pwf_client::project::expand_home(raw).context("Cannot resolve the home directory.")
 }
 
 pub(super) fn task_status(raw: i32) -> Result<TaskStatus> {
@@ -701,57 +666,6 @@ mod tests {
         .err()
         .unwrap();
         assert!(error.to_string().contains("levels deep"), "{error}");
-    }
-
-    #[test]
-    fn project_inference_uses_directory_boundaries_and_the_deepest_root() {
-        let root = tempfile::tempdir().unwrap();
-        for path in [
-            "source/child/src",
-            "source-other",
-            "tasks/child",
-            "tasks-other",
-        ] {
-            std::fs::create_dir_all(root.path().join(path)).unwrap();
-        }
-        let project = |id: &str, tasks: &str, source: &str| pb::Project {
-            id: id.into(),
-            tasks_path: root.path().join(tasks).to_str().unwrap().into(),
-            source_kind: Some("directory".into()),
-            source_value: Some(root.path().join(source).to_str().unwrap().into()),
-            ..Default::default()
-        };
-        let projects = [
-            project("ROOT", "tasks", "source"),
-            project("LEAF", "tasks/child", "source/child"),
-        ];
-        for (directory, expected) in [
-            ("source", Some("ROOT")),
-            ("source/child/src", Some("LEAF")),
-            ("tasks/child", Some("LEAF")),
-            ("source-other", None),
-            ("tasks-other", None),
-        ] {
-            assert_eq!(
-                infer_project(&projects, &root.path().join(directory))
-                    .unwrap()
-                    .map(|id| id.to_string())
-                    .as_deref(),
-                expected,
-            );
-        }
-        #[cfg(unix)]
-        {
-            let alias = root.path().join("linked-source");
-            std::os::unix::fs::symlink(root.path().join("source/child"), &alias).unwrap();
-            assert_eq!(
-                infer_project(&projects, &alias.join("src"))
-                    .unwrap()
-                    .unwrap()
-                    .as_ref(),
-                "LEAF",
-            );
-        }
     }
 
     #[test]

@@ -48,7 +48,7 @@ Unsaved text remains owned by Neovim buffers; the plugin never replaces it or fo
 Defaults are project scope, active tasks, and a hard cap of 50 for each record kind.
 Clamp larger configured or protocol limits to 50; smaller limits remain supported.
 Search operates only on loaded records; changing scope or status loads a fresh capped set.
-Project inference checks the current file before the working directory, expands home shorthand, resolves symlinks, and selects the deepest active project task/source directory containing the path.
+Project inference checks the current file's directory before the working directory and selects each one's active project as [the CLI](cli.md#default-project-scope) does.
 No inferred project means all active projects.
 
 ## Data preparation

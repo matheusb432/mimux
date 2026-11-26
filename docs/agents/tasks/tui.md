@@ -4,8 +4,7 @@
 Mimux's phone app opens it on a project in [a session's pwf companion](../terminal/browser-controls.md#tool-companions).
 A task ID, such as `PWF-0001` or `pwf1`, browses its project with the task's status filter and edits that task inline once the records load; a task the server cannot find is reported and the project loads without editing.
 Every other start opens in browsing mode with an empty search; `/` opens the search prompt.
-An explicit project wins; otherwise startup selects the active project whose registered task or session/source directory contains the working directory.
-The deepest containing directory wins, including through symlinks and home shorthand.
+An explicit project wins; otherwise startup selects the working directory's project as [the CLI](cli.md#default-project-scope) does, among active projects.
 Outside registered directories it browses the [default scope](cli.md#default-project-scope), the active mimux profile's projects, or all active projects without one.
 The in-app project picker can switch to all projects, bypassing the default scope; refresh retains that choice.
 Browsing is borderless so the top of the record list and the selected record get the space.
