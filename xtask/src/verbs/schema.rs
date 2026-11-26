@@ -45,6 +45,7 @@ pub fn exec(root: &Path, check: bool) -> Result<()> {
         .context("resolving schema database directory")?
         .join("schema.db");
     database::setup(root, &database_path)?;
+    let mut stale = Vec::new();
     for catalog in &CATALOGS {
         let generated = generate(&database_path, catalog)?;
         let snapshot_path = root.join(catalog.schema_snapshot);
@@ -52,16 +53,19 @@ pub fn exec(root: &Path, check: bool) -> Result<()> {
             let current = std::fs::read_to_string(&snapshot_path)
                 .with_context(|| format!("reading schema snapshot {}", snapshot_path.display()))?;
             if current != generated {
-                bail!(
-                    "schema snapshot is stale: {}\nrun `just infra schema`",
-                    snapshot_path.display()
-                );
+                stale.push(snapshot_path.display().to_string());
             }
             continue;
         }
         std::fs::write(&snapshot_path, generated)
             .with_context(|| format!("writing schema snapshot {}", snapshot_path.display()))?;
         println!("Updated schema snapshot: {}", snapshot_path.display());
+    }
+    if !stale.is_empty() {
+        bail!(
+            "schema snapshots are stale: {}\nrun `just infra schema`",
+            stale.join(", ")
+        );
     }
     if check {
         println!("OK: schema snapshots match the migration catalogs");
