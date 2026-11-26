@@ -146,11 +146,12 @@ async fn other_boxes_leave_copies_to_the_resolver_for_the_grace_period() -> anyh
             .with_conflict_copy_grace(Duration::from_millis(400))
     })
     .await?;
+    // The server can notice the copy before the write returns, so the clock starts before it.
+    let write_started = std::time::Instant::now();
     std::fs::write(tasks.join(COPY), other_task_copy())?;
-    let written = std::time::Instant::now();
 
     wait_until(|| tasks.join("FOO-0002.md").exists() && !tasks.join(COPY).exists()).await?;
 
-    assert!(written.elapsed() >= Duration::from_millis(400));
+    assert!(write_started.elapsed() >= Duration::from_millis(400));
     server.finish().await
 }
