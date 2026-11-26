@@ -115,6 +115,7 @@ pub(super) fn write_unique(
     let mut temporary = new_temporary(directory)?;
     temporary
         .write_all(bytes)
+        .and_then(|()| temporary.as_file().sync_all())
         .map_err(|error| storage_error(directory, &error))?;
     persist_unique(temporary, directory, file_name)
 }
@@ -128,6 +129,7 @@ pub(super) fn write_new(
     let mut temporary = new_temporary(directory)?;
     temporary
         .write_all(bytes)
+        .and_then(|()| temporary.as_file().sync_all())
         .map_err(|error| storage_error(&target, &error))?;
     temporary
         .persist_noclobber(&target)

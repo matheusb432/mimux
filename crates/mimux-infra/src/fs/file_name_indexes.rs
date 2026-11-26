@@ -24,14 +24,7 @@ pub struct CachedFileNameIndexes {
 struct FolderIndex {
     /// Held while listing, so concurrent relists of a folder list it once.
     listing: Mutex<()>,
-    kept: Mutex<KeptIndex>,
-}
-
-#[derive(Default)]
-struct KeptIndex {
-    snapshot: Option<FileNameIndexSnapshot>,
-    /// Counts listings, so a relist that waited on another can tell one finished meanwhile.
-    listings: u64,
+    kept: Mutex<Option<FileNameIndexSnapshot>>,
 }
 
 impl CachedFileNameIndexes {
@@ -56,20 +49,19 @@ impl FileNameIndexes for CachedFileNameIndexes {
             .iter()
             .find(|(folder, _)| folder == root)
             .map(|(_, index)| Arc::clone(index))?;
-        lock(&index.kept).snapshot.clone()
+        lock(&index.kept).clone()
     }
 
     fn relist(&self, root: &Path, bounds: FileListingBounds) -> FileNameIndexSnapshot {
+        let requested_at = Instant::now();
         let index = self.folder_index(root);
-        let listings_seen = lock(&index.kept).listings;
         let _listing = lock(&index.listing);
+        // A listing that began after this request sees every file it must; an earlier one that
+        // finished while this waited may not.
+        if let Some(snapshot) = &*lock(&index.kept)
+            && snapshot.listed_at >= requested_at
         {
-            let kept = lock(&index.kept);
-            if kept.listings != listings_seen
-                && let Some(snapshot) = &kept.snapshot
-            {
-                return snapshot.clone();
-            }
+            return snapshot.clone();
         }
         let listed_at = Instant::now();
         let listing = self.lister.list_files(root, bounds);
@@ -86,9 +78,7 @@ impl FileNameIndexes for CachedFileNameIndexes {
             listed_at,
             listing_elapsed,
         };
-        let mut kept = lock(&index.kept);
-        kept.snapshot = Some(snapshot.clone());
-        kept.listings += 1;
+        *lock(&index.kept) = Some(snapshot.clone());
         snapshot
     }
 }
