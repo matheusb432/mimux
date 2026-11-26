@@ -42,12 +42,15 @@ pub(crate) fn pinned_range(base: &str, head: &str) -> PinnedRange {
 
 /// Creates or extends the database at `database_path` with every migration in the git catalog,
 /// in version order, as the application's migrator would.
+///
+/// Tests do not need durability, so the migration skips the fsyncs that otherwise dominate it.
 pub async fn apply_git_catalog(database_path: &Path) {
     let mut connection = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(
         &sqlx::sqlite::SqliteConnectOptions::new()
             .filename(database_path)
             .create_if_missing(true)
-            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal),
+            .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+            .synchronous(sqlx::sqlite::SqliteSynchronous::Off),
     )
     .await
     .unwrap();
