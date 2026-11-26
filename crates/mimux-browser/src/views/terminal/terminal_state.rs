@@ -477,6 +477,8 @@ pub(crate) struct TerminalSessionsContext {
     active_generation: RwSignal<Option<SessionGeneration>>,
     mounted_capabilities:
         RwSignal<HashMap<SessionGeneration, MountedTerminalCapabilities>, LocalStorage>,
+    /// Lets readers such as keybar keys skip session updates that leave the answer unchanged.
+    active_interactive: Memo<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -646,22 +648,13 @@ impl TerminalSessionsContext {
     }
 
     pub(in crate::views::terminal) fn active_terminal_is_interactive(self) -> bool {
-        let active_terminal = self.active_terminal.get();
-        self.sessions.with(|sessions| {
-            active_terminal
-                .as_ref()
-                .and_then(|name| sessions.find(name))
-                .is_some_and(TerminalSession::is_interactive)
-        })
+        self.active_interactive.get()
     }
 
     pub(in crate::views::terminal) fn active_terminal_is_interactive_untracked(self) -> bool {
-        let active_terminal = self.active_terminal.get_untracked();
-        self.sessions.with_untracked(|sessions| {
-            active_terminal
-                .as_ref()
-                .and_then(|name| sessions.find(name))
-                .is_some_and(TerminalSession::is_interactive)
+        self.active_terminal.with_untracked(|active| {
+            self.sessions
+                .with_untracked(|sessions| session_is_interactive(sessions, active.as_ref()))
         })
     }
 
@@ -776,10 +769,17 @@ pub(crate) fn provide_terminal_state() {
     provide_context(context);
 }
 
+fn session_is_interactive(sessions: &TerminalSessions, name: Option<&HostSession>) -> bool {
+    name.and_then(|name| sessions.find(name))
+        .is_some_and(TerminalSession::is_interactive)
+}
+
 fn terminal_sessions_context() -> TerminalSessionsContext {
+    let sessions = RwSignal::new(TerminalSessions::default());
+    let active_terminal = RwSignal::new(None::<HostSession>);
     TerminalSessionsContext {
-        sessions: RwSignal::new(TerminalSessions::default()),
-        active_terminal: RwSignal::new(None),
+        sessions,
+        active_terminal,
         armed_modifier: RwSignal::new(None),
         input_focused: RwSignal::new(false),
         missing_session_dialog: MissingSessionDialogState::new(),
@@ -787,6 +787,11 @@ fn terminal_sessions_context() -> TerminalSessionsContext {
         terminal_grid: RwSignal::new(None),
         active_generation: RwSignal::new(None),
         mounted_capabilities: RwSignal::new_local(HashMap::new()),
+        active_interactive: Memo::new(move |_| {
+            active_terminal.with(|active| {
+                sessions.with(|sessions| session_is_interactive(sessions, active.as_ref()))
+            })
+        }),
     }
 }
 
@@ -1002,6 +1007,48 @@ mod tests {
                     "second refit",
                 ]
             );
+        });
+    }
+
+    #[test]
+    fn active_interactivity_follows_the_active_session_and_its_connection() {
+        with_terminal_sessions_context(|terminal_sessions_ctx| {
+            terminal_sessions_ctx.sessions.update(|sessions| {
+                sessions.open(target("a")).unwrap();
+                sessions.open(target("b")).unwrap();
+            });
+            let generation_of = |value: &str| {
+                terminal_sessions_ctx
+                    .sessions
+                    .with_untracked(|sessions| sessions.find(&name(value)).unwrap().generation)
+            };
+            let (first, second) = (generation_of("a"), generation_of("b"));
+            let interactive = || {
+                let tracked = terminal_sessions_ctx.active_terminal_is_interactive();
+                assert_eq!(
+                    tracked,
+                    terminal_sessions_ctx.active_terminal_is_interactive_untracked()
+                );
+                tracked
+            };
+            assert!(!interactive());
+
+            terminal_sessions_ctx.active_terminal.set(Some(name("a")));
+            terminal_sessions_ctx.sessions.update(|sessions| {
+                sessions.set_connection(&name("a"), first, ConnState::Connected);
+            });
+            assert!(interactive());
+
+            terminal_sessions_ctx.active_terminal.set(Some(name("b")));
+            assert!(!interactive());
+            terminal_sessions_ctx.sessions.update(|sessions| {
+                sessions.set_connection(&name("b"), second, ConnState::Connected);
+            });
+            assert!(interactive());
+            terminal_sessions_ctx.sessions.update(|sessions| {
+                sessions.set_connection(&name("b"), second, ConnState::Paused);
+            });
+            assert!(!interactive());
         });
     }
 

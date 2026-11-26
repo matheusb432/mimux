@@ -341,20 +341,21 @@ fn TerminalLayout(
     let terminal_settings = expect_context::<TerminalSettingsContext>();
     let renderer_mount_settings =
         Memo::new(move |_| terminal_settings.settings.with(|settings| settings.into()));
-    let persistent_terminal_sessions = move || {
+    // Connection and recent-file updates change sessions without changing the mounts.
+    let persistent_terminal_sessions = Memo::new(move |_| {
         let renderer_mount_settings = renderer_mount_settings.get();
         terminal_sessions.with(|sessions| {
             sessions
                 .sessions()
                 .iter()
-                .cloned()
                 .map(|session| PersistentTerminalSessionMount {
-                    session,
+                    name: session.name.clone(),
+                    generation: session.generation,
                     renderer_mount_settings,
                 })
                 .collect::<Vec<_>>()
         })
-    };
+    });
     let selection_interaction = TerminalSelectionInteraction::new(
         terminal_sessions_ctx,
         expect_context::<ToastContext>(),
@@ -410,18 +411,23 @@ fn TerminalLayout(
                 }
             >
                 <For
-                    each=persistent_terminal_sessions
+                    each=move || persistent_terminal_sessions.get()
                     key=|mount| {
                         (
-                            mount.session.name.clone(),
-                            mount.session.generation,
+                            mount.name.clone(),
+                            mount.generation,
                             mount.renderer_mount_settings.font_size.as_px(),
                             mount.renderer_mount_settings.terminal_theme.id(),
                         )
                     }
                     let:mount
                 >
-                    <PersistentTerminalSession session=mount.session content overlay />
+                    <PersistentTerminalSession
+                        name=mount.name
+                        generation=mount.generation
+                        content
+                        overlay
+                    />
                 </For>
                 <Show when=move || visible.get()>
                     <super::terminal_controls::TerminalFloatingControls />
@@ -454,9 +460,10 @@ impl From<&TerminalSettings> for TerminalRendererMountSettings {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct PersistentTerminalSessionMount {
-    session: TerminalSession,
+    name: HostSession,
+    generation: SessionGeneration,
     renderer_mount_settings: TerminalRendererMountSettings,
 }
 
@@ -518,15 +525,16 @@ fn handle_ended_session(
     EndedSessionOutcome::Closed(sessions.close_sessions(std::slice::from_ref(session_name)))
 }
 
-fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTerminalSessionBindings {
+fn use_persistent_terminal_session(
+    name: HostSession,
+    generation: SessionGeneration,
+) -> PersistentTerminalSessionBindings {
     let terminal_session_state = TerminalSessionState::new();
     provide_context(terminal_session_state);
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_sessions = terminal_sessions_ctx.sessions;
     let app_navigation = use_app_navigation();
     let selection_interaction = expect_context::<TerminalSelectionInteraction>();
-    let name = session.name;
-    let generation = session.generation;
     let active_name = name.clone();
     let visible = expect_context::<TerminalVisibility>().0;
 
@@ -605,11 +613,12 @@ fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTermin
 /// Keeps one renderer host mounted while route focus changes.
 #[component]
 fn PersistentTerminalSession(
-    session: TerminalSession,
+    name: HostSession,
+    generation: SessionGeneration,
     content: Callback<HostSession, AnyView>,
     overlay: Callback<HostSession, AnyView>,
 ) -> impl IntoView {
-    let bindings = use_persistent_terminal_session(session);
+    let bindings = use_persistent_terminal_session(name, generation);
     let name = bindings.name;
     let terminals = expect_context::<TerminalSessionsContext>();
     let workspace = expect_context::<

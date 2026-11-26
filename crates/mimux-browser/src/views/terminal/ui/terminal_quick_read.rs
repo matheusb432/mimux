@@ -23,14 +23,14 @@ use crate::{
 
 #[derive(Clone, Copy)]
 struct QuickReadContext {
-    recent_files: Signal<RecentFiles>,
+    recent_files: Memo<RecentFiles>,
     open: RwSignal<bool>,
     selected_file: RwSignal<Option<FileLocation>>,
 }
 pub(in crate::views::terminal) fn provide_terminal_quick_read() {
     let sessions = expect_context::<TerminalSessionsContext>();
     let context = QuickReadContext {
-        recent_files: Signal::derive(move || sessions.active_recent_files()),
+        recent_files: Memo::new(move |_| sessions.active_recent_files()),
         open: RwSignal::new(false),
         selected_file: RwSignal::new(None),
     };
@@ -40,7 +40,7 @@ pub(in crate::views::terminal) fn provide_terminal_quick_read() {
         context.selected_file.set(None);
     });
     Effect::new(move |_| {
-        if context.recent_files.get().is_empty() {
+        if context.recent_files.with(RecentFiles::is_empty) {
             context.open.set(false);
             context.selected_file.set(None);
         }
@@ -55,7 +55,7 @@ pub fn TerminalQuickRead(
     let context = expect_context::<QuickReadContext>();
     let interaction = TerminalFloatingControlInteraction::new();
     view! {
-        <Show when=move || !context.recent_files.get().is_empty()>
+        <Show when=move || !context.recent_files.with(RecentFiles::is_empty)>
             <TerminalFloatingControlSurface interaction opacity_behavior>
                 <button
                     type="button"
@@ -63,7 +63,7 @@ pub fn TerminalQuickRead(
                     data-testid=test_ids::TERMINAL_RECENT_FILES.value()
                     aria-label=move || {
                         td_string!(
-                            i18n.get_locale(),terminal.open_recent_files,count=context.recent_files.get().len()
+                            i18n.get_locale(),terminal.open_recent_files,count=context.recent_files.with(RecentFiles::len)
                         )
                     }
                     aria-expanded=move || context.open.get().to_string()
@@ -74,7 +74,7 @@ pub fn TerminalQuickRead(
                 >
                     <LucideIcon icon=icondata::LuFiles size=20 />
                     <span class="terminal-recent-files-count" aria-hidden="true">
-                        {move || context.recent_files.get().len()}
+                        {move || context.recent_files.with(RecentFiles::len)}
                     </span>
                 </button>
             </TerminalFloatingControlSurface>
