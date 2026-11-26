@@ -1,7 +1,6 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
-use mimux_client::MimuxClient;
-use mimux_i18n::{list_files_error_message, use_i18n};
+use mimux_i18n::use_i18n;
 use mimux_models::{
     ProjectPath,
     project::upload_directory::{
@@ -9,17 +8,11 @@ use mimux_models::{
     },
 };
 
-use crate::{
-    shared::{
-        grpc::report_request_error,
-        ui::{
-            field_label::FieldLabel,
-            folder_picker::{FolderPicker, FolderPickerState},
-            select::{Select, SelectOption},
-            text_input::{TextInput, TextInputSurface},
-        },
-    },
-    views::projects::api::list_project_directory,
+use crate::shared::ui::{
+    field_label::FieldLabel,
+    folder_picker::FolderPicker,
+    select::{Select, SelectOption},
+    text_input::{TextInput, TextInputSurface},
 };
 
 #[component]
@@ -137,42 +130,17 @@ pub(super) fn UploadDirectoryField(
 #[component]
 fn AbsoluteUploadFolderPicker(absolute: RwSignal<String>, update: Callback<()>) -> impl IntoView {
     let i18n = use_i18n();
-    let current_directory = RwSignal::new(None::<ProjectPath>);
-    let picker_opened = RwSignal::new(false);
-    let grpc_client = expect_context::<MimuxClient>();
-    let listing = LocalResource::new(move || {
-        let grpc_client = grpc_client.clone();
-        let current = current_directory.get();
-        let opened = picker_opened.get();
-        async move {
-            if opened {
-                Some(list_project_directory(&grpc_client, current).await)
-            } else {
-                None
-            }
-        }
-    });
-    let picker_state = Signal::derive(move || match listing.get().flatten() {
-        None => FolderPickerState::Loading,
-        Some(Ok(directory)) => FolderPickerState::Ready(super::folder_picker_directory(directory)),
-        Some(Err(error)) => FolderPickerState::Error(report_request_error(
-            "loading an upload folder failed",
-            i18n.get_locale(),
-            &error,
-            list_files_error_message,
-        )),
-    });
+    let listing = super::folder_listing::FolderListing::new("loading an upload folder failed");
     view! {
         <FolderPicker
-            state=picker_state
+            state=listing.state.into()
             labels=super::folder_picker_labels(i18n.get_locale())
             trigger_test_id="project-upload-folder-picker"
             on_open=Callback::new(move |()| {
-                current_directory.set(ProjectPath::try_new(absolute.get_untracked().into()).ok());
-                picker_opened.set(true);
+                listing.show(ProjectPath::try_new(absolute.get_untracked().into()).ok());
             })
             on_navigate=Callback::new(move |path: String| {
-                current_directory.set(ProjectPath::try_new(path.into()).ok());
+                listing.show(ProjectPath::try_new(path.into()).ok());
             })
             on_select=Callback::new(move |path: String| {
                 absolute.set(path);

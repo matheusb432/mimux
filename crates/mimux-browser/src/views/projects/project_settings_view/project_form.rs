@@ -1,10 +1,10 @@
+mod folder_listing;
 mod quick_read_field;
 mod upload_directory_field;
 
 use leptos::{html, prelude::*};
 use leptos_i18n::{t_string, td_string};
-use mimux_client::MimuxClient;
-use mimux_i18n::{Locale, list_files_error_message, use_i18n};
+use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
     Project, ProjectChanges, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName, ProjectName,
     ProjectPath, ProjectPushNotifications, ViewableFileExtensions,
@@ -19,14 +19,11 @@ use upload_directory_field::UploadDirectoryField;
 use crate::{
     shared::{
         field_errors::FieldErrors,
-        grpc::report_request_error,
         ui::{
             button::ButtonType,
             checkbox::Checkbox,
             field_label::FieldLabel,
-            folder_picker::{
-                FolderPicker, FolderPickerDirectory, FolderPickerLabels, FolderPickerState,
-            },
+            folder_picker::{FolderPicker, FolderPickerDirectory, FolderPickerLabels},
             guided_tour::GuidedTourAnchor,
             icon_button::{IconButton, IconButtonVariant},
             list_item_text::ListItemText,
@@ -35,7 +32,7 @@ use crate::{
         },
     },
     views::{
-        projects::api::{ProjectDirectory, list_project_directory},
+        projects::api::ProjectDirectory,
         settings::push_device::{self, PushDeviceState},
     },
 };
@@ -185,7 +182,6 @@ pub(super) fn ProjectForm(
         ProjectFormMode::Update { project, .. } => (Some(Project::clone(project)), false),
     };
     let mode = StoredValue::new(mode);
-    let current_directory = RwSignal::new(project.as_ref().map(|project| project.path().clone()));
     let viewable_extensions = RwSignal::new(
         project
             .as_ref()
@@ -292,32 +288,7 @@ pub(super) fn ProjectForm(
         });
     });
 
-    let grpc_client = expect_context::<MimuxClient>();
-    let directory_resource = LocalResource::new(move || {
-        let grpc_client = grpc_client.clone();
-        let path = current_directory.get();
-        async move {
-            let result = list_project_directory(&grpc_client, path.clone()).await;
-            (path, result)
-        }
-    });
-    let picker_state = Signal::derive(move || {
-        let Some((loaded_path, result)) = directory_resource.get() else {
-            return FolderPickerState::Loading;
-        };
-        if loaded_path != current_directory.get() {
-            return FolderPickerState::Loading;
-        }
-        match result {
-            Ok(directory) => FolderPickerState::Ready(folder_picker_directory(directory)),
-            Err(error) => FolderPickerState::Error(report_request_error(
-                "loading a project folder failed",
-                locale.get(),
-                &error,
-                list_files_error_message,
-            )),
-        }
-    });
+    let directory_listing = folder_listing::FolderListing::new("loading a project folder failed");
     let fields_disabled = pending;
     let select_directory = Callback::new(move |path: String| {
         let values = ProjectTextDraft {
@@ -416,16 +387,16 @@ pub(super) fn ProjectForm(
                         />
                     </div>
                     <FolderPicker
-                        state=picker_state
+                        state=directory_listing.state.into()
                         labels=folder_picker_labels(i18n.get_locale())
                         open=directory_picker_open
                         on_open=Callback::new(move |()| {
-                            current_directory
-                                .set(ProjectPath::try_new(directory.get_untracked().into()).ok());
+                            directory_listing
+                                .show(ProjectPath::try_new(directory.get_untracked().into()).ok());
                         })
                         on_navigate=Callback::new(move |path: String| {
                             if let Ok(path) = ProjectPath::try_new(path.into()) {
-                                current_directory.set(Some(path));
+                                directory_listing.show(Some(path));
                             }
                         })
                         on_select=select_directory
