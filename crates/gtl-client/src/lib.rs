@@ -138,6 +138,22 @@ impl ClientError {
     }
 }
 
+/// Defines one `GtlClient` method per unary RPC, each sending its request through the named
+/// service client and returning the response message.
+macro_rules! unary_methods {
+    ($($service:ident.$rpc:ident($request:ty) -> $response:ty;)+) => {
+        $(
+            pub async fn $rpc(&self, request: $request) -> Result<$response, ClientError> {
+                self.$service()
+                    .$rpc(request)
+                    .await
+                    .map(tonic::Response::into_inner)
+                    .map_err(ClientError::from)
+            }
+        )+
+    };
+}
+
 #[derive(Debug, Clone)]
 pub struct GtlClient {
     channel: Channel,
@@ -178,17 +194,49 @@ impl GtlClient {
         self.check_health_inner().await.map_err(ClientError::from)
     }
 
-    pub async fn render_diff(
-        &self,
-        request: v1::RenderDiffRequest,
-    ) -> Result<v1::RenderDiffResponse, ClientError> {
-        self.diff_client()
-            .render_diff(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
+    unary_methods! {
+        diff_client.render_diff(v1::RenderDiffRequest) -> v1::RenderDiffResponse;
+        diff_client.render_text_diff(v1::RenderTextDiffRequest) -> v1::RenderTextDiffResponse;
+        diff_client.present_text_diff(v1::PresentTextDiffRequest) -> v1::PresentTextDiffResponse;
+        diff_client.resolve_remote_diff(v1::ResolveRemoteDiffRequest) -> v1::ResolveRemoteDiffResponse;
+        diff_client.present_diff(v1::PresentDiffRequest) -> v1::PresentDiffResponse;
+        diff_client.present_merge_diff(v1::PresentMergeDiffRequest) -> v1::PresentMergeDiffResponse;
+        diff_client.present_subrepository_diffs(v1::PresentSubrepositoryDiffsRequest) -> v1::PresentSubrepositoryDiffsResponse;
+        diff_client.present_project_repository_diffs(v1::PresentProjectRepositoryDiffsRequest) -> v1::PresentProjectRepositoryDiffsResponse;
+        diff_client.render_merge_diff(v1::RenderMergeDiffRequest) -> v1::RenderMergeDiffResponse;
+        diff_client.render_subrepository_diffs(v1::RenderSubrepositoryDiffsRequest) -> v1::RenderSubrepositoryDiffsResponse;
+        diff_client.render_project_repository_diffs(v1::RenderProjectRepositoryDiffsRequest) -> v1::RenderProjectRepositoryDiffsResponse;
+        project_client.push_project_repositories(v1::PushProjectRepositoriesRequest) -> v1::PushProjectRepositoriesResponse;
+        project_client.pull_project_repositories(v1::PullProjectRepositoriesRequest) -> v1::PullProjectRepositoriesResponse;
+        project_client.get_project_repository_statuses(v1::GetProjectRepositoryStatusesRequest) -> v1::GetProjectRepositoryStatusesResponse;
+        project_client.get_project_repository(v1::GetProjectRepositoryRequest) -> v1::GetProjectRepositoryResponse;
+        project_client.create_project(v1::CreateProjectRequest) -> v1::CreateProjectResponse;
+        project_client.get_project(v1::GetProjectRequest) -> v1::GetProjectResponse;
+        project_client.get_project_settings(v1::GetProjectSettingsRequest) -> v1::GetProjectSettingsResponse;
+        project_client.update_project_settings(v1::UpdateProjectSettingsRequest) -> v1::UpdateProjectSettingsResponse;
+        project_client.list_active_projects(v1::ListActiveProjectsRequest) -> v1::ListActiveProjectsResponse;
+        project_client.update_project_scope(v1::UpdateProjectScopeRequest) -> v1::UpdateProjectScopeResponse;
+        project_client.pause_project(v1::PauseProjectRequest) -> v1::PauseProjectResponse;
+        project_client.resume_project(v1::ResumeProjectRequest) -> v1::ResumeProjectResponse;
+        project_client.manage_projects(v1::ManageProjectsRequest) -> v1::ManageProjectsResponse;
+        project_client.unmanage_projects(v1::UnmanageProjectsRequest) -> v1::UnmanageProjectsResponse;
+        repository_client.plan_repository_push(v1::PlanRepositoryPushRequest) -> v1::PlanRepositoryPushResponse;
+        repository_client.execute_repository_push(v1::ExecuteRepositoryPushRequest) -> v1::ExecuteRepositoryPushResponse;
+        repository_client.plan_recursive_repository_push(v1::PlanRecursiveRepositoryPushRequest) -> v1::PlanRecursiveRepositoryPushResponse;
+        repository_client.execute_recursive_repository_push(v1::ExecuteRecursiveRepositoryPushRequest) -> v1::ExecuteRecursiveRepositoryPushResponse;
+        repository_client.pull_repository(v1::PullRepositoryRequest) -> v1::PullRepositoryResponse;
+        repository_client.get_repository_status(v1::GetRepositoryStatusRequest) -> v1::GetRepositoryStatusResponse;
+        repository_client.get_worktree_statuses(v1::GetWorktreeStatusesRequest) -> v1::GetWorktreeStatusesResponse;
+        repository_client.get_recursive_repository_statuses(v1::GetRecursiveRepositoryStatusesRequest) -> v1::GetRecursiveRepositoryStatusesResponse;
+        settings_client.set_viewer_theme(v1::SetViewerThemeRequest) -> v1::SetViewerThemeResponse;
+        tag_client.plan_tag_bump(v1::PlanTagBumpRequest) -> v1::PlanTagBumpResponse;
+        tag_client.execute_tag_bump(v1::ExecuteTagBumpRequest) -> v1::ExecuteTagBumpResponse;
+        tag_client.list_tags(v1::ListTagsRequest) -> v1::ListTagsResponse;
+        tag_client.add_tag(v1::AddTagRequest) -> v1::AddTagResponse;
+        tag_client.push_tags(v1::PushTagsRequest) -> v1::PushTagsResponse;
+        tag_client.add_and_push_tag(v1::AddAndPushTagRequest) -> v1::AddAndPushTagResponse;
+        tag_client.label_tag(v1::LabelTagRequest) -> v1::LabelTagResponse;
     }
-
     /// Uploads `text` in bounded pieces and returns the identity the server stored it under.
     pub async fn store_diff_text(
         &self,
@@ -204,39 +252,6 @@ impl GtlClient {
             .collect::<Vec<_>>();
         self.diff_client()
             .store_diff_text(tokio_stream::iter(chunks))
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn render_text_diff(
-        &self,
-        request: v1::RenderTextDiffRequest,
-    ) -> Result<v1::RenderTextDiffResponse, ClientError> {
-        self.diff_client()
-            .render_text_diff(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn present_text_diff(
-        &self,
-        request: v1::PresentTextDiffRequest,
-    ) -> Result<v1::PresentTextDiffResponse, ClientError> {
-        self.diff_client()
-            .present_text_diff(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn resolve_remote_diff(
-        &self,
-        request: v1::ResolveRemoteDiffRequest,
-    ) -> Result<v1::ResolveRemoteDiffResponse, ClientError> {
-        self.diff_client()
-            .resolve_remote_diff(request)
             .await
             .map(tonic::Response::into_inner)
             .map_err(ClientError::from)
@@ -263,308 +278,11 @@ impl GtlClient {
             .map_err(ClientError::from)
     }
 
-    pub async fn present_diff(
-        &self,
-        request: v1::PresentDiffRequest,
-    ) -> Result<v1::PresentDiffResponse, ClientError> {
-        self.diff_client()
-            .present_diff(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn present_merge_diff(
-        &self,
-        request: v1::PresentMergeDiffRequest,
-    ) -> Result<v1::PresentMergeDiffResponse, ClientError> {
-        self.diff_client()
-            .present_merge_diff(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn present_subrepository_diffs(
-        &self,
-        request: v1::PresentSubrepositoryDiffsRequest,
-    ) -> Result<v1::PresentSubrepositoryDiffsResponse, ClientError> {
-        self.diff_client()
-            .present_subrepository_diffs(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn present_project_repository_diffs(
-        &self,
-        request: v1::PresentProjectRepositoryDiffsRequest,
-    ) -> Result<v1::PresentProjectRepositoryDiffsResponse, ClientError> {
-        self.diff_client()
-            .present_project_repository_diffs(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn render_merge_diff(
-        &self,
-        request: v1::RenderMergeDiffRequest,
-    ) -> Result<v1::RenderMergeDiffResponse, ClientError> {
-        self.diff_client()
-            .render_merge_diff(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn render_subrepository_diffs(
-        &self,
-        request: v1::RenderSubrepositoryDiffsRequest,
-    ) -> Result<v1::RenderSubrepositoryDiffsResponse, ClientError> {
-        self.diff_client()
-            .render_subrepository_diffs(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn render_project_repository_diffs(
-        &self,
-        request: v1::RenderProjectRepositoryDiffsRequest,
-    ) -> Result<v1::RenderProjectRepositoryDiffsResponse, ClientError> {
-        self.diff_client()
-            .render_project_repository_diffs(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn push_project_repositories(
-        &self,
-        request: v1::PushProjectRepositoriesRequest,
-    ) -> Result<v1::PushProjectRepositoriesResponse, ClientError> {
-        self.project_client()
-            .push_project_repositories(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn pull_project_repositories(
-        &self,
-        request: v1::PullProjectRepositoriesRequest,
-    ) -> Result<v1::PullProjectRepositoriesResponse, ClientError> {
-        self.project_client()
-            .pull_project_repositories(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn get_project_repository_statuses(
-        &self,
-        request: v1::GetProjectRepositoryStatusesRequest,
-    ) -> Result<v1::GetProjectRepositoryStatusesResponse, ClientError> {
-        self.project_client()
-            .get_project_repository_statuses(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn plan_repository_push(
-        &self,
-        request: v1::PlanRepositoryPushRequest,
-    ) -> Result<v1::PlanRepositoryPushResponse, ClientError> {
-        self.repository_client()
-            .plan_repository_push(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn execute_repository_push(
-        &self,
-        request: v1::ExecuteRepositoryPushRequest,
-    ) -> Result<v1::ExecuteRepositoryPushResponse, ClientError> {
-        self.repository_client()
-            .execute_repository_push(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn plan_recursive_repository_push(
-        &self,
-        request: v1::PlanRecursiveRepositoryPushRequest,
-    ) -> Result<v1::PlanRecursiveRepositoryPushResponse, ClientError> {
-        self.repository_client()
-            .plan_recursive_repository_push(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn execute_recursive_repository_push(
-        &self,
-        request: v1::ExecuteRecursiveRepositoryPushRequest,
-    ) -> Result<v1::ExecuteRecursiveRepositoryPushResponse, ClientError> {
-        self.repository_client()
-            .execute_recursive_repository_push(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn get_project_repository(
-        &self,
-        request: v1::GetProjectRepositoryRequest,
-    ) -> Result<v1::GetProjectRepositoryResponse, ClientError> {
-        self.project_client()
-            .get_project_repository(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn pull_repository(
-        &self,
-        request: v1::PullRepositoryRequest,
-    ) -> Result<v1::PullRepositoryResponse, ClientError> {
-        self.repository_client()
-            .pull_repository(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn get_repository_status(
-        &self,
-        request: v1::GetRepositoryStatusRequest,
-    ) -> Result<v1::GetRepositoryStatusResponse, ClientError> {
-        self.repository_client()
-            .get_repository_status(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn get_worktree_statuses(
-        &self,
-        request: v1::GetWorktreeStatusesRequest,
-    ) -> Result<v1::GetWorktreeStatusesResponse, ClientError> {
-        self.repository_client()
-            .get_worktree_statuses(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn get_recursive_repository_statuses(
-        &self,
-        request: v1::GetRecursiveRepositoryStatusesRequest,
-    ) -> Result<v1::GetRecursiveRepositoryStatusesResponse, ClientError> {
-        self.repository_client()
-            .get_recursive_repository_statuses(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
     pub async fn get_push_confirmation_requirement(
         &self,
     ) -> Result<v1::GetPushConfirmationRequirementResponse, ClientError> {
         self.settings_client()
             .get_push_confirmation_requirement(v1::GetPushConfirmationRequirementRequest {})
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn set_viewer_theme(
-        &self,
-        request: v1::SetViewerThemeRequest,
-    ) -> Result<v1::SetViewerThemeResponse, ClientError> {
-        self.settings_client()
-            .set_viewer_theme(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn plan_tag_bump(
-        &self,
-        request: v1::PlanTagBumpRequest,
-    ) -> Result<v1::PlanTagBumpResponse, ClientError> {
-        self.tag_client()
-            .plan_tag_bump(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn execute_tag_bump(
-        &self,
-        request: v1::ExecuteTagBumpRequest,
-    ) -> Result<v1::ExecuteTagBumpResponse, ClientError> {
-        self.tag_client()
-            .execute_tag_bump(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn list_tags(
-        &self,
-        request: v1::ListTagsRequest,
-    ) -> Result<v1::ListTagsResponse, ClientError> {
-        self.tag_client()
-            .list_tags(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn add_tag(
-        &self,
-        request: v1::AddTagRequest,
-    ) -> Result<v1::AddTagResponse, ClientError> {
-        self.tag_client()
-            .add_tag(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn push_tags(
-        &self,
-        request: v1::PushTagsRequest,
-    ) -> Result<v1::PushTagsResponse, ClientError> {
-        self.tag_client()
-            .push_tags(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn add_and_push_tag(
-        &self,
-        request: v1::AddAndPushTagRequest,
-    ) -> Result<v1::AddAndPushTagResponse, ClientError> {
-        self.tag_client()
-            .add_and_push_tag(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn label_tag(
-        &self,
-        request: v1::LabelTagRequest,
-    ) -> Result<v1::LabelTagResponse, ClientError> {
-        self.tag_client()
-            .label_tag(request)
             .await
             .map(tonic::Response::into_inner)
             .map_err(ClientError::from)
@@ -593,119 +311,9 @@ impl GtlClient {
             .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE)
     }
 
-    pub async fn create_project(
-        &self,
-        request: v1::CreateProjectRequest,
-    ) -> Result<v1::CreateProjectResponse, ClientError> {
-        self.project_client()
-            .create_project(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn get_project(
-        &self,
-        request: v1::GetProjectRequest,
-    ) -> Result<v1::GetProjectResponse, ClientError> {
-        self.project_client()
-            .get_project(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn get_project_settings(
-        &self,
-        request: v1::GetProjectSettingsRequest,
-    ) -> Result<v1::GetProjectSettingsResponse, ClientError> {
-        self.project_client()
-            .get_project_settings(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn update_project_settings(
-        &self,
-        request: v1::UpdateProjectSettingsRequest,
-    ) -> Result<v1::UpdateProjectSettingsResponse, ClientError> {
-        self.project_client()
-            .update_project_settings(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn list_active_projects(
-        &self,
-        request: v1::ListActiveProjectsRequest,
-    ) -> Result<v1::ListActiveProjectsResponse, ClientError> {
-        self.project_client()
-            .list_active_projects(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
     pub async fn get_project_scope(&self) -> Result<v1::GetProjectScopeResponse, ClientError> {
         self.project_client()
             .get_project_scope(v1::GetProjectScopeRequest {})
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn update_project_scope(
-        &self,
-        request: v1::UpdateProjectScopeRequest,
-    ) -> Result<v1::UpdateProjectScopeResponse, ClientError> {
-        self.project_client()
-            .update_project_scope(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn pause_project(
-        &self,
-        request: v1::PauseProjectRequest,
-    ) -> Result<v1::PauseProjectResponse, ClientError> {
-        self.project_client()
-            .pause_project(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn resume_project(
-        &self,
-        request: v1::ResumeProjectRequest,
-    ) -> Result<v1::ResumeProjectResponse, ClientError> {
-        self.project_client()
-            .resume_project(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn manage_projects(
-        &self,
-        request: v1::ManageProjectsRequest,
-    ) -> Result<v1::ManageProjectsResponse, ClientError> {
-        self.project_client()
-            .manage_projects(request)
-            .await
-            .map(tonic::Response::into_inner)
-            .map_err(ClientError::from)
-    }
-
-    pub async fn unmanage_projects(
-        &self,
-        request: v1::UnmanageProjectsRequest,
-    ) -> Result<v1::UnmanageProjectsResponse, ClientError> {
-        self.project_client()
-            .unmanage_projects(request)
             .await
             .map(tonic::Response::into_inner)
             .map_err(ClientError::from)
