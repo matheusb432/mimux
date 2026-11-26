@@ -382,8 +382,11 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         .await
         .map_err(list_tasks_status)?;
         let mut response = proto::task::list_tasks_response(listed);
-        attach_claims(response.tasks.iter_mut(), &self.state.task_claims);
-        attach_row_claims(&mut response.rows, &self.state.task_claims);
+        if !response.tasks.is_empty() || !response.rows.is_empty() {
+            let claims = claims_by_task(&self.state.task_claims);
+            attach_claims(response.tasks.iter_mut(), &claims);
+            attach_row_claims(&mut response.rows, &claims);
+        }
         Ok(Response::new(response))
     }
 
@@ -413,13 +416,15 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         .await
         .map_err(search_tasks_status)?;
         let mut response: pb::SearchTasksResponse = results.into();
-        attach_claims(
-            response
-                .found
-                .iter_mut()
-                .filter_map(|found| found.task.as_mut()),
-            &self.state.task_claims,
-        );
+        if !response.found.is_empty() {
+            attach_claims(
+                response
+                    .found
+                    .iter_mut()
+                    .filter_map(|found| found.task.as_mut()),
+                &claims_by_task(&self.state.task_claims),
+            );
+        }
         Ok(Response::new(search_batches(response)))
     }
 
@@ -844,19 +849,19 @@ async fn hold_claim(
     }
 }
 
-fn attach_claims<'task>(
-    tasks: impl IntoIterator<Item = &'task mut pb::ListedTask>,
-    claims: &TaskClaims,
-) {
-    let mut tasks = tasks.into_iter().peekable();
-    if tasks.peek().is_none() {
-        return;
-    }
-    let claims: BTreeMap<String, pb::TaskClaim> = claims
+/// The live claims, keyed by task ID, that list and search responses attach to their tasks.
+fn claims_by_task(claims: &TaskClaims) -> BTreeMap<String, pb::TaskClaim> {
+    claims
         .list()
         .into_iter()
         .map(|claim| (claim.task_id.to_string(), claim.into()))
-        .collect();
+        .collect()
+}
+
+fn attach_claims<'task>(
+    tasks: impl IntoIterator<Item = &'task mut pb::ListedTask>,
+    claims: &BTreeMap<String, pb::TaskClaim>,
+) {
     if claims.is_empty() {
         return;
     }
@@ -866,16 +871,8 @@ fn attach_claims<'task>(
 }
 
 /// Attaches live claims to every task in folded rows, representatives and members included.
-fn attach_row_claims(rows: &mut [pb::TaskListRow], claims: &TaskClaims) {
-    if rows.is_empty() {
-        return;
-    }
-    let claims: BTreeMap<String, pb::TaskClaim> = claims
-        .list()
-        .into_iter()
-        .map(|claim| (claim.task_id.to_string(), claim.into()))
-        .collect();
-    if claims.is_empty() {
+fn attach_row_claims(rows: &mut [pb::TaskListRow], claims: &BTreeMap<String, pb::TaskClaim>) {
+    if rows.is_empty() || claims.is_empty() {
         return;
     }
     let mut pending: Vec<&mut pb::TaskListRow> = rows.iter_mut().collect();
