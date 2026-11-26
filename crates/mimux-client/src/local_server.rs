@@ -202,9 +202,10 @@ pub async fn connect_endpoint(endpoint: &LocalEndpoint) -> Result<MimuxClient, L
 /// checks the credential on each request.
 pub async fn connect_loopback(port: ConfiguredServerPort) -> Result<MimuxClient, LocalServerError> {
     let credential = read_host_credential()?;
-    let authorization = format!("Bearer {}", credential.expose())
+    let mut authorization = format!("Bearer {}", credential.expose())
         .parse::<tonic::metadata::MetadataValue<_>>()
         .map_err(|_| LocalServerError::CredentialHeaderInvalid)?;
+    authorization.set_sensitive(true);
     MimuxClient::connect_authenticated(format!("http://127.0.0.1:{port}"), authorization)
         .await
         .map_err(LocalServerError::LoopbackUnreachable)

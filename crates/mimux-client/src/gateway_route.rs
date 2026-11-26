@@ -16,8 +16,9 @@ pub struct GatewayDestination {
 }
 
 impl GatewayDestination {
-    /// Calls `endpoint` with `credential` as a bearer credential, or with the endpoint's cookie
-    /// alone without one; `machine` is absent until the box names itself.
+    /// Calls `endpoint` with `credential` as a bearer credential, marked sensitive so debug
+    /// output redacts it, or with the endpoint's cookie alone without one; `machine` is absent
+    /// until the box names itself.
     #[must_use]
     pub fn new(
         endpoint: String,
@@ -27,7 +28,10 @@ impl GatewayDestination {
         Self {
             endpoint,
             authorization: credential.and_then(|credential| {
-                http::HeaderValue::from_str(&format!("Bearer {}", credential.expose())).ok()
+                let mut authorization =
+                    http::HeaderValue::from_str(&format!("Bearer {}", credential.expose())).ok()?;
+                authorization.set_sensitive(true);
+                Some(authorization)
             }),
             machine,
         }
@@ -96,6 +100,10 @@ mod tests {
             gus.authorization()
                 .map(|value| value.to_str().unwrap().to_owned()),
             Some(format!("Bearer {}", "1".repeat(64)))
+        );
+        assert!(
+            gus.authorization()
+                .is_some_and(http::HeaderValue::is_sensitive)
         );
     }
 }

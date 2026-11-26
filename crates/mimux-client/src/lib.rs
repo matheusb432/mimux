@@ -392,10 +392,8 @@ pub fn read_file_request_timeout(
         .min(READ_FILE_REQUEST_TIMEOUT_MAX)
 }
 
-/// Bounds an upload of `data_size_bytes` by the time a slow uplink takes to send it, since a
-/// request that times out cannot resume.
-#[must_use]
 /// A request that joins or adopts a workspace, which waits for the other box.
+#[must_use]
 pub fn workspace_join_request<T>(message: T) -> Request<T> {
     request_with_timeout(message, WORKSPACE_JOIN_REQUEST_TIMEOUT)
 }
@@ -406,6 +404,9 @@ pub fn phone_card_request<T>(message: T) -> Request<T> {
     request_with_timeout(message, PHONE_CARD_REQUEST_TIMEOUT)
 }
 
+/// Bounds an upload of `data_size_bytes` by the time a slow uplink takes to send it, since a
+/// request that times out cannot resume.
+#[must_use]
 pub fn upload_request<T>(message: T, data_size_bytes: u64) -> Request<T> {
     request_with_timeout(message, upload_request_timeout(data_size_bytes))
 }
