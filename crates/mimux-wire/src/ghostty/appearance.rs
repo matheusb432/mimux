@@ -117,7 +117,7 @@ fn write_appearance(text: &mut String, appearance: &WindowAppearance) -> std::fm
         writeln!(text, "font-size = {size}")?;
     }
     if let Some(theme) = &appearance.theme {
-        writeln!(text, "theme = {theme}")?;
+        write_theme(text, theme.as_ref())?;
     }
     if let Some(padding) = &appearance.padding {
         writeln!(
@@ -149,6 +149,18 @@ fn write_appearance(text: &mut String, appearance: &WindowAppearance) -> std::fm
         writeln!(text, "custom-shader-fps = {rate}")?;
     }
     Ok(())
+}
+
+/// Writes `name` as it reads back: bare, or as a quoted `light:`/`dark:` pair when a `,`, `=`,
+/// `:`, or `"` would make the bare name read as a pair or lose its quotes, or blanks at either end
+/// would be trimmed.
+fn write_theme(text: &mut String, name: &str) -> std::fmt::Result {
+    let bare = !name.contains([',', '=', ':', '"']) && name.trim_matches([' ', '\t']) == name;
+    if bare {
+        return writeln!(text, "theme = {name}");
+    }
+    let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+    writeln!(text, "theme = light:\"{quoted}\",dark:\"{quoted}\"")
 }
 
 pub(super) fn serialize<S>(appearance: &Appearance, serializer: S) -> Result<S::Ok, S::Error>

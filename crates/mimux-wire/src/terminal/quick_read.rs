@@ -110,6 +110,7 @@ impl PathTokenCollector {
     }
 
     fn finish(&mut self) {
+        drop_sentence_full_stops(&mut self.current);
         if !self.overflowed && looks_like_file_path(&self.current) {
             if self.completed.len() == COMPLETED_CANDIDATES_MAX {
                 self.completed.remove(0);
@@ -161,6 +162,17 @@ impl Perform for PathTokenCollector {
 
     fn esc_dispatch(&mut self, _intermediates: &[u8], _ignore: bool, _byte: u8) {
         self.finish();
+    }
+}
+
+/// Drops the full stops that end a sentence after a path, as
+/// [`TerminalRowCells::path_token_at`](mimux_models::terminal::TerminalRowCells::path_token_at)
+/// does, keeping those of `./`, `../`, and `..`.
+fn drop_sentence_full_stops(token: &mut String) {
+    while let [.., previous, b'.'] = token.as_bytes()
+        && !matches!(previous, b'/' | b'.')
+    {
+        token.pop();
     }
 }
 
@@ -222,6 +234,16 @@ mod tests {
         assert_eq!(
             paths(ingestor.ingest(b"[spec](./docs/a.md:17), ~/notes.md; no.txt\n")),
             ["./docs/a.md", "~/notes.md", "no.txt"]
+        );
+    }
+
+    #[test]
+    fn a_full_stop_ending_a_sentence_is_left_out() {
+        let mut ingestor = TerminalQuickReadIngestor::new();
+
+        assert_eq!(
+            paths(ingestor.ingest(b"I updated src/main.rs. Then notes.md.\r\nsee ../ and ./. \n")),
+            ["src/main.rs", "notes.md", "../", "./."]
         );
     }
 

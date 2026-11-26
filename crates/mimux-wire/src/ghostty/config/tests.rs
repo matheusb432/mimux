@@ -728,3 +728,39 @@ fn theme_swatches_take_the_themes_colors_and_defaults_for_the_rest() {
         ]
     );
 }
+
+#[test]
+fn a_chosen_theme_reads_back_whatever_its_name_holds() {
+    use mimux_models::ghostty::{Appearance, DesktopWindow, Theme, WindowAppearance};
+
+    for name in [
+        "Dracula",
+        "Mocha, tweaked",
+        "light:Dawn",
+        "a=b",
+        "\"Quoted\"",
+        "back\\slash \"and\" quote",
+        " Padded ",
+    ] {
+        let theme = Theme::try_new(name.to_owned()).unwrap();
+        let appearance = Appearance {
+            main: WindowAppearance {
+                theme: Some(theme.clone()),
+                ..WindowAppearance::default()
+            },
+            ..Appearance::default()
+        };
+        let text = crate::ghostty::appearance_config_text(&appearance, DesktopWindow::Main);
+
+        let loaded = Files::default().with(ROOT, &text).load();
+
+        assert_eq!(
+            loaded.config.theme,
+            Some(ThemeSelection {
+                light: theme.clone(),
+                dark: theme,
+            }),
+            "{text:?}"
+        );
+    }
+}

@@ -319,7 +319,7 @@ impl From<&ProjectChanges> for pb::ProjectChanges {
             directory: changes
                 .directory
                 .as_ref()
-                .map(ToString::to_string)
+                .map(|directory| host_path::to_text(directory.as_path()))
                 .into_option(),
             mux_session_name: changes
                 .mux_session_name
