@@ -39,7 +39,7 @@ impl SettingsService for SettingsGrpcService {
         &self,
         _request: Request<pb::DiagnoseRequest>,
     ) -> Result<Response<pb::DiagnoseResponse>, Status> {
-        let checks = crate::doctor::inspect(&self.state).await;
+        let checks = crate::doctor::inspect(&self.state).await?;
         Ok(Response::new(pb::DiagnoseResponse {
             checks: checks.into_iter().map(Into::into).collect(),
         }))

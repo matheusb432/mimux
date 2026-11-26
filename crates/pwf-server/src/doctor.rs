@@ -4,11 +4,14 @@ use pwf_application::ports::{
     project_store::ProjectStore as _, task_conflict_copies::TaskConflictCopies as _,
     user_settings::UserSettingsReader as _,
 };
-use pwf_infra::obsidian::{DuplicateTaskFiles, ObsidianStore};
-use pwf_models::project::Project;
+use pwf_infra::{
+    obsidian::{DuplicateTaskFiles, ObsidianStore},
+    user_settings::TomlSettingsStore,
+};
+use pwf_models::{fleet::Fleet, project::Project};
 use pwf_wire::{doctor::Check, project::ProjectStatusFilter};
 
-use crate::AppState;
+use crate::{AppState, services::run_blocking};
 
 /// Lists at most this many conflict copies; the count covers the rest.
 const CONFLICT_COPIES_LISTED_MAX: usize = 10;
@@ -17,18 +20,50 @@ const DUPLICATE_TASK_IDS_LISTED_MAX: usize = 10;
 
 /// Checks the user settings, reports the boxes the module replicates with, and lists conflict
 /// copies and task IDs that several files hold in the registered task directories.
-pub(crate) async fn inspect(state: &AppState) -> Vec<Check> {
-    let mut checks = Vec::new();
-    checks.push(match state.user_settings.load() {
+///
+/// The settings read and the scans of every task directory run on a blocking thread, so they do
+/// not stall the runtime that mimux-server shares with its other services.
+pub(crate) async fn inspect(state: &AppState) -> Result<Vec<Check>, tonic::Status> {
+    let fleet = state.fleet.borrow().clone();
+    let projects = state
+        .projects
+        .list_projects(ProjectStatusFilter::IncludingPaused)
+        .await
+        .map_err(|error| error.to_string());
+    let user_settings = state.user_settings.clone();
+    let home = state.home.clone();
+    run_blocking(move || {
+        let mut checks = vec![inspect_settings(&user_settings), inspect_fleet(&fleet)];
+        match projects {
+            Ok(projects) => {
+                let store = ObsidianStore::new(home);
+                checks.push(inspect_conflict_copies(&store, &projects));
+                checks.push(inspect_duplicate_task_ids(&store, &projects));
+            }
+            Err(error) => checks.push(Check::fail(
+                "task directories",
+                error,
+                "Check the database; the registry lists the task directories to inspect.",
+            )),
+        }
+        checks
+    })
+    .await
+}
+
+fn inspect_settings(user_settings: &TomlSettingsStore) -> Check {
+    match user_settings.load() {
         Ok(_) => Check::pass("settings", "User settings are valid"),
         Err(error) => Check::fail(
             "settings",
             error.to_string(),
             "Correct the setting named in the detail. Colors belong under [colors.task], [colors.project], and [colors.note].",
         ),
-    });
-    let fleet = state.fleet.borrow().clone();
-    checks.push(Check::pass(
+    }
+}
+
+fn inspect_fleet(fleet: &Fleet) -> Check {
+    Check::pass(
         "replication",
         if fleet.peers().is_empty() {
             format!("Box {} replicates with no peer", fleet.box_name())
@@ -44,24 +79,7 @@ pub(crate) async fn inspect(state: &AppState) -> Vec<Check> {
                 fleet.box_name()
             )
         },
-    ));
-    match state
-        .projects
-        .list_projects(ProjectStatusFilter::IncludingPaused)
-        .await
-    {
-        Ok(projects) => {
-            let store = ObsidianStore::new(state.home.clone());
-            checks.push(inspect_conflict_copies(&store, &projects));
-            checks.push(inspect_duplicate_task_ids(&store, &projects));
-        }
-        Err(error) => checks.push(Check::fail(
-            "task directories",
-            error.to_string(),
-            "Check the database; the registry lists the task directories to inspect.",
-        )),
-    }
-    checks
+    )
 }
 
 fn inspect_conflict_copies(store: &ObsidianStore, projects: &[Project]) -> Check {
