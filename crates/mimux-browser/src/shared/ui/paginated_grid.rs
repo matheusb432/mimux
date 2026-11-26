@@ -90,9 +90,11 @@ pub fn use_pagination(
 
     Effect::new(move |_| {
         let page_count = pagination_data.page_count();
-        pagination_data
-            .page
-            .update(|page| *page = (*page).clamp(1, page_count));
+        // Leaves the page untouched while it stays valid, so a count change does not rerender it.
+        pagination_data.page.maybe_update(|page| {
+            let clamped = (*page).clamp(1, page_count);
+            std::mem::replace(page, clamped) != clamped
+        });
     });
 
     pagination_data
