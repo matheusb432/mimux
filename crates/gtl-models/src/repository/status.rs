@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize, ser::SerializeStruct as _};
 use crate::{
     git::{BranchName, CommitCount, GitRefName},
     paths::ProjectName,
-    repository::PathCount,
+    repository::{PathCount, working_tree::CommitFile},
 };
 
 /// The configured-upstream state for an attached branch.
@@ -41,6 +41,16 @@ pub enum StatusChanges {
 }
 
 impl StatusChanges {
+    /// Counts `files`, one working-tree status entry per changed path.
+    #[must_use]
+    pub fn from_files(files: &[CommitFile]) -> Self {
+        let untracked = files.iter().filter(|file| file.is_untracked()).count();
+        Self::from_counts(
+            PathCount::from_len(files.len() - untracked),
+            PathCount::from_len(untracked),
+        )
+    }
+
     #[must_use]
     pub fn from_counts(tracked: PathCount, untracked: PathCount) -> Self {
         if tracked.is_zero() && untracked.is_zero() {

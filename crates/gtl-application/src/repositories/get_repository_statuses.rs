@@ -6,7 +6,6 @@ use gtl_models::{
     git::{GitHead, GitRange},
     paths::RepositoryRoot,
     repository::{
-        PathCount,
         status::{StatusChanges, StatusHead, StatusResult, StatusUpstream},
         traversal::RepositoryTarget,
         working_tree::DirtyState,
@@ -14,8 +13,7 @@ use gtl_models::{
 };
 
 use crate::ports::{
-    GitClient, GitEffect, GitStatusSnapshot, GitStatusUpstream, GitWorkingTree,
-    GitWorkingTreeSummary,
+    GitClient, GitEffect, GitStatusSnapshot, GitStatusUpstream, GitWorkingTreeSummary,
 };
 
 /// Classifies each repository from local refs without fetching.
@@ -84,7 +82,7 @@ fn get_one_from_snapshot(
                 StatusResult::present(
                     label,
                     snapshot_head(head, upstream),
-                    snapshot_changes(&working_tree),
+                    StatusChanges::from_files(&working_tree.files),
                 ),
                 Some(summary),
             )
@@ -113,16 +111,6 @@ fn snapshot_head(head: GitHead, upstream: Option<GitStatusUpstream>) -> StatusHe
             }),
         },
     }
-}
-
-fn snapshot_changes(working_tree: &GitWorkingTree) -> StatusChanges {
-    changes_from_files(&working_tree.files)
-}
-
-fn changes_from_files(files: &[gtl_models::repository::working_tree::CommitFile]) -> StatusChanges {
-    let untracked = files.iter().filter(|file| file.is_untracked()).count();
-    let tracked = files.len().saturating_sub(untracked);
-    StatusChanges::from_counts(PathCount::from_len(tracked), PathCount::from_len(untracked))
 }
 
 fn fallback_head(git: &impl GitClient, repo_path: &RepositoryRoot) -> StatusHead {
@@ -157,7 +145,7 @@ fn fallback_changes(git: &impl GitClient, repo_path: &RepositoryRoot) -> StatusC
         });
     match state {
         DirtyState::Clean => StatusChanges::Clean,
-        DirtyState::Dirty(files) => changes_from_files(files.as_slice()),
+        DirtyState::Dirty(files) => StatusChanges::from_files(files.as_slice()),
         DirtyState::Unavailable { .. } | DirtyState::Absent => StatusChanges::Unavailable,
     }
 }

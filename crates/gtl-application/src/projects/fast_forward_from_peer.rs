@@ -7,7 +7,7 @@ use gtl_models::{
     git::{BranchName, CommitCount, GitHead, GitRevision, RemoteName},
     paths::RepositoryRoot,
     projects::branches::PeerSync,
-    repository::{PathCount, status::StatusChanges},
+    repository::status::StatusChanges,
 };
 
 use crate::{
@@ -79,17 +79,7 @@ fn read_changes(git: &impl GitClient, checkout: &RepositoryRoot) -> StatusChange
     let Ok(GitEffect::Applied(working_tree)) = git.working_tree(checkout) else {
         return StatusChanges::Unavailable;
     };
-    let untracked = working_tree
-        .files
-        .iter()
-        .filter(|file| file.is_untracked())
-        .count();
-    let tracked = working_tree.files.len() - untracked;
-    StatusChanges::from_counts(path_count(tracked), path_count(untracked))
-}
-
-fn path_count(count: usize) -> PathCount {
-    PathCount::new(u64::try_from(count).unwrap_or(u64::MAX))
+    StatusChanges::from_files(&working_tree.files)
 }
 
 #[cfg(test)]

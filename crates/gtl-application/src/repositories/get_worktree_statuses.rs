@@ -6,7 +6,6 @@ use gtl_models::{
     git::{BranchName, GitHead, GitRange, GitRevision},
     paths::RepositoryRoot,
     repository::{
-        PathCount,
         status::StatusChanges,
         worktree_status::{
             BaseDivergence, UpstreamBranch, UpstreamDivergence, WorktreeBase, WorktreeStatus,
@@ -309,13 +308,7 @@ pub fn read_commits(worktree: &PreparedWorktree, git: &impl GitClient) -> Worktr
 
 pub fn read_changes(path: &RepositoryRoot, git: &impl GitClient) -> StatusChanges {
     match git.working_tree(path) {
-        Ok(GitEffect::Applied(tree)) => {
-            let untracked = tree.files.iter().filter(|file| file.is_untracked()).count();
-            StatusChanges::from_counts(
-                PathCount::from_len(tree.files.len() - untracked),
-                PathCount::from_len(untracked),
-            )
-        }
+        Ok(GitEffect::Applied(tree)) => StatusChanges::from_files(&tree.files),
         Ok(GitEffect::Rejected(_)) | Err(_) => StatusChanges::Unavailable,
     }
 }
