@@ -252,9 +252,10 @@ impl AppearancePanelWidget {
             .is_some_and(|focus| within(&focus, &self.root))
     }
 
-    /// Applies `command` as the panel's keys and clicks do.
+    /// Applies `command` as the panel's keys and clicks do; a closed panel, which dropped its
+    /// draft, takes none, such as a click on the strip or a row while the panel fades out.
     pub(crate) fn command(&self, command: AppearanceCommand) {
-        if self.drawing.get() {
+        if self.drawing.get() || !self.open.get() {
             return;
         }
         let effect = self.panel.borrow_mut().command(command);
@@ -487,11 +488,15 @@ impl SlotPanel for AppearancePanelWidget {
         self.changed();
     }
 
-    /// Drops unsaved changes, ends the panel's preview, and stops moving the cursor as the slot
-    /// starts hiding the panel, since its motion may stop short when the window draws no frames.
+    /// Drops unsaved changes, ends the panel's preview, closes the shader strip, and stops moving
+    /// the cursor as the slot starts hiding the panel, since its motion may stop short when the
+    /// window draws no frames. A closed panel draws nothing, so the strip closes here.
     fn closing(&self) {
         self.open.set(false);
         self.panel.borrow_mut().close();
+        if let Some(strip) = &self.hooks.strip {
+            strip.show(None);
+        }
         self.changed();
     }
 }
@@ -540,3 +545,6 @@ fn within(widget: &gtk4::Widget, container: &impl IsA<gtk4::Widget>) -> bool {
 fn in_search(widget: &gtk4::Widget) -> bool {
     widget.is::<gtk4::SearchEntry>() || widget.ancestor(gtk4::SearchEntry::static_type()).is_some()
 }
+
+#[cfg(test)]
+mod tests;
