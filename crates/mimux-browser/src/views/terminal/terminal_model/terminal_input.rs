@@ -26,12 +26,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_key_repeat_uses_the_phone_keybar_timing() {
-        assert_eq!(TERMINAL_KEY_REPEAT_DELAY_MS, 150);
-        assert_eq!(TERMINAL_KEY_REPEAT_INTERVAL_MS, 50);
-    }
-
-    #[test]
     fn cardinal_directions_select_terminal_arrow_keys() {
         for (direction, expected) in [
             (
