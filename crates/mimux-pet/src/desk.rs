@@ -714,8 +714,15 @@ impl Interaction {
                     continue;
                 }
             };
-            let next_control =
-                self.handle_action(action, time_ms, desk_window, usage_widget, stage, sessions)?;
+            let action_name = format!("{action:?}");
+            // A choice that cannot be carried out leaves Clawd as he was; a lost X connection
+            // still stops him at the next poll.
+            let next_control = self
+                .handle_action(action, time_ms, desk_window, usage_widget, stage, sessions)
+                .unwrap_or_else(|error| {
+                    eprintln!("could not carry out {action_name}: {error:#}");
+                    PetControl::Continue
+                });
             let next_control = match next_control {
                 PetControl::ShowForPicker if is_pet_visible => PetControl::Continue,
                 PetControl::ShowForPicker => PetControl::Show,
@@ -828,7 +835,9 @@ impl Interaction {
             MenuAction::ResetUsagePosition => {
                 usage_widget.reset_position()?;
             }
-            MenuAction::SetScale(scale) => self.resize(desk_window, stage, scale),
+            MenuAction::SetScale(scale) => {
+                self.update_bounds(desk_window, stage, self.bounds, scale)?;
+            }
             MenuAction::FloorBottom => {
                 self.update_bounds(
                     desk_window,
@@ -981,12 +990,6 @@ impl Interaction {
         self.position = target;
         self.next_drag_move = Instant::now() + DRAG_MOVE_INTERVAL;
         Ok(())
-    }
-
-    fn resize(&mut self, window: &mut DeskWindow, stage: &mut Stage, scale: Scale) {
-        if let Err(error) = self.update_bounds(window, stage, self.bounds, scale) {
-            eprintln!("could not resize Clawd: {error:#}");
-        }
     }
 
     fn follow_monitors(
