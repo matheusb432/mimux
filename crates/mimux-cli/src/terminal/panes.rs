@@ -15,7 +15,7 @@ use mimux_models::{
 use mimux_wire::pb::{self, run_terminal_command_request};
 use serde::Serialize;
 
-use super::{parse_directory, parse_remote_host, parse_session_name};
+use super::{parse_directory, parse_remote_host, parse_scratch_base, parse_session_name};
 use crate::{
     cli::parse_project_id,
     error::Error,
@@ -151,11 +151,6 @@ fn parse_input_key(value: &str) -> Result<TerminalInputKey, String> {
     value
         .parse()
         .map_err(|error: mimux_models::terminal::TerminalInputKeyError| error.to_string())
-}
-
-fn parse_scratch_base(value: &str) -> Result<ScratchSessionBase, String> {
-    let base = parse_session_name(value)?;
-    ScratchSessionBase::try_new(base).map_err(|error| error.to_string())
 }
 
 fn pane_label(pane_id: u32) -> String {

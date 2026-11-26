@@ -82,19 +82,31 @@ impl CodexProcess {
         };
         if named(&[
             "app-server",
+            "exec-server",
+            "remote-control",
             "mcp-server",
             "mcp",
+            "plugin",
             "login",
             "logout",
             "sandbox",
             "debug",
             "apply",
+            "a",
             "cloud",
             "completion",
             "features",
+            "update",
+            "doctor",
+            "queue",
+            "archive",
+            "unarchive",
+            "delete",
+            "migrate-rollouts",
+            "migrate-nfs-db",
         ]) {
             CodexProcessRole::Service
-        } else if named(&["exec"]) {
+        } else if named(&["exec", "e", "review"]) {
             CodexProcessRole::Unattended
         } else {
             CodexProcessRole::Interactive
@@ -295,15 +307,34 @@ mod tests {
 
     #[test]
     fn an_unattended_run_reports_nothing() {
-        let processes = [process(
-            &["codex", "exec", "--json", "go"],
-            "/work/orchard",
-            "%0",
-        )];
-        assert_eq!(
-            match_client(&processes, "thread-1", Some(Path::new("/work/orchard"))),
-            ClientMatch::Unattended
-        );
+        for arguments in [
+            &["codex", "exec", "--json", "go"][..],
+            &["codex", "e", "go"],
+            &["codex", "review", "--uncommitted"],
+        ] {
+            let processes = [process(arguments, "/work/orchard", "%0")];
+            assert_eq!(
+                match_client(&processes, "thread-1", Some(Path::new("/work/orchard"))),
+                ClientMatch::Unattended,
+                "{arguments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_that_shows_no_conversation_is_never_the_client() {
+        for arguments in [
+            &["codex", "exec-server"][..],
+            &["codex", "remote-control"],
+            &["codex", "queue", "thread-1", "next"],
+        ] {
+            let processes = [process(arguments, "/work/orchard", "%0")];
+            assert_eq!(
+                match_client(&processes, "thread-1", Some(Path::new("/work/orchard"))),
+                ClientMatch::Unknown,
+                "{arguments:?}"
+            );
+        }
     }
 
     #[test]

@@ -89,6 +89,8 @@ fn terminal_input_is_parsed_before_effects() -> TestResult {
         &["terminal", "capture", "work", "--lines", "0"],
         &["terminal", "run", "--session", "work", "--", "ls\nrm -rf x"],
         &["terminal", "run", "--project", "MUX", "--", "  "],
+        &["terminal", "run", "--scratch", "pwf", "--", "ls"],
+        &["terminal", "scratch", "scratch-work"],
     ] {
         let output = fixture.run(arguments)?;
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");

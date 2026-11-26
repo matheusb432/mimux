@@ -134,7 +134,7 @@ fn changed_context(
     };
     let record = conversation.map(|conversation| sent_record(conversation, &bytes));
     if let Some(record) = &record
-        && read_bounded(sent)?.as_ref() == Some(record)
+        && records(sent, record)?
     {
         return Ok(None);
     }
@@ -173,6 +173,33 @@ fn context_text(pointer: &AskContextPointer) -> String {
         (None, _) => "The user summoned you without a mimux session in view.".to_owned(),
     };
     format!("{project} {session}")
+}
+
+/// Whether the file at `sent` holds `record`, reading no more than one byte past it, since
+/// `.sent` outgrows the pointer by the conversation's line.
+fn records(sent: &Path, record: &[u8]) -> Result<bool, AskContextError> {
+    let file = match File::open(sent) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(AskContextError::Unreadable {
+                path: sent.to_owned(),
+                error,
+            });
+        }
+    };
+    let mut bytes = Vec::with_capacity(record.len() + 1);
+    file.take(
+        u64::try_from(record.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1),
+    )
+    .read_to_end(&mut bytes)
+    .map_err(|error| AskContextError::Unreadable {
+        path: sent.to_owned(),
+        error,
+    })?;
+    Ok(bytes == record)
 }
 
 /// The file's bytes, or `None` when it is missing.

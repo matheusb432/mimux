@@ -152,6 +152,26 @@ fn an_unchanged_context_is_handed_to_each_new_conversation() -> TestResult {
 }
 
 #[test]
+fn a_pointer_at_its_size_limit_is_handed_once() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let directory = tempfile::tempdir()?;
+    let pointer = directory.path().join("ask.json");
+    let mut contents = json!({"viewed_session": "notes"}).to_string();
+    contents.push_str(
+        &" ".repeat(
+            usize::try_from(mimux_wire::ask::ASK_CONTEXT_POINTER_BYTES_MAX)? - contents.len(),
+        ),
+    );
+    fs::write(&pointer, contents)?;
+
+    handed(&context(&fixture, Some(&pointer), Some("c-1"))?)?;
+    let repeated = context(&fixture, Some(&pointer), Some("c-1"))?;
+    assert_silent(&repeated);
+    assert!(repeated.stderr.is_empty(), "{repeated:?}");
+    Ok(())
+}
+
+#[test]
 fn code_output_delivered_through_the_hook_is_handed_no_context() -> TestResult {
     let fixture = CliFixture::new()?;
     let directory = tempfile::tempdir()?;

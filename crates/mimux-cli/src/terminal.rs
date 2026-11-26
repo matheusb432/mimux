@@ -1,5 +1,7 @@
 use clap::{Args, Subcommand};
-use mimux_models::{ProjectPath, RemoteHost, SessionName, connections::ConfiguredServerPort};
+use mimux_models::{
+    ProjectPath, RemoteHost, ScratchSessionBase, SessionName, connections::ConfiguredServerPort,
+};
 
 use crate::{error::Error, output::Outcome};
 
@@ -57,8 +59,8 @@ enum TerminalCommand {
     /// Start a session outside every project, named BASE or the first free BASE-<n>, and print
     /// its name; a command after `--` is typed into its shell once the shell answers.
     Scratch {
-        #[arg(value_parser = parse_session_name)]
-        base: SessionName,
+        #[arg(value_parser = parse_scratch_base)]
+        base: ScratchSessionBase,
         /// An existing absolute directory on the session's machine; defaults to the home
         /// directory there.
         #[arg(long = "dir", value_parser = parse_directory)]
@@ -106,6 +108,11 @@ pub(crate) fn parse_session_name(value: &str) -> Result<SessionName, String> {
     SessionName::try_new(value.to_owned()).map_err(|error| error.to_string())
 }
 
+fn parse_scratch_base(value: &str) -> Result<ScratchSessionBase, String> {
+    let base = parse_session_name(value)?;
+    ScratchSessionBase::try_new(base).map_err(|error| error.to_string())
+}
+
 pub(crate) fn parse_remote_host(value: &str) -> Result<RemoteHost, String> {
     RemoteHost::try_new(value.to_owned()).map_err(|error| error.to_string())
 }
@@ -119,7 +126,7 @@ fn parse_directory(value: &str) -> Result<ProjectPath, String> {
 /// the name it took, which a remote server reads through `ssh` from the last line.
 async fn start_scratch(
     port: ConfiguredServerPort,
-    base: SessionName,
+    base: ScratchSessionBase,
     directory: Option<ProjectPath>,
     host: Option<RemoteHost>,
     command: Vec<String>,
@@ -142,7 +149,7 @@ async fn start_scratch(
                 .terminal_sessions()
                 .start_scratch_terminal_session(host_request(
                     pb::StartScratchTerminalSessionRequest {
-                        name_base: base.into_inner(),
+                        name_base: base.as_session_name().to_string(),
                         host: host.as_ref().map(ToString::to_string),
                         directory,
                     },
@@ -157,7 +164,7 @@ async fn start_scratch(
                 .terminal_sessions()
                 .run_terminal_command(host_request(pb::RunTerminalCommandRequest {
                     host: host.as_ref().map(ToString::to_string),
-                    target: Some(Target::ScratchNameBase(base.into_inner())),
+                    target: Some(Target::ScratchNameBase(base.as_session_name().to_string())),
                     directory,
                     command: command.as_ref().to_owned(),
                     busy_allowed: false,
