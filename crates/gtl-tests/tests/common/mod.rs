@@ -63,7 +63,7 @@ impl ServerHarness {
         // server nor the CLI reads this machine's configuration.
         let isolated_settings = data_root.path().join("config.toml");
         let settings_path = settings_path.unwrap_or(&isolated_settings);
-        // Each integration-test file is a separate process with one server test, so these
+        // Nextest runs each test in its own process, which starts one server, so these
         // process-wide variables are established before either the server thread or CLI child.
         unsafe {
             std::env::set_var("GIT_TOOLS_DATA_DIR", data_root.path());
