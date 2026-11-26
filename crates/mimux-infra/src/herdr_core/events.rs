@@ -179,10 +179,13 @@ impl HerdrCoreView {
             let Some((address, mut session)) = view_session(terminal) else {
                 continue;
             };
-            if let Some(known) = previous.remove(&address)
-                && known.name == session.name
-            {
-                changes.extend(session.carry_over(known));
+            match previous.remove(&address) {
+                Some(known) if known.name == session.name => {
+                    changes.extend(session.carry_over(known));
+                }
+                // The address now holds another session, so the one it held ended.
+                Some(known) => changes.push((known.name, SessionChange::Ended)),
+                None => {}
             }
             self.sessions.insert(address, session);
         }
@@ -501,6 +504,20 @@ mod tests {
             ),
             []
         );
+    }
+
+    #[test]
+    fn a_snapshot_that_gives_an_address_another_name_ends_the_session_it_held() {
+        let mut view =
+            view_of(r#"{"seq":1,"terminals":[{"address":"t1","name":"work","state":"live"}]}"#);
+
+        assert_eq!(
+            view.recover(snapshot(
+                r#"{"seq":1,"terminals":[{"address":"t1","name":"next","state":"live"}]}"#
+            )),
+            [(name("work"), SessionChange::Ended)]
+        );
+        assert!(lists(&view, "next"));
     }
 
     #[test]
