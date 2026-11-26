@@ -1,0 +1,6 @@
+id: no-let-if-let
+valid:
+  - "fn f() { let value = match option { Some(inner) => inner, None => 0 }; }"
+  - "fn f() { if let Some(inner) = option { use_it(inner); } else { skip(); } }"
+invalid:
+  - "fn f() { let value = if let Some(inner) = option { inner } else { 0 }; }"

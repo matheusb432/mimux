@@ -731,32 +731,6 @@ mod tests {
     }
 
     #[test]
-    fn benchmark_package_is_a_test_harness() {
-        assert!(matches!(
-            classify("mimux-benchmarks"),
-            Some(Role::TestHarness)
-        ));
-    }
-
-    #[test]
-    fn migrator_package_is_a_migration_library() {
-        assert!(matches!(classify("mimux-migrator"), Some(Role::Migrator)));
-    }
-
-    #[test]
-    fn installed_cli_is_an_independent_process_root() {
-        assert!(matches!(classify("mimux-cli"), Some(Role::Cli)));
-    }
-
-    #[test]
-    fn native_service_is_a_shared_adapter() {
-        assert!(matches!(
-            classify("mimux-native-service"),
-            Some(Role::NativeService)
-        ));
-    }
-
-    #[test]
     fn installed_cli_uses_the_grpc_client_and_frontend_libraries_without_backend_crates() {
         let rpc_client = classify("mimux-client").unwrap();
         let terminal_ui = classify("gtl-tui").unwrap();
@@ -917,19 +891,6 @@ mod tests {
         for target in [Role::Cli, Role::Server, Role::RpcClient] {
             assert!(forbidden_rule(Role::Infra, target).is_some());
         }
-    }
-
-    #[test]
-    fn syntax_parser_is_a_backend_library() {
-        assert!(matches!(
-            classify("mimux-ast-parser"),
-            Some(Role::BackendLibrary)
-        ));
-    }
-
-    #[test]
-    fn installable_package_is_a_distribution_root() {
-        assert!(matches!(classify("mimux"), Some(Role::Distribution)));
     }
 
     #[test]

@@ -1,0 +1,7 @@
+id: no-empty-if-branch
+valid:
+  - "fn f() { if c { work(); } else {} }"
+  - "fn f() { if c { work(); } }"
+invalid:
+  - "fn f() { if c {} else { work(); } }"
+  - "fn f() { if c { work(); } else if d {} else { other(); } }"

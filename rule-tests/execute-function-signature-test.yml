@@ -1,0 +1,6 @@
+id: execute-function-signature
+valid:
+  - "pub fn execute(query: Query) -> Result<()> { todo!() }"
+  - "impl Runner { fn run(&self) {} }"
+invalid:
+  - "impl Operation { fn execute(&self) {} }"

@@ -187,9 +187,17 @@ mod tests {
 
     #[test]
     fn development_database_matches_the_online_sqlx_url() {
-        assert_eq!(
-            PathBuf::from(DEVELOPMENT_DATABASE),
-            Path::new(".run/dev-state/data/mimux/mimux.db")
+        let cargo_configuration = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../.cargo/config.toml"
+        ))
+        .unwrap();
+
+        assert!(
+            cargo_configuration.contains(&format!(
+                "DATABASE_URL = \"sqlite://{DEVELOPMENT_DATABASE}\""
+            )),
+            "the DATABASE_URL in .cargo/config.toml must name {DEVELOPMENT_DATABASE}"
         );
     }
 

@@ -1,0 +1,7 @@
+id: no-import-alias
+valid:
+  - "use std::io::Write as _;"
+  - "use std::{fmt, io};"
+invalid:
+  - "use std::io::Result as IoResult;"
+  - "use std::{fmt::Write as FmtWrite, io};"
