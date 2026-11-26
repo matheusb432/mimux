@@ -203,8 +203,10 @@ fn start_tasks(
             match started {
                 Ok(opened) => {
                     control.remember(&session.choices);
-                    on_started.run(());
-                    start.on_started.run(opened);
+                    // Leaving the sheet while the session starts disposes the panel and what
+                    // showed it.
+                    on_started.try_run(());
+                    start.on_started.try_run(opened);
                 }
                 Err(status) => {
                     let ids = session

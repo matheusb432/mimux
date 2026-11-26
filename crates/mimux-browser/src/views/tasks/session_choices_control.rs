@@ -46,9 +46,7 @@ impl SessionChoicesControl {
     /// Begins a Start: the choices as this browser last started them, within what pwf offered at
     /// its last reading, and pwf's options read again.
     pub(super) fn begin(self, client: MimuxClient, locale: Locale) {
-        let remembered = local_storage()
-            .and_then(|storage| SESSION_CHOICES_STORAGE_KEY.read(&storage).ok().flatten())
-            .unwrap_or_default();
+        let remembered = stored_session_choices();
         let mut draft = SessionChoicesDraft::from_remembered(&remembered);
         self.options.with_untracked(|options| {
             if let Some(options) = options {
@@ -86,13 +84,20 @@ impl SessionChoicesControl {
         self.draft.with(SessionChoicesDraft::choices)
     }
 
-    /// Remembers a started session's choices in this browser.
+    /// Remembers a started session's choices in this browser, on top of what it stores now, which
+    /// another tab may have changed, and also once the panel that started it has closed.
     pub(super) fn remember(self, choices: &TaskSessionChoices) {
-        let mut remembered = self.remembered.get_untracked();
+        let mut remembered = stored_session_choices();
         remembered.remember(choices);
         if let Some(storage) = local_storage() {
             let _ = SESSION_CHOICES_STORAGE_KEY.write(&storage, &remembered);
         }
         self.remembered.try_set(remembered);
     }
+}
+
+fn stored_session_choices() -> RememberedSessionChoices {
+    local_storage()
+        .and_then(|storage| SESSION_CHOICES_STORAGE_KEY.read(&storage).ok().flatten())
+        .unwrap_or_default()
 }
