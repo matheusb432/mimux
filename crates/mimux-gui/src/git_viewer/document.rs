@@ -4,7 +4,7 @@
 //! which failed, and names the windows a visible range still needs.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -16,7 +16,7 @@ use gtl_wire::viewer::{
 use super::copy_text::SelectedRows;
 
 pub const ROWS_PER_WINDOW: u32 = 64;
-/// Bounds the rows the document keeps; the windows used longest ago go first.
+/// Bounds the rows the document keeps; the windows that arrived first go first.
 const WINDOWS_MAX: usize = 4096;
 /// Bounds the windows one visible range asks for at once.
 const DEMANDS_MAX: usize = 32;
@@ -52,6 +52,56 @@ enum WindowState {
         attempts: u32,
         retry_at: Option<Instant>,
     },
+}
+
+/// One file's windows, by their index within the file, so a row finds its window without
+/// building a key, and the widest line number among those loaded, which every drawn row needs.
+#[derive(Default)]
+struct FileWindows {
+    states: HashMap<u32, WindowState>,
+    line_number_digits: Option<u32>,
+}
+
+impl FileWindows {
+    /// Records `state` for `window`, returning whether the window was loaded before.
+    fn insert(&mut self, window: u32, state: WindowState) -> bool {
+        if let WindowState::Loaded {
+            line_number_digits, ..
+        } = &state
+        {
+            self.line_number_digits = self.line_number_digits.max(Some(*line_number_digits));
+        }
+        let previous = self.states.insert(window, state);
+        let was_loaded = matches!(previous, Some(WindowState::Loaded { .. }));
+        if was_loaded {
+            self.measure_line_numbers();
+        }
+        was_loaded
+    }
+
+    fn evict(&mut self, window: u32) {
+        if self.states.remove(&window).is_some() {
+            self.measure_line_numbers();
+        }
+    }
+
+    fn retain(&mut self, keep: impl FnMut(&u32, &mut WindowState) -> bool) {
+        self.states.retain(keep);
+        self.measure_line_numbers();
+    }
+
+    fn measure_line_numbers(&mut self) {
+        self.line_number_digits = self
+            .states
+            .values()
+            .filter_map(|state| match state {
+                WindowState::Loaded {
+                    line_number_digits, ..
+                } => Some(*line_number_digits),
+                _ => None,
+            })
+            .max();
+    }
 }
 
 /// A row of the document, as the canvas draws it.
@@ -106,8 +156,9 @@ pub struct DiffDocument {
     expanded_by_path: HashMap<String, bool>,
     /// The document row each file's header takes; one more entry holds the document's length.
     header_rows: Vec<u64>,
-    windows: HashMap<(String, u32), WindowState>,
-    /// Loaded windows in the order they arrived, which eviction follows.
+    /// Each file's windows, by the file's id.
+    windows: HashMap<String, FileWindows>,
+    /// Loaded windows in the order they arrived, once each, which eviction follows.
     loaded_order: VecDeque<(String, u32)>,
 }
 
@@ -226,34 +277,32 @@ impl DiffDocument {
         };
         let window = index / ROWS_PER_WINDOW;
         let offset = (index % ROWS_PER_WINDOW) as usize;
-        Some(
-            match self.windows.get(&(summary.id.as_str().to_owned(), window)) {
-                Some(WindowState::Loaded { rows, .. }) => match rows {
-                    WindowRows::Unified(rows) => rows.get(offset).map_or(
-                        DocumentRow::Placeholder {
-                            file,
-                            failure: None,
-                        },
-                        |row| DocumentRow::Unified { file, row },
-                    ),
-                    WindowRows::Split(rows) => rows.get(offset).map_or(
-                        DocumentRow::Placeholder {
-                            file,
-                            failure: None,
-                        },
-                        |row| DocumentRow::Split { file, row },
-                    ),
-                },
-                Some(WindowState::Failed { message, .. }) => DocumentRow::Placeholder {
-                    file,
-                    failure: Some(message),
-                },
-                Some(WindowState::Loading) | None => DocumentRow::Placeholder {
-                    file,
-                    failure: None,
-                },
+        Some(match self.window_state(summary.id.as_str(), window) {
+            Some(WindowState::Loaded { rows, .. }) => match rows {
+                WindowRows::Unified(rows) => rows.get(offset).map_or(
+                    DocumentRow::Placeholder {
+                        file,
+                        failure: None,
+                    },
+                    |row| DocumentRow::Unified { file, row },
+                ),
+                WindowRows::Split(rows) => rows.get(offset).map_or(
+                    DocumentRow::Placeholder {
+                        file,
+                        failure: None,
+                    },
+                    |row| DocumentRow::Split { file, row },
+                ),
             },
-        )
+            Some(WindowState::Failed { message, .. }) => DocumentRow::Placeholder {
+                file,
+                failure: Some(message),
+            },
+            Some(WindowState::Loading) | None => DocumentRow::Placeholder {
+                file,
+                failure: None,
+            },
+        })
     }
 
     /// The source rows among document rows `first..=last`, by file, leaving out file headers and
@@ -284,18 +333,14 @@ impl DiffDocument {
         let Some(summary) = self.files.get(file) else {
             return 1;
         };
-        let id = summary.id.as_str();
         self.windows
-            .iter()
-            .filter(|((file, _), _)| file == id)
-            .filter_map(|(_, state)| match state {
-                WindowState::Loaded {
-                    line_number_digits, ..
-                } => Some(*line_number_digits),
-                _ => None,
-            })
-            .max()
+            .get(summary.id.as_str())
+            .and_then(|windows| windows.line_number_digits)
             .unwrap_or(1)
+    }
+
+    fn window_state(&self, file: &str, window: u32) -> Option<&WindowState> {
+        self.windows.get(file)?.states.get(&window)
     }
 
     /// Shows or hides `file`'s rows.
@@ -320,7 +365,6 @@ impl DiffDocument {
             return Vec::new();
         };
         let mut wanted = Vec::new();
-        let mut seen = HashSet::new();
         let last = last.min(self.row_count().saturating_sub(1));
         let mut row = first;
         while row <= last && wanted.len() < DEMANDS_MAX {
@@ -332,14 +376,12 @@ impl DiffDocument {
                 continue;
             };
             let window = index / ROWS_PER_WINDOW;
-            let key = (self.files[file].id.as_str().to_owned(), window);
-            if seen.insert(key.clone())
-                && self.window_due(&key, now)
+            if self.window_due(self.files[file].id.as_str(), window, now)
                 && let Some(range) = self.window_range(file, window)
             {
-                wanted.push((key, self.files[file].id.clone(), range));
+                wanted.push((window, self.files[file].id.clone(), range));
             }
-            // Skip to the next window of this file.
+            // Skip to the next window of this file, so no window is visited twice.
             row = self.header_rows[file] + 1 + u64::from(window + 1) * u64::from(ROWS_PER_WINDOW);
             if file + 1 < self.files.len() {
                 row = row.min(self.header_rows[file + 1]);
@@ -347,8 +389,11 @@ impl DiffDocument {
         }
         wanted
             .into_iter()
-            .map(|(key, file, range)| {
-                self.windows.insert(key, WindowState::Loading);
+            .map(|(window, file, range)| {
+                self.windows
+                    .entry(file.as_str().to_owned())
+                    .or_default()
+                    .insert(window, WindowState::Loading);
                 WindowDemand {
                     identity,
                     file,
@@ -366,8 +411,8 @@ impl DiffDocument {
     }
 
     /// Whether a window is neither held nor loading, or failed and may be asked for again.
-    fn window_due(&self, key: &(String, u32), now: Instant) -> bool {
-        match self.windows.get(key) {
+    fn window_due(&self, file: &str, window: u32, now: Instant) -> bool {
+        match self.window_state(file, window) {
             None => true,
             Some(WindowState::Failed {
                 retry_at: Some(at), ..
@@ -383,21 +428,24 @@ impl DiffDocument {
         {
             return;
         }
-        let key = (
-            demand.file.as_str().to_owned(),
-            demand.range.start() / ROWS_PER_WINDOW,
-        );
-        self.windows.insert(
-            key.clone(),
+        let file = demand.file.as_str();
+        let window = demand.range.start() / ROWS_PER_WINDOW;
+        let was_loaded = self.windows.entry(file.to_owned()).or_default().insert(
+            window,
             WindowState::Loaded {
                 rows,
                 line_number_digits,
             },
         );
-        self.loaded_order.push_back(key);
+        if !was_loaded {
+            self.loaded_order.push_back((file.to_owned(), window));
+        }
         while self.loaded_order.len() > WINDOWS_MAX {
-            if let Some(oldest) = self.loaded_order.pop_front() {
-                self.windows.remove(&oldest);
+            let Some((file, window)) = self.loaded_order.pop_front() else {
+                break;
+            };
+            if let Some(windows) = self.windows.get_mut(&file) {
+                windows.evict(window);
             }
         }
     }
@@ -414,11 +462,12 @@ impl DiffDocument {
         if self.identity.as_ref() != Some(&demand.identity) {
             return;
         }
-        let key = (
-            demand.file.as_str().to_owned(),
-            demand.range.start() / ROWS_PER_WINDOW,
-        );
-        let attempts = match self.windows.get(&key) {
+        let window = demand.range.start() / ROWS_PER_WINDOW;
+        let windows = self
+            .windows
+            .entry(demand.file.as_str().to_owned())
+            .or_default();
+        let attempts = match windows.states.get(&window) {
             Some(WindowState::Failed { attempts, .. }) => attempts + 1,
             _ => 1,
         };
@@ -427,8 +476,8 @@ impl DiffDocument {
                 .saturating_mul(1 << (attempts - 1))
                 .min(RETRY_DELAY_MAX)
         });
-        self.windows.insert(
-            key,
+        windows.insert(
+            window,
             WindowState::Failed {
                 message,
                 attempts,
@@ -440,16 +489,14 @@ impl DiffDocument {
     /// Whether a demanded window has not answered yet.
     #[must_use]
     pub fn has_loading(&self) -> bool {
-        self.windows
-            .values()
+        self.window_states()
             .any(|state| matches!(state, WindowState::Loading))
     }
 
     /// When the next failed window may be asked for again.
     #[must_use]
     pub fn next_retry(&self) -> Option<Instant> {
-        self.windows
-            .values()
+        self.window_states()
             .filter_map(|state| match state {
                 WindowState::Failed { retry_at, .. } => *retry_at,
                 _ => None,
@@ -459,8 +506,15 @@ impl DiffDocument {
 
     /// Forgets demands still loading, as when the connection drops, so they are asked for again.
     pub fn cancel_loading(&mut self) {
+        for windows in self.windows.values_mut() {
+            windows.retain(|_, state| !matches!(state, WindowState::Loading));
+        }
+    }
+
+    fn window_states(&self) -> impl Iterator<Item = &WindowState> {
         self.windows
-            .retain(|_, state| !matches!(state, WindowState::Loading));
+            .values()
+            .flat_map(|windows| windows.states.values())
     }
 }
 
@@ -649,5 +703,20 @@ mod tests {
             document.row(1),
             Some(DocumentRow::Placeholder { .. })
         ));
+    }
+
+    #[test]
+    fn line_numbers_take_the_widest_loaded_window_of_their_file() {
+        let mut document = document(vec![file(0, "a.rs", 130, true), file(1, "b.rs", 1, true)]);
+        let demands = document.take_demands(0, document.row_count() - 1, Instant::now());
+        assert_eq!(document.line_number_digits(0), 1);
+
+        for (demand, digits) in demands.iter().zip([2, 4, 3, 6]) {
+            let rows = vec![line("x"); demand.range.count() as usize];
+            document.apply_rows(demand, WindowRows::Unified(rows), digits);
+        }
+
+        assert_eq!(document.line_number_digits(0), 4);
+        assert_eq!(document.line_number_digits(1), 6);
     }
 }

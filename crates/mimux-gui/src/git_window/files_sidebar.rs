@@ -2,7 +2,7 @@
 //! line totals and review progress, and the filters and order the list and the diff follow.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     rc::{Rc, Weak},
 };
 
@@ -36,7 +36,6 @@ pub(super) struct FilesSidebar {
     clear: gtk4::Button,
     list: gtk4::ListBox,
     page: Weak<DiffPage>,
-    shown: RefCell<Vec<ViewerFileSummary>>,
     syncing: Cell<bool>,
 }
 
@@ -134,7 +133,6 @@ impl FilesSidebar {
             clear,
             list,
             page,
-            shown: RefCell::default(),
             syncing: Cell::new(false),
         });
         sidebar.connect();
@@ -344,7 +342,6 @@ impl FilesSidebar {
             row.set_selectable(false);
             self.list.append(&row);
         }
-        self.shown.replace(shown.to_vec());
     }
 
     /// Marks the file shown at the top of the diff.

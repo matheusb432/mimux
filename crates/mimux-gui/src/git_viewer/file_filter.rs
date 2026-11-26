@@ -2,6 +2,8 @@
 //! files a text search matched, and the order the sidebar and the diff show files in. The git
 //! module applies the extension filter before the files reach the window.
 
+use std::collections::HashSet;
+
 use gtl_models::settings::DiffFilesSort;
 use gtl_wire::viewer::{ViewerDiffFileId, ViewerFileStatus, ViewerFileSummary};
 
@@ -54,11 +56,17 @@ impl FileFilters {
         matched: Option<&[ViewerDiffFileId]>,
         sort: DiffFilesSort,
     ) -> Vec<ViewerFileSummary> {
-        let searching = !self.text.trim().is_empty();
+        let matched: Option<HashSet<&str>> = matched
+            .filter(|_| !self.text.trim().is_empty())
+            .map(|matched| matched.iter().map(ViewerDiffFileId::as_str).collect());
         let mut shown: Vec<ViewerFileSummary> = files
             .iter()
             .filter(|file| self.shows(file))
-            .filter(|file| !searching || matched.is_none_or(|matched| matched.contains(&file.id)))
+            .filter(|file| {
+                matched
+                    .as_ref()
+                    .is_none_or(|matched| matched.contains(file.id.as_str()))
+            })
             .cloned()
             .collect();
         if sort == DiffFilesSort::Changes {

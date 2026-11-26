@@ -163,6 +163,10 @@ pub(super) struct DiffCanvas {
     /// A drawn line was wider than any before, so the horizontal extent grows after the frame.
     extent_stale: Cell<bool>,
     events: RefCell<Option<CanvasEvents>>,
+    /// Parsed once, since every drawn row lays out text in it.
+    font: pango::FontDescription,
+    tab_stops: pango::TabArray,
+    text_color: gdk::RGBA,
 }
 
 impl DiffCanvas {
@@ -181,6 +185,8 @@ impl DiffCanvas {
         root.attach(&area, 0, 0, 1, 1);
         root.attach(&vscroll, 1, 0, 1, 1);
         root.attach(&hscroll, 0, 1, 1, 1);
+        let font = pango::FontDescription::from_string(FONT);
+        let (row_height, char_width) = cell_size(&area.pango_context(), &font);
         let canvas = Rc::new(Self {
             root,
             area,
@@ -189,8 +195,8 @@ impl DiffCanvas {
             horizontal_bar: hscroll.clone(),
             document: RefCell::default(),
             layout: Cell::new(ViewerDiffLayout::Unified),
-            row_height: Cell::new(18.0),
-            char_width: Cell::new(8.0),
+            row_height: Cell::new(row_height),
+            char_width: Cell::new(char_width),
             columns_max: Cell::new(0),
             selection: Cell::new(None),
             drag_origin: Cell::new(None),
@@ -198,8 +204,10 @@ impl DiffCanvas {
             top_file: Cell::new(None),
             extent_stale: Cell::new(false),
             events: RefCell::default(),
+            font,
+            tab_stops: tab_stops(char_width),
+            text_color: gdk::RGBA::parse(palette::TEXT).unwrap_or(gdk::RGBA::WHITE),
         });
-        canvas.measure_font();
         canvas.connect();
         canvas
     }
@@ -218,17 +226,6 @@ impl DiffCanvas {
 
     pub(super) fn document_mut(&self) -> std::cell::RefMut<'_, DiffDocument> {
         self.document.borrow_mut()
-    }
-
-    fn measure_font(&self) {
-        let context = self.area.pango_context();
-        let font = pango::FontDescription::from_string(FONT);
-        let metrics = context.metrics(Some(&font), None);
-        let scale = f64::from(pango::SCALE);
-        let height = f64::from(metrics.height()) / scale;
-        self.row_height.set((height + 4.0).round().max(12.0));
-        self.char_width
-            .set((f64::from(metrics.approximate_digit_width()) / scale).max(4.0));
     }
 
     fn update_extent_when_idle(self: &Rc<Self>) {
@@ -1135,8 +1132,8 @@ impl DiffCanvas {
             self.extent_stale.set(true);
         }
         let layout = self.area.create_pango_layout(Some(&code.text));
-        layout.set_font_description(Some(&pango::FontDescription::from_string(FONT)));
-        layout.set_tabs(Some(&self.tab_stops()));
+        layout.set_font_description(Some(&self.font));
+        layout.set_tabs(Some(&self.tab_stops));
         let attributes = pango::AttrList::new();
         if code.omitted_character_count.is_none() {
             for span in &code.spans {
@@ -1148,8 +1145,7 @@ impl DiffCanvas {
         snapshot.save();
         snapshot.push_clip(&rect(x, y, (clip_end - x).max(0.0), self.row_height.get()));
         snapshot.translate(&point(left, y + 2.0));
-        let color = gdk::RGBA::parse(palette::TEXT).unwrap_or(gdk::RGBA::WHITE);
-        snapshot.append_layout(&layout, &color);
+        snapshot.append_layout(&layout, &self.text_color);
         snapshot.pop();
         snapshot.restore();
         if let Some(omitted) = code.omitted_character_count {
@@ -1166,20 +1162,6 @@ impl DiffCanvas {
         }
     }
 
-    /// Tab stops every [`TAB_STOP_COLUMNS`] columns, where selection places a tab's character.
-    fn tab_stops(&self) -> pango::TabArray {
-        #[expect(clippy::cast_precision_loss, reason = "a small constant")]
-        let columns = TAB_STOP_COLUMNS as f64;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a tab stop a few hundred pixels wide"
-        )]
-        let location = (columns * self.char_width.get() * f64::from(pango::SCALE)).round() as i32;
-        let mut tabs = pango::TabArray::new(1, false);
-        tabs.set_tab(0, pango::TabAlign::Left, location);
-        tabs
-    }
-
     fn text_markup(
         &self,
         snapshot: &gtk4::Snapshot,
@@ -1189,7 +1171,7 @@ impl DiffCanvas {
         clip_end: Option<f64>,
     ) {
         let layout = self.area.create_pango_layout(None);
-        layout.set_font_description(Some(&pango::FontDescription::from_string(FONT)));
+        layout.set_font_description(Some(&self.font));
         layout.set_markup(markup);
         snapshot.save();
         if let Some(end) = clip_end {
@@ -1201,13 +1183,38 @@ impl DiffCanvas {
             ));
         }
         snapshot.translate(&point(x, y + 2.0));
-        let color = gdk::RGBA::parse(palette::TEXT).unwrap_or(gdk::RGBA::WHITE);
-        snapshot.append_layout(&layout, &color);
+        snapshot.append_layout(&layout, &self.text_color);
         if clip_end.is_some() {
             snapshot.pop();
         }
         snapshot.restore();
     }
+}
+
+/// A row's height and a character's width, in pixels, for `font`.
+fn cell_size(context: &pango::Context, font: &pango::FontDescription) -> (f64, f64) {
+    let metrics = context.metrics(Some(font), None);
+    let scale = f64::from(pango::SCALE);
+    let height = f64::from(metrics.height()) / scale;
+    (
+        (height + 4.0).round().max(12.0),
+        (f64::from(metrics.approximate_digit_width()) / scale).max(4.0),
+    )
+}
+
+/// Tab stops every [`TAB_STOP_COLUMNS`] columns of `char_width`, where selection places a
+/// tab's character.
+fn tab_stops(char_width: f64) -> pango::TabArray {
+    #[expect(clippy::cast_precision_loss, reason = "a small constant")]
+    let columns = TAB_STOP_COLUMNS as f64;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a tab stop a few hundred pixels wide"
+    )]
+    let location = (columns * char_width * f64::from(pango::SCALE)).round() as i32;
+    let mut tabs = pango::TabArray::new(1, false);
+    tabs.set_tab(0, pango::TabAlign::Left, location);
+    tabs
 }
 
 /// The characters `row` shows of its line on `side`, `None` in the unified layout, where it
