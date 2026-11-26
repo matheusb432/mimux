@@ -444,13 +444,13 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
             let now = Instant::now();
             match wake {
                 Wake::FramePublished(true) => {
-                    self.blink.output_arrived(now);
+                    let cursor_shown = self.blink.output_arrived(now);
                     let undrawn = self
                         .view
                         .shown
                         .as_ref()
                         .is_some_and(|shown| shown.slot.undrawn());
-                    self.dirty |= undrawn;
+                    self.dirty |= cursor_shown || undrawn;
                 }
                 Wake::FramePublished(false) => self.updates = None,
                 Wake::WorkshopAnswered => self.dirty = true,
