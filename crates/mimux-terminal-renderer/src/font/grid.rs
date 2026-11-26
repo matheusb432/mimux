@@ -26,6 +26,7 @@ use crate::{
     glyph::constraint::{
         CellSpan, ConstraintAlign, ConstraintHeight, ConstraintSize, GlyphConstraint,
     },
+    key_hash::KeyHashMap,
     metrics::{CellMetrics, MetricModifiers},
     sprite::{Sprite, SpriteCodepoint, rasterize_sprite},
 };
@@ -394,8 +395,8 @@ pub struct FontGrid {
     styles_enabled: [bool; 4],
     codepoint_fonts: Vec<CodepointFont>,
     pinned_families: HashMap<String, Option<FontIndex>>,
-    codepoints: HashMap<CodepointKey, Option<FontIndex>>,
-    glyphs: HashMap<GlyphKey, RenderedGlyph>,
+    codepoints: KeyHashMap<CodepointKey, Option<FontIndex>>,
+    glyphs: KeyHashMap<GlyphKey, RenderedGlyph>,
     grayscale: GlyphAtlas,
     color: GlyphAtlas,
     atlas_limits: AtlasLimits,
@@ -481,8 +482,8 @@ impl FontGrid {
             ],
             codepoint_fonts: config.codepoint_fonts.clone(),
             pinned_families: HashMap::new(),
-            codepoints: HashMap::new(),
-            glyphs: HashMap::new(),
+            codepoints: KeyHashMap::default(),
+            glyphs: KeyHashMap::default(),
             grayscale: GlyphAtlas {
                 atlas: Atlas::new(AtlasFormat::Grayscale, limits.initial_size),
                 generation: 0,

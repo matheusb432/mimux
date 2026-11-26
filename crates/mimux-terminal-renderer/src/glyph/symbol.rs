@@ -44,11 +44,20 @@ const EN_SPACE: u32 = 0x2002;
 /// rule when one exists, otherwise fit for symbols and none for everything else.
 #[must_use]
 pub fn constraint_for_codepoint(codepoint: u32) -> GlyphConstraint {
-    nerd_font_constraint(codepoint).unwrap_or(if is_symbol(codepoint) {
-        GlyphConstraint::FIT
-    } else {
-        GlyphConstraint::NONE
-    })
+    in_nerd_font_blocks(codepoint)
+        .then(|| nerd_font_constraint(codepoint))
+        .flatten()
+        .unwrap_or(if is_symbol(codepoint) {
+            GlyphConstraint::FIT
+        } else {
+            GlyphConstraint::NONE
+        })
+}
+
+/// The blocks holding every codepoint [`nerd_font_constraint`] constrains, so most text skips
+/// its table.
+fn in_nerd_font_blocks(codepoint: u32) -> bool {
+    matches!(codepoint, 0x2300..=0x2BFF | 0xE000..=0xF8FF | 0xF_0000..=0xF_FFFD)
 }
 
 /// A neighbor of the cell whose glyph is being constrained.
@@ -91,10 +100,20 @@ pub fn constraint_span(
 
 #[cfg(test)]
 mod tests {
-    use super::{NeighborCell, constraint_span};
-    use crate::glyph::constraint::CellSpan;
+    use super::{NeighborCell, constraint_span, in_nerd_font_blocks};
+    use crate::glyph::{constraint::CellSpan, nerd_font::nerd_font_constraint};
 
     const ICON: u32 = 0xF015;
+
+    #[test]
+    fn the_nerd_font_blocks_hold_every_constrained_codepoint() {
+        let outside: Vec<u32> = (0..=u32::from(char::MAX))
+            .filter(|codepoint| {
+                !in_nerd_font_blocks(*codepoint) && nerd_font_constraint(*codepoint).is_some()
+            })
+            .collect();
+        assert_eq!(outside, Vec::<u32>::new());
+    }
 
     #[test]
     fn symbols_spill_into_a_following_blank_cell() {

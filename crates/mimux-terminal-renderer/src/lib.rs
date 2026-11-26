@@ -20,6 +20,7 @@ pub mod cells;
 pub mod font;
 pub mod glyph;
 pub mod images;
+mod key_hash;
 pub mod metrics;
 #[cfg(target_os = "linux")]
 pub mod opengl;

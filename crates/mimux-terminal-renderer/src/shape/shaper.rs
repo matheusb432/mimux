@@ -3,8 +3,6 @@
 //! Run boundaries follow Ghostty 1.4.0's `src/font/shaper/run.zig` and glyph-to-cell
 //! assignment follows `src/font/shaper/harfbuzz.zig` (see `LICENSE-GHOSTTY`).
 
-use std::collections::HashMap;
-
 use harfrust::{
     Advances, Buffer, BufferFlags, ClusterLevel, Direction, Feature, FontFuncs, GlyphExtents,
     GlyphId, Script, ShapeOptions, ShapePlan, ShaperFont, Tag,
@@ -12,8 +10,9 @@ use harfrust::{
 use thiserror::Error;
 
 use super::{CellWidth, FontFeature, RowCell, RunBreaks};
-use crate::font::{
-    FontGrid, FontGridId, FontIndex, FontLoadError, FontSize, FontStyle, Presentation,
+use crate::{
+    font::{FontGrid, FontGridId, FontIndex, FontLoadError, FontSize, FontStyle, Presentation},
+    key_hash::KeyHashMap,
 };
 
 const TEXT_SELECTOR: char = '\u{FE0E}';
@@ -91,9 +90,9 @@ const SHAPED_RUN_CACHE_GENERATION_ITEMS_MAX: usize = 1 << 17;
 struct ShapedRunCache {
     /// The grid and size the entries were shaped for.
     shaped_for: Option<(FontGridId, FontSize)>,
-    recent: HashMap<Box<[u64]>, Box<[ShapedGlyph]>>,
+    recent: KeyHashMap<Box<[u64]>, Box<[ShapedGlyph]>>,
     recent_items: usize,
-    older: HashMap<Box<[u64]>, Box<[ShapedGlyph]>>,
+    older: KeyHashMap<Box<[u64]>, Box<[ShapedGlyph]>>,
 }
 
 impl ShapedRunCache {
@@ -134,7 +133,7 @@ impl ShapedRunCache {
 pub struct Shaper {
     buffer: Option<Buffer>,
     features: Vec<Feature>,
-    plans: HashMap<(FontIndex, Option<Script>), ShapePlan>,
+    plans: KeyHashMap<(FontIndex, Option<Script>), ShapePlan>,
     runs: ShapedRunCache,
     codepoints: Vec<InputCodepoint>,
     run_key: Vec<u64>,
@@ -153,7 +152,7 @@ impl Shaper {
         Self {
             buffer: Some(Buffer::new()),
             features,
-            plans: HashMap::new(),
+            plans: KeyHashMap::default(),
             runs: ShapedRunCache::default(),
             codepoints: Vec::new(),
             run_key: Vec::new(),
