@@ -81,7 +81,8 @@ impl TerminalServerFrameDecoder {
             .inflater
             .inflate(&deflated, FRAME_BYTES_MAX)
             .map_err(|_| DecodeTerminalFrameError::CompressedFrame)?;
-        decode_server_frame_proto(pb::TerminalServerFrame::decode(inflated.as_slice())?)
+        // Decoding from `Bytes` lets the output payload share the inflated buffer.
+        decode_server_frame_proto(pb::TerminalServerFrame::decode(Bytes::from(inflated))?)
     }
 }
 

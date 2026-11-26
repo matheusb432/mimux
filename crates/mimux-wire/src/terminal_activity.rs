@@ -246,18 +246,7 @@ pub fn encode(snapshot: &TerminalActivitySnapshot) -> Vec<u8> {
             pb::terminal_activity_server_frame::Payload::Unavailable(true)
         }
         TerminalActivitySnapshot::Known(activities) => {
-            let mut sessions = Vec::new();
-            let mut remote_sessions = Vec::new();
-            for (session, activity) in activities.iter() {
-                let activity = encode_activity(session, activity);
-                match session.host() {
-                    None => sessions.push(activity),
-                    Some(host) => remote_sessions.push(pb::RemoteTerminalSessionActivity {
-                        host: host.to_string(),
-                        activity: Some(activity),
-                    }),
-                }
-            }
+            let (sessions, remote_sessions) = encode_activities(activities.iter());
             pb::terminal_activity_server_frame::Payload::Sessions(pb::TerminalSessionActivities {
                 sessions,
                 remote_sessions,
@@ -273,18 +262,12 @@ pub fn encode(snapshot: &TerminalActivitySnapshot) -> Vec<u8> {
 /// A frame carrying `changes` to the previous frame's sessions, for clients that accept changes.
 #[must_use]
 pub fn encode_changes(changes: &TerminalSessionActivitiesChanges) -> Vec<u8> {
-    let mut sessions = Vec::new();
-    let mut remote_sessions = Vec::new();
-    for (session, activity) in &changes.upserted {
-        let activity = encode_activity(session, activity);
-        match session.host() {
-            None => sessions.push(activity),
-            Some(host) => remote_sessions.push(pb::RemoteTerminalSessionActivity {
-                host: host.to_string(),
-                activity: Some(activity),
-            }),
-        }
-    }
+    let (sessions, remote_sessions) = encode_activities(
+        changes
+            .upserted
+            .iter()
+            .map(|(session, activity)| (session, activity)),
+    );
     pb::TerminalActivityServerFrame {
         payload: Some(pb::terminal_activity_server_frame::Payload::Changes(
             pb::TerminalSessionActivityChanges {
@@ -318,19 +301,8 @@ pub fn decode_following(
     let TerminalActivitySnapshot::Known(activities) = previous else {
         return Err(DecodeTerminalActivityError);
     };
-    let local = changes
-        .sessions
-        .into_iter()
-        .map(|activity| decode_activity(None, activity));
-    let remote = changes.remote_sessions.into_iter().map(|remote| {
-        let host = RemoteHost::try_new(remote.host).map_err(|_| DecodeTerminalActivityError)?;
-        decode_activity(
-            Some(host),
-            remote.activity.ok_or(DecodeTerminalActivityError)?,
-        )
-    });
     let changes = TerminalSessionActivitiesChanges {
-        upserted: local.chain(remote).collect::<Result<_, _>>()?,
+        upserted: decode_activities(changes.sessions, changes.remote_sessions)?,
         removed: changes
             .removed_sessions
             .into_iter()
@@ -341,6 +313,34 @@ pub fn decode_following(
         .with_changes(changes)
         .map(TerminalActivitySnapshot::Known)
         .map_err(|_| DecodeTerminalActivityError)
+}
+
+/// Each session's activity, with sessions on other hosts in their own list, which a peer that
+/// predates them ignores.
+fn encode_activities<'activity>(
+    activities: impl Iterator<
+        Item = (
+            &'activity TerminalActivitySession,
+            &'activity TerminalSessionActivity,
+        ),
+    >,
+) -> (
+    Vec<pb::TerminalSessionActivity>,
+    Vec<pb::RemoteTerminalSessionActivity>,
+) {
+    let mut sessions = Vec::new();
+    let mut remote_sessions = Vec::new();
+    for (session, activity) in activities {
+        let activity = encode_activity(session, activity);
+        match session.host() {
+            None => sessions.push(activity),
+            Some(host) => remote_sessions.push(pb::RemoteTerminalSessionActivity {
+                host: host.to_string(),
+                activity: Some(activity),
+            }),
+        }
+    }
+    (sessions, remote_sessions)
 }
 
 fn encode_activity(
@@ -402,28 +402,35 @@ fn decode_frame(
             TerminalActivitySnapshot::Unavailable
         }
         pb::terminal_activity_server_frame::Payload::Sessions(activities) => {
-            let local = activities
-                .sessions
-                .into_iter()
-                .map(|activity| decode_activity(None, activity));
-            let remote = activities.remote_sessions.into_iter().map(|remote| {
-                let host =
-                    RemoteHost::try_new(remote.host).map_err(|_| DecodeTerminalActivityError)?;
-                decode_activity(
-                    Some(host),
-                    remote.activity.ok_or(DecodeTerminalActivityError)?,
-                )
-            });
             TerminalActivitySnapshot::Known(
-                TerminalSessionActivities::try_new(
-                    local.chain(remote).collect::<Result<Vec<_>, _>>()?,
-                )
+                TerminalSessionActivities::try_new(decode_activities(
+                    activities.sessions,
+                    activities.remote_sessions,
+                )?)
                 .map_err(|_| DecodeTerminalActivityError)?,
             )
         }
         _ => return Err(DecodeTerminalActivityError),
     };
     Ok(snapshot)
+}
+
+/// This machine's sessions, then those on other hosts, each of which must name its host.
+fn decode_activities(
+    local: Vec<pb::TerminalSessionActivity>,
+    remote: Vec<pb::RemoteTerminalSessionActivity>,
+) -> Result<Vec<(TerminalActivitySession, TerminalSessionActivity)>, DecodeTerminalActivityError> {
+    let local = local
+        .into_iter()
+        .map(|activity| decode_activity(None, activity));
+    let remote = remote.into_iter().map(|remote| {
+        let host = RemoteHost::try_new(remote.host).map_err(|_| DecodeTerminalActivityError)?;
+        decode_activity(
+            Some(host),
+            remote.activity.ok_or(DecodeTerminalActivityError)?,
+        )
+    });
+    local.chain(remote).collect()
 }
 
 fn decode_activity(

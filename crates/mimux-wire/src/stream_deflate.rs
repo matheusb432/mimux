@@ -78,12 +78,15 @@ impl StreamDeflater {
 /// Create one per stream: a replacement stream starts a new history.
 pub(crate) struct StreamInflater {
     inflater: Box<InflateState>,
+    /// Where each inflate call writes, kept so a frame allocates and zeroes no scratch space.
+    chunk: Box<[u8]>,
 }
 
 impl Default for StreamInflater {
     fn default() -> Self {
         Self {
             inflater: InflateState::new_boxed(DataFormat::Raw),
+            chunk: vec![0; INFLATE_CHUNK_BYTES].into_boxed_slice(),
         }
     }
 }
@@ -106,20 +109,19 @@ impl StreamInflater {
         input.extend_from_slice(deflated);
         input.extend_from_slice(&SYNC_FLUSH_MARKER);
         let mut output = Vec::new();
-        let mut chunk = vec![0; INFLATE_CHUNK_BYTES];
         let mut consumed = 0;
         loop {
             let result = inflate(
                 &mut self.inflater,
                 &input[consumed..],
-                &mut chunk,
+                &mut self.chunk,
                 MZFlush::None,
             );
             consumed += result.bytes_consumed;
             if output.len() + result.bytes_written > output_bytes_max {
                 return Err(InflateStreamError);
             }
-            output.extend_from_slice(&chunk[..result.bytes_written]);
+            output.extend_from_slice(&self.chunk[..result.bytes_written]);
             match result.status {
                 Ok(MZStatus::Ok) => {}
                 // The inflater reports its input used up and its output written this way. A call
