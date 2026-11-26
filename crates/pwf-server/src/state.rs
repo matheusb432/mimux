@@ -74,7 +74,7 @@ impl AppState {
 
     /// Composes the module over the test catalogue kept in `pool`, for tests.
     #[cfg(test)]
-    pub(crate) fn with_test_catalogue(
+    fn with_test_catalogue(
         pool: SqlitePool,
         home: HomeDirectory,
         user_settings: TomlSettingsStore,
@@ -141,18 +141,19 @@ impl AppState {
     }
 }
 
-/// A fleet of this box alone, for tests.
+/// Composes the module over a fresh database with every module's catalog, the test catalogue,
+/// and a settings file in `root`, as this box alone, for tests.
 #[cfg(test)]
-pub(crate) fn standalone_fleet() -> watch::Receiver<Fleet> {
-    let box_name = pwf_models::change::BoxName::try_new("test").unwrap();
-    watch::channel(Fleet::standalone(box_name)).1
-}
-
-/// Creates a database at `path` with every module's catalog, for tests.
-#[cfg(test)]
-pub(crate) async fn migrate_test_database(path: &std::path::Path) -> anyhow::Result<()> {
-    let pool = pwf_infra::database::build_pool(path).await?;
+pub(crate) async fn test_state(root: &std::path::Path) -> anyhow::Result<AppState> {
+    let database = root.join("pwf.sqlite3");
+    let pool = pwf_infra::database::build_pool(&database).await?;
     pwf_infra::database::migrate_database(&pool).await?;
     pool.close().await;
-    Ok(())
+    let box_name = pwf_models::change::BoxName::try_new("test")?;
+    Ok(AppState::with_test_catalogue(
+        pwf_infra::database::build_pool(&database).await?,
+        HomeDirectory::new(root.to_path_buf()),
+        TomlSettingsStore::new(Some(root.join("config.toml"))),
+        watch::channel(Fleet::standalone(box_name)).1,
+    ))
 }

@@ -14,14 +14,8 @@ use pwf_application::{
         task_claims::{ClaimGrant, ClaimOutcome},
     },
 };
-use pwf_infra::{
-    obsidian::TaskDirectoryWatcher, project_catalogue_fake::FakeProjectCatalogue,
-    user_settings::TomlSettingsStore,
-};
-use pwf_models::{
-    project::{HomeDirectory, ProjectId},
-    task::TaskStatus,
-};
+use pwf_infra::{obsidian::TaskDirectoryWatcher, project_catalogue_fake::FakeProjectCatalogue};
+use pwf_models::{project::ProjectId, task::TaskStatus};
 use pwf_wire::{
     change::{ChangeSeq, TaskChangeEvent, TaskChangeKind, TaskChangeOrigin},
     task::claim::{ClaimTask, Claimant, TaskClaimRelease},
@@ -40,14 +34,7 @@ struct Fixture {
 
 async fn fixture() -> anyhow::Result<Fixture> {
     let root = tempfile::tempdir()?;
-    let database = root.path().join("pwf.sqlite3");
-    crate::state::migrate_test_database(&database).await?;
-    let state = AppState::with_test_catalogue(
-        pwf_infra::database::build_pool(&database).await?,
-        HomeDirectory::new(root.path().to_path_buf()),
-        TomlSettingsStore::new(Some(root.path().join("config.toml"))),
-        crate::state::standalone_fleet(),
-    );
+    let state = crate::state::test_state(root.path()).await?;
     let directory = root.path().join("tasks");
     fs::create_dir(&directory)?;
     FakeProjectCatalogue::insert_tracked(
@@ -322,14 +309,7 @@ async fn resync_keeps_healthy_directory_bodies_unread() -> anyhow::Result<()> {
 #[tokio::test]
 async fn imports_file_finished_tasks_into_done_including_paused_projects() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
-    let database = root.path().join("pwf.sqlite3");
-    crate::state::migrate_test_database(&database).await?;
-    let state = AppState::with_test_catalogue(
-        pwf_infra::database::build_pool(&database).await?,
-        HomeDirectory::new(root.path().to_path_buf()),
-        TomlSettingsStore::new(Some(root.path().join("config.toml"))),
-        crate::state::standalone_fleet(),
-    );
+    let state = crate::state::test_state(root.path()).await?;
     let active = root.path().join("active");
     let paused = root.path().join("paused");
     for (id, directory, paused_at) in [

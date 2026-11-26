@@ -1,19 +1,11 @@
-use pwf_infra::user_settings::TomlSettingsStore;
-use pwf_models::{project::HomeDirectory, task::TaskId};
+use pwf_models::task::TaskId;
 
 use super::*;
 
 #[tokio::test]
 async fn a_peers_claims_show_from_its_presence_list_until_its_stream_ends() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
-    let database = root.path().join("mimux.db");
-    crate::state::migrate_test_database(&database).await?;
-    let state = AppState::with_test_catalogue(
-        pwf_infra::database::build_pool(&database).await?,
-        HomeDirectory::new(root.path().to_path_buf()),
-        TomlSettingsStore::new(Some(root.path().join("config.toml"))),
-        crate::state::standalone_fleet(),
-    );
+    let state = crate::state::test_state(root.path()).await?;
     let module = TasksModule::from_state(state.clone(), LegacyImport::Absent);
     let task = TaskId::try_new("FOO-0001")?;
     let claim = pb::TaskClaim {

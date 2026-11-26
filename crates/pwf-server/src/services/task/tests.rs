@@ -2,8 +2,8 @@ use std::{fs, time::Duration};
 
 use anyhow::Context as _;
 use pwf_application::{project::get_project, task::complete_task};
-use pwf_infra::{project_catalogue_fake::FakeProjectCatalogue, user_settings::TomlSettingsStore};
-use pwf_models::project::{HomeDirectory, ProjectId};
+use pwf_infra::project_catalogue_fake::FakeProjectCatalogue;
+use pwf_models::project::ProjectId;
 use pwf_wire::{
     change::TaskChangeKind,
     pb::{self, task_service_server::TaskService as _},
@@ -13,23 +13,13 @@ use pwf_wire::{
 use tonic::Request;
 
 use super::TaskGrpcService;
-use crate::{
-    AppState,
-    task_changes::{self, Attribution},
-};
+use crate::task_changes::{self, Attribution};
 
 #[tokio::test]
 async fn claims_wait_for_task_mutations_and_revalidate_the_resulting_status() -> anyhow::Result<()>
 {
     let root = tempfile::tempdir()?;
-    let database = root.path().join("pwf.sqlite3");
-    crate::state::migrate_test_database(&database).await?;
-    let state = AppState::with_test_catalogue(
-        pwf_infra::database::build_pool(&database).await?,
-        HomeDirectory::new(root.path().to_path_buf()),
-        TomlSettingsStore::new(Some(root.path().join("config.toml"))),
-        crate::state::standalone_fleet(),
-    );
+    let state = crate::state::test_state(root.path()).await?;
     let directory = root.path().join("tasks");
     fs::create_dir(&directory)?;
     FakeProjectCatalogue::insert_tracked(
