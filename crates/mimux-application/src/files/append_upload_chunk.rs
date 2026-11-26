@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::{mem::DropGuard, time::Instant};
 
 use mimux_models::files::upload_session::{UploadChunkBytes, UploadSessionId};
 
@@ -57,7 +57,9 @@ pub fn execute(
     if let AppendStep::Acknowledge { staged_bytes } = step {
         return Ok(staged_bytes);
     }
+    let writing = sessions.abandon_append_on_drop(&id, now);
     let written = staging.write_staged_upload(&id, offset_bytes, chunk.as_slice());
+    DropGuard::dismiss(writing);
     let staged_bytes =
         sessions
             .lock()

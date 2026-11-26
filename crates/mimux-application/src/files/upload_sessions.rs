@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    mem::DropGuard,
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -77,6 +78,29 @@ impl UploadSessions {
         self.table
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Ends a write [`UploadSessionTable::begin_append`] allowed as failed when dropped
+    /// undismissed, so a write that panics or is cancelled leaves its session to expire rather
+    /// than busy for good.
+    pub(super) fn abandon_append_on_drop<'sessions>(
+        &'sessions self,
+        id: &'sessions UploadSessionId,
+        now: Instant,
+    ) -> DropGuard<(), impl FnOnce(()) + 'sessions> {
+        DropGuard::new((), move |()| {
+            self.lock().finish_append(id, None, now);
+        })
+    }
+
+    /// Ends a commit [`UploadSessionTable::begin_commit`] allowed as failed when dropped
+    /// undismissed, so a commit that panics or is cancelled can be retried.
+    pub(super) fn abandon_commit_on_drop<'sessions>(
+        &'sessions self,
+        id: &'sessions UploadSessionId,
+        now: Instant,
+    ) -> DropGuard<(), impl FnOnce(()) + 'sessions> {
+        DropGuard::new((), move |()| self.lock().finish_commit(id, None, now))
     }
 
     /// Forgets sessions idle past their lifetime and deletes their staged files.
@@ -536,6 +560,37 @@ mod tests {
             Ok(AppendStep::Acknowledge {
                 staged_bytes: 2 * MIB
             })
+        );
+    }
+
+    #[test]
+    fn work_abandoned_before_it_finishes_frees_its_session() {
+        let now = Instant::now();
+        let sessions = UploadSessions::default();
+        sessions
+            .lock()
+            .admit(id(1), device(1), plan(MIB), now)
+            .unwrap();
+
+        let step = sessions.lock().begin_append(&id(1), 0, MIB, now);
+        assert_eq!(step, Ok(AppendStep::Write));
+        drop(sessions.abandon_append_on_drop(&id(1), now));
+        let step = sessions.lock().begin_append(&id(1), 0, MIB, now);
+        assert_eq!(
+            step,
+            Ok(AppendStep::Write),
+            "the abandoned write staged nothing"
+        );
+
+        sessions.lock().finish_append(&id(1), Some(MIB), now);
+        let step = sessions.lock().begin_commit(&id(1), now);
+        assert_eq!(step, Ok(CommitStep::Publish(plan(MIB))));
+        drop(sessions.abandon_commit_on_drop(&id(1), now));
+        let step = sessions.lock().begin_commit(&id(1), now);
+        assert_eq!(
+            step,
+            Ok(CommitStep::Publish(plan(MIB))),
+            "the abandoned commit can be retried"
         );
     }
 

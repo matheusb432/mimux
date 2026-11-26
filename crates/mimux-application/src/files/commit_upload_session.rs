@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Instant};
+use std::{mem::DropGuard, path::PathBuf, time::Instant};
 
 use mimux_models::files::upload_session::UploadSessionId;
 
@@ -60,6 +60,7 @@ pub async fn execute(
         CommitStep::Committed(path) => return Ok(path),
         CommitStep::Publish(plan) => plan,
     };
+    let committing = sessions.abandon_commit_on_drop(&id, now);
     let size_bytes = plan.size.bytes();
     let stored = match &plan.destination {
         UploadSessionDestination::Directory(directory) => staging
@@ -85,6 +86,7 @@ pub async fn execute(
         .await
         .map_err(Into::into),
     };
+    DropGuard::dismiss(committing);
     sessions
         .lock()
         .finish_commit(&id, stored.as_ref().ok().cloned(), now);
