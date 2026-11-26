@@ -7,13 +7,17 @@ use mimux_models::{
     terminal_activity::TerminalPaneId,
 };
 
-use super::{AgentOutcome, AgentRequest, AgentRequestKind, AgentsPanel, requests::Pending};
+use super::{
+    AgentOutcome, AgentRequest, AgentRequestId, AgentRequestKind, AgentsPanel, requests::Pending,
+};
 
 /// What the panel read of one agent's pane, for the activity it showed.
 #[derive(Clone, Debug)]
 pub(super) struct Peek {
     key: AgentKey,
     revision: AgentActivityRevision,
+    /// The latest reading, whose reply alone lands, since an earlier one may answer after it.
+    reading: AgentRequestId,
     screen: PeekScreen,
 }
 
@@ -49,15 +53,14 @@ impl AgentsPanel {
             Some(peek) if peek.key == *key => peek.screen,
             Some(_) | None => PeekScreen::Reading,
         };
+        let request = self.request(Pending::Peek, AgentRequestKind::Peek { session, pane });
         self.peek = Some(Peek {
             key: key.clone(),
             revision,
+            reading: request.id,
             screen,
         });
-        Some(self.request(
-            Pending::Peek(key.clone()),
-            AgentRequestKind::Peek { session, pane },
-        ))
+        Some(request)
     }
 
     /// What the panel read of `key`'s pane, if it read or reads it.
@@ -69,9 +72,9 @@ impl AgentsPanel {
             .map(|peek| &peek.screen)
     }
 
-    /// Lands a peek's reply on the agent it read, unless the panel moved on to another agent.
-    pub(super) fn land_peek(&mut self, key: &AgentKey, outcome: AgentOutcome) {
-        let Some(peek) = self.peek.as_mut().filter(|peek| peek.key == *key) else {
+    /// Lands the reply to the peek asked as `id`, unless a later peek replaced it.
+    pub(super) fn land_peek(&mut self, id: AgentRequestId, outcome: AgentOutcome) {
+        let Some(peek) = self.peek.as_mut().filter(|peek| peek.reading == id) else {
             return;
         };
         peek.screen = match outcome {
@@ -85,5 +88,71 @@ impl AgentsPanel {
             | AgentOutcome::PushedAll(_)
             | AgentOutcome::ClosedFound { .. } => return,
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_models::agents::{AgentConversationId, AgentHarness, AgentThreadKey, AgentTime};
+
+    use super::*;
+    use crate::{test_fixtures::local, window_shell::agents::AgentReply};
+
+    fn key() -> AgentKey {
+        AgentKey {
+            host: None,
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new("conversation-atlas".to_owned())
+                    .unwrap(),
+            },
+        }
+    }
+
+    fn peek_at(panel: &mut AgentsPanel, revision: u64) -> AgentRequestId {
+        panel
+            .peek(
+                &key(),
+                AgentActivityRevision::new(revision),
+                local("atlas"),
+                TerminalPaneId::new(1),
+            )
+            .unwrap()
+            .id
+    }
+
+    fn land(panel: &mut AgentsPanel, id: AgentRequestId, lines: &str) {
+        let outcome = AgentOutcome::Peeked(lines.to_owned());
+        panel.reply(AgentReply { id, outcome }, AgentTime::from_unix_micros(0));
+    }
+
+    #[test]
+    fn an_earlier_peek_answering_late_leaves_the_later_lines() {
+        let mut panel = AgentsPanel::default();
+        let first = peek_at(&mut panel, 1);
+        let second = peek_at(&mut panel, 2);
+        land(&mut panel, second, "asked again\n");
+        land(&mut panel, first, "asked first\n");
+        assert_eq!(
+            panel.peeked(&key()),
+            Some(&PeekScreen::Read("asked again\n".to_owned()))
+        );
+    }
+
+    #[test]
+    fn lines_read_at_an_earlier_wait_stay_until_the_new_ones_land() {
+        let mut panel = AgentsPanel::default();
+        let first = peek_at(&mut panel, 1);
+        land(&mut panel, first, "asked first\n");
+        let second = peek_at(&mut panel, 2);
+        assert_eq!(
+            panel.peeked(&key()),
+            Some(&PeekScreen::Read("asked first\n".to_owned()))
+        );
+        land(&mut panel, second, "asked again\n");
+        assert_eq!(
+            panel.peeked(&key()),
+            Some(&PeekScreen::Read("asked again\n".to_owned()))
+        );
     }
 }

@@ -125,7 +125,7 @@ pub(super) enum Pending {
         review: LocalReview,
     },
     Resume(AgentKey),
-    Peek(AgentKey),
+    Peek,
     PushBranch(gtl_models::projects::catalogue::ProjectId),
     PlanPushAll,
     PushAll,
@@ -250,7 +250,7 @@ impl AgentsPanel {
             (Pending::Open(session), AgentOutcome::OutsideEveryProject) => {
                 return AgentReplyEffect::OpenInQuake(session);
             }
-            (Pending::Peek(key), outcome) => self.land_peek(&key, outcome),
+            (Pending::Peek, outcome) => self.land_peek(reply.id, outcome),
             (Pending::SearchClosed, outcome) => self.land_closed_search(reply.id, outcome),
             (
                 pending @ (Pending::PushBranch(_) | Pending::PlanPushAll | Pending::PushAll),
