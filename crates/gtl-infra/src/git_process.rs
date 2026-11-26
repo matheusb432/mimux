@@ -374,8 +374,7 @@ pub(crate) fn run_unattended(
     )
 }
 
-/// Runs Git as [`run_unattended`] does, but killing it and the processes it started, such as
-/// hooks and checkout filters, once `timeout` passes, and waiting on its output without polling.
+/// Runs Git as [`run_unattended`] does, but waiting on its output through pipes without polling.
 pub(crate) fn run_unattended_until(
     repo: &Path,
     args: &[&str],
@@ -409,6 +408,8 @@ pub(crate) fn run_program(
     })
 }
 
+/// Kills the command and the processes it started, such as SSH transports and hooks, once it is
+/// cancelled, outlives `timeout`, or prints more than `output_bytes_max`.
 fn run_timed_command(
     mut command: Command,
     cancellation: &AtomicBool,
@@ -419,6 +420,8 @@ fn run_timed_command(
     anyhow::ensure!(!cancellation.load(Ordering::Relaxed), "status cancelled");
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
         .stdout(Stdio::from(stdout.try_clone()?))
         .stderr(Stdio::from(stderr.try_clone()?))
@@ -434,7 +437,7 @@ fn run_timed_command(
                 .metadata()
                 .map_or(true, |metadata| metadata.len() > output_bytes_max)
         {
-            let _ = child.kill();
+            kill_with_descendants(&mut child);
             let _ = child.wait();
             anyhow::bail!(STOPPED_MESSAGE);
         }
@@ -442,7 +445,7 @@ fn run_timed_command(
             Ok(Some(exit)) => break exit,
             Ok(None) => std::thread::sleep(Duration::from_millis(2)),
             Err(error) => {
-                let _ = child.kill();
+                kill_with_descendants(&mut child);
                 let _ = child.wait();
                 return Err(error.into());
             }
@@ -569,6 +572,7 @@ mod tests {
         };
 
         use super::{no_cancellation, run, with_read_deadline};
+        use crate::git_process::run_unattended;
 
         fn recorded_process_id(path: &Path) -> anyhow::Result<libc::pid_t> {
             Ok(std::fs::read_to_string(path)?.trim().parse()?)
@@ -597,6 +601,32 @@ mod tests {
                 Instant::now() + Duration::from_secs(2),
                 no_cancellation(),
                 || run(directory.path(), &["-c", alias.as_str(), "hang"]),
+            );
+
+            assert!(hung.is_err());
+            let descendant = recorded_process_id(&recorded)?;
+            let bound = Instant::now() + Duration::from_secs(10);
+            while process_is_running(descendant) && Instant::now() < bound {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!process_is_running(descendant));
+            Ok(())
+        }
+
+        #[test]
+        fn a_timed_out_unattended_git_process_takes_its_descendants_with_it() -> anyhow::Result<()>
+        {
+            let directory = tempfile::tempdir()?;
+            let recorded = directory.path().join("descendant");
+            let alias = format!(
+                "alias.hang=!echo $$ > '{}'; exec sleep 20",
+                recorded.display()
+            );
+
+            let hung = run_unattended(
+                directory.path(),
+                &["-c", alias.as_str(), "hang"],
+                Duration::from_secs(2),
             );
 
             assert!(hung.is_err());
