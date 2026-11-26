@@ -9,7 +9,6 @@ use std::{
 };
 
 use pwf_client::pb;
-use tokio::io::AsyncReadExt as _;
 
 use super::process_tree;
 
@@ -211,20 +210,10 @@ impl Git {
             .spawn()
             .map_err(SessionWorktreeError::GitUnavailable)?;
         let process_id = child.id();
-        let mut stdout = child.stdout.take();
-        let mut stderr = child.stderr.take();
-        let finished = tokio::time::timeout(self.duration_max, async {
-            let (status, stdout, stderr) = tokio::try_join!(
-                child.wait(),
-                read_to_end(stdout.as_mut()),
-                read_to_end(stderr.as_mut()),
-            )?;
-            Ok::<_, io::Error>(Output {
-                status,
-                stdout,
-                stderr,
-            })
-        })
+        let finished = tokio::time::timeout(
+            self.duration_max,
+            process_tree::wait_with_output(&mut child),
+        )
         .await;
         let Ok(output) = finished else {
             process_tree::terminate(&mut child, process_id, process_tree::TERMINATION_GRACE).await;
@@ -327,17 +316,6 @@ impl Git {
                     })
                 })
     }
-}
-
-async fn read_to_end<Pipe>(pipe: Option<&mut Pipe>) -> io::Result<Vec<u8>>
-where
-    Pipe: tokio::io::AsyncRead + Unpin,
-{
-    let mut bytes = Vec::new();
-    if let Some(pipe) = pipe {
-        pipe.read_to_end(&mut bytes).await?;
-    }
-    Ok(bytes)
 }
 
 fn git_failure(directory: &Path, arguments: &[&str], output: &Output) -> SessionWorktreeError {
@@ -754,6 +732,24 @@ esac"#,
         fn stop_hanging_checkouts(&self) {
             self.run(&["config", "--unset", "filter.hang.smudge"]);
         }
+
+        /// Installs a post-checkout hook that leaves a process holding Git's output pipes,
+        /// recording its process ID.
+        fn background_post_checkout(&self) -> PathBuf {
+            let process_id_path = self.directory.path().join("hook-child-id");
+            let hook = self.checkout.join(".git/hooks/post-checkout");
+            fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            fs::write(
+                &hook,
+                format!(
+                    "#!/bin/sh\nsleep 30 &\nprintf '%s' \"$!\" > '{}'\n",
+                    process_id_path.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            process_id_path
+        }
     }
 
     #[tokio::test]
@@ -884,6 +880,35 @@ esac"#,
         );
         repository.stop_hanging_checkouts();
         assert_eq!(worktree.ensure(&repository.git()).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn real_git_finishes_when_a_hook_leaves_a_process_holding_its_output() {
+        let Some(repository) = RealRepository::new() else {
+            return;
+        };
+        let hook_child_id_path = repository.background_post_checkout();
+        let worktree = repository.worktree("pwf218");
+        let git = Git {
+            duration_max: Duration::from_secs(10),
+            ..repository.git()
+        };
+        let started = std::time::Instant::now();
+
+        let ensured = worktree.ensure(&git).await;
+
+        assert_eq!(ensured.unwrap(), None);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+        let hook_child = fs::read_to_string(hook_child_id_path)
+            .unwrap()
+            .parse::<libc::pid_t>()
+            .unwrap();
+        // SAFETY: `kill` takes plain integers; the hook's `sleep` belongs to this test.
+        unsafe { libc::kill(hook_child, libc::SIGKILL) };
     }
 
     #[test]

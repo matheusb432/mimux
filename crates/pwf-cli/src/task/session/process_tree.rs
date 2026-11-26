@@ -4,6 +4,65 @@ use std::time::Duration;
 
 /// Between TERM and KILL, long enough for a process to clean up after itself.
 pub(super) const TERMINATION_GRACE: Duration = Duration::from_secs(5);
+/// How long reading goes on after a child exits, for a process it left behind that still holds its
+/// output, such as a background job a Git hook started.
+const OUTPUT_DRAIN_AFTER_EXIT_MAX: Duration = Duration::from_millis(500);
+
+/// Waits for `child` while reading its piped output, which ends once it exits and either its
+/// pipes close or [`OUTPUT_DRAIN_AFTER_EXIT_MAX`] passes.
+pub(super) async fn wait_with_output(
+    child: &mut tokio::process::Child,
+) -> std::io::Result<std::process::Output> {
+    let (stdout_pipe, stderr_pipe) = (child.stdout.take(), child.stderr.take());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let status = {
+        let mut reading = std::pin::pin!(async {
+            tokio::try_join!(
+                read_into(stdout_pipe, &mut stdout),
+                read_into(stderr_pipe, &mut stderr),
+            )
+            .map(drop)
+        });
+        tokio::select! {
+            status = child.wait() => {
+                if let Ok(read) =
+                    tokio::time::timeout(OUTPUT_DRAIN_AFTER_EXIT_MAX, &mut reading).await
+                {
+                    read?;
+                }
+                status?
+            }
+            read = &mut reading => {
+                read?;
+                child.wait().await?
+            }
+        }
+    };
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Appends as it reads, so what arrived stays in `bytes` when reading stops early.
+async fn read_into(
+    pipe: Option<impl tokio::io::AsyncRead + Unpin>,
+    bytes: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt as _;
+
+    let Some(mut pipe) = pipe else {
+        return Ok(());
+    };
+    let mut chunk = vec![0; 8 * 1024];
+    loop {
+        match pipe.read(&mut chunk).await? {
+            0 => return Ok(()),
+            read => bytes.extend_from_slice(&chunk[..read]),
+        }
+    }
+}
 
 /// Makes `command` lead a new process group, which is how [`terminate`] reaches what it starts.
 #[cfg(unix)]

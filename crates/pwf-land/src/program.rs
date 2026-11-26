@@ -16,6 +16,9 @@ const TERMINATION_GRACE: Duration = Duration::from_secs(5);
 /// Keeps memory bounded when a program writes far more than land reads from it.
 const OUTPUT_BYTES_MAX: usize = 1024 * 1024;
 const READ_CHUNK_BYTES: usize = 8 * 1024;
+/// How long reading goes on after the program exits, for a process it left behind that still
+/// holds its output, such as a background job a hook started.
+const OUTPUT_DRAIN_AFTER_EXIT_MAX: Duration = Duration::from_millis(500);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProgramError {
@@ -131,45 +134,67 @@ impl Program {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let echo = self.echo;
+        let (mut stdout_tail, mut stderr_tail) = (Vec::new(), Vec::new());
         let finished = tokio::time::timeout(self.duration_max, async {
-            let (stdout, stderr, status) = tokio::join!(
-                read_tail(stdout, echo),
-                read_tail(stderr, echo),
-                child.wait(),
-            );
-            Ok::<_, io::Error>(ProgramOutput {
-                status: status?,
-                stdout: String::from_utf8_lossy(&stdout?).into_owned(),
-                stderr: String::from_utf8_lossy(&stderr?).into_owned(),
-            })
+            let mut reading = std::pin::pin!(async {
+                tokio::try_join!(
+                    read_tail(stdout, &mut stdout_tail, echo),
+                    read_tail(stderr, &mut stderr_tail, echo),
+                )
+                .map(drop)
+            });
+            let status = tokio::select! {
+                status = child.wait() => {
+                    if let Ok(read) =
+                        tokio::time::timeout(OUTPUT_DRAIN_AFTER_EXIT_MAX, &mut reading).await
+                    {
+                        read?;
+                    }
+                    status?
+                }
+                read = &mut reading => {
+                    read?;
+                    child.wait().await?
+                }
+            };
+            Ok::<_, io::Error>(status)
         })
         .await;
-        let Ok(output) = finished else {
+        let Ok(status) = finished else {
             terminate(&mut child, process_id).await;
             return Err(ProgramError::TimedOut {
                 command: self.description(),
                 duration_max: self.duration_max,
             });
         };
-        output.map_err(|source| ProgramError::Unavailable {
+        let status = status.map_err(|source| ProgramError::Unavailable {
             program: self.program.to_string_lossy().into_owned(),
             source,
+        })?;
+        Ok(ProgramOutput {
+            status,
+            stdout: String::from_utf8_lossy(&stdout_tail).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr_tail).into_owned(),
         })
     }
 }
 
-/// Reads a stream to its end, keeping its last [`OUTPUT_BYTES_MAX`] bytes.
-async fn read_tail(stream: Option<impl AsyncRead + Unpin>, echo: bool) -> io::Result<Vec<u8>> {
+/// Reads a stream to its end into `kept`, keeping its last [`OUTPUT_BYTES_MAX`] bytes there even
+/// when reading stops early.
+async fn read_tail(
+    stream: Option<impl AsyncRead + Unpin>,
+    kept: &mut Vec<u8>,
+    echo: bool,
+) -> io::Result<()> {
     let Some(mut stream) = stream else {
-        return Ok(Vec::new());
+        return Ok(());
     };
-    let mut kept = Vec::new();
     let mut chunk = vec![0; READ_CHUNK_BYTES];
     let mut echoed = tokio::io::stderr();
     loop {
         let read = stream.read(&mut chunk).await?;
         if read == 0 {
-            return Ok(kept);
+            return Ok(());
         }
         if echo {
             let _ = echoed.write_all(&chunk[..read]).await;
@@ -238,6 +263,23 @@ mod tests {
         assert!(matches!(error, ProgramError::TimedOut { .. }), "{error}");
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(!marker.exists());
+    }
+
+    #[tokio::test]
+    async fn a_process_left_holding_the_output_does_not_hold_up_the_result() {
+        let started = std::time::Instant::now();
+        let output = Program::new("sh", Duration::from_secs(10))
+            .arguments(["-c", "echo landed; sleep 30 &"])
+            .run()
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, "landed\n");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]
