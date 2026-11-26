@@ -1,6 +1,6 @@
 //! Authenticated WebTransport sessions and feature stream dispatch.
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::HashMap, fmt, net::SocketAddr, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use held_updates::answer_held;
@@ -17,7 +17,8 @@ use mimux_wire::{
 use prost::Message as _;
 use tokio::sync::{Mutex, Semaphore};
 use tonic::Status;
-use wtransport::{Endpoint, Identity, ServerConfig};
+use tracing::Instrument as _;
+use wtransport::{Endpoint, Identity, ServerConfig, error::ConnectionError};
 
 use crate::{
     connections::{ConnectionAccess, ConnectionRequestOrigin, ConnectionSecurity},
@@ -65,6 +66,66 @@ struct Ticket {
     expires: tokio::time::Instant,
 }
 
+impl Ticket {
+    /// Admits a session request from `origin` at `now`, or says why it is refused.
+    fn admit(
+        self,
+        now: tokio::time::Instant,
+        origin: Option<&str>,
+    ) -> Result<Self, SessionRefusal> {
+        if self.expires <= now {
+            Err(SessionRefusal::TicketExpired)
+        } else if self.access.cancellation.is_cancelled() {
+            Err(SessionRefusal::AccessEnded)
+        } else if origin != Some(self.origin.as_str()) {
+            Err(SessionRefusal::OriginMismatch)
+        } else {
+            Ok(self)
+        }
+    }
+}
+
+/// Why a session request was refused before its connection was accepted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SessionRefusal {
+    TicketMissing,
+    /// Never issued, already used, or pruned once expired.
+    TicketUnknown,
+    TicketExpired,
+    /// The device's access ended, such as by revocation, after the ticket was issued.
+    AccessEnded,
+    /// Another page than the one the ticket was issued to.
+    OriginMismatch,
+}
+
+impl SessionRefusal {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::TicketMissing => "no ticket",
+            Self::TicketUnknown => "unknown or used ticket",
+            Self::TicketExpired => "expired ticket",
+            Self::AccessEnded => "access ended",
+            Self::OriginMismatch => "origin mismatch",
+        }
+    }
+}
+
+/// Why a WebTransport connection stopped serving streams.
+enum ConnectionEnd {
+    AccessEnded,
+    /// The peer closed or lost it, it went idle past its timeout, or the server stopped.
+    Closed(ConnectionError),
+}
+
+impl fmt::Display for ConnectionEnd {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AccessEnded => formatter.write_str("access ended"),
+            Self::Closed(error) => error.fmt(formatter),
+        }
+    }
+}
+
 struct Certificates {
     current: Identity,
     next: Identity,
@@ -92,6 +153,13 @@ const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
 /// and their multiplexer clients, end this long after its last packet; a hidden page detaches
 /// its terminal streams sooner if its scripts still run.
 const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+const CONNECTIONS_OPEN_MAX: usize = 64;
+const STREAMS_PER_CONNECTION_MAX: usize = 64;
+const SESSION_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a feed update may wait for the client to take it before its stream ends.
+const FEED_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn configuration(address: SocketAddr, identity: Identity) -> anyhow::Result<ServerConfig> {
     let builder = ServerConfig::builder();
@@ -180,7 +248,7 @@ impl TransportRuntime {
         security: ConnectionSecurity,
         shutdown: tokio_util::sync::CancellationToken,
     ) {
-        let admission = Arc::new(Semaphore::new(64));
+        let admission = Arc::new(Semaphore::new(CONNECTIONS_OPEN_MAX));
         let mut workers = tokio::task::JoinSet::new();
         let mut rotation = tokio::time::interval(Duration::from_hours(24));
         rotation.tick().await;
@@ -192,13 +260,27 @@ impl TransportRuntime {
                     if let Err(error) = self.rotate().await { tracing::error!(%error, "rotating WebTransport certificate"); }
                 },
                 incoming = self.endpoint.accept() => {
-                    let Ok(permit) = admission.clone().try_acquire_owned() else { drop(incoming); continue; };
+                    let Ok(permit) = admission.clone().try_acquire_owned() else {
+                        tracing::warn!(connections_max = CONNECTIONS_OPEN_MAX, "WebTransport connection refused: the server holds its most connections");
+                        drop(incoming);
+                        continue;
+                    };
                     let runtime = self.clone();
                     let state = state.clone();
                     let security = security.clone();
                     workers.spawn(async move {
                         let _permit = permit;
-                        let Ok(Ok(request)) = tokio::time::timeout(Duration::from_secs(5), incoming).await else { return; };
+                        let request = match tokio::time::timeout(SESSION_HANDSHAKE_TIMEOUT, incoming).await {
+                            Ok(Ok(request)) => request,
+                            Ok(Err(error)) => {
+                                tracing::info!(%error, "WebTransport handshake failed");
+                                return;
+                            }
+                            Err(_elapsed) => {
+                                tracing::info!(timeout_s = SESSION_HANDSHAKE_TIMEOUT.as_secs(), "WebTransport handshake timed out");
+                                return;
+                            }
+                        };
                         runtime.accept(request, state, security).await;
                     });
                 }
@@ -235,20 +317,35 @@ impl TransportRuntime {
                     .find(|(key, _)| key == "ticket")
                     .map(|(_, value)| value.into_owned())
             });
-        let ticket = match ticket_key {
-            Some(key) => self.tickets.lock().await.remove(&key),
-            None => None,
+        let admitted = match ticket_key {
+            Some(key) => self
+                .tickets
+                .lock()
+                .await
+                .remove(&key)
+                .ok_or(SessionRefusal::TicketUnknown),
+            None => Err(SessionRefusal::TicketMissing),
+        }
+        .and_then(|ticket| ticket.admit(tokio::time::Instant::now(), request.origin()));
+        let ticket = match admitted {
+            Ok(ticket) => ticket,
+            Err(refusal) => {
+                tracing::info!(
+                    reason = refusal.as_str(),
+                    remote_address = %request.remote_address(),
+                    origin = request.origin(),
+                    "WebTransport session refused"
+                );
+                request.forbidden().await;
+                return;
+            }
         };
-        let Some(ticket) = ticket.filter(|ticket| {
-            ticket.expires > tokio::time::Instant::now()
-                && !ticket.access.cancellation.is_cancelled()
-                && request.origin() == Some(ticket.origin.as_str())
-        }) else {
-            request.forbidden().await;
-            return;
-        };
-        let Ok(connection) = request.accept().await else {
-            return;
+        let connection = match request.accept().await {
+            Ok(connection) => connection,
+            Err(error) => {
+                tracing::info!(%error, "accepting a WebTransport session failed");
+                return;
+            }
         };
         let (client, _tracked) = state.traffic.track_connection(
             TrafficClient::identify(
@@ -257,14 +354,34 @@ impl TransportRuntime {
             ),
             connection.quic_connection().clone(),
         );
+        let connection_span = tracing::info_span!(
+            "webtransport_connection",
+            connection = connection.stable_id(),
+            client = %client
+        );
+        tracing::info!(
+            parent: &connection_span,
+            remote_address = %connection.remote_address(),
+            "WebTransport connection opened"
+        );
+        let opened_at = tokio::time::Instant::now();
+        let mut streams_opened: u64 = 0;
         let mut streams = tokio::task::JoinSet::new();
-        loop {
+        let end = loop {
             tokio::select! {
-                () = ticket.access.cancellation.cancelled() => break,
+                () = ticket.access.cancellation.cancelled() => break ConnectionEnd::AccessEnded,
                 _ = streams.join_next(), if !streams.is_empty() => {},
                 incoming = connection.accept_bi() => {
-                    let Ok((send, receive)) = incoming else { break; };
-                    if streams.len() >= 64 { drop((send, receive)); continue; }
+                    let (send, receive) = match incoming {
+                        Ok(stream) => stream,
+                        Err(error) => break ConnectionEnd::Closed(error),
+                    };
+                    if streams.len() >= STREAMS_PER_CONNECTION_MAX {
+                        tracing::warn!(parent: &connection_span, streams_max = STREAMS_PER_CONNECTION_MAX, "WebTransport stream refused: its connection holds its most streams");
+                        drop((send, receive));
+                        continue;
+                    }
+                    streams_opened += 1;
                     let counters = Arc::new(ByteCounters::default());
                     let socket = StreamSocket {
                         reader: StreamReader::new(CountedRecvStream::new(receive, Arc::clone(&counters)), FrameCodec),
@@ -274,10 +391,19 @@ impl TransportRuntime {
                     let security = security.clone();
                     let access = ticket.access.clone();
                     let traffic = StreamTraffic { client: client.clone(), counters };
-                    streams.spawn(dispatch(socket, state, security, access, traffic));
+                    let stream_span = tracing::info_span!(parent: &connection_span, "webtransport_stream", kind = tracing::field::Empty);
+                    streams.spawn(dispatch(socket, state, security, access, traffic).instrument(stream_span));
                 }
             }
-        }
+        };
+        tracing::info!(
+            parent: &connection_span,
+            reason = %end,
+            lifetime_s = opened_at.elapsed().as_secs(),
+            streams_opened,
+            rtt_ms = u64::try_from(connection.rtt().as_millis()).unwrap_or(u64::MAX),
+            "WebTransport connection ended"
+        );
         connection.close(wtransport::VarInt::from_u32(0), b"connection closed");
         drain_workers(&mut streams).await;
     }
@@ -298,11 +424,11 @@ async fn dispatch(
 ) {
     let (request, compression) = read_stream_open(&mut socket).await;
     let feed = FeedFrameEncoder::new(compression);
-    let _tracked = state.traffic.track_stream(
-        traffic.client,
-        stream_kind(request.as_ref()),
-        traffic.counters,
-    );
+    let kind = stream_kind(request.as_ref());
+    tracing::Span::current().record("kind", kind.as_str());
+    let _tracked = state
+        .traffic
+        .track_stream(traffic.client, kind, traffic.counters);
     match request {
         Some(pb::stream_open::Request::Terminal(hello)) => {
             if let Err(error) =
@@ -399,22 +525,34 @@ async fn dispatch(
 async fn read_stream_open(
     socket: &mut StreamSocket,
 ) -> (Option<pb::stream_open::Request>, FeedCompression) {
-    let opened = tokio::time::timeout(Duration::from_secs(5), socket.reader.next())
-        .await
-        .ok()
-        .flatten()
-        .and_then(Result::ok)
-        .map(pb::StreamOpen::decode);
-    match opened {
-        Some(Ok(open)) => {
+    let frame = match tokio::time::timeout(STREAM_OPEN_TIMEOUT, socket.reader.next()).await {
+        Ok(Some(Ok(frame))) => frame,
+        Ok(Some(Err(error))) => {
+            tracing::info!(%error, "reading a WebTransport stream's opening request failed");
+            return (None, FeedCompression::Off);
+        }
+        Ok(None) => {
+            tracing::info!("WebTransport stream ended before its opening request");
+            return (None, FeedCompression::Off);
+        }
+        Err(_elapsed) => {
+            tracing::info!(
+                timeout_s = STREAM_OPEN_TIMEOUT.as_secs(),
+                "WebTransport stream sent no opening request in time"
+            );
+            return (None, FeedCompression::Off);
+        }
+    };
+    match pb::StreamOpen::decode(frame) {
+        Ok(open) => {
             let compression = FeedCompression::requested(&open);
             (open.request, compression)
         }
-        Some(Err(_)) => {
+        Err(error) => {
+            tracing::warn!(%error, "WebTransport stream sent an unreadable opening request");
             reset_stream(&mut socket.writer);
             (None, FeedCompression::Off)
         }
-        None => (None, FeedCompression::Off),
     }
 }
 
@@ -462,7 +600,17 @@ async fn forward_updates<T: prost::Message>(
                             Ok(frame) => frame,
                             Err(error) => break Err(Status::internal(error.to_string())),
                         };
-                        if !matches!(tokio::time::timeout(Duration::from_secs(5), socket.writer.send(frame)).await, Ok(Ok(()))) { return; }
+                        match tokio::time::timeout(FEED_SEND_TIMEOUT, socket.writer.send(frame)).await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => {
+                                tracing::info!(%error, "sending a feed update failed");
+                                return;
+                            }
+                            Err(_elapsed) => {
+                                tracing::info!(timeout_s = FEED_SEND_TIMEOUT.as_secs(), "feed stream ended: the client took no update in time");
+                                return;
+                            }
+                        }
                     },
                     Some(Err(error)) => break Err(error),
                     None => break Ok(()),
