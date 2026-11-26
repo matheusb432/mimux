@@ -186,9 +186,10 @@ async fn search(
         .await?;
     for found in &results.found {
         render_task(
-            found.task.as_ref().ok_or_else(|| {
-                ToolError::InvalidInput("pwf-server omitted a search result task".to_string())
-            })?,
+            found
+                .task
+                .as_ref()
+                .ok_or(ToolError::UnexpectedResponse("search result task missing"))?,
             true,
             output,
         );
