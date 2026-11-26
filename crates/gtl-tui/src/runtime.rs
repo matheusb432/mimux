@@ -390,7 +390,10 @@ impl Tasks {
                 app.projects.page_loaded(result, describe_failure);
             }
             Done::Status(Some(report)) => app.projects.status_reported(report),
-            Done::Status(None) => self.statuses = None,
+            Done::Status(None) => {
+                self.statuses = None;
+                app.projects.statuses_ended();
+            }
             Done::ProjectStatusSaved(result) => {
                 self.project_status = None;
                 if let Some(request) = self.project_status_request.take() {

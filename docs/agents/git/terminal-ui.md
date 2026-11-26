@@ -63,6 +63,7 @@ Projects reads pages of up to 100 projects through `ListViewerProjects` and load
 The status filter is session state; the sort is the shared `projects_sort` setting.
 The scope filter starts at the machine's default project scope, or every project with `gtl tui --all`; `toggle_project_scope` (`a`) switches it, and the header marks pages the scope narrowed.
 One task follows the shown page's statuses: it subscribes `WatchViewer` to the page's IDs, queries the statuses at most `STATUS_QUERIES_MAX` at once and reports each as it arrives, then forwards changes, and leaving Projects drops it.
+When following ends on its own, as when the server restarts, the page's statuses show as stale until a refresh follows them again.
 Row text and push availability mirror the frozen viewer's desktop dashboard.
 Push sends `CreateViewerPush::TerminalProject`, so `[tui_push].confirm` decides whether the dialog opens.
 The editor saves a changed comparison branch through `UpdateViewerProject`, then a changed viewer push exemption through `EditSettings` with the loaded revision; leaving it with unsaved changes needs a second Esc.

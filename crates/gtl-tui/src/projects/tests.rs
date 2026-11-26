@@ -266,6 +266,29 @@ fn rows_show_git_status_and_paused_projects_at_desktop_and_phone_widths() {
 }
 
 #[test]
+fn statuses_whose_following_ended_ask_for_a_refresh() {
+    let mut screen = loaded(catalogue());
+    assert!(screen.take_status_selection().is_some());
+    screen.status_reported(tracking("APP", 2));
+    screen.statuses_ended();
+    let desktop = screen_rows(&mut screen, 100, 20).join("\n");
+    assert!(
+        desktop.contains("Git status is stale; refresh to retry"),
+        "{desktop}"
+    );
+    assert!(desktop.contains("Git status unavailable"), "{desktop}");
+    assert!(!desktop.contains("Loading Git status…"), "{desktop}");
+
+    press(&mut screen, KeyCode::Char('r'));
+    screen.take_page_request().unwrap();
+    screen.page_loaded(Ok(page(catalogue(), 2, 0)), describe);
+    assert!(
+        screen.take_status_selection().is_some(),
+        "a refresh follows the statuses again"
+    );
+}
+
+#[test]
 fn open_and_push_follow_the_known_status() {
     let mut screen = loaded(catalogue());
     assert!(matches!(

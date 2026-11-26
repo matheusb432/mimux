@@ -238,6 +238,19 @@ impl Projects {
         self.statuses_followed = false;
     }
 
+    /// Marks every shown status stale once following them ended on its own, as when the server
+    /// restarts or cannot be reached, so rows ask for a refresh instead of waiting.
+    pub fn statuses_ended(&mut self) {
+        let ids = self
+            .projects()
+            .iter()
+            .map(|project| project.id.clone())
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.statuses.entry(id).or_default().stale = true;
+        }
+    }
+
     pub fn status_reported(&mut self, report: StatusReport) {
         match report {
             StatusReport::Queried { project_id, result } => {
