@@ -296,7 +296,9 @@ impl BottomShelfController {
     fn synchronize(self) {
         let open_requested = self.open.get();
         match (open_requested, self.state.get_untracked()) {
-            (true, BottomShelfState::Closed) => self.prepare_opening(),
+            // Reopening while closing cancels the dialog's close, so the shelf rises again
+            // rather than waiting for a dismissal that no longer comes.
+            (true, BottomShelfState::Closed | BottomShelfState::Closing) => self.prepare_opening(),
             (
                 false,
                 BottomShelfState::Preparing
@@ -309,8 +311,7 @@ impl BottomShelfController {
                 BottomShelfState::Preparing
                 | BottomShelfState::Opening
                 | BottomShelfState::Open
-                | BottomShelfState::Dragging(_)
-                | BottomShelfState::Closing,
+                | BottomShelfState::Dragging(_),
             )
             | (false, BottomShelfState::Closed | BottomShelfState::Closing) => {}
         }
