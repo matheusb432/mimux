@@ -59,6 +59,8 @@ pub fn read_claude_sessions<'a>(
             entries
                 .take(SESSION_DIRECTORY_ENTRIES_MAX)
                 .filter_map(Result::ok)
+                // Reading anything else, such as a pipe, could wait forever.
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
                 .map(|entry| entry.path())
                 .filter(|path| {
                     path.extension()

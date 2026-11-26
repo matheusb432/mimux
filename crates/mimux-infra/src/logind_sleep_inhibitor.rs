@@ -45,7 +45,11 @@ impl LogindSleepInhibitor {
     }
 
     async fn inhibit_sleep(&self, reason: AgentsWorking) -> anyhow::Result<LogindSleepHold> {
-        let connection = self.connect().await.context("connecting to logind's bus")?;
+        // The call timeout leaves the connection's own handshake unbounded.
+        let connection = tokio::time::timeout(LOGIND_CALL_TIMEOUT, self.connect())
+            .await
+            .context("logind's bus did not answer in time")?
+            .context("connecting to logind's bus")?;
         let reply = connection
             .call_method(
                 Some("org.freedesktop.login1"),

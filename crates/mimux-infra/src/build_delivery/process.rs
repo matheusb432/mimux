@@ -13,6 +13,8 @@ use wait_timeout::ChildExt as _;
 
 /// Bounds the output kept from one captured command; the rest is read and dropped.
 const CAPTURED_OUTPUT_BYTES_MAX: u64 = 64 * 1024;
+/// How long a command that exited near its deadline still has to close its output.
+const OUTPUT_CLOSE_WAIT_MIN: Duration = Duration::from_secs(1);
 
 pub(super) struct CapturedOutput {
     pub(super) status: ExitStatus,
@@ -62,7 +64,7 @@ pub(super) fn run_captured(
     let collect = |output: mpsc::Receiver<Vec<u8>>| {
         let remaining = deadline.saturating_duration_since(Instant::now());
         output
-            .recv_timeout(remaining)
+            .recv_timeout(remaining.max(OUTPUT_CLOSE_WAIT_MIN))
             .with_context(|| format!("{operation} kept its output open past its deadline"))
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     };

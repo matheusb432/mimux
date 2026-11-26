@@ -59,7 +59,7 @@ pub(super) fn read(proc_root: &Path, kernel: KernelConstants) -> anyhow::Result<
     let uptime = parse_uptime(&read_bounded(&proc_root.join("uptime"))?)
         .context("/proc/uptime has an unexpected form")?;
     let mut processes = Vec::new();
-    let mut stat = String::new();
+    let mut stat = Vec::new();
     let entries =
         std::fs::read_dir(proc_root).with_context(|| format!("listing {}", proc_root.display()))?;
     for entry in entries {
@@ -78,9 +78,11 @@ pub(super) fn read(proc_root: &Path, kernel: KernelConstants) -> anyhow::Result<
         }
         stat.clear();
         let read = std::fs::File::open(entry.path().join("stat"))
-            .and_then(|file| file.take(STAT_BYTES_MAX).read_to_string(&mut stat));
+            .and_then(|file| file.take(STAT_BYTES_MAX).read_to_end(&mut stat));
+        // A process may give itself a name that is not UTF-8.
         if read.is_ok()
-            && let Some(process) = parse_process_stat(&stat, kernel.page_size)
+            && let Some(process) =
+                parse_process_stat(&String::from_utf8_lossy(&stat), kernel.page_size)
         {
             processes.push(process);
         }

@@ -167,7 +167,7 @@ impl DeliveryTargets for SshDeliveryTargets {
         Location::Remote(host).git_success(
             root,
             &["merge", "--ff-only", "--quiet", commit.as_str()],
-            GIT_QUERY_TIMEOUT,
+            GIT_WORKTREE_TIMEOUT,
         )
     }
 

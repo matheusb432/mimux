@@ -45,8 +45,10 @@ impl<'line> ProcessStat<'line> {
     }
 }
 
+/// The stat line, whose command name may hold any bytes a process gave itself.
 pub(crate) fn read_process_stat(pid: u32) -> Option<String> {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+    let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The names of the processes in `group`, read from `/proc`; a process that ends meanwhile is

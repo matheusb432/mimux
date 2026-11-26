@@ -9,7 +9,7 @@ pub(crate) fn retry_after(headers: &HeaderMap, now: jiff::Timestamp) -> Option<D
     let value = headers.get(RETRY_AFTER)?.to_str().ok()?;
     let seconds = value.trim().parse::<u64>().ok().or_else(|| {
         let date = jiff::fmt::rfc2822::parse(value).ok()?.timestamp();
-        u64::try_from(date.as_second() - now.as_second()).ok()
+        u64::try_from((date.as_second() - now.as_second()).max(0)).ok()
     })?;
     Some(Duration::from_secs(seconds).min(RETRY_AFTER_MAX))
 }
@@ -31,6 +31,7 @@ mod tests {
             read("Fri, 09 Oct 2026 03:30:00 GMT"),
             Some(Duration::from_mins(30))
         );
+        assert_eq!(read("Fri, 09 Oct 2026 02:00:00 GMT"), Some(Duration::ZERO));
         assert_eq!(read("invalid"), None);
         assert_eq!(read("999999999"), Some(RETRY_AFTER_MAX));
         assert_eq!(retry_after(&HeaderMap::new(), now), None);

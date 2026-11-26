@@ -219,21 +219,34 @@ impl Listing<'_> {
         Ok(entries)
     }
 
+    /// Reads a directory below the home's own, which leaves the listing incomplete rather than
+    /// failing the home when it cannot be read.
+    fn read_subdirectory(&mut self, directory: &Path) -> Vec<fs::DirEntry> {
+        self.read_directory(directory).unwrap_or_else(|error| {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "a transcript directory is unreadable"
+            );
+            self.complete = false;
+            Vec::new()
+        })
+    }
+
     fn claude(&mut self) -> anyhow::Result<()> {
         for project in self.read_directory(&self.home.path.join(CLAUDE_PROJECTS_DIRECTORY))? {
             let project = project.path();
             // Files beside the project directories, such as Syncthing's `.stignore`.
             if project.is_dir() {
-                self.claude_project(&project)?;
+                self.claude_project(&project);
             }
         }
         Ok(())
     }
 
-    fn claude_project(&mut self, project: &Path) -> anyhow::Result<()> {
-        for entry in self.read_directory(project)? {
+    fn claude_project(&mut self, project: &Path) {
+        for entry in self.read_subdirectory(project) {
             if self.full() {
-                return Ok(());
+                return;
             }
             let path = entry.path();
             if let Some(session) = transcript_stem(&path).and_then(session_id) {
@@ -241,20 +254,15 @@ impl Listing<'_> {
             } else if path.is_dir()
                 && let Some(parent) = file_name(&path).and_then(session_id)
             {
-                self.claude_subagents(&path, &parent)?;
+                self.claude_subagents(&path, &parent);
             }
         }
-        Ok(())
     }
 
-    fn claude_subagents(
-        &mut self,
-        session_directory: &Path,
-        parent: &TranscriptSessionId,
-    ) -> anyhow::Result<()> {
-        for entry in self.read_directory(&session_directory.join(CLAUDE_SUBAGENTS_DIRECTORY))? {
+    fn claude_subagents(&mut self, session_directory: &Path, parent: &TranscriptSessionId) {
+        for entry in self.read_subdirectory(&session_directory.join(CLAUDE_SUBAGENTS_DIRECTORY)) {
             if self.full() {
-                return Ok(());
+                return;
             }
             let path = entry.path();
             let Some(stem) = transcript_stem(&path) else {
@@ -277,7 +285,6 @@ impl Listing<'_> {
                 },
             );
         }
-        Ok(())
     }
 
     fn codex(&mut self) -> anyhow::Result<()> {
@@ -295,15 +302,23 @@ impl Listing<'_> {
         )
     }
 
-    /// Lists the rollouts `depth` directories below `directory`.
+    /// Lists the rollouts `depth` directories below `directory`, one of the home's own.
     fn codex_rollouts(&mut self, directory: &Path, depth: usize) -> anyhow::Result<()> {
-        for entry in self.read_directory(directory)? {
+        let entries = self.read_directory(directory)?;
+        self.codex_rollouts_in(entries, depth);
+        Ok(())
+    }
+
+    /// Lists the rollouts `depth` directories below `entries`.
+    fn codex_rollouts_in(&mut self, entries: Vec<fs::DirEntry>, depth: usize) {
+        for entry in entries {
             if self.full() {
-                return Ok(());
+                return;
             }
             let path = entry.path();
             if depth > 0 && path.is_dir() {
-                self.codex_rollouts(&path, depth - 1)?;
+                let entries = self.read_subdirectory(&path);
+                self.codex_rollouts_in(entries, depth - 1);
             }
             if depth > 0 {
                 continue;
@@ -321,7 +336,6 @@ impl Listing<'_> {
                 .and_then(session_id);
             self.push(&path, TranscriptFileRole::CodexRollout { session });
         }
-        Ok(())
     }
 
     /// Lists the file with its size and identity; one that vanished meanwhile is left out.
@@ -477,5 +491,45 @@ mod tests {
         );
         assert_eq!(lines_after(b"a\nb\n", 2), (vec!["b".to_owned()], 4));
         assert_eq!(lines_after(b"part", 0), (vec![], 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_project_leaves_the_listing_incomplete_and_lists_the_rest() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let home = tempfile::tempdir().unwrap();
+        let projects = home.path().join(CLAUDE_PROJECTS_DIRECTORY);
+        let readable = projects.join("-work-orchard");
+        let unreadable = projects.join("-work-locked");
+        fs::create_dir_all(&readable).unwrap();
+        fs::create_dir_all(&unreadable).unwrap();
+        fs::write(readable.join("session-a.jsonl"), "{}\n").unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable_anyway = fs::read_dir(&unreadable).is_ok();
+        let listing = list_files(&TranscriptHome {
+            account: mimux_models::agents::transcripts::TranscriptAccount {
+                harness: AgentHarness::ClaudeCode,
+                name: mimux_models::claude_usage::ClaudeAccountName::try_new("main".to_owned())
+                    .unwrap(),
+            },
+            path: home.path().to_owned(),
+        });
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o755)).unwrap();
+        if readable_anyway {
+            // Permissions do not hold back a privileged user.
+            return;
+        }
+
+        let listing = listing.unwrap();
+        assert!(!listing.complete);
+        assert_eq!(
+            listing
+                .files
+                .iter()
+                .map(|file| file.path.as_path().to_owned())
+                .collect::<Vec<_>>(),
+            [readable.join("session-a.jsonl")]
+        );
     }
 }
