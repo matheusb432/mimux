@@ -31,11 +31,7 @@ impl TestServer {
     ) -> anyhow::Result<Self> {
         let root = tempfile::tempdir()?;
         let database_path = root.path().join("pwf.sqlite3");
-        {
-            let pool = pwf_infra::database::build_pool(&database_path).await?;
-            pwf_infra::database::migrate_database(&pool).await?;
-            pool.close().await;
-        }
+        crate::support::copy_migrated_database(&database_path).await;
         let pool = pwf_infra::database::build_pool(&database_path).await?;
         let home_path = root.path().join("home");
         std::fs::create_dir_all(&home_path)?;

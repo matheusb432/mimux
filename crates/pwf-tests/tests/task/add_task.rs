@@ -41,8 +41,9 @@ fn command() -> AddTask {
     )
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn add_inserts_task_file_and_returns_its_summary(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn add_inserts_task_file_and_returns_its_summary() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let store = registered_store(&pool).await;
 
     let added = add_task::execute(
@@ -73,8 +74,9 @@ async fn add_inserts_task_file_and_returns_its_summary(pool: sqlx::SqlitePool) {
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn shorthand_add_accepts_only_a_title_and_normalizes_it_once(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn shorthand_add_accepts_only_a_title_and_normalizes_it_once() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let store = registered_store(&pool).await;
     let mut command = command();
     command.body = AddTaskBody::from_shorthand("  Web: Fix # metadata; keep case  ");
@@ -98,8 +100,9 @@ async fn shorthand_add_accepts_only_a_title_and_normalizes_it_once(pool: sqlx::S
     assert_eq!(store.tasks("foo")[0].body, "");
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn shorthand_add_uses_the_configured_preset_layout(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn shorthand_add_uses_the_configured_preset_layout() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let store = registered_store(&pool).await;
     let mut command = command();
     command.body = AddTaskBody::from_shorthand(
@@ -128,8 +131,9 @@ async fn shorthand_add_uses_the_configured_preset_layout(pool: sqlx::SqlitePool)
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn add_reports_a_blocked_by_id_from_an_unknown_project(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn add_reports_a_blocked_by_id_from_an_unknown_project() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let store = registered_store(&pool).await;
     let mut command = command();
     command.blocked_by = Some(blocked_by(&["MISS-0001"]));
@@ -152,8 +156,9 @@ async fn add_reports_a_blocked_by_id_from_an_unknown_project(pool: sqlx::SqliteP
     ));
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn add_accepts_a_blocker_from_a_paused_project(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn add_accepts_a_blocker_from_a_paused_project() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     insert_project(
         &pool,
@@ -184,8 +189,9 @@ async fn add_accepts_a_blocker_from_a_paused_project(pool: sqlx::SqlitePool) {
     assert_eq!(added.outcome.id.as_ref(), "FOO-0001");
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn add_rejects_a_cycle_through_its_prospective_id_without_writing(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn add_rejects_a_cycle_through_its_prospective_id_without_writing() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let origin = pwf_wire::task::TaskRecord {
         blocked_by: stored_blocked_by(&["FOO-0002"]),
@@ -221,8 +227,9 @@ async fn add_rejects_a_cycle_through_its_prospective_id_without_writing(pool: sq
     assert_eq!(store.tasks("foo").len(), 1);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn add_uses_project_id_even_when_another_project_has_that_title(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn add_uses_project_id_even_when_another_project_has_that_title() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(
         &pool,
         "FOO",
@@ -253,8 +260,9 @@ async fn add_uses_project_id_even_when_another_project_has_that_title(pool: sqlx
     assert_eq!(store.tasks("foo"), Vec::<pwf_wire::task::TaskRecord>::new());
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn snapshots_only_reached_projects_once_including_paused_projects(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn snapshots_only_reached_projects_once_including_paused_projects() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     insert_project(&pool, "AUX", "aux", "/work/aux", "/tasks/aux", true).await;
     insert_project(&pool, "BAD", "bad", "/work/bad", "/tasks/bad", false).await;
@@ -296,8 +304,9 @@ async fn snapshots_only_reached_projects_once_including_paused_projects(pool: sq
     assert_eq!(store.tasks("foo").len(), 3);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn missing_projects_and_task_files_do_not_supply_dependencies(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn missing_projects_and_task_files_do_not_supply_dependencies() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let store = registered_store(&pool).await;
     let mut command = command();
     command.blocked_by = Some(blocked_by(&["FOO-0002", "AUX-0001"]));
@@ -317,9 +326,12 @@ async fn missing_projects_and_task_files_do_not_supply_dependencies(pool: sqlx::
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn dependency_read_failures_keep_the_task_id_and_source(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn dependency_read_failures_keep_the_task_id_and_source() {
     use std::error::Error as _;
+
+    let (pool, _directory) = crate::support::migrated_database().await;
+
     let store = registered_store(&pool)
         .await
         .with_failure(InMemoryStoreFailure::ReadTask);
@@ -343,8 +355,9 @@ async fn dependency_read_failures_keep_the_task_id_and_source(pool: sqlx::Sqlite
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn seeded_configuration_preserves_the_current_markers_and_headers(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn seeded_configuration_preserves_the_current_markers_and_headers() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let store = registered_store(&pool).await;
     let mut command = command();
     command.body = AddTaskBody::from_shorthand("title /g goal /c context /n constraint /d done");
@@ -366,8 +379,9 @@ async fn seeded_configuration_preserves_the_current_markers_and_headers(pool: sq
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn shorthand_add_renders_explicit_empty_sections_once(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn shorthand_add_renders_explicit_empty_sections_once() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let store = registered_store(&pool).await;
     let mut empty_context = command();
     empty_context.body = AddTaskBody::from_shorthand("empty context /c");
@@ -405,8 +419,9 @@ async fn shorthand_add_renders_explicit_empty_sections_once(pool: sqlx::SqlitePo
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn invalid_task_body_settings_reject_creation(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn invalid_task_body_settings_reject_creation() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let store = registered_store(&pool).await;
     let error = add_task::execute(
         command(),
@@ -425,8 +440,9 @@ async fn invalid_task_body_settings_reject_creation(pool: sqlx::SqlitePool) {
     assert_eq!(store.tasks("foo"), Vec::<pwf_wire::task::TaskRecord>::new());
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn shorthand_still_requires_a_title(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn shorthand_still_requires_a_title() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let store = registered_store(&pool).await;
     for body in ["  ", "/g only a goal"] {
         let mut command = command();
@@ -449,8 +465,9 @@ async fn shorthand_still_requires_a_title(pool: sqlx::SqlitePool) {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn repeated_creation_allocates_distinct_task_files(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn repeated_creation_allocates_distinct_task_files() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let store = registered_store(&pool).await;
     let first = add_task::execute(
         command(),
@@ -491,8 +508,9 @@ mod grouping {
         TaskGroupName::try_new(raw).unwrap()
     }
 
-    #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-    async fn adding_into_a_group_path_creates_missing_groups(pool: sqlx::SqlitePool) {
+    #[tokio::test]
+    async fn adding_into_a_group_path_creates_missing_groups() {
+        let (pool, _directory) = crate::support::migrated_database().await;
         let store = registered_store(&pool).await;
         let groups = SqliteTaskGroupStore::new(pool.clone());
         let mut command = command();
@@ -532,8 +550,9 @@ mod grouping {
         );
     }
 
-    #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-    async fn contradicting_group_paths_fail_before_the_task_is_written(pool: sqlx::SqlitePool) {
+    #[tokio::test]
+    async fn contradicting_group_paths_fail_before_the_task_is_written() {
+        let (pool, _directory) = crate::support::migrated_database().await;
         let store = registered_store(&pool).await;
         let groups = SqliteTaskGroupStore::new(pool.clone());
         groups

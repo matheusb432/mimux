@@ -4,8 +4,9 @@ use pwf_wire::task::{GetTaskInspection, RawTaskTags, StoredBlockedBy, TaskInspec
 
 use crate::support::{InMemoryStore, insert_project, task_record};
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn get_task_returns_parsed_values_without_changing_the_body(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn get_task_returns_parsed_values_without_changing_the_body() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let mut record = task_record("FOO-0001");
     record.title = "Typed task".to_string();
@@ -32,8 +33,9 @@ async fn get_task_returns_parsed_values_without_changing_the_body(pool: sqlx::Sq
     assert_eq!(task.revision, record.revision);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn get_task_rejects_malformed_metadata_while_raw_lookup_preserves_it(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn get_task_rejects_malformed_metadata_while_raw_lookup_preserves_it() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     for field in [
         "title",
@@ -101,10 +103,9 @@ async fn get_task_rejects_malformed_metadata_while_raw_lookup_preserves_it(pool:
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn task_inspection_selects_the_body_without_weakening_metadata_checks(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn task_inspection_selects_the_body_without_weakening_metadata_checks() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let mut record = task_record("FOO-0001");
     record.body.clear();

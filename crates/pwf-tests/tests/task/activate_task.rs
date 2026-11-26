@@ -103,8 +103,9 @@ fn command(id: &str) -> ActivateTask {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn activate_clears_the_note_completion_metadata(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn activate_clears_the_note_completion_metadata() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_project(
         &pool,
         "FOO",
@@ -146,8 +147,9 @@ async fn activate_clears_the_note_completion_metadata(pool: sqlx::SqlitePool) {
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn activate_rejects_a_task_edited_after_preflight_without_mutation(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn activate_rejects_a_task_edited_after_preflight_without_mutation() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_project(
         &pool,
         "FOO",
@@ -185,8 +187,9 @@ async fn activate_rejects_a_task_edited_after_preflight_without_mutation(pool: s
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn activate_accepts_a_cancelled_task_file(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn activate_accepts_a_cancelled_task_file() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_project(
         &pool,
         "FOO",
@@ -212,8 +215,9 @@ async fn activate_accepts_a_cancelled_task_file(pool: sqlx::SqlitePool) {
     assert_eq!(store.tasks("foo-bar")[0].status, TaskStatus::Active);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn activate_already_active_is_idempotent_skip(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn activate_already_active_is_idempotent_skip() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_project(
         &pool,
         "FOO",
@@ -240,8 +244,9 @@ async fn activate_already_active_is_idempotent_skip(pool: sqlx::SqlitePool) {
     assert_eq!(store.tasks("foo-bar")[0].commits.as_deref(), Some("a..b"));
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn declined_activate_preserves_every_completion_artifact(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn declined_activate_preserves_every_completion_artifact() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_project(
         &pool,
         "FOO",
@@ -269,8 +274,9 @@ async fn declined_activate_preserves_every_completion_artifact(pool: sqlx::Sqlit
     assert_eq!(store.tasks("foo-bar"), tasks_before);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn activate_reports_an_unknown_project_id(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn activate_reports_an_unknown_project_id() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_project(
         &pool,
         "FOO",
@@ -295,8 +301,9 @@ async fn activate_reports_an_unknown_project_id(pool: sqlx::SqlitePool) {
     assert_eq!(error.to_string(), "Task not found: XYZ-0001");
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn activate_backlog_preserves_content_without_confirmation(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn activate_backlog_preserves_content_without_confirmation() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_project(
         &pool,
         "FOO",

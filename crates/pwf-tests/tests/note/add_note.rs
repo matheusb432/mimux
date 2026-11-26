@@ -24,8 +24,9 @@ fn command(project_id: &str) -> AddNote {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn maximum_suffix_allocates_the_next_identifier(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn maximum_suffix_allocates_the_next_identifier() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     for project_id in ["foo", "FOO"] {
         let store = InMemoryStore::default().with_project_notes(
@@ -55,8 +56,9 @@ async fn maximum_suffix_allocates_the_next_identifier(pool: sqlx::SqlitePool) {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn explicit_date_overrides_the_clock(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn explicit_date_overrides_the_clock() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default();
 
@@ -75,8 +77,9 @@ async fn explicit_date_overrides_the_clock(pool: sqlx::SqlitePool) {
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn absent_date_uses_the_clock_once(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn absent_date_uses_the_clock_once() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default();
     let mut command = command("foo");
@@ -97,8 +100,9 @@ async fn absent_date_uses_the_clock_once(pool: sqlx::SqlitePool) {
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn exhausted_four_digit_suffix_is_reported_without_inserting(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn exhausted_four_digit_suffix_is_reported_without_inserting() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store =
         InMemoryStore::default().with_project_notes("foo", vec![project_note(9_999, "last")]);

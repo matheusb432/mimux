@@ -131,8 +131,9 @@ impl ConfirmationClient for ChangeVaultThenAccept {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn changed_vault_after_confirmation_preserves_the_task(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn changed_vault_after_confirmation_preserves_the_task() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = staged(TaskStatus::Active);
     let before = store.tasks("foo");
@@ -151,8 +152,9 @@ async fn changed_vault_after_confirmation_preserves_the_task(pool: sqlx::SqliteP
     assert_eq!(store.tasks("foo"), before);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn remove_deletes_the_task_file(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn remove_deletes_the_task_file() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = staged(TaskStatus::Active);
 
@@ -168,8 +170,9 @@ async fn remove_deletes_the_task_file(pool: sqlx::SqlitePool) {
     assert!(store.tasks("foo").is_empty(), "record must be deleted");
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn remove_rejects_a_task_edited_after_preflight_without_unlinking(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn remove_rejects_a_task_edited_after_preflight_without_unlinking() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = staged(TaskStatus::Active);
     let id = task_id("FOO-0001");
@@ -193,10 +196,9 @@ async fn remove_rejects_a_task_edited_after_preflight_without_unlinking(pool: sq
     assert!(store.tasks("foo")[0].source.ends_with("external edit\n"));
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn remove_reports_all_dependents_including_paused_projects_without_mutating(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn remove_reports_all_dependents_including_paused_projects_without_mutating() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     insert_project(
         &pool,
@@ -242,8 +244,9 @@ async fn remove_reports_all_dependents_including_paused_projects_without_mutatin
     assert_eq!(store.tasks("foo"), before);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn remove_rejects_an_invalid_persisted_title_before_mutation(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn remove_rejects_an_invalid_persisted_title_before_mutation() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default()
         .with_project_id("foo", "FOO")
@@ -268,8 +271,9 @@ async fn remove_rejects_an_invalid_persisted_title_before_mutation(pool: sqlx::S
     assert_eq!(store.tasks("foo").len(), 1);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn remove_deletes_closed_items(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn remove_deletes_closed_items() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     for status in [TaskStatus::Done, TaskStatus::Cancelled] {
         let store = staged(status);
@@ -288,8 +292,9 @@ async fn remove_deletes_closed_items(pool: sqlx::SqlitePool) {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn remove_missing_item_preserves_requested_id(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn remove_missing_item_preserves_requested_id() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = staged(TaskStatus::Active);
 
@@ -308,8 +313,9 @@ async fn remove_missing_item_preserves_requested_id(pool: sqlx::SqlitePool) {
     ));
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn remove_reports_an_unknown_project_id(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn remove_reports_an_unknown_project_id() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = staged(TaskStatus::Active);
 
@@ -333,8 +339,9 @@ mod confirmed_removal {
 
     use super::*;
 
-    #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-    async fn remove_deletes_the_task_file_after_confirmation(pool: sqlx::SqlitePool) {
+    #[tokio::test]
+    async fn remove_deletes_the_task_file_after_confirmation() {
+        let (pool, _directory) = crate::support::migrated_database().await;
         insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
         let store = staged(TaskStatus::Active);
 
@@ -350,8 +357,9 @@ mod confirmed_removal {
         assert_eq!(store.tasks("foo"), Vec::<pwf_wire::task::TaskRecord>::new());
     }
 
-    #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-    async fn remove_decline_returns_aborted_without_mutating_task(pool: sqlx::SqlitePool) {
+    #[tokio::test]
+    async fn remove_decline_returns_aborted_without_mutating_task() {
+        let (pool, _directory) = crate::support::migrated_database().await;
         insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
         let store = staged(TaskStatus::Active);
 
@@ -370,9 +378,12 @@ mod confirmed_removal {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn removal_returns_the_task_summary_and_reports_missing_on_repeat(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn removal_returns_the_task_summary_and_reports_missing_on_repeat() {
     use pwf_wire::task::TaskMutationSummary;
+
+    let (pool, _directory) = crate::support::migrated_database().await;
+
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = staged(TaskStatus::Cancelled);
     let command = DeleteTask {

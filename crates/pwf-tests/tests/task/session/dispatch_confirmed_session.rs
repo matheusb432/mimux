@@ -110,10 +110,9 @@ impl ConfirmationClient for RecordThenDecline {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn confirmation_shows_every_task_with_its_heading_in_session_order(
-    pool: sqlx::SqlitePool,
-) -> anyhow::Result<()> {
+#[tokio::test]
+async fn confirmation_shows_every_task_with_its_heading_in_session_order() -> anyhow::Result<()> {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let titled = |id: &str, title: &str| TaskRecord {
         title: title.to_string(),
@@ -162,10 +161,9 @@ async fn confirmation_shows_every_task_with_its_heading_in_session_order(
     Ok(())
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn worktree_dispatch_hands_the_worktree_setup_to_the_frontend(
-    pool: sqlx::SqlitePool,
-) -> anyhow::Result<()> {
+#[tokio::test]
+async fn worktree_dispatch_hands_the_worktree_setup_to_the_frontend() -> anyhow::Result<()> {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project("foo", vec![task_record("FOO-0001")]);
     let settings = tempfile::tempdir()?;
@@ -241,13 +239,15 @@ async fn assert_stale_dispatch(
     ));
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn singleton_dispatch_rejects_a_task_edited_after_preflight(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn singleton_dispatch_rejects_a_task_edited_after_preflight() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     assert_stale_dispatch(&pool, ["FOO-0001"], "FOO-0001").await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn multi_task_dispatch_rejects_all_dispatch_when_one_task_changes(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn multi_task_dispatch_rejects_all_dispatch_when_one_task_changes() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     assert_stale_dispatch(&pool, ["FOO-0001", "FOO-0002"], "FOO-0002").await;
 }
 
@@ -276,10 +276,9 @@ impl ConfirmationClient for EditWhileLocking {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn accepted_dispatch_rechecks_revisions_only_after_locking_the_task_writers(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn accepted_dispatch_rechecks_revisions_only_after_locking_the_task_writers() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project("foo", vec![task_record("FOO-0001")]);
     let clients = SessionPlanningClients::new(
@@ -339,10 +338,9 @@ impl ConfirmationClient for EditThenDecline {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn declined_dispatch_neither_locks_the_task_writers_nor_commits(
-    pool: sqlx::SqlitePool,
-) -> anyhow::Result<()> {
+#[tokio::test]
+async fn declined_dispatch_neither_locks_the_task_writers_nor_commits() -> anyhow::Result<()> {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project("foo", vec![task_record("FOO-0001")]);
     let clients = SessionPlanningClients::new(

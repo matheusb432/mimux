@@ -17,8 +17,9 @@ fn staged() -> InMemoryStore {
         .with_failure(InMemoryStoreFailure::ListTasks)
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn cancel_marks_item_cancelled(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn cancel_marks_item_cancelled() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_project(
         &pool,
         "FOO",
@@ -56,8 +57,9 @@ async fn cancel_marks_item_cancelled(pool: sqlx::SqlitePool) {
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn cancel_uses_the_clock_timestamp(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn cancel_uses_the_clock_timestamp() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_project(
         &pool,
         "FOO",
@@ -90,8 +92,9 @@ async fn cancel_uses_the_clock_timestamp(pool: sqlx::SqlitePool) {
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn cancel_reports_an_unknown_project_id(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn cancel_reports_an_unknown_project_id() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_project(
         &pool,
         "FOO",

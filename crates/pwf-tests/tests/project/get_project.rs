@@ -4,8 +4,9 @@ use pwf_wire::project::{GetProject, ProjectStatusFilter};
 
 use crate::support::insert_project;
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn status_filter_controls_paused_project_visibility(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn status_filter_controls_paused_project_visibility() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", true).await;
     let id = ProjectId::try_new("FOO").unwrap();
 

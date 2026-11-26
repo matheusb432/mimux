@@ -28,8 +28,9 @@ fn home() -> HomeDirectory {
     HomeDirectory::new("/home/tester".into())
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn a_source_another_project_holds_is_refused(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn a_source_another_project_holds_is_refused() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let home = home();
 
     add_project::execute(
@@ -59,8 +60,9 @@ async fn a_source_another_project_holds_is_refused(pool: sqlx::SqlitePool) {
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn duplicate_project_id_is_classified(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn duplicate_project_id_is_classified() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let home = home();
     add_project::execute(
         project("FOO", "foo", "/work/foo", "/tasks/foo"),
@@ -86,8 +88,9 @@ async fn duplicate_project_id_is_classified(pool: sqlx::SqlitePool) {
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn duplicate_project_title_is_classified(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn duplicate_project_title_is_classified() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let home = home();
     add_project::execute(
         project("FOO", "foo", "/work/foo", "/tasks/foo"),
@@ -113,8 +116,9 @@ async fn duplicate_project_title_is_classified(pool: sqlx::SqlitePool) {
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn a_refused_registration_leaves_no_project(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn a_refused_registration_leaves_no_project() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let home = home();
     add_project::execute(
         project("FOO", "foo", "/work/foo", "/tasks/foo"),
@@ -147,8 +151,9 @@ async fn a_refused_registration_leaves_no_project(pool: sqlx::SqlitePool) {
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn runtime_alias_of_paused_project_is_rejected(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn runtime_alias_of_paused_project_is_rejected() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let home_path = std::path::PathBuf::from("/home/tester");
     let home = HomeDirectory::new(home_path.clone());
     let resolved_path = home_path.join("tasks/shared");

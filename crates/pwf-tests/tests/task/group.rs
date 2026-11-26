@@ -108,8 +108,9 @@ async fn fixture(pool: &sqlx::SqlitePool) -> (InMemoryStore, SqliteTaskGroupStor
     (store, groups)
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn group_lists_follow_tree_order_and_count_open_members(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn group_lists_follow_tree_order_and_count_open_members() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let (store, groups) = fixture(&pool).await;
     let listed = list_task_groups::execute(
         "FOO".parse().unwrap(),
@@ -153,8 +154,9 @@ async fn group_lists_follow_tree_order_and_count_open_members(pool: sqlx::Sqlite
     assert_eq!(listed[0].path.to_string(), "docs");
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn proposals_ask_about_open_ungrouped_tasks_and_validate_the_answer(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn proposals_ask_about_open_ungrouped_tasks_and_validate_the_answer() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let (store, groups) = fixture(&pool).await;
     let advisor = FixedAdvisor {
         answer: GroupingSuggestions {
@@ -207,8 +209,9 @@ async fn proposals_ask_about_open_ungrouped_tasks_and_validate_the_answer(pool: 
     assert!(proposals.groups[0].existing);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn applying_proposals_writes_them_once_and_rejects_stale_repeats(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn applying_proposals_writes_them_once_and_rejects_stale_repeats() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let (store, groups) = fixture(&pool).await;
     let command = ApplyTaskGrouping {
         project_id: "FOO".parse().unwrap(),

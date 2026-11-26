@@ -52,8 +52,9 @@ impl ConfirmationClient for TestConfirmation {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn full_prefixless_and_bare_identifiers_resolve(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn full_prefixless_and_bare_identifiers_resolve() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     for identifier in [
         "FOO-NOTE-0007",
@@ -96,8 +97,9 @@ async fn full_prefixless_and_bare_identifiers_resolve(pool: sqlx::SqlitePool) {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn missing_note_wins_over_adapter_delete_failure(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn missing_note_wins_over_adapter_delete_failure() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_failure(InMemoryStoreFailure::DeleteProjectNote);
     let mut confirmation = TestConfirmation::accepting();
@@ -123,8 +125,9 @@ async fn missing_note_wins_over_adapter_delete_failure(pool: sqlx::SqlitePool) {
     ));
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn identifier_from_another_project_is_rejected(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn identifier_from_another_project_is_rejected() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default();
     let mut confirmation = TestConfirmation::accepting();
@@ -151,8 +154,9 @@ async fn identifier_from_another_project_is_rejected(pool: sqlx::SqlitePool) {
     ));
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn decline_preserves_the_note(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn decline_preserves_the_note() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store =
         InMemoryStore::default().with_project_notes("foo", vec![project_note(7, "remember milk")]);

@@ -7,8 +7,9 @@ use pwf_wire::task::{GetTaskInspection, StoredBlockedBy, TaskRecord};
 
 use crate::support::{FOO_0001_SOURCE, InMemoryStore, insert_project, staged_task, task_record};
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn retrieval_preserves_malformed_metadata(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn retrieval_preserves_malformed_metadata() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let record = TaskRecord {
         title: "x".repeat(201),
@@ -33,8 +34,9 @@ async fn retrieval_preserves_malformed_metadata(pool: sqlx::SqlitePool) {
     assert_eq!((result.group, result.fold_choice), (None, None));
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn retrieval_preserves_source_and_revision(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn retrieval_preserves_source_and_revision() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let (store, _) = staged_task();
     let record = get_task_record::execute(
@@ -50,8 +52,9 @@ async fn retrieval_preserves_source_and_revision(pool: sqlx::SqlitePool) {
     assert_eq!(record.revision.as_ref().len(), 64);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn absent_tasks_and_ineligible_projects_are_not_found(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn absent_tasks_and_ineligible_projects_are_not_found() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     insert_project(&pool, "BAR", "bar", "/projects/bar", "/tasks/bar", true).await;
     let store = InMemoryStore::default().with_project("bar", vec![task_record("BAR-0001")]);
@@ -68,8 +71,9 @@ async fn absent_tasks_and_ineligible_projects_are_not_found(pool: sqlx::SqlitePo
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn ungrouped_reads_reject_an_unrelated_invalid_group_tree(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn ungrouped_reads_reject_an_unrelated_invalid_group_tree() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     sqlx::query(
         "INSERT INTO tasks_task_groups (id, project_id, name) VALUES

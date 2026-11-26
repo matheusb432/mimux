@@ -3817,11 +3817,7 @@ async fn serve_refreshes_snapshots_at_startup_and_joins_shutdown() -> anyhow::Re
 
     let root = tempfile::tempdir()?;
     let database = root.path().join("pwf.sqlite3");
-    {
-        let pool = pwf_infra::database::build_pool(&database).await?;
-        pwf_infra::database::migrate_database(&pool).await?;
-        pool.close().await;
-    }
+    crate::support::copy_migrated_database(&database).await;
     let pool = pwf_infra::database::build_pool(&database).await?;
     let directory = root.path().join("foo");
     std::fs::create_dir_all(&directory)?;

@@ -42,10 +42,9 @@ async fn read_project(project_id: &str, pool: &sqlx::SqlitePool) -> Project {
     .unwrap()
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn source_update_moves_the_catalogue_directory_and_refuses_another_projects(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn source_update_moves_the_catalogue_directory_and_refuses_another_projects() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/old", "/tasks/foo", true).await;
     insert_project(&pool, "BAR", "bar", "/work/shared", "/tasks/bar", false).await;
 
@@ -74,8 +73,9 @@ async fn source_update_moves_the_catalogue_directory_and_refuses_another_project
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn missing_project_leaves_the_catalogue_unchanged(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn missing_project_leaves_the_catalogue_unchanged() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let error = update_project::execute(
         update("MISS", "/work/candidate"),
         &crate::support::project_store(&pool),
@@ -97,8 +97,9 @@ async fn missing_project_leaves_the_catalogue_unchanged(pool: sqlx::SqlitePool) 
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn snapshot_updates_preserve_omitted_fields_when_repeated(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn snapshot_updates_preserve_omitted_fields_when_repeated() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", true).await;
     let mut expected = read_project("FOO", &pool).await;
     for enabled in [true, true, false, false] {
@@ -118,8 +119,9 @@ async fn snapshot_updates_preserve_omitted_fields_when_repeated(pool: sqlx::Sqli
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn source_clear_preserves_omitted_fields_when_repeated(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn source_clear_preserves_omitted_fields_when_repeated() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", true).await;
     update_project::execute(
         UpdateProject {
@@ -149,8 +151,9 @@ async fn source_clear_preserves_omitted_fields_when_repeated(pool: sqlx::SqliteP
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn missing_project_rejects_updates_without_setting_source(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn missing_project_rejects_updates_without_setting_source() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let expected = read_project("FOO", &pool).await;
     for source in [PatchField::NoAction, PatchField::Clear] {
@@ -175,8 +178,9 @@ async fn missing_project_rejects_updates_without_setting_source(pool: sqlx::Sqli
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn concurrent_disjoint_patches_preserve_each_field(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn concurrent_disjoint_patches_preserve_each_field() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/old", "/tasks/foo", false).await;
     let mut expected = read_project("FOO", &pool).await;
     let vault = "/vault/foo"

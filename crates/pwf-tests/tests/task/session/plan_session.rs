@@ -85,8 +85,9 @@ async fn plan(
     .await?)
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn planning_resolves_models_without_using_task_effort(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn planning_resolves_models_without_using_task_effort() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let record = TaskRecord {
         effort: Some(EffortTier::Highest.to_string()),
@@ -116,10 +117,9 @@ async fn planning_resolves_models_without_using_task_effort(pool: sqlx::SqlitePo
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn planning_prefers_the_resolved_models_effort_over_the_general_default(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn planning_prefers_the_resolved_models_effort_over_the_general_default() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project("foo", vec![task_record("FOO-0001")]);
     let directory = tempfile::tempdir().unwrap();
@@ -158,10 +158,9 @@ async fn planning_prefers_the_resolved_models_effort_over_the_general_default(
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn planning_resolves_accounts_and_keeps_the_configured_model_for_its_agent(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn planning_resolves_accounts_and_keeps_the_configured_model_for_its_agent() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project("foo", vec![task_record("FOO-0001")]);
     let directory = tempfile::tempdir().unwrap();
@@ -218,10 +217,9 @@ async fn planning_resolves_accounts_and_keeps_the_configured_model_for_its_agent
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn planning_uses_one_compound_identity_and_keeps_task_body_order(
-    pool: sqlx::SqlitePool,
-) -> anyhow::Result<()> {
+#[tokio::test]
+async fn planning_uses_one_compound_identity_and_keeps_task_body_order() -> anyhow::Result<()> {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let first = TaskRecord {
         title: "first task".to_string(),
@@ -270,10 +268,9 @@ async fn planning_uses_one_compound_identity_and_keeps_task_body_order(
     Ok(())
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn direct_blocker_warnings_include_unresolved_missing_and_malformed_data(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn direct_blocker_warnings_include_unresolved_missing_and_malformed_data() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_unrelated_invalid_project(&pool).await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let clients = test_clients(TomlSettingsStore::new(None));
@@ -353,8 +350,9 @@ async fn direct_blocker_warnings_include_unresolved_missing_and_malformed_data(
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn planning_classifies_missing_ambiguous_closed_and_invalid_tasks(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn planning_classifies_missing_ambiguous_closed_and_invalid_tasks() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let clients = test_clients(TomlSettingsStore::new(None));
     let plan_records = |records| {
@@ -408,10 +406,9 @@ async fn planning_classifies_missing_ambiguous_closed_and_invalid_tasks(pool: sq
     assert!(invalid.to_string().contains("FOO-0001"), "{invalid}");
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn planning_accepts_unlinked_active_tasks_with_their_authored_content(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn planning_accepts_unlinked_active_tasks_with_their_authored_content() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let record = TaskRecord {
         source: "authored task content".into(),
@@ -431,8 +428,9 @@ async fn planning_accepts_unlinked_active_tasks_with_their_authored_content(
     assert_eq!(planned.plan.launch.task_ids, command(None).task_ids);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn unknown_project_id_preserves_the_resolution_error(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn unknown_project_id_preserves_the_resolution_error() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let clients = test_clients(TomlSettingsStore::new(None));
     let mut command = command(None);
     command.task_ids = SessionTaskIds::try_new(["XYZ-0001".parse().unwrap()]).unwrap();
@@ -455,10 +453,9 @@ async fn unknown_project_id_preserves_the_resolution_error(pool: sqlx::SqlitePoo
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn claimed_tasks_warn_without_blocking_the_plan(
-    pool: sqlx::SqlitePool,
-) -> anyhow::Result<()> {
+#[tokio::test]
+async fn claimed_tasks_warn_without_blocking_the_plan() -> anyhow::Result<()> {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project("foo", vec![task_record("FOO-0001")]);
     let project_store = crate::support::project_store(&pool);
@@ -503,8 +500,9 @@ async fn claimed_tasks_warn_without_blocking_the_plan(
     Ok(())
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn a_prompt_that_cannot_be_one_process_argument_fails_planning(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn a_prompt_that_cannot_be_one_process_argument_fails_planning() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let record = TaskRecord {
         source: "x".repeat(pwf_models::session::LAUNCH_PROMPT_BYTES_MAX + 1),
@@ -530,8 +528,9 @@ async fn a_prompt_that_cannot_be_one_process_argument_fails_planning(pool: sqlx:
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn a_singleton_session_title_uses_the_personal_task_title_separator(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn a_singleton_session_title_uses_the_personal_task_title_separator() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project("foo", vec![task_record("FOO-0001")]);
     let directory = tempfile::tempdir().unwrap();
@@ -618,10 +617,10 @@ async fn plan_worktree_session(
     .await
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn a_source_nested_in_its_checkout_keeps_its_directory_inside_the_worktree(
-    pool: sqlx::SqlitePool,
-) -> anyhow::Result<()> {
+#[tokio::test]
+async fn a_source_nested_in_its_checkout_keeps_its_directory_inside_the_worktree()
+-> anyhow::Result<()> {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let planned = plan_worktree_session(
         &pool,
         ExistingProjectDirectory,
@@ -654,8 +653,9 @@ impl ProjectDirectoryClient for ExistingDirectories {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn a_new_worktree_sits_beside_its_checkout(pool: sqlx::SqlitePool) -> anyhow::Result<()> {
+#[tokio::test]
+async fn a_new_worktree_sits_beside_its_checkout() -> anyhow::Result<()> {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let planned = plan_worktree_session(
         &pool,
         ExistingDirectories(&["/work/mono/app"]),
@@ -669,10 +669,9 @@ async fn a_new_worktree_sits_beside_its_checkout(pool: sqlx::SqlitePool) -> anyh
     Ok(())
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn a_worktree_left_in_the_earlier_container_is_reused(
-    pool: sqlx::SqlitePool,
-) -> anyhow::Result<()> {
+#[tokio::test]
+async fn a_worktree_left_in_the_earlier_container_is_reused() -> anyhow::Result<()> {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let planned = plan_worktree_session(
         &pool,
         ExistingDirectories(&["/work/mono/app", "/work/mono.worktrees/foo1"]),
@@ -690,10 +689,9 @@ async fn a_worktree_left_in_the_earlier_container_is_reused(
     Ok(())
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn a_source_outside_its_reported_checkout_fails_instead_of_losing_its_directory(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn a_source_outside_its_reported_checkout_fails_instead_of_losing_its_directory() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let error = plan_worktree_session(
         &pool,
         ExistingProjectDirectory,
@@ -709,8 +707,9 @@ async fn a_source_outside_its_reported_checkout_fails_instead_of_losing_its_dire
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn a_worktree_session_fails_planning_when_the_source_has_no_checkout(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn a_worktree_session_fails_planning_when_the_source_has_no_checkout() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let error = plan_worktree_session(&pool, ExistingProjectDirectory, NotACheckout)
         .await
         .unwrap_err();
@@ -752,10 +751,9 @@ impl ProjectDirectoryClient for NonUnicodeCheckoutDirectory {
 }
 
 #[cfg(unix)]
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn a_non_unicode_checkout_name_fails_planning_instead_of_changing_the_path(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn a_non_unicode_checkout_name_fails_planning_instead_of_changing_the_path() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let error = plan_worktree_session(
         &pool,
         NonUnicodeCheckoutDirectory,
@@ -768,8 +766,9 @@ async fn a_non_unicode_checkout_name_fails_planning_instead_of_changing_the_path
     assert!(error.to_string().contains("not valid Unicode"), "{error}");
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn an_unknown_snippet_fails_before_any_project_or_task_read(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn an_unknown_snippet_fails_before_any_project_or_task_read() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let clients = test_clients(TomlSettingsStore::new(None));
     let mut command = command(None);
     command.snippet_ids = vec!["missing".parse().unwrap(), "w".parse().unwrap()];
@@ -792,10 +791,10 @@ async fn an_unknown_snippet_fails_before_any_project_or_task_read(pool: sqlx::Sq
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn confirmation_reports_a_pushed_prompt_only_when_the_user_pushed_one(
-    pool: sqlx::SqlitePool,
-) -> anyhow::Result<()> {
+#[tokio::test]
+async fn confirmation_reports_a_pushed_prompt_only_when_the_user_pushed_one() -> anyhow::Result<()>
+{
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project("foo", vec![task_record("FOO-0001")]);
     let directory = tempfile::tempdir()?;

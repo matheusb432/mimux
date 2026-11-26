@@ -3,8 +3,9 @@ use pwf_wire::project::ProjectStatusFilter;
 
 use crate::support::insert_project;
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn active_list_filters_paused_projects_and_sorts_by_title(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn active_list_filters_paused_projects_and_sorts_by_title() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "ZED", "zeta", "/work/zeta", "/tasks/zeta", false).await;
     insert_project(&pool, "ALP", "alpha", "/work/alpha", "/tasks/alpha", false).await;
     insert_project(&pool, "PAU", "beta", "/work/beta", "/tasks/beta", true).await;

@@ -47,7 +47,9 @@ pub(crate) fn project_store(
     )
 }
 
-pub(crate) use database::{insert_project, insert_unrelated_invalid_project};
+pub(crate) use database::{
+    copy_migrated_database, insert_project, insert_unrelated_invalid_project, migrated_database,
+};
 pub(crate) use pwf_application::testing::{
     blocked_by, stored_blocked_by, task_record, task_timestamp,
 };

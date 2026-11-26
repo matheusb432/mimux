@@ -18,8 +18,9 @@ impl TaskSourceFileReader for SourceFileReader {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn add_from_file_uses_the_filename_and_authored_body(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn add_from_file_uses_the_filename_and_authored_body() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project_id("foo", "FOO");
     let source_file = PathBuf::from("/tmp/My very cool task.md");

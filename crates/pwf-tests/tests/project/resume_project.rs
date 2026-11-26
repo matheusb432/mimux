@@ -5,8 +5,9 @@ use pwf_models::project::{HomeDirectory, ProjectId};
 
 use crate::support::insert_project;
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn runtime_alias_of_other_paused_project_is_rejected(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn runtime_alias_of_other_paused_project_is_rejected() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let home_path = PathBuf::from("/home/tester");
     let home = HomeDirectory::new(home_path.clone());
     let resolved_path = home_path.join("tasks/shared");

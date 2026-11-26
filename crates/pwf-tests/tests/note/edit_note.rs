@@ -24,10 +24,9 @@ fn edits(title: SetField<&str>) -> NoteEdits {
     .unwrap()
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn explicit_edits_preserve_omitted_title_and_pass_each_patch_operation(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn explicit_edits_preserve_omitted_title_and_pass_each_patch_operation() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store =
         InMemoryStore::default().with_project_notes("foo", vec![project_note(7, "old message")]);
@@ -60,8 +59,9 @@ async fn explicit_edits_preserve_omitted_title_and_pass_each_patch_operation(
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn full_prefixless_and_bare_identifiers_resolve(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn full_prefixless_and_bare_identifiers_resolve() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     for identifier in ["FOO-NOTE-0007", "foo-note-0007", "note-0007", "7"] {
         let store = InMemoryStore::default()
@@ -84,8 +84,9 @@ async fn full_prefixless_and_bare_identifiers_resolve(pool: sqlx::SqlitePool) {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn missing_note_is_reported(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn missing_note_is_reported() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default();
 

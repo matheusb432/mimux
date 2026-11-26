@@ -33,8 +33,9 @@ async fn staged(pool: &sqlx::SqlitePool, source: TaskRecord) -> (InMemoryStore, 
     (store, command)
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn clone_keeps_the_source_project_title_and_authored_body(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn clone_keeps_the_source_project_title_and_authored_body() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let source = TaskRecord {
         body: "  authored /g text must stay literal\n".into(),
         ..task_record("FOO-0001")
@@ -67,8 +68,9 @@ async fn clone_keeps_the_source_project_title_and_authored_body(pool: sqlx::Sqli
     assert_eq!(store.tasks("foo")[0], source);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn clone_rejects_an_invalid_source_without_writing(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn clone_rejects_an_invalid_source_without_writing() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let source = TaskRecord {
         title: "x".repeat(201),
         ..task_record("FOO-0001")
@@ -96,13 +98,15 @@ async fn clone_rejects_an_invalid_source_without_writing(pool: sqlx::SqlitePool)
     assert_eq!(store.tasks("foo"), [source]);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn clone_copies_group_membership_and_fold_choice(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn clone_copies_group_membership_and_fold_choice() {
     use std::collections::BTreeSet;
 
     use pwf_application::ports::task_groups::{TaskGroupChange, TaskGroupStore};
     use pwf_infra::task_group_store::SqliteTaskGroupStore;
     use pwf_models::task::{FoldChoice, TaskGroupName};
+
+    let (pool, _directory) = crate::support::migrated_database().await;
 
     let (store, command) = staged(&pool, task_record("FOO-0001")).await;
     let groups = SqliteTaskGroupStore::new(pool.clone());

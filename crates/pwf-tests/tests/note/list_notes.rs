@@ -11,8 +11,9 @@ fn identifiers(result: &ListedNotes) -> Vec<&str> {
     result.notes.iter().map(|note| note.id.as_ref()).collect()
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn list_orders_newest_first_and_defaults_to_ten(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn list_orders_newest_first_and_defaults_to_ten() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project_notes(
         "foo",
@@ -52,8 +53,9 @@ async fn list_orders_newest_first_and_defaults_to_ten(pool: sqlx::SqlitePool) {
     assert_eq!(result.project.as_ref(), "foo");
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn zero_is_unlimited_and_explicit_cap_reports_hidden_count(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn zero_is_unlimited_and_explicit_cap_reports_hidden_count() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project_notes(
         "foo",

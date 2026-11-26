@@ -84,8 +84,9 @@ fn home() -> HomeDirectory {
     HomeDirectory::new("/home/tester".into())
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn rename_replaces_title_and_locations_and_preserves_project_state(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn rename_replaces_title_and_locations_and_preserves_project_state() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(
         &pool,
         "OLD",
@@ -128,8 +129,9 @@ async fn rename_replaces_title_and_locations_and_preserves_project_state(pool: s
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn task_file_staging_failure_leaves_registry_unchanged(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn task_file_staging_failure_leaves_registry_unchanged() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(
         &pool,
         "OLD",
@@ -168,8 +170,9 @@ async fn task_file_staging_failure_leaves_registry_unchanged(pool: sqlx::SqliteP
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn missing_source_project_is_classified(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn missing_source_project_is_classified() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let error = rename_project::execute(
         RenameProject {
             current_id: ProjectId::try_new("OLD").unwrap(),
@@ -195,8 +198,9 @@ async fn missing_source_project_is_classified(pool: sqlx::SqlitePool) {
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn id_change_is_refused_and_leaves_source_unchanged(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn id_change_is_refused_and_leaves_source_unchanged() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(
         &pool,
         "OLD",
@@ -255,8 +259,9 @@ async fn id_change_is_refused_and_leaves_source_unchanged(pool: sqlx::SqlitePool
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn destination_title_conflict_is_classified(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn destination_title_conflict_is_classified() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(
         &pool,
         "OLD",
@@ -301,8 +306,9 @@ async fn destination_title_conflict_is_classified(pool: sqlx::SqlitePool) {
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn runtime_task_collision_leaves_source_unchanged(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn runtime_task_collision_leaves_source_unchanged() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(
         &pool,
         "OLD",
@@ -357,8 +363,9 @@ async fn runtime_task_collision_leaves_source_unchanged(pool: sqlx::SqlitePool) 
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn invalid_task_path_is_classified(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn invalid_task_path_is_classified() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(
         &pool,
         "OLD",
@@ -393,9 +400,11 @@ async fn invalid_task_path_is_classified(pool: sqlx::SqlitePool) {
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn relocation_keeps_identity_and_task_numbering(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn relocation_keeps_identity_and_task_numbering() {
     use pwf_application::ports::project_store::ProjectStore as _;
+
+    let (pool, _directory) = crate::support::migrated_database().await;
 
     insert_project(
         &pool,
@@ -441,8 +450,9 @@ async fn relocation_keeps_identity_and_task_numbering(pool: sqlx::SqlitePool) {
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn relocation_refuses_nested_or_occupied_destinations(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn relocation_refuses_nested_or_occupied_destinations() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/vault/foo", false).await;
     insert_project(&pool, "BAR", "bar", "/work/bar", "/vault/bar", true).await;
     let store = crate::support::project_store(&pool);

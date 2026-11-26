@@ -81,10 +81,9 @@ impl TaskSearchRanker for AnswerRanker {
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn semantic_queries_rank_heading_matches_before_provider_only_picks_and_prefer_active(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn semantic_queries_rank_heading_matches_before_provider_only_picks_and_prefer_active() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let directory = tempfile::tempdir().unwrap();
     insert_project(
         &pool,
@@ -172,10 +171,9 @@ async fn semantic_queries_rank_heading_matches_before_provider_only_picks_and_pr
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn semantic_no_match_is_empty_while_provider_errors_keep_local_matches(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn semantic_no_match_is_empty_while_provider_errors_keep_local_matches() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let directory = tempfile::tempdir().unwrap();
     insert_project(
         &pool,
@@ -233,8 +231,9 @@ async fn semantic_no_match_is_empty_while_provider_errors_keep_local_matches(
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn semantic_candidates_and_projected_paths_share_the_group_selection(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn semantic_candidates_and_projected_paths_share_the_group_selection() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let directory = tempfile::tempdir().unwrap();
     insert_project(
         &pool,

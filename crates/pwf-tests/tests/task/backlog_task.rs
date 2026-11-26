@@ -4,8 +4,9 @@ use pwf_wire::task::{BacklogTaskOutcome, TaskRecord};
 
 use crate::support::{InMemoryStore, InMemoryStoreFailure, insert_project, task_record};
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn backlog_preserves_task_content_and_repeating_it_does_not_write(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn backlog_preserves_task_content_and_repeating_it_does_not_write() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(
         &pool,
         "FOO",
@@ -64,8 +65,9 @@ async fn backlog_preserves_task_content_and_repeating_it_does_not_write(pool: sq
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn backlog_rejects_closed_tasks_without_changing_them(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn backlog_rejects_closed_tasks_without_changing_them() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(
         &pool,
         "FOO",

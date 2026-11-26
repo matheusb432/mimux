@@ -6,8 +6,9 @@ use pwf_wire::task::{
 
 use crate::support::{InMemoryStore, insert_project, stored_blocked_by, task_record};
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn blocked_by_mode_traverses_cross_project_ancestors_in_stored_order(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn blocked_by_mode_traverses_cross_project_ancestors_in_stored_order() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     crate::support::insert_unrelated_invalid_project(&pool).await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     insert_project(&pool, "AUX", "aux", "/work/aux", "/tasks/aux", true).await;
@@ -89,10 +90,9 @@ async fn blocked_by_mode_traverses_cross_project_ancestors_in_stored_order(pool:
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn failed_project_scan_is_reused_for_every_reference_only_within_the_request(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn failed_project_scan_is_reused_for_every_reference_only_within_the_request() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     insert_project(&pool, "AUX", "aux", "/work/aux", "/tasks/aux", false).await;
     let root = pwf_wire::task::TaskRecord {
@@ -132,8 +132,9 @@ async fn failed_project_scan_is_reused_for_every_reference_only_within_the_reque
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn status_filter_keeps_the_root_and_stops_at_hidden_dependents(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn status_filter_keeps_the_root_and_stops_at_hidden_dependents() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let root = pwf_wire::task::TaskRecord {
         title: "completed foundation".to_string(),
@@ -191,8 +192,9 @@ async fn status_filter_keeps_the_root_and_stops_at_hidden_dependents(pool: sqlx:
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn depth_limit_marks_a_hidden_upstream_layer(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn depth_limit_marks_a_hidden_upstream_layer() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let root = pwf_wire::task::TaskRecord {
         blocked_by: stored_blocked_by(&["FOO-0002"]),
@@ -235,8 +237,9 @@ async fn depth_limit_marks_a_hidden_upstream_layer(pool: sqlx::SqlitePool) {
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn missing_blocker_is_a_terminal_diagnostic_node(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn missing_blocker_is_a_terminal_diagnostic_node() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let root = pwf_wire::task::TaskRecord {
         blocked_by: stored_blocked_by(&["FOO-0002"]),
@@ -271,8 +274,9 @@ async fn missing_blocker_is_a_terminal_diagnostic_node(pool: sqlx::SqlitePool) {
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn malformed_blocked_by_keeps_the_task_and_stops_its_branch(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn malformed_blocked_by_keeps_the_task_and_stops_its_branch() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let root = pwf_wire::task::TaskRecord {
         blocked_by: stored_blocked_by(&["FOO-0002"]),
@@ -308,8 +312,9 @@ async fn malformed_blocked_by_keeps_the_task_and_stops_its_branch(pool: sqlx::Sq
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn full_mode_does_not_switch_directions_at_surrounding_nodes(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn full_mode_does_not_switch_directions_at_surrounding_nodes() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let blocker = task_record("FOO-0001");
     let root = pwf_wire::task::TaskRecord {
@@ -352,8 +357,9 @@ async fn full_mode_does_not_switch_directions_at_surrounding_nodes(pool: sqlx::S
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn reachable_cycle_is_rejected(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn reachable_cycle_is_rejected() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let first = pwf_wire::task::TaskRecord {
         blocked_by: stored_blocked_by(&["FOO-0002"]),
@@ -382,8 +388,9 @@ async fn reachable_cycle_is_rejected(pool: sqlx::SqlitePool) {
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn blocks_mode_fails_when_a_project_cannot_be_scanned(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn blocks_mode_fails_when_a_project_cannot_be_scanned() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     insert_project(&pool, "BAD", "bad", "/work/bad", "/tasks/bad", false).await;
     let store = InMemoryStore::default()
@@ -410,8 +417,9 @@ async fn blocks_mode_fails_when_a_project_cannot_be_scanned(pool: sqlx::SqlitePo
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn node_limit_rejects_a_partial_graph(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn node_limit_rejects_a_partial_graph() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let blockers = (2..=513)
         .map(|number| TaskId::try_new(format!("FOO-{number:04}")).unwrap())
@@ -442,8 +450,9 @@ async fn node_limit_rejects_a_partial_graph(pool: sqlx::SqlitePool) {
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn edge_limit_rejects_a_partial_graph(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn edge_limit_rejects_a_partial_graph() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let tasks = (1..=66)
         .map(|number| {

@@ -118,8 +118,9 @@ fn closure_edit(id: &str, report: Option<&str>, commits: Option<&str>) -> EditTa
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn closed_task_edits_keep_its_closing_state(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn closed_task_edits_keep_its_closing_state() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let closed = TaskRecord {
         commits: Some("abc..def".into()),
@@ -152,8 +153,9 @@ async fn closed_task_edits_keep_its_closing_state(pool: sqlx::SqlitePool) {
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn closed_task_commits_are_replaced_only_when_supplied(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn closed_task_commits_are_replaced_only_when_supplied() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let closed = TaskRecord {
         commits: Some("abc..def".into()),
@@ -175,8 +177,9 @@ async fn closed_task_commits_are_replaced_only_when_supplied(pool: sqlx::SqliteP
     assert_eq!(edited.status, TaskStatus::Cancelled);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn closed_task_rejects_body_and_blocked_by_edits(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn closed_task_rejects_body_and_blocked_by_edits() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let closed = record("FOO-0001", TaskStatus::Done, "## Goals\n\n- keep this");
     let store = staged(vec![closed.clone()]);
@@ -203,8 +206,9 @@ async fn closed_task_rejects_body_and_blocked_by_edits(pool: sqlx::SqlitePool) {
     assert_eq!(store.tasks("foo-bar"), vec![closed]);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn open_task_rejects_report_and_commit_edits(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn open_task_rejects_report_and_commit_edits() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let open = record("FOO-0001", TaskStatus::Active, "## Goals\n\n- keep this");
     let store = staged(vec![open.clone()]);
@@ -220,8 +224,9 @@ async fn open_task_rejects_report_and_commit_edits(pool: sqlx::SqlitePool) {
     assert_eq!(store.tasks("foo-bar"), vec![open]);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn body_replaces_title_and_every_marker_section(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn body_replaces_title_and_every_marker_section() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let store = staged(vec![record(
         "FOO-0001",
@@ -243,8 +248,9 @@ async fn body_replaces_title_and_every_marker_section(pool: sqlx::SqlitePool) {
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn body_replacement_omits_explicit_empty_sections(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn body_replacement_omits_explicit_empty_sections() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let store = staged(vec![record(
         "FOO-0001",
@@ -263,8 +269,9 @@ async fn body_replacement_omits_explicit_empty_sections(pool: sqlx::SqlitePool) 
     assert_eq!(edited.body, "");
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn body_replacement_uses_the_configured_preset_layout(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn body_replacement_uses_the_configured_preset_layout() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let store = staged(vec![record(
         "FOO-0001",
@@ -298,8 +305,9 @@ async fn body_replacement_uses_the_configured_preset_layout(pool: sqlx::SqlitePo
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn body_replacement_rejects_a_configured_marker_before_the_title(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn body_replacement_rejects_a_configured_marker_before_the_title() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let store = staged(vec![record(
         "FOO-0001",
@@ -329,8 +337,9 @@ async fn body_replacement_rejects_a_configured_marker_before_the_title(pool: sql
     assert_eq!(store.tasks("foo-bar")[0].body, "## Goals\n\n- old");
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn append_uses_the_task_project_preset_and_existing_item_style(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn append_uses_the_task_project_preset_and_existing_item_style() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let store = staged(vec![record(
         "FOO-0001",
@@ -364,8 +373,9 @@ async fn append_uses_the_task_project_preset_and_existing_item_style(pool: sqlx:
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn append_can_replace_the_title_without_reparsing_it(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn append_can_replace_the_title_without_reparsing_it() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let store = staged(vec![record(
         "FOO-0001",
@@ -391,10 +401,9 @@ async fn append_can_replace_the_title_without_reparsing_it(pool: sqlx::SqlitePoo
     );
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn replacing_malformed_tags_does_not_require_unrelated_metadata_to_parse(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn replacing_malformed_tags_does_not_require_unrelated_metadata_to_parse() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let target = TaskRecord {
         tags: Some(RawTaskTags::new("broken tags")),
@@ -416,8 +425,9 @@ async fn replacing_malformed_tags_does_not_require_unrelated_metadata_to_parse(
     assert_eq!(records[0].body, "authored body");
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn malformed_dependencies_only_prevent_appending_to_them(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn malformed_dependencies_only_prevent_appending_to_them() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let malformed = pwf_wire::task::StoredBlockedBy::Malformed {
         raw: "broken links".into(),
@@ -465,8 +475,9 @@ async fn malformed_dependencies_only_prevent_appending_to_them(pool: sqlx::Sqlit
     }
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn remove_then_add_replaces_tags_blocked_by_and_effort(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn remove_then_add_replaces_tags_blocked_by_and_effort() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let target = TaskRecord {
         tags: Some(RawTaskTags::new("[old]")),
@@ -501,10 +512,9 @@ async fn remove_then_add_replaces_tags_blocked_by_and_effort(pool: sqlx::SqliteP
     assert_eq!(edited.effort.as_deref(), Some("high"));
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn blocked_by_edit_rejects_a_multihop_cycle_without_mutating_the_task(
-    pool: sqlx::SqlitePool,
-) {
+#[tokio::test]
+async fn blocked_by_edit_rejects_a_multihop_cycle_without_mutating_the_task() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let first = TaskRecord {
         blocked_by: stored_blocked_by(&["FOO-0002"]),
@@ -540,8 +550,9 @@ async fn blocked_by_edit_rejects_a_multihop_cycle_without_mutating_the_task(
     assert_eq!(store.tasks("foo-bar"), before);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn remove_effort_clears_existing_effort(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn remove_effort_clears_existing_effort() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let store = staged(vec![TaskRecord {
         effort: Some("medium".to_string()),
@@ -560,8 +571,9 @@ async fn remove_effort_clears_existing_effort(pool: sqlx::SqlitePool) {
     assert_eq!(store.tasks("foo-bar")[0].effort, None);
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn metadata_edit_does_not_validate_an_unreturned_persisted_title(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn metadata_edit_does_not_validate_an_unreturned_persisted_title() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let store = staged(vec![TaskRecord {
         title: "x".repeat(201),
@@ -580,8 +592,9 @@ async fn metadata_edit_does_not_validate_an_unreturned_persisted_title(pool: sql
     assert_eq!(store.tasks("foo-bar")[0].effort.as_deref(), Some("high"));
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn edit_rejects_a_missing_task_file(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn edit_rejects_a_missing_task_file() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     register_project(&pool).await;
     let store = staged(Vec::new());
     let command = edit(
@@ -630,8 +643,9 @@ mod grouping {
             .unwrap()
     }
 
-    #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-    async fn grouping_edits_leave_the_task_file_and_apply_to_closed_tasks(pool: sqlx::SqlitePool) {
+    #[tokio::test]
+    async fn grouping_edits_leave_the_task_file_and_apply_to_closed_tasks() {
+        let (pool, _directory) = crate::support::migrated_database().await;
         register_project(&pool).await;
         let closed = record("FOO-0001", TaskStatus::Done, "## Goals\n\n- keep this");
         let store = staged(vec![closed.clone()]);
@@ -666,8 +680,9 @@ mod grouping {
         assert_eq!(grouping.groups.len(), 2);
     }
 
-    #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-    async fn contradicting_group_paths_leave_the_task_file_unchanged(pool: sqlx::SqlitePool) {
+    #[tokio::test]
+    async fn contradicting_group_paths_leave_the_task_file_unchanged() {
+        let (pool, _directory) = crate::support::migrated_database().await;
         register_project(&pool).await;
         let open = record("FOO-0001", TaskStatus::Active, "## Goals\n\n- keep this");
         let store = staged(vec![

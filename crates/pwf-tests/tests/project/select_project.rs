@@ -19,8 +19,9 @@ async fn select(
     .map(|project| project.id.to_string())
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn selects_by_id_first_then_by_title_ignoring_case(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn selects_by_id_first_then_by_title_ignoring_case() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "NOVA", "nova-go", "/work/nova", "/tasks/nova", false).await;
     insert_project(&pool, "MUX", "mimux", "/work/mux", "/tasks/mux", false).await;
     insert_project(&pool, "POD", "mux", "/work/pod", "/tasks/pod", false).await;
@@ -33,8 +34,9 @@ async fn selects_by_id_first_then_by_title_ignoring_case(pool: sqlx::SqlitePool)
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn not_found_lists_the_eligible_projects_as_id_and_title(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn not_found_lists_the_eligible_projects_as_id_and_title() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "NOVA", "nova-go", "/work/nova", "/tasks/nova", false).await;
     insert_project(&pool, "POD", "podcast", "/work/pod", "/tasks/pod", false).await;
     insert_project(&pool, "OLD", "archive", "/work/old", "/tasks/old", true).await;
@@ -55,8 +57,9 @@ async fn not_found_lists_the_eligible_projects_as_id_and_title(pool: sqlx::Sqlit
     pool.close().await;
 }
 
-#[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn not_found_without_projects_says_none_are_registered(pool: sqlx::SqlitePool) {
+#[tokio::test]
+async fn not_found_without_projects_says_none_are_registered() {
+    let (pool, _directory) = crate::support::migrated_database().await;
     let error = select(&pool, "pwf", ProjectStatusFilter::IncludingPaused)
         .await
         .unwrap_err();
