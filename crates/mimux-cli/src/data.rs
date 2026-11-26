@@ -62,16 +62,29 @@ fn import(from: &Path, force: bool) -> Result<Outcome, Error> {
     if server_was_active {
         crate::lifecycle::down()?;
     }
-    run_server_data([OsStr::new("finish-import")])?;
-    if let Some(imported_config) = imported_config {
-        imported_config.restore()?;
-    }
+    let swapped = run_server_data([OsStr::new("finish-import")]).and_then(|()| {
+        imported_config
+            .as_ref()
+            .map_or(Ok(()), ImportedConfig::restore)
+    });
     if server_was_active {
-        crate::lifecycle::up().map_err(|error| {
-            Error::Unexpected(format!(
-                "Mimux data was imported, but the server did not start: {error}"
-            ))
-        })?;
+        // A failed swap still starts the server again, on whichever database it left.
+        match (swapped, crate::lifecycle::up()) {
+            (Ok(()), Ok(_)) => {}
+            (Ok(()), Err(error)) => {
+                return Err(Error::Unexpected(format!(
+                    "Mimux data was imported, but the server did not start: {error}"
+                )));
+            }
+            (Err(error), Ok(_)) => return Err(error),
+            (Err(error), Err(restart)) => {
+                return Err(Error::Unexpected(format!(
+                    "{error}; the server did not start again: {restart}"
+                )));
+            }
+        }
+    } else {
+        swapped?;
     }
     Ok(success(format!(
         "imported Mimux data from {}\n",
@@ -128,24 +141,7 @@ struct ImportedConfig {
 
 impl ImportedConfig {
     fn restore(&self) -> Result<(), Error> {
-        if let Some(parent) = self
-            .destination
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            fs::create_dir_all(parent).map_err(|error| {
-                Error::Unexpected(format!(
-                    "creating the Mimux configuration directory `{}` failed: {error}",
-                    parent.display()
-                ))
-            })?;
-        }
-        fs::write(&self.destination, &self.contents).map_err(|error| {
-            Error::Unexpected(format!(
-                "restoring the Mimux configuration to `{}` failed: {error}",
-                self.destination.display()
-            ))
-        })
+        crate::config::persist(&self.destination, &self.contents)
     }
 }
 

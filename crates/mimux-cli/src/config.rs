@@ -80,7 +80,19 @@ pub fn database_path() -> Result<PathBuf, Error> {
     Ok(local_server::database_path()?)
 }
 
+/// Replaces the file at `path` whole through a staging file beside it. A symbolic link at `path`
+/// stays, and the file it names is replaced, so links that dotfile managers keep survive.
 pub(crate) fn persist(path: &Path, contents: &str) -> Result<(), Error> {
+    let path = &match fs::canonicalize(path) {
+        Ok(target) => target,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => path.to_owned(),
+        Err(error) => {
+            return Err(Error::Unexpected(format!(
+                "resolving configuration path `{}` failed: {error}",
+                path.display()
+            )));
+        }
+    };
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -122,6 +134,27 @@ pub(crate) fn persist(path: &Path, contents: &str) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn persisting_through_a_symbolic_link_replaces_the_file_it_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("dotfiles").join("settings.json");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, "old").unwrap();
+        let link = directory.path().join("settings.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        persist(&link, "new").unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+    }
 
     #[test]
     fn loads_and_updates_the_server_port_without_discarding_other_settings() {
