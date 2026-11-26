@@ -13,8 +13,8 @@ use mimux_wire::{
     FILE_DESCRIPTOR_SET,
     pb::{
         ErrorDetail, ErrorReason, agent_service_server::AgentServiceServer,
-        app_service_server::AppServiceServer, file_service_server::FileServiceServer,
-        phone_card_service_server::PhoneCardServiceServer,
+        app_service_server::AppServiceServer, connection_service_server::ConnectionServiceServer,
+        file_service_server::FileServiceServer, phone_card_service_server::PhoneCardServiceServer,
         profile_service_server::ProfileServiceServer,
         profile_terminal_tab_service_server::ProfileTerminalTabServiceServer,
         project_service_server::ProjectServiceServer,
@@ -28,7 +28,7 @@ use mimux_wire::{
     },
 };
 use prost::Message as _;
-use tonic::{Code, Status, service::LayerExt as _};
+use tonic::{Code, Status, server::NamedService, service::LayerExt as _};
 use tonic_health::server::HealthReporter;
 use tower::ServiceBuilder;
 
@@ -240,20 +240,13 @@ impl GrpcApi {
         self.module_services.extend_from_slice(service_names);
     }
 
-    pub(crate) async fn with_connections(
+    pub(crate) fn with_connections(
         mut self,
         security: crate::connections::ConnectionSecurity,
         lan: std::sync::Arc<crate::connections::lan::LanRuntime>,
         transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
         local_machine: mimux_models::MachineName,
     ) -> Self {
-        use mimux_wire::pb::connection_service_server::ConnectionServiceServer;
-        self.health_reporter
-            .set_serving::<ConnectionServiceServer<connections::ConnectionApi>>()
-            .await;
-        self.health_reporter
-            .set_serving::<WorkspaceServiceServer<workspace::WorkspaceApi>>()
-            .await;
         let workspace = WorkspaceServiceServer::new(workspace::WorkspaceApi::new(
             self.state.clone(),
             security.clone(),
@@ -310,56 +303,12 @@ pub(crate) struct GrpcHealth {
 
 impl GrpcHealth {
     pub(crate) async fn mark_not_serving(&self) {
-        self.reporter
-            .set_not_serving::<mimux_wire::pb::connection_service_server::ConnectionServiceServer<
-                connections::ConnectionApi,
-            >>()
-            .await;
-        self.reporter
-            .set_not_serving::<AgentServiceServer<AgentApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<AppServiceServer<AppApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<FileServiceServer<FileApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<TerminalActionServiceServer<TerminalActionApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<PhoneCardServiceServer<PhoneCardApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<ProfileServiceServer<ProfileApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<ProfileTerminalTabServiceServer<ProfileTerminalTabApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<ProjectServiceServer<ProjectApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<PushNotificationServiceServer<PushNotificationApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<ResourceMonitorServiceServer<ResourceMonitorApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<SystemSettingsServiceServer<SystemSettingsApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<TaskTrackerServiceServer<TaskTrackerApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
-            .await;
-        self.reporter
-            .set_not_serving::<UsageServiceServer<UsageApi>>()
-            .await;
-        for service_name in &self.module_services {
+        for service_name in APPLICATION_SERVICE_NAMES
+            .iter()
+            .chain(&self.module_services)
+        {
             self.reporter
-                .set_service_status(*service_name, tonic_health::ServingStatus::NotServing)
+                .set_service_status(service_name, tonic_health::ServingStatus::NotServing)
                 .await;
         }
         self.reporter
@@ -404,42 +353,33 @@ fn phone_card_server(state: AppState) -> PhoneCardServiceServer<PhoneCardApi> {
         .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE)
 }
 
+/// The application's services, which health reports beside those of the modules that started.
+const APPLICATION_SERVICE_NAMES: [&str; 16] = [
+    <AgentServiceServer<AgentApi> as NamedService>::NAME,
+    <AppServiceServer<AppApi> as NamedService>::NAME,
+    <ConnectionServiceServer<connections::ConnectionApi> as NamedService>::NAME,
+    <FileServiceServer<FileApi> as NamedService>::NAME,
+    <PhoneCardServiceServer<PhoneCardApi> as NamedService>::NAME,
+    <ProfileServiceServer<ProfileApi> as NamedService>::NAME,
+    <ProfileTerminalTabServiceServer<ProfileTerminalTabApi> as NamedService>::NAME,
+    <ProjectServiceServer<ProjectApi> as NamedService>::NAME,
+    <PushNotificationServiceServer<PushNotificationApi> as NamedService>::NAME,
+    <ResourceMonitorServiceServer<ResourceMonitorApi> as NamedService>::NAME,
+    <SystemSettingsServiceServer<SystemSettingsApi> as NamedService>::NAME,
+    <TaskTrackerServiceServer<TaskTrackerApi> as NamedService>::NAME,
+    <TerminalActionServiceServer<TerminalActionApi> as NamedService>::NAME,
+    <TerminalSessionServiceServer<TerminalSessionApi> as NamedService>::NAME,
+    <UsageServiceServer<UsageApi> as NamedService>::NAME,
+    <WorkspaceServiceServer<workspace::WorkspaceApi> as NamedService>::NAME,
+];
+
 /// Reports the server and every application service as serving.
 async fn report_serving(reporter: &HealthReporter) {
-    reporter.set_serving::<AgentServiceServer<AgentApi>>().await;
-    reporter.set_serving::<AppServiceServer<AppApi>>().await;
-    reporter.set_serving::<FileServiceServer<FileApi>>().await;
-    reporter
-        .set_serving::<TerminalActionServiceServer<TerminalActionApi>>()
-        .await;
-    reporter
-        .set_serving::<PhoneCardServiceServer<PhoneCardApi>>()
-        .await;
-    reporter
-        .set_serving::<ProfileServiceServer<ProfileApi>>()
-        .await;
-    reporter
-        .set_serving::<ProfileTerminalTabServiceServer<ProfileTerminalTabApi>>()
-        .await;
-    reporter
-        .set_serving::<ProjectServiceServer<ProjectApi>>()
-        .await;
-    reporter
-        .set_serving::<PushNotificationServiceServer<PushNotificationApi>>()
-        .await;
-    reporter
-        .set_serving::<ResourceMonitorServiceServer<ResourceMonitorApi>>()
-        .await;
-    reporter
-        .set_serving::<SystemSettingsServiceServer<SystemSettingsApi>>()
-        .await;
-    reporter
-        .set_serving::<TaskTrackerServiceServer<TaskTrackerApi>>()
-        .await;
-    reporter
-        .set_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
-        .await;
-    reporter.set_serving::<UsageServiceServer<UsageApi>>().await;
+    for service_name in APPLICATION_SERVICE_NAMES {
+        reporter
+            .set_service_status(service_name, tonic_health::ServingStatus::Serving)
+            .await;
+    }
     reporter
         .set_service_status("", tonic_health::ServingStatus::Serving)
         .await;

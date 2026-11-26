@@ -827,8 +827,7 @@ async fn compose_connections(
             lan.clone(),
             transport.clone(),
             state.local_machine.clone(),
-        )
-        .await;
+        );
     let (grpc_router, local_application, grpc_health) = grpc_api.into_parts();
     let protect =
         axum::middleware::from_fn_with_state(security.clone(), crate::connections::protect);

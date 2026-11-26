@@ -54,6 +54,9 @@ const SERVICE_NAMES: &[&str] = &[
     "mimux.v1.SystemSettingsService",
     "mimux.v1.TaskTrackerService",
     "mimux.v1.TerminalSessionService",
+    "mimux.v1.AgentService",
+    "mimux.v1.UsageService",
+    "mimux.v1.WorkspaceService",
 ];
 const TEST_SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_millis(250);
 
@@ -133,8 +136,7 @@ impl TestServer {
             },
         )
         .await?
-        .with_connections(security, lan, transport, state.local_machine.clone())
-        .await;
+        .with_connections(security, lan, transport, state.local_machine.clone());
         let (router, _local_router, health) = grpc_api.into_parts();
         let (shutdown, shutdown_receiver) = oneshot::channel();
         let task = tokio::spawn(async move {
@@ -730,12 +732,17 @@ async fn compresses_grpc_web_responses_for_browsers_that_accept_it() -> TestResu
 #[tokio::test]
 async fn shutdown_reports_not_serving_and_stops_with_open_health_watches() -> TestResult {
     let server = TestServer::start().await?;
-    let mut service_health = HealthClient::new(server.channel.clone())
-        .watch(HealthCheckRequest {
-            service: FILE_SERVICE_NAME.to_owned(),
-        })
-        .await?
-        .into_inner();
+    let mut service_healths = Vec::new();
+    for service in SERVICE_NAMES {
+        service_healths.push(
+            HealthClient::new(server.channel.clone())
+                .watch(HealthCheckRequest {
+                    service: (*service).to_owned(),
+                })
+                .await?
+                .into_inner(),
+        );
+    }
     let mut server_health = HealthClient::new(server.channel.clone())
         .watch(HealthCheckRequest {
             service: String::new(),
@@ -743,13 +750,17 @@ async fn shutdown_reports_not_serving_and_stops_with_open_health_watches() -> Te
         .await?
         .into_inner();
 
-    assert_health_update(&mut service_health, ServingStatus::Serving).await?;
+    for service_health in &mut service_healths {
+        assert_health_update(service_health, ServingStatus::Serving).await?;
+    }
     assert_health_update(&mut server_health, ServingStatus::Serving).await?;
     server
         .shutdown
         .send(())
         .map_err(|()| "test server stopped before shutdown")?;
-    assert_health_update(&mut service_health, ServingStatus::NotServing).await?;
+    for service_health in &mut service_healths {
+        assert_health_update(service_health, ServingStatus::NotServing).await?;
+    }
     assert_health_update(&mut server_health, ServingStatus::NotServing).await?;
 
     let server_result = tokio::time::timeout(Duration::from_secs(1), server.task)
