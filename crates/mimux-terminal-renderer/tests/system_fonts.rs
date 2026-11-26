@@ -488,6 +488,31 @@ fn runs_break_at_the_cursor_style_changes_and_unjoined_ligatures() {
 }
 
 #[test]
+fn a_run_shaped_again_at_another_column_moves_its_glyphs_with_it() {
+    if !installed(DEJAVU) {
+        return;
+    }
+    let mut grid = grid(DEJAVU, 12.0);
+    let mut shaper = Shaper::new(&[]);
+    let first = shape_row(&mut grid, &mut shaper, &cells("ab"), RunBreaks::default());
+
+    let mut shifted = cells("xyab");
+    shifted[0].style.invisible = true;
+    shifted[1].style.invisible = true;
+    let again = shape_row(&mut grid, &mut shaper, &shifted, RunBreaks::default());
+
+    let moved: Vec<_> = first[0]
+        .2
+        .iter()
+        .map(|glyph| ShapedGlyph {
+            column: glyph.column + 2,
+            ..*glyph
+        })
+        .collect();
+    assert_eq!(again, vec![(2, 2, moved)]);
+}
+
+#[test]
 fn ligatures_follow_the_configured_font_features() {
     if !installed(JETBRAINS) {
         return;

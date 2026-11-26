@@ -12,7 +12,9 @@ use harfrust::{
 use thiserror::Error;
 
 use super::{CellWidth, FontFeature, RowCell, RunBreaks};
-use crate::font::{FontGrid, FontIndex, FontLoadError, FontStyle, Presentation};
+use crate::font::{
+    FontGrid, FontGridId, FontIndex, FontLoadError, FontSize, FontStyle, Presentation,
+};
 
 const TEXT_SELECTOR: char = '\u{FE0E}';
 const EMOJI_SELECTOR: char = '\u{FE0F}';
@@ -70,12 +72,72 @@ struct InputCodepoint {
     codepoint: u32,
 }
 
-/// Reusable shaping state: the `harfrust` buffer, feature list, and plans per face.
+impl InputCodepoint {
+    fn cache_bits(self) -> u64 {
+        u64::from(self.cluster) << 32 | u64::from(self.codepoint)
+    }
+}
+
+/// Codepoints and glyphs one cache generation holds before it ages out, about six screens of
+/// 200 by 50 cells, or 4 MiB.
+const SHAPED_RUN_CACHE_GENERATION_ITEMS_MAX: usize = 1 << 17;
+
+/// Shaped runs by their face and codepoints, so rows redrawn with text they showed before, as
+/// scrolling redraws every row, skip shaping, as Ghostty's shaper cache does.
+///
+/// Entries age out in two generations: a hit in the older one moves the entry to the recent one,
+/// and the recent one becomes the older one once it holds its item limit.
+#[derive(Default)]
+struct ShapedRunCache {
+    /// The grid and size the entries were shaped for.
+    shaped_for: Option<(FontGridId, FontSize)>,
+    recent: HashMap<Box<[u64]>, Box<[ShapedGlyph]>>,
+    recent_items: usize,
+    older: HashMap<Box<[u64]>, Box<[ShapedGlyph]>>,
+}
+
+impl ShapedRunCache {
+    /// Empties the cache when the grid or its size changed since the entries were shaped;
+    /// returns whether it did.
+    fn reset_unless_shaped_for(&mut self, grid: FontGridId, size: FontSize) -> bool {
+        if self.shaped_for == Some((grid, size)) {
+            return false;
+        }
+        *self = Self {
+            shaped_for: Some((grid, size)),
+            ..Self::default()
+        };
+        true
+    }
+
+    /// Glyphs with columns relative to the run's first column.
+    fn get(&mut self, key: &[u64]) -> Option<&[ShapedGlyph]> {
+        if !self.recent.contains_key(key) {
+            let (key, glyphs) = self.older.remove_entry(key)?;
+            self.insert(key, glyphs);
+        }
+        self.recent.get(key).map(|glyphs| &**glyphs)
+    }
+
+    fn insert(&mut self, key: Box<[u64]>, glyphs: Box<[ShapedGlyph]>) {
+        let items = key.len() + glyphs.len();
+        if self.recent_items + items > SHAPED_RUN_CACHE_GENERATION_ITEMS_MAX {
+            self.older = std::mem::take(&mut self.recent);
+            self.recent_items = 0;
+        }
+        self.recent_items += items;
+        self.recent.insert(key, glyphs);
+    }
+}
+
+/// Reusable shaping state: the `harfrust` buffer, feature list, plans per face, and shaped runs.
 pub struct Shaper {
     buffer: Option<Buffer>,
     features: Vec<Feature>,
     plans: HashMap<(FontIndex, Option<Script>), ShapePlan>,
+    runs: ShapedRunCache,
     codepoints: Vec<InputCodepoint>,
+    run_key: Vec<u64>,
     glyphs: Vec<ShapedGlyph>,
 }
 
@@ -92,7 +154,9 @@ impl Shaper {
             buffer: Some(Buffer::new()),
             features,
             plans: HashMap::new(),
+            runs: ShapedRunCache::default(),
             codepoints: Vec::new(),
+            run_key: Vec::new(),
             glyphs: Vec::new(),
         }
     }
@@ -116,9 +180,11 @@ impl Shaper {
         }
     }
 
-    /// Forgets shaping plans, for example after the grid's faces change.
+    /// Forgets shaping plans and shaped runs. Shaping with another grid, or at another size,
+    /// forgets them by itself.
     pub fn clear_plans(&mut self) {
         self.plans.clear();
+        self.runs = ShapedRunCache::default();
     }
 
     fn shape(
@@ -139,18 +205,37 @@ impl Shaper {
                 }));
             return Ok(());
         }
-        let mut buffer = self.buffer.take().unwrap_or_default();
-        buffer.clear();
-        let result = self.shape_buffer(grid, font, first_column, &mut buffer);
-        self.buffer = Some(buffer);
-        result
+        if self.runs.reset_unless_shaped_for(grid.id(), grid.size()) {
+            self.plans.clear();
+        }
+        self.run_key.clear();
+        self.run_key.push(font.cache_bits());
+        self.run_key
+            .extend(self.codepoints.iter().map(|input| input.cache_bits()));
+        if let Some(glyphs) = self.runs.get(&self.run_key) {
+            self.glyphs.extend_from_slice(glyphs);
+        } else {
+            let mut buffer = self.buffer.take().unwrap_or_default();
+            buffer.clear();
+            let result = self.shape_buffer(grid, font, &mut buffer);
+            self.buffer = Some(buffer);
+            result?;
+            self.runs.insert(
+                self.run_key.as_slice().into(),
+                self.glyphs.as_slice().into(),
+            );
+        }
+        for glyph in &mut self.glyphs {
+            glyph.column += first_column;
+        }
+        Ok(())
     }
 
+    /// Shapes the codepoints into glyphs whose columns count from the run's first column.
     fn shape_buffer(
         &mut self,
         grid: &mut FontGrid,
         font: FontIndex,
-        first_column: usize,
         buffer: &mut Buffer,
     ) -> Result<(), ShapeError> {
         if self.codepoints.is_empty() {
@@ -206,7 +291,7 @@ impl Shaper {
                 cell_x = run_x;
             }
             self.glyphs.push(ShapedGlyph {
-                column: first_column + usize::try_from(cell_cluster).unwrap_or(0),
+                column: usize::try_from(cell_cluster).unwrap_or(0),
                 x_offset: run_x - cell_x + round_26_6(position.x_offset),
                 y_offset: run_y + round_26_6(position.y_offset),
                 glyph: info.glyph_id,

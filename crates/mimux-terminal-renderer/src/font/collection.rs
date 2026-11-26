@@ -50,6 +50,11 @@ impl FontIndex {
     pub fn style(self) -> FontStyle {
         self.style
     }
+
+    /// A number unique to the face, for keys that pack it beside other numbers.
+    pub(crate) fn cache_bits(self) -> u64 {
+        (self.style.position() as u64) << 16 | u64::from(self.position)
+    }
 }
 
 /// How a fallback face's size is normalized against the primary face.
