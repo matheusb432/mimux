@@ -373,10 +373,7 @@ async fn check(git: Git, worktree: LandingWorktree) -> Result<Preflight, LandErr
         });
     }
     let checkout = &worktree.checkout;
-    let checkout_branch = git
-        .run(checkout, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .await
-        .ok();
+    let checkout_branch = git.current_branch(checkout).await?;
     if checkout_branch.as_deref() != Some(MAIN_BRANCH) {
         return Err(LandError::MainCheckoutOffMain {
             checkout: checkout.clone(),

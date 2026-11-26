@@ -99,6 +99,18 @@ impl Git {
         }
     }
 
+    /// The checked-out branch, or `None` for a detached `HEAD`, for which `symbolic-ref --quiet`
+    /// exits 1; any other failure is not an answer.
+    pub(crate) async fn current_branch(self, directory: &Path) -> Result<Option<String>, GitError> {
+        let arguments = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+        let output = self.output(directory, &arguments).await?;
+        match output.status.code() {
+            Some(0) => Ok(Some(output.stdout.trim_end().to_string())),
+            Some(1) => Ok(None),
+            _ => Err(failure(directory, &arguments, &output)),
+        }
+    }
+
     pub(crate) async fn worktrees(self, directory: &Path) -> Result<Vec<WorktreeEntry>, GitError> {
         let listed = self
             .run(directory, &["worktree", "list", "--porcelain", "-z"])
@@ -252,6 +264,16 @@ fn parse_uncommitted_files(listed: &str) -> Vec<UncommittedFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_checkout_git_cannot_read_is_an_error_rather_than_a_detached_head() {
+        let outside = tempfile::tempdir().unwrap();
+        let error = Git
+            .current_branch(&outside.path().join("missing"))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, GitError::Failed { .. }), "{error}");
+    }
 
     #[test]
     fn worktree_lists_name_each_path_and_branch_in_order() {
