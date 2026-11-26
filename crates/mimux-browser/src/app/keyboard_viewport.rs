@@ -91,7 +91,10 @@ struct SoftwareKeyboardSignals {
 
 impl SoftwareKeyboardSignals {
     fn set_inset_height_px(self, inset_height_px: f64) {
-        self.inset_height_px.set(inset_height_px);
+        // Viewport scrolls report the same inset many times a second.
+        if self.inset_height_px.get_untracked().to_bits() != inset_height_px.to_bits() {
+            self.inset_height_px.set(inset_height_px);
+        }
         let shown = inset_height_px > 0.0;
         if shown == self.showing.get_untracked().is_some() {
             return;
