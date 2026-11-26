@@ -10,7 +10,10 @@ use mimux_wire::pb;
 
 use crate::{
     app::catalog_changes::catalog_query_options,
-    shared::grpc::{RequestError, settle_mutation},
+    shared::{
+        error::log_error,
+        grpc::{RequestError, settle_mutation},
+    },
 };
 
 fn controls_query() -> QueryScopeLocal<(), Result<TerminalControlsCatalogRead, RequestError>> {
@@ -124,8 +127,17 @@ pub(super) async fn update_control_appearance(
             opacity_behavior: i32::from(pb::TerminalControlOpacityBehavior::from(opacity_behavior)),
         }))
         .await?;
-    reload_control_appearances().await?;
+    // The save landed, so a failed refresh must not report a failed save.
+    refresh_control_appearances().await;
     Ok(())
+}
+
+/// Reloads the appearance catalog, such as for the current revision after a conflicting save,
+/// logging a failure for the caller that already reported its own.
+pub(super) async fn refresh_control_appearances() {
+    if let Err(error) = reload_control_appearances().await {
+        log_error("reloading terminal control appearances failed", error);
+    }
 }
 pub(super) async fn delete_controls(
     client: &MimuxClient,

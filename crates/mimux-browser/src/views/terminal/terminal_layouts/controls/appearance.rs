@@ -48,7 +48,8 @@ pub(super) fn ControlAppearanceDialog(workspace: Workspace) -> impl IntoView {
                         workspace.appearance_request().set(None);
                     }
                     Err(error) => {
-                        let _ = super::api::reload_control_appearances().await;
+                        // A conflicting save needs the current revision before the next try.
+                        super::api::refresh_control_appearances().await;
                         toasts.error(report_request_error(
                             "saving terminal control appearance failed",
                             i18n.get_locale_untracked(),
