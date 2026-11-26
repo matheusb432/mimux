@@ -122,6 +122,9 @@ pub(super) struct DiffPage {
     pending_reviews: RefCell<HashSet<String>>,
     live_failures: RefCell<HashMap<ViewerTabId, String>>,
     rows_loading: Cell<bool>,
+    /// Counts connections the row loads ran on, so a load the last disconnection already
+    /// forgot cannot cancel or duplicate the loads of the next connection.
+    rows_generation: Cell<u64>,
     /// Counts copies, so only the latest one reaches the clipboard.
     copy_generation: Cell<u64>,
     retry_scheduled: Cell<bool>,
@@ -204,6 +207,7 @@ impl DiffPage {
                 pending_reviews: RefCell::default(),
                 live_failures: RefCell::default(),
                 rows_loading: Cell::new(false),
+                rows_generation: Cell::new(0),
                 copy_generation: Cell::new(0),
                 retry_scheduled: Cell::new(false),
                 syncing: Cell::new(false),
@@ -460,6 +464,7 @@ impl DiffPage {
     // Connection
 
     pub(super) fn disconnected(&self) {
+        self.rows_generation.set(self.rows_generation.get() + 1);
         self.rows_loading.set(false);
         self.canvas.document_mut().cancel_loading();
         self.pending_reviews.borrow_mut().clear();
@@ -836,6 +841,7 @@ impl DiffPage {
             return;
         }
         self.rows_loading.set(true);
+        let generation = self.rows_generation.get();
         let weak = Rc::downgrade(self);
         controller.request(
             move |mut client| async move {
@@ -850,6 +856,9 @@ impl DiffPage {
                 let Some(page) = weak.upgrade() else {
                     return;
                 };
+                if page.rows_generation.get() != generation {
+                    return;
+                }
                 page.rows_loading.set(false);
                 match result {
                     Ok(loaded) => apply_loaded_windows(&mut page.canvas.document_mut(), loaded),
