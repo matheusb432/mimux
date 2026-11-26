@@ -202,7 +202,7 @@ impl PtyProcess {
         self.child.as_ref().and_then(|c| c.process_id())
     }
 
-    #[cfg(windows)]
+    /// Whether the child has exited, which a process that inherited the terminal outlives.
     pub(crate) fn has_exited(&mut self) -> bool {
         self.child
             .as_mut()

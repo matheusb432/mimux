@@ -6,7 +6,6 @@ use std::{
         Arc, Mutex, MutexGuard, Weak,
         mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     },
-    thread::JoinHandle,
 };
 
 use anyhow::Context as _;
@@ -53,6 +52,9 @@ struct ShellOutput {
 
 impl ShellOutput {
     fn forward(&mut self, bytes: Vec<u8>) {
+        if self.ended {
+            return;
+        }
         let Some(active) = self.active.take() else {
             self.buffer_detached(bytes);
             return;
@@ -113,9 +115,8 @@ pub(super) struct ManagedShell {
     process: Mutex<Option<PtyProcess>>,
     input: Option<TerminalInput>,
     output: Mutex<ShellOutput>,
-    output_handle: Mutex<Option<JoinHandle<()>>>,
     #[cfg(windows)]
-    exit_watch_handle: Mutex<Option<JoinHandle<()>>>,
+    exit_watch_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl ManagedShell {
@@ -139,16 +140,16 @@ impl ManagedShell {
             process: Mutex::new(Some(process)),
             input: Some(input),
             output: Mutex::new(ShellOutput::default()),
-            output_handle: Mutex::new(None),
             #[cfg(windows)]
             exit_watch_handle: Mutex::new(None),
         });
         let weak_shell = Arc::downgrade(&shell);
-        let output_handle = std::thread::Builder::new()
+        // Left to end on its own: a background job the shell started keeps the terminal open
+        // after the shell is gone, and the pump reads until every holder closes it.
+        std::thread::Builder::new()
             .name(format!("mimux-{child_label}-output"))
             .spawn(move || pump_output(reader, &weak_shell))
             .context("spawning persistent shell output pump")?;
-        *lock_recover(&shell.output_handle) = Some(output_handle);
         #[cfg(windows)]
         {
             let weak_shell = Arc::downgrade(&shell);
@@ -167,10 +168,6 @@ impl ManagedShell {
         if let Some(process) = process {
             process.shutdown();
         }
-        let output_handle = lock_recover(&self.output_handle).take();
-        if let Some(output_handle) = output_handle {
-            let _ = output_handle.join();
-        }
         #[cfg(windows)]
         {
             let exit_watch_handle = lock_recover(&self.exit_watch_handle).take();
@@ -180,8 +177,19 @@ impl ManagedShell {
         }
     }
 
+    /// Whether the shell has ended, which ends its output even while a background job it
+    /// started keeps the terminal open.
     pub(super) fn is_ended(&self) -> bool {
-        lock_recover(&self.output).ended
+        if lock_recover(&self.output).ended {
+            return true;
+        }
+        let exited = lock_recover(&self.process)
+            .as_mut()
+            .is_none_or(PtyProcess::has_exited);
+        if exited {
+            lock_recover(&self.output).end();
+        }
+        exited
     }
 
     pub(super) fn attach(self: &Arc<Self>) -> Option<Box<dyn TerminalSession>> {
@@ -217,11 +225,6 @@ impl Drop for ManagedShell {
         self.input.take();
         if let Some(process) = get_mut_recover(&mut self.process).take() {
             process.shutdown();
-        }
-        if let Some(output_handle) = get_mut_recover(&mut self.output_handle).take()
-            && output_handle.thread().id() != std::thread::current().id()
-        {
-            let _ = output_handle.join();
         }
         #[cfg(windows)]
         if let Some(exit_watch_handle) = get_mut_recover(&mut self.exit_watch_handle).take()
@@ -415,6 +418,90 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
 
         shell.shutdown();
+        read_until_end(current_reader.as_mut()).unwrap();
+    }
+
+    /// A background job the shell started keeps the terminal open after the shell is gone, as
+    /// this test does by opening the terminal itself.
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_returns_while_another_process_keeps_the_terminal_open() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let shell = ManagedShell::spawn(
+            directory.path(),
+            "test",
+            TerminalDimensions::default(),
+            TerminalInstancePort::default(),
+        )
+        .unwrap();
+        let terminal = lock_recover(&shell.process)
+            .as_ref()
+            .and_then(PtyProcess::tty_name)
+            .unwrap();
+        let _job_terminal = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(terminal)
+            .unwrap();
+        let (finished, shut_down) = std::sync::mpsc::channel();
+        let stopping = Arc::clone(&shell);
+        std::thread::spawn(move || {
+            stopping.shutdown();
+            let _ = finished.send(());
+        });
+
+        assert!(
+            shut_down
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok(),
+            "the shutdown waited for every process to close the terminal"
+        );
+        assert!(shell.is_ended());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_ends_when_it_exits_while_another_process_keeps_the_terminal_open() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let shell = ManagedShell::spawn(
+            directory.path(),
+            "test",
+            TerminalDimensions::default(),
+            TerminalInstancePort::default(),
+        )
+        .unwrap();
+        let (terminal, pid) = {
+            let process = lock_recover(&shell.process);
+            let process = process.as_ref().unwrap();
+            (process.tty_name().unwrap(), process.child_pid().unwrap())
+        };
+        let _job_terminal = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(terminal)
+            .unwrap();
+        let mut attachment = shell.attach().unwrap();
+        let (mut current_reader, _input) = attachment.take_io().unwrap().into_parts();
+        assert!(!shell.is_ended());
+
+        // SAFETY: `kill` has no memory-safety preconditions.
+        assert_eq!(unsafe { libc::kill(pid.cast_signed(), libc::SIGKILL) }, 0);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !shell.is_ended() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the exited shell still runs"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(shell.attach().is_none());
         read_until_end(current_reader.as_mut()).unwrap();
     }
 
