@@ -332,12 +332,13 @@ impl AppItemsStream {
                     break;
                 }
             };
-            let next = self
+            let received = self
                 .feed
-                .with_untracked(|feed| receive(feed, self.detail, response));
-            match next {
-                Ok(next) => self.feed.set(next),
-                Err(error) => {
+                .try_update(|feed| receive(feed, self.detail, response));
+            match received {
+                None => break,
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
                     self.held_summary.forget();
                     (self.request_wire_contract_check)();
                     log_warning("decoding app items failed", error);
@@ -361,37 +362,36 @@ impl AppItemsStream {
     }
 }
 
-/// The feed after `response` to a stream opened for `detail`, given the feed its earlier
-/// responses built: counts replace everything, and an app's items replace what the feed held of
-/// that app.
+/// Applies `response` to a stream opened for `detail` to the feed its earlier responses built,
+/// in place, so one app's update leaves the other apps' items where they are: counts replace
+/// everything, and an app's items replace what the feed held of that app. A response that does
+/// not decode leaves the feed as it was.
 fn receive(
-    feed: &AppItemsFeed,
+    feed: &mut AppItemsFeed,
     detail: AppItemsDetail,
     response: WatchAppItemsResponse,
-) -> Result<AppItemsFeed, DecodeModelError> {
+) -> Result<(), DecodeModelError> {
     if detail == AppItemsDetail::Summary {
-        return response
+        *feed = response
             .summaries
             .into_iter()
             .map(AppItemsSummary::try_from)
             .collect::<Result<_, _>>()
-            .map(AppItemsFeed::Summarized);
+            .map(AppItemsFeed::Summarized)?;
+        return Ok(());
     }
-    let mut feeds = match feed {
-        AppItemsFeed::Known(feeds) => feeds.clone(),
-        AppItemsFeed::Loading | AppItemsFeed::Summarized(_) | AppItemsFeed::Unavailable => {
-            Vec::new()
-        }
-    };
     // Only a first response without apps comes without one, saying that none are configured.
-    if let Some(app) = response.app {
-        let app = AppFeed::try_from(app)?;
+    let app = response.app.map(AppFeed::try_from).transpose()?;
+    if !matches!(feed, AppItemsFeed::Known(_)) {
+        *feed = AppItemsFeed::Known(Vec::new());
+    }
+    if let (AppItemsFeed::Known(feeds), Some(app)) = (feed, app) {
         match feeds.iter_mut().find(|held| held.app == app.app) {
             Some(held) => *held = app,
             None => feeds.push(app),
         }
     }
-    Ok(AppItemsFeed::Known(feeds))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -420,20 +420,29 @@ mod tests {
         }
     }
 
+    fn received(
+        feed: &AppItemsFeed,
+        detail: AppItemsDetail,
+        response: WatchAppItemsResponse,
+    ) -> Result<AppItemsFeed, DecodeModelError> {
+        let mut feed = feed.clone();
+        receive(&mut feed, detail, response).map(|()| feed)
+    }
+
     #[test]
     fn each_app_replaces_what_the_feed_held_of_it_in_configuration_order() {
         let heron = app("heron", AppFeedState::Connecting);
         let kestrel = app("kestrel", AppFeedState::Following);
         let counts = AppItemsFeed::Summarized(vec![AppItemsSummary::new(&heron)]);
-        let first = receive(&counts, AppItemsDetail::Details, detail(&heron)).unwrap();
-        let both = receive(&first, AppItemsDetail::Details, detail(&kestrel)).unwrap();
+        let first = received(&counts, AppItemsDetail::Details, detail(&heron)).unwrap();
+        let both = received(&first, AppItemsDetail::Details, detail(&kestrel)).unwrap();
         let following = app("heron", AppFeedState::Following);
         assert_eq!(
-            receive(&both, AppItemsDetail::Details, detail(&following)),
+            received(&both, AppItemsDetail::Details, detail(&following)),
             Ok(AppItemsFeed::Known(vec![following, kestrel]))
         );
         assert_eq!(
-            receive(
+            received(
                 &AppItemsFeed::Loading,
                 AppItemsDetail::Details,
                 WatchAppItemsResponse::default()
@@ -441,6 +450,22 @@ mod tests {
             Ok(AppItemsFeed::Known(Vec::new())),
             "a first response without apps says that none are configured"
         );
+    }
+
+    #[test]
+    fn an_app_that_does_not_decode_leaves_the_feed_as_it_was() {
+        let held = AppItemsFeed::Summarized(vec![AppItemsSummary::new(&app(
+            "heron",
+            AppFeedState::Following,
+        ))]);
+        let mut unnamed = detail(&app("kestrel", AppFeedState::Following));
+        if let Some(app) = &mut unnamed.app {
+            app.app_id.clear();
+        }
+        let mut feed = held.clone();
+
+        assert!(receive(&mut feed, AppItemsDetail::Details, unnamed).is_err());
+        assert_eq!(feed, held);
     }
 
     #[test]
@@ -452,7 +477,7 @@ mod tests {
             summaries: vec![(&heron).into()],
         };
         assert_eq!(
-            receive(
+            received(
                 &AppItemsFeed::Known(vec![heron.clone()]),
                 AppItemsDetail::Summary,
                 counts
