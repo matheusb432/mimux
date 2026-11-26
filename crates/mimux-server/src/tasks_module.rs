@@ -4,6 +4,7 @@
 
 use std::{
     collections::BTreeMap,
+    mem::DropGuard,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
     time::Duration,
@@ -96,20 +97,31 @@ pub(crate) struct TasksModuleHost {
 }
 
 impl TasksModuleHost {
-    /// Starts the module on the application database, importing pwf-server's database when one
-    /// sits where pwf kept it, and closes the module's long-lived streams once `shutdown` is
-    /// cancelled, so the listeners can drain.
+    /// Starts the module on the application database, following the joined peers into its
+    /// fleet, importing pwf-server's database when one sits where pwf kept it, and closes the
+    /// module's long-lived streams once `shutdown` is cancelled, so the listeners can drain.
     ///
-    /// When the module cannot start, the error explains why and the application serves without
-    /// the tasks module.
+    /// When the module cannot start, the error explains why, the followers it started are
+    /// stopped, and the application serves without the tasks module.
     pub(crate) async fn start(
         state: &AppState,
         paths: &TasksPaths,
-        fleet: watch::Receiver<Fleet>,
         shutdown: &CancellationToken,
     ) -> anyhow::Result<Self> {
+        let (fleet_sender, fleet) = watch::channel(self::fleet(&state.local_machine, [])?);
         let catalogue = CoreProjectCatalogue::new(state.clone());
-        let catalogue_follower = catalogue.follow_changes(shutdown.clone());
+        let started_followers = DropGuard::new(
+            vec![
+                tokio::spawn(follow_fleet(
+                    state.db.clone(),
+                    state.local_machine.clone(),
+                    fleet_sender,
+                    shutdown.clone(),
+                )),
+                catalogue.follow_changes(shutdown.clone()),
+            ],
+            |followers| followers.iter().for_each(tokio::task::JoinHandle::abort),
+        );
         let catalogue_for_registration = catalogue.clone();
         let module = TasksModule::start(TasksModuleStart {
             pool: state.database.clone(),
@@ -139,18 +151,16 @@ impl TasksModuleHost {
             tracing::warn!(error = %format!("{error:#}"), "registering the tasks module's legacy projects in core failed");
         }
         let module = Arc::new(module);
-        let streams_closing = tokio::spawn({
+        let mut followers = DropGuard::dismiss(started_followers);
+        followers.push(tokio::spawn({
             let shutdown = shutdown.clone();
             let module = Arc::clone(&module);
             async move {
                 shutdown.cancelled().await;
                 module.close_streams();
             }
-        });
-        Ok(Self {
-            module,
-            followers: vec![catalogue_follower, streams_closing],
-        })
+        }));
+        Ok(Self { module, followers })
     }
 
     pub(crate) fn routes(&self) -> tonic::service::Routes {
@@ -197,7 +207,7 @@ impl TasksModuleHost {
 /// # Errors
 ///
 /// Fails when this box's name is not one the tasks module can take.
-pub(crate) fn fleet(
+fn fleet(
     local: &MachineName,
     peers: impl IntoIterator<Item = MachineName>,
 ) -> anyhow::Result<Fleet> {
@@ -213,7 +223,7 @@ pub(crate) fn fleet(
 }
 
 /// Follows the joined peers into the module's fleet until shutdown.
-pub(crate) async fn follow_fleet(
+async fn follow_fleet(
     db: mimux_infra::app_db::SqliteAppDb,
     local: MachineName,
     fleet: watch::Sender<Fleet>,

@@ -467,12 +467,15 @@ async fn serve_connections(
     )
     .await;
     connections_shutdown.cancel();
-    join_workers(connection_workers).await?;
-    if let Some(local_socket) = local_socket {
-        local_socket
+    // A failed worker or local socket still lets the modules stop and the database close.
+    let connections_joined = join_workers(connection_workers).await;
+    let local_socket_served = match local_socket {
+        Some(local_socket) => local_socket
             .await
-            .context("joining mimux-server's local socket")??;
-    }
+            .context("joining mimux-server's local socket")
+            .and_then(|served| served),
+        None => Ok(()),
+    };
     if let Some(git_module) = git_module {
         git_module.stop().await;
     }
@@ -480,8 +483,11 @@ async fn serve_connections(
         tasks_module.stop().await;
     }
     lan.shutdown().await;
-    db.shutdown().await?;
+    let database_closed = db.shutdown().await;
     result
+        .and(connections_joined)
+        .and(local_socket_served)
+        .and(database_closed)
 }
 
 /// Serves until a shutdown signal arrives or serving fails, and cancels `shutdown` either way so
@@ -517,22 +523,7 @@ async fn start_tasks_module(
     shutdown: &tokio_util::sync::CancellationToken,
 ) -> Option<crate::tasks_module::TasksModuleHost> {
     let paths = crate::tasks_module::TasksPaths::from_environment(hermetic, application_data_root);
-    let fleet = crate::tasks_module::fleet(&state.local_machine, [])
-        .inspect_err(|error| {
-            tracing::error!(
-                error = format!("{error:#}"),
-                "serving without the tasks module"
-            );
-        })
-        .ok()?;
-    let (fleet_sender, fleet) = tokio::sync::watch::channel(fleet);
-    tokio::spawn(crate::tasks_module::follow_fleet(
-        state.db.clone(),
-        state.local_machine.clone(),
-        fleet_sender,
-        shutdown.clone(),
-    ));
-    let mut module = crate::tasks_module::TasksModuleHost::start(state, &paths, fleet, shutdown)
+    let mut module = crate::tasks_module::TasksModuleHost::start(state, &paths, shutdown)
         .await
         .inspect_err(|error| {
             tracing::error!(
@@ -1030,8 +1021,6 @@ async fn serve_application(
     result
 }
 
-/// Joins every worker, so a failed one keeps none of the others from finishing, such as the
-/// agent monitor's last store; then reports the first failure, in the order given.
 /// Refreshes usage and follows the saved account choice until `cancellation`.
 fn spawn_usage(
     state: &AppState,
@@ -1094,6 +1083,8 @@ fn spawn_agent_transcripts(
     Some(tokio::spawn(transcripts.run(cancellation.clone())))
 }
 
+/// Joins every worker, so a failed one keeps none of the others from finishing, such as the
+/// agent monitor's last store; then reports the first failure, in the order given.
 async fn join_workers(
     workers: impl IntoIterator<Item = (&'static str, tokio::task::JoinHandle<()>)>,
 ) -> anyhow::Result<()> {
