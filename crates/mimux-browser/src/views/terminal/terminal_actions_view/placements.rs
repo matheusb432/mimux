@@ -177,9 +177,9 @@ fn LoadedActionPlacements(
     let title = action_configuration_label(i18n.get_locale(), action.configuration());
     use_unsaved_changes(move || state.dirty());
     let status = RwSignal::new(None::<String>);
-    let save = use_replace_terminal_action_placements(move |result| match result {
+    let save = use_replace_terminal_action_placements(move |command, result| match result {
         Ok(()) => {
-            state.mark_saved();
+            state.mark_saved(command.placement.clone());
             status.set(Some(t_string!(i18n, terminal_layouts.saved).to_owned()));
         }
         Err(error) => toasts.error(report_request_error(

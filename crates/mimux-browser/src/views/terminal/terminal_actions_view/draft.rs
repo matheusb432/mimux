@@ -15,8 +15,8 @@ impl ActionPlacementDraftState {
     pub(super) fn dirty(self) -> bool {
         self.draft.get() != self.saved.get()
     }
-    pub(super) fn mark_saved(self) {
-        self.saved.set(self.draft.get_untracked());
+    pub(super) fn mark_saved(self, placement: TerminalActionPlacement) {
+        self.saved.set(placement);
     }
     pub(super) fn set_menu(self, id: CmdPaletteMenuId, selected: bool) {
         let current = self.draft.get_untracked();

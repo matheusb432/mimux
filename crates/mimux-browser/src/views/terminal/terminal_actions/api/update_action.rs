@@ -16,8 +16,10 @@ pub(crate) struct UpdateTerminalAction {
     pub(crate) configuration_observed: TerminalActionConfiguration,
 }
 
+/// Calls `on_result` with the dispatched input, since the view that dispatched it can be disposed
+/// before the result arrives, as when the catalog reload a save triggers replaces it.
 pub(crate) fn use_update_terminal_action(
-    on_result: impl Fn(Result<(), RequestError>) + 'static,
+    on_result: impl Fn(&UpdateTerminalAction, Result<(), RequestError>) + 'static,
 ) -> Action<UpdateTerminalAction, ()> {
     let grpc_client = expect_context::<MimuxClient>();
     let query_client = expect_context::<QueryClient>();
@@ -31,7 +33,7 @@ pub(crate) fn use_update_terminal_action(
         async move {
             let result = update_terminal_action(&grpc_client, &command).await;
             reconcile_action_queries_after_mutation(query_client, &result).await;
-            on_result(result);
+            on_result(&command, result);
         }
     })
 }

@@ -9,8 +9,10 @@ use mimux_wire::pb::CreateTerminalActionRequest;
 use super::query::reconcile_action_queries_after_mutation;
 use crate::shared::grpc::RequestError;
 
+/// Calls `on_result` with the dispatched configuration, since the view that dispatched it can be
+/// disposed before the result arrives.
 pub(crate) fn use_create_terminal_action(
-    on_result: impl Fn(Result<TerminalActionId, RequestError>) + 'static,
+    on_result: impl Fn(&TerminalActionConfiguration, Result<TerminalActionId, RequestError>) + 'static,
 ) -> Action<TerminalActionConfiguration, ()> {
     let grpc_client = expect_context::<MimuxClient>();
     let query_client = expect_context::<QueryClient>();
@@ -24,7 +26,7 @@ pub(crate) fn use_create_terminal_action(
         async move {
             let result = create_terminal_action(&grpc_client, &configuration).await;
             reconcile_action_queries_after_mutation(query_client, &result).await;
-            on_result(result);
+            on_result(&configuration, result);
         }
     })
 }

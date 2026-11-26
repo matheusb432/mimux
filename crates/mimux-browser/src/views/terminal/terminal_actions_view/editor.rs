@@ -57,17 +57,16 @@ pub(crate) fn TerminalActionCreateView() -> impl IntoView {
     let i18n = use_i18n();
     let navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
-    let created_label = RwSignal::new(String::new());
-    let submitted = RwSignal::new(None::<TerminalActionConfiguration>);
     let saved = RwSignal::new(None::<TerminalActionConfiguration>);
     let submit_disabled = RwSignal::new(true);
     let dirty = RwSignal::new(false);
-    let create_action = use_create_terminal_action(move |result| match result {
+    let create_action = use_create_terminal_action(move |configuration, result| match result {
         Ok(action_id) => {
-            saved.set(submitted.get_untracked());
-            let label = created_label.get_untracked();
+            saved.set(Some(configuration.clone()));
+            let locale = i18n.get_locale_untracked();
+            let label = action_configuration_label(locale, configuration);
             toasts.success(td_string!(
-                i18n.get_locale_untracked(),
+                locale,
                 shared_actions.created,
                 label = label.as_str()
             ));
@@ -81,11 +80,6 @@ pub(crate) fn TerminalActionCreateView() -> impl IntoView {
         )),
     });
     let submit = Callback::new(move |configuration: TerminalActionConfiguration| {
-        submitted.set(Some(configuration.clone()));
-        created_label.set(action_configuration_label(
-            i18n.get_locale(),
-            &configuration,
-        ));
         create_action.dispatch_local(configuration);
     });
     let cancel = Callback::new(move |()| navigation.settings.terminal_actions());
@@ -201,23 +195,17 @@ fn LoadedTerminalActionEditor(action: TerminalAction) -> impl IntoView {
         mimux_models::TerminalActionDefinition::BuiltIn(_)
     );
     let observed = RwSignal::new(action.configuration().clone());
-    let submitted = RwSignal::new(None::<TerminalActionConfiguration>);
     let saved = RwSignal::new(None::<TerminalActionConfiguration>);
     let submit_disabled = RwSignal::new(true);
     let dirty = RwSignal::new(false);
-    let action_label = RwSignal::new(action_configuration_label(
-        i18n.get_locale(),
-        action.configuration(),
-    ));
-    let update_action = use_update_terminal_action(move |result| match result {
+    let update_action = use_update_terminal_action(move |command, result| match result {
         Ok(()) => {
-            saved.set(submitted.get_untracked());
-            if let Some(configuration) = submitted.get_untracked() {
-                observed.set(configuration);
-            }
-            let label = action_label.get_untracked();
+            saved.set(Some(command.configuration.clone()));
+            observed.set(command.configuration.clone());
+            let locale = i18n.get_locale_untracked();
+            let label = action_configuration_label(locale, &command.configuration);
             toasts.success(td_string!(
-                i18n.get_locale_untracked(),
+                locale,
                 command_palette.action_updated,
                 label = label.as_str()
             ));
@@ -230,11 +218,6 @@ fn LoadedTerminalActionEditor(action: TerminalAction) -> impl IntoView {
         )),
     });
     let submit = Callback::new(move |configuration: TerminalActionConfiguration| {
-        submitted.set(Some(configuration.clone()));
-        action_label.set(action_configuration_label(
-            i18n.get_locale(),
-            &configuration,
-        ));
         update_action.dispatch_local(UpdateTerminalAction {
             action_id,
             configuration_observed: observed.get_untracked(),

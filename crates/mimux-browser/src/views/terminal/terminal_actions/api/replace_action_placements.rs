@@ -26,8 +26,10 @@ impl ReplaceTerminalActionPlacements {
     }
 }
 
+/// Calls `on_result` with the dispatched command, since the view that dispatched it can be disposed
+/// before the result arrives, as when the placements reload a save triggers replaces it.
 pub(crate) fn use_replace_terminal_action_placements(
-    on_result: impl Fn(Result<(), RequestError>) + 'static,
+    on_result: impl Fn(&ReplaceTerminalActionPlacements, Result<(), RequestError>) + 'static,
 ) -> Action<ReplaceTerminalActionPlacements, ()> {
     let grpc_client = expect_context::<MimuxClient>();
     let query_client = expect_context::<QueryClient>();
@@ -41,7 +43,7 @@ pub(crate) fn use_replace_terminal_action_placements(
         async move {
             let result = replace_action_placements(&grpc_client, &command).await;
             reconcile_after_replace(query_client, &command, &result).await;
-            on_result(result);
+            on_result(&command, result);
         }
     })
 }

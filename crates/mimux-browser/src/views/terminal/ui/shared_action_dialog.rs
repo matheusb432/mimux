@@ -40,7 +40,7 @@ pub(crate) fn SharedActionDialog(
     let toasts = expect_context::<ToastContext>();
     let open = RwSignal::new(false);
     let label = StoredValue::new(String::new());
-    let create = use_create_terminal_action(move |result| match result {
+    let create = use_create_terminal_action(move |_, result| match result {
         Ok(id) => {
             on_created.run(id);
             on_saved.run(label.get_value());
@@ -53,7 +53,7 @@ pub(crate) fn SharedActionDialog(
             create_terminal_action_error_message,
         )),
     });
-    let update = use_update_terminal_action(move |result| match result {
+    let update = use_update_terminal_action(move |_, result| match result {
         Ok(()) => {
             on_saved.run(label.get_value());
             open.set(false);
