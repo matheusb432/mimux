@@ -1,16 +1,15 @@
 //! Asks a Claude model, through the `claude` CLI, which candidate tasks match a query.
 
-use std::{collections::HashMap, ffi::OsString, process::Stdio};
+use std::{collections::HashMap, ffi::OsString};
 
 use pwf_models::session::AgentModel;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::RankError;
+use crate::claude_prompt::{ClaudePromptError, run_claude_prompt};
 
 /// The ranker's only instructions; no CLAUDE.md, settings, tools, or MCP servers load.
 const INSTRUCTIONS: &str = include_str!("../task_search_ranker.md");
-/// Disables extended thinking so the model answers directly.
-const SETTINGS: &str = r#"{"alwaysThinkingEnabled":false}"#;
+const ANSWER_BYTES_MAX: usize = 64 * 1024;
 
 /// Runs a fast, non-reasoning Claude model as a one-shot ranker.
 #[derive(Debug, Clone)]
@@ -42,57 +41,24 @@ impl ClaudeTaskSearchRanker {
             prompt.push_str(title);
             prompt.push('\n');
         }
-        let output = self.run(model, &prompt).await?;
+        let output = run_claude_prompt(
+            &self.program,
+            model,
+            INSTRUCTIONS,
+            &prompt,
+            ANSWER_BYTES_MAX,
+        )
+        .await
+        .map_err(|error| match error {
+            ClaudePromptError::Io(source) => RankError::Spawn(source),
+            ClaudePromptError::AnswerTooLarge { .. } => RankError::AnswerTooLarge,
+            ClaudePromptError::Failed(status) => RankError::Failed(status),
+        })?;
         let chosen = chosen_ids(&output, candidates, limit);
         if chosen.is_empty() {
             return Err(RankError::NoMatches);
         }
         Ok(chosen)
-    }
-
-    async fn run(&self, model: &AgentModel, prompt: &str) -> Result<String, RankError> {
-        let mut child = tokio::process::Command::new(&self.program)
-            .args(["-p", "--model", model.as_ref()])
-            .args(["--effort", "low", "--settings", SETTINGS])
-            .args([
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--setting-sources",
-                "",
-            ])
-            .args(["--no-session-persistence", "--disable-slash-commands"])
-            .args(["--system-prompt", INSTRUCTIONS, "--output-format", "text"])
-            // Keeps the ranker clear of any project the server runs in.
-            .current_dir(std::env::temp_dir())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(RankError::Spawn)?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(prompt.as_bytes())
-                .await
-                .map_err(RankError::Spawn)?;
-        }
-        let mut output = Vec::new();
-        if let Some(stdout) = child.stdout.take() {
-            stdout
-                .take(64 * 1024 + 1)
-                .read_to_end(&mut output)
-                .await
-                .map_err(RankError::Spawn)?;
-        }
-        if output.len() > 64 * 1024 {
-            return Err(RankError::AnswerTooLarge);
-        }
-        let status = child.wait().await.map_err(RankError::Spawn)?;
-        if !status.success() {
-            return Err(RankError::Failed(status));
-        }
-        Ok(String::from_utf8_lossy(&output).into_owned())
     }
 }
 

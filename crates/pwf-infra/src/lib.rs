@@ -1,3 +1,4 @@
+mod claude_prompt;
 pub mod clock;
 pub mod database;
 mod file_transaction;

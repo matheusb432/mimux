@@ -1,6 +1,6 @@
 //! Asks a Claude model, through the `claude` CLI, for task groups and fold choices.
 
-use std::{ffi::OsString, fmt::Write as _, process::Stdio, sync::Arc, time::Duration};
+use std::{ffi::OsString, fmt::Write as _, sync::Arc, time::Duration};
 
 use pwf_application::ports::task_grouping_advisor::{
     GroupingAdviceError, GroupingCandidate, GroupingQuestion, GroupingSuggestions, SuggestedFold,
@@ -8,13 +8,12 @@ use pwf_application::ports::task_grouping_advisor::{
 };
 use pwf_models::session::AgentModel;
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+use crate::claude_prompt::run_claude_prompt;
 
 /// The advisor's only instructions; no CLAUDE.md, settings, tools, or MCP servers load.
 const INSTRUCTIONS: &str = include_str!("task_grouping_advisor.md");
 const ADVICE_TIMEOUT: Duration = Duration::from_secs(120);
-/// Disables extended thinking so the model answers directly.
-const SETTINGS: &str = r#"{"alwaysThinkingEnabled":false}"#;
 /// Candidates that would grow the prompt beyond this many bytes are left out.
 const PROMPT_BYTES_MAX: usize = 96 * 1024;
 const ANSWER_BYTES_MAX: usize = 256 * 1024;
@@ -47,61 +46,20 @@ impl TaskGroupingAdvisor for ClaudeTaskGroupingAdvisor {
             .try_acquire()
             .map_err(|_| GroupingAdviceError::Busy)?;
         let prompt = prompt(question);
-        let output = tokio::time::timeout(ADVICE_TIMEOUT, self.run(model, &prompt))
-            .await
-            .map_err(|_| GroupingAdviceError::TimedOut)??;
+        let output = tokio::time::timeout(
+            ADVICE_TIMEOUT,
+            run_claude_prompt(
+                &self.program,
+                model,
+                INSTRUCTIONS,
+                &prompt,
+                ANSWER_BYTES_MAX,
+            ),
+        )
+        .await
+        .map_err(|_| GroupingAdviceError::TimedOut)?
+        .map_err(|error| GroupingAdviceError::Failed(anyhow::Error::new(error)))?;
         parse_answer(&output)
-    }
-}
-
-impl ClaudeTaskGroupingAdvisor {
-    async fn run(&self, model: &AgentModel, prompt: &str) -> Result<String, GroupingAdviceError> {
-        let failed =
-            |source: std::io::Error| GroupingAdviceError::Failed(anyhow::Error::new(source));
-        let mut child = tokio::process::Command::new(&self.program)
-            .args(["-p", "--model", model.as_ref()])
-            .args(["--effort", "low", "--settings", SETTINGS])
-            .args([
-                "--tools",
-                "",
-                "--strict-mcp-config",
-                "--setting-sources",
-                "",
-            ])
-            .args(["--no-session-persistence", "--disable-slash-commands"])
-            .args(["--system-prompt", INSTRUCTIONS, "--output-format", "text"])
-            // Keeps the advisor clear of any project the server runs in.
-            .current_dir(std::env::temp_dir())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(failed)?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(prompt.as_bytes()).await.map_err(failed)?;
-        }
-        let mut output = Vec::new();
-        if let Some(stdout) = child.stdout.take() {
-            stdout
-                .take(ANSWER_BYTES_MAX as u64 + 1)
-                .read_to_end(&mut output)
-                .await
-                .map_err(failed)?;
-        }
-        if output.len() > ANSWER_BYTES_MAX {
-            return Err(GroupingAdviceError::Failed(anyhow::anyhow!(
-                "claude answer exceeded {} KiB",
-                ANSWER_BYTES_MAX / 1024
-            )));
-        }
-        let status = child.wait().await.map_err(failed)?;
-        if !status.success() {
-            return Err(GroupingAdviceError::Failed(anyhow::anyhow!(
-                "claude exited with {status}"
-            )));
-        }
-        Ok(String::from_utf8_lossy(&output).into_owned())
     }
 }
 
