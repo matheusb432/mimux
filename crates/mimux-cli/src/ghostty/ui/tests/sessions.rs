@@ -1,5 +1,7 @@
 //! The session list: search, selection, catalog refreshes, navigation keys, and killing sessions.
 
+use mimux_client::desktop_bus::DesktopRequestError;
+
 use super::*;
 
 #[test]
@@ -167,4 +169,32 @@ async fn killing_requires_a_running_session_and_confirmation() {
             Target::Command(PickerCommand::Confirm)
         ]
     );
+}
+
+#[test]
+fn the_selected_session_stays_selected_when_rows_above_it_change() {
+    let mut picker = picker();
+    type_text(&mut picker, "gtl");
+    picker.select_row(1);
+    assert_eq!(selected_session(&picker), Some("gtl-1"));
+
+    let mut changed = state();
+    changed
+        .catalog
+        .sessions
+        .retain(|entry| entry.session != "gtl");
+    picker.update(changed);
+    assert_eq!(selected_session(&picker), Some("gtl-1"));
+}
+
+#[test]
+fn a_refresh_failure_clears_once_the_desktop_answers_again() {
+    let mut picker = picker();
+    assert!(picker.finish_refresh(Err(DesktopRequestError::TimedOut)));
+    assert!(matches!(picker.notice, Some(Notice::Failure(_))));
+
+    let mut changed = state();
+    changed.message = "Reconnecting".to_owned();
+    assert!(picker.finish_refresh(Ok(changed)));
+    assert!(picker.notice.is_none());
 }

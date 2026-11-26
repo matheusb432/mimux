@@ -428,17 +428,31 @@ impl Picker {
         });
     }
 
-    fn finish_refresh(&mut self, result: Result<State, DesktopRequestError>) -> bool {
-        match result {
-            Ok(state) => self.update(state),
-            Err(DesktopRequestError::NotRunning) => self.disconnect(),
-            Err(error) => {
-                let notice = Some(Notice::Failure(format!("Desktop unavailable: {error}")));
-                let changed = self.notice != notice;
-                self.notice = notice;
-                changed
+    pub(super) fn finish_refresh(&mut self, result: Result<State, DesktopRequestError>) -> bool {
+        let failure = match result {
+            Ok(state) => return self.clear_refresh_failure() | self.update(state),
+            Err(DesktopRequestError::NotRunning) => {
+                return self.clear_refresh_failure() | self.disconnect();
             }
+            Err(error) => format!("Desktop unavailable: {error}"),
+        };
+        let notice = Some(Notice::Failure(failure.clone()));
+        let changed = self.notice != notice;
+        self.notice = notice;
+        self.refresh_failure = Some(failure);
+        changed
+    }
+
+    /// Clears the notice of the latest refresh's failure, unless another notice replaced it.
+    fn clear_refresh_failure(&mut self) -> bool {
+        let Some(failure) = self.refresh_failure.take() else {
+            return false;
+        };
+        if !matches!(&self.notice, Some(Notice::Failure(shown)) if *shown == failure) {
+            return false;
         }
+        self.notice = None;
+        true
     }
 
     pub(super) async fn release_preview(&self) {

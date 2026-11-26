@@ -148,3 +148,48 @@ async fn appearance_rows_edit_the_window_the_window_row_selects() {
     assert_eq!(draft.quake.animate, None);
     assert!(draft.quake.shaders.is_some());
 }
+
+#[test]
+fn an_unedited_draft_follows_appearance_saved_elsewhere() {
+    let mut picker = picker();
+    let mut saved = state();
+    saved.appearance.main.opacity = Some(Opacity::try_new(80).unwrap());
+    picker.update(saved.clone());
+    assert_eq!(picker.desktop.as_ref().unwrap().draft, saved.appearance);
+
+    picker.desktop.as_mut().unwrap().draft.main.padding = Some(Padding::try_new(6).unwrap());
+    let edited = picker.desktop.as_ref().unwrap().draft.clone();
+    let mut saved_again = saved;
+    saved_again.appearance.main.opacity = Some(Opacity::try_new(90).unwrap());
+    picker.update(saved_again);
+    assert_eq!(picker.desktop.as_ref().unwrap().draft, edited);
+}
+
+#[test]
+fn the_wheel_moves_the_shader_editor_highlight() {
+    let mut picker = picker();
+    picker.section = Section::Appearance;
+    let shader_row = Field::ALL
+        .iter()
+        .position(|field| *field == Field::Shader)
+        .unwrap();
+    picker.select_row(shader_row);
+    picker.apply_command(PickerCommand::Activate).unwrap();
+    assert_eq!(picker.screen(), Screen::Shaders);
+
+    let wheel = |kind| MouseEvent {
+        kind,
+        column: 0,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert_eq!(
+        picker.mouse(wheel(MouseEventKind::ScrollDown)),
+        Some(PickerCommand::Down)
+    );
+    assert_eq!(
+        picker.mouse(wheel(MouseEventKind::ScrollUp)),
+        Some(PickerCommand::Up)
+    );
+    assert_eq!(picker.selected_row(), shader_row);
+}

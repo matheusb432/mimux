@@ -375,6 +375,11 @@ struct Picker {
     selected_rows: [usize; Section::ALL.len()],
     scroll_offsets: [usize; Section::ALL.len()],
     notice: Option<Notice>,
+    /// Why the shader catalog did not load, shown once the desktop connects, since connecting
+    /// clears earlier notices.
+    catalog_failure: Option<String>,
+    /// The failure the latest refresh showed, which a later answer clears.
+    refresh_failure: Option<String>,
     starting_desktop: bool,
     animation_frame: usize,
     targets: Vec<(Rect, Target)>,
@@ -424,7 +429,9 @@ pub(super) async fn run(
         ),
         selected_rows: [0; Section::ALL.len()],
         scroll_offsets: [0; Section::ALL.len()],
-        notice: catalog_failure.map(Notice::Failure),
+        notice: catalog_failure.clone().map(Notice::Failure),
+        catalog_failure,
+        refresh_failure: None,
         starting_desktop: false,
         animation_frame: 0,
         targets: Vec::new(),
@@ -704,6 +711,21 @@ impl Picker {
         desktop.state.catalog.sessions.get(matched.catalog_row)
     }
 
+    /// Selects the row of `session` on `host`, when the session list shows it.
+    fn select_session(&mut self, host: Option<&String>, session: &str) {
+        let Some(desktop) = &self.desktop else {
+            return;
+        };
+        let sessions = &desktop.state.catalog.sessions;
+        if let Some(row) = self.session_matches.iter().position(|matched| {
+            sessions
+                .get(matched.catalog_row)
+                .is_some_and(|entry| entry.host.as_ref() == host && entry.session == session)
+        }) {
+            self.selected_rows[Section::Sessions.index()] = row;
+        }
+    }
+
     fn set_query(&mut self, query: String) {
         self.query = query;
         self.refresh_session_matches();
@@ -848,6 +870,12 @@ impl Picker {
             MouseEventKind::Down(MouseButton::Left) => {
                 let (_, target) = self.hovered_target()?;
                 self.click(target)
+            }
+            MouseEventKind::ScrollUp if browsing && self.shader_editor.is_some() => {
+                Some(PickerCommand::Up)
+            }
+            MouseEventKind::ScrollDown if browsing && self.shader_editor.is_some() => {
+                Some(PickerCommand::Down)
             }
             MouseEventKind::ScrollUp if browsing => {
                 match &mut self.projects_editor {
@@ -1285,14 +1313,27 @@ impl Picker {
             .desktop
             .as_ref()
             .is_none_or(|desktop| desktop.state.catalog.sessions != state.catalog.sessions);
+        let selected_session = sessions_changed
+            .then(|| {
+                self.selected_session()
+                    .map(|entry| (entry.host.clone(), entry.session.clone()))
+            })
+            .flatten();
         if let Some(desktop) = &mut self.desktop {
             if desktop.state == state {
                 return false;
             }
+            // An unedited draft follows appearance saved elsewhere, so saving it cannot undo
+            // that save. While a preview shows, the appearance may be the preview's.
+            let saved_elsewhere =
+                desktop.state.preview_owner.is_none() && state.preview_owner.is_none();
+            if saved_elsewhere && desktop.draft == desktop.state.appearance {
+                desktop.draft = state.appearance.clone();
+            }
             desktop.state = state;
         } else {
             self.choices.include(&state);
-            self.notice = None;
+            self.notice = self.catalog_failure.take().map(Notice::Failure);
             self.desktop = Some(Connected {
                 draft: state.appearance.clone(),
                 state,
@@ -1301,6 +1342,9 @@ impl Picker {
         }
         if sessions_changed {
             self.refresh_session_matches();
+            if let Some((host, session)) = selected_session {
+                self.select_session(host.as_ref(), &session);
+            }
         }
         for section in Section::ALL {
             let last = self.row_count(section).saturating_sub(1);

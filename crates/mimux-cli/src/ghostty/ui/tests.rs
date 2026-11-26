@@ -106,6 +106,8 @@ pub(super) fn picker() -> Picker {
         selected_rows: [0; Section::ALL.len()],
         scroll_offsets: [0; Section::ALL.len()],
         notice: None,
+        catalog_failure: None,
+        refresh_failure: None,
         starting_desktop: false,
         animation_frame: 0,
         targets: Vec::new(),
