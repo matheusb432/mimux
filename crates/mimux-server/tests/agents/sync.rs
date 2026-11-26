@@ -495,24 +495,14 @@ async fn logged_other_name(fixture: &AgentFixture) -> Option<serde_json::Value> 
         .root
         .path()
         .join("xdg-state/mimux/logs/mimux-server.jsonl");
-    for _ in 0..100 {
-        let warning = std::fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter(|event| event["level"] == "WARN")
-            .map(|event| event["fields"].clone())
-            .find(|fields| {
-                fields["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains("announces another machine name"))
-            });
-        if warning.is_some() {
-            return warning;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    None
+    let warning = support::logged_event(&log, |event| {
+        event["level"] == "WARN"
+            && event["fields"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("announces another machine name"))
+    })
+    .await?;
+    Some(warning["fields"].clone())
 }
 
 /// A replication stream of `fixture`'s rows after `cursor`, as a host's observer opens it.
@@ -676,13 +666,14 @@ async fn a_rows_only_stream_sends_no_agents() {
         .report(now_micros(), AgentEvent::PromptSubmitted)
         .await
         .unwrap();
-    let mut rows_frames = 0;
-    while let Some(response) = next_response(&mut rows_only, Duration::from_secs(1)).await {
+    let first = next_response(&mut rows_only, Duration::from_secs(10)).await;
+    assert!(first.is_some(), "the report reached no rows-only stream");
+    let mut later = first;
+    while let Some(response) = later {
         assert!(
             response.agents.is_empty() && !response.changes && response.sync_rows.is_some(),
             "{response:?}"
         );
-        rows_frames += 1;
+        later = next_response(&mut rows_only, Duration::from_secs(1)).await;
     }
-    assert!(rows_frames > 0);
 }

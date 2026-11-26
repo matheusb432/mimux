@@ -186,19 +186,11 @@ async fn a_page_start_report_reaches_the_server_log() {
 /// Waits for the hermetic server's log to record a page start, returning its fields.
 async fn logged_client_start(workspace: &std::path::Path) -> Option<serde_json::Value> {
     let log = workspace.join(".run/dev-state/logs/mimux-server.jsonl");
-    for _ in 0..100 {
-        let found = std::fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .map(|event| event["fields"].clone())
-            .find(|fields| fields["message"] == "client page started");
-        if found.is_some() {
-            return found;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    None
+    let event = support::logged_event(&log, |event| {
+        event["fields"]["message"] == "client page started"
+    })
+    .await?;
+    Some(event["fields"].clone())
 }
 
 #[tokio::test]

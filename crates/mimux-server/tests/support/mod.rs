@@ -334,6 +334,26 @@ fn wait_until_listening(port: u16, child: &mut Child) {
     }
 }
 
+/// Waits up to five seconds for the structured log at `log` to hold an event `accepts`,
+/// returning that event.
+pub async fn logged_event(
+    log: &Path,
+    accepts: impl Fn(&serde_json::Value) -> bool,
+) -> Option<serde_json::Value> {
+    for _ in 0..100 {
+        let found = std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| accepts(event));
+        if found.is_some() {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
 pub fn test_credential() -> String {
     mimux_models::connections::ConnectionCredential::from_bytes([0x42; 32])
         .expose()
