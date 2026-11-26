@@ -30,11 +30,25 @@ use crate::{
 };
 
 /// What a window's configuration reloads from: where it loads from, the files its load depended
-/// on, which the reload watches, and what that load made, which reloads reuse.
+/// on, which the reload watches, what that load made, which reloads reuse, and what it read, so a
+/// change that leaves those files as they were applies nothing.
 pub(crate) struct ConfigWatch {
     pub(crate) source: ConfigSource,
-    pub(crate) files: Vec<PathBuf>,
-    pub(crate) earlier: EarlierLoads,
+    files: Vec<PathBuf>,
+    earlier: EarlierLoads,
+    applied: ConfigInputs,
+}
+
+impl ConfigWatch {
+    /// Follows `load`, from `source`, which the window applied.
+    pub(crate) fn after_load(source: ConfigSource, load: &TerminalConfigLoad) -> Self {
+        Self {
+            source,
+            files: load.watched_files(),
+            earlier: load.earlier(),
+            applied: load.inputs(),
+        }
+    }
 }
 
 /// Editors write a file in several steps; changes this close together load once.
@@ -61,6 +75,7 @@ impl ConfigReload {
             source,
             files,
             earlier,
+            applied,
         }: ConfigWatch,
         apply: impl Fn(TerminalConfigLoad) + 'static,
     ) -> Rc<Self> {
@@ -69,7 +84,7 @@ impl ConfigReload {
             apply: Box::new(apply),
             monitors: RefCell::new(Vec::new()),
             settle_timer: OnceTimer::default(),
-            schedule: RefCell::default(),
+            schedule: RefCell::new(ReloadSchedule::after_load(applied)),
             earlier,
         });
         reload.watch(&files);

@@ -14,7 +14,7 @@ pub(super) enum ReloadCause {
 pub(super) struct ReloadSchedule<Inputs> {
     load: LoadState,
     /// What the last load that applied read.
-    applied: Option<Inputs>,
+    applied: Inputs,
 }
 
 enum LoadState {
@@ -25,16 +25,15 @@ enum LoadState {
     },
 }
 
-impl<Inputs> Default for ReloadSchedule<Inputs> {
-    fn default() -> Self {
+impl<Inputs: Eq> ReloadSchedule<Inputs> {
+    /// Follows a window that applied a load that read `applied`.
+    pub(super) const fn after_load(applied: Inputs) -> Self {
         Self {
             load: LoadState::Idle,
-            applied: None,
+            applied,
         }
     }
-}
 
-impl<Inputs: Eq> ReloadSchedule<Inputs> {
     /// Whether a load for `cause` starts now; while one runs, `cause` waits for it.
     pub(super) fn ask(&mut self, cause: ReloadCause) -> bool {
         match &mut self.load {
@@ -60,10 +59,10 @@ impl<Inputs: Eq> ReloadSchedule<Inputs> {
 
     /// Whether a load for `cause` that read `inputs` applies, which makes them the last applied.
     pub(super) fn applies(&mut self, cause: ReloadCause, inputs: Inputs) -> bool {
-        if cause == ReloadCause::FilesChanged && self.applied.as_ref() == Some(&inputs) {
+        if cause == ReloadCause::FilesChanged && self.applied == inputs {
             return false;
         }
-        self.applied = Some(inputs);
+        self.applied = inputs;
         true
     }
 }
@@ -74,7 +73,7 @@ mod tests {
 
     #[test]
     fn one_load_runs_at_a_time_and_causes_meanwhile_load_once_after_it_as_the_strongest() {
-        let mut schedule = ReloadSchedule::<u64>::default();
+        let mut schedule = ReloadSchedule::after_load(0_u64);
         assert!(schedule.ask(ReloadCause::FilesChanged));
         assert!(!schedule.ask(ReloadCause::FilesChanged));
         assert!(!schedule.ask(ReloadCause::Requested));
@@ -94,9 +93,11 @@ mod tests {
     #[test]
     fn changed_files_apply_only_what_differs_from_the_last_applied_load_and_requests_always_apply()
     {
-        let mut schedule = ReloadSchedule::default();
-        assert!(schedule.applies(ReloadCause::FilesChanged, 1));
-        assert!(!schedule.applies(ReloadCause::FilesChanged, 1));
+        let mut schedule = ReloadSchedule::after_load(1);
+        assert!(
+            !schedule.applies(ReloadCause::FilesChanged, 1),
+            "a change that left the window's first load's files as they were applied"
+        );
         assert!(schedule.applies(ReloadCause::Requested, 1));
         assert!(schedule.applies(ReloadCause::FilesChanged, 2));
         assert!(!schedule.applies(ReloadCause::FilesChanged, 2));

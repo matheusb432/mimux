@@ -12,7 +12,6 @@
 
 use std::{
     cell::RefCell,
-    path::PathBuf,
     process::ExitCode,
     rc::{Rc, Weak},
     time::Duration,
@@ -44,7 +43,7 @@ use crate::{
     style::{self, ChromeColors},
     surface_layout::{FramebufferScale, SurfacePixels},
     terminal_clipboard,
-    terminal_config::{ConfigSource, EarlierLoads, TerminalConfig, TerminalConfigLoad},
+    terminal_config::{ConfigSource, TerminalConfig, TerminalConfigLoad},
     terminal_input::{BindingWindow, perform_toplevel_action},
     terminal_surface::{ShownTerminal, TerminalSurface},
     window_view::WINDOW_TITLE,
@@ -103,8 +102,7 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
         .load(application::expected_content_scale())
         .context("measuring the terminal font")?;
     loaded.log();
-    let config_files = loaded.watched_files();
-    let config_earlier = loaded.earlier();
+    let config_watch = ConfigWatch::after_load(source, &loaded);
     let config = loaded.config;
     let metrics = config.initial_metrics();
     let layout = SurfaceLayout {
@@ -122,7 +120,7 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
     let size = window_size(layout, application::expected_scale());
 
     let shader_rate = config.ghostty.custom_shader_fps;
-    let pending = RefCell::new(Some((config, source, config_files, config_earlier)));
+    let pending = RefCell::new(Some((config, config_watch)));
     let window = Rc::new(RefCell::new(None));
     application.connect_activate(glib::clone!(
         #[strong]
@@ -132,13 +130,11 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
         #[strong]
         pacing_verdict,
         move |application| {
-            if let (Some((config, source, files, earlier)), Some(events)) =
-                (pending.take(), events.take())
-            {
+            if let (Some((config, config_watch)), Some(events)) = (pending.take(), events.take()) {
                 let open = open_window(
                     application,
                     config,
-                    (source, &files, earlier),
+                    config_watch,
                     &terminal,
                     events,
                     (size, pacing_spinner),
@@ -211,12 +207,12 @@ fn close_on_signals(
 }
 
 /// Opens the window around `terminal`, with a spinner turning over its corner when `spinner`,
-/// answers its clipboard requests, reloads the configuration from `source` when one of `files`
-/// changes, and closes the window once the terminal ends.
+/// answers its clipboard requests, reloads the configuration as `config_watch` follows it, and
+/// closes the window once the terminal ends.
 fn open_window(
     application: &libadwaita::Application,
     config: TerminalConfig,
-    (source, files, earlier): (ConfigSource, &[PathBuf], EarlierLoads),
+    config_watch: ConfigWatch,
     terminal: &Rc<TabTerminal>,
     events: TabTerminalEvents,
     ((width, height), spinner): ((i32, i32), bool),
@@ -241,13 +237,9 @@ fn open_window(
         terminal: Rc::downgrade(terminal),
         reload: RefCell::new(Weak::new()),
     });
-    surface.set_shader_workshop(Rc::new(ShaderWorkshop::new(&source)));
+    surface.set_shader_workshop(Rc::new(ShaderWorkshop::new(&config_watch.source)));
     let reload = ConfigReload::new(
-        ConfigWatch {
-            source,
-            files: files.to_vec(),
-            earlier,
-        },
+        config_watch,
         reload_handler(Rc::downgrade(&bindings), provider),
     );
     bindings.reload.replace(Rc::downgrade(&reload));

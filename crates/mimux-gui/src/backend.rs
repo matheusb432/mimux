@@ -407,11 +407,7 @@ impl Backend {
             notices,
             commands: commands_receiver,
             desktop,
-            config: ConfigWatch {
-                source: started.config_source,
-                files: started.terminal.watched_files(),
-                earlier: started.terminal.earlier(),
-            },
+            config: ConfigWatch::after_load(started.config_source, &started.terminal),
             terminal: started.terminal.config,
             server_link: started.server_link,
             window_state: started.window_state,
