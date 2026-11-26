@@ -30,9 +30,19 @@ pub async fn run() {
     }
 }
 
+/// A reader that closed the pipe early, such as `head`, wanted no more output, which is no failure.
 fn print_output(output: &str) {
-    if !output.is_empty() {
-        println!("{output}");
+    use std::io::Write as _;
+
+    if output.is_empty() {
+        return;
+    }
+    let mut stdout = std::io::stdout().lock();
+    if let Err(error) = writeln!(stdout, "{output}").and_then(|()| stdout.flush())
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        eprintln!("error: writing to standard output failed: {error}");
+        std::process::exit(1);
     }
 }
 

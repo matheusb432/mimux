@@ -97,7 +97,8 @@ pub(super) async fn run(
                 }
                 if !output.is_empty() {
                     use std::io::Write as _;
-                    writeln!(std::io::stdout().lock(), "{}", output.join("\n"))?;
+                    // The failure matters more than reporting earlier successes to a closed pipe.
+                    let _ = writeln!(std::io::stdout().lock(), "{}", output.join("\n"));
                 }
                 return Err(error.context(format!("task {id} failed; {} earlier task(s) completed; remaining tasks were not attempted", output.len())));
             }
