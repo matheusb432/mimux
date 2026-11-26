@@ -13,27 +13,17 @@ pub mod bump;
 
 #[must_use]
 pub fn run(command: Option<TagCommand>, commits: bool, state: bool) -> crate::ExitCode {
-    match command {
-        Some(TagCommand::Bump {
-            message,
-            level,
-            pattern,
-            push,
-            dry,
-            yes,
-        }) => bump::run(bump::BumpArgs {
-            message,
-            level,
-            pattern,
-            push,
-            dry,
-            yes,
-        }),
-        other => run_non_bump(other, commits, state),
+    match TagInvocation::try_from_command(command) {
+        Ok(TagInvocation::Bump(args)) => bump::run(args),
+        Ok(TagInvocation::Request(request)) => run_request(request, commits, state),
+        Err(error) => {
+            eprintln!("tag: {error}");
+            crate::ExitCode::Usage
+        }
     }
 }
 
-fn run_non_bump(command: Option<TagCommand>, commits: bool, state: bool) -> crate::ExitCode {
+fn run_request(request: TagRequest, commits: bool, state: bool) -> crate::ExitCode {
     let repo_path = match super::canonical_working_directory() {
         Ok(path) => path,
         Err(error) => return crate::failure::fail("tag", &error),
@@ -43,125 +33,131 @@ fn run_non_bump(command: Option<TagCommand>, commits: bool, state: bool) -> crat
         Err(error) => return crate::failure::fail("tag", &error),
     };
     let repository_path = repo_path.to_string_lossy().into_owned();
-    match command {
-        Some(TagCommand::Add { tag, message }) => run_add(&client, &repository_path, tag, message),
-        Some(TagCommand::Push {
-            tag: Some(tag),
-            message: Some(message),
-            label,
-        }) => run_add_and_push(&client, &repository_path, tag, message, label),
-        Some(TagCommand::Push {
-            tag: Some(tag),
-            message: None,
-            label: Some(label),
-        }) => run_label(&client, &repository_path, tag, label),
-        Some(TagCommand::Push {
-            tag: None,
-            message: None,
-            label: None,
-        }) => finish_tag_action(client.push_tags(v1::PushTagsRequest { repository_path })),
-        Some(TagCommand::Push { tag: None, .. }) => {
-            eprintln!("tag: tag push --label requires a <tag> to label");
-            crate::ExitCode::Usage
-        }
-        Some(TagCommand::Push { .. }) => {
-            eprintln!("tag: tag push requires both <tag> and <message> when creating a tag");
-            crate::ExitCode::Usage
-        }
-        Some(TagCommand::Ls) | None => finish_tag_list(
+    match request {
+        TagRequest::List => finish_tag_list(
             client.list_tags(v1::ListTagsRequest {
                 repository_path,
                 include_state: state,
             }),
             commits,
         ),
-        Some(TagCommand::Bump {
+        TagRequest::Add { tag, message } => finish_tag_action(client.add_tag(v1::AddTagRequest {
+            repository_path,
+            tag: tag.to_string(),
             message,
-            level,
-            pattern,
-            push,
-            dry,
-            yes,
-        }) => bump::run(bump::BumpArgs {
+        })),
+        TagRequest::PushAll => {
+            finish_tag_action(client.push_tags(v1::PushTagsRequest { repository_path }))
+        }
+        TagRequest::AddAndPush {
+            tag,
             message,
-            level,
-            pattern,
-            push,
-            dry,
-            yes,
-        }),
+            label,
+        } => finish_tag_action(client.add_and_push_tag(v1::AddAndPushTagRequest {
+            repository_path,
+            tag: tag.to_string(),
+            message,
+            label: label.map(|label| label.to_string()),
+        })),
+        TagRequest::Label { tag, label } => {
+            finish_tag_action(client.label_tag(v1::LabelTagRequest {
+                repository_path,
+                tag: tag.to_string(),
+                label: label.to_string(),
+            }))
+        }
     }
 }
 
-fn run_add(
-    client: &ServerClient,
-    repository_path: &str,
-    tag: String,
-    message: String,
-) -> crate::ExitCode {
-    let Some(tag) = parse_tag_name(tag) else {
-        return crate::ExitCode::Usage;
-    };
-    finish_tag_action(client.add_tag(v1::AddTagRequest {
-        repository_path: repository_path.into(),
-        tag: tag.to_string(),
-        message,
-    }))
+/// A `gtl tag` invocation whose arguments are checked before the git module is reached.
+enum TagInvocation {
+    Bump(bump::BumpArgs),
+    Request(TagRequest),
 }
 
-fn run_add_and_push(
-    client: &ServerClient,
-    repository_path: &str,
-    tag: String,
-    message: String,
-    label: Option<String>,
-) -> crate::ExitCode {
-    let Some(tag) = parse_tag_name(tag) else {
-        return crate::ExitCode::Usage;
-    };
-    let label = match label {
-        Some(label) => {
-            let Some(label) = parse_tag_name(label) else {
-                return crate::ExitCode::Usage;
-            };
-            Some(label)
-        }
-        None => None,
-    };
-    finish_tag_action(client.add_and_push_tag(v1::AddAndPushTagRequest {
-        repository_path: repository_path.into(),
-        tag: tag.to_string(),
-        message,
-        label: label.map(|label| label.to_string()),
-    }))
+enum TagRequest {
+    List,
+    Add {
+        tag: TagName,
+        message: String,
+    },
+    PushAll,
+    AddAndPush {
+        tag: TagName,
+        message: String,
+        label: Option<TagName>,
+    },
+    Label {
+        tag: TagName,
+        label: TagName,
+    },
 }
 
-fn run_label(
-    client: &ServerClient,
-    repository_path: &str,
-    tag: String,
-    label: String,
-) -> crate::ExitCode {
-    let Some(tag) = parse_tag_name(tag) else {
-        return crate::ExitCode::Usage;
-    };
-    let Some(label) = parse_tag_name(label) else {
-        return crate::ExitCode::Usage;
-    };
-    finish_tag_action(client.label_tag(v1::LabelTagRequest {
-        repository_path: repository_path.into(),
-        tag: tag.to_string(),
-        label: label.to_string(),
-    }))
+#[derive(Debug, thiserror::Error)]
+enum TagUsageError {
+    #[error("invalid tag name: {0}")]
+    InvalidName(#[from] gtl_models::git::TagNameError),
+    #[error("tag push --label requires a <tag> to label")]
+    LabelWithoutTag,
+    #[error("tag push requires both <tag> and <message> when creating a tag")]
+    MessageWithoutTag,
 }
 
-fn parse_tag_name(raw: String) -> Option<TagName> {
-    match TagName::try_new(raw) {
-        Ok(tag) => Some(tag),
-        Err(error) => {
-            eprintln!("tag: invalid tag name: {error}");
-            None
-        }
+impl TagInvocation {
+    fn try_from_command(command: Option<TagCommand>) -> Result<Self, TagUsageError> {
+        let request = match command {
+            Some(TagCommand::Ls) | None => TagRequest::List,
+            Some(TagCommand::Add { tag, message }) => TagRequest::Add {
+                tag: TagName::try_new(tag)?,
+                message,
+            },
+            Some(TagCommand::Push {
+                tag: Some(tag),
+                message: Some(message),
+                label,
+            }) => TagRequest::AddAndPush {
+                tag: TagName::try_new(tag)?,
+                message,
+                label: label.map(TagName::try_new).transpose()?,
+            },
+            Some(TagCommand::Push {
+                tag: Some(tag),
+                message: None,
+                label: Some(label),
+            }) => TagRequest::Label {
+                tag: TagName::try_new(tag)?,
+                label: TagName::try_new(label)?,
+            },
+            Some(TagCommand::Push {
+                tag: None,
+                message: None,
+                label: None,
+            }) => TagRequest::PushAll,
+            Some(TagCommand::Push {
+                tag: None,
+                label: Some(_),
+                ..
+            }) => return Err(TagUsageError::LabelWithoutTag),
+            Some(TagCommand::Push { .. }) => return Err(TagUsageError::MessageWithoutTag),
+            Some(TagCommand::Bump {
+                message,
+                level,
+                pattern,
+                push,
+                dry,
+                yes,
+            }) => {
+                return Ok(Self::Bump(bump::BumpArgs {
+                    message,
+                    level,
+                    pattern,
+                    push,
+                    dry,
+                    yes,
+                }));
+            }
+        };
+        Ok(Self::Request(request))
     }
 }
 
@@ -523,8 +519,65 @@ impl From<v1::LabelTagResponse> for TagActionResult {
 mod tests {
     use gtl_models::tags::{Tag, TagState};
 
-    use super::{ListTagsOk, TagGroup, render_list};
-    use crate::testing::{commit_id, git_object_id, tag_name};
+    use super::{ListTagsOk, TagGroup, TagInvocation, TagRequest, TagUsageError, render_list};
+    use crate::{
+        cli::TagCommand,
+        testing::{commit_id, git_object_id, tag_name},
+    };
+
+    fn push(
+        tag: Option<&str>,
+        message: Option<&str>,
+        label: Option<&str>,
+    ) -> Result<TagInvocation, TagUsageError> {
+        TagInvocation::try_from_command(Some(TagCommand::Push {
+            tag: tag.map(str::to_owned),
+            message: message.map(str::to_owned),
+            label: label.map(str::to_owned),
+        }))
+    }
+
+    #[test]
+    fn tag_push_arguments_select_one_request() {
+        assert!(matches!(
+            push(None, None, None),
+            Ok(TagInvocation::Request(TagRequest::PushAll))
+        ));
+        assert!(matches!(
+            push(Some("v1.0.0"), Some("release"), Some("stable")),
+            Ok(TagInvocation::Request(TagRequest::AddAndPush {
+                label: Some(_),
+                ..
+            }))
+        ));
+        assert!(matches!(
+            push(Some("v1.0.0"), None, Some("stable")),
+            Ok(TagInvocation::Request(TagRequest::Label { .. }))
+        ));
+    }
+
+    #[test]
+    fn incomplete_or_blank_tag_arguments_are_usage_errors_before_any_request() {
+        assert!(matches!(
+            push(None, None, Some("stable")),
+            Err(TagUsageError::LabelWithoutTag)
+        ));
+        assert!(matches!(
+            push(Some("v1.0.0"), None, None),
+            Err(TagUsageError::MessageWithoutTag)
+        ));
+        assert!(matches!(
+            push(Some("v1.0.0"), Some("release"), Some(" ")),
+            Err(TagUsageError::InvalidName(_))
+        ));
+        assert!(matches!(
+            TagInvocation::try_from_command(Some(TagCommand::Add {
+                tag: String::new(),
+                message: "release".into(),
+            })),
+            Err(TagUsageError::InvalidName(_))
+        ));
+    }
 
     fn annotated(name: &str, commit_prefix: &str, message: &str) -> Tag {
         Tag::annotated(
