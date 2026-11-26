@@ -54,6 +54,14 @@ impl SnapshotEntries {
         self.0.get(name.as_str()).map(Vec::as_slice)
     }
 
+    pub(crate) fn contains(&self, name: SnapshotEntryName) -> bool {
+        self.0.contains_key(name.as_str())
+    }
+
+    pub(crate) fn insert(&mut self, name: SnapshotEntryName, message: Vec<u8>) {
+        self.0.insert(name.as_str().to_owned(), message);
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -104,25 +112,38 @@ pub(crate) fn decode_snapshot(
     ))
 }
 
+impl FromIterator<(SnapshotEntryName, Vec<u8>)> for SnapshotEntries {
+    fn from_iter<I: IntoIterator<Item = (SnapshotEntryName, Vec<u8>)>>(entries: I) -> Self {
+        Self(
+            entries
+                .into_iter()
+                .map(|(name, message)| (name.as_str().to_owned(), message))
+                .collect(),
+        )
+    }
+}
+
 /// Encodes `entries`, dropping the largest ones until the text fits [`SNAPSHOT_TEXT_LENGTH_MAX`],
 /// so the small entries most screens need survive one large list; `None` when none fits.
 pub(crate) fn encode_snapshot(
-    mut entries: Vec<(SnapshotEntryName, Vec<u8>)>,
+    entries: &SnapshotEntries,
     wire_contract: &str,
     saved_at_unix_ms: i64,
 ) -> Option<String> {
-    entries.sort_by_key(|(_, message)| message.len());
+    let mut entries = entries
+        .0
+        .iter()
+        .map(|(name, message)| StoredEntry {
+            name: name.clone(),
+            message: message.clone(),
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|entry| entry.message.len());
     let mut stored = StoredSnapshot {
         format_version: SNAPSHOT_FORMAT_VERSION,
         wire_contract: wire_contract.to_owned(),
         saved_at_unix_ms,
-        entries: entries
-            .into_iter()
-            .map(|(name, message)| StoredEntry {
-                name: name.as_str().to_owned(),
-                message,
-            })
-            .collect(),
+        entries,
     };
     while !stored.entries.is_empty() {
         let encoded_length = stored.encoded_len();
@@ -146,7 +167,7 @@ mod tests {
     #[test]
     fn a_snapshot_round_trips_for_its_wire_contract() {
         let text = encode_snapshot(
-            vec![(PROFILES, vec![1, 2, 3]), (AGENTS, Vec::new())],
+            &SnapshotEntries::from_iter([(PROFILES, vec![1, 2, 3]), (AGENTS, Vec::new())]),
             "contract-a",
             42,
         )
@@ -163,7 +184,12 @@ mod tests {
 
     #[test]
     fn another_contract_format_or_corrupt_text_is_discarded() {
-        let text = encode_snapshot(vec![(PROFILES, vec![1])], "contract-a", 0).unwrap();
+        let text = encode_snapshot(
+            &SnapshotEntries::from_iter([(PROFILES, vec![1])]),
+            "contract-a",
+            0,
+        )
+        .unwrap();
         assert_eq!(
             decode_snapshot(&text, "contract-b"),
             Err(SnapshotDecodeError::WireContract)
@@ -197,7 +223,7 @@ mod tests {
     fn an_oversized_snapshot_drops_its_largest_entries() {
         let large = vec![7; SNAPSHOT_TEXT_LENGTH_MAX];
         let text = encode_snapshot(
-            vec![(AGENTS, large.clone()), (PROFILES, vec![1])],
+            &SnapshotEntries::from_iter([(AGENTS, large.clone()), (PROFILES, vec![1])]),
             "contract-a",
             0,
         )
@@ -207,7 +233,11 @@ mod tests {
         assert_eq!(entries.get(PROFILES), Some([1].as_slice()));
         assert_eq!(entries.get(AGENTS), None);
         assert_eq!(
-            encode_snapshot(vec![(AGENTS, large)], "contract-a", 0),
+            encode_snapshot(
+                &SnapshotEntries::from_iter([(AGENTS, large)]),
+                "contract-a",
+                0
+            ),
             None
         );
     }

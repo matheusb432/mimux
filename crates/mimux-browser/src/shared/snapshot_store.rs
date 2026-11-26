@@ -1,7 +1,8 @@
 //! Keeps what the app last showed of the workspace in browser storage, so a launch draws it before
 //! the network answers, whichever box answers then. Each owner of shown data restores its entry
 //! when it starts and follows its value; the store writes the followed values a few seconds after
-//! they change and when the page is hidden.
+//! they change and when the page is hidden, and keeps the last value of an owner that unmounted,
+//! such as a Home section while another screen shows, until that owner follows it again.
 //!
 //! The snapshot lives in local storage rather than `IndexedDB` because the first frame must read it
 //! synchronously and its bound, [`snapshot_format::SNAPSHOT_TEXT_LENGTH_MAX`], fits local storage's
@@ -41,6 +42,10 @@ struct SnapshotSource {
 
 struct SnapshotState {
     restored: SnapshotEntries,
+    /// What the next write saves of an entry no source has a current value for: the workspace
+    /// snapshot's entries at launch, then each entry as last written. A migrated snapshot starts
+    /// empty, so its per-origin entries reach the workspace snapshot only through their owners.
+    kept: SnapshotEntries,
     sources: Vec<SnapshotSource>,
     next_source_id: u64,
     changed: bool,
@@ -65,13 +70,13 @@ impl SnapshotStore {
     /// forgets every per-origin snapshot then.
     pub(crate) fn load(legacy_origins: &[(&str, GatewayMachine)]) -> Self {
         let storage = local_storage();
-        let mut legacy_machine = GatewayMachine::default();
+        let mut legacy_machine = None;
         let text = storage.as_ref().and_then(|storage| {
             let workspace = storage.get_item(SNAPSHOT_STORAGE_KEY).ok().flatten();
             let legacy = take_legacy_snapshots(storage);
             workspace.or_else(|| {
                 let (text, machine) = choose_legacy_snapshot(&legacy, legacy_origins)?;
-                legacy_machine = machine;
+                legacy_machine = Some(machine);
                 Some(text)
             })
         });
@@ -85,9 +90,15 @@ impl SnapshotStore {
             })
             .unwrap_or_default();
         let saved = !restored.is_empty();
+        let kept = if legacy_machine.is_some() {
+            SnapshotEntries::default()
+        } else {
+            restored.clone()
+        };
         Self {
             state: StoredValue::new(SendWrapper::new(Rc::new(RefCell::new(SnapshotState {
                 restored,
+                kept,
                 sources: Vec::new(),
                 next_source_id: 0,
                 changed: false,
@@ -96,7 +107,7 @@ impl SnapshotStore {
             })))),
             saved,
             stale: RwSignal::new(saved),
-            legacy_machine: StoredValue::new(legacy_machine),
+            legacy_machine: StoredValue::new(legacy_machine.unwrap_or_default()),
         }
     }
 
@@ -197,24 +208,24 @@ impl SnapshotStore {
         }
     }
 
-    /// Writes the followed values over the restored ones, when any changed since the last write.
+    /// Writes the followed values over the kept ones, when any changed since the last write.
     fn write(self) {
-        let Some(entries) = self
+        let Some(text) = self
             .with_state(|state| {
                 state.write_scheduled = false;
                 if !std::mem::replace(&mut state.changed, false) {
                     return None;
                 }
-                let entries = state
-                    .sources
-                    .iter()
-                    .filter_map(|source| {
-                        (source.encode)()
-                            .or_else(|| state.restored.get(source.name).map(<[u8]>::to_vec))
-                            .map(|message| (source.name, message))
-                    })
-                    .collect::<Vec<_>>();
-                Some(entries)
+                for source in &state.sources {
+                    keep_entry(
+                        &mut state.kept,
+                        &state.restored,
+                        source.name,
+                        (source.encode)(),
+                    );
+                }
+                let saved_at_unix_ms = js_sys::Date::now().to_i64().unwrap_or_default();
+                encode_snapshot(&state.kept, mimux_wire::WIRE_CONTRACT, saved_at_unix_ms)
             })
             .flatten()
         else {
@@ -223,10 +234,8 @@ impl SnapshotStore {
         let Some(storage) = local_storage() else {
             return;
         };
-        let saved_at_unix_ms = js_sys::Date::now().to_i64().unwrap_or_default();
-        let written = encode_snapshot(entries, mimux_wire::WIRE_CONTRACT, saved_at_unix_ms)
-            .map(|text| storage.set_item(SNAPSHOT_STORAGE_KEY, &text));
-        if let Some(Err(error)) = written {
+        let written = storage.set_item(SNAPSHOT_STORAGE_KEY, &text);
+        if let Err(error) = written {
             log_warning(
                 "saving the workspace snapshot failed",
                 SnapshotWriteError(opaque_diagnostic(&error)),
@@ -239,6 +248,23 @@ impl SnapshotStore {
 #[derive(Debug, thiserror::Error)]
 #[error("browser storage refused the snapshot")]
 struct SnapshotWriteError(#[source] anyhow::Error);
+
+/// Keeps `name`'s current value, or while its source has none, what was kept or restored of it.
+fn keep_entry(
+    kept: &mut SnapshotEntries,
+    restored: &SnapshotEntries,
+    name: SnapshotEntryName,
+    current: Option<Vec<u8>>,
+) {
+    let message = current.or_else(|| {
+        (!kept.contains(name))
+            .then(|| restored.get(name).map(<[u8]>::to_vec))
+            .flatten()
+    });
+    if let Some(message) = message {
+        kept.insert(name, message);
+    }
+}
 
 /// Removes every per-origin snapshot, returning each with the origin it was saved from.
 fn take_legacy_snapshots(storage: &web_sys::Storage) -> Vec<(String, String)> {
@@ -290,7 +316,28 @@ pub(crate) fn latest_answer<T: Clone, E>(
 mod tests {
     use mimux_models::MachineName;
 
-    use super::{GatewayMachine, choose_legacy_snapshot, latest_answer};
+    use super::{
+        GatewayMachine, SnapshotEntries, SnapshotEntryName, choose_legacy_snapshot, keep_entry,
+        latest_answer,
+    };
+
+    const BRANCHES: SnapshotEntryName = SnapshotEntryName::new("git_branches");
+
+    #[test]
+    fn a_source_with_nothing_current_keeps_its_last_value_then_the_restored_one() {
+        let restored = SnapshotEntries::from_iter([(BRANCHES, vec![1])]);
+        let mut kept = SnapshotEntries::default();
+        keep_entry(&mut kept, &restored, BRANCHES, None);
+        assert_eq!(kept.get(BRANCHES), Some([1].as_slice()));
+
+        keep_entry(&mut kept, &restored, BRANCHES, Some(vec![2]));
+        keep_entry(&mut kept, &restored, BRANCHES, None);
+        assert_eq!(kept.get(BRANCHES), Some([2].as_slice()));
+
+        let mut kept = SnapshotEntries::default();
+        keep_entry(&mut kept, &SnapshotEntries::default(), BRANCHES, None);
+        assert!(kept.is_empty());
+    }
 
     #[test]
     fn a_migrated_snapshot_comes_from_the_box_the_app_calls_then_the_page_box() {
