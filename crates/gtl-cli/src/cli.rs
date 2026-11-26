@@ -2,8 +2,6 @@ use std::{num::NonZeroU32, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use gtl_models::{
-    diffs::PinnedRange,
-    git::{GitRange, GitRevision},
     projects::{
         catalogue::{PROJECTS_MAX, ProjectId},
         scope::ProjectScopeFilter,
@@ -706,27 +704,6 @@ pub struct ManagedArgs {
     /// Serializes output as JSON
     #[arg(long)]
     pub json: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DiffTarget {
-    Unpushed {
-        pinned: Option<PinnedRange>,
-    },
-    Base(GitRevision),
-    Commit(GitRevision),
-    Range {
-        range: GitRange,
-        pinned: Option<PinnedRange>,
-    },
-    Merge {
-        base: GitRevision,
-        pinned: Option<PinnedRange>,
-    },
-    Last {
-        count: NonZeroU32,
-        pinned: Option<PinnedRange>,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

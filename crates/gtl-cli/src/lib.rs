@@ -1,9 +1,12 @@
-use gtl_models::projects::{catalogue::ProjectId, scope::ProjectScopeFilter};
-use gtl_wire::v1;
+use gtl_models::{
+    git::{GitRange, GitRevision},
+    projects::{catalogue::ProjectId, scope::ProjectScopeFilter},
+};
+use gtl_wire::{diff_target::DiffTarget, v1};
 
 use crate::{
     cli::{
-        Cli, ColorChoice, Command, DiffArgs, DiffRevisionArgs, DiffSub, DiffTarget, DiffTargetArgs,
+        Cli, ColorChoice, Command, DiffArgs, DiffRevisionArgs, DiffSub, DiffTargetArgs,
         DiffTargetParseError, ManagedArgs, ManagedReadArgs, MergeArgs, ProjectCommand,
         ProjectScopeCommand, ProjectSettingsArgs, ProjectStatusArgs, PullArgs, PushArgs,
         ServerArgs, ServerCommand, StatusArgs, Theme,
@@ -208,7 +211,7 @@ fn run_diff_tui(args: cli::DiffTuiArgs) -> ExitCode {
         }
         TerminalDiffSource::Repository {
             id: None,
-            target: DiffTarget::Unpushed { pinned: None },
+            target: DiffTarget::Unpushed,
         } if scope == ProjectScopeFilter::All => Ok(commands::diff_tui::pending_launch()),
         TerminalDiffSource::Repository { id, target } => commands::repository_path(id.as_ref())
             .map(|root| {
@@ -388,38 +391,28 @@ fn run_set_theme(theme: Theme) -> ExitCode {
 }
 
 fn diff_target(args: DiffRevisionArgs) -> Result<DiffTarget, DiffTargetParseError> {
+    let revision = |value: String| {
+        GitRevision::try_new(value).map_err(|_| DiffTargetParseError::EmptyRevision)
+    };
     if args.unpushed {
-        Ok(DiffTarget::Unpushed { pinned: None })
-    } else if let Some(base) = args.merge {
-        Ok(DiffTarget::Merge {
-            base: gtl_models::git::GitRevision::try_new(base)
-                .map_err(|_| DiffTargetParseError::EmptyRevision)?,
-            pinned: None,
-        })
-    } else {
-        match args.last {
-            Some(count) => Ok(DiffTarget::Last {
-                count,
-                pinned: None,
-            }),
-            None => match args.target {
-                None => Ok(DiffTarget::Unpushed { pinned: None }),
-                Some(value) if value.trim().is_empty() => Ok(DiffTarget::Unpushed { pinned: None }),
-                Some(rev) if rev.ends_with("^!") => Ok(DiffTarget::Commit(
-                    gtl_models::git::GitRevision::try_new(rev[..rev.len() - "^!".len()].to_owned())
-                        .map_err(|_| DiffTargetParseError::EmptyRevision)?,
-                )),
-                Some(range) if range.contains("..") => Ok(DiffTarget::Range {
-                    range: gtl_models::git::GitRange::try_new(range)
-                        .map_err(|_| DiffTargetParseError::EmptyRange)?,
-                    pinned: None,
-                }),
-                Some(rev) => Ok(DiffTarget::Base(
-                    gtl_models::git::GitRevision::try_new(rev)
-                        .map_err(|_| DiffTargetParseError::EmptyRevision)?,
-                )),
-            },
-        }
+        return Ok(DiffTarget::Unpushed);
+    }
+    if let Some(base) = args.merge {
+        return Ok(DiffTarget::Merge(revision(base)?));
+    }
+    if let Some(count) = args.last {
+        return Ok(DiffTarget::Last(count));
+    }
+    match args.target {
+        None => Ok(DiffTarget::Unpushed),
+        Some(value) if value.trim().is_empty() => Ok(DiffTarget::Unpushed),
+        Some(value) => match value.strip_suffix("^!") {
+            Some(commit) => Ok(DiffTarget::Commit(revision(commit.to_owned())?)),
+            None if value.contains("..") => Ok(DiffTarget::Range(
+                GitRange::try_new(value).map_err(|_| DiffTargetParseError::EmptyRange)?,
+            )),
+            None => Ok(DiffTarget::Base(revision(value)?)),
+        },
     }
 }
 
@@ -732,7 +725,7 @@ mod tests {
         for target in [None, Some(""), Some("   ")] {
             assert_eq!(
                 diff_target(target_args(target)).unwrap(),
-                DiffTarget::Unpushed { pinned: None }
+                DiffTarget::Unpushed
             );
         }
     }
@@ -741,14 +734,11 @@ mod tests {
     fn diff_target_distinguishes_exact_ranges_from_base_revisions() {
         assert_eq!(
             diff_target(target_args(Some("abc123..def456"))).unwrap(),
-            DiffTarget::Range {
-                range: gtl_models::git::GitRange::try_new("abc123..def456").unwrap(),
-                pinned: None,
-            }
+            DiffTarget::Range(GitRange::try_new("abc123..def456").unwrap())
         );
         assert_eq!(
             diff_target(target_args(Some("abc123"))).unwrap(),
-            DiffTarget::Base(gtl_models::git::GitRevision::try_new("abc123").unwrap())
+            DiffTarget::Base(GitRevision::try_new("abc123").unwrap())
         );
     }
 
@@ -756,7 +746,7 @@ mod tests {
     fn diff_target_treats_a_caret_bang_suffix_as_a_single_commit() {
         assert_eq!(
             diff_target(target_args(Some("abc123^!"))).unwrap(),
-            DiffTarget::Commit(gtl_models::git::GitRevision::try_new("abc123").unwrap())
+            DiffTarget::Commit(GitRevision::try_new("abc123").unwrap())
         );
     }
 

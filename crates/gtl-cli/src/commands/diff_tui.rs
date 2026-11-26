@@ -2,17 +2,16 @@ use std::path::Path;
 
 use gtl_models::diffs::DiffTextId;
 use gtl_wire::{
+    diff_target::DiffTarget,
     terminal_diff::{ReadTerminalDiff, TerminalChanges},
     v1,
     viewer::push::ViewerPushPreview,
 };
 
-use crate::cli::DiffTarget;
-
 pub(crate) fn repository_request(root: &Path, target: &DiffTarget) -> ReadTerminalDiff {
     ReadTerminalDiff::Repository {
         working_directory: root.to_path_buf(),
-        target: super::diff::wire_target(target),
+        target: target.clone(),
         changes: TerminalChanges::Comparison,
     }
 }

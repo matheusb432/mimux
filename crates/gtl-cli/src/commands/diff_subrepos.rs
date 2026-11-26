@@ -1,7 +1,11 @@
 use std::{num::NonZeroU32, path::Path};
 
 use gtl_models::projects::scope::ProjectScopeFilter;
-use gtl_wire::{proto::project_scope::encode_scope_filter, v1};
+use gtl_wire::{
+    diff_target::DiffTarget,
+    proto::{diff_target::encode_diff_target, project_scope::encode_scope_filter},
+    v1,
+};
 
 use crate::commands::diff::DiffOutcome;
 
@@ -14,9 +18,7 @@ pub fn run_scan(
     let root = std::path::absolute(root.as_ref())?
         .to_string_lossy()
         .into_owned();
-    let target = last.map_or_else(unpushed_target, |count| v1::DiffTarget {
-        selection: Some(v1::diff_target::Selection::LastCommitCount(count.get())),
-    });
+    let target = encode_diff_target(&last.map_or(DiffTarget::Unpushed, DiffTarget::Last));
     let present = v1::PresentSubrepositoryDiffsRequest {
         root: root.clone(),
         target: Some(target.clone()),
@@ -59,10 +61,4 @@ pub fn run_managed_all(
             })
         },
     )
-}
-
-fn unpushed_target() -> v1::DiffTarget {
-    v1::DiffTarget {
-        selection: Some(v1::diff_target::Selection::Unpushed(v1::Empty {})),
-    }
 }
