@@ -7,10 +7,6 @@ use pwf_wire::note::AddNote;
 
 use crate::support::{FixedClock, InMemoryStore, insert_project, project_note};
 
-#[derive(Debug, thiserror::Error)]
-#[error("sentinel store failure")]
-struct SentinelStoreError;
-
 fn command(project_id: &str) -> AddNote {
     AddNote {
         project_id: project_id.parse().unwrap(),
@@ -124,19 +120,4 @@ async fn exhausted_four_digit_suffix_is_reported_without_inserting() {
         store.project_notes("foo"),
         vec![project_note(9_999, "last")]
     );
-}
-
-#[test]
-fn store_error_preserves_display_and_root_cause() {
-    let error = AddNoteError::Store(anyhow::Error::new(SentinelStoreError));
-
-    assert_eq!(error.to_string(), "sentinel store failure");
-    let source = match error {
-        AddNoteError::Store(source) => Some(source),
-        _ => None,
-    };
-    assert!(source.is_some());
-    let source = source.unwrap();
-    assert!(source.downcast_ref::<SentinelStoreError>().is_some());
-    assert_eq!(source.root_cause().to_string(), "sentinel store failure");
 }

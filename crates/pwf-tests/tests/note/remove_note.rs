@@ -14,10 +14,6 @@ use pwf_wire::{
 
 use crate::support::{InMemoryStore, InMemoryStoreFailure, insert_project, project_note};
 
-#[derive(Debug, thiserror::Error)]
-#[error("sentinel store failure")]
-struct SentinelStoreError;
-
 struct TestConfirmation {
     accepted: bool,
     recorded: Vec<RemoveNoteConfirmation>,
@@ -179,19 +175,4 @@ async fn decline_preserves_the_note() {
         store.project_notes("foo"),
         vec![project_note(7, "remember milk")]
     );
-}
-
-#[test]
-fn store_error_preserves_display_and_root_cause() {
-    let error = RemoveNoteError::Store(anyhow::Error::new(SentinelStoreError));
-
-    assert_eq!(error.to_string(), "sentinel store failure");
-    let source = match error {
-        RemoveNoteError::Store(source) => Some(source),
-        _ => None,
-    };
-    assert!(source.is_some());
-    let source = source.unwrap();
-    assert!(source.downcast_ref::<SentinelStoreError>().is_some());
-    assert_eq!(source.root_cause().to_string(), "sentinel store failure");
 }

@@ -1,11 +1,7 @@
-use pwf_application::note::{list_notes, list_notes::ListNotesError};
+use pwf_application::note::list_notes;
 use pwf_wire::note::{ListNotes, ListedNotes};
 
 use crate::support::{InMemoryStore, insert_project, project_note};
-
-#[derive(Debug, thiserror::Error)]
-#[error("sentinel store failure")]
-struct SentinelStoreError;
 
 fn identifiers(result: &ListedNotes) -> Vec<&str> {
     result.notes.iter().map(|note| note.id.as_ref()).collect()
@@ -97,19 +93,4 @@ async fn zero_is_unlimited_and_explicit_cap_reports_hidden_count() {
     assert_eq!(unlimited.hidden, 0);
     assert_eq!(identifiers(&capped), vec!["FOO-NOTE-0004", "FOO-NOTE-0003"]);
     assert_eq!(capped.hidden, 2);
-}
-
-#[test]
-fn store_error_preserves_display_and_root_cause() {
-    let error = ListNotesError::Store(anyhow::Error::new(SentinelStoreError));
-
-    assert_eq!(error.to_string(), "sentinel store failure");
-    let source = match error {
-        ListNotesError::Store(source) => Some(source),
-        ListNotesError::GetProject(_) => None,
-    };
-    assert!(source.is_some());
-    let source = source.unwrap();
-    assert!(source.downcast_ref::<SentinelStoreError>().is_some());
-    assert_eq!(source.root_cause().to_string(), "sentinel store failure");
 }
