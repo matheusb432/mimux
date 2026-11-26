@@ -11,6 +11,23 @@ pub(crate) enum FileGrouping {
     FilesFirst,
 }
 
+impl FileGrouping {
+    pub(crate) const ALL: [Self; 2] = [Self::FoldersFirst, Self::FilesFirst];
+
+    pub(crate) fn from_storage(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|grouping| grouping.storage_value() == value)
+    }
+
+    pub(crate) const fn storage_value(self) -> &'static str {
+        match self {
+            Self::FoldersFirst => "folders",
+            Self::FilesFirst => "files",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum FileOrderBy {
     #[default]
@@ -59,15 +76,9 @@ impl FileSortOrder {
         let Some((grouping, by)) = value.split_once(':') else {
             return Self::default();
         };
-        let grouping = match grouping {
-            "folders" => FileGrouping::FoldersFirst,
-            "files" => FileGrouping::FilesFirst,
-            _ => return Self::default(),
-        };
-        let Some(by) = FileOrderBy::from_storage(by) else {
-            return Self::default();
-        };
-        Self { grouping, by }
+        FileGrouping::from_storage(grouping)
+            .zip(FileOrderBy::from_storage(by))
+            .map_or_default(|(grouping, by)| Self { grouping, by })
     }
 
     pub(crate) fn sort<T>(
@@ -114,11 +125,12 @@ impl FileSortOrder {
 
 impl fmt::Display for FileSortOrder {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let grouping = match self.grouping {
-            FileGrouping::FoldersFirst => "folders",
-            FileGrouping::FilesFirst => "files",
-        };
-        write!(formatter, "{grouping}:{}", self.by.storage_value())
+        write!(
+            formatter,
+            "{}:{}",
+            self.grouping.storage_value(),
+            self.by.storage_value()
+        )
     }
 }
 

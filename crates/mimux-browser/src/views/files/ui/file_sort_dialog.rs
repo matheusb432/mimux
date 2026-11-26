@@ -90,13 +90,10 @@ fn FileSortEditor(draft: RwSignal<FileSortOrder>) -> impl IntoView {
     let grouping_id = format!("file-sort-{editor_id}-grouping");
     let order_by_id = format!("file-sort-{editor_id}-by");
     let grouping_options = Signal::derive(move || {
-        [FileGrouping::FoldersFirst, FileGrouping::FilesFirst]
+        FileGrouping::ALL
             .map(|grouping| {
                 SelectOption::new(
-                    match grouping {
-                        FileGrouping::FoldersFirst => "folders",
-                        FileGrouping::FilesFirst => "files",
-                    },
+                    grouping.storage_value(),
                     grouping_label(i18n.get_locale(), grouping),
                     false,
                 )
@@ -131,19 +128,12 @@ fn FileSortEditor(draft: RwSignal<FileSortOrder>) -> impl IntoView {
                         t_string!(i18n, system_settings.file_sort_grouping).to_owned()
                     })
                     selected_value=Signal::derive(move || {
-                        match draft.get().grouping {
-                            FileGrouping::FoldersFirst => "folders",
-                            FileGrouping::FilesFirst => "files",
-                        }
-                            .to_owned()
+                        draft.get().grouping.storage_value().to_owned()
                     })
                     on_change=Callback::new(move |value: String| {
-                        let grouping = match value.as_str() {
-                            "folders" => FileGrouping::FoldersFirst,
-                            "files" => FileGrouping::FilesFirst,
-                            _ => return,
-                        };
-                        draft.update(|order| order.grouping = grouping);
+                        if let Some(grouping) = FileGrouping::from_storage(&value) {
+                            draft.update(|order| order.grouping = grouping);
+                        }
                     })
                 />
             </div>
