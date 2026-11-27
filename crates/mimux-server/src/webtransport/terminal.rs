@@ -70,7 +70,7 @@ async fn close_terminal_error(socket: StreamSocket, error: Error) -> anyhow::Res
         }
         Error::Terminal(
             error @ (TerminalClientError::Open(_)
-            | TerminalClientError::HostUnreachable(_)
+            | TerminalClientError::HostUnreachable { .. }
             | TerminalClientError::Creation(_)
             | TerminalClientError::AlreadyExists { .. }
             | TerminalClientError::Deletion(_)
@@ -319,17 +319,28 @@ async fn handle_remote_terminal_socket(
     .await
     {
         Ok(opened) => {
-            if let Some(observation) = opened.observation {
-                state.remote_hosts.record_observation(observation);
+            match opened.observation {
+                Some(observation) => state.remote_hosts.record_observation(observation),
+                None => state.remote_hosts.record_answer(&host),
             }
             Ok(opened.session)
         }
-        Err(OpenRemoteTerminalError::Terminal(TerminalClientError::HostUnreachable(error))) => {
+        Err(OpenRemoteTerminalError::Terminal(TerminalClientError::HostUnreachable {
+            failure,
+            error,
+        })) => {
             tracing::warn!(session = %label, error = format!("{error:#}"), "remote terminal host is not answering");
-            Err(state.remote_hosts.record_unreachable(&host, &error).map_or(
-                OpenRemoteTerminalError::Terminal(TerminalClientError::HostUnreachable(error)),
-                OpenRemoteTerminalError::HostUnavailable,
-            ))
+            Err(state
+                .remote_hosts
+                .record_unreachable(&host, failure, &error)
+                .await
+                .map_or(
+                    OpenRemoteTerminalError::Terminal(TerminalClientError::HostUnreachable {
+                        failure,
+                        error,
+                    }),
+                    OpenRemoteTerminalError::HostUnavailable,
+                ))
         }
         Err(error) => Err(error),
     };
@@ -384,8 +395,9 @@ async fn refuse_remote_terminal(
                 reason = unavailable.reason(),
                 "refusing a terminal on a host that is not answering"
             );
-            // A host that answers again is listed as running within the requested spacing.
-            state.remote_hosts.request_listing();
+            // Tried even while Tailscale holds it as gone, so a host that answers again is listed
+            // as running within the requested spacing.
+            state.remote_hosts.request_attempt();
             reject(socket, TerminalRejection::HostUnavailable(unavailable)).await
         }
         error @ OpenRemoteTerminalError::UnknownHost(_) => {

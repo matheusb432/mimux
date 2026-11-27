@@ -48,6 +48,17 @@ pub(crate) async fn arrived(holders: &mut watch::Receiver<usize>) {
     }
 }
 
+/// Waits until whether anyone wants the observation `holders` counts for differs from `wanted`.
+pub(crate) async fn turned(holders: &mut watch::Receiver<usize>, wanted: bool) {
+    if holders
+        .wait_for(|count| (*count > 0) != wanted)
+        .await
+        .is_err()
+    {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Resolves once nobody has wanted the observation `holders` counts for during `linger`.
 pub(crate) async fn gone_for(holders: &mut watch::Receiver<usize>, linger: Duration) {
     loop {

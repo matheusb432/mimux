@@ -18,7 +18,7 @@ use mimux_infra::ssh::{
     SshTerminalRelayInput, SshTerminalRelayOutput,
 };
 use mimux_models::{
-    HostSession, RemoteHost, SessionName,
+    HostSession, RemoteHost, RemoteHostFailureKind, SessionName,
     terminal::{
         AttachedTerminal, TerminalView, TerminalVisibility, dimensions::TerminalDimensions,
     },
@@ -80,16 +80,23 @@ enum RelayedOutput {
     Ended,
 }
 
-/// Why a relay did not open: the host never answered, or it answered and could not open it.
+/// Why a relay did not open: the host never answered, as `failure` says, or it answered and
+/// could not open it.
 enum RelayOpenFailure {
-    HostUnreachable(String),
+    HostUnreachable {
+        failure: RemoteHostFailureKind,
+        reason: String,
+    },
     Failed(String),
 }
 
 impl RelayOpenFailure {
     fn explained(self, detail: &impl std::fmt::Display) -> Self {
         match self {
-            Self::HostUnreachable(reason) => Self::HostUnreachable(format!("{reason} ({detail})")),
+            Self::HostUnreachable { failure, reason } => Self::HostUnreachable {
+                failure,
+                reason: format!("{reason} ({detail})"),
+            },
             Self::Failed(reason) => Self::Failed(format!("{reason} ({detail})")),
         }
     }
@@ -98,7 +105,10 @@ impl RelayOpenFailure {
 impl From<SshTerminalRelayEnd> for RelayOpenFailure {
     fn from(end: SshTerminalRelayEnd) -> Self {
         match end.kind() {
-            SshTerminalRelayEndKind::HostUnreachable => Self::HostUnreachable(end.into_reason()),
+            SshTerminalRelayEndKind::HostUnreachable => Self::HostUnreachable {
+                failure: end.failure(),
+                reason: end.into_reason(),
+            },
             SshTerminalRelayEndKind::HostEnded | SshTerminalRelayEndKind::Closed => {
                 Self::Failed(end.into_reason())
             }
@@ -132,16 +142,21 @@ fn open(
     let (attached, attached_updates) = watch::channel(AttachedTerminal::Session);
     let failed = |process: SshTerminalRelay, failure: RelayOpenFailure| {
         process.shutdown();
-        let (reason, error): (_, fn(anyhow::Error) -> TerminalClientError) = match failure {
-            RelayOpenFailure::HostUnreachable(reason) => {
-                (reason, TerminalClientError::HostUnreachable)
+        let attempt = format!("opening {session} on {host}");
+        let error = match failure {
+            RelayOpenFailure::HostUnreachable { failure, reason } => {
+                tracing::debug!(%host, %session, %reason, "terminal relay did not open");
+                TerminalClientError::HostUnreachable {
+                    failure,
+                    error: anyhow::anyhow!(reason).context(attempt),
+                }
             }
-            RelayOpenFailure::Failed(reason) => (reason, TerminalClientError::Open),
+            RelayOpenFailure::Failed(reason) => {
+                tracing::debug!(%host, %session, %reason, "terminal relay did not open");
+                TerminalClientError::Open(anyhow::anyhow!(reason).context(attempt))
+            }
         };
-        tracing::debug!(%host, %session, %reason, "terminal relay did not open");
-        Err(error(
-            anyhow::anyhow!(reason).context(format!("opening {session} on {host}")),
-        ))
+        Err(error)
     };
     if let Err(error) = std::thread::Builder::new()
         .name(format!("relay-{host}"))
@@ -161,10 +176,15 @@ fn open(
         Ok(Err(rejection)) => {
             return failed(process, RelayOpenFailure::Failed(describe(&rejection)));
         }
+        // `ssh` gives up connecting well within the wait, so a relay still silent then reached the
+        // host, whose Mimux sent nothing.
         Err(mpsc::RecvTimeoutError::Timeout) => {
             return failed(
                 process,
-                RelayOpenFailure::HostUnreachable(format!("no answer within {HELLO_WAIT_MAX:?}")),
+                RelayOpenFailure::HostUnreachable {
+                    failure: RemoteHostFailureKind::MimuxSilent,
+                    reason: format!("its Mimux sent no answer within {HELLO_WAIT_MAX:?}"),
+                },
             );
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {

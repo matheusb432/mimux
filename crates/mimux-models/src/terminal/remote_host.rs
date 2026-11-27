@@ -9,7 +9,10 @@ use super::{SessionCompanion, SessionName};
 
 mod unavailability;
 
-pub use unavailability::RemoteHostUnavailable;
+pub use unavailability::{
+    RemoteHostFailureKind, RemoteHostLanProbe, RemoteHostSignals, RemoteHostTailnet,
+    RemoteHostTailnetPeer, RemoteHostUnavailable, RemoteHostUnavailableCause,
+};
 
 /// A multiplexer session together with the host that runs it; no host means this machine.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -177,6 +180,7 @@ pub enum RemoteHostListing {
     Running(Vec<SessionName>),
     Unreachable {
         reason: String,
+        cause: RemoteHostUnavailableCause,
         last_known_sessions: Vec<SessionName>,
     },
 }
@@ -223,33 +227,47 @@ impl RemoteHostTime {
     }
 }
 
-/// Successful contact and the first failure of the current outage, independently of capability.
+/// The last answer, the first failure of the current outage, and the best estimate of when that
+/// outage began, independently of capability.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RemoteHostConnection {
-    last_seen: Option<RemoteHostTime>,
+    last_answered: Option<RemoteHostTime>,
     disconnected_since: Option<RemoteHostTime>,
+    unavailable_since: Option<RemoteHostTime>,
 }
 
 impl RemoteHostConnection {
+    /// Checks that a disconnect follows an answer, and that an outage's start lies between the
+    /// last answer and the first failure; a host never reached may carry a start on its own.
     pub fn try_new(
-        last_seen: Option<RemoteHostTime>,
+        last_answered: Option<RemoteHostTime>,
         disconnected_since: Option<RemoteHostTime>,
+        unavailable_since: Option<RemoteHostTime>,
     ) -> Result<Self, RemoteHostConnectionError> {
         if let Some(disconnected_since) = disconnected_since {
-            let last_seen = last_seen.ok_or(RemoteHostConnectionError::NeverSeen)?;
-            if disconnected_since < last_seen {
+            let last_answered = last_answered.ok_or(RemoteHostConnectionError::NeverSeen)?;
+            if disconnected_since < last_answered {
                 return Err(RemoteHostConnectionError::DisconnectedBeforeLastSeen);
             }
         }
+        if let (Some(unavailable_since), Some(last_answered)) = (unavailable_since, last_answered) {
+            let disconnected_since =
+                disconnected_since.ok_or(RemoteHostConnectionError::UnavailableWhileAnswering)?;
+            if unavailable_since < last_answered || disconnected_since < unavailable_since {
+                return Err(RemoteHostConnectionError::UnavailableOutsideOutage);
+            }
+        }
         Ok(Self {
-            last_seen,
+            last_answered,
             disconnected_since,
+            unavailable_since,
         })
     }
 
+    /// When this server last had an answer from the host, whether or not a client watched it.
     #[must_use]
-    pub const fn last_seen(self) -> Option<RemoteHostTime> {
-        self.last_seen
+    pub const fn last_answered(self) -> Option<RemoteHostTime> {
+        self.last_answered
     }
 
     #[must_use]
@@ -257,24 +275,48 @@ impl RemoteHostConnection {
         self.disconnected_since
     }
 
+    /// The best estimate of when the current outage began.
+    #[must_use]
+    pub const fn unavailable_since(self) -> Option<RemoteHostTime> {
+        self.unavailable_since
+    }
+
     pub fn observe_success(&mut self, now: RemoteHostTime) {
-        self.last_seen = Some(self.observation_time(now));
+        self.last_answered = Some(self.observation_time(now));
         self.disconnected_since = None;
+        self.unavailable_since = None;
     }
 
     pub fn observe_failure(&mut self, now: RemoteHostTime) {
-        if self.last_seen.is_some() && self.disconnected_since.is_none() {
+        if self.last_answered.is_some() && self.disconnected_since.is_none() {
             self.disconnected_since = Some(self.observation_time(now));
         }
     }
 
+    /// Dates the current outage from the last answer and `gone_since`, when another signal saw
+    /// the host go, as Tailscale does: the later of the two, kept between the last answer and the
+    /// first failure. Without either, the outage keeps no start.
+    pub fn observe_unavailable_since(&mut self, gone_since: Option<RemoteHostTime>) {
+        if self.last_answered.is_some() && self.disconnected_since.is_none() {
+            self.unavailable_since = None;
+            return;
+        }
+        let estimate = self.last_answered.into_iter().chain(gone_since).max();
+        self.unavailable_since = match (estimate, self.disconnected_since) {
+            (Some(estimate), Some(disconnected_since)) => Some(estimate.min(disconnected_since)),
+            (estimate, _) => estimate,
+        };
+    }
+
     /// Whether clients learn something from this connection that `previous` did not tell them:
-    /// the first contact, or an outage starting or ending. A later `last_seen` alone tells them
-    /// nothing, since they show it only for hosts that are not answering, whose `last_seen` stays.
+    /// the first contact, an outage starting or ending, or a new estimate of its start. A later
+    /// `last_answered` alone tells them nothing, since they show it only for hosts that are not
+    /// answering, whose `last_answered` stays.
     #[must_use]
     pub fn differs_visibly_from(self, previous: Self) -> bool {
         self.disconnected_since != previous.disconnected_since
-            || self.last_seen.is_some() != previous.last_seen.is_some()
+            || self.unavailable_since != previous.unavailable_since
+            || self.last_answered.is_some() != previous.last_answered.is_some()
     }
 
     /// Keeps a previously reachable host visible briefly; retries do not extend this period.
@@ -287,7 +329,7 @@ impl RemoteHostConnection {
     }
 
     fn observation_time(self, now: RemoteHostTime) -> RemoteHostTime {
-        self.last_seen
+        self.last_answered
             .into_iter()
             .chain(self.disconnected_since)
             .fold(now, RemoteHostTime::max)
@@ -300,6 +342,10 @@ pub enum RemoteHostConnectionError {
     NeverSeen,
     #[error("a remote host cannot disconnect before its last successful contact")]
     DisconnectedBeforeLastSeen,
+    #[error("a remote host that answers has no outage to date")]
+    UnavailableWhileAnswering,
+    #[error("a remote host's outage starts between its last answer and its first failure")]
+    UnavailableOutsideOutage,
 }
 
 /// A configured host with its latest listing.
@@ -333,7 +379,7 @@ mod tests {
         let mut connection = RemoteHostConnection::default();
         connection.observe_failure(time(1_000));
         connection.observe_failure(time(2_000));
-        assert_eq!(connection.last_seen(), None);
+        assert_eq!(connection.last_answered(), None);
         assert_eq!(connection.disconnected_since(), None);
         assert!(!connection.disconnected_recently(time(2_000)));
     }
@@ -344,13 +390,13 @@ mod tests {
         connection.observe_success(time(1_000));
         connection.observe_failure(time(2_000));
         connection.observe_failure(time(9_000));
-        assert_eq!(connection.last_seen(), Some(time(1_000)));
+        assert_eq!(connection.last_answered(), Some(time(1_000)));
         assert_eq!(connection.disconnected_since(), Some(time(2_000)));
         assert!(connection.disconnected_recently(time(9_999)));
         assert!(!connection.disconnected_recently(time(10_000)));
 
         connection.observe_success(time(11_000));
-        assert_eq!(connection.last_seen(), Some(time(11_000)));
+        assert_eq!(connection.last_answered(), Some(time(11_000)));
         assert_eq!(connection.disconnected_since(), None);
         assert!(!connection.disconnected_recently(time(11_000)));
         connection.observe_failure(time(12_000));
@@ -385,25 +431,84 @@ mod tests {
         assert_eq!(connection.disconnected_since(), Some(time(1_000)));
         assert!(connection.disconnected_recently(time(0)));
         connection.observe_success(time(250));
-        assert_eq!(connection.last_seen(), Some(time(1_000)));
+        assert_eq!(connection.last_answered(), Some(time(1_000)));
         assert_eq!(connection.disconnected_since(), None);
 
         let connection =
-            RemoteHostConnection::try_new(Some(time(i64::MIN)), Some(time(i64::MIN))).unwrap();
+            RemoteHostConnection::try_new(Some(time(i64::MIN)), Some(time(i64::MIN)), None)
+                .unwrap();
         assert!(!connection.disconnected_recently(time(i64::MAX)));
     }
 
     #[test]
     fn connection_construction_rejects_impossible_outages() {
         assert_eq!(
-            RemoteHostConnection::try_new(None, Some(time(10))),
+            RemoteHostConnection::try_new(None, Some(time(10)), None),
             Err(RemoteHostConnectionError::NeverSeen)
         );
         assert_eq!(
-            RemoteHostConnection::try_new(Some(time(10)), Some(time(9))),
+            RemoteHostConnection::try_new(Some(time(10)), Some(time(9)), None),
             Err(RemoteHostConnectionError::DisconnectedBeforeLastSeen)
         );
-        assert!(RemoteHostConnection::try_new(Some(time(10)), Some(time(10))).is_ok());
+        assert!(RemoteHostConnection::try_new(Some(time(10)), Some(time(10)), None).is_ok());
+        assert_eq!(
+            RemoteHostConnection::try_new(Some(time(10)), None, Some(time(10))),
+            Err(RemoteHostConnectionError::UnavailableWhileAnswering)
+        );
+        for since in [9, 21] {
+            assert_eq!(
+                RemoteHostConnection::try_new(Some(time(10)), Some(time(20)), Some(time(since))),
+                Err(RemoteHostConnectionError::UnavailableOutsideOutage),
+                "{since}"
+            );
+        }
+        assert!(
+            RemoteHostConnection::try_new(Some(time(10)), Some(time(20)), Some(time(15))).is_ok()
+        );
+        assert!(
+            RemoteHostConnection::try_new(None, None, Some(time(5))).is_ok(),
+            "Tailscale dates the outage of a host this server never reached"
+        );
+    }
+
+    #[test]
+    fn an_outage_starts_at_the_later_of_the_last_answer_and_the_host_going_away_seen_elsewhere() {
+        let mut connection = RemoteHostConnection::default();
+        connection.observe_failure(time(500));
+        connection.observe_unavailable_since(None);
+        assert_eq!(connection.unavailable_since(), None);
+        connection.observe_unavailable_since(Some(time(400)));
+        assert_eq!(
+            connection.unavailable_since(),
+            Some(time(400)),
+            "Tailscale dates a host this server never reached"
+        );
+
+        connection.observe_success(time(1_000));
+        assert_eq!(connection.unavailable_since(), None);
+        connection.observe_unavailable_since(Some(time(1_100)));
+        assert_eq!(
+            connection.unavailable_since(),
+            None,
+            "a host that answers has no outage"
+        );
+        connection.observe_failure(time(2_000));
+        let disconnected = connection;
+        connection.observe_unavailable_since(None);
+        assert_eq!(connection.unavailable_since(), Some(time(1_000)));
+        assert!(connection.differs_visibly_from(disconnected));
+        connection.observe_unavailable_since(Some(time(900)));
+        assert_eq!(connection.unavailable_since(), Some(time(1_000)));
+        connection.observe_unavailable_since(Some(time(1_500)));
+        assert_eq!(connection.unavailable_since(), Some(time(1_500)));
+        connection.observe_unavailable_since(Some(time(9_000)));
+        assert_eq!(
+            connection.unavailable_since(),
+            Some(time(2_000)),
+            "an outage starts no later than its first failure"
+        );
+        connection.observe_success(time(3_000));
+        assert_eq!(connection.unavailable_since(), None);
     }
 
     #[test]

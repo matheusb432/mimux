@@ -44,24 +44,39 @@ fn scan_count(fixture: &RemoteFixture) -> usize {
         .count()
 }
 
+async fn wait_for_scan_count(fixture: &RemoteFixture, count: usize) {
+    let counted = tokio::time::timeout(Duration::from_secs(5), async {
+        while scan_count(fixture) < count {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        counted.is_ok(),
+        "the host was listed {} times, not {count}",
+        scan_count(fixture)
+    );
+}
+
 #[tokio::test]
-async fn hosts_are_listed_only_while_a_client_follows_them_or_asks() {
+async fn hosts_are_listed_once_a_minute_until_a_client_follows_them_or_asks() {
     let fixture = remote_fixture(&["alpha"]).await;
+    wait_for_scan_count(&fixture, 1).await;
+    assert!(fixture.listed_sessions().await.is_some());
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(scan_count(&fixture), 0, "nobody follows the host");
+    assert_eq!(
+        scan_count(&fixture),
+        1,
+        "a host nobody follows is listed as the server starts, then once a minute"
+    );
 
     TerminalSessionServiceClient::new(fixture.channel.clone())
         .refresh_remote_hosts(pb::RefreshRemoteHostsRequest {})
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while fixture.listed_sessions().await.is_none() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(scan_count(&fixture), 1, "a request lists the host once");
+    wait_for_scan_count(&fixture, 2).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(scan_count(&fixture), 2, "a request lists the host once");
 
     let mut hosts = support::open_stream(
         fixture.server.port(),
@@ -79,7 +94,7 @@ async fn hosts_are_listed_only_while_a_client_follows_them_or_asks() {
         )
     })
     .await;
-    assert_eq!(scan_count(&fixture), 2, "a follower lists the host at once");
+    assert_eq!(scan_count(&fixture), 3, "a follower lists the host at once");
 }
 
 #[tokio::test]

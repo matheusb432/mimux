@@ -527,6 +527,7 @@ mod tests {
             host(
                 "lab",
                 RemoteHostListing::Unreachable {
+                    cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                     reason: "cannot reach lab".to_owned(),
                     last_known_sessions: Vec::new(),
                 },

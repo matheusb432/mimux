@@ -149,6 +149,7 @@ mod tests {
             (vec![listing(RemoteHostListing::Pending)], true),
             (
                 vec![listing(RemoteHostListing::Unreachable {
+                    cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                     reason: "refused".to_owned(),
                     last_known_sessions: Vec::new(),
                 })],

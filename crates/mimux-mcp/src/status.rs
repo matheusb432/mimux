@@ -273,6 +273,7 @@ mod tests {
                     host(
                         "nas",
                         RemoteHostListing::Unreachable {
+                            cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                             reason: "ssh: connect to host nas\nport 22: refused".to_owned(),
                             last_known_sessions: Vec::new(),
                         },
@@ -293,7 +294,7 @@ mod tests {
         assert_eq!(
             render(&report),
             "server: reachable\nversion: 0.1.0\nport: 7681\nmultiplexer: tmux\n\
-             host: gus online\nhost: nas offline: ssh: connect to host nas port 22: refused\n\
+             host: gus online\nhost: nas not answering: ssh: connect to host nas port 22: refused\n\
              host: lab pending\nlog: /state/mimux/logs/mimux-server.jsonl\ngui: running\n\
              caller: claude-code in session mux, pane %3\n"
         );

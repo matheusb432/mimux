@@ -27,7 +27,7 @@ fn searching_a_dormant_host_exposes_status_retry_and_explicit_diagnostics() {
     let row = fixture.view().selected_row().unwrap().clone();
     assert_eq!(row.key, RowKey::Host(host("rig")));
     assert_eq!(row.verb, "Retry");
-    assert_eq!(row.detail.text, "Offline · Last seen: never");
+    assert_eq!(row.detail.text, "Not answering · Never reached");
     assert!(!row.detail.text.contains("connection refused"));
     fixture.command(PaletteCommand::ToggleHostDiagnostics);
     assert!(

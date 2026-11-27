@@ -1,9 +1,204 @@
 //! Why a configured host refuses attachments and session creation while this server holds it as
-//! unavailable.
+//! unavailable, and the signals that tell why it does not answer.
 
 use super::{
     RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions, RemoteHostTime,
 };
+
+/// What the serving box can tell about why a configured host does not answer.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum RemoteHostUnavailableCause {
+    /// No signal says why; also what a server that does not classify reports.
+    #[default]
+    NotAnswering,
+    /// The machine itself is gone from the network: asleep, off, or without power.
+    AsleepOrOff,
+    /// The `ssh` login ran on the machine, but its Mimux is missing, stopped, outdated, or silent.
+    MimuxNotAnswering,
+    /// The machine may be up, but the network between it and this box does not carry `ssh`.
+    NetworkUnreachable,
+}
+
+/// How the latest attempt at a host failed, as `ssh` or the host's Mimux reported it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum RemoteHostFailureKind {
+    /// `ssh` gave up connecting.
+    ConnectTimedOut,
+    NoRoute,
+    /// Something at the host's address refused the connection: no `sshd` listens there, or
+    /// another machine holds the address.
+    ConnectionRefused,
+    /// The login did not run: the `sshd` at the host's address rejected this box's key, or this
+    /// box rejected a host key that may be another machine's.
+    AuthenticationFailed,
+    /// The host's name did not resolve.
+    ResolveFailed,
+    /// An established connection closed or broke.
+    ConnectionLost,
+    /// The host's login shell has no `mimux`.
+    MimuxMissing,
+    /// The host's `mimux` ran, but its server does not.
+    MimuxServerStopped,
+    /// The host's `mimux` does not know the command, so it predates this one.
+    MimuxOutdated,
+    /// `ssh` reached the host, but its Mimux sent nothing within the wait for its first answer.
+    MimuxSilent,
+    /// The attempt outlasted this server's own bound on it.
+    DurationExceeded,
+    Other,
+}
+
+/// What an attempt showed when nothing proved who answered at the host's address.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum NoAnswer {
+    /// No attempt was made, as while Tailscale holds the machine as gone.
+    Skipped,
+    /// Connecting timed out or found no route.
+    ConnectSilent,
+    /// A connection broke, or the attempt outlasted its bound.
+    LaterSilent,
+    NameUnresolved,
+    Unexplained,
+}
+
+impl RemoteHostFailureKind {
+    /// The cause the failure names by itself, as when the login reached the host's Mimux, or what
+    /// it showed otherwise.
+    const fn reading(self) -> Result<NoAnswer, RemoteHostUnavailableCause> {
+        match self {
+            Self::MimuxMissing
+            | Self::MimuxServerStopped
+            | Self::MimuxOutdated
+            | Self::MimuxSilent => Err(RemoteHostUnavailableCause::MimuxNotAnswering),
+            // Something answered at the address, which proves neither that the machine is the
+            // host's nor that its Mimux is at fault.
+            Self::ConnectionRefused | Self::AuthenticationFailed => {
+                Err(RemoteHostUnavailableCause::NotAnswering)
+            }
+            Self::ConnectTimedOut | Self::NoRoute => Ok(NoAnswer::ConnectSilent),
+            Self::ConnectionLost | Self::DurationExceeded => Ok(NoAnswer::LaterSilent),
+            Self::ResolveFailed => Ok(NoAnswer::NameUnresolved),
+            Self::Other => Ok(NoAnswer::Unexplained),
+        }
+    }
+
+    /// Whether the failure is the silence a machine that left the network leaves, which a local
+    /// network probe can tell apart from network trouble.
+    #[must_use]
+    pub const fn silent(self) -> bool {
+        matches!(
+            self.reading(),
+            Ok(NoAnswer::ConnectSilent | NoAnswer::LaterSilent)
+        )
+    }
+}
+
+/// What this box's Tailscale says about a host's machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RemoteHostTailnetPeer {
+    Online,
+    /// The coordination server lost the machine; `last_seen` is when it last saw it, as Tailscale
+    /// reports it.
+    Offline {
+        last_seen: Option<RemoteHostTime>,
+    },
+}
+
+/// What this box's Tailscale can tell about a host.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RemoteHostTailnet {
+    /// Tailscale could not be read, or the host's `ssh` name is no tailnet machine.
+    #[default]
+    Unknown,
+    /// This box is off the tailnet, which the host is on.
+    ThisBoxOffline,
+    Peer(RemoteHostTailnetPeer),
+}
+
+impl RemoteHostTailnet {
+    /// Whether Tailscale holds the host's machine as gone, so an `ssh` attempt would only time out.
+    #[must_use]
+    pub const fn peer_offline(self) -> bool {
+        matches!(self, Self::Peer(RemoteHostTailnetPeer::Offline { .. }))
+    }
+
+    /// When Tailscale last saw the host's machine, while it holds it as gone.
+    #[must_use]
+    pub const fn offline_since(self) -> Option<RemoteHostTime> {
+        match self {
+            Self::Peer(RemoteHostTailnetPeer::Offline { last_seen }) => last_seen,
+            Self::Unknown | Self::ThisBoxOffline | Self::Peer(RemoteHostTailnetPeer::Online) => {
+                None
+            }
+        }
+    }
+}
+
+/// Whether the host's machine answered a direct connection on the local network.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RemoteHostLanProbe {
+    /// It accepted or refused the connection, so it is up.
+    Answered,
+    /// Nothing came back within the probe's wait.
+    Silent,
+}
+
+/// What the serving box observed of a host that did not answer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RemoteHostSignals {
+    /// How the latest attempt failed, or `None` when none was made, as while Tailscale holds the
+    /// machine as gone.
+    pub failure: Option<RemoteHostFailureKind>,
+    pub tailnet: RemoteHostTailnet,
+    /// `None` without a known local address for the host, or a probe within its spacing. The
+    /// address is the one Tailscale reports for the machine, so a probe counts only while
+    /// Tailscale reports the machine.
+    pub lan: Option<RemoteHostLanProbe>,
+}
+
+impl RemoteHostUnavailableCause {
+    /// Decides why a host does not answer from what the serving box observed, giving each cause
+    /// only when a signal points at it.
+    #[must_use]
+    pub const fn classify(signals: RemoteHostSignals) -> Self {
+        let RemoteHostSignals {
+            failure,
+            tailnet,
+            lan,
+        } = signals;
+        let no_answer = match failure {
+            Some(failure) => match failure.reading() {
+                Ok(no_answer) => no_answer,
+                Err(cause) => return cause,
+            },
+            None => NoAnswer::Skipped,
+        };
+        match tailnet {
+            RemoteHostTailnet::ThisBoxOffline => Self::NetworkUnreachable,
+            RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Offline { .. }) => match lan {
+                Some(RemoteHostLanProbe::Answered) => Self::NetworkUnreachable,
+                Some(RemoteHostLanProbe::Silent) | None => Self::AsleepOrOff,
+            },
+            RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Online) => match (no_answer, lan) {
+                (
+                    NoAnswer::Skipped | NoAnswer::ConnectSilent | NoAnswer::LaterSilent,
+                    Some(RemoteHostLanProbe::Silent),
+                ) => Self::AsleepOrOff,
+                (NoAnswer::ConnectSilent | NoAnswer::NameUnresolved, _) => Self::NetworkUnreachable,
+                (NoAnswer::Skipped | NoAnswer::LaterSilent | NoAnswer::Unexplained, _) => {
+                    Self::NotAnswering
+                }
+            },
+            RemoteHostTailnet::Unknown => match no_answer {
+                NoAnswer::NameUnresolved => Self::NetworkUnreachable,
+                NoAnswer::Skipped
+                | NoAnswer::ConnectSilent
+                | NoAnswer::LaterSilent
+                | NoAnswer::Unexplained => Self::NotAnswering,
+            },
+        }
+    }
+}
 
 /// A configured host this server holds as unavailable: attaching or creating sessions there is
 /// refused with this value instead of waiting out a connection attempt.
@@ -11,16 +206,24 @@ use super::{
 pub struct RemoteHostUnavailable {
     host: RemoteHost,
     reason: String,
+    cause: RemoteHostUnavailableCause,
     connection: RemoteHostConnection,
 }
 
 impl RemoteHostUnavailable {
-    /// The host with the diagnostic its latest attempt gave and its contact history.
+    /// The host with the diagnostic its latest attempt gave, why it does not answer, and its
+    /// contact history.
     #[must_use]
-    pub const fn new(host: RemoteHost, reason: String, connection: RemoteHostConnection) -> Self {
+    pub const fn new(
+        host: RemoteHost,
+        reason: String,
+        cause: RemoteHostUnavailableCause,
+        connection: RemoteHostConnection,
+    ) -> Self {
         Self {
             host,
             reason,
+            cause,
             connection,
         }
     }
@@ -37,6 +240,11 @@ impl RemoteHostUnavailable {
     }
 
     #[must_use]
+    pub const fn cause(&self) -> RemoteHostUnavailableCause {
+        self.cause
+    }
+
+    #[must_use]
     pub const fn connection(&self) -> RemoteHostConnection {
         self.connection
     }
@@ -44,7 +252,13 @@ impl RemoteHostUnavailable {
     /// When this server last reached the host, or `None` when it never has.
     #[must_use]
     pub const fn last_reached(&self) -> Option<RemoteHostTime> {
-        self.connection.last_seen()
+        self.connection.last_answered()
+    }
+
+    /// The best estimate of when the host stopped answering, or `None` without one.
+    #[must_use]
+    pub const fn since(&self) -> Option<RemoteHostTime> {
+        self.connection.unavailable_since()
     }
 }
 
@@ -54,11 +268,14 @@ impl RemoteHostSessions {
     #[must_use]
     pub fn unavailable(&self) -> Option<RemoteHostUnavailable> {
         match &self.listing {
-            RemoteHostListing::Unreachable { reason, .. } => Some(RemoteHostUnavailable::new(
-                self.host.clone(),
-                reason.clone(),
-                self.connection,
-            )),
+            RemoteHostListing::Unreachable { reason, cause, .. } => {
+                Some(RemoteHostUnavailable::new(
+                    self.host.clone(),
+                    reason.clone(),
+                    *cause,
+                    self.connection,
+                ))
+            }
             RemoteHostListing::Pending | RemoteHostListing::Running(_) => None,
         }
     }
@@ -81,9 +298,10 @@ mod tests {
     }
 
     #[test]
-    fn only_an_unreachable_host_refuses_with_its_name_reason_and_last_contact() {
+    fn only_an_unreachable_host_refuses_with_its_name_reason_cause_and_last_contact() {
         let unreachable = sessions(RemoteHostListing::Unreachable {
             reason: "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+            cause: RemoteHostUnavailableCause::AsleepOrOff,
             last_known_sessions: vec![SessionName::try_new("alpha".to_owned()).unwrap()],
         });
         let refusal = unreachable.unavailable().unwrap();
@@ -92,6 +310,7 @@ mod tests {
             refusal.reason(),
             "ssh: connect to host notebook port 22: Connection timed out"
         );
+        assert_eq!(refusal.cause(), RemoteHostUnavailableCause::AsleepOrOff);
         assert_eq!(refusal.connection(), unreachable.connection);
         assert_eq!(
             refusal.last_reached(),
@@ -103,5 +322,139 @@ mod tests {
             sessions(RemoteHostListing::Running(Vec::new())).unavailable(),
             None
         );
+    }
+
+    fn classified(
+        cases: impl IntoIterator<
+            Item = (
+                Option<RemoteHostFailureKind>,
+                RemoteHostTailnet,
+                Option<RemoteHostLanProbe>,
+                RemoteHostUnavailableCause,
+            ),
+        >,
+    ) {
+        for (failure, tailnet, lan, expected) in cases {
+            let signals = RemoteHostSignals {
+                failure,
+                tailnet,
+                lan,
+            };
+            assert_eq!(
+                RemoteHostUnavailableCause::classify(signals),
+                expected,
+                "{signals:?}"
+            );
+        }
+    }
+
+    const ONLINE: RemoteHostTailnet = RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Online);
+    const OFFLINE: RemoteHostTailnet =
+        RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Offline { last_seen: None });
+    const UNKNOWN: RemoteHostTailnet = RemoteHostTailnet::Unknown;
+    const THIS_BOX_OFFLINE: RemoteHostTailnet = RemoteHostTailnet::ThisBoxOffline;
+
+    #[test]
+    fn tailscale_names_the_cause_it_points_at_unless_the_host_proved_otherwise() {
+        use RemoteHostFailureKind::{ConnectTimedOut, MimuxServerStopped, ResolveFailed};
+        use RemoteHostLanProbe::{Answered, Silent};
+        use RemoteHostUnavailableCause::{AsleepOrOff, MimuxNotAnswering, NetworkUnreachable};
+
+        classified([
+            (
+                Some(ConnectTimedOut),
+                THIS_BOX_OFFLINE,
+                None,
+                NetworkUnreachable,
+            ),
+            (None, THIS_BOX_OFFLINE, None, NetworkUnreachable),
+            (
+                Some(MimuxServerStopped),
+                THIS_BOX_OFFLINE,
+                None,
+                MimuxNotAnswering,
+            ),
+            (None, OFFLINE, None, AsleepOrOff),
+            (Some(ConnectTimedOut), OFFLINE, Some(Silent), AsleepOrOff),
+            (Some(ResolveFailed), OFFLINE, None, AsleepOrOff),
+            (None, OFFLINE, Some(Answered), NetworkUnreachable),
+            (Some(MimuxServerStopped), OFFLINE, None, MimuxNotAnswering),
+        ]);
+    }
+
+    #[test]
+    fn a_silent_local_network_names_the_machine_asleep_only_while_tailscale_reports_it() {
+        use RemoteHostFailureKind::{
+            ConnectTimedOut, ConnectionLost, DurationExceeded, NoRoute, Other,
+        };
+        use RemoteHostLanProbe::{Answered, Silent};
+        use RemoteHostUnavailableCause::{AsleepOrOff, NotAnswering};
+
+        classified([
+            (Some(ConnectTimedOut), ONLINE, Some(Silent), AsleepOrOff),
+            (Some(NoRoute), ONLINE, Some(Silent), AsleepOrOff),
+            (Some(DurationExceeded), ONLINE, Some(Silent), AsleepOrOff),
+            (Some(ConnectionLost), ONLINE, Some(Silent), AsleepOrOff),
+            (Some(Other), ONLINE, Some(Silent), NotAnswering),
+            // Without Tailscale's word, the probed address may be one the machine has left.
+            (Some(NoRoute), UNKNOWN, Some(Silent), NotAnswering),
+            (Some(DurationExceeded), UNKNOWN, Some(Silent), NotAnswering),
+            (Some(ConnectTimedOut), UNKNOWN, Some(Answered), NotAnswering),
+        ]);
+    }
+
+    #[test]
+    fn how_ssh_failed_names_the_cause_it_points_at() {
+        use RemoteHostFailureKind::{
+            ConnectTimedOut, ConnectionLost, DurationExceeded, MimuxMissing, MimuxOutdated,
+            MimuxServerStopped, MimuxSilent, NoRoute, ResolveFailed,
+        };
+        use RemoteHostLanProbe::{Answered, Silent};
+        use RemoteHostUnavailableCause::{MimuxNotAnswering, NetworkUnreachable, NotAnswering};
+
+        classified([
+            (Some(MimuxMissing), UNKNOWN, None, MimuxNotAnswering),
+            (Some(MimuxServerStopped), UNKNOWN, None, MimuxNotAnswering),
+            (Some(MimuxOutdated), UNKNOWN, None, MimuxNotAnswering),
+            (Some(MimuxSilent), ONLINE, Some(Silent), MimuxNotAnswering),
+            (Some(ConnectTimedOut), ONLINE, None, NetworkUnreachable),
+            (Some(NoRoute), ONLINE, None, NetworkUnreachable),
+            (
+                Some(ConnectTimedOut),
+                ONLINE,
+                Some(Answered),
+                NetworkUnreachable,
+            ),
+            (Some(ResolveFailed), UNKNOWN, None, NetworkUnreachable),
+            (
+                Some(ResolveFailed),
+                ONLINE,
+                Some(Silent),
+                NetworkUnreachable,
+            ),
+            (Some(ConnectTimedOut), UNKNOWN, None, NotAnswering),
+            (Some(DurationExceeded), ONLINE, None, NotAnswering),
+            (Some(ConnectionLost), ONLINE, None, NotAnswering),
+            (None, UNKNOWN, None, NotAnswering),
+        ]);
+    }
+
+    #[test]
+    fn a_refused_connection_or_login_proves_nothing_about_the_hosts_mimux() {
+        use RemoteHostFailureKind::{AuthenticationFailed, ConnectionRefused};
+        use RemoteHostLanProbe::Answered;
+        use RemoteHostUnavailableCause::NotAnswering;
+
+        for tailnet in [ONLINE, OFFLINE, UNKNOWN, THIS_BOX_OFFLINE] {
+            classified([
+                (Some(ConnectionRefused), tailnet, None, NotAnswering),
+                (
+                    Some(AuthenticationFailed),
+                    tailnet,
+                    Some(Answered),
+                    NotAnswering,
+                ),
+            ]);
+        }
     }
 }

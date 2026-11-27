@@ -532,6 +532,7 @@ mod tests {
         );
         state.receive_remote_hosts(vec![RemoteHostSessions {
             listing: RemoteHostListing::Unreachable {
+                cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                 reason: "off".to_owned(),
                 last_known_sessions: Vec::new(),
             },
@@ -561,6 +562,7 @@ mod tests {
         reached.observe_failure(mimux_models::RemoteHostTime::from_unix_millis(2_000));
         let asleep = |connection| RemoteHostSessions {
             listing: RemoteHostListing::Unreachable {
+                cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                 reason: "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
                 last_known_sessions: vec![SessionName::try_new("mux".to_owned()).unwrap()],
             },
@@ -656,6 +658,7 @@ mod tests {
         assert_eq!(sessions(&state).len(), 2);
         state.receive_remote_hosts(vec![RemoteHostSessions {
             listing: RemoteHostListing::Unreachable {
+                cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                 reason: "offline".to_owned(),
                 last_known_sessions: remote.listing.sessions_last_known().to_vec(),
             },

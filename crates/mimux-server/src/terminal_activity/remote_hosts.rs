@@ -273,6 +273,7 @@ mod tests {
             listing(
                 "rig",
                 RemoteHostListing::Unreachable {
+                    cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                     reason: "cannot reach rig".to_owned(),
                     last_known_sessions: Vec::new(),
                 },

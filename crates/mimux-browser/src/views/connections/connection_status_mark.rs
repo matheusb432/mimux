@@ -3,8 +3,11 @@
 
 use leptos::prelude::*;
 use leptos_i18n::{Locale as _, t_string, td_string};
-use mimux_i18n::{DeviceTime, Locale, use_i18n};
-use mimux_models::connections::build_identity::BuildIdentity;
+use mimux_i18n::{
+    DeviceTime, Locale, host_last_answered_brief, host_unavailable_brief, host_unavailable_state,
+    use_i18n,
+};
+use mimux_models::{RemoteHostUnavailableCause, connections::build_identity::BuildIdentity};
 use num_traits::ToPrimitive as _;
 
 use super::{
@@ -345,6 +348,7 @@ fn status_icon(status: &ConnectionStatus) -> icondata::Icon {
         ConnectionStatus::MovedFrom { .. } => icondata::LuArrowLeftRight,
         ConnectionStatus::HostUnavailable { .. } => icondata::LuServerOff,
         ConnectionStatus::NothingAnswers => icondata::LuWifiOff,
+        ConnectionStatus::ComputersWentAway { .. } => icondata::LuMoon,
         ConnectionStatus::Unpaired => icondata::LuLink,
         ConnectionStatus::DifferentVersion { .. } => icondata::LuTriangleAlert,
     }
@@ -367,25 +371,49 @@ fn status_label(locale: Locale, status: &ConnectionStatus) -> String {
                 computer = gateway.as_str()
             )
         }
-        ConnectionStatus::MovedFrom { off, using } => td_string!(
-            locale,
-            connections.status_moved_from,
-            off = off.as_str(),
-            using = using.as_str()
-        ),
+        ConnectionStatus::MovedFrom { off, using, cause } => {
+            let (off, using) = (off.as_str(), using.as_str());
+            match cause {
+                RemoteHostUnavailableCause::NotAnswering => td_string!(
+                    locale,
+                    connections.status_moved_from,
+                    off = off,
+                    using = using
+                ),
+                RemoteHostUnavailableCause::AsleepOrOff => td_string!(
+                    locale,
+                    connections.status_moved_from_asleep_or_off,
+                    off = off,
+                    using = using
+                ),
+                RemoteHostUnavailableCause::MimuxNotAnswering => td_string!(
+                    locale,
+                    connections.status_moved_from_mimux_not_answering,
+                    off = off,
+                    using = using
+                ),
+                RemoteHostUnavailableCause::NetworkUnreachable => td_string!(
+                    locale,
+                    connections.status_moved_from_network_unreachable,
+                    off = off,
+                    using = using
+                ),
+            }
+        }
         ConnectionStatus::NothingAnswers => {
             td_string!(locale, connections.status_nothing_answers).to_owned()
         }
+        ConnectionStatus::ComputersWentAway { .. } => {
+            td_string!(locale, connections.status_computers_went_away).to_owned()
+        }
         ConnectionStatus::Unpaired => td_string!(locale, connections.status_unpaired).to_owned(),
-        ConnectionStatus::HostUnavailable { first, others } if others.is_empty() => td_string!(
-            locale,
-            connections.status_host_unavailable,
-            host = first.host.as_ref()
-        ),
+        ConnectionStatus::HostUnavailable { first, others } if others.is_empty() => {
+            host_unavailable_state(locale, first, device_time(locale))
+        }
         ConnectionStatus::HostUnavailable { first, others } => td_string!(
             locale,
             connections.status_host_unavailable_more,
-            host = first.host.as_ref(),
+            host = first.host().as_ref(),
             count = others.len()
         ),
         ConnectionStatus::DifferentVersion {
@@ -418,6 +446,11 @@ fn status_detail(
         ConnectionStatus::NothingAnswers => {
             Some(td_string!(locale, connections.status_nothing_answers_detail).to_owned())
         }
+        ConnectionStatus::ComputersWentAway {
+            gateway,
+            answered_at,
+            hosts,
+        } => Some(last_seen_states(locale, gateway, *answered_at, hosts).join(" · ")),
         _ => None,
     };
     if showing_saved_data {
@@ -442,7 +475,7 @@ fn status_description(locale: Locale, status: &ConnectionStatus) -> String {
             connections.status_reconnecting_description,
             computer = gateway.as_str()
         ),
-        ConnectionStatus::MovedFrom { off, using } => td_string!(
+        ConnectionStatus::MovedFrom { off, using, .. } => td_string!(
             locale,
             connections.status_moved_from_description,
             off = off.as_str(),
@@ -451,10 +484,30 @@ fn status_description(locale: Locale, status: &ConnectionStatus) -> String {
         ConnectionStatus::NothingAnswers => {
             td_string!(locale, connections.status_nothing_answers_description).to_owned()
         }
+        ConnectionStatus::ComputersWentAway {
+            gateway,
+            answered_at,
+            hosts,
+        } => {
+            let last_seen = last_seen_states(locale, gateway, *answered_at, hosts).join("; ");
+            td_string!(
+                locale,
+                connections.status_computers_went_away_description,
+                last_seen = last_seen.as_str(),
+                gateway = gateway.as_str()
+            )
+        }
         ConnectionStatus::Unpaired => td_string!(locale, connections.pair_notice).to_owned(),
         ConnectionStatus::HostUnavailable { first, .. } => {
-            let host = first.host.as_ref();
-            match device_time(locale)(first.last_reached) {
+            let host = first.host().as_ref();
+            let Some(last_reached) = first.last_reached() else {
+                return td_string!(
+                    locale,
+                    connections.status_host_unavailable_description_never_reached
+                )
+                .to_owned();
+            };
+            match device_time(locale)(last_reached) {
                 DeviceTime { date: None, time } => td_string!(
                     locale,
                     connections.status_host_unavailable_description,
@@ -500,4 +553,21 @@ fn status_description(locale: Locale, status: &ConnectionStatus) -> String {
             }
         }
     }
+}
+
+/// What the app last saw of each box, in a few words each: every host as `gateway`, the box the
+/// app calls, last held it, then when `gateway` last answered.
+fn last_seen_states(
+    locale: Locale,
+    gateway: &str,
+    answered_at: Option<mimux_models::RemoteHostTime>,
+    hosts: &[mimux_models::RemoteHostUnavailable],
+) -> Vec<String> {
+    hosts
+        .iter()
+        .map(|host| host_unavailable_brief(locale, host, device_time(locale)))
+        .chain(answered_at.map(|answered_at| {
+            host_last_answered_brief(locale, gateway, &device_time(locale)(answered_at))
+        }))
+        .collect()
 }

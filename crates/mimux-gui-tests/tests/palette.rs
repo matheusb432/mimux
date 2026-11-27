@@ -253,7 +253,7 @@ async fn a_dormant_host_stays_out_of_offers_and_is_inspectable_by_name() {
             write_executable(
                 executables,
                 "ssh",
-                "#!/bin/bash\necho 'ssh: connect to host rig: Connection refused' >&2\nexit 255\n",
+                "#!/bin/bash\necho 'mimux: the server is not running' >&2\nexit 5\n",
             );
         },
         "[remote]\nhosts = [\"rig\"]\n",
@@ -264,17 +264,20 @@ async fn a_dormant_host_stays_out_of_offers_and_is_inspectable_by_name() {
     search(&mut fixture, "rig");
     fixture
         .window
-        .until("listed rig as offline", |shell| {
+        .until("listed rig as up but not answering", |shell| {
             view(shell).rows.iter().any(|row| {
                 row.section == mimux_gui::window_shell::palette::PaletteSection::Hosts
-                    && row.detail.text.starts_with("Offline")
+                    && row.detail.text.starts_with("On, Mimux not answering")
             })
         })
         .await;
     let row = selected_row(&fixture.window.shell);
     assert_eq!(row.title.text, "rig");
     assert_eq!(row.verb, "Retry");
-    assert_eq!(row.detail.text, "Offline · Last seen: never");
+    assert_eq!(
+        row.detail.text, "On, Mimux not answering · Never reached",
+        "a login that ran a stopped Mimux comes from a machine that is up"
+    );
     search(&mut fixture, "alpha");
     assert!(
         view(&fixture.window.shell)
@@ -289,7 +292,7 @@ async fn a_dormant_host_stays_out_of_offers_and_is_inspectable_by_name() {
         selected_row(&fixture.window.shell)
             .detail
             .text
-            .contains("Connection refused")
+            .contains("the server is not running")
     );
     command(&mut fixture, PaletteCommand::Activate);
     assert!(!view(&fixture.window.shell).pending);

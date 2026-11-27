@@ -99,6 +99,8 @@ message RemoteHostSessions {
   // These names are available for display and do not prove current session availability.
   repeated string last_known_session_names = 4;
   RemoteHostConnection connection = 5;
+  // Set only beside `unreachable`.
+  RemoteHostUnavailability unavailability = 6;
 }
 
 message RemoteSessionNames {

@@ -212,12 +212,14 @@ async fn list(
                 .ok_or_else(|| {
                     Error::InvalidInvocation(format!("{host} is not a configured remote host"))
                 })?;
+            let unavailable = mimux_models::RemoteHostSessions::try_from(remote.clone())
+                .ok()
+                .and_then(|remote| remote.unavailable());
             match remote.listing {
                 Some(Listing::Running(running)) => running.session_names,
                 Some(Listing::Unreachable(reason)) => {
-                    return Err(Error::Unavailable(format!(
-                        "{host} is unreachable: {reason}"
-                    )));
+                    let state = unavailable_state(&host, unavailable.as_ref());
+                    return Err(Error::Unavailable(format!("{state}: {reason}")));
                 }
                 None => {
                     return Err(Error::Unavailable(format!(
@@ -315,6 +317,43 @@ pub(crate) async fn run(
                     "native terminal attachment currently requires Linux".into(),
                 ))
             }
+        }
+    }
+}
+
+/// Why `host` does not answer, as `unavailable` says when the serving box classified it.
+fn unavailable_state(
+    host: &mimux_models::RemoteHost,
+    unavailable: Option<&mimux_models::RemoteHostUnavailable>,
+) -> String {
+    let Some(unavailable) = unavailable else {
+        return format!("{host} is not answering");
+    };
+    let since = unavailable
+        .since()
+        .and_then(|since| jiff::Timestamp::from_millisecond(since.unix_millis()).ok());
+    host_state(host, unavailable.cause(), since)
+}
+
+/// Why `host` does not answer, as far as the serving box can tell, such as `tower has been asleep
+/// or off since 2026-11-27T23:22:00Z`.
+pub(crate) fn host_state(
+    host: &mimux_models::RemoteHost,
+    cause: mimux_models::RemoteHostUnavailableCause,
+    since: Option<jiff::Timestamp>,
+) -> String {
+    use mimux_models::RemoteHostUnavailableCause;
+    match (cause, since) {
+        (RemoteHostUnavailableCause::NotAnswering, _) => format!("{host} is not answering"),
+        (RemoteHostUnavailableCause::AsleepOrOff, Some(since)) => {
+            format!("{host} has been asleep or off since {since}")
+        }
+        (RemoteHostUnavailableCause::AsleepOrOff, None) => format!("{host} is asleep or off"),
+        (RemoteHostUnavailableCause::MimuxNotAnswering, _) => {
+            format!("{host} is on, but its Mimux is not answering")
+        }
+        (RemoteHostUnavailableCause::NetworkUnreachable, _) => {
+            format!("{host} cannot be reached over the network")
         }
     }
 }

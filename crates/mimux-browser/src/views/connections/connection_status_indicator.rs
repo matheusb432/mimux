@@ -97,8 +97,11 @@ fn classified_status(
         crate::views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext,
     >();
     Memo::new(move |_| {
-        let unavailable_hosts = available
-            .map_or_default(|available| reported_unavailable_hosts(&available.remote_hosts()));
+        let last_known_hosts = available.map_or_default(
+            crate::views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext::remote_hosts,
+        );
+        let unavailable_hosts = reported_unavailable_hosts(&last_known_hosts);
+        let gateway_answer = reachability.gateway_answer.get();
         let name = gateway.name();
         let left = reachability
             .left
@@ -114,6 +117,8 @@ fn classified_status(
             others: reachability.others.get(),
             left: left.as_deref(),
             unavailable_hosts: &unavailable_hosts,
+            last_known_hosts: &last_known_hosts,
+            gateway_answer: gateway_answer.as_ref(),
         })
     })
 }

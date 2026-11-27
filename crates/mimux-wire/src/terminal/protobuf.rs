@@ -738,9 +738,11 @@ mod tests {
                 error: TerminalRejection::HostUnavailable(RemoteHostUnavailable::new(
                     RemoteHost::try_new("notebook".to_owned()).unwrap(),
                     "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+                    mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
                     RemoteHostConnection::try_new(
                         Some(RemoteHostTime::from_unix_millis(1_000)),
                         Some(RemoteHostTime::from_unix_millis(2_000)),
+                        None,
                     )
                     .unwrap(),
                 )),
@@ -838,9 +840,11 @@ mod tests {
         assert!(matches!(
             decode_terminal_server_frame(
                 rejected(pb::TerminalHostUnavailable {
+                    unavailability: None,
                     host: "notebook".to_owned(),
                     reason: String::new(),
                     connection: Some(pb::RemoteHostConnection {
+                        unavailable_since_unix_millis: None,
                         last_seen_unix_millis: Some(2),
                         disconnected_since_unix_millis: Some(1),
                     }),

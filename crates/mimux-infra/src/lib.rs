@@ -14,6 +14,7 @@ pub mod db;
 pub mod fs;
 pub mod herdr_core;
 pub mod hermetic;
+pub mod lan_probe;
 #[cfg(target_os = "linux")]
 pub mod logind_sleep_inhibitor;
 pub mod multiplexer;
@@ -27,6 +28,7 @@ mod retry_after;
 pub mod shell;
 pub mod snapshot;
 pub mod ssh;
+pub mod tailnet_peers;
 pub mod tmux;
 pub mod usage_display;
 pub mod web_push;

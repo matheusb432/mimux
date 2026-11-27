@@ -1,13 +1,16 @@
 use leptos::{prelude::*, task::spawn_local};
-use leptos_i18n::{Locale as _, t_string, td_string};
+use leptos_i18n::t_string;
 use mimux_client::{MimuxClient, request};
-use mimux_i18n::use_i18n;
+use mimux_i18n::{
+    host_last_reached_message, host_unavailable_state, host_unavailable_state_dates_outage,
+    use_i18n,
+};
 use mimux_models::{RemoteHostListing, RemoteHostSessions};
 use mimux_wire::pb::RefreshRemoteHostsRequest;
-use num_traits::ToPrimitive as _;
 
 use crate::{
     shared::{
+        device_time::device_time,
         grpc::RequestError,
         ui::{
             button::{Button, ButtonVariant},
@@ -94,53 +97,46 @@ fn RemoteSshHost(host: Signal<Option<RemoteHostSessions>>) -> impl IntoView {
             <p class="connection-description" role="status">
                 {move || {
                     host.get()
-                        .map(|host| match host.listing {
-                            RemoteHostListing::Running(_) => {
+                        .map(|host| match host.unavailable() {
+                            Some(unavailable) => {
+                                let locale = i18n.get_locale();
+                                host_unavailable_state(locale, &unavailable, device_time(locale))
+                            }
+                            None if matches!(host.listing, RemoteHostListing::Running(_)) => {
                                 t_string!(i18n, connections.host_available).to_owned()
                             }
-                            RemoteHostListing::Pending => {
-                                t_string!(i18n, connections.host_checking).to_owned()
-                            }
-                            RemoteHostListing::Unreachable { .. } => {
-                                t_string!(i18n, connections.host_offline).to_owned()
-                            }
+                            None => t_string!(i18n, connections.host_checking).to_owned(),
                         })
                 }}
             </p>
-            // The server refreshes a running host's last contact without publishing it.
+            // The server refreshes a running host's last contact without publishing it, and a
+            // state that dates the outage leaves out the time it would repeat.
             <Show when=move || {
                 host.with(|host| {
                     host.as_ref()
-                        .is_some_and(|host| !matches!(host.listing, RemoteHostListing::Running(_)))
+                        .is_some_and(|host| {
+                            !matches!(host.listing, RemoteHostListing::Running(_))
+                                && !host
+                                    .unavailable()
+                                    .is_some_and(|unavailable| {
+                                        host_unavailable_state_dates_outage(&unavailable)
+                                    })
+                        })
                 })
             }>
                 <p class="connection-description">
                     {move || {
                         host.get()
                             .map(|host| {
-                                host.connection
-                                    .last_seen()
-                                    .map_or_else(
-                                        || t_string!(i18n, connections.host_never_seen).to_owned(),
-                                        |seen| {
-                                            let timestamp = js_sys::Date::new(
-                                                &wasm_bindgen::JsValue::from_f64(
-                                                    seen.unix_millis().to_f64().unwrap_or_default(),
-                                                ),
-                                            );
-                                            let seen = timestamp
-                                                .to_locale_string(
-                                                    i18n.get_locale().as_str(),
-                                                    &js_sys::Object::new(),
-                                                )
-                                                .as_string()
-                                                .unwrap_or_default();
-                                            td_string!(
-                                                i18n.get_locale(), connections.host_last_seen, time = seen
-                                            )
-                                                .to_owned()
-                                        },
-                                    )
+                                let locale = i18n.get_locale();
+                                let last_reached = host
+                                    .connection
+                                    .last_answered()
+                                    .map(device_time(locale));
+                                host_last_reached_message(locale, last_reached.as_ref())
+                                    .unwrap_or_else(|| {
+                                        t_string!(i18n, connections.host_never_seen).to_owned()
+                                    })
                             })
                     }}
                 </p>

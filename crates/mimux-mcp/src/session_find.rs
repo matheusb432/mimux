@@ -595,6 +595,7 @@ mod tests {
                 RemoteHostSessions {
                     host: host("nas"),
                     listing: RemoteHostListing::Unreachable {
+                        cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                         reason: "timed out".to_owned(),
                         last_known_sessions: vec![name("backup")],
                     },
@@ -683,7 +684,7 @@ mod tests {
 
         assert_eq!(
             render(&sources, &filter(None, None, None), &rows),
-            "profile: Main\nhost: nas offline: timed out\n\
+            "profile: Main\nhost: nas not answering: timed out\n\
              mux project=MUX live tab command=claude directory=/src/mimux panes=2 attached=1 \
              agent=claude:working caller\n\
              mux host=gus project=MUX stopped tab\n\
@@ -705,7 +706,7 @@ mod tests {
 
         assert!(
             text.starts_with(
-                "profile: Main\nhost: nas offline: timed out\n\
+                "profile: Main\nhost: nas not answering: timed out\n\
                  panes: unknown: the terminal panes are unavailable; retry\n\
                  mux project=MUX live tab agent=claude:working\n"
             ),

@@ -81,6 +81,7 @@ impl Fixture {
                 connection: mimux_models::RemoteHostConnection::default(),
                 host: host("rig"),
                 listing: RemoteHostListing::Unreachable {
+                    cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                     reason: "connection refused".to_owned(),
                     last_known_sessions: Vec::new(),
                 },

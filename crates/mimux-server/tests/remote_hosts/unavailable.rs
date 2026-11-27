@@ -1,5 +1,7 @@
 //! A configured host the server holds as not answering: attachments and session creation there
-//! are refused at once, naming the host, and a relay the host does not answer marks it so.
+//! are refused at once, naming the host and why it does not answer, a relay the host does not
+//! answer marks it so, and Tailscale holding its machine as gone stops `ssh` attempts until
+//! someone asks to try it.
 
 use std::time::{Duration, Instant};
 
@@ -14,11 +16,246 @@ use mimux_wire::{
 };
 use prost::Message as _;
 
-use super::{RemoteFixture, open_remote_terminal, remote_fixture, remote_fixture_with_connection};
+use super::{
+    RemoteFixture, open_remote_terminal, remote_fixture, remote_fixture_with_connection,
+    remote_fixture_with_tailnet,
+};
 use crate::support;
 
 /// Bounds a refusal decided from the server's own listing, far below an `ssh` connect timeout.
 const REFUSAL_WAIT_MAX: Duration = Duration::from_secs(3);
+/// Shortens the waits of the server under test, so its Tailscale polls, its listings of a host
+/// nobody follows, and its local network probes come within a test's patience.
+const TIMERS: support::RemoteHostTimerDivisor = support::RemoteHostTimerDivisor(30);
+
+/// A private address that nothing on a test machine's network answers, as a machine asleep at
+/// home leaves the address Tailscale last reached it at directly.
+const SILENT_HOME_ADDRESS: &str = "10.255.255.1";
+
+/// What the fixture's `tailscale` says of `notebook`'s machine, `notebook-node`: online or gone
+/// since `last_seen`, reached directly at `current_address` when it is not empty.
+fn tailnet_status(online: bool, last_seen: &str, current_address: &str) -> String {
+    format!(
+        r#"{{"BackendState": "Running", "Self": {{"HostName": "test-host", "Online": true}},
+  "Peer": {{"nodekey:notebook": {{"HostName": "notebook-node",
+    "DNSName": "notebook-node.example-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.9"],
+    "Online": {online}, "LastSeen": "{last_seen}", "CurAddr": "{current_address}"}}}}}}"#
+    )
+}
+
+/// Makes the fixture's `tailscale` report `notebook`'s machine online or gone since `last_seen`,
+/// without a direct path to it.
+fn report_tailnet_peer(fixture: &RemoteFixture, online: bool, last_seen: &str) {
+    let status = tailnet_status(online, last_seen, "");
+    let path = fixture.sessions.with_file_name("tailscale-status.json");
+    std::fs::write(path.with_extension("next"), status).unwrap();
+    std::fs::rename(path.with_extension("next"), path).unwrap();
+}
+
+async fn last_answered(fixture: &RemoteFixture) -> i64 {
+    remote_host(fixture)
+        .await
+        .connection
+        .unwrap()
+        .last_seen_unix_millis
+        .unwrap()
+}
+
+fn scan_count(fixture: &RemoteFixture) -> usize {
+    std::fs::read_to_string(fixture.sessions.with_extension("scans"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+/// Waits for the server to hold `notebook` as not answering for `expected`, returning the host.
+async fn wait_for_cause(
+    fixture: &RemoteFixture,
+    expected: pb::RemoteHostUnavailableCause,
+) -> pb::RemoteHostSessions {
+    let mut last = None;
+    let found = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let host = remote_host(fixture).await;
+            if matches!(
+                host.listing,
+                Some(pb::remote_host_sessions::Listing::Unreachable(_))
+            ) && host
+                .unavailability
+                .as_ref()
+                .is_some_and(|unavailability| unavailability.cause() == expected)
+            {
+                return host;
+            }
+            last = Some(host);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(found.is_ok(), "the server held notebook as {last:?}");
+    found.unwrap()
+}
+
+#[tokio::test]
+async fn a_machine_tailscale_holds_as_gone_is_asleep_since_then_and_tried_only_when_asked() {
+    let fixture = remote_fixture_with_connection(&["alpha"], false, TIMERS).await;
+    fixture.wait_for_listing(&["alpha"]).await;
+    let answered = remote_host(&fixture)
+        .await
+        .connection
+        .unwrap()
+        .last_seen_unix_millis
+        .unwrap();
+    std::fs::write(
+        fixture.sessions.with_extension("offline"),
+        "ssh: connect to host notebook port 22: Connection timed out\n",
+    )
+    .unwrap();
+    let gone_at = jiff::Timestamp::now();
+    report_tailnet_peer(&fixture, false, &gone_at.to_string());
+
+    let asleep = wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::AsleepOrOff).await;
+    let connection = asleep.connection.unwrap();
+    assert_eq!(connection.last_seen_unix_millis, Some(answered));
+    assert_eq!(
+        connection.unavailable_since_unix_millis,
+        Some(gone_at.as_millisecond()),
+        "the outage dates from Tailscale's last sight of the machine"
+    );
+    assert_eq!(asleep.last_known_session_names, ["alpha"]);
+
+    let scans = scan_count(&fixture);
+    // Several polls and listings of a host nobody follows pass in this wait, shorter than the
+    // longest skip, and each session list asks for a listing.
+    let quiet_until = Instant::now() + TIMERS.divide(Duration::from_secs(60));
+    while Instant::now() < quiet_until {
+        remote_host(&fixture).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        scan_count(&fixture),
+        scans,
+        "the server tried a machine Tailscale holds as gone"
+    );
+    TerminalSessionServiceClient::new(fixture.channel.clone())
+        .refresh_remote_hosts(pb::RefreshRemoteHostsRequest {})
+        .await
+        .unwrap();
+    let tried = tokio::time::timeout(Duration::from_secs(5), async {
+        while scan_count(&fixture) == scans {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(tried.is_ok(), "the user's retry did not try the host");
+    assert_eq!(
+        wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::AsleepOrOff)
+            .await
+            .connection
+            .unwrap()
+            .unavailable_since_unix_millis,
+        Some(gone_at.as_millisecond())
+    );
+
+    // A report that stays gone holds off ssh no longer than the longest wait between attempts.
+    let scans = scan_count(&fixture);
+    let retried = tokio::time::timeout(TIMERS.divide(Duration::from_mins(2)) * 3, async {
+        while scan_count(&fixture) == scans {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        retried.is_ok(),
+        "the server never tried ssh while Tailscale held the machine as gone"
+    );
+    let unavailable = rejection(&fixture, "alpha").await;
+    assert_eq!(
+        unavailable.cause(),
+        mimux_models::RemoteHostUnavailableCause::AsleepOrOff
+    );
+}
+
+#[tokio::test]
+async fn an_online_machine_whose_ssh_refuses_is_not_answering_and_one_whose_ssh_times_out_is_unreachable()
+ {
+    let fixture = remote_fixture_with_connection(&["alpha"], false, TIMERS).await;
+    fixture.wait_for_listing(&["alpha"]).await;
+    report_tailnet_peer(&fixture, true, "0001-01-01T00:00:00Z");
+    std::fs::write(
+        fixture.sessions.with_extension("offline"),
+        "ssh: connect to host notebook port 22: Connection refused\n",
+    )
+    .unwrap();
+    // Something refused at the address, which does not tell that the host's Mimux is at fault.
+    wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::NotAnswering).await;
+
+    std::fs::write(
+        fixture.sessions.with_extension("offline"),
+        "ssh: connect to host notebook port 22: Connection timed out\n",
+    )
+    .unwrap();
+    let unreachable =
+        wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::NetworkUnreachable).await;
+    let connection = unreachable.connection.unwrap();
+    assert_eq!(
+        connection.unavailable_since_unix_millis, connection.last_seen_unix_millis,
+        "without Tailscale's sight of it going, the outage dates from the last answer"
+    );
+}
+
+#[tokio::test]
+async fn a_tab_whose_relay_times_out_on_a_machine_silent_at_home_reads_as_asleep() {
+    let fixture = remote_fixture_with_tailnet(
+        &["alpha"],
+        false,
+        support::RemoteHostTimerDivisor::WHOLE,
+        Some(&tailnet_status(
+            true,
+            "0001-01-01T00:00:00Z",
+            &format!("{SILENT_HOME_ADDRESS}:41641"),
+        )),
+    )
+    .await;
+    fixture.wait_for_listing(&["alpha"]).await;
+    std::fs::write(
+        fixture.sessions.with_extension("offline"),
+        "ssh: connect to host notebook port 22: Connection timed out\n",
+    )
+    .unwrap();
+
+    // Tailscale still holds the machine as online and no scan has failed yet, so only the probe
+    // the failed relay makes tells a machine asleep at home from network trouble.
+    let unavailable = rejection(&fixture, "alpha").await;
+    assert_eq!(
+        unavailable.cause(),
+        mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
+        "{unavailable:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.sessions.with_extension("relay-attempts")).unwrap(),
+        "relay\n"
+    );
+}
+
+#[tokio::test]
+async fn a_host_nobody_follows_is_still_listed_so_its_last_answer_stays_current() {
+    let fixture = remote_fixture_with_connection(&["alpha"], false, TIMERS).await;
+    fixture.wait_for_listing(&["alpha"]).await;
+    let scans = scan_count(&fixture);
+    let first = last_answered(&fixture).await;
+    let relisted = tokio::time::timeout(Duration::from_secs(10), async {
+        while last_answered(&fixture).await <= first || scan_count(&fixture) <= scans {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(
+        relisted.is_ok(),
+        "the host was listed {} times without a follower",
+        scan_count(&fixture) - scans
+    );
+}
 
 #[tokio::test]
 async fn a_host_listed_as_unreachable_refuses_attaching_and_creating_without_connecting() {

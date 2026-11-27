@@ -2,8 +2,10 @@
 #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 //! Puts a configured host to sleep in the [network lab](crate::support::network_lab) and checks
-//! that every path to it goes silent, then answers again once it resumes, and that a server
-//! watching it refuses its tabs and sessions at once while it sleeps.
+//! that every path to it goes silent, then answers again once it resumes, that a server watching
+//! it refuses its tabs and sessions at once while it sleeps, and that the watching server tells a
+//! sleeping box, from its local network probe and from Tailscale, apart from one whose Mimux
+//! stopped, without listing it over `ssh` while Tailscale holds the box as gone.
 
 use std::{
     net::SocketAddr, os::unix::fs::PermissionsExt as _, path::Path, process::Stdio, time::Instant,
@@ -33,7 +35,9 @@ use crate::support::{
 
 /// Answers as the sleeping box's Mimux does over `ssh`: it lists one session, relays it with the
 /// frames in `relay-frames` beside it, and its activity stream fails as a stopped server's does.
+/// While `stopped` exists beside it, every command fails as one whose server does not run.
 const BOX_MIMUX: &str = r#"#!/bin/sh
+if test -f "$(dirname "$0")/stopped"; then echo 'mimux: the server is not running' >&2; exit 5; fi
 case "$*" in
   "terminal relay") cat "$(dirname "$0")/relay-frames"; cat > /dev/null ;;
   "terminal list --json") printf '["alpha"]' ;;
@@ -65,7 +69,7 @@ async fn a_paused_box_is_silent_on_every_path_until_it_resumes() {
     let _tailnet = notebook.forward_to_loopback(notebook_server.port());
     let notebook_https = notebook.socket_address(notebook_server.port());
     let watcher_root = tempfile::tempdir().unwrap();
-    let watcher = start_watcher(&lab, watcher_root.path());
+    let watcher = start_watcher(&lab, watcher_root.path(), WATCHER_TIMERS);
     let watcher_channel = support::connect(watcher.port()).await;
     wait_for_listing(&watcher_channel, |listing| {
         matches!(listing, Listing::Running(running) if running.session_names == ["alpha"])
@@ -171,7 +175,7 @@ async fn a_sleeping_box_refuses_its_tabs_and_sessions_at_once_until_it_answers_a
     write_executable(&notebook.login_directory().join("mimux"), BOX_MIMUX);
     crate::remote_hosts::write_relay_frames(notebook.login_directory());
     let watcher_root = tempfile::tempdir().unwrap();
-    let watcher = start_watcher(&lab, watcher_root.path());
+    let watcher = start_watcher(&lab, watcher_root.path(), WATCHER_TIMERS);
     let watcher_channel = support::connect(watcher.port()).await;
     let project_directory = watcher_root.path().join("alpha");
     std::fs::create_dir(&project_directory).unwrap();
@@ -248,6 +252,166 @@ async fn a_sleeping_box_refuses_its_tabs_and_sessions_at_once_until_it_answers_a
         attached.is_ok(),
         "a box that woke was still refused after {LISTING_WAIT_MAX:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sleeping_box_reads_as_asleep_and_a_box_whose_mimux_stopped_as_up_but_not_answering() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_sleeping_box_reads_as_asleep_and_a_box_whose_mimux_stopped_as_up_but_not_answering",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    write_executable(&notebook.login_directory().join("mimux"), BOX_MIMUX);
+    let watcher_root = tempfile::tempdir().unwrap();
+    let executables = watcher_root.path().join("bin");
+    let tailnet = TailnetReport {
+        status: executables.join("tailscale-status.json"),
+        lan_address: notebook.address(),
+    };
+    tailnet.report(true, "0001-01-01T00:00:00Z");
+    let watcher = start_watcher(&lab, watcher_root.path(), SKIPPING_WATCHER_TIMERS);
+    let watcher_channel = support::connect(watcher.port()).await;
+    wait_for_listing(&watcher_channel, |listing| {
+        matches!(listing, Listing::Running(running) if running.session_names == ["alpha"])
+    })
+    .await;
+
+    let stopped = notebook.login_directory().join("stopped");
+    std::fs::write(&stopped, "").unwrap();
+    refresh(&watcher_channel).await;
+    wait_for_cause(
+        &watcher_channel,
+        pb::RemoteHostUnavailableCause::MimuxNotAnswering,
+    )
+    .await;
+    std::fs::remove_file(&stopped).unwrap();
+    refresh(&watcher_channel).await;
+    wait_for_listing(&watcher_channel, |listing| {
+        matches!(listing, Listing::Running(_))
+    })
+    .await;
+
+    // Tailscale still holds the box as online, as it does for about a minute after a suspend; the
+    // local network probe that finds the box silent tells it is asleep.
+    notebook.pause();
+    refresh(&watcher_channel).await;
+    let asleep = wait_for_cause(
+        &watcher_channel,
+        pb::RemoteHostUnavailableCause::AsleepOrOff,
+    )
+    .await;
+    let pause = notebook.pause_state().unwrap();
+    let paused_at = jiff::Timestamp::try_from(pause.started_at()).unwrap();
+    let answered = asleep.connection.unwrap().last_seen_unix_millis.unwrap();
+    assert!(
+        answered <= paused_at.as_millisecond() + 1,
+        "notebook answered after it slept {:?} ago",
+        pause.elapsed()
+    );
+
+    tailnet.report(false, &paused_at.to_string());
+    let dated = timeout(LISTING_WAIT_MAX, async {
+        while asleep_since(&watcher_channel).await != Some(paused_at.as_millisecond()) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(
+        dated.is_ok(),
+        "the outage is not dated from Tailscale's last sight of notebook"
+    );
+    let attempts = listing_attempts(&executables);
+    // Several Tailscale polls and listings of a host nobody follows pass in this wait, shorter than
+    // the longest skip, and each session list asks for a listing.
+    let quiet_until = Instant::now() + Duration::from_secs(8);
+    let mut sessions = TerminalSessionServiceClient::new(watcher_channel.clone());
+    while Instant::now() < quiet_until {
+        sessions
+            .list_terminal_sessions(pb::ListTerminalSessionsRequest {})
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        listing_attempts(&executables),
+        attempts,
+        "the watching server tried listing a box Tailscale holds as gone"
+    );
+
+    // A box that answers on the local network is listed again while Tailscale still holds it as
+    // gone, well before the longest skip ends.
+    notebook.resume();
+    let resumed = Instant::now();
+    wait_for_listing(&watcher_channel, |listing| {
+        matches!(listing, Listing::Running(running) if running.session_names == ["alpha"])
+    })
+    .await;
+    assert!(
+        resumed.elapsed() < Duration::from_secs(12),
+        "a box that answered at home was listed {:?} after it woke",
+        resumed.elapsed()
+    );
+}
+
+/// What the watching server's `tailscale` reports of notebook's machine, which it reaches
+/// directly at `lan_address` while it is online.
+struct TailnetReport {
+    status: std::path::PathBuf,
+    lan_address: std::net::Ipv4Addr,
+}
+
+impl TailnetReport {
+    fn report(&self, online: bool, last_seen: &str) {
+        let current_address = if online {
+            format!("{}:41641", self.lan_address)
+        } else {
+            String::new()
+        };
+        let status = format!(
+            r#"{{"BackendState": "Running", "Self": {{"HostName": "watcher", "Online": true}},
+  "Peer": {{"nodekey:notebook": {{"HostName": "notebook",
+    "DNSName": "notebook.example-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.9"],
+    "Online": {online}, "LastSeen": "{last_seen}", "CurAddr": "{current_address}"}}}}}}"#
+        );
+        std::fs::create_dir_all(self.status.parent().unwrap()).unwrap();
+        std::fs::write(self.status.with_extension("next"), status).unwrap();
+        std::fs::rename(self.status.with_extension("next"), &self.status).unwrap();
+    }
+}
+
+/// How many `ssh` connections the watching server tried to list notebook's sessions; its agent
+/// observation keeps its own retries.
+fn listing_attempts(executables: &Path) -> usize {
+    std::fs::read_to_string(executables.join("ssh-attempts"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|command| command.contains("'mimux' 'terminal' 'panes'"))
+        .count()
+}
+
+/// When the watching server dates notebook's sleep from, once it holds notebook as asleep.
+async fn asleep_since(channel: &support::Channel) -> Option<i64> {
+    wait_for_cause(channel, pb::RemoteHostUnavailableCause::AsleepOrOff)
+        .await
+        .connection
+        .and_then(|connection| connection.unavailable_since_unix_millis)
+}
+
+/// Waits for the watching server to hold notebook as not answering for `expected`, returning the
+/// host.
+async fn wait_for_cause(
+    channel: &support::Channel,
+    expected: pb::RemoteHostUnavailableCause,
+) -> pb::RemoteHostSessions {
+    wait_for_listing_with(channel, |host| {
+        matches!(host.listing, Some(Listing::Unreachable(_)))
+            && host
+                .unavailability
+                .as_ref()
+                .is_some_and(|unavailability| unavailability.cause() == expected)
+    })
+    .await
 }
 
 /// Attaches notebook's `alpha` until the watching server lets an attachment through, each refusal
@@ -334,12 +498,40 @@ fn start_box_server(lab_box: &LabBox, root: &Path) -> support::ServerProcess {
     })
 }
 
+/// Answers `tailscale status --json` with `tailscale-status.json` beside it, and as a box whose
+/// tailscaled does not run without it.
+const WATCHER_TAILSCALE: &str = r#"#!/bin/sh
+status="$(dirname "$0")/tailscale-status.json"
+[ "$*" = 'status --json' ] || exit 64
+if test -f "$status"; then cat "$status"; else echo 'failed to connect to local tailscaled' >&2; exit 1; fi
+"#;
+
+/// Shortens the watching server's waits so its listings and probes come within a test's patience.
+const WATCHER_TIMERS: support::RemoteHostTimerDivisor = support::RemoteHostTimerDivisor(10);
+/// Shortens them less, so the longest skip of `ssh` on Tailscale's word, 24 s, outlasts a check
+/// that the skip holds and one that a box answering at home ends it.
+const SKIPPING_WATCHER_TIMERS: support::RemoteHostTimerDivisor = support::RemoteHostTimerDivisor(5);
+
 /// Starts a server in the lab's hub with `notebook` as its configured host, reached through the
-/// lab's `ssh`.
-fn start_watcher(lab: &NetworkLab, root: &Path) -> support::ServerProcess {
+/// lab's `ssh`, which records the arguments of each connection it tries in `bin/ssh-attempts` under
+/// `root`, and
+/// with a `tailscale` that reports `bin/tailscale-status.json` there.
+fn start_watcher(
+    lab: &NetworkLab,
+    root: &Path,
+    timers: support::RemoteHostTimerDivisor,
+) -> support::ServerProcess {
     let executables = root.join("bin");
-    std::fs::create_dir(&executables).unwrap();
+    std::fs::create_dir_all(&executables).unwrap();
     std::os::unix::fs::symlink("/usr/bin/true", executables.join("tmux")).unwrap();
+    write_executable(&executables.join("tailscale"), WATCHER_TAILSCALE);
+    write_executable(
+        &executables.join("ssh"),
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = -G ] || printf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/ssh-attempts\"\nexec '{}' \"$@\"\n",
+            lab.ssh_directory().join("ssh").display()
+        ),
+    );
     let configuration = root.join("config.toml");
     std::fs::write(
         &configuration,
@@ -350,9 +542,8 @@ fn start_watcher(lab: &NetworkLab, root: &Path) -> support::ServerProcess {
     )
     .unwrap();
     support::migrate_data_home(&root.join("xdg-data"));
-    let ssh = lab.ssh_directory();
     support::spawn_on_free_port(|port| {
-        support::server_command(root, &[&ssh, &executables])
+        support::server_command(root, &[&executables])
             .args([
                 "--port",
                 &port.to_string(),
@@ -362,7 +553,7 @@ fn start_watcher(lab: &NetworkLab, root: &Path) -> support::ServerProcess {
                 "tmux",
             ])
             .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
-            .args(support::RemoteHostTimerDivisor(10).server_args())
+            .args(timers.server_args())
             .env("MIMUX_CONFIG", &configuration)
             .stdout(Stdio::piped())
             .spawn()
@@ -382,6 +573,14 @@ async fn wait_for_listing(
     channel: &support::Channel,
     accepts: impl Fn(&Listing) -> bool,
 ) -> pb::RemoteHostSessions {
+    wait_for_listing_with(channel, |host| host.listing.as_ref().is_some_and(&accepts)).await
+}
+
+/// Waits for the watching server to hold `notebook` as `accepts` does, returning the host.
+async fn wait_for_listing_with(
+    channel: &support::Channel,
+    accepts: impl Fn(&pb::RemoteHostSessions) -> bool,
+) -> pb::RemoteHostSessions {
     let mut sessions = TerminalSessionServiceClient::new(channel.clone());
     let mut last = None;
     let found = timeout(LISTING_WAIT_MAX, async {
@@ -395,10 +594,7 @@ async fn wait_for_listing(
                 .remote_hosts
                 .into_iter()
                 .find(|host| host.host == "notebook");
-            if let Some(host) = last
-                .as_ref()
-                .filter(|host| host.listing.as_ref().is_some_and(&accepts))
-            {
+            if let Some(host) = last.as_ref().filter(|host| accepts(host)) {
                 return host.clone();
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

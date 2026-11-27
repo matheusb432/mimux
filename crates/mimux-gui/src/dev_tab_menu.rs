@@ -241,20 +241,22 @@ fn open_window(
     Ok(())
 }
 
-/// Lays the card of a tab whose host `notebook` is not answering over `stage`.
+/// Lays the card of a tab whose host `notebook` went to sleep, as the serving box tells, over
+/// `stage`.
 fn host_card(stage: &gtk4::Overlay, id: NativeTabId) -> anyhow::Result<SurfaceStatus> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     let reached = now.saturating_sub(HOST_LAST_REACHED_BEFORE);
+    let reached = RemoteHostTime::from_unix_millis(i64::try_from(reached.as_millis())?);
     let unavailable = RemoteHostUnavailable::new(
         RemoteHost::try_new("notebook".to_owned())?,
-        "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+        "Tailscale holds notebook as offline".to_owned(),
+        mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
         RemoteHostConnection::try_new(
-            Some(RemoteHostTime::from_unix_millis(i64::try_from(
-                reached.as_millis(),
-            )?)),
+            Some(reached),
             Some(RemoteHostTime::from_unix_millis(i64::try_from(
                 now.as_millis(),
             )?)),
+            Some(reached),
         )?,
     );
     let status = SurfaceStatus::new(id);
@@ -564,6 +566,7 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
         remote_hosts: vec![RemoteHostSessions {
             host: notebook.clone(),
             listing: RemoteHostListing::Unreachable {
+                cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                 reason: "ssh: connect to host notebook port 22: No route to host".to_owned(),
                 last_known_sessions: vec![name("harbor")?],
             },

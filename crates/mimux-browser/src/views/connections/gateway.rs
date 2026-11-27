@@ -111,6 +111,11 @@ impl Gateway {
         self.boxes.with(|boxes| box_name(boxes, &origin))
     }
 
+    pub(crate) fn name_untracked(self) -> String {
+        let origin = self.origin.get_untracked();
+        self.boxes.with_untracked(|boxes| box_name(boxes, &origin))
+    }
+
     pub(crate) fn name_of(self, origin: &ConnectionOrigin) -> String {
         self.boxes.with_untracked(|boxes| box_name(boxes, origin))
     }

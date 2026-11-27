@@ -1526,6 +1526,7 @@ mod tests {
                     connection: RemoteHostConnection::try_new(
                         Some(mimux_models::RemoteHostTime::from_unix_millis(1_000)),
                         None,
+                        None,
                     )
                     .unwrap(),
                     host: host("gus"),
@@ -1540,6 +1541,7 @@ mod tests {
                     connection: RemoteHostConnection::try_new(
                         Some(mimux_models::RemoteHostTime::from_unix_millis(1_000)),
                         Some(mimux_models::RemoteHostTime::from_unix_millis(2_000)),
+                        None,
                     )
                     .unwrap(),
                     host: host("gone"),
@@ -1631,6 +1633,7 @@ mod tests {
         {
             assert_eq!(
                 AgentsSnapshot::try_from(response(Some(pb::RemoteHostConnection {
+                    unavailable_since_unix_millis: None,
                     last_seen_unix_millis,
                     disconnected_since_unix_millis
                 }))),

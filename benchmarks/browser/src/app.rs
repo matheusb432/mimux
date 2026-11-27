@@ -52,6 +52,8 @@ pub struct ServerOptions {
     /// Variables the server gets after the harness's own, such as a multiplexer fixture's runtime
     /// directory in place of the harness's private one.
     pub environment: Vec<(String, std::ffi::OsString)>,
+    /// Arguments the server gets after the harness's own, such as a shortened wait.
+    pub arguments: Vec<String>,
 }
 
 impl ServerOptions {
@@ -496,6 +498,7 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
             .iter()
             .map(|(name, value)| (name, value)),
     );
+    command.args(&options.arguments);
 
     let child = command.spawn().context("spawning mimux-server")?;
     let mut server = ServerProcess {

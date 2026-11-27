@@ -6,7 +6,7 @@ use std::{
 };
 
 use mimux_models::{
-    RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName,
+    RemoteHost, RemoteHostListing, RemoteHostSessions, RemoteHostUnavailableCause, SessionName,
     agents::{AgentActivity, AgentHarness, AgentStatus, AgentTime, AgentTurnsTaken},
     terminal_activity::TerminalPaneId,
 };
@@ -81,13 +81,35 @@ pub(crate) fn reason_text(text: &str) -> String {
     }
 }
 
-/// A configured host's latest session listing: online, pending, or offline with its reason.
+/// A configured host's latest session listing: online, pending, or not answering with why, as
+/// the serving box tells, and its reason.
 pub(crate) fn host_text(host: &RemoteHostSessions) -> String {
     match &host.listing {
         RemoteHostListing::Running(_) => format!("{} online", host.host),
         RemoteHostListing::Pending => format!("{} pending", host.host),
-        RemoteHostListing::Unreachable { reason, .. } => {
-            format!("{} offline: {}", host.host, reason_text(reason))
+        RemoteHostListing::Unreachable { reason, cause, .. } => {
+            let state = match cause {
+                RemoteHostUnavailableCause::NotAnswering => "not answering".to_owned(),
+                RemoteHostUnavailableCause::AsleepOrOff => {
+                    match host.connection.unavailable_since() {
+                        Some(since) => format!(
+                            "asleep or off since {}",
+                            time_text(
+                                AgentTime::from_unix_micros(since.unix_millis() * 1_000),
+                                now()
+                            )
+                        ),
+                        None => "asleep or off".to_owned(),
+                    }
+                }
+                RemoteHostUnavailableCause::MimuxNotAnswering => {
+                    "up, Mimux not answering".to_owned()
+                }
+                RemoteHostUnavailableCause::NetworkUnreachable => {
+                    "unreachable over the network".to_owned()
+                }
+            };
+            format!("{} {state}: {}", host.host, reason_text(reason))
         }
     }
 }
@@ -134,6 +156,49 @@ pub(crate) fn token_value(value: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_host_that_does_not_answer_says_why_as_the_serving_box_tells() {
+        let host = |cause, since: Option<i64>| RemoteHostSessions {
+            host: RemoteHost::try_new("nas".to_owned()).unwrap(),
+            listing: RemoteHostListing::Unreachable {
+                reason: "ssh: connect to host nas port 22: Connection timed out".to_owned(),
+                cause,
+                last_known_sessions: Vec::new(),
+            },
+            connection: mimux_models::RemoteHostConnection::try_new(
+                None,
+                None,
+                since.map(mimux_models::RemoteHostTime::from_unix_millis),
+            )
+            .unwrap(),
+        };
+        let reason = ": ssh: connect to host nas port 22: Connection timed out";
+        assert!(
+            host_text(&host(
+                RemoteHostUnavailableCause::AsleepOrOff,
+                Some(1_700_000_000_000)
+            ))
+            .starts_with("nas asleep or off since 2023-11-14 22:13 UTC (")
+        );
+        for (cause, expected) in [
+            (RemoteHostUnavailableCause::AsleepOrOff, "nas asleep or off"),
+            (
+                RemoteHostUnavailableCause::NotAnswering,
+                "nas not answering",
+            ),
+            (
+                RemoteHostUnavailableCause::MimuxNotAnswering,
+                "nas up, Mimux not answering",
+            ),
+            (
+                RemoteHostUnavailableCause::NetworkUnreachable,
+                "nas unreachable over the network",
+            ),
+        ] {
+            assert_eq!(host_text(&host(cause, None)), format!("{expected}{reason}"));
+        }
+    }
 
     const MINUTE_MICROS: i64 = 60_000_000;
 

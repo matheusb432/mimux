@@ -9,12 +9,13 @@ use std::{
 };
 
 use anyhow::Context as _;
-use mimux_models::RemoteHost;
+use mimux_models::{RemoteHost, RemoteHostFailureKind};
 
 use super::{
     CONNECT_TIMEOUT_SECONDS_ATTACH, MIMUX_ERROR_PREFIX, MIMUX_INVALID_INVOCATION_EXIT_CODE,
     MIMUX_UNAVAILABLE_EXIT_CODE, SERVER_ALIVE_OPTIONS, SHELL_COMMAND_NOT_FOUND_EXIT_CODE,
-    SSH_FAILURE_EXIT_CODE, Ssh, UNSHARED_CONNECTION_OPTIONS, remote_command, shown_stderr,
+    SSH_FAILURE_EXIT_CODE, Ssh, UNSHARED_CONNECTION_OPTIONS, failure::failure_kind, remote_command,
+    shown_stderr,
 };
 
 const STDERR_BYTES_KEPT_MAX: usize = 4096;
@@ -40,10 +41,12 @@ pub struct SshTerminalRelayInput {
     input: ChildStdin,
 }
 
-/// Why a relay's output ended: whether `ssh` reached the host at all, and the explanation.
+/// Why a relay's output ended: whether `ssh` reached the host at all, how it failed, and the
+/// explanation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SshTerminalRelayEnd {
     kind: SshTerminalRelayEndKind,
+    failure: RemoteHostFailureKind,
     reason: String,
 }
 
@@ -61,6 +64,12 @@ impl SshTerminalRelayEnd {
     #[must_use]
     pub const fn kind(&self) -> SshTerminalRelayEndKind {
         self.kind
+    }
+
+    /// How `ssh` or the host's Mimux failed, as their exit and error text say.
+    #[must_use]
+    pub const fn failure(&self) -> RemoteHostFailureKind {
+        self.failure
     }
 
     /// The explanation for the user.
@@ -188,6 +197,7 @@ impl SshTerminalRelay {
         let Some(status) = status else {
             return SshTerminalRelayEnd {
                 kind: SshTerminalRelayEndKind::Closed,
+                failure: RemoteHostFailureKind::Other,
                 reason: format!("{host} closed the terminal relay"),
             };
         };
@@ -196,10 +206,17 @@ impl SshTerminalRelay {
             .take()
             .and_then(|errors| errors.join().ok())
             .map_or_default(|stderr| shown_stderr(&stderr));
+        let failure = match status.code() {
+            Some(MIMUX_INVALID_INVOCATION_EXIT_CODE) if stderr.starts_with(MIMUX_ERROR_PREFIX) => {
+                RemoteHostFailureKind::Other
+            }
+            code => failure_kind(code, &stderr),
+        };
         let reason = match status.code() {
             Some(SSH_FAILURE_EXIT_CODE) => {
                 return SshTerminalRelayEnd {
                     kind: SshTerminalRelayEndKind::HostUnreachable,
+                    failure,
                     reason: format!("cannot reach {host}: {stderr}"),
                 };
             }
@@ -217,6 +234,7 @@ impl SshTerminalRelay {
         };
         SshTerminalRelayEnd {
             kind: SshTerminalRelayEndKind::HostEnded,
+            failure,
             reason,
         }
     }
@@ -278,25 +296,29 @@ mod tests {
 
     #[test]
     fn ended_relays_say_whether_the_host_or_its_mimux_did_not_answer() {
-        for (body, kind, expected) in [
+        for (body, kind, failure, expected) in [
             (
-                "echo 'ssh: connect to host notebook: No route' >&2; exit 255",
+                "echo 'ssh: connect to host notebook port 22: No route to host' >&2; exit 255",
                 SshTerminalRelayEndKind::HostUnreachable,
-                "cannot reach notebook: ssh: connect to host notebook: No route",
+                RemoteHostFailureKind::NoRoute,
+                "cannot reach notebook: ssh: connect to host notebook port 22: No route to host",
             ),
             (
                 "echo 'sh: mimux: not found' >&2; exit 127",
                 SshTerminalRelayEndKind::HostEnded,
+                RemoteHostFailureKind::MimuxMissing,
                 "notebook has no mimux on its non-interactive PATH",
             ),
             (
                 "echo 'mimux: connecting failed' >&2; exit 5",
                 SshTerminalRelayEndKind::HostEnded,
+                RemoteHostFailureKind::MimuxServerStopped,
                 "the Mimux server on notebook is not running: connecting failed",
             ),
             (
                 "echo \"error: unrecognized subcommand 'relay'\" >&2; exit 2",
                 SshTerminalRelayEndKind::HostEnded,
+                RemoteHostFailureKind::MimuxOutdated,
                 "the Mimux on notebook predates terminal relays",
             ),
         ] {
@@ -306,6 +328,7 @@ mod tests {
             assert_eq!(output.read_frame(8).unwrap(), None);
             let end = relay.end();
             assert_eq!(end.kind(), kind, "{end:?}");
+            assert_eq!(end.failure(), failure, "{end:?}");
             assert!(end.reason().contains(expected), "{end:?}");
             relay.shutdown();
         }

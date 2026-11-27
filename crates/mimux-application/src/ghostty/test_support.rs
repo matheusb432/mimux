@@ -476,6 +476,7 @@ impl Fixture {
         state.listing = match listing {
             Ok(sessions) => RemoteHostListing::Running(sessions),
             Err(reason) => RemoteHostListing::Unreachable {
+                cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                 reason,
                 last_known_sessions: state.listing.sessions_last_known().to_vec(),
             },

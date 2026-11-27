@@ -2,7 +2,7 @@
 //! Enter performs it instead of reaching the terminal.
 
 use jiff::{Timestamp, Zoned};
-use mimux_models::RemoteHostUnavailable;
+use mimux_models::{RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause};
 
 use super::{TabStop, WindowShell, tabs::NativeTabId};
 use crate::tab_terminal::AttachmentState;
@@ -15,8 +15,9 @@ pub enum DesktopClock {
     TwelveHour,
 }
 
-/// The card of a tab whose host is not answering: its title, and a detail saying when this box
-/// last reached the host, on `clock` and in `now`'s time zone, and that the tab reattaches.
+/// The card of a tab whose host is not answering: its title, saying why as far as the serving box
+/// can tell, and a detail saying when this box last reached the host, on `clock` and in `now`'s
+/// time zone, and that the tab reattaches.
 #[must_use]
 pub fn host_unavailable_card(
     unavailable: &RemoteHostUnavailable,
@@ -24,25 +25,78 @@ pub fn host_unavailable_card(
     clock: DesktopClock,
 ) -> (String, String) {
     let host = unavailable.host();
-    let title = format!("{host} isn't answering");
+    let title = host_unavailable_state(unavailable, now, clock);
     let reattaches = format!("The tab reattaches when {host} answers.");
-    let reached = unavailable
+    let dated = unavailable.cause() == RemoteHostUnavailableCause::AsleepOrOff
+        && unavailable.since().is_some();
+    match unavailable
         .last_reached()
-        .and_then(|reached| Timestamp::from_millisecond(reached.unix_millis()).ok())
-        .map(|reached| reached.to_zoned(now.time_zone().clone()));
-    let Some(reached) = reached else {
-        return (title, reattaches);
+        .and_then(|reached| moment(reached, now, clock))
+    {
+        Some(when) if !dated => (title, format!("Last reached {when}. {reattaches}")),
+        Some(_) | None => (title, reattaches),
+    }
+}
+
+/// Why `unavailable`'s host does not answer, as far as the serving box can tell, such as
+/// "tower has been asleep or off since 20:22", on `clock` and in `now`'s time zone.
+#[must_use]
+pub fn host_unavailable_state(
+    unavailable: &RemoteHostUnavailable,
+    now: &Zoned,
+    clock: DesktopClock,
+) -> String {
+    let host = unavailable.host();
+    match unavailable.cause() {
+        RemoteHostUnavailableCause::NotAnswering => format!("{host} isn't answering"),
+        RemoteHostUnavailableCause::AsleepOrOff => {
+            match unavailable
+                .since()
+                .and_then(|since| moment(since, now, clock))
+            {
+                Some(since) => {
+                    format!(
+                        "{host} has been asleep or off since {}",
+                        since.trim_prefix("at ")
+                    )
+                }
+                None => format!("{host} is asleep or off"),
+            }
+        }
+        RemoteHostUnavailableCause::MimuxNotAnswering => {
+            format!("{host} is on, but its Mimux isn't answering")
+        }
+        RemoteHostUnavailableCause::NetworkUnreachable => {
+            format!("{host} can't be reached over the network")
+        }
+    }
+}
+
+/// Why a host does not answer, in a few words for a list.
+#[must_use]
+pub const fn host_unavailable_label(cause: RemoteHostUnavailableCause) -> &'static str {
+    match cause {
+        RemoteHostUnavailableCause::NotAnswering => "Not answering",
+        RemoteHostUnavailableCause::AsleepOrOff => "Asleep or off",
+        RemoteHostUnavailableCause::MimuxNotAnswering => "On, Mimux not answering",
+        RemoteHostUnavailableCause::NetworkUnreachable => "Unreachable over the network",
+    }
+}
+
+/// When `time` was, on `clock` and in `now`'s time zone: "at 20:22" today, else "Nov 26 at 20:22".
+fn moment(time: RemoteHostTime, now: &Zoned, clock: DesktopClock) -> Option<String> {
+    let moment = Timestamp::from_millisecond(time.unix_millis())
+        .ok()?
+        .to_zoned(now.time_zone().clone());
+    let clock_time = match clock {
+        DesktopClock::TwentyFourHour => moment.strftime("%H:%M").to_string(),
+        DesktopClock::TwelveHour => moment.strftime("%-I:%M %p").to_string(),
     };
-    let time = match clock {
-        DesktopClock::TwentyFourHour => reached.strftime("%H:%M").to_string(),
-        DesktopClock::TwelveHour => reached.strftime("%-I:%M %p").to_string(),
-    };
-    let when = if reached.date() == now.date() {
-        format!("at {time}")
+    Some(if moment.date() == now.date() {
+        format!("at {clock_time}")
     } else {
-        format!("{} at {time}", reached.strftime("%b %-d"))
-    };
-    (title, format!("Last reached {when}. {reattaches}"))
+        format!("{} at {clock_time}", moment.strftime("%b %-d"))
+    })
 }
 
 /// What a tab's status card offers; its button and Enter perform it.
@@ -199,12 +253,14 @@ mod tests {
             RemoteHostUnavailable::new(
                 mimux_models::RemoteHost::try_new("notebook".to_owned()).unwrap(),
                 "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+                mimux_models::RemoteHostUnavailableCause::NotAnswering,
                 mimux_models::RemoteHostConnection::try_new(
                     last_seen.map(|time| {
                         mimux_models::RemoteHostTime::from_unix_millis(
                             time.parse::<Timestamp>().unwrap().as_millisecond(),
                         )
                     }),
+                    None,
                     None,
                 )
                 .unwrap(),
@@ -234,6 +290,83 @@ mod tests {
         assert_eq!(
             host_unavailable_card(&unavailable(None), &now, DesktopClock::TwentyFourHour).1,
             "The tab reattaches when notebook answers."
+        );
+    }
+
+    #[test]
+    fn a_hosts_card_says_why_it_does_not_answer_and_dates_a_sleep_on_the_desktop_clock() {
+        use mimux_models::RemoteHostUnavailableCause;
+        let now: Zoned = "2026-11-27T23:34:00-03:00[America/Sao_Paulo]"
+            .parse()
+            .unwrap();
+        let time = |text: &str| {
+            mimux_models::RemoteHostTime::from_unix_millis(
+                text.parse::<Timestamp>().unwrap().as_millisecond(),
+            )
+        };
+        let unavailable = |cause, since: Option<&str>| {
+            RemoteHostUnavailable::new(
+                mimux_models::RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+                cause,
+                mimux_models::RemoteHostConnection::try_new(
+                    Some(time("2026-11-27T23:20:00Z")),
+                    Some(time("2026-11-27T23:30:00Z")),
+                    since.map(time),
+                )
+                .unwrap(),
+            )
+        };
+        let card =
+            |cause, since, clock| host_unavailable_card(&unavailable(cause, since), &now, clock);
+        assert_eq!(
+            card(
+                RemoteHostUnavailableCause::AsleepOrOff,
+                Some("2026-11-27T23:22:00Z"),
+                DesktopClock::TwentyFourHour
+            ),
+            (
+                "notebook has been asleep or off since 20:22".to_owned(),
+                "The tab reattaches when notebook answers.".to_owned()
+            )
+        );
+        assert_eq!(
+            card(
+                RemoteHostUnavailableCause::AsleepOrOff,
+                Some("2026-11-27T23:22:00Z"),
+                DesktopClock::TwelveHour
+            )
+            .0,
+            "notebook has been asleep or off since 8:22 PM"
+        );
+        assert_eq!(
+            card(
+                RemoteHostUnavailableCause::AsleepOrOff,
+                None,
+                DesktopClock::TwentyFourHour
+            ),
+            (
+                "notebook is asleep or off".to_owned(),
+                "Last reached at 20:20. The tab reattaches when notebook answers.".to_owned()
+            )
+        );
+        assert_eq!(
+            card(
+                RemoteHostUnavailableCause::MimuxNotAnswering,
+                None,
+                DesktopClock::TwentyFourHour
+            )
+            .0,
+            "notebook is on, but its Mimux isn't answering"
+        );
+        assert_eq!(
+            card(
+                RemoteHostUnavailableCause::NetworkUnreachable,
+                None,
+                DesktopClock::TwentyFourHour
+            )
+            .0,
+            "notebook can't be reached over the network"
         );
     }
 

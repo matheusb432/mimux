@@ -3,7 +3,7 @@ use mimux_i18n::{Locale, create_project_terminal_session_error_message};
 use mimux_models::{ProjectId, RemoteHost, SessionName};
 use mimux_wire::pb::CreateProjectTerminalSessionsRequest;
 
-use crate::shared::grpc::RequestError;
+use crate::shared::{device_time::device_time, grpc::RequestError};
 
 /// Creates the project's sessions on `host`, through its own Mimux unless the app calls it.
 pub(in crate::views::terminal) async fn create_project_terminal_sessions(
@@ -24,7 +24,7 @@ pub(in crate::views::terminal) async fn create_project_terminal_sessions(
     Ok(())
 }
 
-/// Says in `locale` why creating the sessions failed: the host that is not answering, or to try
+/// Says in `locale` why creating the sessions failed: why the host does not answer, or to try
 /// again.
 pub(in crate::views::terminal) fn creation_failure_message(
     locale: Locale,
@@ -34,5 +34,5 @@ pub(in crate::views::terminal) fn creation_failure_message(
         RequestError::Api { detail } => Some(detail.as_ref()),
         _ => None,
     };
-    create_project_terminal_session_error_message(locale, detail)
+    create_project_terminal_session_error_message(locale, detail, device_time(locale))
 }

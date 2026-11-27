@@ -18,6 +18,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 mod activity_watch;
 mod agents;
+mod failure;
 mod frames;
 mod host_activity;
 mod listing;
@@ -27,6 +28,7 @@ mod workspace;
 pub use activity_watch::SshActivityWatch;
 pub use agents::{AgentWatchSync, SshAgentsObserver};
 pub use host_activity::SshHostActivity;
+pub use listing::RemoteHostScanError;
 pub use terminal_relay::{
     SshTerminalRelay, SshTerminalRelayEnd, SshTerminalRelayEndKind, SshTerminalRelayInput,
     SshTerminalRelayOutput,
@@ -38,6 +40,8 @@ const CONNECT_TIMEOUT_SECONDS_LIST: u32 = 5;
 const CONNECT_TIMEOUT_SECONDS_ATTACH: u64 = 10;
 /// Bounds a whole listing, including authentication and the remote command.
 const LIST_DURATION_MAX: Duration = Duration::from_secs(10);
+/// Bounds reading the user's configuration for a host, which `ssh` does without connecting.
+const CONFIGURATION_READ_DURATION_MAX: Duration = Duration::from_secs(2);
 /// Bounds a whole command of the host's Mimux, which also waits for its server.
 const MIMUX_COMMAND_DURATION_MAX: Duration = Duration::from_secs(20);
 /// Bounds a whole upload, including sending the file, below the five minutes clients allow it.
@@ -300,6 +304,37 @@ impl Ssh {
         Ok(reply)
     }
 
+    /// The name or address the user's SSH configuration connects to for `host`, which `ssh`
+    /// resolves without connecting.
+    pub async fn configured_hostname(&self, host: &RemoteHost) -> anyhow::Result<String> {
+        let output = tokio::time::timeout(
+            CONFIGURATION_READ_DURATION_MAX,
+            tokio::process::Command::new(self.executable)
+                .args(["-G", "--", host.as_ref()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .with_context(|| {
+            format!("ssh did not read the configuration for {host} within {CONFIGURATION_READ_DURATION_MAX:?}")
+        })?
+        .with_context(|| format!("running {} -G for {host}", self.executable))?;
+        anyhow::ensure!(
+            output.status.success(),
+            "reading the ssh configuration for {host} failed: {}",
+            shown_stderr(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find_map(|line| line.strip_prefix("hostname "))
+            .map(|hostname| hostname.trim().to_owned())
+            .filter(|hostname| !hostname.is_empty())
+            .with_context(|| format!("the ssh configuration for {host} names no hostname"))
+    }
+
     /// Runs a command of the host's Mimux without prompting for credentials.
     async fn run_mimux(
         &self,
@@ -361,12 +396,21 @@ impl SshRemoteHosts {
     ///
     /// # Errors
     ///
-    /// Explains for the user why the host or its Mimux did not answer.
+    /// Explains for the user why the host or its Mimux did not answer, and says how.
     pub async fn scan_panes(
         &self,
         host: &RemoteHost,
-    ) -> anyhow::Result<Vec<TerminalPaneInspection>> {
+    ) -> Result<Vec<TerminalPaneInspection>, RemoteHostScanError> {
         self.ssh.scan_panes(host).await
+    }
+
+    /// The name or address `host` connects to; see [`Ssh::configured_hostname`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `ssh` cannot read the configuration or it names no hostname.
+    pub async fn configured_hostname(&self, host: &RemoteHost) -> anyhow::Result<String> {
+        self.ssh.configured_hostname(host).await
     }
 
     /// Follows `host`'s terminal activity through its own Mimux.
@@ -635,6 +679,24 @@ mod tests {
                 "notebook",
                 "'mimux' 'terminal' 'list' '--json'",
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hosts_configured_hostname_is_what_ssh_resolves_without_connecting() {
+        let (directory, ssh) =
+            fake_ssh("printf 'user lab-user\\nhostname build-box.example.lan\\nport 22\\n'");
+        assert_eq!(
+            ssh.configured_hostname(&host()).await.unwrap(),
+            "build-box.example.lan"
+        );
+        assert_eq!(arguments(&directory), ["-G", "--", "notebook"]);
+
+        let (_directory, ssh) = fake_ssh("echo 'Bad configuration option' >&2; exit 255");
+        let error = ssh.configured_hostname(&host()).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Bad configuration option"),
+            "{error:#}"
         );
     }
 

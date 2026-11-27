@@ -271,6 +271,7 @@ mod tests {
         let unavailable = RemoteHostUnavailable::new(
             host("notebook"),
             "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+            mimux_models::RemoteHostUnavailableCause::NotAnswering,
             RemoteHostConnection::default(),
         );
         assert_eq!(
@@ -432,6 +433,7 @@ mod tests {
             connection: RemoteHostConnection::default(),
         };
         let unreachable = || RemoteHostListing::Unreachable {
+            cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
             reason: "cannot reach".to_owned(),
             last_known_sessions: Vec::new(),
         };

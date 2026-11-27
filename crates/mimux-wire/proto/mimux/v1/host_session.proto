@@ -11,8 +11,28 @@ message HostSessionName {
 
 // Contact history on the observing server's clock. Absent times mean never observed online.
 message RemoteHostConnection {
+  // The last answer from the host, whether or not a client watched it.
   optional int64 last_seen_unix_millis = 1;
   optional int64 disconnected_since_unix_millis = 2;
+  // The best estimate of when the current outage began, between the last answer and the first
+  // failure; a host never reached may carry one from Tailscale alone.
+  optional int64 unavailable_since_unix_millis = 3;
+}
+
+// Why the serving box holds a configured host as not answering.
+enum RemoteHostUnavailableCause {
+  // No signal says why, as from a server that does not classify.
+  REMOTE_HOST_UNAVAILABLE_CAUSE_UNSPECIFIED = 0;
+  REMOTE_HOST_UNAVAILABLE_CAUSE_NOT_ANSWERING = 1;
+  REMOTE_HOST_UNAVAILABLE_CAUSE_ASLEEP_OR_OFF = 2;
+  // The machine answers, but its Mimux or its ssh login does not.
+  REMOTE_HOST_UNAVAILABLE_CAUSE_MIMUX_NOT_ANSWERING = 3;
+  REMOTE_HOST_UNAVAILABLE_CAUSE_NETWORK_UNREACHABLE = 4;
+}
+
+// What the serving box can tell about a host it holds as not answering.
+message RemoteHostUnavailability {
+  RemoteHostUnavailableCause cause = 1;
 }
 
 // A configured host the serving box holds as not answering, which refuses attachments and session
@@ -22,4 +42,5 @@ message TerminalHostUnavailable {
   // The diagnostic of the latest failed attempt, for details rather than headlines.
   string reason = 2;
   RemoteHostConnection connection = 3;
+  RemoteHostUnavailability unavailability = 4;
 }

@@ -401,7 +401,7 @@ e2e-task-session:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin task_session_check
 
-# Check, in headless Chromium at phone size against a configured host whose stand-in `ssh` goes silent, what the app says while the host is not answering: the status mark and its details, the session list, the tab's reason, its return once the host answers, and a refused session creation, in English and Brazilian Portuguese, writing a screenshot of each into `output`.
+# Check, in headless Chromium at phone size against a configured host whose stand-in `ssh` and `tailscale` report it asleep, with its Mimux stopped, or cut off from the network, what the app says of each: the status mark and its details, the session list, the tab's reason, Connections, its return once the host answers, a refused session creation, and the status once the server itself goes silent, in English and Brazilian Portuguese, writing a screenshot of each into `output`.
 [group('quality')]
 e2e-host-unavailable output='.artifacts/host-unavailable-check':
     @just build

@@ -8,7 +8,7 @@ pub use i18n::*;
 use leptos::prelude::*;
 use leptos_i18n::Locale as _;
 use leptos_use_locales::use_locales;
-use mimux_models::{RemoteHostTime, RemoteHostUnavailable};
+use mimux_models::{RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause};
 use mimux_wire::{
     pb::{ErrorDetail, ErrorReason},
     terminal::TerminalRejection,
@@ -839,31 +839,115 @@ pub struct DeviceTime {
     pub time: String,
 }
 
-/// Says in `locale` that `host` is not answering and when this box last reached it.
+/// Says in `locale` what the serving box can tell about why `unavailable`'s host does not answer,
+/// such as "tower has been asleep or off since 20:22", with its times as `device_time` shows them.
 #[must_use]
-pub fn host_unavailable_message(
+pub fn host_unavailable_state(
     locale: Locale,
-    host: &str,
-    last_reached: Option<&DeviceTime>,
+    unavailable: &RemoteHostUnavailable,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
 ) -> String {
-    match last_reached {
-        None => td_string!(
+    let host = unavailable.host().as_ref();
+    match (unavailable.cause(), unavailable.since().map(device_time)) {
+        (RemoteHostUnavailableCause::NotAnswering, _) => {
+            td_string!(locale, host_states.not_answering, host = host)
+        }
+        (RemoteHostUnavailableCause::AsleepOrOff, None) => {
+            td_string!(locale, host_states.asleep_or_off, host = host)
+        }
+        (RemoteHostUnavailableCause::AsleepOrOff, Some(DeviceTime { date: None, time })) => {
+            td_string!(
+                locale,
+                host_states.asleep_or_off_since,
+                host = host,
+                time = time.as_str()
+            )
+        }
+        (
+            RemoteHostUnavailableCause::AsleepOrOff,
+            Some(DeviceTime {
+                date: Some(date),
+                time,
+            }),
+        ) => td_string!(
             locale,
-            terminal_errors.host_unavailable_never_reached,
-            host = host
+            host_states.asleep_or_off_since_earlier,
+            host = host,
+            date = date.as_str(),
+            time = time.as_str()
         ),
-        Some(DeviceTime { date: None, time }) => td_string!(
+        (RemoteHostUnavailableCause::MimuxNotAnswering, _) => {
+            td_string!(locale, host_states.mimux_not_answering, host = host)
+        }
+        (RemoteHostUnavailableCause::NetworkUnreachable, _) => {
+            td_string!(locale, host_states.network_unreachable, host = host)
+        }
+    }
+}
+
+/// States in `locale`, in a few words for a list, what the serving box last told about why
+/// `unavailable`'s host did not answer, such as "tower asleep or off since 20:22".
+#[must_use]
+pub fn host_unavailable_brief(
+    locale: Locale,
+    unavailable: &RemoteHostUnavailable,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
+) -> String {
+    let host = unavailable.host().as_ref();
+    match (unavailable.cause(), unavailable.since().map(device_time)) {
+        (RemoteHostUnavailableCause::NotAnswering, _) => {
+            td_string!(locale, host_states.brief_not_answering, host = host)
+        }
+        (RemoteHostUnavailableCause::AsleepOrOff, None) => {
+            td_string!(locale, host_states.brief_asleep_or_off, host = host)
+        }
+        (RemoteHostUnavailableCause::AsleepOrOff, Some(DeviceTime { date: None, time })) => {
+            td_string!(
+                locale,
+                host_states.brief_asleep_or_off_since,
+                host = host,
+                time = time.as_str()
+            )
+        }
+        (
+            RemoteHostUnavailableCause::AsleepOrOff,
+            Some(DeviceTime {
+                date: Some(date),
+                time,
+            }),
+        ) => td_string!(
             locale,
-            terminal_errors.host_unavailable,
+            host_states.brief_asleep_or_off_since_earlier,
+            host = host,
+            date = date.as_str(),
+            time = time.as_str()
+        ),
+        (RemoteHostUnavailableCause::MimuxNotAnswering, _) => {
+            td_string!(locale, host_states.brief_mimux_not_answering, host = host)
+        }
+        (RemoteHostUnavailableCause::NetworkUnreachable, _) => {
+            td_string!(locale, host_states.brief_network_unreachable, host = host)
+        }
+    }
+}
+
+/// States in `locale`, in a few words for a list, when `host` last answered, such as "gus last
+/// answered at 21:10".
+#[must_use]
+pub fn host_last_answered_brief(locale: Locale, host: &str, answered: &DeviceTime) -> String {
+    match answered {
+        DeviceTime { date: None, time } => td_string!(
+            locale,
+            host_states.brief_last_answered,
             host = host,
             time = time.as_str()
         ),
-        Some(DeviceTime {
+        DeviceTime {
             date: Some(date),
             time,
-        }) => td_string!(
+        } => td_string!(
             locale,
-            terminal_errors.host_unavailable_earlier,
+            host_states.brief_last_answered_earlier,
             host = host,
             date = date.as_str(),
             time = time.as_str()
@@ -871,23 +955,77 @@ pub fn host_unavailable_message(
     }
 }
 
-/// Presents a failed project terminal session creation in `locale`: naming the host that is not
-/// answering, or asking to try again.
+/// Says in `locale` when this box last reached a host, as a sentence, or `None` when it never has.
+#[must_use]
+pub fn host_last_reached_message(
+    locale: Locale,
+    last_reached: Option<&DeviceTime>,
+) -> Option<String> {
+    Some(match last_reached? {
+        DeviceTime { date: None, time } => {
+            td_string!(
+                locale,
+                terminal_errors.host_last_reached,
+                time = time.as_str()
+            )
+        }
+        DeviceTime {
+            date: Some(date),
+            time,
+        } => td_string!(
+            locale,
+            terminal_errors.host_last_reached_earlier,
+            date = date.as_str(),
+            time = time.as_str()
+        ),
+    })
+}
+
+/// Whether [`host_unavailable_state`] already dates the outage, so a "Last reached" sentence beside
+/// it would repeat a time.
+#[must_use]
+pub fn host_unavailable_state_dates_outage(unavailable: &RemoteHostUnavailable) -> bool {
+    unavailable.cause() == RemoteHostUnavailableCause::AsleepOrOff && unavailable.since().is_some()
+}
+
+/// Says in `locale` why `unavailable`'s host does not answer and when this box last reached it,
+/// leaving the last contact out when the state already dates the outage.
+#[must_use]
+pub fn host_unavailable_message(
+    locale: Locale,
+    unavailable: &RemoteHostUnavailable,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
+) -> String {
+    let state = host_unavailable_state(locale, unavailable, &device_time);
+    let dated = host_unavailable_state_dates_outage(unavailable);
+    let last_reached = unavailable.last_reached().map(&device_time);
+    match host_last_reached_message(locale, last_reached.as_ref()).filter(|_| !dated) {
+        Some(last_reached) => format!("{state}. {last_reached}"),
+        None => format!("{state}."),
+    }
+}
+
+/// Presents a failed project terminal session creation in `locale`: saying why the host does not
+/// answer, with its times as `device_time` shows them, or asking to try again.
 #[must_use]
 pub fn create_project_terminal_session_error_message(
     locale: Locale,
     error: Option<&ErrorDetail>,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
 ) -> String {
     match error
         .filter(|error| error_reason(error) == ErrorReason::HostUnavailable)
         .and_then(|error| error.host_unavailable.clone())
         .and_then(|unavailable| RemoteHostUnavailable::try_from(unavailable).ok())
     {
-        Some(unavailable) => td_string!(
-            locale,
-            terminal_errors.create_session_host_unavailable,
-            host = unavailable.host().as_ref()
-        ),
+        Some(unavailable) => {
+            let state = host_unavailable_state(locale, &unavailable, device_time);
+            td_string!(
+                locale,
+                terminal_errors.create_session_host_unavailable,
+                state = state.as_str()
+            )
+        }
         None => td_string!(locale, terminal_errors.create_session_failed).to_owned(),
     }
 }
@@ -910,11 +1048,9 @@ pub fn terminal_rejection_message(
             td_string!(locale, terminal_errors.session_inspection_failed).to_owned()
         }
         TerminalRejection::OpenFailed => td_string!(locale, terminal_errors.open_failed).to_owned(),
-        TerminalRejection::HostUnavailable(unavailable) => host_unavailable_message(
-            locale,
-            unavailable.host().as_ref(),
-            unavailable.last_reached().map(device_time).as_ref(),
-        ),
+        TerminalRejection::HostUnavailable(unavailable) => {
+            host_unavailable_message(locale, unavailable, device_time)
+        }
     }
 }
 
@@ -1156,7 +1292,8 @@ mod tests {
         create_project_terminal_session_error_message, create_terminal_action_error_message,
         delete_profile_error_message, delete_profile_project_error_message,
         delete_project_error_message, get_command_palette_menu_graph_error_message,
-        list_files_error_message, list_profiles_error_message, list_projects_error_message,
+        host_last_answered_brief, host_unavailable_brief, list_files_error_message,
+        list_profiles_error_message, list_projects_error_message,
         move_profile_project_error_message, pause_project_error_message,
         profile_picker_project_count, read_file_error_message, rename_profile_error_message,
         replace_command_palette_menu_graph_error_message, resolve_locale,
@@ -1351,72 +1488,303 @@ mod tests {
         );
     }
 
+    fn unavailable(
+        cause: mimux_models::RemoteHostUnavailableCause,
+        last_reached: Option<i64>,
+        since: Option<i64>,
+    ) -> mimux_models::RemoteHostUnavailable {
+        let time = mimux_models::RemoteHostTime::from_unix_millis;
+        mimux_models::RemoteHostUnavailable::new(
+            mimux_models::RemoteHost::try_new("notebook".to_owned()).unwrap(),
+            "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+            cause,
+            mimux_models::RemoteHostConnection::try_new(
+                last_reached.map(time),
+                last_reached.map(|_| time(9_000)),
+                since.map(time),
+            )
+            .unwrap(),
+        )
+    }
+
     #[test]
-    fn an_unavailable_host_is_named_with_when_this_box_last_reached_it_in_both_locales() {
-        let unavailable = |last_seen: Option<i64>| {
-            TerminalRejection::HostUnavailable(mimux_models::RemoteHostUnavailable::new(
-                mimux_models::RemoteHost::try_new("notebook".to_owned()).unwrap(),
-                "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
-                mimux_models::RemoteHostConnection::try_new(
-                    last_seen.map(mimux_models::RemoteHostTime::from_unix_millis),
-                    None,
-                )
-                .unwrap(),
-            ))
-        };
-        for (locale, last_seen, expected) in [
+    fn a_tab_on_an_unavailable_host_says_why_it_does_not_answer_and_when_it_was_reached() {
+        use mimux_models::RemoteHostUnavailableCause;
+        for (locale, cause, last_reached, since, expected) in [
             (
                 Locale::en,
+                RemoteHostUnavailableCause::NotAnswering,
                 Some(5_000),
+                None,
                 "notebook isn't answering. Last reached at 20:22.",
             ),
             (
                 Locale::pt_BR,
+                RemoteHostUnavailableCause::NotAnswering,
                 Some(5_000),
+                None,
                 "notebook não está respondendo. Último contato às 20:22.",
             ),
             (
                 Locale::en,
+                RemoteHostUnavailableCause::NotAnswering,
                 Some(500),
+                None,
                 "notebook isn't answering. Last reached Nov 26 at 20:22.",
             ),
             (
                 Locale::pt_BR,
+                RemoteHostUnavailableCause::NotAnswering,
                 Some(500),
+                None,
                 "notebook não está respondendo. Último contato em Nov 26 às 20:22.",
             ),
-            (Locale::en, None, "notebook isn't answering."),
-            (Locale::pt_BR, None, "notebook não está respondendo."),
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::NotAnswering,
+                None,
+                None,
+                "notebook isn't answering.",
+            ),
+            (
+                Locale::pt_BR,
+                RemoteHostUnavailableCause::NotAnswering,
+                None,
+                None,
+                "notebook não está respondendo.",
+            ),
         ] {
+            let rejection =
+                TerminalRejection::HostUnavailable(unavailable(cause, last_reached, since));
             assert_eq!(
-                terminal_rejection_message(locale, &unavailable(last_seen), device_time),
+                terminal_rejection_message(locale, &rejection, device_time),
                 expected
             );
         }
     }
 
     #[test]
-    fn a_creation_refused_on_an_unavailable_host_names_it_and_other_failures_ask_to_retry() {
-        let refused = ErrorDetail {
+    fn a_tab_on_a_host_classified_as_gone_says_why_in_both_locales() {
+        use mimux_models::RemoteHostUnavailableCause;
+        for (locale, cause, last_reached, since, expected) in [
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::AsleepOrOff,
+                Some(5_000),
+                Some(6_000),
+                "notebook has been asleep or off since 20:22.",
+            ),
+            (
+                Locale::pt_BR,
+                RemoteHostUnavailableCause::AsleepOrOff,
+                Some(5_000),
+                Some(6_000),
+                "notebook está em suspensão ou desligado desde 20:22.",
+            ),
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::AsleepOrOff,
+                None,
+                Some(500),
+                "notebook has been asleep or off since Nov 26 at 20:22.",
+            ),
+            (
+                Locale::pt_BR,
+                RemoteHostUnavailableCause::AsleepOrOff,
+                None,
+                Some(500),
+                "notebook está em suspensão ou desligado desde Nov 26 às 20:22.",
+            ),
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::AsleepOrOff,
+                None,
+                None,
+                "notebook is asleep or off.",
+            ),
+            (
+                Locale::pt_BR,
+                RemoteHostUnavailableCause::AsleepOrOff,
+                None,
+                None,
+                "notebook está em suspensão ou desligado.",
+            ),
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::MimuxNotAnswering,
+                Some(5_000),
+                Some(5_000),
+                "notebook is on, but its Mimux isn't answering. Last reached at 20:22.",
+            ),
+            (
+                Locale::pt_BR,
+                RemoteHostUnavailableCause::MimuxNotAnswering,
+                Some(5_000),
+                Some(5_000),
+                "notebook está ligado, mas o Mimux dele não responde. Último contato às 20:22.",
+            ),
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::NetworkUnreachable,
+                Some(5_000),
+                None,
+                "notebook can't be reached over the network. Last reached at 20:22.",
+            ),
+            (
+                Locale::pt_BR,
+                RemoteHostUnavailableCause::NetworkUnreachable,
+                Some(5_000),
+                None,
+                "notebook não pode ser alcançado pela rede. Último contato às 20:22.",
+            ),
+        ] {
+            let rejection =
+                TerminalRejection::HostUnavailable(unavailable(cause, last_reached, since));
+            assert_eq!(
+                terminal_rejection_message(locale, &rejection, device_time),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_states_why_it_is_gone_in_a_few_words_for_a_list_in_both_locales() {
+        use mimux_models::RemoteHostUnavailableCause;
+        for (locale, cause, since, expected) in [
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::AsleepOrOff,
+                Some(6_000),
+                "notebook asleep or off since 20:22",
+            ),
+            (
+                Locale::pt_BR,
+                RemoteHostUnavailableCause::AsleepOrOff,
+                Some(6_000),
+                "notebook em suspensão ou desligado desde 20:22",
+            ),
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::AsleepOrOff,
+                Some(500),
+                "notebook asleep or off since Nov 26 at 20:22",
+            ),
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::AsleepOrOff,
+                None,
+                "notebook asleep or off",
+            ),
+            (
+                Locale::pt_BR,
+                RemoteHostUnavailableCause::AsleepOrOff,
+                None,
+                "notebook em suspensão ou desligado",
+            ),
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::NotAnswering,
+                None,
+                "notebook not answering",
+            ),
+            (
+                Locale::pt_BR,
+                RemoteHostUnavailableCause::NotAnswering,
+                None,
+                "notebook sem resposta",
+            ),
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::MimuxNotAnswering,
+                None,
+                "notebook on, its Mimux not answering",
+            ),
+            (
+                Locale::pt_BR,
+                RemoteHostUnavailableCause::MimuxNotAnswering,
+                None,
+                "notebook ligado, com o Mimux sem resposta",
+            ),
+            (
+                Locale::en,
+                RemoteHostUnavailableCause::NetworkUnreachable,
+                None,
+                "notebook unreachable over the network",
+            ),
+            (
+                Locale::pt_BR,
+                RemoteHostUnavailableCause::NetworkUnreachable,
+                None,
+                "notebook sem acesso pela rede",
+            ),
+        ] {
+            assert_eq!(
+                host_unavailable_brief(locale, &unavailable(cause, None, since), device_time),
+                expected
+            );
+        }
+        let today = DeviceTime {
+            date: None,
+            time: "21:10".to_owned(),
+        };
+        let earlier = DeviceTime {
+            date: Some("Nov 26".to_owned()),
+            time: "21:10".to_owned(),
+        };
+        assert_eq!(
+            host_last_answered_brief(Locale::en, "gus", &today),
+            "gus last answered at 21:10"
+        );
+        assert_eq!(
+            host_last_answered_brief(Locale::pt_BR, "gus", &today),
+            "gus respondeu pela última vez às 21:10"
+        );
+        assert_eq!(
+            host_last_answered_brief(Locale::en, "gus", &earlier),
+            "gus last answered Nov 26 at 21:10"
+        );
+        assert_eq!(
+            host_last_answered_brief(Locale::pt_BR, "gus", &earlier),
+            "gus respondeu pela última vez em Nov 26 às 21:10"
+        );
+    }
+
+    #[test]
+    fn a_creation_refused_on_an_unavailable_host_says_why_and_other_failures_ask_to_retry() {
+        let refused = |cause: Option<mimux_wire::pb::RemoteHostUnavailableCause>| ErrorDetail {
             host_unavailable: Some(mimux_wire::pb::TerminalHostUnavailable {
                 host: "notebook".to_owned(),
+                unavailability: cause.map(|cause| mimux_wire::pb::RemoteHostUnavailability {
+                    cause: cause.into(),
+                }),
                 ..Default::default()
             }),
             ..detail(ErrorReason::HostUnavailable)
         };
+        let message = |locale, detail: Option<&ErrorDetail>| {
+            create_project_terminal_session_error_message(locale, detail, device_time)
+        };
         assert_eq!(
-            create_project_terminal_session_error_message(Locale::en, Some(&refused)),
+            message(Locale::en, Some(&refused(None))),
             "notebook isn't answering, so the session wasn't created."
         );
         assert_eq!(
-            create_project_terminal_session_error_message(Locale::pt_BR, Some(&refused)),
+            message(Locale::pt_BR, Some(&refused(None))),
             "notebook não está respondendo, então a sessão não foi criada."
         );
+        let asleep = refused(Some(
+            mimux_wire::pb::RemoteHostUnavailableCause::AsleepOrOff,
+        ));
         assert_eq!(
-            create_project_terminal_session_error_message(
-                Locale::en,
-                Some(&detail(ErrorReason::TerminalUnavailable))
-            ),
+            message(Locale::en, Some(&asleep)),
+            "notebook is asleep or off, so the session wasn't created."
+        );
+        assert_eq!(
+            message(Locale::pt_BR, Some(&asleep)),
+            "notebook está em suspensão ou desligado, então a sessão não foi criada."
+        );
+        assert_eq!(
+            message(Locale::en, Some(&detail(ErrorReason::TerminalUnavailable))),
             "The terminal session could not be created. Try again."
         );
         let invalid_host = ErrorDetail {
@@ -1427,12 +1795,12 @@ mod tests {
             ..detail(ErrorReason::HostUnavailable)
         };
         assert_eq!(
-            create_project_terminal_session_error_message(Locale::en, Some(&invalid_host)),
+            message(Locale::en, Some(&invalid_host)),
             "The terminal session could not be created. Try again.",
             "a host that does not decode is not named"
         );
         assert_eq!(
-            create_project_terminal_session_error_message(Locale::pt_BR, None),
+            message(Locale::pt_BR, None),
             "Não foi possível criar a sessão do terminal. Tente novamente."
         );
     }

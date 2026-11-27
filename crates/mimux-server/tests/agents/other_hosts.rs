@@ -123,11 +123,9 @@ async fn agent_and_session_capabilities_recover_independently() {
         )
     })
     .await;
-    assert!(snapshot.remote_hosts[0].connection.last_seen().is_some());
-    assert_eq!(
-        snapshot.remote_hosts[0].connection.disconnected_since(),
-        None
-    );
+    let connection = snapshot.remote_hosts[0].connection;
+    assert!(connection.last_answered().is_some());
+    assert_eq!(connection.disconnected_since(), None);
     assert_eq!(
         snapshot.remote_hosts[0].observation,
         RemoteHostAgentsObservation::Observed(
@@ -155,7 +153,7 @@ async fn agent_and_session_capabilities_recover_independently() {
     })
     .await;
     let connection = lost.remote_hosts[0].connection;
-    assert!(connection.last_seen().is_some());
+    assert!(connection.last_answered().is_some());
     assert!(connection.disconnected_since().is_some());
     std::fs::write(
         fixture.bin().join("agents-offline"),

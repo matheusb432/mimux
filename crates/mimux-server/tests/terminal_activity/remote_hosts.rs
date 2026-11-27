@@ -416,9 +416,11 @@ async fn subscriptions_from_clients_without_remote_fields_follow_only_this_machi
             if sessions.iter().all(|(session, _)| session.host().is_none())),
         "{snapshot:?}"
     );
-    for file in ["remote-scans", "remote-watches"] {
-        assert_eq!(line_count(fixture.path().join(file)), 0, "{file}");
-    }
+    assert!(
+        line_count(fixture.path().join("remote-scans")) <= 1,
+        "only the listing as the server starts scans a host nobody follows"
+    );
+    assert_eq!(line_count(fixture.path().join("remote-watches")), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

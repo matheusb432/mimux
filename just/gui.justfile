@@ -129,7 +129,7 @@ branches-preview output='.artifacts/branches-sidebar' *args:
     just gui _contact-sheets "$output" "$started"
     exit "$status"
 
-# Open the tab menu on invented tabs in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, and write the window with its menu into `output`, one picture per scene, with contact sheets of them: a live tab, a stopped tab, a tab with agents, Kill asking to confirm on the live and the agents tab, a tab on an offline host, that tab's card naming the host and when it was last reached, the quake's, and a quake too short for its menu; then the quake's session list, and the list asking to confirm a kill. Arguments after `output`, such as `--glass-light bold`, reach each scene.
+# Open the tab menu on invented tabs in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, and write the window with its menu into `output`, one picture per scene, with contact sheets of them: a live tab, a stopped tab, a tab with agents, Kill asking to confirm on the live and the agents tab, a tab on an offline host, that tab's card saying its host is asleep or off and since when, the quake's, and a quake too short for its menu; then the quake's session list, and the list asking to confirm a kill. Arguments after `output`, such as `--glass-light bold`, reach each scene.
 [linux]
 [script('bash')]
 tab-menu output='.artifacts/tab-menu' *args:

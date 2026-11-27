@@ -9,6 +9,7 @@ use mimux_models::{
 };
 
 use super::{
+    super::status_card::host_unavailable_label,
     Highlighted, PaletteRow, PaletteSection, RowAction, RowIcon, RowKey,
     session_rows::{command_row, command_title},
 };
@@ -25,7 +26,7 @@ pub(super) fn hosts_row(
         RowKey::Hosts,
         RowIcon::Host,
         command_title("Hosts", query, sessions)?,
-        "Connection status, last seen, retry, and diagnostics",
+        "Connection status, last reached, retry, and diagnostics",
         "Inspect hosts",
         RowAction::ShowHosts,
     ))
@@ -85,20 +86,30 @@ fn host_detail(
     agents: Option<&RemoteHostAgents>,
     expanded: bool,
 ) -> String {
-    let status = match state.listing {
-        RemoteHostListing::Pending => "Connecting",
-        RemoteHostListing::Running(_) => "Online",
-        RemoteHostListing::Unreachable { .. } => "Offline",
+    let status = match (&state.listing, state.unavailable()) {
+        (_, Some(unavailable)) => {
+            let label = host_unavailable_label(unavailable.cause());
+            match unavailable.since().filter(|_| {
+                unavailable.cause() == mimux_models::RemoteHostUnavailableCause::AsleepOrOff
+            }) {
+                Some(since) => format!("{label} for {}", elapsed_label(since.unix_millis())),
+                None => label.to_owned(),
+            }
+        }
+        (RemoteHostListing::Running(_), None) => "Online".to_owned(),
+        (RemoteHostListing::Pending | RemoteHostListing::Unreachable { .. }, None) => {
+            "Connecting".to_owned()
+        }
     };
-    // The server refreshes a running host's `last_seen` without publishing it.
+    // The server refreshes a running host's last answer without publishing it.
     let mut detail = if matches!(state.listing, RemoteHostListing::Running(_)) {
-        status.to_owned()
+        status
     } else {
-        let last_seen = state.connection.last_seen().map_or_else(
-            || "Last seen: never".to_owned(),
-            |time| format!("Last seen: {}", last_seen_label(time.unix_millis())),
+        let last_reached = state.connection.last_answered().map_or_else(
+            || "Never reached".to_owned(),
+            |time| format!("Last reached {} ago", elapsed_label(time.unix_millis())),
         );
-        format!("{status} · {last_seen}")
+        format!("{status} · {last_reached}")
     };
     if !expanded {
         return detail;
@@ -122,15 +133,16 @@ fn host_detail(
     detail
 }
 
-fn last_seen_label(unix_millis: i64) -> String {
+/// How long ago `unix_millis` was, in its largest whole unit.
+fn elapsed_label(unix_millis: i64) -> String {
     let now_millis = crate::window_shell::agents::current_agent_time()
         .unix_micros()
         .div_euclid(1000);
     let seconds = now_millis.saturating_sub(unix_millis).max(0) / 1_000;
     match seconds {
-        0..60 => "just now".to_owned(),
-        60..3_600 => format!("{}m ago", seconds / 60),
-        3_600..86_400 => format!("{}h ago", seconds / 3_600),
-        _ => format!("{}d ago", seconds / 86_400),
+        0..60 => format!("{seconds}s"),
+        60..3_600 => format!("{}m", seconds / 60),
+        3_600..86_400 => format!("{}h", seconds / 3_600),
+        _ => format!("{}d", seconds / 86_400),
     }
 }

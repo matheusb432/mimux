@@ -283,7 +283,8 @@ impl ProjectService for ProjectApi {
                     error,
                     CreateProjectTerminalSessionsError::HostUnavailable(_)
                 ) {
-                    remote_hosts.request_listing();
+                    // Tried even while Tailscale holds it as gone, as a refused tab is.
+                    remote_hosts.request_attempt();
                 }
                 create_project_terminal_sessions_status(error)
             };

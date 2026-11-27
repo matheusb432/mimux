@@ -73,6 +73,7 @@ mod tests {
         assert_eq!(
             check(
                 RemoteHostListing::Unreachable {
+                    cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
                     reason: "cannot reach notebook".to_owned(),
                     last_known_sessions: Vec::new(),
                 },

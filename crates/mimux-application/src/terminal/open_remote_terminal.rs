@@ -270,6 +270,7 @@ mod tests {
     #[tokio::test]
     async fn a_host_held_as_unreachable_is_refused_without_attaching_and_a_pending_one_is_tried() {
         let unreachable = RemoteHostListing::Unreachable {
+            cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
             reason: "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
             last_known_sessions: vec![session("alpha")],
         };

@@ -32,6 +32,14 @@ mod listings;
 mod sessions;
 mod unavailable;
 
+/// Answers `tailscale status --json` with `tailscale-status.json` beside it, and as a box whose
+/// tailscaled does not run without it.
+const FAKE_TAILSCALE: &str = r#"#!/bin/sh
+status="$(dirname "$0")/tailscale-status.json"
+[ "$*" = 'status --json' ] || exit 64
+if test -f "$status"; then cat "$status"; else echo 'failed to connect to local tailscaled' >&2; exit 1; fi
+"#;
+
 /// Answers as `notebook`'s Mimux does. It lists the sessions in `sessions` beside it, each with one
 /// pane in pane scans, which it counts in `sessions.scans`, records sessions created or deleted
 /// through it there, stores uploads it receives in `uploaded` beside it, and answers a terminal
@@ -39,8 +47,10 @@ mod unavailable;
 /// `sessions.offline` exists, listings and relays fail as `ssh` does when the host does not answer,
 /// and each relay attempt is counted in `sessions.relay-attempts`. A
 /// forwarded request is kept in `forwarded-<method>` beside it and answered with
-/// `reply-<method>`. Its activity stream fails as a stopped server's does.
+/// `reply-<method>`. Its activity stream fails as a stopped server's does. Its configuration names
+/// `notebook` the machine `notebook-node`.
 const FAKE_SSH: &str = r#"#!/bin/sh
+if [ "$1" = -G ]; then printf 'user lab-user\nhostname notebook-node\n'; exit 0; fi
 state="$(dirname "$0")/sessions"
 for argument in "$@"; do remote="$argument"; done
 case "$remote" in
@@ -130,12 +140,29 @@ async fn remote_fixture_with_connection(
     offline: bool,
     timers: support::RemoteHostTimerDivisor,
 ) -> RemoteFixture {
+    remote_fixture_with_tailnet(running, offline, timers, None).await
+}
+
+/// A fixture whose `tailscale` reports `tailnet_status` from the server's start, or fails
+/// without one.
+async fn remote_fixture_with_tailnet(
+    running: &[&str],
+    offline: bool,
+    timers: support::RemoteHostTimerDivisor,
+    tailnet_status: Option<&str>,
+) -> RemoteFixture {
     let cwd = tempfile::tempdir().unwrap();
     let executables = cwd.path().join("bin");
     std::fs::create_dir(&executables).unwrap();
     let ssh = executables.join("ssh");
     std::fs::write(&ssh, FAKE_SSH).unwrap();
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tailscale = executables.join("tailscale");
+    std::fs::write(&tailscale, FAKE_TAILSCALE).unwrap();
+    std::fs::set_permissions(&tailscale, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if let Some(status) = tailnet_status {
+        std::fs::write(executables.join("tailscale-status.json"), status).unwrap();
+    }
     std::os::unix::fs::symlink("/usr/bin/true", executables.join("tmux")).unwrap();
     write_relay_frames(&executables);
     let sessions = executables.join("sessions");

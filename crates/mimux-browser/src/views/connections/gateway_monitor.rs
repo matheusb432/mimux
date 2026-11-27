@@ -16,7 +16,7 @@ use mimux_transport::{Millis, limits::STREAM_CONNECTION_OPEN_TIMEOUT_MS};
 
 use super::{
     authentication_gate::ConnectionSession,
-    connection_status::{AuthenticationState, OtherBoxes},
+    connection_status::{AuthenticationState, GatewayAnswer, OtherBoxes},
     gateway::Gateway,
     gateway_checks::{BoxCheck, check_box_at, choose_answering_box},
     gateway_choice::{
@@ -27,10 +27,39 @@ use super::{
 };
 use crate::shared::{
     foreground::{ForegroundContext, ForegroundEvent, now_ms},
+    snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
     streaming::{SessionGeneration, SessionSince},
 };
 
 const SESSION_OPEN_POLL_MS: u32 = 250;
+const GATEWAY_ANSWER_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("gateway.answered");
+/// Spaces the recorded answers of the box the app calls, each of which saves the snapshot.
+const GATEWAY_ANSWER_RECORD_SPACING_MS: i64 = 60_000;
+
+/// When the box the app calls last answered it, as the snapshot keeps it.
+#[derive(Clone, PartialEq, prost::Message)]
+struct SavedGatewayAnswer {
+    #[prost(string, tag = "1")]
+    machine: String,
+    #[prost(int64, tag = "2")]
+    answered_at_unix_millis: i64,
+}
+
+impl SavedGatewayAnswer {
+    fn new(answer: &GatewayAnswer) -> Self {
+        Self {
+            machine: answer.machine.clone(),
+            answered_at_unix_millis: answer.at.unix_millis(),
+        }
+    }
+
+    fn decode(self) -> Option<GatewayAnswer> {
+        (!self.machine.is_empty()).then(|| GatewayAnswer {
+            machine: self.machine,
+            at: mimux_models::RemoteHostTime::from_unix_millis(self.answered_at_unix_millis),
+        })
+    }
+}
 
 impl From<BoxProbe> for BoxReachability {
     fn from(probe: BoxProbe) -> Self {
@@ -66,6 +95,8 @@ pub(crate) struct GatewayReachabilityStatus {
     pub(crate) boxes: RwSignal<BTreeMap<ConnectionOrigin, BoxReachability>>,
     /// The box the app moved away from because it stopped answering, until it answers again.
     pub(crate) left: RwSignal<Option<ConnectionOrigin>>,
+    /// When the box the app calls last answered it, kept across launches.
+    pub(crate) gateway_answer: RwSignal<Option<GatewayAnswer>>,
     requests: StoredValue<Option<futures_channel::mpsc::UnboundedSender<CheckRequest>>>,
 }
 
@@ -114,6 +145,28 @@ impl GatewayReachabilityStatus {
         }
     }
 
+    /// Records that the box the app calls answered, at most once within the spacing.
+    fn record_gateway_answer(self, gateway: Gateway) {
+        let at = mimux_models::RemoteHostTime::from_unix_millis(
+            num_traits::ToPrimitive::to_i64(&js_sys::Date::now()).unwrap_or_default(),
+        );
+        let machine = gateway.name_untracked();
+        let recent = self
+            .gateway_answer
+            .try_with_untracked(|answer| {
+                answer.as_ref().is_some_and(|answer| {
+                    answer.machine == machine
+                        && at.unix_millis().saturating_sub(answer.at.unix_millis())
+                            < GATEWAY_ANSWER_RECORD_SPACING_MS
+                })
+            })
+            .unwrap_or_default();
+        if !recent {
+            self.gateway_answer
+                .try_set(Some(GatewayAnswer { machine, at }));
+        }
+    }
+
     fn mark_checking(self, origins: impl IntoIterator<Item = ConnectionOrigin>) {
         self.boxes.try_update(|boxes| {
             for origin in origins {
@@ -131,12 +184,32 @@ pub(super) fn follow_gateway_reachability(
     choose_at_launch: bool,
 ) -> GatewayReachabilityStatus {
     let (request_sender, requests) = futures_channel::mpsc::unbounded::<CheckRequest>();
+    let snapshot = use_context::<SnapshotStore>();
     let status = GatewayReachabilityStatus {
         others: RwSignal::new(unchecked_others(gateway)),
         boxes: RwSignal::new(BTreeMap::new()),
         left: RwSignal::new(None),
+        gateway_answer: RwSignal::new(
+            snapshot
+                .and_then(|snapshot| {
+                    snapshot.restore::<SavedGatewayAnswer>(GATEWAY_ANSWER_SNAPSHOT)
+                })
+                .and_then(SavedGatewayAnswer::decode),
+        ),
         requests: StoredValue::new(Some(request_sender)),
     };
+    if let Some(snapshot) = snapshot {
+        let answer = status.gateway_answer;
+        snapshot.follow(
+            GATEWAY_ANSWER_SNAPSHOT,
+            move || answer.track(),
+            move || {
+                answer
+                    .try_with_untracked(|answer| answer.as_ref().map(SavedGatewayAnswer::new))
+                    .flatten()
+            },
+        );
+    }
     refresh_after_moves(session, gateway);
     let foreground = expect_context::<ForegroundContext>();
     let (resumed_sender, resumed) = futures_channel::mpsc::unbounded::<CheckRequest>();
@@ -305,7 +378,9 @@ impl ReachabilityWatcher {
             Some(CheckRequest::Use(origin)) => self.use_box(&origin).await,
             Some(CheckRequest::Gateway | CheckRequest::Resumed) | None => {}
         }
-        if !session_answers {
+        if session_answers {
+            self.status.record_gateway_answer(self.gateway);
+        } else {
             match self.check_gateway().await {
                 ReachabilityVerdict::Answering => self.recover(),
                 ReachabilityVerdict::Doubtful => self.check_others().await,
@@ -363,6 +438,9 @@ impl ReachabilityWatcher {
             crate::shared::wire_contract::report_server_contract(&answer.wire_contract);
         }
         self.status.record(self.gateway, &origin, &check);
+        if check.probe.answered() {
+            self.status.record_gateway_answer(self.gateway);
+        }
         self.reachability.record(GatewayCheck {
             probe: check.probe,
             started_at,

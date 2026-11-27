@@ -104,7 +104,7 @@ impl TerminalSessionService for TerminalSessionApi {
         &self,
         _request: Request<pb::RefreshRemoteHostsRequest>,
     ) -> Result<Response<pb::RefreshRemoteHostsResponse>, Status> {
-        self.state.remote_hosts.request_listing();
+        self.state.remote_hosts.request_attempt();
         Ok(Response::new(pb::RefreshRemoteHostsResponse {}))
     }
 

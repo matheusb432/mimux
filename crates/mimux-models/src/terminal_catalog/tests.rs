@@ -47,6 +47,7 @@ fn host(name: &str, sessions: &[&str], listing: RemoteHostListing) -> RemoteHost
         listing: match listing {
             RemoteHostListing::Running(_) => RemoteHostListing::Running(sessions),
             RemoteHostListing::Unreachable { reason, .. } => RemoteHostListing::Unreachable {
+                cause: crate::RemoteHostUnavailableCause::NotAnswering,
                 reason,
                 last_known_sessions: sessions,
             },
@@ -194,6 +195,7 @@ fn projects_keep_last_known_sessions_and_saved_tabs_but_offer_only_running_hosts
             "rig",
             &["alpha-2"],
             RemoteHostListing::Unreachable {
+                cause: crate::RemoteHostUnavailableCause::NotAnswering,
                 reason: "offline".to_owned(),
                 last_known_sessions: Vec::new(),
             },
@@ -251,6 +253,7 @@ fn reachable_hosts_offer_the_canonical_session_unless_it_runs_or_has_a_tab_there
             "rig",
             &[],
             RemoteHostListing::Unreachable {
+                cause: crate::RemoteHostUnavailableCause::NotAnswering,
                 reason: "cannot reach rig".to_owned(),
                 last_known_sessions: Vec::new(),
             },

@@ -214,6 +214,7 @@ fn a_tab_on_an_offline_host_names_why_it_cannot_kill_or_start() {
     let session = remote("notebook", "alpha");
     let entry = entry(&session, true);
     let catalog = catalog(RemoteHostListing::Unreachable {
+        cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
         reason: "ssh failed".to_owned(),
         last_known_sessions: vec![session_name("alpha")],
     });

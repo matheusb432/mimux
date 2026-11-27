@@ -73,13 +73,17 @@ fn describe(rejection: &TerminalRejection) -> String {
         TerminalRejection::SessionInspectionFailed => "inspecting the session failed".to_owned(),
         TerminalRejection::OpenFailed => "opening the terminal failed".to_owned(),
         TerminalRejection::HostUnavailable(unavailable) => {
-            let host = unavailable.host();
-            match unavailable
-                .last_reached()
-                .and_then(|time| jiff::Timestamp::from_millisecond(time.unix_millis()).ok())
-            {
-                Some(reached) => format!("{host} is not answering (last reached {reached})"),
-                None => format!("{host} is not answering"),
+            let timestamp = |time: mimux_models::RemoteHostTime| {
+                jiff::Timestamp::from_millisecond(time.unix_millis()).ok()
+            };
+            let state = crate::terminal::host_state(
+                unavailable.host(),
+                unavailable.cause(),
+                unavailable.since().and_then(timestamp),
+            );
+            match unavailable.last_reached().and_then(timestamp) {
+                Some(reached) => format!("{state} (last reached {reached})"),
+                None => state,
             }
         }
     }
@@ -177,7 +181,8 @@ mod tests {
             TerminalRejection::HostUnavailable(RemoteHostUnavailable::new(
                 RemoteHost::try_new("notebook".to_owned()).unwrap(),
                 "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
-                RemoteHostConnection::try_new(last_seen, None).unwrap(),
+                mimux_models::RemoteHostUnavailableCause::NotAnswering,
+                RemoteHostConnection::try_new(last_seen, None, None).unwrap(),
             ))
         };
         assert_eq!(
@@ -187,5 +192,38 @@ mod tests {
             "notebook is not answering (last reached 2023-11-14T22:13:20Z)"
         );
         assert_eq!(describe(&unavailable(None)), "notebook is not answering");
+        let asleep = TerminalRejection::HostUnavailable(RemoteHostUnavailable::new(
+            RemoteHost::try_new("notebook".to_owned()).unwrap(),
+            "Tailscale holds notebook as offline".to_owned(),
+            mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
+            RemoteHostConnection::try_new(
+                None,
+                None,
+                Some(RemoteHostTime::from_unix_millis(1_700_000_000_000)),
+            )
+            .unwrap(),
+        ));
+        assert_eq!(
+            describe(&asleep),
+            "notebook has been asleep or off since 2023-11-14T22:13:20Z"
+        );
+        for (cause, expected) in [
+            (
+                mimux_models::RemoteHostUnavailableCause::MimuxNotAnswering,
+                "notebook is on, but its Mimux is not answering",
+            ),
+            (
+                mimux_models::RemoteHostUnavailableCause::NetworkUnreachable,
+                "notebook cannot be reached over the network",
+            ),
+        ] {
+            let rejection = TerminalRejection::HostUnavailable(RemoteHostUnavailable::new(
+                RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                String::new(),
+                cause,
+                RemoteHostConnection::default(),
+            ));
+            assert_eq!(describe(&rejection), expected);
+        }
     }
 }

@@ -3,12 +3,35 @@
 
 use anyhow::Context as _;
 use mimux_application::ports::terminal_activity_client::TerminalPaneInspection;
-use mimux_models::{RemoteHost, SessionName, terminal_activity::TerminalPaneId};
+use mimux_models::{
+    RemoteHost, RemoteHostFailureKind, SessionName, terminal_activity::TerminalPaneId,
+};
 
 use super::{
     LIST_DURATION_MAX, MIMUX_INVALID_INVOCATION_EXIT_CODE, MIMUX_UNAVAILABLE_EXIT_CODE,
-    SHELL_COMMAND_NOT_FOUND_EXIT_CODE, SSH_FAILURE_EXIT_CODE, Ssh, shown_stderr,
+    SHELL_COMMAND_NOT_FOUND_EXIT_CODE, SSH_FAILURE_EXIT_CODE, Ssh, failure::failure_kind,
+    shown_stderr,
 };
+
+/// Why a host's listing failed: how, for deciding why the host does not answer, and the
+/// explanation for the user.
+#[derive(Debug, thiserror::Error)]
+#[error("{explanation}")]
+pub struct RemoteHostScanError {
+    kind: RemoteHostFailureKind,
+    explanation: String,
+}
+
+impl RemoteHostScanError {
+    fn new(kind: RemoteHostFailureKind, explanation: String) -> Self {
+        Self { kind, explanation }
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> RemoteHostFailureKind {
+        self.kind
+    }
+}
 
 /// One session of `mimux terminal panes --json`, with the fields a scan reads.
 #[derive(serde::Deserialize)]
@@ -56,12 +79,16 @@ impl Ssh {
     pub async fn scan_panes(
         &self,
         host: &RemoteHost,
-    ) -> anyhow::Result<Vec<TerminalPaneInspection>> {
+    ) -> Result<Vec<TerminalPaneInspection>, RemoteHostScanError> {
         let stdout = self
             .run_listing(host, &["terminal", "panes", "--json"], "listing panes")
             .await?;
-        parse_panes(&stdout)
-            .with_context(|| format!("the Mimux on {host} listed panes this Mimux cannot read"))
+        parse_panes(&stdout).map_err(|error| {
+            RemoteHostScanError::new(
+                RemoteHostFailureKind::Other,
+                format!("the Mimux on {host} listed panes this Mimux cannot read: {error:#}"),
+            )
+        })
     }
 
     async fn run_listing(
@@ -69,29 +96,41 @@ impl Ssh {
         host: &RemoteHost,
         arguments: &[&str],
         action: &str,
-    ) -> anyhow::Result<Vec<u8>> {
+    ) -> Result<Vec<u8>, RemoteHostScanError> {
         let mut command = self.mimux_command(host, arguments);
         let output = tokio::time::timeout(LIST_DURATION_MAX, command.output())
             .await
-            .with_context(|| format!("{host} did not answer within {LIST_DURATION_MAX:?}"))?
-            .with_context(|| format!("running {} for {host}", self.executable))?;
+            .map_err(|_| {
+                RemoteHostScanError::new(
+                    RemoteHostFailureKind::DurationExceeded,
+                    format!("{host} did not answer within {LIST_DURATION_MAX:?}"),
+                )
+            })?
+            .map_err(|error| {
+                RemoteHostScanError::new(
+                    RemoteHostFailureKind::Other,
+                    format!("running {} for {host}: {error}", self.executable),
+                )
+            })?;
         if output.status.success() {
             return Ok(output.stdout);
         }
         let stderr = shown_stderr(&output.stderr);
-        match output.status.code() {
-            Some(SSH_FAILURE_EXIT_CODE) => anyhow::bail!("cannot reach {host}: {stderr}"),
+        let kind = failure_kind(output.status.code(), &stderr);
+        let explanation = match output.status.code() {
+            Some(SSH_FAILURE_EXIT_CODE) => format!("cannot reach {host}: {stderr}"),
             Some(SHELL_COMMAND_NOT_FOUND_EXIT_CODE) => {
-                anyhow::bail!("{host} has no mimux on its non-interactive PATH: {stderr}")
+                format!("{host} has no mimux on its non-interactive PATH: {stderr}")
             }
             Some(MIMUX_UNAVAILABLE_EXIT_CODE) => {
-                anyhow::bail!("the Mimux server on {host} is not running: {stderr}")
+                format!("the Mimux server on {host} is not running: {stderr}")
             }
             Some(MIMUX_INVALID_INVOCATION_EXIT_CODE) => {
-                anyhow::bail!("the Mimux on {host} predates this one; update it there: {stderr}")
+                format!("the Mimux on {host} predates this one; update it there: {stderr}")
             }
-            _ => anyhow::bail!("{action} on {host} failed with {}: {stderr}", output.status),
-        }
+            _ => format!("{action} on {host} failed with {}: {stderr}", output.status),
+        };
+        Err(RemoteHostScanError::new(kind, explanation))
     }
 }
 
@@ -196,29 +235,43 @@ JSON"#,
     }
 
     #[tokio::test]
-    async fn listing_failures_say_whether_the_host_or_its_mimux_did_not_answer() {
-        for (body, expected) in [
+    async fn listing_failures_say_whether_the_host_or_its_mimux_did_not_answer_and_how() {
+        for (body, expected, kind) in [
             (
-                "echo 'ssh: connect to host notebook: No route' >&2; exit 255",
-                "cannot reach notebook: ssh: connect to host notebook: No route",
+                "echo 'ssh: connect to host notebook port 22: No route to host' >&2; exit 255",
+                "cannot reach notebook: ssh: connect to host notebook port 22: No route to host",
+                RemoteHostFailureKind::NoRoute,
+            ),
+            (
+                "echo 'ssh: connect to host notebook port 22: Connection timed out' >&2; exit 255",
+                "cannot reach notebook",
+                RemoteHostFailureKind::ConnectTimedOut,
             ),
             (
                 "echo 'zsh: command not found: mimux' >&2; exit 127",
                 "notebook has no mimux on its non-interactive PATH",
+                RemoteHostFailureKind::MimuxMissing,
             ),
             (
                 "echo 'mimux: server is not running' >&2; exit 5",
                 "the Mimux server on notebook is not running",
+                RemoteHostFailureKind::MimuxServerStopped,
             ),
             (
                 "echo \"error: unrecognized subcommand 'panes'\" >&2; exit 2",
                 "the Mimux on notebook predates this one",
+                RemoteHostFailureKind::MimuxOutdated,
             ),
-            ("printf 'not json'", "listed panes this Mimux cannot read"),
+            (
+                "printf 'not json'",
+                "listed panes this Mimux cannot read",
+                RemoteHostFailureKind::Other,
+            ),
         ] {
             let (_directory, ssh) = fake_ssh(body);
-            let error = format!("{:#}", ssh.scan_panes(&host()).await.unwrap_err());
-            assert!(error.contains(expected), "{error}");
+            let error = ssh.scan_panes(&host()).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+            assert_eq!(error.kind(), kind, "{error}");
         }
     }
 }

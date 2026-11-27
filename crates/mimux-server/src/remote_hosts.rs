@@ -2,9 +2,12 @@
 //! them.
 //!
 //! One command lists every pane of a host's sessions: it tells which sessions the host runs and,
-//! for the activity monitor, what each shows. A host is scanned periodically only while a client
-//! follows the listings or the activity of one of its sessions, and once for each explicit
-//! request otherwise.
+//! for the activity monitor, what each shows. A host is scanned often while a client follows the
+//! listings or the activity of one of its sessions, at a low rate otherwise, so its last answer
+//! stays known, and once for each request. While this box's Tailscale holds a host's machine as
+//! gone, it is scanned only when someone asks to try it, its machine answers on the local network,
+//! or the skip has lasted the longest wait between attempts, and a host that does not answer is
+//! classified from Tailscale, a local network probe, and how its `ssh` failed.
 
 use std::{
     collections::HashMap,
@@ -17,8 +20,9 @@ use std::{
 use mimux_application::ports::terminal_activity_client::TerminalPaneInspection;
 use mimux_infra::ssh::SshRemoteHosts;
 use mimux_models::{
-    MachineName, RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions,
-    RemoteHostTime, RemoteHostUnavailable, SessionName,
+    MachineName, RemoteHost, RemoteHostConnection, RemoteHostFailureKind, RemoteHostLanProbe,
+    RemoteHostListing, RemoteHostSessions, RemoteHostSignals, RemoteHostTime,
+    RemoteHostUnavailable, RemoteHostUnavailableCause, SessionName,
 };
 use tokio::sync::{Mutex, MutexGuard, Notify, watch};
 use tokio_util::sync::CancellationToken;
@@ -28,13 +32,18 @@ use crate::{
     retry_delay::RetryDelay,
 };
 
+mod tailnet;
 mod terminal_relay;
 
+use tailnet::{HostLanProbes, HostTailnet, LAN_PROBE_SPACING_MIN, tailnet_turned};
 pub(crate) use terminal_relay::RelayedTerminals;
 
 /// Keeps listings, and with them a shared SSH connection, fresh between requests.
 const LISTING_INTERVAL: Duration = Duration::from_secs(15);
-/// Caps the wait between listings of an unavailable host, whose attempts each cost a connection.
+/// Keeps a host nobody follows known to answer, at one command a minute over a shared connection.
+const UNFOLLOWED_LISTING_INTERVAL: Duration = Duration::from_mins(1);
+/// Caps the wait between listings of an unavailable host, whose attempts each cost a connection,
+/// and how long Tailscale's word that a host's machine is gone holds off `ssh` attempts there.
 const LISTING_DELAY_MAX: Duration = Duration::from_mins(2);
 /// Spaces requested listings so frequent session lists cannot flood a host with connections.
 const REQUESTED_LISTING_SPACING_MIN: Duration = Duration::from_secs(3);
@@ -62,11 +71,20 @@ impl RemoteHostTimerDivisor {
 /// The panes a host's latest successful scan listed, shared with every follower.
 pub(crate) type HostPanes = Arc<[TerminalPaneInspection]>;
 
-/// One host's latest panes and who wants them kept current.
+/// One host's latest panes, who wants them kept current, and what else tells whether it answers.
 struct HostScans {
     panes: watch::Sender<Option<HostPanes>>,
     demand: Demand,
     rescans: Arc<Notify>,
+    tailnet: watch::Sender<HostTailnet>,
+    lan_probes: HostLanProbes,
+}
+
+/// Requests to list the hosts again soon; an attempt someone asked for, such as the user's retry,
+/// also reaches a host Tailscale holds as gone.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ListingRequests {
+    attempts: u64,
 }
 
 /// A follower of one host's scans; the host stays scanned until it drops.
@@ -90,7 +108,7 @@ pub(crate) struct RemoteHosts {
     upstream: Option<RemoteHost>,
     operations: Arc<HashMap<RemoteHost, Mutex<()>>>,
     listings: watch::Sender<Vec<RemoteHostSessions>>,
-    requests: watch::Sender<()>,
+    requests: watch::Sender<ListingRequests>,
     scans: Arc<HashMap<RemoteHost, HostScans>>,
     timer_divisor: RemoteHostTimerDivisor,
     pub(crate) client: SshRemoteHosts,
@@ -119,6 +137,8 @@ impl RemoteHosts {
                     panes: watch::Sender::new(None),
                     demand: Demand::default(),
                     rescans: Arc::new(Notify::new()),
+                    tailnet: watch::Sender::new(HostTailnet::default()),
+                    lan_probes: HostLanProbes::default(),
                 };
                 (host, scans)
             })
@@ -128,7 +148,7 @@ impl RemoteHosts {
             upstream: None,
             operations: Arc::new(operations),
             listings: watch::Sender::new(listings),
-            requests: watch::Sender::new(()),
+            requests: watch::Sender::new(ListingRequests::default()),
             scans: Arc::new(scans),
             timer_divisor: RemoteHostTimerDivisor::WHOLE,
             client,
@@ -208,20 +228,33 @@ impl RemoteHosts {
     }
 
     pub(crate) fn record_observation(&self, observation: RemoteHostSessions) {
-        self.store_listing(&observation.host, observation.listing);
+        self.store_listing(&observation.host, observation.listing, None);
     }
 
-    /// Records that `host` did not answer an attempt other than a scan, as a failed scan would,
-    /// keeping the root cause of `error` as the host's reason without the contexts that name the
-    /// attempt, and returns the refusal the updated listing gives; `None` for a host that is not
-    /// configured.
-    pub(crate) fn record_unreachable(
+    /// Records that `host` did not answer an attempt other than a scan, which failed as `failure`,
+    /// as a failed scan would, probing the local network as it does, keeping the root cause of
+    /// `error` as the host's reason without the contexts that name the attempt, and returns the
+    /// refusal the updated listing gives; `None` for a host that is not configured.
+    pub(crate) async fn record_unreachable(
         &self,
         host: &RemoteHost,
+        failure: RemoteHostFailureKind,
         error: &anyhow::Error,
     ) -> Option<RemoteHostUnavailable> {
-        let listing = self.unreachable(host, error.root_cause().to_string());
-        self.store_listing(host, listing);
+        let scans = self.scans.get(host)?;
+        let tailnet = *scans.tailnet.borrow();
+        let lan = if probes_lan(Some(failure), tailnet) {
+            self.probe_lan(scans, tailnet).await
+        } else {
+            None
+        };
+        self.store_unreachable(
+            host,
+            error.root_cause().to_string(),
+            Some(failure),
+            tailnet,
+            lan,
+        );
         self.listings
             .borrow()
             .iter()
@@ -229,12 +262,35 @@ impl RemoteHosts {
             .and_then(RemoteHostSessions::unavailable)
     }
 
-    /// Lists every host again soon, whatever its wait.
-    pub(crate) fn request_listing(&self) {
-        self.requests.send_replace(());
+    /// Records that `host` answered an attempt other than a scan, without publishing: clients
+    /// show when a host last answered only once it stops, and a host listed as not answering
+    /// waits for its next scan to read as answering.
+    pub(crate) fn record_answer(&self, host: &RemoteHost) {
+        let answered_at = observation_time();
+        self.listings.send_if_modified(|listings| {
+            if let Some(state) = listings.iter_mut().find(|state| &state.host == host)
+                && !matches!(state.listing, RemoteHostListing::Unreachable { .. })
+            {
+                state.connection.observe_success(answered_at);
+            }
+            false
+        });
     }
 
-    pub(crate) fn listing_requests(&self) -> watch::Receiver<()> {
+    /// Lists every host again soon, whatever its wait, except a host Tailscale holds as gone.
+    pub(crate) fn request_listing(&self) {
+        self.requests.send_modify(|_| {});
+    }
+
+    /// Tries every host again soon, whatever its wait, even one Tailscale holds as gone, as the
+    /// user's retry does.
+    pub(crate) fn request_attempt(&self) {
+        self.requests.send_modify(|requests| {
+            requests.attempts = requests.attempts.wrapping_add(1);
+        });
+    }
+
+    pub(crate) fn listing_requests(&self) -> watch::Receiver<ListingRequests> {
         self.requests.subscribe()
     }
 
@@ -290,7 +346,7 @@ impl RemoteHosts {
         });
     }
 
-    /// Lists each host until cancelled.
+    /// Lists each host, and polls what Tailscale says of them, until cancelled.
     pub(crate) async fn run(self, cancellation: CancellationToken) {
         let watchers = self
             .configured
@@ -298,89 +354,182 @@ impl RemoteHosts {
             .map(|host| self.watch_host(host.clone()));
         tokio::select! {
             _ = futures_util::future::join_all(watchers) => {}
+            () = self.poll_tailnet() => {}
             () = cancellation.cancelled() => {}
         }
     }
 
-    /// Scans `host` periodically while something wants it, and once for each request otherwise.
+    /// Scans `host` often while something wants it, at a low rate otherwise, and soon after each
+    /// request. While Tailscale holds its machine as gone, it is not scanned unless an attempt was
+    /// asked for, the machine answers on the local network, or the skip has lasted as long as the
+    /// longest wait between attempts at a failing host.
     async fn watch_host(&self, host: RemoteHost) {
         let Some(scans) = self.scans.get(&host) else {
             return;
         };
         let mut requests = self.requests.subscribe();
+        let mut attempts_seen = requests.borrow().attempts;
         let mut wanted = scans.demand.subscribe();
+        let mut tailnet = scans.tailnet.subscribe();
         let timers = self.timer_divisor;
         let mut delays = RetryDelay::new(
             timers.divide(LISTING_INTERVAL),
             timers.divide(LISTING_DELAY_MAX),
         );
-        let mut requested = false;
+        let skip_duration_max = timers.divide(LISTING_DELAY_MAX);
+        let mut skipping_since: Option<Instant> = None;
         loop {
-            if !requested && !scans.demand.is_wanted() {
-                tokio::select! {
-                    () = demand::arrived(&mut wanted) => {}
-                    Ok(()) = requests.changed() => {}
-                }
-            }
-            requests.borrow_and_update();
-            let (started, running) = {
-                let _host_operation = self.lock_host_operation(&host).await;
-                let started = Instant::now();
-                let listing = self.scan_host(&host, scans).await;
-                let running = matches!(listing, RemoteHostListing::Running(_));
-                self.store_listing(&host, listing);
-                (started, running)
+            let attempted = {
+                let requests = requests.borrow_and_update();
+                let attempted = requests.attempts != attempts_seen;
+                attempts_seen = requests.attempts;
+                attempted
             };
-            let delay = delays.after(running);
-            let spacing = tokio::select! {
-                () = tokio::time::sleep(delay.saturating_sub(started.elapsed())) => None,
-                Ok(()) = requests.changed() => {
-                    Some(timers.divide(REQUESTED_LISTING_SPACING_MIN))
-                }
-                () = scans.rescans.notified(), if running => {
-                    Some(timers.divide(TITLE_SCAN_SPACING_MIN))
-                }
+            let observed = *tailnet.borrow_and_update();
+            let started = Instant::now();
+            let skipped_for = skipping_since.map(|since| started.duration_since(since));
+            let skipped = if skips_ssh(observed, attempted, skipped_for, skip_duration_max) {
+                self.skip_scan(&host, scans, observed).await
+            } else {
+                false
             };
-            requested = spacing.is_some();
+            let running = if skipped {
+                skipping_since.get_or_insert(started);
+                false
+            } else {
+                skipping_since = None;
+                self.scan_host(&host, scans, observed).await
+            };
+            let backoff = delays.after(running);
+            let offline = observed.tailnet.peer_offline();
+            let spacing = loop {
+                let followed = scans.demand.is_wanted();
+                let wait = listing_wait(
+                    backoff,
+                    followed,
+                    timers.divide(UNFOLLOWED_LISTING_INTERVAL),
+                );
+                break tokio::select! {
+                    () = tokio::time::sleep(wait.saturating_sub(started.elapsed())) => None,
+                    Ok(()) = requests.changed() => {
+                        Some(timers.divide(REQUESTED_LISTING_SPACING_MIN))
+                    }
+                    () = scans.rescans.notified(), if running && followed => {
+                        Some(timers.divide(TITLE_SCAN_SPACING_MIN))
+                    }
+                    () = tailnet_turned(&mut tailnet, offline) => {
+                        Some(timers.divide(REQUESTED_LISTING_SPACING_MIN))
+                    }
+                    // The first follower arriving or the last leaving changes the wait to a
+                    // followed or an unfollowed host's.
+                    () = demand::turned(&mut wanted, followed) => continue,
+                };
+            };
             if let Some(spacing) = spacing {
                 tokio::time::sleep(spacing.saturating_sub(started.elapsed())).await;
             }
         }
     }
 
-    /// Lists `host`'s panes, sharing them with its followers, and its sessions from them.
-    async fn scan_host(&self, host: &RemoteHost, scans: &HostScans) -> RemoteHostListing {
-        match self.client.scan_panes(host).await {
-            Ok(panes) => {
-                let sessions = listed_sessions(&panes);
-                scans.panes.send_replace(Some(panes.into()));
-                RemoteHostListing::Running(sessions)
+    /// Lists `host`'s panes, sharing them with its followers, and its sessions from them, or
+    /// classifies why it did not answer; true when it answered.
+    async fn scan_host(&self, host: &RemoteHost, scans: &HostScans, tailnet: HostTailnet) -> bool {
+        let failed = {
+            let _host_operation = self.lock_host_operation(host).await;
+            match self.client.scan_panes(host).await {
+                Ok(panes) => {
+                    let sessions = listed_sessions(&panes);
+                    scans.panes.send_replace(Some(panes.into()));
+                    self.store_listing(host, RemoteHostListing::Running(sessions), None);
+                    return true;
+                }
+                Err(error) => error,
             }
-            Err(error) => {
-                tracing::debug!(
-                    %host,
-                    error = format!("{error:#}"),
-                    "listing remote tmux panes failed"
-                );
-                self.unreachable(host, format!("{error:#}"))
-            }
-        }
+        };
+        tracing::debug!(
+            %host,
+            error = %failed,
+            "listing remote tmux panes failed"
+        );
+        let failure = failed.kind();
+        let lan = if probes_lan(Some(failure), tailnet) {
+            self.probe_lan(scans, tailnet).await
+        } else {
+            None
+        };
+        let _host_operation = self.lock_host_operation(host).await;
+        self.store_unreachable(host, failed.to_string(), Some(failure), tailnet, lan);
+        false
     }
 
-    /// Why `host` did not answer, keeping the sessions it last listed for display.
-    fn unreachable(&self, host: &RemoteHost, reason: String) -> RemoteHostListing {
-        RemoteHostListing::Unreachable {
+    /// Holds `host` as gone without trying it, as Tailscale says, unless its machine answers on
+    /// the local network; true when it did hold it.
+    async fn skip_scan(&self, host: &RemoteHost, scans: &HostScans, tailnet: HostTailnet) -> bool {
+        let lan = self.probe_lan(scans, tailnet).await;
+        if lan == Some(RemoteHostLanProbe::Answered) {
+            return false;
+        }
+        let _host_operation = self.lock_host_operation(host).await;
+        self.store_unreachable(
+            host,
+            format!("Tailscale holds {host} as offline"),
+            None,
+            tailnet,
+            lan,
+        );
+        true
+    }
+
+    /// Probes the host's machine at the local address Tailscale gave, within the probes' spacing;
+    /// `None` without one.
+    async fn probe_lan(
+        &self,
+        scans: &HostScans,
+        tailnet: HostTailnet,
+    ) -> Option<RemoteHostLanProbe> {
+        let address = tailnet.lan_address?;
+        Some(
+            scans
+                .lan_probes
+                .probe(address, self.timer_divisor.divide(LAN_PROBE_SPACING_MIN))
+                .await,
+        )
+    }
+
+    /// Stores why `host` did not answer, keeping the sessions it last listed for display and
+    /// dating the outage from Tailscale's last sight of it.
+    fn store_unreachable(
+        &self,
+        host: &RemoteHost,
+        reason: String,
+        failure: Option<RemoteHostFailureKind>,
+        tailnet: HostTailnet,
+        lan: Option<RemoteHostLanProbe>,
+    ) {
+        let cause = RemoteHostUnavailableCause::classify(RemoteHostSignals {
+            failure,
+            tailnet: tailnet.tailnet,
+            lan,
+        });
+        let listing = RemoteHostListing::Unreachable {
             reason,
+            cause,
             last_known_sessions: self
                 .listings
                 .borrow()
                 .iter()
                 .find(|state| &state.host == host)
                 .map_or_default(|state| state.listing.sessions_last_known().to_vec()),
-        }
+        };
+        self.store_listing(host, listing, tailnet.tailnet.offline_since());
     }
 
-    fn store_listing(&self, host: &RemoteHost, listing: RemoteHostListing) {
+    fn store_listing(
+        &self,
+        host: &RemoteHost,
+        listing: RemoteHostListing,
+        gone_since: Option<RemoteHostTime>,
+    ) {
         let observed_at = observation_time();
         self.listings.send_if_modified(|listings| {
             let Some(state) = listings.iter_mut().find(|state| &state.host == host) else {
@@ -391,15 +540,46 @@ impl RemoteHosts {
                 RemoteHostListing::Running(_) => state.connection.observe_success(observed_at),
                 RemoteHostListing::Unreachable { .. } => {
                     state.connection.observe_failure(observed_at);
+                    state.connection.observe_unavailable_since(gone_since);
                 }
                 RemoteHostListing::Pending => {}
             }
-            // A refreshed `last_seen` is kept for the next publication without starting one.
+            // A refreshed `last_answered` is kept for the next publication without starting one.
             let changed = state.listing != listing
                 || state.connection.differs_visibly_from(connection_previous);
             state.listing = listing;
             changed
         });
+    }
+}
+
+/// Whether a failure leaves the question a local network probe answers: whether the machine is up.
+fn probes_lan(failure: Option<RemoteHostFailureKind>, tailnet: HostTailnet) -> bool {
+    tailnet.tailnet.peer_offline() || failure.is_some_and(RemoteHostFailureKind::silent)
+}
+
+/// Whether the watcher may hold a host as gone on Tailscale's word instead of trying `ssh`: while
+/// Tailscale says its machine is gone and nobody asked to try it, for at most
+/// `skip_duration_max` since it began skipping, so a stale report holds a host no longer than
+/// a failing host waits between attempts.
+fn skips_ssh(
+    tailnet: HostTailnet,
+    attempted: bool,
+    skipped_for: Option<Duration>,
+    skip_duration_max: Duration,
+) -> bool {
+    tailnet.tailnet.peer_offline()
+        && !attempted
+        && skipped_for.is_none_or(|skipped_for| skipped_for < skip_duration_max)
+}
+
+/// How long the watcher waits after an attempt: the failure backoff while someone follows the
+/// host, and at least `unfollowed_interval` while nobody does.
+fn listing_wait(backoff: Duration, followed: bool, unfollowed_interval: Duration) -> Duration {
+    if followed {
+        backoff
+    } else {
+        backoff.max(unfollowed_interval)
     }
 }
 
@@ -514,5 +694,52 @@ mod tests {
             .map(|running| delays.after(running).as_secs())
             .collect();
         assert_eq!(waits, [15, 30, 60, 120, 120, 15]);
+    }
+
+    #[test]
+    fn a_host_nobody_follows_is_listed_every_minute_or_at_its_failure_backoff() {
+        let mut delays = RetryDelay::new(LISTING_INTERVAL, LISTING_DELAY_MAX);
+        let waits: Vec<_> = [true, false, false, false, false, false, true]
+            .into_iter()
+            .map(|running| {
+                listing_wait(delays.after(running), false, UNFOLLOWED_LISTING_INTERVAL).as_secs()
+            })
+            .collect();
+        assert_eq!(waits, [60, 60, 60, 60, 120, 120, 60]);
+        assert_eq!(
+            listing_wait(LISTING_INTERVAL, true, UNFOLLOWED_LISTING_INTERVAL),
+            LISTING_INTERVAL
+        );
+    }
+
+    #[test]
+    fn ssh_is_skipped_only_while_tailscale_holds_the_machine_gone_up_to_the_backoff_ceiling() {
+        let offline = HostTailnet {
+            tailnet: mimux_models::RemoteHostTailnet::Peer(
+                mimux_models::RemoteHostTailnetPeer::Offline { last_seen: None },
+            ),
+            lan_address: None,
+        };
+        let online = HostTailnet {
+            tailnet: mimux_models::RemoteHostTailnet::Peer(
+                mimux_models::RemoteHostTailnetPeer::Online,
+            ),
+            lan_address: None,
+        };
+        let minute = Duration::from_mins(1);
+        assert!(skips_ssh(offline, false, None, LISTING_DELAY_MAX));
+        assert!(skips_ssh(offline, false, Some(minute), LISTING_DELAY_MAX));
+        assert!(
+            !skips_ssh(offline, false, Some(LISTING_DELAY_MAX), LISTING_DELAY_MAX),
+            "a stale report holds the host no longer than the backoff ceiling"
+        );
+        assert!(!skips_ssh(offline, true, None, LISTING_DELAY_MAX));
+        assert!(!skips_ssh(online, false, None, LISTING_DELAY_MAX));
+        assert!(!skips_ssh(
+            HostTailnet::default(),
+            false,
+            None,
+            LISTING_DELAY_MAX
+        ));
     }
 }

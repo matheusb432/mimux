@@ -44,10 +44,11 @@ pub const HOST_NAME: &str = "test-host";
 /// Prepares `program` to run in `root` with an environment built from scratch, so it can reach
 /// no user state through the environment: its home, configuration, data, state, cache, runtime,
 /// local socket, and tmux directories live under `root`, and `PATH` searches `executables` before
-/// the inherited tool path. Windows resolves known folders without the environment, so servers
-/// there stay hermetic only through `--hermetic`. `MIMUX_CONFIG` names a configuration that names
-/// the machine [`HOST_NAME`], unless the test wrote its own there first; a test that names its own
-/// configuration must name the machine too.
+/// the inherited tool path. On Unix, a `tailscale` that fails at once comes after `executables`, so
+/// a test that gives no stand-in of its own never reads this machine's tailnet. Windows resolves
+/// known folders without the environment, so servers there stay hermetic only through `--hermetic`.
+/// `MIMUX_CONFIG` names a configuration that names the machine [`HOST_NAME`], unless the test wrote
+/// its own there first; a test that names its own configuration must name the machine too.
 pub fn isolated_command(program: &Path, root: &Path, executables: &[&Path]) -> Command {
     let directory = |name: &str| {
         let path = root.join(name);
@@ -74,7 +75,10 @@ pub fn isolated_command(program: &Path, root: &Path, executables: &[&Path]) -> C
                         .any(|prefix| name.starts_with(prefix))
             })
         }))
-        .env("PATH", search_path(executables))
+        .env(
+            "PATH",
+            search_path(&[executables, &[&tool_stand_ins(root)]].concat()),
+        )
         .env("HOME", directory("home"))
         .env("XDG_CONFIG_HOME", directory("xdg-config"))
         .env("XDG_DATA_HOME", directory("xdg-data"))
@@ -109,6 +113,28 @@ pub fn isolated_command(program: &Path, root: &Path, executables: &[&Path]) -> C
 /// [`HOST_NAME`].
 pub fn named_config(tables: &str) -> String {
     format!("[remote]\nname = \"{HOST_NAME}\"\n\n{tables}")
+}
+
+/// Executables that stand in for tools that would read this machine's state, under `root`.
+fn tool_stand_ins(root: &Path) -> PathBuf {
+    let directory = root.join("tool-stand-ins");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        std::fs::create_dir_all(&directory).unwrap();
+        let tailscale = directory.join("tailscale");
+        std::fs::write(
+            &tailscale,
+            "#!/bin/sh
+echo 'this test gives no tailscale stand-in' >&2
+exit 1
+",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tailscale, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    directory
 }
 
 fn search_path(executables: &[&Path]) -> OsString {
