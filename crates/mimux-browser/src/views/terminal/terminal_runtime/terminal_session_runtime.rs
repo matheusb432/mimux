@@ -50,8 +50,10 @@ use super::{
 };
 use crate::{
     shared::{
-        error::opaque_diagnostic, foreground::ForegroundContext,
-        keyboard_viewport::SoftwareKeyboardContext, wire_contract::use_wire_contract_check,
+        error::opaque_diagnostic,
+        foreground::ForegroundContext,
+        keyboard_viewport::{SoftwareKeyboardContext, SoftwareKeyboardShowing},
+        wire_contract::use_wire_contract_check,
     },
     views::settings::network_saving_preference::NetworkSavingPreference,
 };
@@ -637,7 +639,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let pending_debounce = Rc::clone(&pending_fit);
     let fit_leading = Rc::clone(&fit_now);
     let in_burst = resize_burst_active;
-    let resize_callback = Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+    let fit_resized: Rc<dyn Fn()> = Rc::new(move || {
         if !in_burst.get() {
             in_burst.set(true);
             (fit_leading)();
@@ -652,6 +654,9 @@ pub(in crate::views::terminal) fn mount_terminal_session(
             pending_debounce.set(Some(handle));
         }
     });
+    let resize_fit = Rc::clone(&fit_resized);
+    let resize_callback =
+        Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| resize_fit());
     if let Err(error) = resize_window
         .add_event_listener_with_callback("resize", resize_callback.as_ref().unchecked_ref())
     {
@@ -751,6 +756,16 @@ pub(in crate::views::terminal) fn mount_terminal_session(
             terminal_sessions_ctx.is_generation_active(generation);
             demand_connection.reconcile_visibility();
         });
+        // A keyboard measured late, after its viewport resize events, still refits the rows.
+        Effect::new(
+            move |showing_before: Option<Option<SoftwareKeyboardShowing>>| {
+                let showing = software_keyboard.showing.get();
+                if showing_before.is_some_and(|before| before != showing) {
+                    fit_resized();
+                }
+                showing
+            },
+        );
         Effect::new(move |_| {
             let view = terminal_view(
                 visibility_foreground.is_visible(),

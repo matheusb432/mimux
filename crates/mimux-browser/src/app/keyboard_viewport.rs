@@ -14,9 +14,18 @@ use crate::shared::keyboard_viewport::{SoftwareKeyboardContext, SoftwareKeyboard
 const SOFTWARE_KEYBOARD_INSET_HEIGHT_PX_MIN: f64 = 64.0;
 const KEYBOARD_VIEWPORT_HEIGHT_PROPERTY: &str = "--keyboard-viewport-height";
 const SOFTWARE_KEYBOARD_INSET_HEIGHT_PROPERTY: &str = "--software-keyboard-inset-height";
+const VISUAL_VIEWPORT_ROUNDING_PX_MAX: f64 = 1.0;
 const WINDOW_EVENT_NAMES: [&str; 2] = ["resize", "pageshow"];
 const DOCUMENT_EVENT_NAMES: [&str; 3] = ["visibilitychange", "focusin", "focusout"];
+/// A tap on a field that kept its focus opens the keyboard without a focus event, and the terminal
+/// stops its touches from bubbling.
+const DOCUMENT_CAPTURE_EVENT_NAMES: [&str; 1] = ["touchend"];
 const VISUAL_VIEWPORT_EVENT_NAMES: [&str; 2] = ["resize", "scroll"];
+/// Safari can report the viewport before the keyboard or a resumed page settles and then fire no
+/// further event, so each event measures again after these delays.
+const MEASUREMENT_SETTLE_DELAYS_MS: [i32; 3] = [120, 400, 1000];
+
+type MeasurementSettleTimeouts = [Option<i32>; MEASUREMENT_SETTLE_DELAYS_MS.len()];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum KeyboardFocus {
@@ -26,7 +35,9 @@ enum KeyboardFocus {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct KeyboardViewportObservation {
-    layout_viewport_height_px: f64,
+    /// The bottom edge of the page box the keyboard covers, which Safari keeps when it shrinks
+    /// `innerHeight` with the keyboard in home-screen apps.
+    page_bottom_px: f64,
     visual_viewport_height_px: f64,
     visual_viewport_offset_top_px: f64,
     visual_viewport_scale: f64,
@@ -51,16 +62,24 @@ impl KeyboardViewportMetrics {
             return Self::NONE;
         }
 
-        let layout_viewport_height_px = observation.layout_viewport_height_px.max(0.0);
+        let page_bottom_px = observation.page_bottom_px.max(0.0);
         let visual_viewport_height_px = observation
             .visual_viewport_height_px
             .max(0.0)
-            .min(layout_viewport_height_px);
-        let visual_viewport_bottom_px = (observation.visual_viewport_offset_top_px.max(0.0)
-            + visual_viewport_height_px)
-            .min(layout_viewport_height_px);
+            .min(page_bottom_px);
+        let visual_viewport_offset_top_px = observation.visual_viewport_offset_top_px.max(0.0);
+        // WebKit can keep reporting a stale offset after a resume, which places the visible area
+        // below the page.
+        let visual_viewport_offset_top_px = if visual_viewport_offset_top_px
+            + visual_viewport_height_px
+            > page_bottom_px + VISUAL_VIEWPORT_ROUNDING_PX_MAX
+        {
+            0.0
+        } else {
+            visual_viewport_offset_top_px
+        };
         let bottom_inset_height_px =
-            (layout_viewport_height_px - visual_viewport_bottom_px).max(0.0);
+            (page_bottom_px - visual_viewport_offset_top_px - visual_viewport_height_px).max(0.0);
         let software_keyboard_inset_height_px =
             if bottom_inset_height_px > SOFTWARE_KEYBOARD_INSET_HEIGHT_PX_MIN {
                 bottom_inset_height_px
@@ -87,6 +106,7 @@ struct SoftwareKeyboardSignals {
     inset_height_px: RwSignal<f64>,
     showing: RwSignal<Option<SoftwareKeyboardShowing>>,
     showing_last: StoredValue<Option<SoftwareKeyboardShowing>>,
+    metrics_applied: StoredValue<Option<KeyboardViewportMetrics>>,
 }
 
 impl SoftwareKeyboardSignals {
@@ -112,7 +132,9 @@ struct KeyboardViewportListeners {
     document: web_sys::Document,
     visual_viewport: Option<web_sys::VisualViewport>,
     pending_frame: Rc<Cell<Option<AnimationFrameRequestHandle>>>,
+    settle_timeouts: Rc<Cell<MeasurementSettleTimeouts>>,
     update: Closure<dyn FnMut(web_sys::Event)>,
+    _settle: Closure<dyn FnMut()>,
 }
 
 impl KeyboardViewportListeners {
@@ -128,6 +150,11 @@ impl KeyboardViewportListeners {
                 .document
                 .remove_event_listener_with_callback(event, callback);
         }
+        for event in DOCUMENT_CAPTURE_EVENT_NAMES {
+            let _ = self
+                .document
+                .remove_event_listener_with_callback_and_bool(event, callback, true);
+        }
         if let Some(visual_viewport) = &self.visual_viewport {
             for event in VISUAL_VIEWPORT_EVENT_NAMES {
                 let _ = visual_viewport.remove_event_listener_with_callback(event, callback);
@@ -135,6 +162,9 @@ impl KeyboardViewportListeners {
         }
         if let Some(frame) = self.pending_frame.take() {
             frame.cancel();
+        }
+        for timeout in self.settle_timeouts.get().into_iter().flatten() {
+            self.window.clear_timeout_with_handle(timeout);
         }
     }
 }
@@ -144,6 +174,7 @@ pub(super) fn install_keyboard_viewport_metrics() {
         inset_height_px: RwSignal::new(0.0),
         showing: RwSignal::new(None),
         showing_last: StoredValue::new(None),
+        metrics_applied: StoredValue::new(None),
     };
     provide_context(SoftwareKeyboardContext {
         shown: Signal::derive(move || keyboard.showing.get().is_some()),
@@ -159,6 +190,12 @@ pub(super) fn install_keyboard_viewport_metrics() {
     let visual_viewport = window.visual_viewport();
     window.scroll_to_with_x_and_y(0.0, 0.0);
     update_keyboard_viewport_metrics(&window, &document, visual_viewport.as_ref(), keyboard);
+
+    let settle = settle_measurement(&window, &document, visual_viewport.clone(), keyboard);
+    let settle_measurement: js_sys::Function =
+        settle.as_ref().unchecked_ref::<js_sys::Function>().clone();
+    let settle_timeouts = Rc::new(Cell::new([None; MEASUREMENT_SETTLE_DELAYS_MS.len()]));
+    let update_settle_timeouts = Rc::clone(&settle_timeouts);
 
     let pending_frame = Rc::new(Cell::new(None));
     let update_pending_frame = Rc::clone(&pending_frame);
@@ -196,6 +233,7 @@ pub(super) fn install_keyboard_viewport_metrics() {
                 .ok(),
             );
         }
+        schedule_settle_measurements(&update_window, &update_settle_timeouts, &settle_measurement);
     });
     let callback = update.as_ref().unchecked_ref();
     for event in WINDOW_EVENT_NAMES {
@@ -203,6 +241,9 @@ pub(super) fn install_keyboard_viewport_metrics() {
     }
     for event in DOCUMENT_EVENT_NAMES {
         let _ = document.add_event_listener_with_callback(event, callback);
+    }
+    for event in DOCUMENT_CAPTURE_EVENT_NAMES {
+        let _ = document.add_event_listener_with_callback_and_bool(event, callback, true);
     }
     if let Some(visual_viewport) = &visual_viewport {
         for event in VISUAL_VIEWPORT_EVENT_NAMES {
@@ -215,9 +256,60 @@ pub(super) fn install_keyboard_viewport_metrics() {
         document,
         visual_viewport,
         pending_frame,
+        settle_timeouts,
         update,
+        _settle: settle,
     });
     on_cleanup(move || listeners.remove());
+}
+
+fn settle_measurement(
+    window: &web_sys::Window,
+    document: &web_sys::Document,
+    visual_viewport: Option<web_sys::VisualViewport>,
+    keyboard: SoftwareKeyboardSignals,
+) -> Closure<dyn FnMut()> {
+    let window = window.clone();
+    let document = document.clone();
+    Closure::<dyn FnMut()>::new(move || {
+        if document.hidden() {
+            return;
+        }
+        update_keyboard_viewport_metrics(&window, &document, visual_viewport.as_ref(), keyboard);
+    })
+}
+
+fn schedule_settle_measurements(
+    window: &web_sys::Window,
+    timeouts: &Cell<MeasurementSettleTimeouts>,
+    measure: &js_sys::Function,
+) {
+    let mut handles = timeouts.get();
+    for (handle, delay_ms) in handles.iter_mut().zip(MEASUREMENT_SETTLE_DELAYS_MS) {
+        if let Some(previous) = handle.take() {
+            window.clear_timeout_with_handle(previous);
+        }
+        *handle = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(measure, delay_ms)
+            .ok();
+    }
+    timeouts.set(handles);
+}
+
+/// Measures the page box the keyboard covers rather than `innerHeight`, which Safari can shrink
+/// with the keyboard in home-screen apps while the box keeps its height.
+fn page_bottom_px(window: &web_sys::Window, document: &web_sys::Document) -> f64 {
+    document
+        .body()
+        .map(|body| body.get_bounding_client_rect().bottom())
+        .filter(|bottom| *bottom > 0.0)
+        .or_else(|| {
+            window
+                .inner_height()
+                .ok()
+                .and_then(|height| height.as_f64())
+        })
+        .unwrap_or(0.0)
 }
 
 fn update_keyboard_viewport_metrics(
@@ -226,24 +318,20 @@ fn update_keyboard_viewport_metrics(
     visual_viewport: Option<&web_sys::VisualViewport>,
     keyboard: SoftwareKeyboardSignals,
 ) {
-    let layout_viewport_height_px = window
-        .inner_height()
-        .ok()
-        .and_then(|height| height.as_f64())
-        .unwrap_or(0.0);
+    let page_bottom_px = page_bottom_px(window, document);
     let (visual_viewport_height_px, visual_viewport_offset_top_px, visual_viewport_scale) =
-        visual_viewport.map_or((layout_viewport_height_px, 0.0, 1.0), |visual_viewport| {
+        visual_viewport.map_or((page_bottom_px, 0.0, 1.0), |visual_viewport| {
             (
                 visual_viewport.height(),
                 visual_viewport.offset_top(),
                 visual_viewport.scale(),
             )
         });
-    if layout_viewport_height_px <= 0.0 || visual_viewport_height_px <= 0.0 {
+    if page_bottom_px <= 0.0 || visual_viewport_height_px <= 0.0 {
         return;
     }
     let metrics = KeyboardViewportMetrics::from_observation(KeyboardViewportObservation {
-        layout_viewport_height_px,
+        page_bottom_px,
         visual_viewport_height_px,
         visual_viewport_offset_top_px,
         visual_viewport_scale,
@@ -251,6 +339,12 @@ fn update_keyboard_viewport_metrics(
         software_keyboard_shown_before: keyboard.showing.get_untracked().is_some(),
     });
     keyboard.set_inset_height_px(metrics.software_keyboard_inset_height_px);
+    // Rewriting the root's custom properties restyles the whole document, and settle measurements
+    // repeat unchanged readings.
+    if keyboard.metrics_applied.get_value() == Some(metrics) {
+        return;
+    }
+    keyboard.metrics_applied.set_value(Some(metrics));
     let Some(root) = document
         .document_element()
         .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
@@ -310,12 +404,12 @@ mod tests {
     use super::*;
 
     fn observation(
-        layout_viewport_height_px: f64,
+        page_bottom_px: f64,
         visual_viewport_height_px: f64,
         visual_viewport_offset_top_px: f64,
     ) -> KeyboardViewportObservation {
         KeyboardViewportObservation {
-            layout_viewport_height_px,
+            page_bottom_px,
             visual_viewport_height_px,
             visual_viewport_offset_top_px,
             visual_viewport_scale: 1.0,
@@ -345,6 +439,14 @@ mod tests {
 
         assert_pixels_equal(metrics.keyboard_viewport_height_px.unwrap(), 524.0);
         assert_pixels_equal(metrics.software_keyboard_inset_height_px, 280.0);
+    }
+
+    #[test]
+    fn an_offset_that_places_the_visible_area_below_the_page_is_ignored() {
+        let metrics = KeyboardViewportMetrics::from_observation(observation(844.0, 524.0, 670.0));
+
+        assert_pixels_equal(metrics.keyboard_viewport_height_px.unwrap(), 524.0);
+        assert_pixels_equal(metrics.software_keyboard_inset_height_px, 320.0);
     }
 
     #[test]
