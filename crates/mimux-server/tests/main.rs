@@ -22,6 +22,7 @@ mod profiles_persistence;
 mod projects_persistence;
 mod remote_hosts;
 mod resource_monitors;
+mod sleeping_box;
 mod support;
 mod tailscale_connections;
 mod task_tracker;

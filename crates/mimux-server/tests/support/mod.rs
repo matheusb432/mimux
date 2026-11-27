@@ -400,7 +400,12 @@ pub type Channel =
     tonic::service::interceptor::InterceptedService<tonic::transport::Channel, TestAuthorization>;
 
 pub async fn connect(port: u16) -> Channel {
-    let channel = tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{port}"))
+    connect_at(loopback(port)).await
+}
+
+/// A channel to the server that listens at `address`, such as a box in the network lab.
+pub async fn connect_at(address: SocketAddr) -> Channel {
+    let channel = tonic::transport::Endpoint::from_shared(format!("http://{address}"))
         .unwrap()
         .connect()
         .await
@@ -429,16 +434,25 @@ pub async fn connect_local(root: &Path, port: u16) -> tonic::transport::Channel 
 }
 
 pub async fn stream_bootstrap(port: u16) -> mimux_wire::pb::OpenStreamConnectionResponse {
+    stream_bootstrap_at(loopback(port)).await
+}
+
+/// Opens a stream connection as a page served at `address` does, whose WebTransport address
+/// names the same host.
+pub async fn stream_bootstrap_at(
+    address: SocketAddr,
+) -> mimux_wire::pb::OpenStreamConnectionResponse {
     let mut request = tonic::Request::new(mimux_wire::pb::OpenStreamConnectionRequest {});
-    request.metadata_mut().insert(
-        "origin",
-        format!("http://127.0.0.1:{port}").parse().unwrap(),
-    );
-    mimux_wire::pb::connection_service_client::ConnectionServiceClient::new(connect(port).await)
-        .open_stream_connection(request)
-        .await
-        .unwrap()
-        .into_inner()
+    request
+        .metadata_mut()
+        .insert("origin", format!("http://{address}").parse().unwrap());
+    mimux_wire::pb::connection_service_client::ConnectionServiceClient::new(
+        connect_at(address).await,
+    )
+    .open_stream_connection(request)
+    .await
+    .unwrap()
+    .into_inner()
 }
 
 pub async fn stream_connection(port: u16) -> streaming::StreamConnection {
@@ -480,5 +494,11 @@ pub fn create_project_request(
     }
 }
 
+fn loopback(port: u16) -> SocketAddr {
+    SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port))
+}
+
+#[cfg(target_os = "linux")]
+pub mod network_lab;
 pub mod push;
 pub mod streaming;
