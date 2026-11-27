@@ -155,6 +155,7 @@ fn AuthenticatedAppShell() -> impl IntoView {
     provide_project_catalog();
     catalog_changes::follow_catalog_changes();
     crate::views::agents::agents_feed::provide_agents_feed();
+    crate::views::agents::agents_app_badge::follow_agents_with_app_badge();
     crate::views::details::app_items_feed::provide_app_items_feed();
     crate::views::phone_card::phone_card_feed::provide_phone_card();
     provide_file_listing_generation();
