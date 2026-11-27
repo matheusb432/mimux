@@ -332,7 +332,7 @@ async fn a_remote_tab_survives_lost_connections_and_ends_when_detached() {
     std::fs::write(&offline, "").unwrap();
     tab.send_input(input("drop\n")).unwrap();
     // The relay the host does not answer names it, and the tab waits for it instead of ending.
-    wait_for_attachment(&tab, |state| {
+    let refused_as_unavailable = |state: &AttachmentState| {
         matches!(
             state,
             AttachmentState::Disconnected { cause, .. }
@@ -342,10 +342,28 @@ async fn a_remote_tab_survives_lost_connections_and_ends_when_detached() {
                         if unavailable.host().as_ref() == "notebook"
                 )
         )
-    })
-    .await;
+    };
+    wait_for_attachment(&tab, refused_as_unavailable).await;
     let attempts = executables.path().join("remote-failed-connections");
     wait_for_file(&attempts, "failed").await;
+    // Retries while the server lists the host as unreachable are refused without another relay.
+    let first_retry_at = retry_time(&tab.attachment().borrow());
+    assert!(
+        first_retry_at.is_some(),
+        "the refused tab left its wait before its retry"
+    );
+    let retried = |state: &AttachmentState| {
+        refused_as_unavailable(state) && retry_time(state) != first_retry_at
+    };
+    let mut attachment = tab.attachment();
+    within("a retried refusal", async {
+        while !retried(&attachment.borrow_and_update()) {
+            tab.retry_now();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert_eq!(std::fs::read_to_string(&attempts).unwrap(), "failed\n");
     assert!(screen(&tab).contains("ECHO first"), "{}", screen(&tab));
     assert!(
         !screen(&tab).contains("ssh: host unreachable"),
@@ -363,6 +381,14 @@ async fn a_remote_tab_survives_lost_connections_and_ends_when_detached() {
         within("the tab's end", tab.finished()).await,
         TabTerminalEnd::SessionEnded
     ));
+}
+
+/// When a disconnected tab reattaches next.
+fn retry_time(state: &AttachmentState) -> Option<Instant> {
+    match state {
+        AttachmentState::Disconnected { retry_at, .. } => Some(*retry_at),
+        _ => None,
+    }
 }
 
 /// Starts this machine's server with `notebook` configured, whose `ssh` runs the installed CLI

@@ -3,15 +3,17 @@
 //! window to a PNG file. The menu derives from the invented state as the window derives it, and the
 //! kill scenes click Kill once as the owner does. With no terminal surface beneath it, the menu
 //! shows the tint it draws where nothing blurs. The quake list scenes open the quake's session list
-//! instead, derived as the quake derives it. `just gui tab-menu` runs it on a private display.
+//! instead, derived as the quake derives it, and the host-unavailable scene shows the card over a
+//! tab whose host is not answering. `just gui tab-menu` runs it on a private display.
 
-use std::{path::PathBuf, process::ExitCode, rc::Rc, time::Duration};
+use std::{path::PathBuf, process::ExitCode, rc::Rc, sync::Arc, time::Duration};
 
 use anyhow::Context as _;
 use gtk4::{gdk, glib, prelude::*};
 use mimux_application::ghostty::ports::{NativeSessionTab, NativeTabProject, NativeTabUpdate};
 use mimux_gui::{
     quake::list::{QuakeContext, QuakeList, QuakeListCommand, QuakeListView, QuakeTab},
+    tab_terminal::{AttachError, AttachmentState},
     window_capabilities::{WindowCapabilities, WindowLayout},
     window_shell::{
         host_monogram::HostMonograms,
@@ -23,7 +25,8 @@ use mimux_gui::{
 };
 use mimux_models::{
     HostSession, ProjectAppearance, ProjectColor, ProjectIcon, ProjectId, ProjectName, RemoteHost,
-    RemoteHostConnection, RemoteHostListing, RemoteHostSessions, SessionName,
+    RemoteHostConnection, RemoteHostListing, RemoteHostSessions, RemoteHostTime,
+    RemoteHostUnavailable, SessionName,
     agents::{AgentConversationId, AgentHarness, AgentKey, AgentThreadKey},
     ghostty::config::GhosttyConfig,
     terminal_catalog::{TerminalCatalog, TerminalCatalogSession},
@@ -38,6 +41,7 @@ use crate::{
     overlay_layer::{OverlayLayer, PanelSide},
     quake_overlay::QuakeOverlay,
     style::{self, ChromeColors},
+    surface_status::SurfaceStatus,
     tab_row::{TabGlowLook, TabRow, tab_menu::TabMenuHooks},
 };
 
@@ -48,6 +52,8 @@ const WINDOW_WIDTH_PX: i32 = 980;
 const QUAKE_WIDTH_PX: i32 = 640;
 /// Tall enough for the agents tab's menu below it.
 const WINDOW_HEIGHT_PX: i32 = 560;
+/// How long before the scene the host-unavailable scene's host last answered.
+const HOST_LAST_REACHED_BEFORE: Duration = Duration::from_mins(12);
 /// A quake shorter than its menu, so the menu scrolls.
 const QUAKE_SHORT_HEIGHT_PX: i32 = 160;
 /// Sets the invented terminal text as a terminal draws it.
@@ -116,6 +122,8 @@ struct Scene {
     clicks_kill: bool,
     /// Opens the quake's session list rather than the tab's menu.
     opens_list: bool,
+    /// Shows the opened tab's card, naming its host that is not answering, rather than its menu.
+    shows_host_card: bool,
     catalog: TerminalCatalog,
     /// Running sessions outside every project, which the quake list offers.
     sessions_outside_projects: Vec<HostSession>,
@@ -172,6 +180,10 @@ fn open_window(
     tab_row.set_glow_look(glow);
     let terminal = invented_terminal(quake);
     let stage = gtk4::Overlay::builder().child(&terminal).build();
+    let card = scene
+        .shows_host_card
+        .then(|| host_card(&stage, ids[scene.opened]))
+        .transpose()?;
     let list = list_view.map(|view| {
         let list = QuakeOverlay::new(
             Rc::new(|command| eprintln!("list: {command:?}")),
@@ -213,7 +225,7 @@ fn open_window(
     motion::after_frames(window.clone().upcast_ref(), Duration::ZERO, move || {
         if let Some((list, view)) = &list {
             list.show(Some(view), true, &HostMonograms::default());
-        } else {
+        } else if card.is_none() {
             tab_row.open_menu(opened);
             if clicks_kill {
                 click(layer.widget().upcast_ref(), "Kill session");
@@ -227,6 +239,32 @@ fn open_window(
         });
     });
     Ok(())
+}
+
+/// Lays the card of a tab whose host `notebook` is not answering over `stage`.
+fn host_card(stage: &gtk4::Overlay, id: NativeTabId) -> anyhow::Result<SurfaceStatus> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    let reached = now.saturating_sub(HOST_LAST_REACHED_BEFORE);
+    let unavailable = RemoteHostUnavailable::new(
+        RemoteHost::try_new("notebook".to_owned())?,
+        "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+        RemoteHostConnection::try_new(
+            Some(RemoteHostTime::from_unix_millis(i64::try_from(
+                reached.as_millis(),
+            )?)),
+            Some(RemoteHostTime::from_unix_millis(i64::try_from(
+                now.as_millis(),
+            )?)),
+        )?,
+    );
+    let status = SurfaceStatus::new(id);
+    stage.add_overlay(status.widget());
+    status.set_shown(true);
+    status.show_attachment(&AttachmentState::Disconnected {
+        cause: Arc::new(AttachError::HostUnavailable(unavailable)),
+        retry_at: std::time::Instant::now() + Duration::from_secs(15),
+    });
+    Ok(status)
 }
 
 /// The quake's list as the quake derives it from the scene's tabs: opened on the shown tab, and
@@ -561,7 +599,7 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
         | DevTabMenuScene::QuakeListKill => 0,
         DevTabMenuScene::Agent | DevTabMenuScene::AgentKill => 1,
         DevTabMenuScene::Stopped => 2,
-        DevTabMenuScene::Offline => 3,
+        DevTabMenuScene::Offline | DevTabMenuScene::HostUnavailable => 3,
     };
     Ok(Scene {
         window: WindowCapabilities::MAIN,
@@ -569,6 +607,7 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
         opened,
         clicks_kill: matches!(scene, DevTabMenuScene::Kill | DevTabMenuScene::AgentKill),
         opens_list: false,
+        shows_host_card: matches!(scene, DevTabMenuScene::HostUnavailable),
         catalog,
         sessions_outside_projects: Vec::new(),
         height_px: WINDOW_HEIGHT_PX,
@@ -585,6 +624,7 @@ fn quake_scene(scene: DevTabMenuScene, catalog: &TerminalCatalog) -> anyhow::Res
         opened,
         clicks_kill: false,
         opens_list: false,
+        shows_host_card: false,
         catalog: catalog.clone(),
         sessions_outside_projects: Vec::new(),
         height_px: WINDOW_HEIGHT_PX,
@@ -632,6 +672,7 @@ fn quake_scene(scene: DevTabMenuScene, catalog: &TerminalCatalog) -> anyhow::Res
         | DevTabMenuScene::Agent
         | DevTabMenuScene::Kill
         | DevTabMenuScene::Offline
+        | DevTabMenuScene::HostUnavailable
         | DevTabMenuScene::AgentKill => return Ok(None),
     };
     Ok(Some(scene))

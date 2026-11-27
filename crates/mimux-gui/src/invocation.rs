@@ -431,6 +431,9 @@ pub(crate) enum DevTabMenuScene {
     Kill,
     /// A tab on a host that stopped answering, whose actions say why they wait.
     Offline,
+    /// The same tab shown, with the card that names its host and when it was last reached in
+    /// place of a menu.
+    HostUnavailable,
     /// A stopped scratch session's tab in the quake, which offers Reopen, Close, and Kill.
     Quake,
     /// The agents tab's menu after one click on Kill, asking to confirm.

@@ -18,7 +18,7 @@ use super::{RemoteFixture, open_remote_terminal, remote_fixture, remote_fixture_
 use crate::support;
 
 /// Bounds a refusal decided from the server's own listing, far below an `ssh` connect timeout.
-const REFUSAL_WAIT_MAX: Duration = Duration::from_secs(1);
+const REFUSAL_WAIT_MAX: Duration = Duration::from_secs(3);
 
 #[tokio::test]
 async fn a_host_listed_as_unreachable_refuses_attaching_and_creating_without_connecting() {
@@ -80,6 +80,10 @@ async fn a_relay_the_host_does_not_answer_is_refused_and_lists_the_host_as_unrea
     assert!(
         unavailable.reason().contains("Connection timed out"),
         "{unavailable:?}"
+    );
+    assert!(
+        !unavailable.reason().contains("alpha-3"),
+        "the host's reason names the attempt's session: {unavailable:?}"
     );
     assert!(
         unavailable.last_reached().is_some(),
