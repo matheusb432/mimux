@@ -1,6 +1,4 @@
-use futures_util::future::{AbortHandle, Abortable};
-use gloo_timers::future::TimeoutFuture;
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 use mimux_client::MimuxClient;
 use mimux_models::{
     GatewayMachine, HostSession, MachineName, RemoteHostListing, RemoteHostSessions,
@@ -9,13 +7,13 @@ use mimux_wire::pb::{WatchRemoteHostsRequest, WatchRemoteHostsResponse, stream_o
 
 use super::api::refresh_terminal_sessions::{TerminalSessionListing, refresh_terminal_sessions};
 use crate::shared::{
-    error::{log_error, log_warning},
-    foreground::{ForegroundContext, ForegroundGeneration},
+    error::log_error,
     grpc::RequestError,
     snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
     streaming::{
-        Updates,
+        FeedUpdate,
         held_feed::{FeedReceipt, HeldFeed},
+        visible_feed::{FollowChange, UndecodableUpdate, VisibleFeed, follow_while_visible_with},
     },
 };
 
@@ -45,9 +43,6 @@ impl SavedSessionListing {
         TerminalSessionListing::decode(self.listing?, GatewayMachine::new(machine)).ok()
     }
 }
-
-const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
-const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 5_000;
 
 #[derive(Clone, Copy)]
 struct ListingRead {
@@ -300,7 +295,7 @@ pub(crate) fn provide_available_terminal_sessions() {
         sessions_followed_by_activity: StoredValue::new(false),
     };
     provide_context(context);
-    follow_remote_hosts(grpc_client, context);
+    follow_remote_hosts(context);
     retry_terminals_whose_sessions_return(context);
 }
 
@@ -335,105 +330,66 @@ fn retry_terminals_whose_sessions_return(context: AvailableTerminalSessionsConte
     });
 }
 
-fn follow_remote_hosts(grpc_client: MimuxClient, context: AvailableTerminalSessionsContext) {
-    let foreground = expect_context::<ForegroundContext>();
-    let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
-    Effect::new(move |previous: Option<Option<ForegroundGeneration>>| {
-        let generation = foreground.is_visible().then(|| foreground.generation());
-        if previous == Some(generation) {
-            return generation;
-        }
-        abort_stream(abort_handle);
-        if generation.is_some() {
+fn follow_remote_hosts(context: AvailableTerminalSessionsContext) {
+    follow_while_visible_with(
+        || (),
+        move |change: FollowChange<'_, ()>| {
             // The resource's own first read covers launch; later foregrounds refresh this
             // machine's sessions, which the remote hosts stream does not carry.
-            if previous.is_some() && !context.sessions_followed_by_activity.get_value() {
+            if change.visible && !change.first && !context.sessions_followed_by_activity.get_value()
+            {
                 context.refetch();
             }
-            let (handle, registration) = AbortHandle::new_pair();
-            abort_handle.set(Some(handle));
-            let grpc_client = grpc_client.clone();
-            spawn_local(async move {
-                let _ =
-                    Abortable::new(watch_remote_hosts(grpc_client, context), registration).await;
-            });
-        }
-        generation
-    });
-    on_cleanup(move || abort_stream(abort_handle));
-}
-
-fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
-    abort_handle.update(|handle| {
-        if let Some(handle) = handle.take() {
-            handle.abort();
-        }
-    });
-}
-
-async fn watch_remote_hosts(grpc_client: MimuxClient, context: AvailableTerminalSessionsContext) {
-    let mut backoff = crate::shared::streaming::reconnect_backoff::ReconnectBackoff::new(
-        STREAM_RECONNECT_DELAY_INITIAL_MS,
-        STREAM_RECONNECT_DELAY_MAX_MS,
+        },
+        move |()| RemoteHostsStream { context },
     );
-    loop {
-        let open_ms = match Updates::<WatchRemoteHostsResponse>::open(
-            grpc_client.clone(),
-            stream_open::Request::RemoteHosts(WatchRemoteHostsRequest {
-                held_fingerprint: context.held_remote_hosts.request(&grpc_client),
-            }),
-        )
-        .await
-        {
-            Ok(updates) => {
-                let opened_at = crate::shared::foreground::now_ms();
-                if let Err(error) = consume_remote_hosts(updates, context).await {
-                    log_warning("remote hosts stream failed", error);
-                }
-                Some(crate::shared::foreground::now_ms().saturating_sub(opened_at))
-            }
-            Err(error) => {
-                log_warning(
-                    "opening remote hosts stream failed",
-                    RequestError::from(error),
-                );
-                None
-            }
-        };
-        TimeoutFuture::new(backoff.delay_after(open_ms)).await;
-    }
 }
 
-async fn consume_remote_hosts(
-    mut updates: Updates<WatchRemoteHostsResponse>,
+struct RemoteHostsStream {
     context: AvailableTerminalSessionsContext,
-) -> Result<(), RequestError> {
-    let gateway = updates.gateway().clone();
-    while let Some(update) = updates.update().await.map_err(RequestError::from)? {
+}
+
+impl VisibleFeed for RemoteHostsStream {
+    type Message = WatchRemoteHostsResponse;
+    const NAME: &'static str = "remote hosts";
+    const RECONNECT_DELAY_MAX_MS: u32 = 5_000;
+
+    fn request(&mut self, client: &MimuxClient) -> stream_open::Request {
+        stream_open::Request::RemoteHosts(WatchRemoteHostsRequest {
+            held_fingerprint: self.context.held_remote_hosts.request(client),
+        })
+    }
+
+    fn receive(
+        &mut self,
+        gateway: &GatewayMachine,
+        update: FeedUpdate<WatchRemoteHostsResponse>,
+    ) -> Result<(), UndecodableUpdate> {
+        let context = self.context;
         let unchanged = update.message.unchanged;
         let FeedReceipt::Apply(update) = context
             .held_remote_hosts
-            .receive(&gateway, update, unchanged)
+            .receive(gateway, update, unchanged)
         else {
             context
                 .state
                 .update(AvailableSessionsState::keep_remote_hosts);
-            continue;
+            return Ok(());
         };
         let hosts = update
             .remote_hosts
             .into_iter()
             .map(RemoteHostSessions::try_from)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| {
+            .map_err(|error| {
                 context.held_remote_hosts.forget();
-                RequestError::InvalidResponse
+                UndecodableUpdate::new(error)
             })?;
         context
             .state
             .update(|state| state.receive_remote_hosts(hosts));
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]

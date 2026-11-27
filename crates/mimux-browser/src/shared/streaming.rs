@@ -36,6 +36,7 @@ mod bindings;
 pub(crate) mod held_feed;
 pub(crate) mod reconnect_backoff;
 mod session_cache;
+pub(crate) mod visible_feed;
 
 type SessionFuture = Shared<LocalBoxFuture<'static, Result<StreamSession, Status>>>;
 thread_local! {

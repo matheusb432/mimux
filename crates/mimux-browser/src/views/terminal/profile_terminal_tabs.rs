@@ -1,6 +1,6 @@
 //! Project terminal-tab intent as seen by a profile and browser-runtime reconciliation.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use futures_util::future::{AbortHandle, Abortable};
 use gloo_timers::future::TimeoutFuture;
@@ -24,8 +24,12 @@ use crate::{
         foreground::{ForegroundContext, ForegroundGeneration},
         grpc::RequestError,
         snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
-        streaming::held_feed::{FeedReceipt, HeldFeed},
+        streaming::{
+            held_feed::{FeedReceipt, HeldFeed},
+            visible_feed::check_wire_contract_after,
+        },
         unsaved_changes::use_guarded_navigate,
+        wire_contract::use_wire_contract_check,
     },
     views::{
         profiles::api::query::use_get_active_profile, projects::api::query::use_list_projects,
@@ -230,6 +234,7 @@ pub(crate) fn provide_profile_terminal_tabs() {
     provide_context(context);
 
     let grpc_client = expect_context::<MimuxClient>();
+    let request_wire_contract_check = use_wire_contract_check();
     let terminal_sessions = expect_context::<TerminalSessionsContext>();
     let active_profile = use_get_active_profile();
     let stream_key = RwSignal::new(None::<TabsSubscriptionKey>);
@@ -299,16 +304,18 @@ pub(crate) fn provide_profile_terminal_tabs() {
         let (handle, registration) = AbortHandle::new_pair();
         abort_handle.set(Some(handle));
         let grpc_client = grpc_client.clone();
+        let request_wire_contract_check = Rc::clone(&request_wire_contract_check);
         spawn_local(async move {
-            let watch = watch_tabs(
+            let watch = TabsStream {
                 grpc_client,
+                request_wire_contract_check,
                 profile_id,
                 context,
                 terminal_sessions,
                 navigate_to_picker,
                 navigate_to_terminal,
-                foreground_recovery,
-            );
+            }
+            .watch(foreground_recovery);
             let _ = Abortable::new(watch, registration).await;
         });
     });
@@ -362,64 +369,85 @@ fn abort_current_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage
     });
 }
 
-async fn watch_tabs(
+/// One profile's tab stream, reopened with backoff until its owner aborts it.
+struct TabsStream {
     grpc_client: MimuxClient,
+    /// Asks whether the server was updated when a frame or update cannot be decoded, so a stale
+    /// page reloads instead of retrying forever.
+    request_wire_contract_check: Rc<dyn Fn()>,
     profile_id: ProfileId,
     context: ProfileTerminalTabsContext,
     terminal_sessions: TerminalSessionsContext,
     navigate_to_picker: Callback<()>,
     navigate_to_terminal: Callback<HostSession>,
-    foreground_recovery: bool,
-) {
-    let mut backoff = crate::shared::streaming::reconnect_backoff::ReconnectBackoff::new(
-        STREAM_RECONNECT_DELAY_INITIAL_MS,
-        STREAM_RECONNECT_DELAY_MAX_MS,
-    );
-    let mut open_timeout_ms = if foreground_recovery {
-        FOREGROUND_RECOVERY_TIMEOUT_MS
-    } else {
-        STREAM_CONNECTION_OPEN_TIMEOUT_MS
-    };
-    loop {
-        let response = crate::shared::streaming::Updates::open_with_timeout(
-            grpc_client.clone(),
-            mimux_wire::pb::stream_open::Request::ProfileTabs(WatchProfileTerminalTabsRequest {
-                profile_id: *profile_id.as_ref(),
-                held_fingerprint: context.held.request(&grpc_client),
-            }),
-            open_timeout_ms,
-        )
-        .await;
-        open_timeout_ms = STREAM_CONNECTION_OPEN_TIMEOUT_MS;
-        let open_ms = match response {
-            Ok(response) => {
-                let opened_at = crate::shared::foreground::now_ms();
-                consume_tab_updates(
-                    response,
-                    profile_id,
-                    context,
-                    terminal_sessions,
-                    navigate_to_picker,
-                    navigate_to_terminal,
-                )
-                .await;
-                Some(crate::shared::foreground::now_ms().saturating_sub(opened_at))
-            }
-            Err(error) => {
-                log_warning(
-                    "opening profile terminal tab stream failed",
-                    RequestError::from(error),
-                );
-                None
-            }
-        };
+}
 
-        TimeoutFuture::new(backoff.delay_after(open_ms)).await;
+impl TabsStream {
+    async fn watch(self, foreground_recovery: bool) {
+        let Self {
+            grpc_client,
+            request_wire_contract_check,
+            profile_id,
+            context,
+            terminal_sessions,
+            navigate_to_picker,
+            navigate_to_terminal,
+        } = self;
+        let mut backoff = crate::shared::streaming::reconnect_backoff::ReconnectBackoff::new(
+            STREAM_RECONNECT_DELAY_INITIAL_MS,
+            STREAM_RECONNECT_DELAY_MAX_MS,
+        );
+        let mut open_timeout_ms = if foreground_recovery {
+            FOREGROUND_RECOVERY_TIMEOUT_MS
+        } else {
+            STREAM_CONNECTION_OPEN_TIMEOUT_MS
+        };
+        loop {
+            let response = crate::shared::streaming::Updates::open_with_timeout(
+                grpc_client.clone(),
+                mimux_wire::pb::stream_open::Request::ProfileTabs(
+                    WatchProfileTerminalTabsRequest {
+                        profile_id: *profile_id.as_ref(),
+                        held_fingerprint: context.held.request(&grpc_client),
+                    },
+                ),
+                open_timeout_ms,
+            )
+            .await;
+            open_timeout_ms = STREAM_CONNECTION_OPEN_TIMEOUT_MS;
+            let open_ms = match response {
+                Ok(response) => {
+                    let opened_at = crate::shared::foreground::now_ms();
+                    consume_tab_updates(
+                        response,
+                        request_wire_contract_check.as_ref(),
+                        profile_id,
+                        context,
+                        terminal_sessions,
+                        navigate_to_picker,
+                        navigate_to_terminal,
+                    )
+                    .await;
+                    Some(crate::shared::foreground::now_ms().saturating_sub(opened_at))
+                }
+                Err(error) => {
+                    check_wire_contract_after(&error, request_wire_contract_check.as_ref());
+                    log_warning(
+                        "opening profile terminal tab stream failed",
+                        RequestError::from(error),
+                    );
+                    None
+                }
+            };
+
+            TimeoutFuture::new(backoff.delay_after(open_ms)).await;
+        }
     }
 }
 
 async fn consume_tab_updates(
     mut updates: crate::shared::streaming::Updates<WatchProfileTerminalTabsResponse>,
+    request_wire_contract_check: &dyn Fn(),
     profile_id: ProfileId,
     context: ProfileTerminalTabsContext,
     terminal_sessions: TerminalSessionsContext,
@@ -433,8 +461,7 @@ async fn consume_tab_updates(
                 let unchanged = update.message.unchanged;
                 if let FeedReceipt::Apply(update) =
                     context.held.receive(&gateway, update, unchanged)
-                {
-                    handle_tab_update(
+                    && let Err(error) = handle_tab_update(
                         update,
                         &gateway,
                         profile_id,
@@ -442,11 +469,16 @@ async fn consume_tab_updates(
                         terminal_sessions,
                         navigate_to_picker,
                         navigate_to_terminal,
-                    );
+                    )
+                {
+                    request_wire_contract_check();
+                    log_error("decoding profile terminal tab update failed", error);
+                    return;
                 }
             }
             Ok(None) => return,
             Err(error) => {
+                check_wire_contract_after(&error, request_wire_contract_check);
                 log_warning(
                     "profile terminal tab stream failed",
                     RequestError::from(error),
@@ -457,6 +489,7 @@ async fn consume_tab_updates(
     }
 }
 
+/// Applies `update` while it names the active profile; an error says the update does not decode.
 fn handle_tab_update(
     update: WatchProfileTerminalTabsResponse,
     gateway: &GatewayMachine,
@@ -465,9 +498,9 @@ fn handle_tab_update(
     terminal_sessions: TerminalSessionsContext,
     navigate_to_picker: Callback<()>,
     navigate_to_terminal: Callback<HostSession>,
-) {
+) -> Result<(), RequestError> {
     if context.active_profile_id_untracked() != Some(profile_id) {
-        return;
+        return Ok(());
     }
     let decoded = update
         .tabs
@@ -478,23 +511,27 @@ fn handle_tab_update(
                 .map_err(|_| RequestError::InvalidResponse)
         });
     match decoded {
-        Ok(tabs) if tabs.profile_id() == profile_id => apply_tabs(
-            context,
-            terminal_sessions,
-            navigate_to_picker,
-            navigate_to_terminal,
-            tabs,
-        ),
+        Ok(tabs) if tabs.profile_id() == profile_id => {
+            apply_tabs(
+                context,
+                terminal_sessions,
+                navigate_to_picker,
+                navigate_to_terminal,
+                tabs,
+            );
+            Ok(())
+        }
         Ok(_) => {
             context.held.forget();
             log_error(
                 "profile terminal tab stream returned another profile",
                 RequestError::InvalidResponse,
             );
+            Ok(())
         }
         Err(error) => {
             context.held.forget();
-            log_error("decoding profile terminal tab update failed", error);
+            Err(error)
         }
     }
 }

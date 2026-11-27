@@ -2,11 +2,10 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use futures_util::future::{AbortHandle, Abortable};
-use gloo_timers::future::TimeoutFuture;
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryOptions};
 use mimux_client::MimuxClient;
+use mimux_models::GatewayMachine;
 use mimux_transport::Millis;
 use mimux_wire::pb::{
     CatalogRevisions, WatchCatalogChangesRequest, WatchCatalogChangesResponse, stream_open,
@@ -14,11 +13,13 @@ use mimux_wire::pb::{
 
 use crate::{
     shared::{
-        error::log_warning,
-        foreground::{ForegroundContext, ForegroundGeneration, now_ms},
-        grpc::RequestError,
-        streaming::Updates,
-        wire_contract::use_wire_contract_check,
+        foreground::now_ms,
+        streaming::{
+            FeedUpdate,
+            visible_feed::{
+                StreamAttemptEnd, UndecodableUpdate, VisibleFeed, follow_while_visible,
+            },
+        },
     },
     views::{
         profiles::api::query::invalidate_profile_queries_with_client,
@@ -33,8 +34,6 @@ use crate::{
     },
 };
 
-const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
-const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 5_000;
 /// While the stream stays down, as on plain LAN HTTP, catalogs reload this often instead.
 const STREAM_DOWN_RELOAD_INTERVAL_MS: Millis = 30 * 60 * 1_000;
 
@@ -51,92 +50,55 @@ pub(crate) fn catalog_query_options() -> QueryOptions {
 /// holds, so returning to the page or reconnecting reloads only catalogs changed meanwhile.
 pub(crate) fn follow_catalog_changes() {
     let known = Rc::new(Cell::new(None::<CatalogRevisions>));
-    let known = send_wrapper::SendWrapper::new(known);
     let grpc_client = expect_context::<MimuxClient>();
     let query_client = expect_context::<QueryClient>();
-    let foreground = expect_context::<ForegroundContext>();
-    let request_wire_contract_check = use_wire_contract_check();
-    let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
-    Effect::new(move |previous: Option<Option<ForegroundGeneration>>| {
-        let generation = foreground.is_visible().then(|| foreground.generation());
-        if previous == Some(generation) {
-            return generation;
-        }
-        abort_stream(abort_handle);
-        if generation.is_some() {
-            let (handle, registration) = AbortHandle::new_pair();
-            abort_handle.set(Some(handle));
-            let watch = watch_catalog_changes(
-                grpc_client.clone(),
-                query_client,
-                Rc::clone(&known),
-                Rc::clone(&request_wire_contract_check),
-            );
-            spawn_local(async move {
-                let _ = Abortable::new(watch, registration).await;
-            });
-        }
-        generation
-    });
-    on_cleanup(move || abort_stream(abort_handle));
-}
-
-fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
-    abort_handle.update(|handle| {
-        if let Some(handle) = handle.take() {
-            handle.abort();
-        }
+    follow_while_visible(move || CatalogChangesStream {
+        grpc_client: grpc_client.clone(),
+        query_client,
+        known: Rc::clone(&known),
+        down_reload: StreamDownReload::new(now_ms()),
     });
 }
 
-/// Reopens the stream with backoff; a frame this page cannot decode asks
-/// `request_wire_contract_check` whether the server was updated, so a stale page reloads.
-async fn watch_catalog_changes(
+struct CatalogChangesStream {
     grpc_client: MimuxClient,
     query_client: QueryClient,
+    /// The revisions of the latest response, which outlive each visible stretch of the page.
     known: Rc<Cell<Option<CatalogRevisions>>>,
-    request_wire_contract_check: Rc<dyn Fn()>,
-) {
-    let mut down_reload = StreamDownReload::new(now_ms());
-    let mut backoff = crate::shared::streaming::reconnect_backoff::ReconnectBackoff::new(
-        STREAM_RECONNECT_DELAY_INITIAL_MS,
-        STREAM_RECONNECT_DELAY_MAX_MS,
-    );
-    loop {
-        let updates = Updates::<WatchCatalogChangesResponse>::open(
-            grpc_client.clone(),
-            stream_open::Request::CatalogChanges(catalog_changes_request(known.get(), now_ms())),
-        )
-        .await;
-        let open_ms = match updates {
-            Ok(updates) => {
-                let opened_at = crate::shared::foreground::now_ms();
-                consume_catalog_changes(
-                    updates,
-                    query_client,
-                    &grpc_client,
-                    &known,
-                    request_wire_contract_check.as_ref(),
-                )
-                .await;
-                down_reload = StreamDownReload::new(now_ms());
-                Some(crate::shared::foreground::now_ms().saturating_sub(opened_at))
-            }
-            Err(error) => {
-                if error.code() == tonic::Code::DataLoss {
-                    request_wire_contract_check();
+    down_reload: StreamDownReload,
+}
+
+impl VisibleFeed for CatalogChangesStream {
+    type Message = WatchCatalogChangesResponse;
+    const NAME: &'static str = "catalog changes";
+    const RECONNECT_DELAY_MAX_MS: u32 = 5_000;
+
+    fn request(&mut self, _client: &MimuxClient) -> stream_open::Request {
+        stream_open::Request::CatalogChanges(catalog_changes_request(self.known.get(), now_ms()))
+    }
+
+    fn receive(
+        &mut self,
+        _gateway: &GatewayMachine,
+        update: FeedUpdate<WatchCatalogChangesResponse>,
+    ) -> Result<(), UndecodableUpdate> {
+        let changes = update.message;
+        if changes.revisions.is_some() {
+            self.known.set(changes.revisions);
+        }
+        reload_changed_catalogs(self.query_client, &self.grpc_client, changes);
+        Ok(())
+    }
+
+    fn attempt_ended(&mut self, end: StreamAttemptEnd) {
+        match end {
+            StreamAttemptEnd::Closed => self.down_reload = StreamDownReload::new(now_ms()),
+            StreamAttemptEnd::OpeningFailed => {
+                if self.down_reload.due(now_ms()) {
+                    reload_every_catalog(self.query_client, &self.grpc_client);
                 }
-                log_warning(
-                    "opening catalog changes stream failed",
-                    RequestError::from(error),
-                );
-                if down_reload.due(now_ms()) {
-                    reload_every_catalog(query_client, &grpc_client);
-                }
-                None
             }
-        };
-        TimeoutFuture::new(backoff.delay_after(open_ms)).await;
+        }
     }
 }
 
@@ -149,33 +111,6 @@ fn catalog_changes_request(
     WatchCatalogChangesRequest {
         known,
         held_for_ms: known.is_none().then_some(page_age_ms),
-    }
-}
-
-async fn consume_catalog_changes(
-    mut updates: Updates<WatchCatalogChangesResponse>,
-    query_client: QueryClient,
-    grpc_client: &MimuxClient,
-    known: &Cell<Option<CatalogRevisions>>,
-    request_wire_contract_check: &dyn Fn(),
-) {
-    loop {
-        match updates.message().await {
-            Ok(Some(changes)) => {
-                if changes.revisions.is_some() {
-                    known.set(changes.revisions);
-                }
-                reload_changed_catalogs(query_client, grpc_client, changes);
-            }
-            Ok(None) => return,
-            Err(error) => {
-                if error.code() == tonic::Code::DataLoss {
-                    request_wire_contract_check();
-                }
-                log_warning("catalog changes stream failed", RequestError::from(error));
-                return;
-            }
-        }
     }
 }
 

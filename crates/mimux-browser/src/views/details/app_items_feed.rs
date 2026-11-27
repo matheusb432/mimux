@@ -1,15 +1,14 @@
 //! Follows the configured apps' items while the page is visible: in detail while the Details
 //! screen shows them, and otherwise only each app's counts.
 
-use std::rc::Rc;
-
-use futures_util::future::{AbortHandle, Abortable};
-use gloo_timers::future::TimeoutFuture;
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 use mimux_client::MimuxClient;
-use mimux_models::apps::{
-    AppId,
-    items::{AppFeed, AppItemsSummary},
+use mimux_models::{
+    GatewayMachine,
+    apps::{
+        AppId,
+        items::{AppFeed, AppItemsSummary},
+    },
 };
 use mimux_wire::{
     DecodeModelError,
@@ -17,16 +16,15 @@ use mimux_wire::{
 };
 
 use crate::shared::{
-    error::log_warning,
-    foreground::{ForegroundContext, ForegroundGeneration, now_ms},
-    grpc::RequestError,
     snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
     streaming::{
-        Updates,
+        FeedUpdate,
         held_feed::{FeedReceipt, HeldFeed},
-        reconnect_backoff::ReconnectBackoff,
+        visible_feed::{
+            FollowChange, StreamAttemptEnd, UndecodableUpdate, VisibleFeed,
+            follow_while_visible_with,
+        },
     },
-    wire_contract::use_wire_contract_check,
 };
 
 const APP_ITEMS_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("app_items");
@@ -41,10 +39,6 @@ struct SavedAppItems {
     #[prost(bool, tag = "3")]
     summarized: bool,
 }
-
-const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
-/// A server before apps refuses their stream, so reopening backs off this far.
-const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 30_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum AppItemsFeed {
@@ -179,9 +173,6 @@ impl AppItemsDetail {
 }
 
 pub(crate) fn provide_app_items_feed() {
-    let grpc_client = expect_context::<MimuxClient>();
-    let foreground = expect_context::<ForegroundContext>();
-    let request_wire_contract_check = use_wire_contract_check();
     let snapshot = expect_context::<SnapshotStore>();
     let saved = snapshot
         .restore::<SavedAppItems>(APP_ITEMS_SNAPSHOT)
@@ -208,156 +199,84 @@ pub(crate) fn provide_app_items_feed() {
             AppItemsDetail::Summary
         }
     });
-    let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
     let held_summary = HeldFeed::new();
-    Effect::new(
-        move |previous: Option<(Option<ForegroundGeneration>, AppItemsDetail, Option<AppId>)>| {
-            let generation = foreground.is_visible().then(|| foreground.generation());
-            let detail = detail.get();
-            let shown_app = shown_app.get();
-            if let Some(previous) = previous.as_ref()
-                && previous.0 == generation
-                && previous.1 == detail
-                && previous.2 == shown_app
-            {
-                return (generation, detail, shown_app);
-            }
-            abort_stream(abort_handle);
+    follow_while_visible_with(
+        move || (detail.get(), shown_app.get()),
+        move |change: FollowChange<'_, (AppItemsDetail, Option<AppId>)>| {
             // Known items stay on screen until the new stream's answers replace them, so
             // returning to the page or losing the server moves nothing; the connection status
             // reports what is stale.
-            if previous
-                .as_ref()
-                .is_none_or(|(previous, _, _)| *previous != generation)
-                && !feed.with_untracked(AppItemsFeed::is_known)
-            {
+            if change.foreground_changed && !feed.with_untracked(AppItemsFeed::is_known) {
                 feed.set(AppItemsFeed::Loading);
             }
-            if generation.is_some() {
-                let (handle, registration) = AbortHandle::new_pair();
-                abort_handle.set(Some(handle));
-                let stream = AppItemsStream {
-                    grpc_client: grpc_client.clone(),
-                    feed,
-                    detail,
-                    shown_app: shown_app.clone(),
-                    held_summary,
-                    request_wire_contract_check: Rc::clone(&request_wire_contract_check),
-                };
-                spawn_local(async move {
-                    let _ = Abortable::new(stream.follow(), registration).await;
-                });
-            }
-            (generation, detail, shown_app)
+        },
+        move |(detail, shown_app)| AppItemsStream {
+            feed,
+            detail: *detail,
+            shown_app: shown_app.clone(),
+            held_summary,
         },
     );
-    on_cleanup(move || abort_stream(abort_handle));
 }
 
-fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
-    abort_handle.update(|handle| {
-        if let Some(handle) = handle.take() {
-            handle.abort();
-        }
-    });
-}
-
-/// One stream's subscription, reopened with backoff until its owner aborts it.
+/// One stream's subscription, which asks for the detail screens show and names the app the page
+/// shows.
 struct AppItemsStream {
-    grpc_client: MimuxClient,
     feed: RwSignal<AppItemsFeed>,
     detail: AppItemsDetail,
     shown_app: Option<AppId>,
     /// The counts response the feed shows, while it shows one.
     held_summary: HeldFeed,
-    /// Asks whether the server was updated when a frame cannot be decoded, so a stale page
-    /// reloads instead of retrying forever.
-    request_wire_contract_check: Rc<dyn Fn()>,
 }
 
-impl AppItemsStream {
-    async fn follow(self) {
-        let mut backoff = ReconnectBackoff::new(
-            STREAM_RECONNECT_DELAY_INITIAL_MS,
-            STREAM_RECONNECT_DELAY_MAX_MS,
-        );
-        loop {
-            let updates = Updates::<WatchAppItemsResponse>::open(
-                self.grpc_client.clone(),
-                stream_open::Request::AppItems(self.detail.request(
-                    self.held_summary,
-                    &self.grpc_client,
-                    self.shown_app.as_ref(),
-                )),
-            )
-            .await;
-            let open_ms = match updates {
-                Ok(updates) => {
-                    let opened_at = now_ms();
-                    self.consume(updates).await;
-                    Some(now_ms().saturating_sub(opened_at))
-                }
-                Err(error) => {
-                    self.check_contract_after(&error);
-                    log_warning("opening app items stream failed", RequestError::from(error));
-                    self.mark_unavailable_unless_known();
-                    None
-                }
-            };
-            TimeoutFuture::new(backoff.delay_after(open_ms)).await;
-        }
+impl VisibleFeed for AppItemsStream {
+    type Message = WatchAppItemsResponse;
+    const NAME: &'static str = "app items";
+    /// A server before apps refuses their stream, so reopening backs off this far.
+    const RECONNECT_DELAY_MAX_MS: u32 = 30_000;
+
+    fn request(&mut self, client: &MimuxClient) -> stream_open::Request {
+        stream_open::Request::AppItems(self.detail.request(
+            self.held_summary,
+            client,
+            self.shown_app.as_ref(),
+        ))
     }
 
-    async fn consume(&self, mut updates: Updates<WatchAppItemsResponse>) {
-        let gateway = updates.gateway().clone();
-        loop {
-            let response = match updates.update().await {
-                Ok(Some(update)) => match self.detail {
-                    AppItemsDetail::Summary => {
-                        let unchanged = update.message.unchanged;
-                        match self.held_summary.receive(&gateway, update, unchanged) {
-                            FeedReceipt::Keep => continue,
-                            FeedReceipt::Apply(response) => response,
-                        }
-                    }
-                    AppItemsDetail::Details => {
-                        self.held_summary.forget();
-                        update.message
-                    }
-                },
-                Ok(None) => break,
-                Err(error) => {
-                    self.check_contract_after(&error);
-                    log_warning("app items stream failed", RequestError::from(error));
-                    break;
+    fn receive(
+        &mut self,
+        gateway: &GatewayMachine,
+        update: FeedUpdate<WatchAppItemsResponse>,
+    ) -> Result<(), UndecodableUpdate> {
+        let response = match self.detail {
+            AppItemsDetail::Summary => {
+                let unchanged = update.message.unchanged;
+                match self.held_summary.receive(gateway, update, unchanged) {
+                    FeedReceipt::Keep => return Ok(()),
+                    FeedReceipt::Apply(response) => response,
                 }
-            };
-            let received = self
-                .feed
-                .try_update(|feed| receive(feed, self.detail, response));
-            match received {
-                None => break,
-                Some(Ok(())) => {}
-                Some(Err(error)) => {
-                    self.held_summary.forget();
-                    (self.request_wire_contract_check)();
-                    log_warning("decoding app items failed", error);
-                    break;
-                }
+            }
+            AppItemsDetail::Details => {
+                self.held_summary.forget();
+                update.message
+            }
+        };
+        let detail = self.detail;
+        match self.feed.try_update(|feed| receive(feed, detail, response)) {
+            None | Some(Ok(())) => Ok(()),
+            Some(Err(error)) => {
+                self.held_summary.forget();
+                Err(UndecodableUpdate::new(error))
             }
         }
     }
 
-    /// Reports items unavailable unless the feed already holds some, which stay on screen.
-    fn mark_unavailable_unless_known(&self) {
-        if !self.feed.with_untracked(AppItemsFeed::is_known) {
+    fn attempt_ended(&mut self, end: StreamAttemptEnd) {
+        // Items the feed holds stay on screen.
+        if end == StreamAttemptEnd::OpeningFailed
+            && !self.feed.with_untracked(AppItemsFeed::is_known)
+        {
             self.feed.set(AppItemsFeed::Unavailable);
-        }
-    }
-
-    fn check_contract_after(&self, error: &tonic::Status) {
-        if error.code() == tonic::Code::DataLoss {
-            (self.request_wire_contract_check)();
         }
     }
 }

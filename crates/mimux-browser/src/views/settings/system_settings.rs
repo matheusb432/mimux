@@ -1,31 +1,29 @@
 //! Global settings shared by every profile and browser client.
 
-use futures_util::future::{AbortHandle, Abortable};
-use gloo_timers::future::TimeoutFuture;
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 use mimux_client::{MimuxClient, request};
-use mimux_models::{FileIconTheme, TerminalShellLifecycle, TerminalTabTitleMode};
+use mimux_models::{FileIconTheme, GatewayMachine, TerminalShellLifecycle, TerminalTabTitleMode};
 use mimux_wire::{
     decode_file_icon_theme, decode_terminal_shell_lifecycle, decode_terminal_tab_title_mode,
     pb::{
         DisableAutostartRequest, EnableAutostartRequest, GetSystemSettingsRequest,
         SetFileIconThemeRequest, SetTerminalShellLifecycleRequest, SetTerminalTabTitleModeRequest,
-        WatchSystemSettingsRequest, WatchSystemSettingsResponse,
+        WatchSystemSettingsRequest, WatchSystemSettingsResponse, stream_open,
     },
 };
 
 use crate::shared::{
-    error::{log_error, log_warning},
-    foreground::{ForegroundContext, ForegroundGeneration},
+    error::log_error,
     grpc::RequestError,
     streaming::{
-        Updates,
+        FeedUpdate,
         held_feed::{FeedReceipt, HeldFeed},
+        visible_feed::{
+            FollowChange, StreamAttemptEnd, UndecodableUpdate, VisibleFeed,
+            follow_while_visible_with,
+        },
     },
 };
-
-const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
-const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 5_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SystemSettingsSnapshot {
@@ -171,109 +169,68 @@ pub(crate) fn provide_system_settings(grpc_client: &MimuxClient) -> SystemSettin
             log_error("loading global system settings", error);
         }
     });
-    follow_settings_changes(grpc_client.clone(), context);
+    follow_settings_changes(context);
     provide_context(context);
     context
 }
 
 /// Applies changes saved by any client while the page is visible. Returning to the page reopens
 /// the stream, whose first update covers changes made while it was hidden.
-fn follow_settings_changes(grpc_client: MimuxClient, context: SystemSettingsContext) {
-    let foreground = expect_context::<ForegroundContext>();
-    let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
-    Effect::new(move |previous: Option<Option<ForegroundGeneration>>| {
-        let generation = foreground.is_visible().then(|| foreground.generation());
-        if previous == Some(generation) {
-            return generation;
-        }
-        abort_stream(abort_handle);
-        context.stop_streaming();
-        if generation.is_some() {
-            let (handle, registration) = AbortHandle::new_pair();
-            abort_handle.set(Some(handle));
-            let grpc_client = grpc_client.clone();
-            spawn_local(async move {
-                let _ = Abortable::new(watch_settings(grpc_client, context), registration).await;
-            });
-        }
-        generation
-    });
-    on_cleanup(move || abort_stream(abort_handle));
-}
-
-fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
-    abort_handle.update(|handle| {
-        if let Some(handle) = handle.take() {
-            handle.abort();
-        }
-    });
-}
-
-async fn watch_settings(grpc_client: MimuxClient, context: SystemSettingsContext) {
-    let mut backoff = crate::shared::streaming::reconnect_backoff::ReconnectBackoff::new(
-        STREAM_RECONNECT_DELAY_INITIAL_MS,
-        STREAM_RECONNECT_DELAY_MAX_MS,
+fn follow_settings_changes(context: SystemSettingsContext) {
+    follow_while_visible_with(
+        || (),
+        move |_: FollowChange<'_, ()>| context.stop_streaming(),
+        move |()| SettingsStream {
+            context,
+            fallback_read_requested: false,
+        },
     );
-    let mut fallback_read_requested = false;
-    loop {
-        let updates = Updates::<WatchSystemSettingsResponse>::open(
-            grpc_client.clone(),
-            mimux_wire::pb::stream_open::Request::SystemSettings(WatchSystemSettingsRequest {
-                held_fingerprint: context.held.request(&grpc_client),
-            }),
-        )
-        .await;
-        let open_ms = match updates {
-            Ok(updates) => {
-                let opened_at = crate::shared::foreground::now_ms();
-                consume_settings_updates(updates, context).await;
-                context.disconnect();
-                fallback_read_requested = true;
-                Some(crate::shared::foreground::now_ms().saturating_sub(opened_at))
-            }
-            Err(error) => {
-                log_warning(
-                    "opening system settings stream failed",
-                    RequestError::from(error),
-                );
-                // A page without streams, such as one on plain LAN HTTP, reads once per return.
-                if !fallback_read_requested {
-                    context.refresh();
-                    fallback_read_requested = true;
-                }
-                None
-            }
-        };
-        TimeoutFuture::new(backoff.delay_after(open_ms)).await;
-    }
 }
 
-async fn consume_settings_updates(
-    mut updates: Updates<WatchSystemSettingsResponse>,
+struct SettingsStream {
     context: SystemSettingsContext,
-) {
-    let gateway = updates.gateway().clone();
-    loop {
-        match updates.update().await {
-            Ok(Some(update)) => {
-                let unchanged = update.message.unchanged;
-                let FeedReceipt::Apply(update) = context.held.receive(&gateway, update, unchanged)
-                else {
-                    context.state.update(SettingsState::resume);
-                    continue;
-                };
-                match decode_settings(update.settings) {
-                    Ok(settings) => context.state.update(|state| state.receive(settings)),
-                    Err(error) => {
-                        log_error("decoding system settings update failed", error);
-                        return;
-                    }
-                }
+    fallback_read_requested: bool,
+}
+
+impl VisibleFeed for SettingsStream {
+    type Message = WatchSystemSettingsResponse;
+    const NAME: &'static str = "system settings";
+    const RECONNECT_DELAY_MAX_MS: u32 = 5_000;
+
+    fn request(&mut self, client: &MimuxClient) -> stream_open::Request {
+        stream_open::Request::SystemSettings(WatchSystemSettingsRequest {
+            held_fingerprint: self.context.held.request(client),
+        })
+    }
+
+    fn receive(
+        &mut self,
+        gateway: &GatewayMachine,
+        update: FeedUpdate<WatchSystemSettingsResponse>,
+    ) -> Result<(), UndecodableUpdate> {
+        let unchanged = update.message.unchanged;
+        let FeedReceipt::Apply(update) = self.context.held.receive(gateway, update, unchanged)
+        else {
+            self.context.state.update(SettingsState::resume);
+            return Ok(());
+        };
+        let settings = decode_settings(update.settings).map_err(UndecodableUpdate::new)?;
+        self.context.state.update(|state| state.receive(settings));
+        Ok(())
+    }
+
+    fn attempt_ended(&mut self, end: StreamAttemptEnd) {
+        match end {
+            StreamAttemptEnd::Closed => {
+                self.context.disconnect();
+                self.fallback_read_requested = true;
             }
-            Ok(None) => return,
-            Err(error) => {
-                log_warning("system settings stream failed", RequestError::from(error));
-                return;
+            // A page without streams, such as one on plain LAN HTTP, reads once per return.
+            StreamAttemptEnd::OpeningFailed => {
+                if !self.fallback_read_requested {
+                    self.context.refresh();
+                    self.fallback_read_requested = true;
+                }
             }
         }
     }
