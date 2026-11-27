@@ -5,6 +5,7 @@
 }
 
 :root, [data-theme="mimux"] {
+  color-scheme: dark;
   --bg: #1f2430;
   --bg2: #181c25;
   --surface: #2a303d;
@@ -40,6 +41,7 @@
 }
 
 [data-theme="clay"] {
+  color-scheme: dark;
   --bg: #1a1713;
   --bg2: #13110e;
   --surface: #221e19;
@@ -68,6 +70,7 @@
 }
 
 [data-theme="paper"] {
+  color-scheme: light;
   --bg: #f3eee4;
   --bg2: #e9e1d3;
   --surface: #fbf8f1;
@@ -101,6 +104,7 @@
 }
 
 [data-theme="nocturne"] {
+  color-scheme: dark;
   --bg: #1c1620;
   --bg2: #151118;
   --surface: #261d2b;
@@ -129,6 +133,7 @@
 }
 
 [data-theme="fjord"] {
+  color-scheme: dark;
   --bg: #102027;
   --bg2: #0b171d;
   --surface: #172a32;
