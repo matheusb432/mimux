@@ -24,8 +24,8 @@ use anyhow::Context as _;
 use gtk4::{glib, prelude::*};
 use mimux_gui::window_shell::agents::{
     AgentAnswerChoice, AgentAskView, AgentLinkedTask, AgentResumePromptView, AgentResumeStage,
-    AgentRowFreshness, AgentRowSubagents, AgentRowView, AgentState, AgentZone, AgentsPanelView,
-    ClosedSearchMore, ClosedSearchStatus, ClosedSearchView,
+    AgentRowFreshness, AgentRowQuestion, AgentRowQuestionKind, AgentRowSubagents, AgentRowView,
+    AgentState, AgentZone, AgentsPanelView, ClosedSearchMore, ClosedSearchStatus, ClosedSearchView,
     app_items::{AppItemKey, AppItemRowView, AppRevealFailure, NeedsYouRow},
     usage::UsageView,
 };
@@ -494,6 +494,7 @@ fn row(
             ProjectIcon::try_new(icon.to_owned())?,
             ProjectColor::from_rgb(red, green, blue),
         ),
+        questions: Vec::new(),
     })
 }
 
@@ -808,6 +809,25 @@ fn calm_review() -> anyhow::Result<Vec<AgentRowView>> {
                 id: AgentTaskId::try_new("EMB-0140".to_owned())?,
                 title: None,
             }),
+            questions: vec![
+                AgentRowQuestion {
+                    kind: AgentRowQuestionKind::Open,
+                    text: "Should the notes list the deprecated flags, or leave them to the \
+                           migration guide?"
+                        .to_owned(),
+                    options: Vec::new(),
+                },
+                AgentRowQuestion {
+                    kind: AgentRowQuestionKind::Choice,
+                    text: "Which tone should the summary take?".to_owned(),
+                    options: vec!["Plain".to_owned(), "Upbeat".to_owned()],
+                },
+                AgentRowQuestion {
+                    kind: AgentRowQuestionKind::Confirmation,
+                    text: "Should I open the release PR now?".to_owned(),
+                    options: Vec::new(),
+                },
+            ],
             ..done(EMBER, "ember", "6m ago", "Draft the 2.4 release notes")?
         },
         ended(

@@ -12,7 +12,7 @@ use mimux_application::{
     agents::{answer_agent::AgentAnswerLedger, resume_agent_thread::ResumableAgentThreads},
     ports::{AgentInputClient, TaskTracker as _},
 };
-use mimux_infra::agent_processes::AgentHomes;
+use mimux_infra::{agent_processes::AgentHomes, agent_turn_questions::ClaudeTurnQuestionDetector};
 use mimux_models::{
     HostSession, RemoteHost, RemoteHostConnection, SessionName,
     agents::{
@@ -43,8 +43,10 @@ mod remote_hosts;
 mod report_spool;
 mod thread_sync;
 mod threads;
+mod turn_questions;
 
 pub(crate) use persistence::AgentThreadsStore;
+pub(crate) use turn_questions::configured_turn_question_detector;
 
 /// Rescans panes and agents' processes while agents run, so closed panes and exited agents
 /// expire.
@@ -112,6 +114,8 @@ struct AgentMonitorInner {
     report_spool: Option<PathBuf>,
     /// Where the harnesses record the processes that run threads, besides their reported homes.
     homes: AgentHomes,
+    /// Detects the questions in finished turns' final messages; absent while it is off.
+    turn_questions: Option<turn_questions::TurnQuestionDetection>,
 }
 
 /// Types into this machine's agent panes; without a multiplexer there are no agents to answer.
@@ -155,8 +159,9 @@ pub(crate) fn now() -> AgentTime {
 }
 
 impl AgentMonitor {
-    /// Restores the threads `store` holds, which it then keeps current, and checks their
-    /// processes through the records `homes` keep.
+    /// Restores the threads `store` holds, which it then keeps current, checks their
+    /// processes through the records `homes` keep, and detects the questions of finished turns
+    /// through `turn_question_detector`.
     pub(crate) fn new(
         panes: Option<LocalPanes>,
         hosts: RemoteHosts,
@@ -164,6 +169,7 @@ impl AgentMonitor {
         attention: Option<mpsc::Sender<AgentAttention>>,
         store: Option<AgentThreadsStore>,
         homes: AgentHomes,
+        turn_question_detector: Option<ClaudeTurnQuestionDetector>,
     ) -> Self {
         let pane_server = panes.as_ref().and_then(LocalPanes::server);
         let remote_hosts: Vec<_> = hosts
@@ -224,6 +230,7 @@ impl AgentMonitor {
             writer,
             report_spool,
             homes,
+            turn_questions: turn_question_detector.map(turn_questions::TurnQuestionDetection::new),
         }))
     }
 
@@ -299,6 +306,13 @@ impl AgentMonitor {
     fn apply_report(&self, report: AgentReport, adoption: AgentThreadAdoption) {
         let thread = report.thread.clone();
         let prompted = matches!(report.event, AgentEvent::PromptSubmitted);
+        let turn_message = match &report.event {
+            AgentEvent::TurnStopped {
+                message: Some(message),
+                ..
+            } if self.0.turn_questions.is_some() => Some(message.clone()),
+            _ => None,
+        };
         let mut state = self.lock();
         let tasks_before = state.registry.task_ids();
         let outcome = state.registry.apply_adopting(report, adoption, now());
@@ -315,6 +329,13 @@ impl AgentMonitor {
         }
         if prompted || state.registry.task_ids() != tasks_before {
             self.0.tasks_stale.notify_one();
+        }
+        if let (Some(detection), Some(message), Some(revision)) = (
+            &self.0.turn_questions,
+            turn_message,
+            state.registry.answered_turn(&thread),
+        ) {
+            detection.request(thread.clone(), revision, message);
         }
         // The push gate reads whether the agent waits from the published agents.
         self.publish(&state);
@@ -383,6 +404,7 @@ impl AgentMonitor {
                 () = self.refresh_tasks() => {}
                 () = self.refresh_history() => {}
                 () = self.follow_deadlines() => {}
+                () = self.detect_turn_questions() => {}
                 () = observing => {}
             }
         };
@@ -656,6 +678,7 @@ mod tests {
             None,
             None,
             AgentHomes::default(),
+            None,
         );
         let thread = AgentThreadKey {
             harness: AgentHarness::ClaudeCode,

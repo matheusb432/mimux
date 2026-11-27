@@ -6,6 +6,8 @@ mod claude_code;
 mod codex_app_server;
 mod json_lines_probe;
 
+pub(crate) use json_lines_probe::find_executable;
+
 use std::path::{Path, PathBuf};
 
 use claude_code::ClaudeCodeProbe;

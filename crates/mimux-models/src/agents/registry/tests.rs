@@ -5,6 +5,7 @@ use crate::agents::{
     AgentAnswer, AgentCacheTtl, AgentContextTokens, AgentContextUse, AgentConversationId,
     AgentFailure, AgentHarness, AgentPromptCache, AgentQuestion, AgentQuestions, AgentSubagent,
     AgentSubagentId, AgentSubagentIds, AgentSubagentStop, AgentSubagentType, AgentText,
+    AgentTurnQuestion,
 };
 
 fn thread(raw: &str) -> AgentThreadKey {
@@ -60,6 +61,7 @@ fn report_in(raw: &str, pane: u32, at: i64, event: AgentEvent) -> AgentReport {
 fn stopped() -> AgentEvent {
     AgentEvent::TurnStopped {
         background_subagents: None,
+        message: None,
     }
 }
 

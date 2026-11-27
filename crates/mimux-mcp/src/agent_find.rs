@@ -8,7 +8,8 @@ use mimux_models::{
     agents::{
         AGENT_CLOSED_THREADS_PAGE_MAX, AgentActivity, AgentClosedThreadsPage, AgentHarness,
         AgentPending, AgentQuestions, AgentStatus, AgentThreadListing, AgentThreadReviewState,
-        AgentTime, AgentsSnapshot, RemoteHostAgentsObservation,
+        AgentTime, AgentTurnQuestion, AgentTurnQuestions, AgentsSnapshot,
+        RemoteHostAgentsObservation,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -202,7 +203,17 @@ fn render_prompt(agent: &AgentStatus, text: &mut String) {
     let answerable = agent.thread.harness == AgentHarness::ClaudeCode;
     let elsewhere = format!("answer it in session {}", agent.session);
     match &agent.activity {
-        AgentActivity::Working | AgentActivity::Done(_) => {}
+        AgentActivity::Working => {}
+        AgentActivity::Done(_) => {
+            if let Some(questions) = &agent.turn_questions {
+                render_turn_questions(questions, text);
+                let _ = writeln!(
+                    text,
+                    "  its final message asks these; answer by typing a prompt into session {}",
+                    agent.session
+                );
+            }
+        }
         AgentActivity::Waiting(AgentPending::Permission(step)) => {
             let _ = write!(text, "  permission: {}", step.tool);
             if let Some(summary) = &step.summary {
@@ -242,6 +253,24 @@ fn render_prompt(agent: &AgentStatus, text: &mut String) {
                 &elsewhere
             };
             let _ = writeln!(text, "; {hint}");
+        }
+    }
+}
+
+fn render_turn_questions(questions: &AgentTurnQuestions, text: &mut String) {
+    for (index, question) in questions.as_slice().iter().enumerate() {
+        let kind = match question {
+            AgentTurnQuestion::Confirmation(_) => "confirm",
+            AgentTurnQuestion::Choice { .. } => "choose",
+            AgentTurnQuestion::Open(_) => "open",
+        };
+        let _ = writeln!(
+            text,
+            "  turn question {index} ({kind}): {}",
+            question.text()
+        );
+        for (option, label) in question.options().iter().enumerate() {
+            let _ = writeln!(text, "    option {option}: {label}");
         }
     }
 }
@@ -398,6 +427,42 @@ mod tests {
                  it with session_send\n"
             ),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn a_finished_turns_detected_questions_follow_its_line() {
+        use mimux_models::agents::{AgentTurnEnding, AgentTurnQuestionOptions};
+
+        let done = AgentStatus {
+            turn_questions: Some(
+                AgentTurnQuestions::try_new(vec![
+                    AgentTurnQuestion::Choice {
+                        text: text("Which store?"),
+                        options: AgentTurnQuestionOptions::try_new(vec![
+                            text("SQLite"),
+                            text("Files"),
+                        ])
+                        .unwrap(),
+                    },
+                    AgentTurnQuestion::Confirmation(text("Should I start on step 1?")),
+                ])
+                .unwrap(),
+            ),
+            ..fixtures::agent(
+                "c-1",
+                "mux",
+                4,
+                AgentActivity::Done(Some(AgentTurnEnding::Answered)),
+            )
+        };
+        let mut text = String::new();
+        render_prompt(&done, &mut text);
+        assert_eq!(
+            text,
+            "  turn question 0 (choose): Which store?\n    option 0: SQLite\n    option 1: \
+             Files\n  turn question 1 (confirm): Should I start on step 1?\n  its final message \
+             asks these; answer by typing a prompt into session mux\n"
         );
     }
 

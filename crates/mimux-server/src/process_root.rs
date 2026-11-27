@@ -353,7 +353,9 @@ async fn serve(
     );
     let claude_accounts = crate::claude_usage::configured_accounts(arguments.hermetic);
     let homes = mimux_infra::agent_processes::AgentHomes::configured(&claude_accounts);
-    let state = compose_agents(state, local_machine.into(), &database_path, homes).await?;
+    let detector = crate::agents::configured_turn_question_detector(arguments.hermetic, &home);
+    let state =
+        compose_agents(state, local_machine.into(), &database_path, homes, detector).await?;
     let transcripts =
         compose_agent_transcripts(state_directory, claude_accounts.clone(), home.clone()).await;
     let state = compose_usage(state, arguments.hermetic, claude_accounts)
@@ -751,6 +753,7 @@ async fn compose_agents(
     host: mimux_models::agents::AgentHostName,
     database_path: &std::path::Path,
     homes: mimux_infra::agent_processes::AgentHomes,
+    turn_question_detector: Option<mimux_infra::agent_turn_questions::ClaudeTurnQuestionDetector>,
 ) -> anyhow::Result<AppState> {
     let store = open_agent_store::execute(
         open_agent_store::OpenAgentStore {
@@ -765,7 +768,7 @@ async fn compose_agents(
     // The CLI finds the spool beside the database it reads the host credential next to.
     let spool = database_path
         .with_file_name(mimux_wire::agents::report_spool::AGENT_REPORT_SPOOL_FILE_NAME);
-    let state = state.with_agents(store, spool, homes);
+    let state = state.with_agents(store, spool, homes, turn_question_detector);
     state.agents.replay_spool().await;
     state.agents.recover_sessions().await;
     Ok(state)

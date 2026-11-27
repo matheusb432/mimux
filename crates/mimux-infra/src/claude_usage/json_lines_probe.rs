@@ -26,7 +26,7 @@ pub(super) enum ProbeEnd {
 }
 
 /// The first executable `name` on `path`, else the first of `installed` that is executable.
-pub(super) fn find_executable(
+pub(crate) fn find_executable(
     name: &str,
     path: Option<&OsStr>,
     installed: impl IntoIterator<Item = PathBuf>,

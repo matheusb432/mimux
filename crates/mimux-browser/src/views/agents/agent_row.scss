@@ -248,6 +248,36 @@
     white-space: nowrap;
   }
 
+  .agents-turn-questions {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(2);
+    margin: ui.space(2) var(--spacing) ui.space(3) ui.space(6);
+    padding: ui.space(2) ui.space(3);
+    list-style: none;
+    border-left: 2px solid var(--warning);
+    border-radius: ui.space(2);
+    background: color-mix(in srgb, var(--warning) 12%, transparent);
+  }
+
+  .agents-turn-question {
+    display: flex;
+    flex-direction: column;
+    overflow-wrap: anywhere;
+    @include ui.type(sm);
+  }
+
+  .agents-turn-question-kind {
+    @include ui.type(caption);
+    font-weight: 600;
+    color: var(--warning);
+  }
+
+  .agents-turn-question-options {
+    @include ui.type(caption);
+    color: var(--dim);
+  }
+
   .agents-answers {
     display: flex;
     flex-direction: column;

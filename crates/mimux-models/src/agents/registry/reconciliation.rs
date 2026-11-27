@@ -285,6 +285,7 @@ mod tests {
             41,
             AgentEvent::TurnStopped {
                 background_subagents: None,
+                message: None,
             },
         ));
         assert!(

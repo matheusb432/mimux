@@ -102,6 +102,7 @@ async fn delegate(fixture: &AgentFixture) {
             4,
             AgentEvent::TurnStopped {
                 background_subagents: None,
+                message: None,
             },
         ),
     ] {

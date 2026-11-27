@@ -14,7 +14,7 @@ use mimux_models::{
     agents::{
         AGENT_SILENCE_AFTER, AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerChoices,
         AgentContextUse, AgentElapsed, AgentHarness, AgentKey, AgentPending, AgentStatus,
-        AgentTask, AgentTime, AgentTurnEnding, HostedAgent,
+        AgentTask, AgentTime, AgentTurnEnding, AgentTurnQuestion, AgentTurnQuestions, HostedAgent,
     },
 };
 use wasm_bindgen::JsCast as _;
@@ -96,7 +96,8 @@ pub(crate) fn AgentRow(
     } else {
         agent.status.activity.clone()
     };
-    let needs_owner = activity.needs_owner() && !closed && historical.is_none();
+    let live = !closed && historical.is_none();
+    let needs_owner = activity.needs_owner() && live;
     let open_session = {
         let session = session.clone();
         Callback::new(move |()| rows.open.run(session.clone()))
@@ -111,6 +112,7 @@ pub(crate) fn AgentRow(
         AgentActivity::Working | AgentActivity::Waiting(_) | AgentActivity::Errored(_) => None,
     };
     let task = agent.status.tasks.first().cloned();
+    let turn_questions = agent.status.turn_questions.clone().filter(|_| live);
     let context = agent.status.context.map(AgentContextUse::percent);
     let harness = agent.status.thread.harness;
     view! {
@@ -160,6 +162,7 @@ pub(crate) fn AgentRow(
             {project_label
                 .map(|project| view! { <span class="agents-row-project">{project}</span> })}
             {task.map(|task| view! { <AgentTaskContext task /> })}
+            {turn_questions.map(|questions| view! { <AgentTurnQuestionList questions /> })}
             {needs_owner.then(|| view! { <AgentAnswers agent key rows open_session /> })}
             {move || {
                 notice
@@ -388,6 +391,49 @@ fn AgentAnswers(
     }
 }
 
+/// What the final message of the agent's finished turn asks, each question under its kind,
+/// with a choice's options.
+#[component]
+fn AgentTurnQuestionList(questions: AgentTurnQuestions) -> impl IntoView {
+    let i18n = use_i18n();
+    let items = questions
+        .as_slice()
+        .iter()
+        .map(|question| {
+            let kind = match question {
+                AgentTurnQuestion::Confirmation(_) => {
+                    t_string!(i18n, agents.turn_question_confirmation).to_owned()
+                }
+                AgentTurnQuestion::Choice { .. } => {
+                    t_string!(i18n, agents.turn_question_choice).to_owned()
+                }
+                AgentTurnQuestion::Open(_) => t_string!(i18n, agents.turn_question_open).to_owned(),
+            };
+            let options = question
+                .options()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            let options = (!options.is_empty()).then(|| options.join(" · "));
+            view! {
+                <li class="agents-turn-question">
+                    <span class="agents-turn-question-kind">{kind}</span>
+                    <span class="agents-turn-question-text">{question.text().to_string()}</span>
+                    {options
+                        .map(|options| {
+                            view! { <span class="agents-turn-question-options">{options}</span> }
+                        })}
+                </li>
+            }
+        })
+        .collect::<Vec<_>>();
+    view! {
+        <ul class="agents-turn-questions" aria-label=move || t_string!(i18n, agents.turn_questions)>
+            {items}
+        </ul>
+    }
+}
+
 /// The agent's first task as context: its ID and, once resolved, its title.
 #[component]
 fn AgentTaskContext(task: AgentTask) -> impl IntoView {
@@ -462,6 +508,7 @@ pub(crate) fn test_agent(session: &str, activity: AgentActivity) -> AgentStatus 
         silent_since: None,
         typed_answer: None,
         retrying: false,
+        turn_questions: None,
     }
 }
 

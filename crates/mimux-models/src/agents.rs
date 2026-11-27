@@ -15,6 +15,7 @@ mod thread_search;
 mod thread_sync;
 pub mod thread_zones;
 pub mod transcripts;
+mod turn_questions;
 mod working;
 
 use std::{fmt, time::Duration};
@@ -61,6 +62,11 @@ pub use thread_search::{
 pub use thread_sync::{
     AgentSyncAnnouncement, AgentSyncCursor, AgentSyncRow, AgentSyncRowContent, AgentSyncRows,
     AgentSyncRowsError,
+};
+pub use turn_questions::{
+    AGENT_TURN_MESSAGE_CHARS_MAX, AGENT_TURN_QUESTIONS_MAX, AgentTurnMessage,
+    AgentTurnMessageError, AgentTurnQuestion, AgentTurnQuestionOptions, AgentTurnQuestions,
+    AgentTurnQuestionsError,
 };
 pub use working::{AgentsActivity, AgentsWorking};
 
@@ -852,6 +858,8 @@ pub enum AgentEvent {
     TurnStopped {
         /// The subagents still running as the turn stopped, when Claude listed them.
         background_subagents: Option<AgentSubagentIds>,
+        /// The turn's final message, when the harness hands it.
+        message: Option<AgentTurnMessage>,
     },
     TurnFailed(AgentFailure),
     SessionEnded(AgentSessionEndReason),
@@ -997,6 +1005,10 @@ pub struct AgentStatus {
     /// Whether its machine continues the turn that failed by itself, which waits or is being
     /// typed; a machine that predates it sends none.
     pub retrying: bool,
+    /// What the final message of the turn the agent finished asks its owner, while the agent
+    /// stays at that turn's end, once its machine detected it; a machine that detects none or
+    /// predates detection sends none.
+    pub turn_questions: Option<AgentTurnQuestions>,
 }
 
 impl AgentStatus {

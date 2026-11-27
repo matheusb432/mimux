@@ -1869,6 +1869,19 @@ label.agent-task {
   color: #ffd2ca;
 }
 
+.agent-turn-questions {
+  margin-top: 5px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border-left: 2px solid #ffb84d;
+  background-color: rgba(255, 184, 77, 0.12);
+}
+
+.agent-turn-question {
+  font-size: 0.9em;
+  color: #ffffff;
+}
+
 .agent-notice {
   margin-top: 4px;
   font-size: 0.85em;

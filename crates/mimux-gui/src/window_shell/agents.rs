@@ -61,7 +61,8 @@ pub use rows::{
 };
 pub use view::{
     ANSWER_TYPED_NOTE, AgentAnswerChoice, AgentAskView, AgentLinkedTask, AgentRowFreshness,
-    AgentRowSubagents, AgentRowView, AgentState, AgentZone, AgentsPanelView,
+    AgentRowQuestion, AgentRowQuestionKind, AgentRowSubagents, AgentRowView, AgentState, AgentZone,
+    AgentsPanelView,
 };
 pub use window::agent_tab_session;
 

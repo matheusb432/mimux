@@ -367,6 +367,51 @@ fn a_question_whose_answer_was_typed_offers_no_more_answers() {
 }
 
 #[test]
+fn a_finished_turns_questions_show_on_its_row_to_review_in_every_row_mode() {
+    use mimux_models::agents::{AgentTurnQuestion, AgentTurnQuestionOptions, AgentTurnQuestions};
+
+    let mut done = agent(
+        "atlas",
+        AgentActivity::Done(Some(AgentTurnEnding::Answered)),
+        1,
+    );
+    done.turn_questions = Some(
+        AgentTurnQuestions::try_new(vec![
+            AgentTurnQuestion::Open(text("Should old versions be pruned?")),
+            AgentTurnQuestion::Choice {
+                text: text("Which store?"),
+                options: AgentTurnQuestionOptions::try_new(vec![text("SQLite"), text("Files")])
+                    .unwrap(),
+            },
+            AgentTurnQuestion::Confirmation(text("Should I start on step 1?")),
+        ])
+        .unwrap(),
+    );
+    let view = panel(vec![done], Vec::new()).view(at(2), &UsageDisplayChoices::default());
+    let row = &view.to_review[0];
+    let shown = |mode| {
+        row.lines(mode)
+            .questions
+            .iter()
+            .map(|question| {
+                (
+                    question.kind.label(),
+                    question.text.as_str(),
+                    question.options.join("|"),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![
+        ("Answer", "Should old versions be pruned?", String::new()),
+        ("Choose", "Which store?", "SQLite|Files".to_owned()),
+        ("Confirm", "Should I start on step 1?", String::new()),
+    ];
+    assert_eq!(shown(SidebarAgentRows::Detailed), expected);
+    assert_eq!(shown(SidebarAgentRows::Compact), expected);
+}
+
+#[test]
 fn rows_show_the_step_context_and_first_linked_task() {
     let mut working = agent("atlas", AgentActivity::Working, 1);
     working.step = Some(AgentStep {

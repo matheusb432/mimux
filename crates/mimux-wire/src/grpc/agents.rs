@@ -9,7 +9,8 @@ use mimux_models::{
         AgentStatuses, AgentStatusesChanges, AgentStep, AgentSubagent, AgentSubagentId,
         AgentSubagentIds, AgentSubagentType, AgentSummary, AgentSummaryState, AgentTask,
         AgentTaskId, AgentTaskIds, AgentTaskSummary, AgentText, AgentThreadKey, AgentTime,
-        AgentToolName, AgentToolUseId, AgentTurnEnding, AgentTypedAnswer, AgentWorkingDirectory,
+        AgentToolName, AgentToolUseId, AgentTurnEnding, AgentTurnMessage, AgentTurnQuestion,
+        AgentTurnQuestionOptions, AgentTurnQuestions, AgentTypedAnswer, AgentWorkingDirectory,
         AgentsSnapshot, AgentsSnapshotChanges, AgentsSummary, ClaudeHome, RemoteHostAgents,
         RemoteHostAgentsChange, RemoteHostAgentsObservation, RemoteHostAgentsObservationChange,
         thread_zones::AgentThreadCounts,
@@ -358,6 +359,7 @@ impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
             AgentEvent::InputRequested(message) => Event::InputRequested(message.to_string()),
             AgentEvent::TurnStopped {
                 background_subagents,
+                message,
             } => Event::TurnStopped(pb::AgentTurnStopped {
                 background_subagent_ids: background_subagents
                     .iter()
@@ -365,6 +367,7 @@ impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
                     .map(|id| id.as_ref().to_owned())
                     .collect(),
                 background_listed: background_subagents.is_some(),
+                message: message.as_ref().map(|message| message.as_ref().to_owned()),
             }),
             AgentEvent::TurnFailed(failure) => Event::TurnFailed(failure.into()),
             AgentEvent::SessionEnded(reason) => Event::SessionEnded(pb::AgentSessionEnded {
@@ -519,6 +522,13 @@ fn decode_report_event(
                         .map(AgentSubagentIds::from_ids)
                 })
                 .transpose()?,
+            message: stopped
+                .message
+                .map(|message| {
+                    AgentTurnMessage::try_new(message)
+                        .map_err(|_| DecodeModelError::InvalidField("turn_stopped.message"))
+                })
+                .transpose()?,
         },
         Event::TurnFailed(failure) => AgentEvent::TurnFailed(decode_failure(failure)?),
         Event::SessionEnded(ended) => AgentEvent::SessionEnded(ended.into()),
@@ -648,8 +658,69 @@ impl From<&AgentStatus> for pb::Agent {
                 .typed_answer
                 .map(|typed| typed.typed_at().unix_micros()),
             retrying: agent.retrying,
+            turn_questions: agent
+                .turn_questions
+                .iter()
+                .flat_map(AgentTurnQuestions::as_slice)
+                .map(encode_turn_question)
+                .collect(),
         }
     }
+}
+
+fn encode_turn_question(question: &AgentTurnQuestion) -> pb::AgentTurnQuestion {
+    let kind = match question {
+        AgentTurnQuestion::Confirmation(_) => pb::AgentTurnQuestionKind::Confirmation,
+        AgentTurnQuestion::Choice { .. } => pb::AgentTurnQuestionKind::Choice,
+        AgentTurnQuestion::Open(_) => pb::AgentTurnQuestionKind::Open,
+    };
+    pb::AgentTurnQuestion {
+        kind: kind.into(),
+        text: question.text().to_string(),
+        options: question.options().iter().map(ToString::to_string).collect(),
+    }
+}
+
+/// Reads a kind this version does not know as an open question.
+fn decode_turn_questions(
+    questions: Vec<pb::AgentTurnQuestion>,
+) -> Result<Option<AgentTurnQuestions>, DecodeModelError> {
+    const FIELD: &str = "agent.turn_questions";
+    if questions.is_empty() {
+        return Ok(None);
+    }
+    let questions = questions
+        .into_iter()
+        .map(|question| {
+            let text = text(question.text, FIELD)?;
+            Ok(
+                match pb::AgentTurnQuestionKind::try_from(question.kind)
+                    .unwrap_or(pb::AgentTurnQuestionKind::Open)
+                {
+                    pb::AgentTurnQuestionKind::Confirmation => {
+                        AgentTurnQuestion::Confirmation(text)
+                    }
+                    pb::AgentTurnQuestionKind::Choice => AgentTurnQuestion::Choice {
+                        text,
+                        options: AgentTurnQuestionOptions::try_new(
+                            question
+                                .options
+                                .into_iter()
+                                .map(|option| self::text(option, FIELD))
+                                .collect::<Result<_, _>>()?,
+                        )
+                        .map_err(|_| DecodeModelError::InvalidField(FIELD))?,
+                    },
+                    pb::AgentTurnQuestionKind::Open | pb::AgentTurnQuestionKind::Unspecified => {
+                        AgentTurnQuestion::Open(text)
+                    }
+                },
+            )
+        })
+        .collect::<Result<_, DecodeModelError>>()?;
+    AgentTurnQuestions::try_new(questions)
+        .map(Some)
+        .map_err(|_| DecodeModelError::InvalidField(FIELD))
 }
 
 impl TryFrom<pb::Agent> for AgentStatus {
@@ -731,6 +802,7 @@ impl TryFrom<pb::Agent> for AgentStatus {
                 .answer_typed_at_unix_micros
                 .map(|typed_at| AgentTypedAnswer::new(AgentTime::from_unix_micros(typed_at))),
             retrying: agent.retrying,
+            turn_questions: decode_turn_questions(agent.turn_questions)?,
         })
     }
 }
@@ -1284,12 +1356,15 @@ mod tests {
             AgentEvent::InputRequested(agent_text("Claude needs your permission")),
             AgentEvent::TurnStopped {
                 background_subagents: None,
+                message: AgentTurnMessage::from_text("Done.\n\n- Keep it?\n\nShall I go on?"),
             },
             AgentEvent::TurnStopped {
                 background_subagents: Some(AgentSubagentIds::from_ids([subagent])),
+                message: None,
             },
             AgentEvent::TurnStopped {
                 background_subagents: Some(AgentSubagentIds::default()),
+                message: None,
             },
             AgentEvent::TurnFailed(AgentFailure {
                 kind: agent_text("overloaded"),
@@ -1593,6 +1668,7 @@ mod tests {
         agent.thread.harness = AgentHarness::Codex;
         agent.typed_answer = Some(AgentTypedAnswer::new(AgentTime::from_unix_micros(6)));
         agent.retrying = true;
+        agent.turn_questions = Some(turn_questions());
         let encoded = pb::Agent::from(&agent);
         assert_eq!(AgentStatus::try_from(encoded.clone()), Ok(agent.clone()));
 
@@ -1613,6 +1689,55 @@ mod tests {
         assert_eq!(read.activity, AgentActivity::Done(None));
         assert_eq!((read.running_tool, read.claude_home), (None, None));
         assert_eq!(read.thread.harness, AgentHarness::ClaudeCode);
+    }
+
+    fn turn_questions() -> AgentTurnQuestions {
+        AgentTurnQuestions::try_new(vec![
+            AgentTurnQuestion::Open(agent_text("Should old versions be pruned?")),
+            AgentTurnQuestion::Choice {
+                text: agent_text("Which store?"),
+                options: AgentTurnQuestionOptions::try_new(vec![
+                    agent_text("SQLite"),
+                    agent_text("Files"),
+                ])
+                .unwrap(),
+            },
+            AgentTurnQuestion::Confirmation(agent_text("Should I start on step 1?")),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn turn_questions_read_an_unknown_kind_as_open_and_refuse_a_choice_without_options() {
+        let mut encoded = pb::Agent::from(&AgentStatus {
+            turn_questions: Some(turn_questions()),
+            ..status_fixture()
+        });
+        encoded.turn_questions[0].kind = 99;
+        let read = AgentStatus::try_from(encoded.clone()).unwrap();
+        assert_eq!(
+            read.turn_questions.unwrap().as_slice()[0],
+            AgentTurnQuestion::Open(agent_text("Should old versions be pruned?"))
+        );
+        encoded.turn_questions[1].options.truncate(1);
+        assert_eq!(
+            AgentStatus::try_from(encoded),
+            Err(DecodeModelError::InvalidField("agent.turn_questions"))
+        );
+    }
+
+    fn status_fixture() -> AgentStatus {
+        let mut registry = AgentRegistry::default();
+        registry.apply(report(1, AgentEvent::PromptSubmitted));
+        registry.observe_panes(
+            &[AgentPaneObservation {
+                pane: TerminalPaneId::new(4),
+                session: SessionName::try_new("mimux".to_owned()).unwrap(),
+                foreground: TerminalForeground::from_process_name("claude"),
+            }],
+            AgentTime::from_unix_micros(3),
+        );
+        registry.statuses().into_vec().remove(0)
     }
 
     #[test]

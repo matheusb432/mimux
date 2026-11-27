@@ -241,6 +241,28 @@ message Agent {
   // Whether the agent's machine continues the turn that failed by itself; earlier versions send
   // none.
   bool retrying = 25;
+  // What the final message of the turn the agent finished asks its owner, while the agent stays
+  // at that turn's end, once its machine detected it; earlier versions send none.
+  repeated AgentTurnQuestion turn_questions = 26;
+}
+
+// A question a turn's final message asks outside the harness's question dialog.
+message AgentTurnQuestion {
+  AgentTurnQuestionKind kind = 1;
+  string text = 2;
+  // The options a choice offers; empty for other kinds.
+  repeated string options = 3;
+}
+
+// Clients read a kind they do not know as an open question.
+enum AgentTurnQuestionKind {
+  AGENT_TURN_QUESTION_KIND_UNSPECIFIED = 0;
+  // Asks to approve a next step the agent proposes.
+  AGENT_TURN_QUESTION_KIND_CONFIRMATION = 1;
+  // Asks to pick among the options it lists.
+  AGENT_TURN_QUESTION_KIND_CHOICE = 2;
+  // Asks for an answer in the owner's own words.
+  AGENT_TURN_QUESTION_KIND_OPEN = 3;
 }
 
 // A linked pwf task; its title and status are both present when the agent's machine resolved it.

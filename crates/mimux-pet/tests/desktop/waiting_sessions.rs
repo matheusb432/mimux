@@ -239,6 +239,7 @@ fn idle_with_cache(desktop: &Desktop, minutes_left: u64) -> anyhow::Result<()> {
         "orchard",
         AgentEvent::TurnStopped {
             background_subagents: None,
+            message: None,
         },
     )?;
     desktop.mimux.report(

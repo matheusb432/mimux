@@ -98,6 +98,7 @@ pub fn agent_status(session: &str) -> AgentStatus {
         silent_since: None,
         typed_answer: None,
         retrying: false,
+        turn_questions: None,
     }
 }
 

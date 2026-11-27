@@ -82,6 +82,7 @@ fn subagents_count_while_running_and_each_stopped_turn_lists_the_rest() {
             6,
             AgentEvent::TurnStopped {
                 background_subagents: Some(AgentSubagentIds::from_ids([subagent("b")])),
+                message: None,
             },
         )),
         AgentReportOutcome::Changed
@@ -243,4 +244,31 @@ fn a_request_that_registers_an_agent_resumes_its_turn() {
     ));
     registered.apply(report(2, tool_finished("call-1", None)));
     assert_eq!(activity(&registered), AgentActivity::Working);
+}
+
+#[test]
+fn detected_turn_questions_show_while_the_agent_rests_at_that_turns_end() {
+    let questions = AgentTurnQuestions::try_new(vec![AgentTurnQuestion::Confirmation(text(
+        "Should I start on step 1?",
+    ))])
+    .unwrap();
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    assert_eq!(registry.answered_turn(&thread("main")), None);
+    registry.apply(report(2, stopped()));
+    let answered = registry.answered_turn(&thread("main")).unwrap();
+    assert!(registry.set_turn_questions(&thread("main"), answered, questions.clone()));
+    assert!(!registry.set_turn_questions(&thread("main"), answered, questions.clone()));
+    assert_eq!(
+        status(&mut registry).turn_questions,
+        Some(questions.clone())
+    );
+
+    registry.apply(report(3, AgentEvent::PromptSubmitted));
+    assert_eq!(status(&mut registry).turn_questions, None);
+    assert!(
+        !registry.set_turn_questions(&thread("main"), answered, questions),
+        "a detection that finishes after the agent moved on is dropped"
+    );
+    assert_eq!(status(&mut registry).turn_questions, None);
 }

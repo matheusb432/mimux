@@ -199,6 +199,7 @@ pub(super) async fn finish_turn(fixture: &AgentFixture, at: i64) {
             2,
             AgentEvent::TurnStopped {
                 background_subagents: None,
+                message: None,
             },
         ),
     ] {

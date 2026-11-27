@@ -242,6 +242,7 @@ mod tests {
             silent_since: None,
             typed_answer: None,
             retrying: false,
+            turn_questions: None,
         }
     }
 

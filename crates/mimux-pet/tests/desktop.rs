@@ -433,6 +433,7 @@ fn finish_turn(desktop: &Desktop, session: &str) -> anyhow::Result<()> {
         session,
         AgentEvent::TurnStopped {
             background_subagents: None,
+            message: None,
         },
     )
 }

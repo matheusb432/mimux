@@ -10,7 +10,7 @@ use mimux_models::{
         AgentQuestion, AgentQuestions, AgentSessionEndReason, AgentSessionStartSource,
         AgentStatusLine, AgentStep, AgentSubagent, AgentSubagentId, AgentSubagentIdError,
         AgentSubagentIds, AgentSubagentType, AgentText, AgentTime, AgentToolName, AgentToolUseId,
-        AgentWorkingDirectory,
+        AgentTurnMessage, AgentWorkingDirectory,
     },
     claude_usage::{UsagePercent, UsageWindow, UsageWindows},
 };
@@ -417,6 +417,7 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
                         .filter_map(|task| AgentSubagentId::try_new(task.id.clone()).ok()),
                 )
             }),
+            message: turn_message(input.last_assistant_message.as_ref()),
         },
         "StopFailure" => AgentEvent::TurnFailed(AgentFailure {
             kind: text_of(input.error.as_ref()).or_else(|| AgentText::from_text("unknown"))?,
@@ -424,6 +425,11 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
         }),
         _ => return None,
     })
+}
+
+/// A turn's final message, with its line breaks.
+pub(super) fn turn_message(value: Option<&Value>) -> Option<AgentTurnMessage> {
+    AgentTurnMessage::from_text(value?.as_str()?)
 }
 
 pub(super) fn text_of(value: Option<&Value>) -> Option<AgentText> {
@@ -541,6 +547,17 @@ mod tests {
             decode(&hook("Stop", "")),
             Some(AgentEvent::TurnStopped {
                 background_subagents: None,
+                message: None,
+            })
+        );
+        assert_eq!(
+            decode(&hook(
+                "Stop",
+                r#","last_assistant_message":"Done.\n\nShould I start on step 1?""#
+            )),
+            Some(AgentEvent::TurnStopped {
+                background_subagents: None,
+                message: AgentTurnMessage::from_text("Done.\n\nShould I start on step 1?"),
             })
         );
         assert_eq!(
@@ -869,6 +886,7 @@ mod tests {
             )),
             Some(AgentEvent::TurnStopped {
                 background_subagents: Some(AgentSubagentIds::from_ids([subagent("a2")])),
+                message: None,
             })
         );
         assert_eq!(

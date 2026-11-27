@@ -12,8 +12,8 @@ use super::{
     AgentStatusLine, AgentStatuses, AgentStep, AgentSubagents, AgentTask, AgentTaskId,
     AgentTaskIds, AgentTaskSummary, AgentThread, AgentThreadAdoption, AgentThreadEnd,
     AgentThreadEndReason, AgentThreadKey, AgentThreadOwnership, AgentThreadVersion, AgentTime,
-    AgentToolName, AgentToolUseId, AgentTurnEnding, AgentTypedAnswer, AgentWorkingDirectory,
-    ClaudeHome, thread::runs_nothing,
+    AgentToolName, AgentToolUseId, AgentTurnEnding, AgentTurnQuestions, AgentTypedAnswer,
+    AgentWorkingDirectory, ClaudeHome, thread::runs_nothing,
 };
 use crate::{
     SessionName,
@@ -108,6 +108,8 @@ pub(super) struct AgentRecord {
     ended: Option<AgentThreadEnd>,
     continues: continues::AgentTurnContinues,
     silence: silence::AgentSilence,
+    /// What the final message of the turn that ended at the revision asks, held in memory only.
+    turn_questions: Option<(AgentActivityRevision, AgentTurnQuestions)>,
 }
 
 /// What a drain persists of a record, but the context, tokens, and report time, which ride
@@ -158,6 +160,7 @@ impl AgentRecord {
             ended: None,
             continues: continues::AgentTurnContinues::default(),
             silence: silence::AgentSilence::new(at),
+            turn_questions: None,
         }
     }
 
@@ -272,6 +275,21 @@ impl AgentRecord {
 
     pub(super) const fn revision(&self) -> AgentActivityRevision {
         self.revision
+    }
+
+    const fn finished_answering(&self) -> bool {
+        matches!(
+            self.activity,
+            AgentActivity::Done(Some(AgentTurnEnding::Answered))
+        )
+    }
+
+    /// The questions detected for the turn the agent still rests at the end of.
+    fn current_turn_questions(&self) -> Option<&AgentTurnQuestions> {
+        self.turn_questions
+            .as_ref()
+            .filter(|(revision, _)| *revision == self.revision && self.finished_answering())
+            .map(|(_, questions)| questions)
     }
 
     /// Returns whether the activity changed, and whether the change needs the owner.
@@ -522,6 +540,7 @@ impl AgentRecord {
             }
             AgentEvent::TurnStopped {
                 background_subagents,
+                message: _,
             } => {
                 let subagents_changed =
                     background_subagents.is_some_and(|listed| self.subagents.list(&listed, at));
@@ -1067,6 +1086,33 @@ impl AgentRegistry {
         }
     }
 
+    /// The activity revision at which `thread` rests after finishing its turn's answer, which a
+    /// detection of the questions in that turn's final message names.
+    #[must_use]
+    pub fn answered_turn(&self, thread: &AgentThreadKey) -> Option<AgentActivityRevision> {
+        let record = self.agents.get(thread)?;
+        record.finished_answering().then_some(record.revision)
+    }
+
+    /// Records the questions detected in the final message of `thread`'s turn that ended at
+    /// `revision`, unless the agent moved on since. Returns whether clients' view changed.
+    pub fn set_turn_questions(
+        &mut self,
+        thread: &AgentThreadKey,
+        revision: AgentActivityRevision,
+        questions: AgentTurnQuestions,
+    ) -> bool {
+        let Some(record) = self.agents.get_mut(thread) else {
+            return false;
+        };
+        if record.revision != revision || !record.finished_answering() {
+            return false;
+        }
+        let changed = record.current_turn_questions() != Some(&questions);
+        record.turn_questions = Some((revision, questions));
+        changed
+    }
+
     /// The live agents whose sessions are known.
     #[must_use]
     pub fn statuses(&self) -> AgentStatuses {
@@ -1104,6 +1150,7 @@ impl AgentRegistry {
                     silent_since: record.silence.since(),
                     typed_answer: record.typed_answer,
                     retrying: record.continues.is_retrying(),
+                    turn_questions: record.current_turn_questions().cloned(),
                 })
             })
             .collect();

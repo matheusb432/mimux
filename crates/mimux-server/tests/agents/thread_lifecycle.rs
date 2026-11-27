@@ -80,6 +80,7 @@ fn finished() -> Vec<AgentEvent> {
         AgentEvent::PromptSubmitted,
         AgentEvent::TurnStopped {
             background_subagents: None,
+            message: None,
         },
     ]
 }

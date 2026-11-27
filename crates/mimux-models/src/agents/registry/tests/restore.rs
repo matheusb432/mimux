@@ -113,6 +113,7 @@ fn a_subagent_resumed_after_its_stop_counts_again_from_its_hooks() {
         6,
         AgentEvent::TurnStopped {
             background_subagents: Some(AgentSubagentIds::default()),
+            message: None,
         },
     ));
     assert_eq!(
@@ -137,6 +138,7 @@ fn a_turn_that_lists_a_resumed_subagent_has_not_finished() {
             6,
             AgentEvent::TurnStopped {
                 background_subagents: Some(AgentSubagentIds::from_ids([subagent("a")])),
+                message: None,
             },
         )),
         AgentReportOutcome::Changed
@@ -173,6 +175,7 @@ fn a_turns_list_covers_older_subagent_calls_and_the_bound_caps_inferred_ones() {
         10,
         AgentEvent::TurnStopped {
             background_subagents: Some(AgentSubagentIds::default()),
+            message: None,
         },
     ));
     assert_eq!(

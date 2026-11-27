@@ -6,15 +6,15 @@ use mimux_models::{
     agents::{
         AgentActivity, AgentContextUse, AgentElapsed, AgentKey, AgentStatus, AgentSubagentType,
         AgentThread, AgentThreadEndReason, AgentThreadListing, AgentTime, AgentTurnEnding,
-        HostedAgent, thread_zones,
+        AgentTurnQuestion, AgentTurnQuestions, HostedAgent, thread_zones,
     },
     project::ProjectAppearance,
 };
 use mimux_wire::usage_display::SidebarAgentRows;
 
 use super::{
-    AgentLinkedTask, AgentRowFreshness, AgentRowSubagents, AgentRowView, AgentState, AgentZone,
-    elapsed_label,
+    AgentLinkedTask, AgentRowFreshness, AgentRowQuestion, AgentRowQuestionKind, AgentRowSubagents,
+    AgentRowView, AgentState, AgentZone, elapsed_label,
 };
 
 /// Where a row shows its title.
@@ -38,6 +38,8 @@ pub struct AgentRowLines<'a> {
     pub task: Option<AgentRowTask<'a>>,
     /// The quiet ✓ that closes the thread.
     pub close_button: bool,
+    /// The questions its agent's finished turn asks, highlighted below its other lines.
+    pub questions: &'a [AgentRowQuestion],
 }
 
 /// A row's first task, at the end of one of the row's lines.
@@ -135,11 +137,17 @@ impl AgentRowView {
                 line: AgentTaskLine::last(title, activity)?,
             })
         });
+        // A closed thread's owner has dealt with its turn.
+        let questions = match self.zone {
+            AgentZone::ToReview | AgentZone::Working => self.questions.as_slice(),
+            AgentZone::NeedsYou | AgentZone::Closed => &[],
+        };
         AgentRowLines {
             title,
             activity,
             task,
             close_button,
+            questions,
         }
     }
 }
@@ -197,6 +205,25 @@ pub(super) fn live_row(hosted: HostedAgent<'_>, zone: AgentZone, now: AgentTime)
         notice: None,
         project: ProjectAppearance::default(),
         subagents: running_subagents(agent.live_subagents, subagent_types()),
+        questions: agent
+            .turn_questions
+            .iter()
+            .flat_map(AgentTurnQuestions::as_slice)
+            .map(row_question)
+            .collect(),
+    }
+}
+
+fn row_question(question: &AgentTurnQuestion) -> AgentRowQuestion {
+    let kind = match question {
+        AgentTurnQuestion::Confirmation(_) => AgentRowQuestionKind::Confirmation,
+        AgentTurnQuestion::Choice { .. } => AgentRowQuestionKind::Choice,
+        AgentTurnQuestion::Open(_) => AgentRowQuestionKind::Open,
+    };
+    AgentRowQuestion {
+        kind,
+        text: question.text().to_string(),
+        options: question.options().iter().map(ToString::to_string).collect(),
     }
 }
 
@@ -289,6 +316,7 @@ pub(super) fn listing_row(
                 thread.subagents.live_types(),
             ),
         },
+        questions: Vec::new(),
     })
 }
 

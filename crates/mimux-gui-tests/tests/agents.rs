@@ -138,6 +138,7 @@ async fn a_finished_agent_waits_for_review_until_closed_and_returns_when_reopene
         &fixture,
         AgentEvent::TurnStopped {
             background_subagents: None,
+            message: None,
         },
     )
     .await;
@@ -208,6 +209,7 @@ async fn a_tabs_menu_pins_its_agents_session_and_shows_its_closed_row_in_the_pan
         &fixture,
         AgentEvent::TurnStopped {
             background_subagents: None,
+            message: None,
         },
     )
     .await;

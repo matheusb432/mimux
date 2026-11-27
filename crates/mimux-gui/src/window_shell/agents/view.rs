@@ -332,6 +332,39 @@ pub struct AgentRowView {
     pub project: ProjectAppearance,
     /// The subagents running for the agent, which its row marks.
     pub subagents: Option<AgentRowSubagents>,
+    /// What the final message of the turn the agent finished asks, as its machine detected it.
+    pub questions: Vec<AgentRowQuestion>,
+}
+
+/// A question a finished turn's final message asks the owner, which the row highlights.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentRowQuestion {
+    pub kind: AgentRowQuestionKind,
+    pub text: String,
+    /// The options a choice offers; empty for other kinds.
+    pub options: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentRowQuestionKind {
+    /// Approves a next step the agent proposes.
+    Confirmation,
+    /// Picks among the options.
+    Choice,
+    /// Answers in the owner's own words.
+    Open,
+}
+
+impl AgentRowQuestionKind {
+    /// The tag the row puts before the question.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Confirmation => "Confirm",
+            Self::Choice => "Choose",
+            Self::Open => "Answer",
+        }
+    }
 }
 
 /// The subagents still running for a row's agent.

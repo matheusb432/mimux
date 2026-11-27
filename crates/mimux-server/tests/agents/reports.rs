@@ -90,6 +90,7 @@ async fn reported_agents_follow_their_hooks_and_take_answers() {
             4,
             AgentEvent::TurnStopped {
                 background_subagents: None,
+                message: None,
             },
         )
         .await;
@@ -188,6 +189,7 @@ async fn reported_agents_carry_clawds_signals() {
             5,
             AgentEvent::TurnStopped {
                 background_subagents: None,
+                message: None,
             },
         )
         .await

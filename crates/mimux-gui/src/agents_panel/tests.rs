@@ -43,6 +43,7 @@ fn row(index: usize, zone: AgentZone) -> AgentRowView {
         notice: None,
         subagents: None,
         project: ProjectAppearance::default(),
+        questions: Vec::new(),
     }
 }
 

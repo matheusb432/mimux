@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::claude_hook::{
     ClaudeHookError, HOOK_INPUT_BYTES_MAX, calling_subagent, context_use, session_end_reason,
-    session_start_source, step_summary, text_of, working_directory,
+    session_start_source, step_summary, text_of, turn_message, working_directory,
 };
 
 const PATCH_TOOL_NAME: &str = "apply_patch";
@@ -50,6 +50,7 @@ struct HookInput {
     agent_id: Option<String>,
     /// The subagent's kind, such as `worker`, with `agent_id`.
     agent_type: Option<String>,
+    last_assistant_message: Option<Value>,
 }
 
 /// Reads a hook's input.
@@ -101,6 +102,7 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
         "SubagentStop" => AgentEvent::SubagentStopped(subagent()?),
         "Stop" if !by_subagent => AgentEvent::TurnStopped {
             background_subagents: None,
+            message: turn_message(input.last_assistant_message.as_ref()),
         },
         // The owner interrupted the turn, which ends it as aborted.
         "Interrupt" if !by_subagent => AgentEvent::Idle,
@@ -277,7 +279,8 @@ mod tests {
                 r#","turn_id":"t1","stop_hook_active":false,"last_assistant_message":"Done""#
             )),
             Some(AgentEvent::TurnStopped {
-                background_subagents: None
+                background_subagents: None,
+                message: mimux_models::agents::AgentTurnMessage::from_text("Done"),
             })
         );
         assert_eq!(

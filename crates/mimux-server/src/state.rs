@@ -248,6 +248,7 @@ impl AppState {
                 None,
                 None,
                 mimux_infra::agent_processes::AgentHomes::default(),
+                None,
             ),
             task_tracker,
             tasks,
@@ -337,6 +338,9 @@ impl AppState {
         store: mimux_application::agents::open_agent_store::OpenedAgentStore,
         report_spool: PathBuf,
         homes: mimux_infra::agent_processes::AgentHomes,
+        turn_question_detector: Option<
+            mimux_infra::agent_turn_questions::ClaudeTurnQuestionDetector,
+        >,
     ) -> Self {
         self.agents = AgentMonitor::new(
             self.local_panes.clone(),
@@ -352,6 +356,7 @@ impl AppState {
                 report_spool,
             }),
             homes,
+            turn_question_detector,
         );
         self
     }

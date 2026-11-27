@@ -125,6 +125,7 @@ mod tests {
             Some(attention),
             None,
             AgentHomes::default(),
+            None,
         );
         let report = |at, event| {
             let report = AgentReport {

@@ -405,6 +405,7 @@ pub(super) mod tests {
                 report_spool: directory.join("agent-reports.spool"),
             }),
             mimux_infra::agent_processes::AgentHomes::default(),
+            None,
         );
         (monitor, db, pool)
     }

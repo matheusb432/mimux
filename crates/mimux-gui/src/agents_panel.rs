@@ -27,6 +27,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    fmt::Write as _,
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -34,8 +35,9 @@ use std::{
 use gtk4::{gdk, prelude::*};
 use mimux_gui::window_shell::agents::{
     ANSWER_TYPED_NOTE, AgentAskView, AgentElapsedTone, AgentLinkedTask, AgentReviewAction,
-    AgentRowFreshness, AgentRowLines, AgentRowTitle, AgentRowView, AgentState, AgentTaskLine,
-    AgentZone, AgentsPanelView, ClosedSearchMore, ClosedSearchStatus, ClosedSearchView,
+    AgentRowFreshness, AgentRowLines, AgentRowQuestion, AgentRowTitle, AgentRowView, AgentState,
+    AgentTaskLine, AgentZone, AgentsPanelView, ClosedSearchMore, ClosedSearchStatus,
+    ClosedSearchView,
     app_items::{AppItemKey, AppItemRowView, NeedsYouRow},
 };
 use mimux_models::{
@@ -852,6 +854,67 @@ impl RowLine {
     }
 }
 
+/// The questions a finished turn asks, lit amber below a row's other lines, one label each:
+/// its kind's tag, its text, and a choice's options.
+struct RowQuestions {
+    root: gtk4::Box,
+}
+
+/// Lines of one question the row shows; its tooltip holds the rest.
+const ROW_QUESTION_LINES_MAX: i32 = 4;
+
+impl RowQuestions {
+    fn new() -> Self {
+        let root = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(4)
+            .visible(false)
+            .css_classes(["agent-turn-questions"])
+            .build();
+        Self { root }
+    }
+
+    fn show(&self, questions: &[AgentRowQuestion]) {
+        while let Some(child) = self.root.first_child() {
+            self.root.remove(&child);
+        }
+        for question in questions {
+            self.root.append(&question_label(question));
+        }
+        self.root.set_visible(!questions.is_empty());
+    }
+}
+
+fn question_label(question: &AgentRowQuestion) -> gtk4::Label {
+    let mut markup = format!(
+        "<span foreground=\"#ffcf85\" weight=\"bold\">{}</span>  {}",
+        question.kind.label(),
+        gtk4::glib::markup_escape_text(&question.text)
+    );
+    let mut tooltip = question.text.clone();
+    if !question.options.is_empty() {
+        let options = question.options.join(" · ");
+        let _ = write!(
+            markup,
+            "\n<span alpha=\"75%\">{}</span>",
+            gtk4::glib::markup_escape_text(&options)
+        );
+        tooltip.push('\n');
+        tooltip.push_str(&question.options.join("\n"));
+    }
+    gtk4::Label::builder()
+        .use_markup(true)
+        .label(markup)
+        .tooltip_text(tooltip)
+        .wrap(true)
+        .wrap_mode(gtk4::pango::WrapMode::WordChar)
+        .lines(ROW_QUESTION_LINES_MAX)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .xalign(0.0)
+        .css_classes(["agent-turn-question"])
+        .build()
+}
+
 /// A Detailed row's first task at the end of one of its lines, as context the row's click passes
 /// through.
 struct RowTask {
@@ -1050,6 +1113,7 @@ struct AgentRow {
     title: RowLine,
     activity: RowLine,
     task: RowTask,
+    questions: RowQuestions,
     ask: RowAsk,
     notice: gtk4::Label,
     view: RefCell<Option<AgentRowView>>,
@@ -1071,6 +1135,7 @@ impl AgentRow {
         let title = RowLine::new("agent-title");
         let activity = RowLine::new("agent-activity");
         let task = RowTask::new();
+        let questions = RowQuestions::new();
         let ask = RowAsk::new();
         let notice = notice_label();
         let frame = RowFrame::new(
@@ -1079,6 +1144,7 @@ impl AgentRow {
                 top.root.upcast_ref(),
                 title.root.upcast_ref(),
                 activity.root.upcast_ref(),
+                questions.root.upcast_ref(),
                 ask.root.upcast_ref(),
                 notice.upcast_ref(),
             ],
@@ -1091,6 +1157,7 @@ impl AgentRow {
             title,
             activity,
             task,
+            questions,
             ask,
             notice,
             view: RefCell::default(),
@@ -1233,6 +1300,15 @@ impl AgentRow {
             };
             (task.task, line)
         }));
+        if self
+            .view
+            .borrow()
+            .as_ref()
+            .map(|drawn| drawn.lines(look.rows).questions)
+            != Some(lines.questions)
+        {
+            self.questions.show(lines.questions);
+        }
         self.ask
             .show(view, self.view.borrow().as_ref(), handler, answers);
         show_text(

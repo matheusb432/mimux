@@ -108,6 +108,8 @@ message AgentTurnStopped {
   repeated string background_subagent_ids = 1;
   // Claude listed its background work, which earlier versions did not report.
   bool background_listed = 2;
+  // The turn's final message, when the harness hands it; earlier versions send none.
+  optional string message = 3;
 }
 
 message AgentAnswerStarted {}
