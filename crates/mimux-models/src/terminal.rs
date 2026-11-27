@@ -42,7 +42,7 @@ pub use quit_key::{QuitKeyInput, QuitKeyPress, foreground_agent_from_process_nam
 pub use remote_host::{
     GatewayMachine, HostSession, MachineName, RemoteHost, RemoteHostConnection,
     RemoteHostConnectionError, RemoteHostError, RemoteHostListing, RemoteHostSessions,
-    RemoteHostTime,
+    RemoteHostTime, RemoteHostUnavailable,
 };
 pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError};
 pub use scratch_toggle_key::ScratchToggleInput;

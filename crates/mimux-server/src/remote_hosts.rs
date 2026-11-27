@@ -18,7 +18,7 @@ use mimux_application::ports::terminal_activity_client::TerminalPaneInspection;
 use mimux_infra::ssh::SshRemoteHosts;
 use mimux_models::{
     MachineName, RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions,
-    RemoteHostTime, SessionName,
+    RemoteHostTime, RemoteHostUnavailable, SessionName,
 };
 use tokio::sync::{Mutex, MutexGuard, Notify, watch};
 use tokio_util::sync::CancellationToken;
@@ -211,6 +211,24 @@ impl RemoteHosts {
         self.store_listing(&observation.host, observation.listing);
     }
 
+    /// Records that `host` did not answer an attempt other than a scan, as a failed scan would,
+    /// keeping the root cause of `error` as the host's reason without the contexts that name the
+    /// attempt, and returns the refusal the updated listing gives; `None` for a host that is not
+    /// configured.
+    pub(crate) fn record_unreachable(
+        &self,
+        host: &RemoteHost,
+        error: &anyhow::Error,
+    ) -> Option<RemoteHostUnavailable> {
+        let listing = self.unreachable(host, error.root_cause().to_string());
+        self.store_listing(host, listing);
+        self.listings
+            .borrow()
+            .iter()
+            .find(|state| &state.host == host)
+            .and_then(RemoteHostSessions::unavailable)
+    }
+
     /// Lists every host again soon, whatever its wait.
     pub(crate) fn request_listing(&self) {
         self.requests.send_replace(());
@@ -338,15 +356,21 @@ impl RemoteHosts {
                 scans.panes.send_replace(Some(panes.into()));
                 RemoteHostListing::Running(sessions)
             }
-            Err(error) => self.unreachable(host, &error),
+            Err(error) => {
+                tracing::debug!(
+                    %host,
+                    error = format!("{error:#}"),
+                    "listing remote tmux panes failed"
+                );
+                self.unreachable(host, format!("{error:#}"))
+            }
         }
     }
 
-    /// Why `host` did not list its panes, keeping the sessions it last listed for display.
-    fn unreachable(&self, host: &RemoteHost, error: &anyhow::Error) -> RemoteHostListing {
-        tracing::debug!(%host, error = format!("{error:#}"), "listing remote tmux panes failed");
+    /// Why `host` did not answer, keeping the sessions it last listed for display.
+    fn unreachable(&self, host: &RemoteHost, reason: String) -> RemoteHostListing {
         RemoteHostListing::Unreachable {
-            reason: format!("{error:#}"),
+            reason,
             last_known_sessions: self
                 .listings
                 .borrow()

@@ -9,9 +9,9 @@ A slow peer backpressures the PTY instead of ending the stream; resume acknowled
 Detached direct shells keep draining their PTY.
 An attachment that falls behind its bounded queue ends without `Ended`, and reconnect replays detached output.
 A session on another host streams through [a relay](../../../crates/mimux-server/src/remote_hosts/terminal_relay.rs): [`ssh <host> mimux terminal relay`](../../../crates/mimux-infra/src/ssh/terminal_relay.rs) passes [that host's own terminal stream](../../../crates/mimux-cli/src/terminal/relay.rs) frames as length-prefixed frames, so the host's server attaches it under its own lifecycle, applies its visibility, and reports the terminal it shows.
-The relay waits for the host's hello before a fresh handshake; a failed connection or rejection leaves the existing terminal contents visible and closes without a handshake or `Ended` so clients retry.
+The relay waits for the host's hello before a fresh handshake; when the host answers but its relay fails or rejects the session, the stream leaves the existing terminal contents visible and closes without a handshake or `Ended` so clients retry.
 It announces `Ended` only when the host's stream does, and ends without it when the relay or the host's server is lost, so clients reattach.
-Unknown hosts and confirmed missing sessions still receive a terminal rejection.
+Unknown hosts and confirmed missing sessions receive a terminal rejection, and so does a host the server's listing holds as unreachable, decided from its snapshot before the host's lock and without `ssh`, and a relay whose `ssh` reached no host or whose host sent no hello, which also records the host as unreachable; their rejection, `HostUnavailable`, names the host, the diagnostic, and its contact history.
 Terminal and subscription frames use reliable streams; terminal bytes require ordered delivery, and a resume probe must test their stream.
 Terminal streams compress server frames with one history per stream; clients keep a separate decoder for each stream.
 A terminal hello may carry [an output cadence](../../../crates/mimux-models/src/terminal/output_cadence.rs), which the PWA sends while this device's network saving setting is on; the server takes the supported interval nearest the one asked for, and without one, as from mimux-gui and older clients, output goes out as it is read.

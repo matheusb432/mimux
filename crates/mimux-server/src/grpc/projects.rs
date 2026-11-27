@@ -34,7 +34,7 @@ use mimux_wire::{
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
-    grpc::{error_detail, invalid_argument, logged_status, status},
+    grpc::{error_detail, host_unavailable_status, invalid_argument, logged_status, status},
     state::{AppState, CommittedChange},
 };
 
@@ -278,6 +278,18 @@ impl ProjectService for ProjectApi {
         if let Some(host) = request.host {
             let host = RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?;
             let remote_hosts = &self.state.remote_hosts;
+            let refused = |error| {
+                if matches!(
+                    error,
+                    CreateProjectTerminalSessionsError::HostUnavailable(_)
+                ) {
+                    remote_hosts.request_listing();
+                }
+                create_project_terminal_sessions_status(error)
+            };
+            // Decided before the host lock, which a scan of a silent host holds for seconds.
+            create_remote_project_terminal_sessions::admit(&host, &remote_hosts.snapshot())
+                .map_err(refused)?;
             let _host_operation = remote_hosts.lock_host_operation(&host).await;
             create_remote_project_terminal_sessions::execute(
                 create_remote_project_terminal_sessions::CreateRemoteProjectTerminalSessions {
@@ -286,11 +298,11 @@ impl ProjectService for ProjectApi {
                     session_names: selection,
                 },
                 &self.state.db,
-                remote_hosts.configured(),
+                &remote_hosts.snapshot(),
                 &remote_hosts.client,
             )
             .await
-            .map_err(create_project_terminal_sessions_status)?;
+            .map_err(refused)?;
             remote_hosts.record_created(&host, &session_names);
             remote_hosts.request_listing();
             return Ok(Response::new(CreateProjectTerminalSessionsResponse {}));
@@ -530,6 +542,9 @@ fn create_project_terminal_sessions_status(error: CreateProjectTerminalSessionsE
             },
         ),
         CreateProjectTerminalSessionsError::UnknownHost(_) => invalid_argument("host"),
+        CreateProjectTerminalSessionsError::HostUnavailable(unavailable) => {
+            host_unavailable_status(unavailable)
+        }
         CreateProjectTerminalSessionsError::Unexpected(error) => unexpected(
             "reading project for terminal session creation failed",
             &error,

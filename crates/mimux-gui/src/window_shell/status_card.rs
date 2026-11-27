@@ -1,8 +1,49 @@
 //! The status card over a tab's terminal while it is not attached: what the card offers, and when
 //! Enter performs it instead of reaching the terminal.
 
+use jiff::{Timestamp, Zoned};
+use mimux_models::RemoteHostUnavailable;
+
 use super::{TabStop, WindowShell, tabs::NativeTabId};
 use crate::tab_terminal::AttachmentState;
+
+/// Whether the desktop shows its clock with 24 or 12 hours.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DesktopClock {
+    #[default]
+    TwentyFourHour,
+    TwelveHour,
+}
+
+/// The card of a tab whose host is not answering: its title, and a detail saying when this box
+/// last reached the host, on `clock` and in `now`'s time zone, and that the tab reattaches.
+#[must_use]
+pub fn host_unavailable_card(
+    unavailable: &RemoteHostUnavailable,
+    now: &Zoned,
+    clock: DesktopClock,
+) -> (String, String) {
+    let host = unavailable.host();
+    let title = format!("{host} isn't answering");
+    let reattaches = format!("The tab reattaches when {host} answers.");
+    let reached = unavailable
+        .last_reached()
+        .and_then(|reached| Timestamp::from_millisecond(reached.unix_millis()).ok())
+        .map(|reached| reached.to_zoned(now.time_zone().clone()));
+    let Some(reached) = reached else {
+        return (title, reattaches);
+    };
+    let time = match clock {
+        DesktopClock::TwentyFourHour => reached.strftime("%H:%M").to_string(),
+        DesktopClock::TwelveHour => reached.strftime("%-I:%M %p").to_string(),
+    };
+    let when = if reached.date() == now.date() {
+        format!("at {time}")
+    } else {
+        format!("{} at {time}", reached.strftime("%b %-d"))
+    };
+    (title, format!("Last reached {when}. {reattaches}"))
+}
 
 /// What a tab's status card offers; its button and Enter perform it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -148,6 +189,53 @@ mod tests {
         modified: false,
         terminal_focused: true,
     };
+
+    #[test]
+    fn a_host_that_is_not_answering_is_named_with_when_it_was_last_reached_on_the_desktop_clock() {
+        let now: Zoned = "2026-11-27T23:34:00-03:00[America/Sao_Paulo]"
+            .parse()
+            .unwrap();
+        let unavailable = |last_seen: Option<&str>| {
+            RemoteHostUnavailable::new(
+                mimux_models::RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+                mimux_models::RemoteHostConnection::try_new(
+                    last_seen.map(|time| {
+                        mimux_models::RemoteHostTime::from_unix_millis(
+                            time.parse::<Timestamp>().unwrap().as_millisecond(),
+                        )
+                    }),
+                    None,
+                )
+                .unwrap(),
+            )
+        };
+        let today = unavailable(Some("2026-11-27T23:22:00Z"));
+        assert_eq!(
+            host_unavailable_card(&today, &now, DesktopClock::TwentyFourHour),
+            (
+                "notebook isn't answering".to_owned(),
+                "Last reached at 20:22. The tab reattaches when notebook answers.".to_owned()
+            )
+        );
+        assert_eq!(
+            host_unavailable_card(&today, &now, DesktopClock::TwelveHour).1,
+            "Last reached at 8:22 PM. The tab reattaches when notebook answers."
+        );
+        assert_eq!(
+            host_unavailable_card(
+                &unavailable(Some("2026-11-26T23:22:00Z")),
+                &now,
+                DesktopClock::TwentyFourHour
+            )
+            .1,
+            "Last reached Nov 26 at 20:22. The tab reattaches when notebook answers."
+        );
+        assert_eq!(
+            host_unavailable_card(&unavailable(None), &now, DesktopClock::TwentyFourHour).1,
+            "The tab reattaches when notebook answers."
+        );
+    }
 
     #[test]
     fn a_stopped_tab_offers_reopen_and_a_disconnected_one_retry() {

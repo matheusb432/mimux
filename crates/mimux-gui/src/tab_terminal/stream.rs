@@ -15,7 +15,9 @@ use mimux_client::{
     MimuxClient, RpcError, request,
     streaming::{ClientStream, StreamConnection, StreamError},
 };
-use mimux_models::{HostSession, RemoteHostSessions, connections::ConnectionOrigin};
+use mimux_models::{
+    HostSession, RemoteHostSessions, RemoteHostUnavailable, connections::ConnectionOrigin,
+};
 use mimux_wire::{
     pb,
     terminal::{
@@ -146,6 +148,15 @@ pub enum AttachError {
     UnexpectedHandshake,
     #[error("sending to the terminal timed out")]
     SendTimeout,
+    /// The server refused the attachment because the session's host is not answering.
+    #[error("{} is not answering", .0.host())]
+    HostUnavailable(RemoteHostUnavailable),
+}
+
+impl From<RemoteHostUnavailable> for AttachError {
+    fn from(unavailable: RemoteHostUnavailable) -> Self {
+        Self::HostUnavailable(unavailable)
+    }
 }
 
 /// The stream task's ends of the tab terminal's channels.

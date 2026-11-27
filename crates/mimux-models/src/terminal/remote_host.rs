@@ -7,6 +7,10 @@ use thiserror::Error;
 
 use super::{SessionCompanion, SessionName};
 
+mod unavailability;
+
+pub use unavailability::RemoteHostUnavailable;
+
 /// A multiplexer session together with the host that runs it; no host means this machine.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct HostSession {

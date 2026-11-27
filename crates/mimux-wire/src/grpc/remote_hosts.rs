@@ -1,6 +1,6 @@
 use mimux_models::{
     RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions, RemoteHostTime,
-    SessionName,
+    RemoteHostUnavailable, SessionName,
 };
 
 use super::DecodeModelError;
@@ -30,6 +30,31 @@ impl TryFrom<pb::RemoteHostConnection> for RemoteHostConnection {
                 .map(RemoteHostTime::from_unix_millis),
         )
         .map_err(|_| DecodeModelError::InvalidField("remote_hosts.connection"))
+    }
+}
+
+impl From<RemoteHostUnavailable> for pb::TerminalHostUnavailable {
+    fn from(unavailable: RemoteHostUnavailable) -> Self {
+        Self {
+            host: unavailable.host().to_string(),
+            reason: unavailable.reason().to_owned(),
+            connection: Some(unavailable.connection().into()),
+        }
+    }
+}
+
+impl TryFrom<pb::TerminalHostUnavailable> for RemoteHostUnavailable {
+    type Error = DecodeModelError;
+
+    fn try_from(unavailable: pb::TerminalHostUnavailable) -> Result<Self, Self::Error> {
+        let host = RemoteHost::try_new(unavailable.host)
+            .map_err(|_| DecodeModelError::InvalidField("host_unavailable.host"))?;
+        let connection = unavailable
+            .connection
+            .map(RemoteHostConnection::try_from)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self::new(host, unavailable.reason, connection))
     }
 }
 
@@ -161,6 +186,41 @@ mod tests {
         })
         .unwrap();
         assert_eq!(previous.connection, RemoteHostConnection::default());
+    }
+
+    #[test]
+    fn an_unavailable_host_round_trips_and_rejects_an_invalid_host_or_history() {
+        let unavailable = RemoteHostUnavailable::new(
+            RemoteHost::try_new("notebook".to_owned()).unwrap(),
+            "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+            RemoteHostConnection::try_new(
+                Some(RemoteHostTime::from_unix_millis(10)),
+                Some(RemoteHostTime::from_unix_millis(20)),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            RemoteHostUnavailable::try_from(pb::TerminalHostUnavailable::from(unavailable.clone())),
+            Ok(unavailable)
+        );
+        assert_eq!(
+            RemoteHostUnavailable::try_from(pb::TerminalHostUnavailable {
+                host: "-oProxyCommand=x".to_owned(),
+                ..pb::TerminalHostUnavailable::default()
+            }),
+            Err(DecodeModelError::InvalidField("host_unavailable.host"))
+        );
+        assert_eq!(
+            RemoteHostUnavailable::try_from(pb::TerminalHostUnavailable {
+                host: "notebook".to_owned(),
+                reason: String::new(),
+                connection: Some(pb::RemoteHostConnection {
+                    last_seen_unix_millis: None,
+                    disconnected_since_unix_millis: Some(1),
+                }),
+            }),
+            Err(DecodeModelError::InvalidField("remote_hosts.connection"))
+        );
     }
 
     #[test]

@@ -2,9 +2,10 @@ use std::{collections::HashMap, rc::Rc};
 
 use leptos::prelude::*;
 use leptos_i18n::td_string;
-use mimux_i18n::{Locale, terminal_rejection_message};
+use mimux_i18n::{DeviceTime, Locale, terminal_rejection_message};
 use mimux_models::{
     HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RecentFiles,
+    RemoteHostTime,
     terminal::{AttachedTerminal, SessionCompanion},
 };
 use mimux_transport::{
@@ -149,18 +150,23 @@ pub(in crate::views::terminal) fn terminal_status_label(
     }
 }
 
+/// Presents `failure` in `locale`: a lost connection names `gateway`, the box the app talks
+/// through, and the times a rejection names are as `device_time` shows them.
 #[must_use]
 pub(in crate::views::terminal) fn terminal_failure_message(
     locale: Locale,
     failure: &TerminalFailure,
+    gateway: &str,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
 ) -> String {
     match failure {
         TerminalFailure::RetryExhausted => td_string!(
             locale,
             terminal_errors.retry_exhausted,
+            gateway = gateway,
             attempts_max = RECONNECT_ATTEMPTS_MAX
         ),
-        TerminalFailure::Rejected(error) => terminal_rejection_message(locale, error),
+        TerminalFailure::Rejected(error) => terminal_rejection_message(locale, error, device_time),
     }
 }
 
@@ -1316,13 +1322,27 @@ mod tests {
             "Reconectando 3/5",
         );
 
+        let device_time = |_| DeviceTime {
+            date: None,
+            time: "20:22".to_owned(),
+        };
         assert_eq!(
-            terminal_failure_message(Locale::en, &TerminalFailure::RetryExhausted),
-            "Connection failed after 5 retries",
+            terminal_failure_message(
+                Locale::en,
+                &TerminalFailure::RetryExhausted,
+                "gus",
+                device_time
+            ),
+            "Lost the connection to gus after 5 tries",
         );
         assert_eq!(
-            terminal_failure_message(Locale::pt_BR, &TerminalFailure::RetryExhausted),
-            "A conexão falhou após 5 tentativas",
+            terminal_failure_message(
+                Locale::pt_BR,
+                &TerminalFailure::RetryExhausted,
+                "gus",
+                device_time
+            ),
+            "A conexão com gus caiu após 5 tentativas",
         );
         assert_eq!(
             terminal_open_error_message(

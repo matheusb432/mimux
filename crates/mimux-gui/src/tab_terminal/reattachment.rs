@@ -6,7 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mimux_models::{HostSession, RemoteHost, RemoteHostListing, RemoteHostSessions};
+use mimux_models::{
+    HostSession, RemoteHost, RemoteHostListing, RemoteHostSessions, RemoteHostUnavailable,
+};
 use mimux_transport::{Millis, pause::StreamVisibility};
 use mimux_wire::terminal::TerminalRejection;
 
@@ -60,7 +62,8 @@ pub(super) enum NextStep<Cause> {
 }
 
 /// Retries lost attachments without an attempt limit: only a close request, a session end, a
-/// rejection, or a stopped terminal ends the tab terminal, and each delay doubles up to a cap.
+/// rejection, or a stopped terminal ends the tab terminal, and each delay doubles up to a cap. A
+/// rejection that the session's host is not answering waits for the host like a lost attachment.
 #[derive(Debug)]
 pub(super) struct Reattachment {
     delay_min: Duration,
@@ -81,9 +84,18 @@ impl Reattachment {
         }
     }
 
-    pub(super) fn after<Cause>(&mut self, end: AttachmentEnd<Cause>) -> NextStep<Cause> {
+    pub(super) fn after<Cause: From<RemoteHostUnavailable>>(
+        &mut self,
+        end: AttachmentEnd<Cause>,
+    ) -> NextStep<Cause> {
         match end {
             AttachmentEnd::SessionEnded => NextStep::Finish(Finish::SessionEnded),
+            AttachmentEnd::Rejected(TerminalRejection::HostUnavailable(unavailable)) => {
+                NextStep::Reattach {
+                    delay: self.next_delay(),
+                    cause: Cause::from(unavailable),
+                }
+            }
             AttachmentEnd::Rejected(rejection) => NextStep::Finish(Finish::Rejected(rejection)),
             AttachmentEnd::CloseRequested => NextStep::Finish(Finish::Closed),
             AttachmentEnd::TerminalStopped => NextStep::Finish(Finish::TerminalStopped),
@@ -97,11 +109,18 @@ impl Reattachment {
                 {
                     self.delay_next = self.delay_min;
                 }
-                let delay = self.delay_next;
-                self.delay_next = delay.saturating_mul(2).min(self.delay_max);
-                NextStep::Reattach { delay, cause }
+                NextStep::Reattach {
+                    delay: self.next_delay(),
+                    cause,
+                }
             }
         }
+    }
+
+    fn next_delay(&mut self) -> Duration {
+        let delay = self.delay_next;
+        self.delay_next = delay.saturating_mul(2).min(self.delay_max);
+        delay
     }
 }
 
@@ -189,26 +208,41 @@ mod tests {
     use super::*;
     use crate::test_fixtures::{host, local, remote, session_name};
 
-    fn lost(attached_for: Option<Duration>) -> AttachmentEnd<()> {
+    #[derive(Debug, Eq, PartialEq)]
+    enum Cause {
+        Lost,
+        HostUnavailable(RemoteHostUnavailable),
+    }
+
+    impl From<RemoteHostUnavailable> for Cause {
+        fn from(unavailable: RemoteHostUnavailable) -> Self {
+            Self::HostUnavailable(unavailable)
+        }
+    }
+
+    fn lost(attached_for: Option<Duration>) -> AttachmentEnd<Cause> {
         AttachmentEnd::Lost {
             attached_for,
-            cause: (),
+            cause: Cause::Lost,
         }
     }
 
     fn next_steps(
         reattachment: &mut Reattachment,
-        ends: Vec<AttachmentEnd<()>>,
-    ) -> Vec<NextStep<()>> {
+        ends: Vec<AttachmentEnd<Cause>>,
+    ) -> Vec<NextStep<Cause>> {
         ends.into_iter()
             .map(|end| reattachment.after(end))
             .collect()
     }
 
-    fn reattach_after(delays: impl IntoIterator<Item = Duration>) -> Vec<NextStep<()>> {
+    fn reattach_after(delays: impl IntoIterator<Item = Duration>) -> Vec<NextStep<Cause>> {
         delays
             .into_iter()
-            .map(|delay| NextStep::Reattach { delay, cause: () })
+            .map(|delay| NextStep::Reattach {
+                delay,
+                cause: Cause::Lost,
+            })
             .collect()
     }
 
@@ -219,7 +253,7 @@ mod tests {
             session_name: session_name("alpha"),
         };
         for (end, finish) in [
-            (AttachmentEnd::<()>::SessionEnded, Finish::SessionEnded),
+            (AttachmentEnd::<Cause>::SessionEnded, Finish::SessionEnded),
             (
                 AttachmentEnd::Rejected(rejection.clone()),
                 Finish::Rejected(rejection),
@@ -229,6 +263,36 @@ mod tests {
         ] {
             assert_eq!(reattachment.after(end), NextStep::Finish(finish));
         }
+    }
+
+    #[test]
+    fn a_host_that_is_not_answering_keeps_its_tab_reattaching_on_the_shared_backoff() {
+        let mut reattachment = Reattachment::for_target(&remote("notebook", "alpha"));
+        let unavailable = RemoteHostUnavailable::new(
+            host("notebook"),
+            "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+            RemoteHostConnection::default(),
+        );
+        assert_eq!(
+            reattachment.after(AttachmentEnd::Rejected(TerminalRejection::HostUnavailable(
+                unavailable.clone()
+            ))),
+            NextStep::Reattach {
+                delay: Duration::from_secs(1),
+                cause: Cause::HostUnavailable(unavailable),
+            }
+        );
+        assert_eq!(
+            reattachment.after(lost(None)),
+            reattach_after([Duration::from_secs(2)]).remove(0)
+        );
+        assert_eq!(
+            reattachment.after(AttachmentEnd::<Cause>::Rejected(
+                TerminalRejection::OpenFailed
+            )),
+            NextStep::Finish(Finish::Rejected(TerminalRejection::OpenFailed)),
+            "other rejections still end the tab"
+        );
     }
 
     #[test]
@@ -351,7 +415,7 @@ mod tests {
             reattach_after([Duration::from_secs(1)]).remove(0)
         );
         assert_eq!(
-            reattachment.after(AttachmentEnd::<()>::Released),
+            reattachment.after(AttachmentEnd::<Cause>::Released),
             NextStep::Resume
         );
         assert_eq!(

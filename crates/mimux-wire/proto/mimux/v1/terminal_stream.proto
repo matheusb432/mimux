@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package mimux.v1;
 
+import "mimux/v1/host_session.proto";
+
 message TerminalClientFrame {
   reserved 1, 4, 6;
   reserved "hello", "heartbeat_ack", "bandwidth_mode";
@@ -150,6 +152,7 @@ message TerminalRejected {
     TerminalSessionNotFound session_not_found = 1;
     TerminalSessionInspectionFailed session_inspection_failed = 2;
     TerminalOpenFailed open_failed = 3;
+    TerminalHostUnavailable host_unavailable = 4;
   }
 }
 

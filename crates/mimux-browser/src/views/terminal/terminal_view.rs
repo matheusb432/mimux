@@ -1,6 +1,6 @@
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
-use leptos_i18n::{t_string, td_string};
+use leptos_i18n::t_string;
 use mimux_client::MimuxClient;
 use mimux_i18n::{
     create_project_terminal_session_confirmation, terminal_rejection_message, use_i18n,
@@ -39,6 +39,7 @@ use super::{
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
+        device_time::device_time,
         error::log_error,
         toast::toast_context::ToastContext,
         ui::{
@@ -159,6 +160,7 @@ fn MissingMuxSessionDialog() -> impl IntoView {
                             &TerminalRejection::SessionNotFound {
                                 session_name: session_name.name().clone(),
                             },
+                            device_time(i18n.get_locale()),
                         )
                     };
                     let busy = RwSignal::new(false);
@@ -242,10 +244,10 @@ fn MissingProjectMuxSessionDialogContent(
                     app_navigation.terminal.terminal(session_name);
                 }
                 Err(error) => {
+                    toasts.error(create_project_terminal_sessions::creation_failure_message(
+                        locale, &error,
+                    ));
                     log_error("creating a managed project terminal session failed", error);
-                    toasts.error(
-                        td_string!(locale, terminal_errors.create_session_failed).to_owned(),
-                    );
                 }
             }
         });
@@ -786,6 +788,7 @@ fn use_terminal_connection_controls() -> TerminalConnectionControlsBindings {
 #[component]
 fn TerminalConnectionControls() -> impl IntoView {
     let i18n = use_i18n();
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     let bindings = use_terminal_connection_controls();
     let presentation = bindings.presentation;
     let recover = bindings.recover;
@@ -798,7 +801,13 @@ fn TerminalConnectionControls() -> impl IntoView {
                     view! { <TerminalKeybar /> }.into_any()
                 }
                 TerminalConnectionPresentation::Recovery { failure } => {
-                    let message = terminal_failure_message(i18n.get_locale(), &failure);
+                    let locale = i18n.get_locale();
+                    let message = terminal_failure_message(
+                        locale,
+                        &failure,
+                        &gateway.name(),
+                        device_time(locale),
+                    );
                     view! {
                         <div class="terminal-connection-recovery">
                             <LucideIcon icon=icondata::LuCircleX size=16 />

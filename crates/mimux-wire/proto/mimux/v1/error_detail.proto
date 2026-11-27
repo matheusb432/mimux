@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package mimux.v1;
 
+import "mimux/v1/host_session.proto";
 import "mimux/v1/project_update_warning.proto";
 import "mimux/v1/tailscale_access.proto";
 
@@ -22,6 +23,7 @@ message ErrorDetail {
   optional string session_name = 13;
   repeated ProjectUpdateWarning project_update_warnings = 14;
   optional TailscaleUnavailableReason tailscale_unavailable_reason = 15;
+  TerminalHostUnavailable host_unavailable = 16;
 }
 
 enum ErrorReason {
@@ -152,4 +154,6 @@ enum ErrorReason {
   ERROR_REASON_PHONE_CARD_UNCONFIGURED = 81;
   // The profile's name changed since the client observed it.
   ERROR_REASON_PROFILE_NAME_CONFLICT = 82;
+  // The serving box holds the configured host as not answering; `host_unavailable` names it.
+  ERROR_REASON_HOST_UNAVAILABLE = 83;
 }

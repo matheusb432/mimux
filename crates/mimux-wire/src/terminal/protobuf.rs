@@ -4,8 +4,8 @@ pub use mimux_models::terminal::{
     dimensions::{TerminalDimensions, TerminalDimensionsError},
 };
 use mimux_models::{
-    HostSession, RecentFilePath, RecentFiles, RemoteHost, SessionName, TerminalMultiplexer,
-    host_path, terminal_activity::TerminalTool,
+    HostSession, RecentFilePath, RecentFiles, RemoteHost, RemoteHostUnavailable, SessionName,
+    TerminalMultiplexer, host_path, terminal_activity::TerminalTool,
 };
 use prost::Message as _;
 use thiserror::Error;
@@ -112,9 +112,13 @@ pub enum TerminalClientFrame {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TerminalRejection {
-    SessionNotFound { session_name: SessionName },
+    SessionNotFound {
+        session_name: SessionName,
+    },
     SessionInspectionFailed,
     OpenFailed,
+    /// The session's host is not answering, as the serving box last found it.
+    HostUnavailable(RemoteHostUnavailable),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -192,6 +196,8 @@ pub enum DecodeTerminalFrameError {
     InvalidHost,
     #[error("terminal rejection has no reason")]
     MissingRejectionReason,
+    #[error("terminal rejection names an invalid unavailable host")]
+    InvalidUnavailableHost(#[source] crate::DecodeModelError),
     #[error("terminal hello has an unknown reconnect policy")]
     UnknownReconnectPolicy,
     #[error("terminal attached-terminal change names no known terminal")]
@@ -561,6 +567,9 @@ fn rejection_to_proto(rejection: &TerminalRejection) -> pb::TerminalRejected {
             Reason::SessionInspectionFailed(pb::TerminalSessionInspectionFailed {})
         }
         TerminalRejection::OpenFailed => Reason::OpenFailed(pb::TerminalOpenFailed {}),
+        TerminalRejection::HostUnavailable(unavailable) => {
+            Reason::HostUnavailable(unavailable.clone().into())
+        }
     };
     pb::TerminalRejected {
         reason: Some(reason),
@@ -584,11 +593,18 @@ fn decode_rejection(
             Ok(TerminalRejection::SessionInspectionFailed)
         }
         pb::terminal_rejected::Reason::OpenFailed(_) => Ok(TerminalRejection::OpenFailed),
+        pb::terminal_rejected::Reason::HostUnavailable(unavailable) => {
+            RemoteHostUnavailable::try_from(unavailable)
+                .map(TerminalRejection::HostUnavailable)
+                .map_err(DecodeTerminalFrameError::InvalidUnavailableHost)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::{RemoteHostConnection, RemoteHostTime};
+
     use super::*;
 
     fn dimensions() -> TerminalDimensions {
@@ -718,6 +734,17 @@ mod tests {
             TerminalServerFrame::Rejected {
                 error: TerminalRejection::OpenFailed,
             },
+            TerminalServerFrame::Rejected {
+                error: TerminalRejection::HostUnavailable(RemoteHostUnavailable::new(
+                    RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                    "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+                    RemoteHostConnection::try_new(
+                        Some(RemoteHostTime::from_unix_millis(1_000)),
+                        Some(RemoteHostTime::from_unix_millis(2_000)),
+                    )
+                    .unwrap(),
+                )),
+            },
             TerminalServerFrame::Ended,
             TerminalServerFrame::Attached(AttachedTerminal::SCRATCH),
             TerminalServerFrame::Attached(AttachedTerminal::Companion(SessionCompanion::Tool(
@@ -785,6 +812,44 @@ mod tests {
         assert!(matches!(
             decode_terminal_hello(option_like_host),
             Err(DecodeTerminalFrameError::InvalidHost)
+        ));
+        let rejected = |unavailable: pb::TerminalHostUnavailable| {
+            pb::TerminalServerFrame {
+                payload: Some(pb::terminal_server_frame::Payload::Rejected(
+                    pb::TerminalRejected {
+                        reason: Some(pb::terminal_rejected::Reason::HostUnavailable(unavailable)),
+                    },
+                )),
+            }
+            .encode_to_vec()
+        };
+        assert!(matches!(
+            decode_terminal_server_frame(
+                rejected(pb::TerminalHostUnavailable {
+                    host: "-oProxyCommand=x".to_owned(),
+                    ..Default::default()
+                })
+                .as_slice()
+            ),
+            Err(DecodeTerminalFrameError::InvalidUnavailableHost(
+                crate::DecodeModelError::InvalidField("host_unavailable.host")
+            ))
+        ));
+        assert!(matches!(
+            decode_terminal_server_frame(
+                rejected(pb::TerminalHostUnavailable {
+                    host: "notebook".to_owned(),
+                    reason: String::new(),
+                    connection: Some(pb::RemoteHostConnection {
+                        last_seen_unix_millis: Some(2),
+                        disconnected_since_unix_millis: Some(1),
+                    }),
+                })
+                .as_slice()
+            ),
+            Err(DecodeTerminalFrameError::InvalidUnavailableHost(
+                crate::DecodeModelError::InvalidField("remote_hosts.connection")
+            ))
         ));
 
         let unspecified_reconnect_policy = pb::TerminalServerFrame {

@@ -18,6 +18,7 @@ use wasm_bindgen::JsValue;
 use super::application_router::AppRoute;
 use crate::{
     shared::{
+        device_time::device_time,
         error::log_error,
         grpc::RequestError,
         toast::toast_context::ToastContext,
@@ -365,6 +366,7 @@ where
         self.toasts.error(terminal_rejection_message(
             self.locale,
             &TerminalRejection::SessionInspectionFailed,
+            device_time(self.locale),
         ));
     }
 
@@ -382,6 +384,7 @@ where
         self.toasts.error(terminal_rejection_message(
             self.locale,
             &TerminalRejection::SessionInspectionFailed,
+            device_time(self.locale),
         ));
     }
 }

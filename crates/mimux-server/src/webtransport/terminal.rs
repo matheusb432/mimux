@@ -70,6 +70,7 @@ async fn close_terminal_error(socket: StreamSocket, error: Error) -> anyhow::Res
         }
         Error::Terminal(
             error @ (TerminalClientError::Open(_)
+            | TerminalClientError::HostUnreachable(_)
             | TerminalClientError::Creation(_)
             | TerminalClientError::AlreadyExists { .. }
             | TerminalClientError::Deletion(_)
@@ -296,13 +297,17 @@ async fn handle_remote_terminal_socket(
         held_recent_files: _,
     } = opening;
     let label = format!("{host}:{session_name}");
+    // Decided before the host lock, which a scan of a host that is not answering holds for seconds.
+    if let Err(error) = open_remote_terminal::admit(&host, &state.remote_hosts.snapshot()) {
+        return refuse_remote_terminal(socket, &state, &label, error).await;
+    }
     let started = Instant::now();
     // Held through publication, so this observation cannot replace a newer create or delete's.
     let host_operation = state.remote_hosts.lock_host_operation(&host).await;
     let locked = Instant::now();
-    let opened = open_remote_terminal::execute(
+    let opened = match open_remote_terminal::execute(
         OpenRemoteTerminal {
-            host,
+            host: host.clone(),
             session_name,
             dimensions,
             visibility,
@@ -312,12 +317,22 @@ async fn handle_remote_terminal_socket(
         &crate::remote_hosts::RelayedTerminals::new(state.remote_hosts.client.clone()),
     )
     .await
-    .map(|opened| {
-        if let Some(observation) = opened.observation {
-            state.remote_hosts.record_observation(observation);
+    {
+        Ok(opened) => {
+            if let Some(observation) = opened.observation {
+                state.remote_hosts.record_observation(observation);
+            }
+            Ok(opened.session)
         }
-        opened.session
-    });
+        Err(OpenRemoteTerminalError::Terminal(TerminalClientError::HostUnreachable(error))) => {
+            tracing::warn!(session = %label, error = format!("{error:#}"), "remote terminal host is not answering");
+            Err(state.remote_hosts.record_unreachable(&host, &error).map_or(
+                OpenRemoteTerminalError::Terminal(TerminalClientError::HostUnreachable(error)),
+                OpenRemoteTerminalError::HostUnavailable,
+            ))
+        }
+        Err(error) => Err(error),
+    };
     drop(host_operation);
     tracing::info!(
         session = %label,
@@ -328,28 +343,7 @@ async fn handle_remote_terminal_socket(
     );
     let session = match opened {
         Ok(session) => session,
-        Err(OpenRemoteTerminalError::SessionNotFound(session)) => {
-            return reject(
-                socket,
-                TerminalRejection::SessionNotFound {
-                    session_name: session.name().clone(),
-                },
-            )
-            .await;
-        }
-        Err(error @ OpenRemoteTerminalError::UnknownHost(_)) => {
-            tracing::warn!(session = %label, %error, "remote terminal host is not configured");
-            return reject(socket, TerminalRejection::OpenFailed).await;
-        }
-        Err(error) => {
-            tracing::warn!(
-                session = %label,
-                error = ?error,
-                "remote terminal open failed"
-            );
-            // Closing before the hello keeps the previous screen and permits reconnecting.
-            return Ok(());
-        }
+        Err(error) => return refuse_remote_terminal(socket, &state, &label, error).await,
     };
     accept_terminal_socket(
         socket,
@@ -365,6 +359,49 @@ async fn handle_remote_terminal_socket(
         cancellation,
     )
     .await
+}
+
+/// Answers an attachment to a configured host's session that did not open.
+async fn refuse_remote_terminal(
+    socket: StreamSocket,
+    state: &AppState,
+    label: &str,
+    error: OpenRemoteTerminalError,
+) -> anyhow::Result<()> {
+    match error {
+        OpenRemoteTerminalError::SessionNotFound(session) => {
+            reject(
+                socket,
+                TerminalRejection::SessionNotFound {
+                    session_name: session.name().clone(),
+                },
+            )
+            .await
+        }
+        OpenRemoteTerminalError::HostUnavailable(unavailable) => {
+            tracing::debug!(
+                session = %label,
+                reason = unavailable.reason(),
+                "refusing a terminal on a host that is not answering"
+            );
+            // A host that answers again is listed as running within the requested spacing.
+            state.remote_hosts.request_listing();
+            reject(socket, TerminalRejection::HostUnavailable(unavailable)).await
+        }
+        error @ OpenRemoteTerminalError::UnknownHost(_) => {
+            tracing::warn!(session = %label, %error, "remote terminal host is not configured");
+            reject(socket, TerminalRejection::OpenFailed).await
+        }
+        error => {
+            tracing::warn!(
+                session = %label,
+                error = ?error,
+                "remote terminal open failed"
+            );
+            // Closing before the hello keeps the previous screen and permits reconnecting.
+            Ok(())
+        }
+    }
 }
 
 async fn handle_picker_terminal_socket(

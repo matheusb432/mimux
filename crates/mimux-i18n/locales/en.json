@@ -584,12 +584,16 @@
     "ready": "Ready"
   },
   "terminal_errors": {
-    "retry_exhausted": "Connection failed after {{ attempts_max }} retries",
+    "retry_exhausted": "Lost the connection to {{ gateway }} after {{ attempts_max }} tries",
     "connection_failed": "Connection failed",
     "session_not_found": "No multiplexer session exists with name {{ session_name }}.",
     "session_inspection_failed": "Terminal availability could not be checked.",
     "open_failed": "The terminal could not be opened.",
-    "create_session_failed": "The terminal session could not be created. Try again."
+    "create_session_failed": "The terminal session could not be created. Try again.",
+    "host_unavailable": "{{ host }} isn't answering. Last reached at {{ time }}.",
+    "host_unavailable_earlier": "{{ host }} isn't answering. Last reached {{ date }} at {{ time }}.",
+    "host_unavailable_never_reached": "{{ host }} isn't answering.",
+    "create_session_host_unavailable": "{{ host }} isn't answering, so the session wasn't created."
   },
   "terminal_palette": {
     "actions": "Command palette actions",
@@ -977,7 +981,8 @@
     "delete_failed": "Couldn't delete session.",
     "close_failed": "Session deleted, but its open tab couldn't be saved.",
     "other_hosts": "Start on another host",
-    "host_checking": "Checking…"
+    "host_checking": "Checking…",
+    "unavailable": "{{ name }}, unavailable"
   },
   "terminal_layouts": {
     "settings_title": "Layout",
@@ -1443,7 +1448,11 @@
     "computer_unpaired": "Does not recognize this app",
     "computer_unchecked": "Not checked yet",
     "status_moved_from": "{{off}} is off, using {{using}}",
-    "status_moved_from_description": "{{off}} stopped answering, so Mimux continues on {{using}}, which serves the same workspace. Sessions on {{off}} are unavailable until it answers again; everything else keeps working."
+    "status_moved_from_description": "{{off}} stopped answering, so Mimux continues on {{using}}, which serves the same workspace. Sessions on {{off}} are unavailable until it answers again; everything else keeps working.",
+    "status_host_unavailable": "{{ host }} isn't answering",
+    "status_host_unavailable_more": "{{ host }} and {{ count }} more aren't answering",
+    "status_host_unavailable_description": "{{ host }} was last reached at {{ time }}. Its sessions are unavailable until it answers; everything else keeps working.",
+    "status_host_unavailable_description_earlier": "{{ host }} was last reached {{ date }} at {{ time }}. Its sessions are unavailable until it answers; everything else keeps working."
   },
   "guided_tour": {
     "start": "Show screen guide",

@@ -205,6 +205,17 @@ impl AvailableTerminalSessionsContext {
         self.state.with(|state| state.remote_hosts.clone())
     }
 
+    /// The sessions of hosts that are not answering, which lists show as unavailable.
+    pub(in crate::views::terminal) fn unavailable_sessions(self) -> Vec<HostSession> {
+        self.state
+            .with(|state| unavailable_sessions(&state.remote_hosts))
+    }
+
+    pub(in crate::views::terminal) fn is_unavailable(self, session: &HostSession) -> bool {
+        self.state
+            .with(|state| unavailable_sessions(&state.remote_hosts).contains(session))
+    }
+
     pub(in crate::views::terminal) fn contains(self, session: &HostSession) -> bool {
         self.state.with(|state| {
             state
@@ -297,6 +308,27 @@ pub(crate) fn provide_available_terminal_sessions() {
     provide_context(context);
     follow_remote_hosts(context);
     retry_terminals_whose_sessions_return(context);
+}
+
+/// The sessions each host that is not answering listed last, for the hosts this box reached
+/// before. They stay apart from the running sessions, so a host that answers again lists them as
+/// returned.
+fn unavailable_sessions(remote_hosts: &[RemoteHostSessions]) -> Vec<HostSession> {
+    remote_hosts
+        .iter()
+        .filter(|state| {
+            state
+                .unavailable()
+                .is_some_and(|unavailable| unavailable.last_reached().is_some())
+        })
+        .flat_map(|state| {
+            state
+                .listing
+                .sessions_last_known()
+                .iter()
+                .map(|session| HostSession::remote(state.host.clone(), session.clone()))
+        })
+        .collect()
 }
 
 /// The sessions `current` lists that `previous` did not, as when the machine that runs them
@@ -511,6 +543,50 @@ mod tests {
             sessions(&state),
             [named("gus", "mux"), named("gus", "mux-2")],
             "a session started on the box the app calls is one of its own"
+        );
+    }
+
+    #[test]
+    fn a_host_reached_before_keeps_its_sessions_listed_as_unavailable_apart_from_running_ones() {
+        let mut state = AvailableSessionsState::default();
+        let read = state.begin_read();
+        state
+            .finish_read(
+                read,
+                Ok(listing(&["local"], vec![remote_host("notebook", &["mux"])])),
+            )
+            .unwrap();
+        let mut reached = mimux_models::RemoteHostConnection::default();
+        reached.observe_success(mimux_models::RemoteHostTime::from_unix_millis(1_000));
+        reached.observe_failure(mimux_models::RemoteHostTime::from_unix_millis(2_000));
+        let asleep = |connection| RemoteHostSessions {
+            listing: RemoteHostListing::Unreachable {
+                reason: "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+                last_known_sessions: vec![SessionName::try_new("mux".to_owned()).unwrap()],
+            },
+            connection,
+            ..remote_host("notebook", &[])
+        };
+        state.receive_remote_hosts(vec![asleep(reached)]);
+        assert_eq!(sessions(&state), [local("local")]);
+        assert_eq!(
+            unavailable_sessions(&state.remote_hosts),
+            [named("notebook", "mux")]
+        );
+
+        let before = sessions(&state);
+        state.receive_remote_hosts(vec![remote_host("notebook", &["mux"])]);
+        assert_eq!(unavailable_sessions(&state.remote_hosts), []);
+        assert_eq!(
+            returned_sessions(&before, &sessions(&state)),
+            [named("notebook", "mux")],
+            "a host that answers again lists its sessions as returned"
+        );
+
+        assert_eq!(
+            unavailable_sessions(&[asleep(mimux_models::RemoteHostConnection::default())]),
+            [],
+            "a host never reached has no sessions to keep"
         );
     }
 

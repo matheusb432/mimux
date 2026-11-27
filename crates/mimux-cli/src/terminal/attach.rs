@@ -72,6 +72,16 @@ fn describe(rejection: &TerminalRejection) -> String {
         }
         TerminalRejection::SessionInspectionFailed => "inspecting the session failed".to_owned(),
         TerminalRejection::OpenFailed => "opening the terminal failed".to_owned(),
+        TerminalRejection::HostUnavailable(unavailable) => {
+            let host = unavailable.host();
+            match unavailable
+                .last_reached()
+                .and_then(|time| jiff::Timestamp::from_millisecond(time.unix_millis()).ok())
+            {
+                Some(reached) => format!("{host} is not answering (last reached {reached})"),
+                None => format!("{host} is not answering"),
+            }
+        }
     }
 }
 
@@ -152,5 +162,30 @@ async fn attach(
         )
         .await
         .context("the server stopped reading terminal input")??;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_models::{RemoteHost, RemoteHostConnection, RemoteHostTime, RemoteHostUnavailable};
+
+    use super::*;
+
+    #[test]
+    fn an_unavailable_host_is_named_with_when_it_was_last_reached() {
+        let unavailable = |last_seen| {
+            TerminalRejection::HostUnavailable(RemoteHostUnavailable::new(
+                RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+                RemoteHostConnection::try_new(last_seen, None).unwrap(),
+            ))
+        };
+        assert_eq!(
+            describe(&unavailable(Some(RemoteHostTime::from_unix_millis(
+                1_700_000_000_000
+            )))),
+            "notebook is not answering (last reached 2023-11-14T22:13:20Z)"
+        );
+        assert_eq!(describe(&unavailable(None)), "notebook is not answering");
     }
 }

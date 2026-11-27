@@ -412,6 +412,16 @@ pub(super) fn status(code: Code, message: &'static str, detail: impl Into<ErrorD
     Status::with_details(code, message, detail.encode_to_vec().into())
 }
 
+/// Refuses a request on a configured host the monitor holds as not answering, naming it.
+pub(super) fn host_unavailable_status(unavailable: mimux_models::RemoteHostUnavailable) -> Status {
+    let message = format!("{} is not answering", unavailable.host());
+    let detail = ErrorDetail {
+        host_unavailable: Some(unavailable.into()),
+        ..error_detail(ErrorReason::HostUnavailable)
+    };
+    Status::with_details(Code::Unavailable, message, detail.encode_to_vec().into())
+}
+
 pub(super) fn logged_status(
     context: &str,
     error: &impl Display,

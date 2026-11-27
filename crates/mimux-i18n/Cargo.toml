@@ -10,11 +10,9 @@ publish.workspace = true
 leptos = { workspace = true }
 leptos-use-locales = { workspace = true }
 leptos_i18n = { workspace = true }
+mimux-models = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 web-sys = { workspace = true, features = ["Storage", "Window"] }
-
-[dev-dependencies]
-mimux-models = { workspace = true }
 
 [build-dependencies]
 leptos_i18n_build = { version = "=0.6.2", features = [

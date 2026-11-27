@@ -82,7 +82,9 @@ pub(in crate::views::terminal) fn use_visible_terminal_tabs() -> Memo<Vec<Visibl
                 .and_then(Result::ok)
                 .unwrap_or_default(),
         );
-        let available_session_names = available_terminal_sessions.session_names_or_empty();
+        // Sessions of a host that is not answering keep their place, shown as unavailable.
+        let mut available_session_names = available_terminal_sessions.session_names_or_empty();
+        available_session_names.extend(available_terminal_sessions.unavailable_sessions());
         let open = terminal_sessions.with(TerminalSessions::names);
         visible_tabs(
             active_profile.as_ref().map(mimux_models::Profile::projects),

@@ -584,12 +584,16 @@
     "ready": "Pronto"
   },
   "terminal_errors": {
-    "retry_exhausted": "A conexão falhou após {{ attempts_max }} tentativas",
+    "retry_exhausted": "A conexão com {{ gateway }} caiu após {{ attempts_max }} tentativas",
     "connection_failed": "Falha na conexão",
     "session_not_found": "Não existe uma sessão do multiplexador com o nome {{ session_name }}.",
     "session_inspection_failed": "Não foi possível verificar a disponibilidade do terminal.",
     "open_failed": "Não foi possível abrir o terminal.",
-    "create_session_failed": "Não foi possível criar a sessão do terminal. Tente novamente."
+    "create_session_failed": "Não foi possível criar a sessão do terminal. Tente novamente.",
+    "host_unavailable": "{{ host }} não está respondendo. Último contato às {{ time }}.",
+    "host_unavailable_earlier": "{{ host }} não está respondendo. Último contato em {{ date }} às {{ time }}.",
+    "host_unavailable_never_reached": "{{ host }} não está respondendo.",
+    "create_session_host_unavailable": "{{ host }} não está respondendo, então a sessão não foi criada."
   },
   "terminal_palette": {
     "actions": "Ações da paleta de comandos",
@@ -977,7 +981,8 @@
     "delete_failed": "Não foi possível excluir a sessão.",
     "close_failed": "Sessão excluída, mas não foi possível salvar o fechamento da aba.",
     "other_hosts": "Iniciar em outro host",
-    "host_checking": "Verificando…"
+    "host_checking": "Verificando…",
+    "unavailable": "{{ name }}, indisponível"
   },
   "terminal_layouts": {
     "settings_title": "Layout",
@@ -1443,7 +1448,11 @@
     "computer_unpaired": "Não reconhece este app",
     "computer_unchecked": "Ainda não verificado",
     "status_moved_from": "{{off}} desligado, usando {{using}}",
-    "status_moved_from_description": "{{off}} parou de responder, então o Mimux continua em {{using}}, que serve o mesmo espaço de trabalho. As sessões em {{off}} ficam indisponíveis até ele responder de novo; todo o resto continua funcionando."
+    "status_moved_from_description": "{{off}} parou de responder, então o Mimux continua em {{using}}, que serve o mesmo espaço de trabalho. As sessões em {{off}} ficam indisponíveis até ele responder de novo; todo o resto continua funcionando.",
+    "status_host_unavailable": "{{ host }} não está respondendo",
+    "status_host_unavailable_more": "{{ host }} e mais {{ count }} não estão respondendo",
+    "status_host_unavailable_description": "O último contato com {{ host }} foi às {{ time }}. As sessões dele ficam indisponíveis até ele responder; todo o resto continua funcionando.",
+    "status_host_unavailable_description_earlier": "O último contato com {{ host }} foi em {{ date }} às {{ time }}. As sessões dele ficam indisponíveis até ele responder; todo o resto continua funcionando."
   },
   "guided_tour": {
     "start": "Mostrar guia da tela",

@@ -104,6 +104,7 @@ async fn close_session_tab(request: CloseSessionTabRequest) -> bool {
         request.toasts.error(terminal_rejection_message(
             request.locale,
             &TerminalRejection::SessionInspectionFailed,
+            crate::shared::device_time::device_time(request.locale),
         ));
         return false;
     }

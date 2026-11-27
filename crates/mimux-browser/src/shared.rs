@@ -4,6 +4,7 @@ pub(crate) mod app_badge;
 pub(crate) mod app_shell;
 pub(crate) mod browser_storage;
 pub(crate) mod clipboard;
+pub(crate) mod device_time;
 pub(crate) mod error;
 pub(crate) mod field_errors;
 pub(crate) mod file;

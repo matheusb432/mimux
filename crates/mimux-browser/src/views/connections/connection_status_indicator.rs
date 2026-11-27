@@ -9,7 +9,7 @@ use super::{
     authentication_gate::{ConnectionSession, reload_onto_client_of},
     connection_status::{
         AuthenticationState, ConnectionFacts, ConnectionStatus, ConnectionStatusTone, OtherBoxes,
-        RetryOutcome,
+        RetryOutcome, reported_unavailable_hosts,
     },
     connection_status_mark::{
         AppUpdate, ConnectionStatusActions, ConnectionStatusDetails, ConnectionStatusMark,
@@ -93,7 +93,12 @@ fn classified_status(
     showing_saved_data: Signal<bool>,
 ) -> Memo<ConnectionStatus> {
     let gateway = expect_context::<Gateway>();
+    let available = use_context::<
+        crate::views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext,
+    >();
     Memo::new(move |_| {
+        let unavailable_hosts = available
+            .map_or_default(|available| reported_unavailable_hosts(&available.remote_hosts()));
         let name = gateway.name();
         let left = reachability
             .left
@@ -108,6 +113,7 @@ fn classified_status(
             gateway: &name,
             others: reachability.others.get(),
             left: left.as_deref(),
+            unavailable_hosts: &unavailable_hosts,
         })
     })
 }

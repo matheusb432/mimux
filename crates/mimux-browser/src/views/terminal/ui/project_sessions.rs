@@ -14,7 +14,7 @@ use mimux_ui_contracts::test_ids;
 
 use self::session_tab_feedback::SessionTabFeedback;
 use super::super::{
-    api::create_project_terminal_sessions::create_project_terminal_sessions,
+    api::create_project_terminal_sessions::{self, create_project_terminal_sessions},
     available_terminal_sessions::AvailableTerminalSessionsContext,
     close_session_tab::use_close_session_tab,
     profile_terminal_tabs::ProfileTerminalTabsContext,
@@ -267,8 +267,11 @@ fn use_start_project_session(
             if let Err(error) = result {
                 feedback.try_set(None);
                 available.refetch();
+                toasts.error(create_project_terminal_sessions::creation_failure_message(
+                    i18n.get_locale_untracked(),
+                    &error,
+                ));
                 log_error("creating project terminal session failed", error);
-                toasts.error(t_string!(i18n, terminal_errors.create_session_failed).to_owned());
                 return;
             }
             available.insert_created_session(&name);
@@ -602,8 +605,11 @@ fn ProjectContextTab(
     let trigger = NodeRef::new();
     let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     let exists = Signal::derive(move || available.contains(&name.get_value()));
+    // A session of a host that is not answering opens its tab, which says why it cannot attach.
+    let unavailable = Signal::derive(move || available.is_unavailable(&name.get_value()));
     let represented = Signal::derive(move || {
         exists.get()
+            || unavailable.get()
             || (name.with_value(|name| !gateway.machine().runs(name.host()))
                 && sessions
                     .sessions
@@ -617,7 +623,14 @@ fn ProjectContextTab(
     let accessible_name = use_session_accessible_name();
     let label = Signal::derive(move || {
         let session_name = name.get_value();
-        if represented.get() {
+        if unavailable.get() {
+            td_string!(
+                i18n.get_locale(),
+                project_sessions.unavailable,
+                name = accessible_name.run(session_name)
+            )
+            .to_owned()
+        } else if represented.get() {
             accessible_name.run(session_name)
         } else {
             td_string!(
@@ -667,6 +680,7 @@ fn ProjectContextTab(
             data_name=name.get_value().to_string()
             {..}
             data-session-feedback=feedback_state
+            data-unavailable=move || unavailable.get().to_string()
             data-actions-open=move || {
                 subject.with_value(|subject| actions.is_open_for(subject)).to_string()
             }
@@ -690,7 +704,9 @@ fn ProjectContextTab(
                     on:animationend=move |_| finish_confirmation_feedback()
                 >
                     {move || {
-                        let icon = if represented.get() {
+                        let icon = if unavailable.get() {
+                            icondata::LuServerOff
+                        } else if represented.get() {
                             match workspace.section_for.run(name.get_value()) {
                                 ProjectSection::Terminal => icondata::LuSquareTerminal,
                                 ProjectSection::Files => icondata::LuFolder,

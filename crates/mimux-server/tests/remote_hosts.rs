@@ -30,11 +30,14 @@ use crate::support;
 mod forwarding;
 mod listings;
 mod sessions;
+mod unavailable;
 
 /// Answers as `notebook`'s Mimux does. It lists the sessions in `sessions` beside it, each with one
 /// pane in pane scans, which it counts in `sessions.scans`, records sessions created or deleted
 /// through it there, stores uploads it receives in `uploaded` beside it, and answers a terminal
-/// relay with the frames in `relay-frames`, keeping the relay's input in `relay-input-<pid>`. A
+/// relay with the frames in `relay-frames`, keeping the relay's input in `relay-input-<pid>`. While
+/// `sessions.offline` exists, listings and relays fail as `ssh` does when the host does not answer,
+/// and each relay attempt is counted in `sessions.relay-attempts`. A
 /// forwarded request is kept in `forwarded-<method>` beside it and answered with
 /// `reply-<method>`. Its activity stream fails as a stopped server's does.
 const FAKE_SSH: &str = r#"#!/bin/sh
@@ -75,6 +78,9 @@ case "$remote" in
     grep -qx "$4" "$state" || exit 6
     grep -vx "$4" "$state" > "$state.next"; mv "$state.next" "$state" ;;
   *"'mimux' 'terminal' 'relay'"*)
+    if test -f "$state.offline"; then
+      printf 'relay\n' >> "$state.relay-attempts"; cat "$state.offline" >&2; exit 255
+    fi
     # A background command reads /dev/null unless given another descriptor of the input.
     exec 3<&0
     cat <&3 > "$(dirname "$0")/relay-input-$$" &
@@ -320,8 +326,9 @@ async fn next_tabs(stream: &mut support::streaming::ClientStream) -> Vec<String>
         .collect()
 }
 
-/// Writes the frames the host's relay answers with: its hello, then output naming the attachment.
-fn write_relay_frames(directory: &Path) {
+/// Writes the frames the host's relay answers with to `relay-frames` in `directory`: its hello,
+/// then output naming the attachment.
+pub(crate) fn write_relay_frames(directory: &Path) {
     let mut frames = Vec::new();
     for frame in [
         TerminalServerFrame::Hello {

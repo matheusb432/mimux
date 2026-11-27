@@ -1,5 +1,6 @@
 use mimux_models::{
-    HostSession, RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName,
+    HostSession, RemoteHost, RemoteHostListing, RemoteHostSessions, RemoteHostUnavailable,
+    SessionName,
     terminal::{TerminalVisibility, dimensions::TerminalDimensions},
 };
 use thiserror::Error;
@@ -23,6 +24,8 @@ pub struct OpenedRemoteTerminal {
 pub enum OpenRemoteTerminalError {
     #[error("{0} is not a configured remote host")]
     UnknownHost(RemoteHost),
+    #[error("{} is not answering", .0.host())]
+    HostUnavailable(RemoteHostUnavailable),
     #[error("terminal session does not exist: {0}")]
     SessionNotFound(HostSession),
     #[error("listing {host}'s sessions")]
@@ -37,20 +40,32 @@ pub enum OpenRemoteTerminalError {
     Worker(#[source] tokio::task::JoinError),
 }
 
+/// Refuses, before any connection, an attachment to a host that is not configured or that the
+/// latest listing holds as unreachable; answers with the host's listing otherwise.
+pub fn admit<'a>(
+    host: &RemoteHost,
+    remote_hosts: &'a [RemoteHostSessions],
+) -> Result<&'a RemoteHostListing, OpenRemoteTerminalError> {
+    let state = remote_hosts
+        .iter()
+        .find(|state| &state.host == host)
+        .ok_or_else(|| OpenRemoteTerminalError::UnknownHost(host.clone()))?;
+    match state.unavailable() {
+        Some(unavailable) => Err(OpenRemoteTerminalError::HostUnavailable(unavailable)),
+        None => Ok(&state.listing),
+    }
+}
+
 /// Attaches to a session on a configured host. A latest listing that shows the session ended may
-/// predate it, as for a session started moments ago, so the host is asked before refusing; while
-/// the host is unreachable or not yet listed, the attachment reports what it finds.
+/// predate it, as for a session started moments ago, so the host is asked before refusing; a host
+/// held as unreachable is refused at once, and one not yet listed is attempted.
 pub async fn execute(
     command: OpenRemoteTerminal,
     remote_hosts: &[RemoteHostSessions],
     client: &impl RemoteHostClient,
     terminals: &impl RemoteTerminalClient,
 ) -> Result<OpenedRemoteTerminal, OpenRemoteTerminalError> {
-    let listing = remote_hosts
-        .iter()
-        .find(|state| state.host == command.host)
-        .map(|state| &state.listing)
-        .ok_or_else(|| OpenRemoteTerminalError::UnknownHost(command.host.clone()))?;
+    let listing = admit(&command.host, remote_hosts)?;
     let observation = if listing.lists_as_ended(&command.session_name) {
         let sessions = client
             .list_sessions(&command.host)
@@ -203,6 +218,15 @@ mod tests {
         live: &[&str],
         name: &str,
     ) -> (Result<OpenedRemoteTerminal, OpenRemoteTerminalError>, usize) {
+        let listing = RemoteHostListing::Running(listed.iter().map(|name| session(name)).collect());
+        open_with_listing(listing, live, name).await
+    }
+
+    async fn open_with_listing(
+        listing: RemoteHostListing,
+        live: &[&str],
+        name: &str,
+    ) -> (Result<OpenedRemoteTerminal, OpenRemoteTerminalError>, usize) {
         let client = Host {
             sessions: live.iter().map(|name| session(name)).collect(),
             opened: Arc::default(),
@@ -217,9 +241,7 @@ mod tests {
             &[RemoteHostSessions {
                 connection: mimux_models::RemoteHostConnection::default(),
                 host: host(),
-                listing: RemoteHostListing::Running(
-                    listed.iter().map(|name| session(name)).collect(),
-                ),
+                listing,
             }],
             &client,
             &client,
@@ -243,6 +265,30 @@ mod tests {
             listed.unwrap().observation.is_none(),
             "a listed session needs no check"
         );
+    }
+
+    #[tokio::test]
+    async fn a_host_held_as_unreachable_is_refused_without_attaching_and_a_pending_one_is_tried() {
+        let unreachable = RemoteHostListing::Unreachable {
+            reason: "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+            last_known_sessions: vec![session("alpha")],
+        };
+        let (refused, attaches) = open_with_listing(unreachable, &["alpha"], "alpha").await;
+        assert!(
+            matches!(
+                &refused,
+                Err(OpenRemoteTerminalError::HostUnavailable(unavailable))
+                    if unavailable.host() == &host()
+            ),
+            "an unreachable host was not refused: {:?}",
+            refused.err()
+        );
+        assert_eq!(attaches, 0);
+
+        let (attempted, attaches) =
+            open_with_listing(RemoteHostListing::Pending, &["alpha"], "alpha").await;
+        assert!(attempted.is_ok());
+        assert_eq!(attaches, 1);
     }
 
     #[tokio::test]

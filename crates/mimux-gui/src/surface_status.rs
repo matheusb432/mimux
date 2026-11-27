@@ -5,8 +5,12 @@ use std::{cell::Cell, rc::Rc};
 
 use gtk4::prelude::*;
 use mimux_gui::{
-    tab_terminal::AttachmentState,
-    window_shell::{TabStop, status_card::StatusCardAction, tabs::NativeTabId},
+    tab_terminal::{AttachError, AttachmentState},
+    window_shell::{
+        TabStop,
+        status_card::{DesktopClock, StatusCardAction, host_unavailable_card},
+        tabs::NativeTabId,
+    },
 };
 
 use crate::{motion::Motion, sentence::capitalized, tab_actions::TabAction};
@@ -81,14 +85,22 @@ impl SurfaceStatus {
             AttachmentState::Connecting | AttachmentState::Paused => {
                 self.show("Connecting…", None, None);
             }
-            AttachmentState::Disconnected { cause, .. } => self.show(
-                "Disconnected",
-                Some(&format!(
-                    "{}. Mimux reconnects automatically.",
-                    capitalized(&cause.to_string())
-                )),
-                Some(StatusCardAction::Retry),
-            ),
+            AttachmentState::Disconnected { cause, .. } => {
+                if let AttachError::HostUnavailable(unavailable) = cause.as_ref() {
+                    let (title, detail) =
+                        host_unavailable_card(unavailable, &jiff::Zoned::now(), desktop_clock());
+                    self.show(&title, Some(&detail), Some(StatusCardAction::Retry));
+                    return;
+                }
+                self.show(
+                    "Disconnected",
+                    Some(&format!(
+                        "{}. Mimux reconnects automatically.",
+                        capitalized(&cause.to_string())
+                    )),
+                    Some(StatusCardAction::Retry),
+                );
+            }
             // A stop arrives from the shell once both workers stopped.
             AttachmentState::Attached | AttachmentState::Ended(_) => self.hide(),
         }
@@ -156,6 +168,20 @@ impl SurfaceStatus {
         } else {
             self.motion.close();
         }
+    }
+}
+
+/// The clock GNOME's interface settings choose, where they are installed, else 24 hours.
+fn desktop_clock() -> DesktopClock {
+    const SCHEMA: &str = "org.gnome.desktop.interface";
+    let installed = gtk4::gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(SCHEMA, true))
+        .is_some_and(|schema| schema.has_key("clock-format"));
+    // Creating settings for a schema that is not installed aborts the process.
+    if installed && gtk4::gio::Settings::new(SCHEMA).string("clock-format") == "12h" {
+        DesktopClock::TwelveHour
+    } else {
+        DesktopClock::TwentyFourHour
     }
 }
 

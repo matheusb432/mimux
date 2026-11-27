@@ -1,4 +1,5 @@
 use mimux_client::{MimuxClient, host_request};
+use mimux_i18n::{Locale, create_project_terminal_session_error_message};
 use mimux_models::{ProjectId, RemoteHost, SessionName};
 use mimux_wire::pb::CreateProjectTerminalSessionsRequest;
 
@@ -21,4 +22,17 @@ pub(in crate::views::terminal) async fn create_project_terminal_sessions(
         }))
         .await?;
     Ok(())
+}
+
+/// Says in `locale` why creating the sessions failed: the host that is not answering, or to try
+/// again.
+pub(in crate::views::terminal) fn creation_failure_message(
+    locale: Locale,
+    error: &RequestError,
+) -> String {
+    let detail = match error {
+        RequestError::Api { detail } => Some(detail.as_ref()),
+        _ => None,
+    };
+    create_project_terminal_session_error_message(locale, detail)
 }

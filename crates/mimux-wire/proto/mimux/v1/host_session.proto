@@ -14,3 +14,12 @@ message RemoteHostConnection {
   optional int64 last_seen_unix_millis = 1;
   optional int64 disconnected_since_unix_millis = 2;
 }
+
+// A configured host the serving box holds as not answering, which refuses attachments and session
+// creation there at once.
+message TerminalHostUnavailable {
+  string host = 1;
+  // The diagnostic of the latest failed attempt, for details rather than headlines.
+  string reason = 2;
+  RemoteHostConnection connection = 3;
+}

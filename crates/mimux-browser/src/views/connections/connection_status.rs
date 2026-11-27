@@ -1,7 +1,7 @@
 //! What the connection status says, decided from the pairing check, the boxes' reachability, and
 //! whether the app still shows saved data.
 
-use mimux_models::connections::ConnectionOrigin;
+use mimux_models::{RemoteHost, RemoteHostSessions, RemoteHostTime, connections::ConnectionOrigin};
 
 use super::version_notice::VersionMismatch;
 
@@ -54,6 +54,30 @@ pub(crate) enum ConnectionStatusTone {
     Danger,
 }
 
+/// A configured host the box the app calls holds as not answering, as the status names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnavailableHost {
+    pub(crate) host: RemoteHost,
+    pub(crate) last_reached: RemoteHostTime,
+}
+
+/// The hosts the status reports as not answering: every host the box the app calls holds as
+/// unreachable after reaching it before. Hosts it never reached are left to Connections.
+pub(crate) fn reported_unavailable_hosts(
+    remote_hosts: &[RemoteHostSessions],
+) -> Vec<UnavailableHost> {
+    remote_hosts
+        .iter()
+        .filter_map(RemoteHostSessions::unavailable)
+        .filter_map(|unavailable| {
+            Some(UnavailableHost {
+                last_reached: unavailable.last_reached()?,
+                host: unavailable.host().clone(),
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ConnectionStatus {
     Hidden,
@@ -74,6 +98,12 @@ pub(crate) enum ConnectionStatus {
     /// No box answers, which points at the phone's network or Tailscale.
     NothingAnswers,
     Unpaired,
+    /// The box the app calls answers, but `first` and `others`, hosts it reaches for their
+    /// sessions, do not; nothing else is lost.
+    HostUnavailable {
+        first: UnavailableHost,
+        others: Vec<UnavailableHost>,
+    },
     /// `computer`, the box the app calls, was built from other protobuf definitions than the
     /// app.
     DifferentVersion {
@@ -95,6 +125,9 @@ pub(crate) struct ConnectionFacts<'a> {
     pub(crate) others: OtherBoxes,
     /// The box the app left because it stopped answering, while it still does not.
     pub(crate) left: Option<&'a str>,
+    /// The hosts the box the app calls holds as not answering, as [`reported_unavailable_hosts`]
+    /// chooses them.
+    pub(crate) unavailable_hosts: &'a [UnavailableHost],
 }
 
 impl ConnectionStatus {
@@ -123,7 +156,13 @@ impl ConnectionStatus {
                     using: gateway,
                 },
                 (None, None) if facts.showing_saved_data => Self::Connecting { gateway },
-                (None, None) => Self::Hidden,
+                (None, None) => match facts.unavailable_hosts {
+                    [] => Self::Hidden,
+                    [first, others @ ..] => Self::HostUnavailable {
+                        first: first.clone(),
+                        others: others.to_vec(),
+                    },
+                },
             },
         }
     }
@@ -134,7 +173,9 @@ impl ConnectionStatus {
             Self::Connecting { .. } | Self::Reconnecting { .. } => {
                 Some(ConnectionStatusTone::Progress)
             }
-            Self::MovedFrom { .. } => Some(ConnectionStatusTone::Info),
+            Self::MovedFrom { .. } | Self::HostUnavailable { .. } => {
+                Some(ConnectionStatusTone::Info)
+            }
             Self::Unpaired | Self::DifferentVersion { .. } => Some(ConnectionStatusTone::Warning),
             Self::NothingAnswers => Some(ConnectionStatusTone::Danger),
         }
@@ -147,7 +188,10 @@ impl ConnectionStatus {
 
     /// Whether the user may put the status away until it changes, as news that asks nothing.
     pub(crate) const fn dismissible(&self) -> bool {
-        matches!(self, Self::MovedFrom { .. } | Self::DifferentVersion { .. })
+        matches!(
+            self,
+            Self::MovedFrom { .. } | Self::HostUnavailable { .. } | Self::DifferentVersion { .. }
+        )
     }
 
     /// The box whose newer client Update app downloads, while the status offers it.
@@ -167,6 +211,7 @@ impl ConnectionStatus {
             Self::MovedFrom { .. } => "moved-from",
             Self::NothingAnswers => "nothing-answers",
             Self::Unpaired => "unpaired",
+            Self::HostUnavailable { .. } => "host-unavailable",
             Self::DifferentVersion { .. } => "different-version",
         }
     }
@@ -232,7 +277,107 @@ mod tests {
             gateway: "tower",
             others,
             left: None,
+            unavailable_hosts: &[],
         }
+    }
+
+    fn unavailable(host: &str) -> UnavailableHost {
+        UnavailableHost {
+            host: RemoteHost::try_new(host.to_owned()).unwrap(),
+            last_reached: RemoteHostTime::from_unix_millis(1_000),
+        }
+    }
+
+    #[test]
+    fn only_hosts_reached_before_are_reported_as_not_answering() {
+        let mut reached = mimux_models::RemoteHostConnection::default();
+        reached.observe_success(RemoteHostTime::from_unix_millis(1_000));
+        reached.observe_failure(RemoteHostTime::from_unix_millis(2_000));
+        let host = |name: &str, listing, connection| RemoteHostSessions {
+            host: mimux_models::RemoteHost::try_new(name.to_owned()).unwrap(),
+            listing,
+            connection,
+        };
+        let unreachable = || mimux_models::RemoteHostListing::Unreachable {
+            reason: "ssh: connect to host port 22: Connection timed out".to_owned(),
+            last_known_sessions: Vec::new(),
+        };
+        assert_eq!(
+            reported_unavailable_hosts(&[
+                host("notebook", unreachable(), reached),
+                host(
+                    "never-reached",
+                    unreachable(),
+                    mimux_models::RemoteHostConnection::default()
+                ),
+                host(
+                    "answering",
+                    mimux_models::RemoteHostListing::Running(Vec::new()),
+                    reached
+                ),
+                host(
+                    "unlisted",
+                    mimux_models::RemoteHostListing::Pending,
+                    reached
+                ),
+            ]),
+            [unavailable("notebook")]
+        );
+    }
+
+    #[test]
+    fn a_host_not_answering_is_dismissible_news_that_other_states_outrank() {
+        let hosts = [unavailable("notebook"), unavailable("build")];
+        let paired = ConnectionFacts {
+            gateway: "desk",
+            unavailable_hosts: &hosts,
+            ..facts(AuthenticationState::Paired, OtherBoxes::Unchecked)
+        };
+        let status = ConnectionStatus::classify(paired);
+        assert_eq!(
+            status,
+            ConnectionStatus::HostUnavailable {
+                first: unavailable("notebook"),
+                others: vec![unavailable("build")],
+            }
+        );
+        assert_eq!(status.as_str(), "host-unavailable");
+        assert_eq!(status.tone(), Some(ConnectionStatusTone::Info));
+        assert!(status.dismissible() && !status.offers_retry());
+
+        assert_eq!(
+            ConnectionStatus::classify(ConnectionFacts {
+                left: Some("laptop"),
+                ..paired
+            })
+            .as_str(),
+            "moved-from"
+        );
+        assert_eq!(
+            ConnectionStatus::classify(ConnectionFacts {
+                authentication: AuthenticationState::Checking,
+                ..paired
+            })
+            .as_str(),
+            "connecting"
+        );
+        let mismatch = VersionMismatch::detect(
+            "old",
+            Some("new"),
+            None,
+            None,
+            mimux_models::connections::ConnectionOrigin::parse("https://desk.example.ts.net")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ConnectionStatus::classify(ConnectionFacts {
+                version_mismatch: Some(&mismatch),
+                ..paired
+            })
+            .as_str(),
+            "different-version"
+        );
     }
 
     #[test]

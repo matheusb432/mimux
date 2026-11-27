@@ -1,5 +1,6 @@
 use mimux_models::{
-    ProjectId, RemoteHost, project::session_selection::ProjectTerminalSessionSelection,
+    ProjectId, RemoteHost, RemoteHostSessions,
+    project::session_selection::ProjectTerminalSessionSelection,
 };
 
 use super::create_project_terminal_sessions::{
@@ -18,6 +19,24 @@ pub struct CreateRemoteProjectTerminalSessions {
     pub session_names: ProjectTerminalSessionSelection,
 }
 
+/// Refuses, before any connection, creating sessions on a host that is not configured or that the
+/// latest listing holds as unreachable.
+pub fn admit(
+    host: &RemoteHost,
+    remote_hosts: &[RemoteHostSessions],
+) -> Result<(), CreateProjectTerminalSessionsError> {
+    let state = remote_hosts
+        .iter()
+        .find(|state| &state.host == host)
+        .ok_or_else(|| CreateProjectTerminalSessionsError::UnknownHost(host.clone()))?;
+    match state.unavailable() {
+        Some(unavailable) => Err(CreateProjectTerminalSessionsError::HostUnavailable(
+            unavailable,
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Creates the selected sessions of one active project on a configured host, in session index
 /// order, through the host's own Mimux, which resolves the project's directory there.
 ///
@@ -27,14 +46,10 @@ pub struct CreateRemoteProjectTerminalSessions {
 pub async fn execute(
     command: CreateRemoteProjectTerminalSessions,
     db: &impl AppDb,
-    configured_hosts: &[RemoteHost],
+    remote_hosts: &[RemoteHostSessions],
     client: &impl RemoteHostClient,
 ) -> Result<(), CreateProjectTerminalSessionsError> {
-    if !configured_hosts.contains(&command.host) {
-        return Err(CreateProjectTerminalSessionsError::UnknownHost(
-            command.host,
-        ));
-    }
+    admit(&command.host, remote_hosts)?;
     let projects = db.projects().list(db).await?;
     if !projects
         .iter()

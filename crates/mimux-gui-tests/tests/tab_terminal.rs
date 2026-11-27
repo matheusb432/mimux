@@ -9,7 +9,7 @@ use std::{
 };
 
 use mimux_gui::tab_terminal::{
-    AttachmentState, HiddenRemoteStream, SendInputError, TabTerminal, TabTerminalEnd,
+    AttachError, AttachmentState, HiddenRemoteStream, SendInputError, TabTerminal, TabTerminalEnd,
     TabTerminalEvent, UserInput, UserInputSender,
 };
 use mimux_models::{HostSession, RemoteHost, SessionName};
@@ -331,16 +331,21 @@ async fn a_remote_tab_survives_lost_connections_and_ends_when_detached() {
     let offline = executables.path().join("remote-offline");
     std::fs::write(&offline, "").unwrap();
     tab.send_input(input("drop\n")).unwrap();
+    // The relay the host does not answer names it, and the tab waits for it instead of ending.
     wait_for_attachment(&tab, |state| {
-        matches!(state, AttachmentState::Disconnected { .. })
+        matches!(
+            state,
+            AttachmentState::Disconnected { cause, .. }
+                if matches!(
+                    cause.as_ref(),
+                    AttachError::HostUnavailable(unavailable)
+                        if unavailable.host().as_ref() == "notebook"
+                )
+        )
     })
     .await;
     let attempts = executables.path().join("remote-failed-connections");
-    wait_for_file(&attempts, "failed\nfailed").await;
-    wait_for_attachment(&tab, |state| {
-        matches!(state, AttachmentState::Disconnected { .. })
-    })
-    .await;
+    wait_for_file(&attempts, "failed").await;
     assert!(screen(&tab).contains("ECHO first"), "{}", screen(&tab));
     assert!(
         !screen(&tab).contains("ssh: host unreachable"),

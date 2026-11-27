@@ -102,8 +102,8 @@ pub use system_settings::{
 pub use terminal::{
     GatewayMachine, HostSession, MachineName, RemoteHost, RemoteHostConnection,
     RemoteHostConnectionError, RemoteHostError, RemoteHostListing, RemoteHostSessions,
-    RemoteHostTime, ScratchSessionBase, ScratchSessionBaseError, SessionName, SessionNameError,
-    terminal_control_byte,
+    RemoteHostTime, RemoteHostUnavailable, ScratchSessionBase, ScratchSessionBaseError,
+    SessionName, SessionNameError, terminal_control_byte,
 };
 pub use terminal_action::{
     TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionCatalog,

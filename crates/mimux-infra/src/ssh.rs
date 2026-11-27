@@ -27,7 +27,10 @@ mod workspace;
 pub use activity_watch::SshActivityWatch;
 pub use agents::{AgentWatchSync, SshAgentsObserver};
 pub use host_activity::SshHostActivity;
-pub use terminal_relay::{SshTerminalRelay, SshTerminalRelayInput, SshTerminalRelayOutput};
+pub use terminal_relay::{
+    SshTerminalRelay, SshTerminalRelayEnd, SshTerminalRelayEndKind, SshTerminalRelayInput,
+    SshTerminalRelayOutput,
+};
 pub use workspace::{SshWorkspaceObserver, WorkspaceWatchEnd};
 
 /// Bounds connection setup, so an unreachable host fails fast instead of waiting for TCP.

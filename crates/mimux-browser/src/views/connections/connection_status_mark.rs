@@ -3,7 +3,7 @@
 
 use leptos::prelude::*;
 use leptos_i18n::{Locale as _, t_string, td_string};
-use mimux_i18n::{Locale, use_i18n};
+use mimux_i18n::{DeviceTime, Locale, use_i18n};
 use mimux_models::connections::build_identity::BuildIdentity;
 use num_traits::ToPrimitive as _;
 
@@ -11,10 +11,13 @@ use super::{
     connection_status::{ConnectionStatus, ConnectionStatusTone, RetryOutcome},
     version_notice::{VersionMismatch, VersionRemedy},
 };
-use crate::shared::ui::{
-    button::{Button, ButtonVariant},
-    dialog::{DialogModal, DialogRoot},
-    status_mark::{StatusMark, StatusMarkTone},
+use crate::shared::{
+    device_time::device_time,
+    ui::{
+        button::{Button, ButtonVariant},
+        dialog::{DialogModal, DialogRoot},
+        status_mark::{StatusMark, StatusMarkTone},
+    },
 };
 
 const STATUS_MARK_TEST_ID: &str = "connection-status";
@@ -340,6 +343,7 @@ fn status_icon(status: &ConnectionStatus) -> icondata::Icon {
         | ConnectionStatus::Connecting { .. }
         | ConnectionStatus::Reconnecting { .. } => icondata::LuRefreshCw,
         ConnectionStatus::MovedFrom { .. } => icondata::LuArrowLeftRight,
+        ConnectionStatus::HostUnavailable { .. } => icondata::LuServerOff,
         ConnectionStatus::NothingAnswers => icondata::LuWifiOff,
         ConnectionStatus::Unpaired => icondata::LuLink,
         ConnectionStatus::DifferentVersion { .. } => icondata::LuTriangleAlert,
@@ -373,6 +377,17 @@ fn status_label(locale: Locale, status: &ConnectionStatus) -> String {
             td_string!(locale, connections.status_nothing_answers).to_owned()
         }
         ConnectionStatus::Unpaired => td_string!(locale, connections.status_unpaired).to_owned(),
+        ConnectionStatus::HostUnavailable { first, others } if others.is_empty() => td_string!(
+            locale,
+            connections.status_host_unavailable,
+            host = first.host.as_ref()
+        ),
+        ConnectionStatus::HostUnavailable { first, others } => td_string!(
+            locale,
+            connections.status_host_unavailable_more,
+            host = first.host.as_ref(),
+            count = others.len()
+        ),
         ConnectionStatus::DifferentVersion {
             computer, mismatch, ..
         } => match mismatch.remedy {
@@ -437,6 +452,27 @@ fn status_description(locale: Locale, status: &ConnectionStatus) -> String {
             td_string!(locale, connections.status_nothing_answers_description).to_owned()
         }
         ConnectionStatus::Unpaired => td_string!(locale, connections.pair_notice).to_owned(),
+        ConnectionStatus::HostUnavailable { first, .. } => {
+            let host = first.host.as_ref();
+            match device_time(locale)(first.last_reached) {
+                DeviceTime { date: None, time } => td_string!(
+                    locale,
+                    connections.status_host_unavailable_description,
+                    host = host,
+                    time = time.as_str()
+                ),
+                DeviceTime {
+                    date: Some(date),
+                    time,
+                } => td_string!(
+                    locale,
+                    connections.status_host_unavailable_description_earlier,
+                    host = host,
+                    date = date.as_str(),
+                    time = time.as_str()
+                ),
+            }
+        }
         ConnectionStatus::DifferentVersion { computer, mismatch } => {
             let computer = computer.as_str();
             match mismatch.remedy {

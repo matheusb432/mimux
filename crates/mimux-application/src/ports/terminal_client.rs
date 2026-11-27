@@ -255,6 +255,10 @@ pub enum TerminalClientError {
     Inspection(#[source] anyhow::Error),
     #[error("failed to open terminal target")]
     Open(#[source] anyhow::Error),
+    /// The connection to the configured host that runs the terminal failed or went unanswered; the
+    /// error's root cause says why the host did not answer, and its contexts name the attempt.
+    #[error("the terminal's host is not answering")]
+    HostUnreachable(#[source] anyhow::Error),
     #[error("failed to create terminal target")]
     Creation(#[source] anyhow::Error),
     #[error("terminal session already exists: {session_name}")]

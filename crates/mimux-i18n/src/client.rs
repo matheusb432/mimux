@@ -8,6 +8,7 @@ pub use i18n::*;
 use leptos::prelude::*;
 use leptos_i18n::Locale as _;
 use leptos_use_locales::use_locales;
+use mimux_models::{RemoteHostTime, RemoteHostUnavailable};
 use mimux_wire::{
     pb::{ErrorDetail, ErrorReason},
     terminal::TerminalRejection,
@@ -831,9 +832,74 @@ pub fn replace_terminal_keybar_error_message(locale: Locale, error: &ErrorDetail
     }
 }
 
-/// Presents a terminal stream rejection in `locale`.
+/// A moment as the reader's device shows it: its clock time, with its date unless it is today.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceTime {
+    pub date: Option<String>,
+    pub time: String,
+}
+
+/// Says in `locale` that `host` is not answering and when this box last reached it.
 #[must_use]
-pub fn terminal_rejection_message(locale: Locale, error: &TerminalRejection) -> String {
+pub fn host_unavailable_message(
+    locale: Locale,
+    host: &str,
+    last_reached: Option<&DeviceTime>,
+) -> String {
+    match last_reached {
+        None => td_string!(
+            locale,
+            terminal_errors.host_unavailable_never_reached,
+            host = host
+        ),
+        Some(DeviceTime { date: None, time }) => td_string!(
+            locale,
+            terminal_errors.host_unavailable,
+            host = host,
+            time = time.as_str()
+        ),
+        Some(DeviceTime {
+            date: Some(date),
+            time,
+        }) => td_string!(
+            locale,
+            terminal_errors.host_unavailable_earlier,
+            host = host,
+            date = date.as_str(),
+            time = time.as_str()
+        ),
+    }
+}
+
+/// Presents a failed project terminal session creation in `locale`: naming the host that is not
+/// answering, or asking to try again.
+#[must_use]
+pub fn create_project_terminal_session_error_message(
+    locale: Locale,
+    error: Option<&ErrorDetail>,
+) -> String {
+    match error
+        .filter(|error| error_reason(error) == ErrorReason::HostUnavailable)
+        .and_then(|error| error.host_unavailable.clone())
+        .and_then(|unavailable| RemoteHostUnavailable::try_from(unavailable).ok())
+    {
+        Some(unavailable) => td_string!(
+            locale,
+            terminal_errors.create_session_host_unavailable,
+            host = unavailable.host().as_ref()
+        ),
+        None => td_string!(locale, terminal_errors.create_session_failed).to_owned(),
+    }
+}
+
+/// Presents a terminal stream rejection in `locale`, with the times it names as `device_time`
+/// shows them.
+#[must_use]
+pub fn terminal_rejection_message(
+    locale: Locale,
+    error: &TerminalRejection,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
+) -> String {
     match error {
         TerminalRejection::SessionNotFound { session_name } => td_string!(
             locale,
@@ -844,6 +910,11 @@ pub fn terminal_rejection_message(locale: Locale, error: &TerminalRejection) -> 
             td_string!(locale, terminal_errors.session_inspection_failed).to_owned()
         }
         TerminalRejection::OpenFailed => td_string!(locale, terminal_errors.open_failed).to_owned(),
+        TerminalRejection::HostUnavailable(unavailable) => host_unavailable_message(
+            locale,
+            unavailable.host().as_ref(),
+            unavailable.last_reached().map(device_time).as_ref(),
+        ),
     }
 }
 
@@ -1079,13 +1150,13 @@ mod tests {
     };
 
     use super::{
-        APPLICATION_LANGUAGE_OPTIONS, ApplicationLanguageSelection, Locale,
+        APPLICATION_LANGUAGE_OPTIONS, ApplicationLanguageSelection, DeviceTime, Locale,
         add_profile_projects_error_message, create_profile_error_message,
         create_project_error_message, create_project_terminal_session_confirmation,
-        create_terminal_action_error_message, delete_profile_error_message,
-        delete_profile_project_error_message, delete_project_error_message,
-        get_command_palette_menu_graph_error_message, list_files_error_message,
-        list_profiles_error_message, list_projects_error_message,
+        create_project_terminal_session_error_message, create_terminal_action_error_message,
+        delete_profile_error_message, delete_profile_project_error_message,
+        delete_project_error_message, get_command_palette_menu_graph_error_message,
+        list_files_error_message, list_profiles_error_message, list_projects_error_message,
         move_profile_project_error_message, pause_project_error_message,
         profile_picker_project_count, read_file_error_message, rename_profile_error_message,
         replace_command_palette_menu_graph_error_message, resolve_locale,
@@ -1238,35 +1309,131 @@ mod tests {
         );
     }
 
+    fn device_time(time: mimux_models::RemoteHostTime) -> DeviceTime {
+        DeviceTime {
+            date: (time.unix_millis() < 1_000).then(|| "Nov 26".to_owned()),
+            time: "20:22".to_owned(),
+        }
+    }
+
     #[test]
     fn terminal_rejections_preserve_semantic_details_in_both_locales() {
         let missing_session = TerminalRejection::SessionNotFound {
             session_name: mimux_models::SessionName::try_new("work".to_owned()).unwrap(),
         };
+        let message = |locale, rejection: &TerminalRejection| {
+            terminal_rejection_message(locale, rejection, device_time)
+        };
 
         assert_eq!(
-            terminal_rejection_message(Locale::en, &missing_session),
+            message(Locale::en, &missing_session),
             "No multiplexer session exists with name work.",
         );
         assert_eq!(
-            terminal_rejection_message(Locale::pt_BR, &missing_session),
+            message(Locale::pt_BR, &missing_session),
             "Não existe uma sessão do multiplexador com o nome work.",
         );
         assert_eq!(
-            terminal_rejection_message(Locale::en, &TerminalRejection::SessionInspectionFailed),
+            message(Locale::en, &TerminalRejection::SessionInspectionFailed),
             "Terminal availability could not be checked.",
         );
         assert_eq!(
-            terminal_rejection_message(Locale::pt_BR, &TerminalRejection::SessionInspectionFailed,),
+            message(Locale::pt_BR, &TerminalRejection::SessionInspectionFailed),
             "Não foi possível verificar a disponibilidade do terminal.",
         );
         assert_eq!(
-            terminal_rejection_message(Locale::en, &TerminalRejection::OpenFailed),
+            message(Locale::en, &TerminalRejection::OpenFailed),
             "The terminal could not be opened.",
         );
         assert_eq!(
-            terminal_rejection_message(Locale::pt_BR, &TerminalRejection::OpenFailed),
+            message(Locale::pt_BR, &TerminalRejection::OpenFailed),
             "Não foi possível abrir o terminal.",
+        );
+    }
+
+    #[test]
+    fn an_unavailable_host_is_named_with_when_this_box_last_reached_it_in_both_locales() {
+        let unavailable = |last_seen: Option<i64>| {
+            TerminalRejection::HostUnavailable(mimux_models::RemoteHostUnavailable::new(
+                mimux_models::RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+                mimux_models::RemoteHostConnection::try_new(
+                    last_seen.map(mimux_models::RemoteHostTime::from_unix_millis),
+                    None,
+                )
+                .unwrap(),
+            ))
+        };
+        for (locale, last_seen, expected) in [
+            (
+                Locale::en,
+                Some(5_000),
+                "notebook isn't answering. Last reached at 20:22.",
+            ),
+            (
+                Locale::pt_BR,
+                Some(5_000),
+                "notebook não está respondendo. Último contato às 20:22.",
+            ),
+            (
+                Locale::en,
+                Some(500),
+                "notebook isn't answering. Last reached Nov 26 at 20:22.",
+            ),
+            (
+                Locale::pt_BR,
+                Some(500),
+                "notebook não está respondendo. Último contato em Nov 26 às 20:22.",
+            ),
+            (Locale::en, None, "notebook isn't answering."),
+            (Locale::pt_BR, None, "notebook não está respondendo."),
+        ] {
+            assert_eq!(
+                terminal_rejection_message(locale, &unavailable(last_seen), device_time),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_creation_refused_on_an_unavailable_host_names_it_and_other_failures_ask_to_retry() {
+        let refused = ErrorDetail {
+            host_unavailable: Some(mimux_wire::pb::TerminalHostUnavailable {
+                host: "notebook".to_owned(),
+                ..Default::default()
+            }),
+            ..detail(ErrorReason::HostUnavailable)
+        };
+        assert_eq!(
+            create_project_terminal_session_error_message(Locale::en, Some(&refused)),
+            "notebook isn't answering, so the session wasn't created."
+        );
+        assert_eq!(
+            create_project_terminal_session_error_message(Locale::pt_BR, Some(&refused)),
+            "notebook não está respondendo, então a sessão não foi criada."
+        );
+        assert_eq!(
+            create_project_terminal_session_error_message(
+                Locale::en,
+                Some(&detail(ErrorReason::TerminalUnavailable))
+            ),
+            "The terminal session could not be created. Try again."
+        );
+        let invalid_host = ErrorDetail {
+            host_unavailable: Some(mimux_wire::pb::TerminalHostUnavailable {
+                host: "-oProxyCommand=x".to_owned(),
+                ..Default::default()
+            }),
+            ..detail(ErrorReason::HostUnavailable)
+        };
+        assert_eq!(
+            create_project_terminal_session_error_message(Locale::en, Some(&invalid_host)),
+            "The terminal session could not be created. Try again.",
+            "a host that does not decode is not named"
+        );
+        assert_eq!(
+            create_project_terminal_session_error_message(Locale::pt_BR, None),
+            "Não foi possível criar a sessão do terminal. Tente novamente."
         );
     }
 
