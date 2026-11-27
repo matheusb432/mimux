@@ -24,39 +24,44 @@ struct Agent<'a> {
     pane: String,
 }
 
+/// Starts `session` with a command in the foreground of its pane, as Claude Code keeps one, and
+/// returns its pane.
+fn start_session(fixture: &Fixture, tmux: &TmuxServer, session: &str) -> TestResult<String> {
+    let started = fixture.mimux(
+        tmux.server.port,
+        &[
+            "terminal",
+            "run",
+            "--scratch",
+            session,
+            "--json",
+            "--",
+            "exec",
+            "sleep",
+            "600",
+        ],
+    )?;
+    let started: Value = serde_json::from_slice(&started.stdout)?;
+    assert_eq!(started["session_name"], session, "{started}");
+    Ok(started["pane_id"]
+        .as_str()
+        .ok_or("terminal run named no pane")?
+        .to_owned())
+}
+
 impl<'a> Agent<'a> {
-    /// Starts `session` with a command in the foreground of its pane, as Claude Code keeps one,
-    /// and reports the conversation's start and first prompt there.
+    /// Starts `session` and reports the conversation's start and first prompt in its pane.
     fn start(
         fixture: &'a Fixture,
         tmux: &'a TmuxServer,
         session: &str,
         conversation: &'static str,
     ) -> TestResult<Self> {
-        let started = fixture.mimux(
-            tmux.server.port,
-            &[
-                "terminal",
-                "run",
-                "--scratch",
-                session,
-                "--json",
-                "--",
-                "exec",
-                "sleep",
-                "600",
-            ],
-        )?;
-        let started: Value = serde_json::from_slice(&started.stdout)?;
-        assert_eq!(started["session_name"], session, "{started}");
         let agent = Self {
             fixture,
             tmux,
             conversation,
-            pane: started["pane_id"]
-                .as_str()
-                .ok_or("terminal run named no pane")?
-                .to_owned(),
+            pane: start_session(fixture, tmux, session)?,
         };
         agent.report("SessionStart")?;
         agent.report("UserPromptSubmit")?;
@@ -229,6 +234,34 @@ fn seen_agents_keep_the_wait_until_another_settles_or_they_change() -> TestResul
     )?;
     assert_eq!(work_again["outcome"], "settled");
     assert_ne!(token(session_agent(&work_again, "work")?)?, work_done);
+    Ok(())
+}
+
+#[test]
+fn a_wait_ends_when_a_watched_session_goes_away_before_its_agent_starts() -> TestResult {
+    let fixture = Fixture::new()?;
+    let Some(tmux) = fixture.start_tmux_server()? else {
+        return Ok(());
+    };
+    start_session(&fixture, &tmux, "work")?;
+    start_session(&fixture, &tmux, "other")?;
+
+    let gone = report(
+        &wait_through(&fixture, &tmux, &["--session", "work", "other"], || {
+            let deleted = fixture.mimux(tmux.server.port, &["terminal", "delete", "work"])?;
+            assert!(deleted.status.success(), "{deleted:?}");
+            Ok(())
+        })?,
+        0,
+    )?;
+    assert_eq!(gone["outcome"], "ended");
+    assert_eq!(
+        gone["sessions"],
+        json!([
+            {"session": "work", "running": false, "agents": []},
+            {"session": "other", "running": true, "agents": []},
+        ])
+    );
     Ok(())
 }
 

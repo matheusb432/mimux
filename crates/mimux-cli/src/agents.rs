@@ -96,14 +96,17 @@ enum AgentsCommand {
     /// the server keeps of every account home.
     Transcripts(transcripts::Arguments),
     /// Wait until an agent in one of the named sessions on this machine waits on you, is done,
-    /// failed, or went silent, or its thread ends, then print the sessions' agents as JSON.
+    /// failed, or went silent, or its thread ends, or one of the sessions goes away, then print
+    /// the sessions' agents as JSON.
     ///
     /// Returns at once when one already waits, is done, failed, or silent, unless `--seen` names
-    /// it at its current revision and state. Each agent's `token` is what `--seen` takes.
+    /// it at its current revision and state. Each agent's `token` is what `--seen` takes. A
+    /// session that went away has `running` false and its agents `ended`.
     ///
-    /// Exits 0 when an agent settles or a thread the wait saw ends, 3 when the timeout passes
-    /// first, 5 when the server cannot be reached or ends the agent stream, as a server restart
-    /// does, and 6 when this machine runs no session of one of the names.
+    /// Exits 0 when an agent settles, a thread the wait saw ends, or a session goes away, 3 when
+    /// the timeout passes first, 5 when the server cannot be reached or ends the agent stream, as
+    /// a server restart does, and 6 when this machine runs no session of one of the names as the
+    /// wait starts.
     Wait(wait::WaitArguments),
     /// Tell whether no agent of this machine has been active for the given minutes, and print
     /// how many work and when the last was active as JSON.

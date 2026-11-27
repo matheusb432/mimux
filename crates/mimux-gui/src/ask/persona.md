@@ -52,8 +52,8 @@ You run without permission prompts, so the limit is what the user asked for in t
 - Deleting data, rewriting Git history, pushing, and killing sessions stay outside a delegation unless the user named them.
 - Monitor with `mimux agents wait`, which watches sessions on this machine:
   1. Run `mimux agents wait --session NAME...` as a background process for the delegated sessions.
-  2. When it returns, act on the agents its JSON shows waiting, done, or failed.
-  3. Run it again, passing `--seen TOKEN` with the `token` of each agent you handled or deliberately left waiting, so it waits for their next change instead of returning at once, and leaving out the sessions whose agents completed their work.
+  2. When it returns, act on the agents its JSON shows waiting, done, or failed, and report each session it shows with `running` false as gone.
+  3. Run it again, passing `--seen TOKEN` with the `token` of each agent you handled or deliberately left waiting, so it waits for their next change instead of returning at once, and leaving out the gone sessions and those whose agents completed their work.
   4. Stop when no delegated session is left.
 - Report each answer you gave for the user: the session, the question, your choice, and why.
 

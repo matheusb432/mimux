@@ -1,10 +1,11 @@
 //! `mimux agents wait`: follows this machine's agents until one in the named sessions waits on its
-//! owner, is done, or failed, or its thread ends, then prints the named sessions' agents.
+//! owner, is done, or failed, or its thread ends, or a named session goes away, then prints the
+//! named sessions' agents.
 
 use std::{fmt, str::FromStr, time::Duration};
 
 use clap::Args;
-use mimux_client::request;
+use mimux_client::{MimuxClient, request, streaming::StreamConnection};
 use mimux_models::{
     SessionName,
     agents::{
@@ -15,7 +16,7 @@ use mimux_models::{
 };
 use mimux_wire::{agents::follow_agents, pb};
 use serde::Serialize;
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 
 use super::threads::harness_name;
 use crate::{
@@ -27,6 +28,9 @@ use crate::{
 const SCHEMA_VERSION: u8 = 1;
 const WAIT_SECONDS_DEFAULT: &str = "3600";
 const WAIT_SECONDS_MAX: u64 = 24 * 60 * 60;
+/// How often the wait lists this machine's sessions, since the agents stream does not tell when a
+/// session without agents goes away.
+const SESSIONS_LIST_INTERVAL: Duration = Duration::from_secs(2);
 /// Separates a [`WaitToken`]'s conversation, activity revision, and state.
 const TOKEN_SEPARATOR: char = ':';
 
@@ -74,8 +78,8 @@ pub(super) async fn wait(
     let outcome = match tokio::time::timeout_at(deadline, connect(port, &watch.sessions)).await {
         Err(_) => WaitOutcome::TimedOut,
         Ok(connection) => {
-            let connection = connection?;
-            let outcome = follow(&connection, &mut watch, deadline).await;
+            let (client, connection) = connection?;
+            let outcome = follow(&client, &connection, &mut watch, deadline).await;
             connection.close().await;
             outcome?
         }
@@ -87,19 +91,14 @@ pub(super) async fn wait(
     Outcome::json(code, &watch.report(outcome))
 }
 
-/// Opens the stream connection, after checking that this machine runs each of `sessions`.
+/// Opens the client and its stream connection, after checking that this machine runs each of
+/// `sessions`.
 async fn connect(
     port: ConfiguredServerPort,
     sessions: &[SessionName],
-) -> Result<mimux_client::streaming::StreamConnection, Error> {
+) -> Result<(MimuxClient, StreamConnection), Error> {
     let client = rpc::connect(port).await?;
-    let running = client
-        .terminal_sessions()
-        .list_terminal_sessions(request(pb::ListTerminalSessionsRequest {}))
-        .await
-        .map_err(|status| rpc::error(&status))?
-        .into_inner()
-        .session_names;
+    let running = running_sessions(&client).await?;
     let missing: Vec<String> = sessions
         .iter()
         .map(ToString::to_string)
@@ -111,12 +110,25 @@ async fn connect(
             missing.join(", ")
         )));
     }
-    rpc::open_stream_connection(&client, port).await
+    let connection = rpc::open_stream_connection(&client, port).await?;
+    Ok((client, connection))
 }
 
-/// Follows the agents stream until `watch` settles or `deadline` passes.
+async fn running_sessions(client: &MimuxClient) -> Result<Vec<String>, Error> {
+    Ok(client
+        .terminal_sessions()
+        .list_terminal_sessions(request(pb::ListTerminalSessionsRequest {}))
+        .await
+        .map_err(|status| rpc::error(&status))?
+        .into_inner()
+        .session_names)
+}
+
+/// Follows the agents stream, listing this machine's sessions every
+/// [`SESSIONS_LIST_INTERVAL`], until `watch` settles or `deadline` passes.
 async fn follow(
-    connection: &mimux_client::streaming::StreamConnection,
+    client: &MimuxClient,
+    connection: &StreamConnection,
     watch: &mut SessionWatch,
     deadline: Instant,
 ) -> Result<WaitOutcome, Error> {
@@ -134,11 +146,31 @@ async fn follow(
     };
     let mut stream = opened.map_err(|error| rpc::stream_error(&error))?;
     let mut snapshot: Option<AgentsSnapshot> = None;
+    let mut sessions_list = tokio::time::interval_at(
+        Instant::now() + SESSIONS_LIST_INTERVAL,
+        SESSIONS_LIST_INTERVAL,
+    );
+    sessions_list.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        let message =
-            tokio::time::timeout_at(deadline, stream.message::<pb::WatchAgentsResponse>()).await;
-        let Ok(message) = message else {
+        let event = tokio::time::timeout_at(deadline, async {
+            tokio::select! {
+                message = stream.message::<pb::WatchAgentsResponse>() => Some(message),
+                _ = sessions_list.tick() => None,
+            }
+        })
+        .await;
+        let Ok(event) = event else {
             return Ok(WaitOutcome::TimedOut);
+        };
+        let Some(message) = event else {
+            let running = tokio::time::timeout_at(deadline, running_sessions(client)).await;
+            let Ok(running) = running else {
+                return Ok(WaitOutcome::TimedOut);
+            };
+            if let Some(outcome) = watch.observe_sessions(&running?) {
+                return Ok(outcome);
+            }
+            continue;
         };
         let response = message
             .map_err(|error| rpc::stream_error(&error))?
@@ -157,7 +189,7 @@ async fn follow(
 enum WaitOutcome {
     /// An agent of the named sessions waits on its owner, is done, failed, or went silent.
     Settled,
-    /// The thread of an agent seen in the named sessions ended.
+    /// The thread of an agent seen in the named sessions ended, or a named session went away.
     Ended,
     TimedOut,
 }
@@ -286,10 +318,11 @@ impl FromStr for WaitToken {
     }
 }
 
-/// The named sessions' agents as last seen, with those whose thread ended since, and the tokens
-/// of agents the caller already handled.
+/// The named sessions' agents as last seen, with those whose thread ended since, the sessions that
+/// went away, and the tokens of agents the caller already handled.
 struct SessionWatch {
     sessions: Vec<SessionName>,
+    sessions_gone: Vec<SessionName>,
     seen: Vec<WaitToken>,
     agents: Vec<WatchedAgent>,
 }
@@ -315,6 +348,7 @@ impl SessionWatch {
         }
         Self {
             sessions: unique,
+            sessions_gone: Vec::new(),
             seen,
             agents: Vec::new(),
         }
@@ -360,6 +394,26 @@ impl SessionWatch {
         }
     }
 
+    /// Takes the names of the sessions this machine runs, and ends the wait when a named one is
+    /// gone, with its agents' threads ended.
+    fn observe_sessions(&mut self, running: &[String]) -> Option<WaitOutcome> {
+        self.sessions_gone = self
+            .sessions
+            .iter()
+            .filter(|session| !running.contains(&session.to_string()))
+            .cloned()
+            .collect();
+        if self.sessions_gone.is_empty() {
+            return None;
+        }
+        for agent in &mut self.agents {
+            if self.sessions_gone.contains(&agent.status.session) {
+                agent.state = WaitState::Ended;
+            }
+        }
+        Some(WaitOutcome::Ended)
+    }
+
     fn report(&self, outcome: WaitOutcome) -> WaitReport {
         WaitReport {
             schema_version: SCHEMA_VERSION,
@@ -369,6 +423,7 @@ impl SessionWatch {
                 .iter()
                 .map(|session| SessionRecord {
                     session: session.to_string(),
+                    running: !self.sessions_gone.contains(session),
                     agents: self
                         .agents
                         .iter()
@@ -391,6 +446,8 @@ struct WaitReport {
 #[derive(Serialize)]
 struct SessionRecord {
     session: String,
+    /// False once the session went away during the wait.
+    running: bool,
     agents: Vec<AgentRecord>,
 }
 
@@ -534,6 +591,41 @@ mod tests {
         assert_eq!(
             watch(&["c-1:2:delegating"]).observe(&statuses(vec![done("c-1", 2, 0)])),
             Some(WaitOutcome::Settled)
+        );
+    }
+
+    #[test]
+    fn a_named_session_going_away_ends_the_wait_with_its_agents_ended() {
+        let mut watch = SessionWatch::new(
+            vec![
+                SessionName::try_new("work".to_owned()).unwrap(),
+                SessionName::try_new("other".to_owned()).unwrap(),
+            ],
+            Vec::new(),
+        );
+        watch.observe(&statuses(vec![agent(
+            "c-1",
+            "work",
+            AgentActivity::Working,
+        )]));
+        let running = ["work".to_owned(), "other".to_owned(), "more".to_owned()];
+        assert_eq!(watch.observe_sessions(&running), None);
+        assert_eq!(
+            watch.observe_sessions(&running[1..]),
+            Some(WaitOutcome::Ended)
+        );
+        let report = watch.report(WaitOutcome::Ended);
+        let sessions: Vec<_> = report
+            .sessions
+            .iter()
+            .map(|record| {
+                let states: Vec<_> = record.agents.iter().map(|agent| agent.state).collect();
+                (record.session.as_str(), record.running, states)
+            })
+            .collect();
+        assert_eq!(
+            sessions,
+            [("work", false, vec!["ended"]), ("other", true, vec![])]
         );
     }
 
