@@ -1,0 +1,41 @@
+# Migrations committed before Sqruff adoption stay byte-identical: their ledgers hold their checksums.
+crates/mimux-migrator/migrations/0001_initial_schema.sql
+crates/mimux-migrator/migrations/0002_profile_terminal_layout.sql
+crates/mimux-migrator/migrations/0003_remove_add_session_action.sql
+crates/mimux-migrator/migrations/0004_zellij_terminal_shell_lifecycle.sql
+crates/mimux-migrator/migrations/0005_pause_project.sql
+crates/mimux-migrator/migrations/0006_windows_project_paths.sql
+crates/mimux-migrator/migrations/0007_project_terminal_tabs.sql
+crates/mimux-migrator/migrations/0008_project_quick_read.sql
+crates/mimux-migrator/migrations/0009_terminal_tab_title_mode.sql
+crates/mimux-migrator/migrations/0010_workspace_navigation_controls.sql
+crates/mimux-migrator/migrations/0011_unify_session_navigation.sql
+crates/mimux-migrator/migrations/0012_remote_terminal_tabs.sql
+crates/mimux-migrator/migrations/0013_terminal_named_key_modifiers.sql
+crates/mimux-migrator/migrations/0014_agent_threads.sql
+crates/mimux-migrator/migrations/0015_project_terminal_tab_order.sql
+crates/mimux-migrator/migrations/0016_local_machine.sql
+crates/mimux-migrator/migrations/0017_workspace_replication.sql
+crates/mimux-migrator/migrations/0018_drop_zellij_terminal_shell_lifecycle.sql
+crates/mimux-migrator/migrations/0019_herdr_core_terminal_shell_lifecycle.sql
+crates/mimux-migrator/migrations/0020_replica_module.sql
+crates/mimux-migrator/migrations/0021_project_catalogue.sql
+crates/mimux-migrator/migrations/0022_toggle_tasks_action.sql
+crates/mimux-migrator/migrations/0023_terminal_tool_actions.sql
+crates/mimux-migrator/migrations/0024_terminal_tool_layouts.sql
+crates/mimux-migrator/migrations/0025_terminal_tool_launchers.sql
+crates/mimux-migrator/migrations/0026_drop_project_tool_tabs.sql
+crates/mimux-migrator/migrations/0027_project_build_delivery.sql
+crates/mimux-migrator/migrations_git/0001_git_schema.sql
+crates/mimux-migrator/migrations_git/0002_core_project_catalogue.sql
+crates/mimux-migrator/migrations_tasks/0001_tasks_schema.sql
+crates/mimux-migrator/migrations_tasks/0002_tasks_project_settings.sql
+
+# Schema snapshots `just infra schema` writes from SQLite's stored schema; `just check` compares them byte for byte.
+crates/gtl-infra/schema.sql
+crates/mimux-infra/schema.sql
+crates/pwf-infra/schema.sql
+
+# Legacy-import test fixtures: the gtl and pwf-server databases those imports read, as those versions wrote them.
+crates/gtl-infra/src/app_state/legacy_import/legacy_schema.sql
+crates/mimux-server/tests/fixtures/pwf-legacy.sql

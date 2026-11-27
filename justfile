@@ -38,13 +38,38 @@ _wasm-build-directory:
         ln -sfn "$build_directory/wasm" "$target/build"
     fi
 
-# Apply all repository formatters to workspace members, the GNOME Shell extension, and the service worker's tests, leaving vendored path dependencies as upstream wrote them.
+# Apply all repository formatters to workspace members, the GNOME Shell extension, the service worker's tests, and SQL, leaving vendored path dependencies as upstream wrote them.
 [group('quality')]
 fmt *args:
     buf format -w
     cargo fmt
     leptosfmt --quiet crates/mimux-browser/src
     bun fmt gnome-shell crates/mimux-browser/pwa/tests >/dev/null
+    just _sql-fix
+
+# Format SQL with Sqruff: a migration only while it is new or changed against HEAD, since a committed one may already be
+# applied under its checksum, and other SQL always.
+_sql-fix:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    migrations='crates/mimux-migrator/migrations*/*.sql'
+    files=()
+    while IFS= read -r -d '' file; do [[ -f $file ]] && files+=("$file"); done < <(
+      git ls-files -z --cached --others --exclude-standard -- '*.sql' ":(exclude)$migrations" ':(exclude)vendor'
+      git ls-files -z --others --exclude-standard -- "$migrations"
+      git diff -z --name-only HEAD -- "$migrations"
+    )
+    if ((${#files[@]})); then sqruff fix "${files[@]}"; fi
+
+# Lint every tracked or new SQL file outside vendored code with Sqruff; `.sqruffignore` names the files it leaves alone.
+_sql-lint:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    files=()
+    while IFS= read -r -d '' file; do [[ -f $file ]] && files+=("$file"); done < <(
+      git ls-files -z --cached --others --exclude-standard -- '*.sql' ':(exclude)vendor'
+    )
+    if ((${#files[@]})); then sqruff lint --parsing-errors "${files[@]}"; fi
 
 # Check workspace members' formatting without modifying files.
 [group('quality')]
@@ -54,10 +79,11 @@ fmt-check *args:
     leptosfmt --quiet --check crates/mimux-browser/src
     bun fmt --check gnome-shell crates/mimux-browser/pwa/tests
 
-# Run Clippy across the workspace and the browser's wasm32 build with warnings denied.
+# Lint protobuf and SQL, then run Clippy across the workspace and the browser's wasm32 build with warnings denied.
 [group('quality')]
 lint *args: _check-setup
     buf lint
+    just _sql-lint
     just _clippy
 
 # Clippy's arguments are part of Cargo's fingerprint, so `setup` warms `lint` by running this same recipe.

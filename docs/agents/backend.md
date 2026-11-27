@@ -104,6 +104,8 @@ A recording stops taking samples short of the file size bound and ends as interr
 
 Each module keeps its own migration catalog and ledger table in the one database: core's [catalog](../../crates/mimux-migrator/migrations) records in `_sqlx_migrations`, the git module's [catalog](../../crates/mimux-migrator/migrations_git) in `_sqlx_migrations_git`, and the tasks module's [catalog](../../crates/mimux-migrator/migrations_tasks) in `_sqlx_migrations_tasks`; [the migrator](../../crates/mimux-migrator/src/lib.rs) applies them in that order.
 Each catalog owns its gapless version sequence and schema changes, and a module's tables carry its prefix, such as `git_` or `tasks_`.
+`just check` lints SQL with Sqruff under [its SQLite configuration](../../.sqruff), and `just fmt` formats it, reformatting a migration only while it is new or changed against HEAD so that committed migrations keep their checksums.
+[`.sqruffignore`](../../.sqruffignore) leaves byte-identical the migrations from before Sqruff, the schema snapshots `just infra schema` generates, and the legacy-import fixtures.
 [Infrastructure instructions](../../crates/mimux-infra/AGENTS.md) own schema refresh and online query-check commands.
 
 SQLx checks queries online against the disposable database prepared by [database setup](../../xtask/src/verbs/database.rs).
