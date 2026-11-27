@@ -88,7 +88,7 @@ Connection commands invoke the validated sibling `mimux-server connections` comm
 `connect` skips setup and lifecycle calls when the server is healthy.
 
 For data handoff, the server owns the consistent database snapshot and manifest; the CLI adds portable TOML and sequences the service without opening the database.
-Exclude host credentials, machine/device identity, the active profile, LAN access, the workspace store with its records, peers, and parked records, `remote.name`, `remote.hosts`, `remote.upstream`, `apps`, and saved tabs on other hosts from snapshots and retain the target's values on import.
+Exclude host credentials, machine/device identity, the active profile, LAN access, the workspace store with its records, peers, and parked records, `server.port`, `remote.name`, `remote.hosts`, `remote.upstream`, `apps`, and saved tabs on other hosts from snapshots and retain the target's values on import.
 Import refuses a target with joined peers unless `--force` is passed, keeps the target's shared IDs for the imported records that match its own, and marks its replica store to restamp, so the imported workspace replaces the one its joined peers hold, as [Backend](backend.md#replication) describes.
 [The snapshot](../../crates/mimux-infra/src/snapshot.rs) carries the source's own tabs with no host, which the target's server [names](terminal/tabs.md#tab-intent-and-navigation) when it starts.
 Import gives the snapshot's profiles the target's ids for its profiles of the same shared ID, then of the same name, and the rest ids none of the target's hold, so the ids the target keeps, its active profile and mimux-gui's remembered profiles included, name the same profile or none.
@@ -96,6 +96,7 @@ The window state mimux-gui keeps under `gui/<port>/`, the Ask window's conversat
 Snapshots keep agent threads but not the agent store's identity or its peers' cursors, so an imported database starts another incarnation.
 Stage and forward-migrate imports before stopping the service; reject newer or diverging histories before mutation.
 Use the ordinary stop/start paths for the swap and restart only when previously active.
+After stopping the service, import refuses with a conflict, before the swap, while any process listens on the configured port or, on Linux, holds the database or its journal open, so a server started outside the service keeps its database; [`require_released`](../../crates/mimux-cli/src/server.rs) owns the check.
 
 ## Tailscale constraints
 

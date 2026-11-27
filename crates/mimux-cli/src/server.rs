@@ -1,4 +1,4 @@
-use std::{collections::HashSet, net::IpAddr};
+use std::{collections::HashSet, net::IpAddr, path::Path};
 
 use mimux_models::connections::ConfiguredServerPort;
 use serde::Serialize;
@@ -41,6 +41,51 @@ pub fn status(port: ConfiguredServerPort, json: bool) -> Result<Outcome, Error> 
         );
     }
     Ok(Outcome::stdout(code, state.human_message()))
+}
+
+/// Refuses with a conflict while any process listens on `port` or, where the platform lists open
+/// files, holds the database at `database` or its journal open, so a database swap cannot pull
+/// the file out from under a server running outside the service.
+pub fn require_released(port: ConfiguredServerPort, database: &Path) -> Result<(), Error> {
+    let snapshot = platform::inspect(port)?;
+    let database_holders = platform::database_holders(database)?;
+    release_conflict(port, &snapshot, &database_holders, database).map_or(Ok(()), |reason| {
+        Err(Error::Conflict(format!(
+            "refusing to import Mimux data while {reason}; stop that process and run the import \
+             again. The current database is unchanged"
+        )))
+    })
+}
+
+fn release_conflict(
+    port: ConfiguredServerPort,
+    snapshot: &ServerSnapshot,
+    database_holders: &[i32],
+    database: &Path,
+) -> Option<String> {
+    let mut reasons = Vec::new();
+    if !snapshot.listeners.is_empty() {
+        let owners = if snapshot.owners.is_empty() {
+            "a process this user cannot inspect".to_owned()
+        } else {
+            process_list(snapshot.owners.iter().map(|owner| owner.pid))
+        };
+        reasons.push(format!("port {} is still in use by {owners}", port.get()));
+    }
+    if !database_holders.is_empty() {
+        reasons.push(format!(
+            "the database at `{}` is still open in {}",
+            database.display(),
+            process_list(database_holders.iter().copied())
+        ));
+    }
+    (!reasons.is_empty()).then(|| reasons.join(" and "))
+}
+
+fn process_list(pids: impl Iterator<Item = i32>) -> String {
+    pids.map(|pid| format!("pid {pid}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn evaluate(port: ConfiguredServerPort, snapshot: &ServerSnapshot) -> ServerState {

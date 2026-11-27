@@ -76,7 +76,7 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
         Command::Forward(arguments) => {
             crate::forward::run(resolved_port(cli.port)?, arguments).await
         }
-        Command::Data(arguments) => crate::data::dispatch(arguments.command),
+        Command::Data(arguments) => crate::data::dispatch(cli.port, arguments.command),
         Command::Setup => {
             let mut configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;
@@ -109,7 +109,9 @@ fn tailscale(
     }
 }
 
-fn resolved_port(flag: Option<ConfiguredServerPort>) -> Result<ConfiguredServerPort, Error> {
+pub(crate) fn resolved_port(
+    flag: Option<ConfiguredServerPort>,
+) -> Result<ConfiguredServerPort, Error> {
     configured_port(flag, &UserConfig::load()?)
 }
 

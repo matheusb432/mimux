@@ -6,6 +6,7 @@ use std::{
     process::Command,
 };
 
+use mimux_models::connections::ConfiguredServerPort;
 use mimux_native_service::{MimuxService, ServiceStatus};
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
@@ -18,20 +19,27 @@ use crate::{
 
 const SNAPSHOT_CONFIG_FILE_NAME: &str = "config.toml";
 
-/// Keys, as paths from the document's root, naming this machine, its SSH aliases for other
-/// machines and the one its checkouts track, and its own local apps, which each machine keeps
-/// across handoffs.
-const MACHINE_LOCAL_CONFIG_KEYS: [&[&str]; 4] = [
+/// Keys, as paths from the document's root, naming this machine's server port, which its service
+/// registration, links, and phone pairing name, this machine, its SSH aliases for other machines
+/// and the one its checkouts track, and its own local apps, which each machine keeps across
+/// handoffs.
+const MACHINE_LOCAL_CONFIG_KEYS: [&[&str]; 5] = [
+    &["server", "port"],
     &["remote", "name"],
     &["remote", "hosts"],
     &["remote", "upstream"],
     &["apps"],
 ];
 
-pub fn dispatch(command: DataCommand) -> Result<Outcome, Error> {
+pub fn dispatch(
+    port_flag: Option<ConfiguredServerPort>,
+    command: DataCommand,
+) -> Result<Outcome, Error> {
     match command {
         DataCommand::Export { to } => export(&to),
-        DataCommand::Import { from, force } => import(&from, force),
+        DataCommand::Import { from, force } => {
+            import(crate::app::resolved_port(port_flag)?, &from, force)
+        }
     }
 }
 
@@ -45,7 +53,7 @@ fn export(to: &Path) -> Result<Outcome, Error> {
     Ok(success(String::new()))
 }
 
-fn import(from: &Path, force: bool) -> Result<Outcome, Error> {
+fn import(port: ConfiguredServerPort, from: &Path, force: bool) -> Result<Outcome, Error> {
     let imported_config = prepare_imported_config(from)?;
     let stage = [
         OsStr::new("stage-import"),
@@ -62,11 +70,14 @@ fn import(from: &Path, force: bool) -> Result<Outcome, Error> {
     if server_was_active {
         crate::lifecycle::down()?;
     }
-    let swapped = run_server_data([OsStr::new("finish-import")]).and_then(|()| {
-        imported_config
-            .as_ref()
-            .map_or(Ok(()), ImportedConfig::restore)
-    });
+    let swapped = crate::config::database_path()
+        .and_then(|database| crate::server::require_released(port, &database))
+        .and_then(|()| run_server_data([OsStr::new("finish-import")]))
+        .and_then(|()| {
+            imported_config
+                .as_ref()
+                .map_or(Ok(()), ImportedConfig::restore)
+        });
     if server_was_active {
         // A failed swap still starts the server again, on whichever database it left.
         match (swapped, crate::lifecycle::up()) {
@@ -230,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn exported_configuration_omits_the_machines_name_hosts_and_apps_only() {
+    fn exported_configuration_omits_the_machines_port_name_hosts_and_apps_only() {
         let mut exported = document(
             "[server]\nport = 7700\n\n[ghostty]\nshader_catalog = \"shaders.toml\"\n\n\
              [ghostty.settings.keys]\nsave = \"f2\"\n\n[remote]\nname = \"tower\"\n\
@@ -240,7 +251,7 @@ mod tests {
 
         remove_machine_local_config(&mut exported);
 
-        assert_eq!(exported["server"]["port"].as_integer(), Some(7700));
+        assert!(exported["server"].get("port").is_none());
         assert!(exported["remote"].get("name").is_none());
         assert!(exported["remote"].get("hosts").is_none());
         assert!(exported["remote"].get("upstream").is_none());
@@ -289,6 +300,22 @@ mod tests {
     }
 
     #[test]
+    fn imported_configuration_keeps_this_machines_port() {
+        let imported_text = "[server]\nport = 7700\n\n[ghostty]\nshader_catalog = \"a.toml\"\n";
+        let mut imported = document(imported_text);
+        keep_machine_local_config(&mut imported, Some(&document("[server]\nport = 7681\n")));
+        assert_eq!(imported["server"]["port"].as_integer(), Some(7681));
+        assert_eq!(
+            imported["ghostty"]["shader_catalog"].as_str(),
+            Some("a.toml")
+        );
+
+        let mut imported = document(imported_text);
+        keep_machine_local_config(&mut imported, Some(&document("[remote]\nname = \"gus\"\n")));
+        assert!(imported["server"].get("port").is_none());
+    }
+
+    #[test]
     fn imported_configuration_keeps_this_machines_apps() {
         let app = |id: &str| {
             format!("[[apps]]\nid = \"{id}\"\nname = \"App\"\nsocket = \"/run/{id}.sock\"\n")
@@ -309,7 +336,6 @@ mod tests {
             Some(&document(&(app("notes") + &app("heron")))),
         );
         assert_eq!(app_ids(&imported), ["notes", "heron"]);
-        assert_eq!(imported["server"]["port"].as_integer(), Some(7700));
         let reparsed = document(&imported.to_string());
         assert_eq!(app_ids(&reparsed), ["notes", "heron"]);
 

@@ -60,6 +60,12 @@ pub(super) fn inspect(port: ConfiguredServerPort) -> Result<ServerSnapshot, Erro
     Ok(ServerSnapshot { listeners, owners })
 }
 
+/// The `listeners` crate lists sockets but not open files, so on these platforms the listener
+/// check alone guards a database swap.
+pub(super) fn database_holders(_database: &Path) -> Result<Vec<i32>, Error> {
+    Ok(Vec::new())
+}
+
 fn is_mimux_server(name: &str, path: &str) -> bool {
     [
         Some(name),

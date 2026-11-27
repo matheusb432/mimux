@@ -364,6 +364,7 @@ impl Fixture {
     }
 }
 
+mod data_import;
 mod profiles;
 mod project_checkouts;
 mod project_delivery;

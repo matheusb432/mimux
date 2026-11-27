@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     fs, io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use mimux_models::connections::ConfiguredServerPort;
@@ -19,6 +19,64 @@ pub(super) fn inspect(port: ConfiguredServerPort) -> Result<ServerSnapshot, Erro
             "Linux server health inspection is unavailable: {error}"
         ))
     })
+}
+
+pub(super) fn database_holders(database: &Path) -> Result<Vec<i32>, Error> {
+    database_holders_in(Path::new(PROC_ROOT), database).map_err(|error| {
+        Error::Unavailable(format!(
+            "Linux open-database inspection is unavailable: {error}"
+        ))
+    })
+}
+
+fn database_holders_in(proc_root: &Path, database: &Path) -> io::Result<Vec<i32>> {
+    let Some(paths) = database_file_paths(database)? else {
+        return Ok(Vec::new());
+    };
+    let mut holders = Vec::new();
+    for pid in process_ids(proc_root)? {
+        let Ok(entries) = fs::read_dir(proc_root.join(pid.to_string()).join("fd")) else {
+            continue;
+        };
+        if entries
+            .flatten()
+            .any(|entry| fs::read_link(entry.path()).is_ok_and(|target| paths.contains(&target)))
+        {
+            holders.push(pid);
+        }
+    }
+    holders.sort_unstable();
+    Ok(holders)
+}
+
+/// The database and its SQLite journal files as the kernel names them in `/proc/<pid>/fd`
+/// links, which resolve symbolic links; `None` when the database's directory does not exist.
+fn database_file_paths(database: &Path) -> io::Result<Option<HashSet<PathBuf>>> {
+    let (Some(directory), Some(name)) = (database.parent(), database.file_name()) else {
+        return Ok(None);
+    };
+    let directory = match fs::canonicalize(directory) {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok(Some(
+        ["", "-wal", "-shm"]
+            .into_iter()
+            .map(|suffix| {
+                let mut file_name = name.to_owned();
+                file_name.push(suffix);
+                directory.join(file_name)
+            })
+            .collect(),
+    ))
+}
+
+fn process_ids(proc_root: &Path) -> io::Result<Vec<i32>> {
+    Ok(fs::read_dir(proc_root)?
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .collect())
 }
 
 fn inspect_proc(proc_root: &Path, port: ConfiguredServerPort) -> io::Result<ServerSnapshot> {
@@ -40,17 +98,7 @@ fn read_listener_owners(
     }
 
     let mut owners = Vec::new();
-    for entry in fs::read_dir(proc_root)? {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<i32>().ok())
-        else {
-            continue;
-        };
+    for pid in process_ids(proc_root)? {
         let Ok(process_listener_ids) = process_socket_inodes(proc_root, pid, listener_ids) else {
             continue;
         };
