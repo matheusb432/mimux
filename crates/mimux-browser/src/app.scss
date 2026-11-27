@@ -12,10 +12,12 @@
     padding-right: var(--spacing-safe-area-right);
     padding-left: var(--spacing-safe-area-left);
 
+    // iOS 27 home-screen apps blur the content under the status bar unless a fixed element with a
+    // background fills the top edge.
     &[data-project-workspace="true"]::before {
       content: "";
       pointer-events: none;
-      position: absolute;
+      position: fixed;
       inset-inline: 0;
       top: 0;
       height: var(--spacing-safe-area-top);
