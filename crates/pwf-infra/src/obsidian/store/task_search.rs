@@ -12,12 +12,14 @@ use pwf_models::project::Project;
 
 use super::{ObsidianStore, ObsidianStoreError, task_record::task_summary_metadata};
 use crate::obsidian::{
-    MarkdownFile, identity::parse_task_metadata, project_snapshot_backup_path,
+    MarkdownFile, MarkdownFileError, identity::parse_task_metadata, project_snapshot_backup_path,
     project_snapshot_path, sync_artifact::is_sync_artifact, task_folder::TaskFolder,
 };
 
 const SEARCH_BYTES_MAX: usize = 64 * 1024 * 1024;
 const SEARCH_DIRECTORIES_MAX: usize = 256;
+/// Passes over a task directory before a search keeps what the last pass read.
+const SEARCH_PASSES_MAX: usize = 2;
 
 pub(super) struct SearchCache {
     entries: Mutex<VecDeque<Directory>>,
@@ -46,7 +48,7 @@ struct CachedFile {
     record: Option<Arc<TaskSearchRecord>>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
     length: u64,
     #[cfg(target_os = "linux")]
@@ -99,12 +101,20 @@ impl MetadataReader {
         }
     }
 
-    fn read(&self, path: &Path) -> Result<FileStamp, ObsidianStoreError> {
+    /// Reads a listed file's stamp, or `None` once the file is gone.
+    fn read(&self, path: &Path) -> Result<Option<FileStamp>, ObsidianStoreError> {
+        match self.read_present(path) {
+            Ok(stamp) => Ok(Some(stamp)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(read_error(error)),
+        }
+    }
+
+    fn read_present(&self, path: &Path) -> std::io::Result<FileStamp> {
         #[cfg(target_os = "linux")]
         if let Some(directory) = &self.directory {
             let name = path.file_name().unwrap_or(path.as_os_str());
-            let stat = rustix::fs::statat(directory, name, rustix::fs::AtFlags::empty())
-                .map_err(|error| read_error(error.into()))?;
+            let stat = rustix::fs::statat(directory, name, rustix::fs::AtFlags::empty())?;
             return Ok(FileStamp {
                 length: stat.st_size.cast_unsigned(),
                 modified: (stat.st_mtime, stat.st_mtime_nsec.cast_signed()),
@@ -116,8 +126,79 @@ impl MetadataReader {
                 ),
             });
         }
-        fs::metadata(path).map(FileStamp::from).map_err(read_error)
+        fs::metadata(path).map(FileStamp::from)
     }
+}
+
+/// One folder's records, and whether the folder changed while they were read.
+struct FolderRead {
+    records: Vec<Arc<TaskSearchRecord>>,
+    /// The folder's own stamp from before it was listed.
+    stamp: Option<FileStamp>,
+    /// A listed file was gone when it was read, such as after a move to the other folder.
+    vanished: bool,
+    /// A file replaced or rewritten while it was read, which `records` leaves out.
+    changed: Option<PathBuf>,
+}
+
+impl FolderRead {
+    fn is_settled(&self, path: &Path) -> bool {
+        !self.vanished && self.changed.is_none() && self.stamp == directory_stamp(path)
+    }
+}
+
+/// How a cached file's check went.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum FileCheck {
+    Unchanged,
+    Reloaded,
+    /// The file vanished or changed while it was read.
+    Raced,
+}
+
+/// What reading a listed file found.
+enum ListedFile {
+    Read(CachedFile),
+    Vanished,
+    Changed,
+}
+
+/// Reads both task folders until one pass finds neither changed while it read them, and leaves
+/// out IDs that several files hold, in either folder. A task that moves to the other folder or
+/// is replaced mid-pass makes another pass; the last pass leaves out files that vanished and
+/// fails on a file that changed while it was read.
+fn read_task_folders(
+    task_directory: &Path,
+    mut read_folder: impl FnMut(&Path, TaskFolder) -> Result<FolderRead, ObsidianStoreError>,
+) -> Result<Vec<Arc<TaskSearchRecord>>, ObsidianStoreError> {
+    let done_directory = TaskFolder::Done.path(task_directory);
+    let mut pass = 1;
+    loop {
+        #[cfg(test)]
+        tests::observe(tests::ReadStep::Folder(task_directory));
+        let open = read_folder(task_directory, TaskFolder::Open)?;
+        #[cfg(test)]
+        tests::observe(tests::ReadStep::Folder(&done_directory));
+        let done = read_folder(&done_directory, TaskFolder::Done)?;
+        let settled = open.is_settled(task_directory) && done.is_settled(&done_directory);
+        if settled || pass >= SEARCH_PASSES_MAX {
+            if let Some(path) = open.changed.or(done.changed) {
+                return Err(changed_error(&path));
+            }
+            let mut records = open.records;
+            if !done.records.is_empty() {
+                records.extend(done.records);
+                order_records(&mut records);
+            }
+            drop_duplicate_ids(&mut records);
+            return Ok(records);
+        }
+        pass += 1;
+    }
+}
+
+fn directory_stamp(path: &Path) -> Option<FileStamp> {
+    fs::metadata(path).ok().map(FileStamp::from)
 }
 
 impl SearchCache {
@@ -126,35 +207,29 @@ impl SearchCache {
         self.read_task_directory(path)
     }
 
-    /// Reads both task folders, each cached on its own, and leaves out IDs that several files
-    /// hold, in either folder.
+    /// Reads both task folders, as `read_task_folders` does, each cached on its own.
     fn read_task_directory(
         &self,
         task_directory: &Path,
     ) -> Result<Vec<Arc<TaskSearchRecord>>, ObsidianStoreError> {
-        let mut records = self.read_folder(task_directory, TaskFolder::Open)?;
-        let done = self.read_folder(&TaskFolder::Done.path(task_directory), TaskFolder::Done)?;
-        if !done.is_empty() {
-            records.extend(done);
-            order_records(&mut records);
-        }
-        drop_duplicate_ids(&mut records);
-        Ok(records)
+        read_task_folders(task_directory, |path, folder| {
+            self.read_folder(path, folder)
+        })
     }
 
     fn read_folder(
         &self,
         path: &Path,
         folder: TaskFolder,
-    ) -> Result<Vec<Arc<TaskSearchRecord>>, ObsidianStoreError> {
+    ) -> Result<FolderRead, ObsidianStoreError> {
         let Ok(mut entries) = self.entries.lock() else {
-            return scan(path, folder, None).map(|(_, records)| records);
+            return scan(path, folder, None).map(|(_, read)| read);
         };
         let previous = entries
             .iter()
             .position(|entry| entry.path == path)
             .and_then(|index| entries.remove(index));
-        let (directory, records) = refresh(path, folder, previous)?;
+        let (directory, read) = refresh(path, folder, previous)?;
         if directory.bytes <= self.bytes_max {
             while entries.len() >= SEARCH_DIRECTORIES_MAX
                 || entries
@@ -168,7 +243,7 @@ impl SearchCache {
             }
             entries.push_back(directory);
         }
-        Ok(records)
+        Ok(read)
     }
 
     fn contains(&self, path: &Path) -> bool {
@@ -182,43 +257,53 @@ fn refresh(
     path: &Path,
     folder: TaskFolder,
     previous: Option<Directory>,
-) -> Result<(Directory, Vec<Arc<TaskSearchRecord>>), ObsidianStoreError> {
+) -> Result<(Directory, FolderRead), ObsidianStoreError> {
     let Some(mut previous) = previous else {
         return scan(path, folder, None);
     };
-    let stamp = fs::metadata(path).ok().map(FileStamp::from);
+    let stamp = directory_stamp(path);
     if stamp.is_none() || stamp != previous.stamp {
         return scan(path, folder, Some(previous));
     }
     let metadata = MetadataReader::new(path);
-    let changed = refresh_files(&mut previous.files, &metadata)?;
-    if changed {
-        previous.records = previous
-            .files
-            .values()
-            .filter_map(|file| file.record.as_ref().map(Arc::clone))
-            .collect();
-        order_records(&mut previous.records);
-        previous.bytes =
-            directory_bytes(&previous.path, &previous.files, previous.records.capacity());
+    match refresh_files(&mut previous.files, &metadata)? {
+        FileCheck::Unchanged => {}
+        FileCheck::Reloaded => {
+            previous.records = previous
+                .files
+                .values()
+                .filter_map(|file| file.record.as_ref().map(Arc::clone))
+                .collect();
+            order_records(&mut previous.records);
+            previous.bytes =
+                directory_bytes(&previous.path, &previous.files, previous.records.capacity());
+        }
+        FileCheck::Raced => return scan(path, folder, Some(previous)),
     }
-    let records = previous.records.clone();
-    Ok((previous, records))
+    let read = FolderRead {
+        records: previous.records.clone(),
+        stamp,
+        vanished: false,
+        changed: None,
+    };
+    Ok((previous, read))
 }
 
 fn refresh_files(
     files: &mut HashMap<PathBuf, CachedFile>,
     metadata: &MetadataReader,
-) -> Result<bool, ObsidianStoreError> {
+) -> Result<FileCheck, ObsidianStoreError> {
     let workers = files
         .len()
         .div_ceil(512)
         .min(4)
         .min(std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get));
     if workers <= 1 {
-        return files.iter_mut().try_fold(false, |changed, (path, cached)| {
-            Ok(refresh_file(metadata, path, cached)? || changed)
-        });
+        return files
+            .iter_mut()
+            .try_fold(FileCheck::Unchanged, |check, (path, cached)| {
+                Ok(check.max(refresh_file(metadata, path, cached)?))
+            });
     }
     let mut files: Vec<_> = files.iter_mut().collect();
     let chunk = files.len().div_ceil(workers);
@@ -236,43 +321,56 @@ fn refresh_files(
             .into_iter()
             .map(std::thread::ScopedJoinHandle::join)
             .collect();
-        results.into_iter().try_fold(false, |changed, result| {
-            let refreshed = result.map_err(|_| {
-                read_error(std::io::Error::other("task metadata worker panicked"))
-            })??;
-            Ok(refreshed || changed)
-        })
+        results
+            .into_iter()
+            .try_fold(FileCheck::Unchanged, |check, result| {
+                let refreshed = result.map_err(|_| {
+                    read_error(std::io::Error::other("task metadata worker panicked"))
+                })??;
+                Ok(check.max(refreshed))
+            })
     })
 }
 
 fn refresh_batch(
     metadata: &MetadataReader,
     batch: &mut [(&PathBuf, &mut CachedFile)],
-) -> Result<bool, ObsidianStoreError> {
-    batch.iter_mut().try_fold(false, |changed, (path, cached)| {
-        Ok(refresh_file(metadata, path, cached)? || changed)
-    })
+) -> Result<FileCheck, ObsidianStoreError> {
+    batch
+        .iter_mut()
+        .try_fold(FileCheck::Unchanged, |check, (path, cached)| {
+            Ok(check.max(refresh_file(metadata, path, cached)?))
+        })
 }
 
 fn refresh_file(
     metadata: &MetadataReader,
     path: &Path,
     cached: &mut CachedFile,
-) -> Result<bool, ObsidianStoreError> {
-    let stamp = metadata.read(path)?;
+) -> Result<FileCheck, ObsidianStoreError> {
+    #[cfg(test)]
+    tests::observe(tests::ReadStep::File(path));
+    let Some(stamp) = metadata.read(path)? else {
+        return Ok(FileCheck::Raced);
+    };
     if stamp == cached.stamp {
-        return Ok(false);
+        return Ok(FileCheck::Unchanged);
     }
-    *cached = read_cached_file(metadata, path, stamp)?;
-    Ok(true)
+    match read_cached_file(metadata, path, stamp)? {
+        ListedFile::Read(file) => {
+            *cached = file;
+            Ok(FileCheck::Reloaded)
+        }
+        ListedFile::Vanished | ListedFile::Changed => Ok(FileCheck::Raced),
+    }
 }
 
 fn scan(
     path: &Path,
     folder: TaskFolder,
     previous: Option<Directory>,
-) -> Result<(Directory, Vec<Arc<TaskSearchRecord>>), ObsidianStoreError> {
-    let stamp = fs::metadata(path).ok().map(FileStamp::from);
+) -> Result<(Directory, FolderRead), ObsidianStoreError> {
+    let stamp = directory_stamp(path);
     let mut previous = previous.map_or_default(|directory| directory.files);
     let mut files = HashMap::new();
     // The generated snapshot sits only at the top level of the task directory.
@@ -296,6 +394,8 @@ fn scan(
         Err(error) => return Err(read_error(error)),
     };
     let mut records = Vec::new();
+    let mut vanished = false;
+    let mut changed = None;
     let metadata = MetadataReader::new(path);
     for entry in entries.into_iter().flatten() {
         let entry = entry.map_err(read_error)?;
@@ -306,13 +406,28 @@ fn scan(
         {
             continue;
         }
-        let stamp = metadata.read(&path)?;
+        #[cfg(test)]
+        tests::observe(tests::ReadStep::File(&path));
+        let Some(stamp) = metadata.read(&path)? else {
+            vanished = true;
+            continue;
+        };
         let cached = match previous
             .remove(&path)
             .filter(|cached| cached.stamp == stamp)
         {
             Some(cached) => cached,
-            None => read_cached_file(&metadata, &path, stamp)?,
+            None => match read_cached_file(&metadata, &path, stamp)? {
+                ListedFile::Read(cached) => cached,
+                ListedFile::Vanished => {
+                    vanished = true;
+                    continue;
+                }
+                ListedFile::Changed => {
+                    changed.get_or_insert(path);
+                    continue;
+                }
+            },
         };
         if let Some(record) = &cached.record {
             records.push(Arc::clone(record));
@@ -321,32 +436,47 @@ fn scan(
     }
     order_records(&mut records);
     let bytes = directory_bytes(path, &files, records.capacity());
+    let raced = vanished || changed.is_some();
     let directory = Directory {
         path: path.to_path_buf(),
         files,
         bytes,
-        stamp,
+        // The next read lists the folder again, since this one may have missed files.
+        stamp: stamp.filter(|_| !raced),
         records: records.clone(),
     };
-    Ok((directory, records))
+    let read = FolderRead {
+        records,
+        stamp,
+        vanished,
+        changed,
+    };
+    Ok((directory, read))
 }
 
 fn read_cached_file(
     metadata: &MetadataReader,
     path: &Path,
     stamp: FileStamp,
-) -> Result<CachedFile, ObsidianStoreError> {
-    let record = read_record(path)?;
-    if metadata.read(path)? != stamp {
-        return Err(read_error(std::io::Error::other(format!(
-            "task changed while reading {}",
-            path.display()
-        ))));
+) -> Result<ListedFile, ObsidianStoreError> {
+    #[cfg(test)]
+    tests::observe(tests::ReadStep::Text(path));
+    let file = match MarkdownFile::read_source(path).map_err(MarkdownFileError::into_io_error) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ListedFile::Vanished);
+        }
+        Err(error) => return Err(read_error(error)),
+    };
+    match metadata.read(path)? {
+        None => return Ok(ListedFile::Vanished),
+        Some(current) if current != stamp => return Ok(ListedFile::Changed),
+        Some(_) => {}
     }
-    Ok(CachedFile {
+    Ok(ListedFile::Read(CachedFile {
         stamp,
-        record: record.map(Arc::new),
-    })
+        record: parse_record(path, &file)?.map(Arc::new),
+    }))
 }
 
 fn order_records(records: &mut [Arc<TaskSearchRecord>]) {
@@ -392,9 +522,10 @@ fn directory_bytes(
             .sum::<usize>()
 }
 
-fn read_record(path: &Path) -> Result<Option<TaskSearchRecord>, ObsidianStoreError> {
-    let file =
-        MarkdownFile::read_source(path).map_err(|error| read_error(error.into_io_error()))?;
+fn parse_record(
+    path: &Path,
+    file: &MarkdownFile,
+) -> Result<Option<TaskSearchRecord>, ObsidianStoreError> {
     let Some(frontmatter) =
         file.frontmatter_view()
             .map_err(|source| ObsidianStoreError::FrontmatterParse {
@@ -408,7 +539,7 @@ fn read_record(path: &Path) -> Result<Option<TaskSearchRecord>, ObsidianStoreErr
     let Some((id, title)) = parse_task_metadata(path, &frontmatter)? else {
         return Ok(None);
     };
-    let (summary, _) = task_summary_metadata(id, title, &file, &frontmatter)?;
+    let (summary, _) = task_summary_metadata(id, title, file, &frontmatter)?;
     TaskSearchRecord::try_new(summary, file.body())
         .map(Some)
         .map_err(Into::into)
@@ -422,6 +553,13 @@ fn read_error(source: std::io::Error) -> ObsidianStoreError {
     ObsidianStoreError::ReadTaskFile { source }
 }
 
+fn changed_error(path: &Path) -> ObsidianStoreError {
+    read_error(std::io::Error::other(format!(
+        "task changed while reading {}",
+        path.display()
+    )))
+}
+
 impl TaskSearchReader for ObsidianStore {
     type Error = ObsidianStoreError;
 
@@ -433,11 +571,9 @@ impl TaskSearchReader for ObsidianStore {
         if let Some(cache) = &self.search_cache {
             return cache.read_task_directory(&path);
         }
-        let mut records = scan(&path, TaskFolder::Open, None)?.1;
-        records.extend(scan(&TaskFolder::Done.path(&path), TaskFolder::Done, None)?.1);
-        order_records(&mut records);
-        drop_duplicate_ids(&mut records);
-        Ok(records)
+        read_task_folders(&path, |path, folder| {
+            scan(path, folder, None).map(|(_, read)| read)
+        })
     }
 }
 
@@ -456,10 +592,171 @@ impl ObsidianStore {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+
+    /// A point in a search read where a test changes the task directory, as a concurrent writer
+    /// would.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) enum ReadStep<'a> {
+        /// Before a folder is listed or checked.
+        Folder(&'a Path),
+        /// After a folder listed a file, before its metadata is read.
+        File(&'a Path),
+        /// After a file's metadata is read, before its text is.
+        Text(&'a Path),
+    }
+
+    type ReadStepHook = Box<dyn FnMut(ReadStep<'_>)>;
+
+    thread_local! {
+        static READ_STEP_HOOK: RefCell<Option<ReadStepHook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn observe(step: ReadStep<'_>) {
+        READ_STEP_HOOK.with_borrow_mut(|hook| {
+            if let Some(hook) = hook {
+                hook(step);
+            }
+        });
+    }
+
+    /// Runs `hook` at each read step on this thread until the guard drops.
+    fn on_read_step(hook: impl FnMut(ReadStep<'_>) + 'static) -> impl Drop {
+        READ_STEP_HOOK.set(Some(Box::new(hook)));
+        std::mem::DropGuard::new((), |()| READ_STEP_HOOK.set(None))
+    }
 
     fn source(id: &str, title: &str) -> String {
         format!("---\nid: {id}\ntitle: {title}\nstatus: active\n---\n\nSearch the body.\n")
+    }
+
+    fn titles(records: &[Arc<TaskSearchRecord>]) -> Vec<&str> {
+        records
+            .iter()
+            .map(|record| record.summary().title.as_ref())
+            .collect()
+    }
+
+    /// Replaces `path` the way an editor's atomic save does.
+    fn replace(path: &Path, text: &str) {
+        let staged = path.with_extension("staged");
+        fs::write(&staged, text).unwrap();
+        fs::rename(&staged, path).unwrap();
+    }
+
+    fn rename(from: &Path, to: &Path) {
+        fs::rename(from, to).unwrap();
+    }
+
+    #[test]
+    fn files_removed_after_listing_are_left_out() {
+        let directory = tempfile::tempdir().unwrap();
+        let kept = directory.path().join("FOO-0001.md");
+        let removed = directory.path().join("FOO-0002.md");
+        fs::write(&kept, source("FOO-0001", "kept")).unwrap();
+        fs::write(&removed, source("FOO-0002", "removed")).unwrap();
+        let cache = SearchCache::default();
+        let target = removed.clone();
+        let _hook = on_read_step(move |step| {
+            if let ReadStep::File(path) = step
+                && path == target
+            {
+                let _ = fs::remove_file(path);
+            }
+        });
+        assert_eq!(titles(&cache.read(directory.path()).unwrap()), ["kept"]);
+    }
+
+    #[test]
+    fn cached_files_removed_before_their_check_are_left_out() {
+        let directory = tempfile::tempdir().unwrap();
+        let kept = directory.path().join("FOO-0001.md");
+        let removed = directory.path().join("FOO-0002.md");
+        fs::write(&kept, source("FOO-0001", "kept")).unwrap();
+        fs::write(&removed, source("FOO-0002", "removed")).unwrap();
+        let cache = SearchCache::default();
+        assert_eq!(cache.read(directory.path()).unwrap().len(), 2);
+        let target = removed.clone();
+        let _hook = on_read_step(move |step| {
+            if let ReadStep::File(path) = step
+                && path == target
+            {
+                let _ = fs::remove_file(path);
+            }
+        });
+        assert_eq!(titles(&cache.read(directory.path()).unwrap()), ["kept"]);
+    }
+
+    /// Reads a task directory whose done task moves to the open folder at the step `due` picks,
+    /// given the step and the task's file in `done/`.
+    fn assert_found_after_reopening_at(due: fn(ReadStep<'_>, &Path) -> bool) {
+        let directory = tempfile::tempdir().unwrap();
+        let done = TaskFolder::Done.path(directory.path());
+        fs::create_dir(&done).unwrap();
+        let filed = done.join("FOO-0001.md");
+        let reopened = directory.path().join("FOO-0001.md");
+        fs::write(&filed, source("FOO-0001", "reopened")).unwrap();
+        let cache = SearchCache::default();
+        let (from, to) = (filed.clone(), reopened.clone());
+        let _hook = on_read_step(move |step| {
+            if due(step, &from) && from.exists() {
+                rename(&from, &to);
+            }
+        });
+        let records = cache.read(directory.path()).unwrap();
+        assert_eq!(titles(&records), ["reopened"]);
+        assert_eq!(records[0].summary().locator.as_path(), reopened);
+    }
+
+    #[test]
+    fn tasks_moved_to_the_other_folder_after_listing_are_found_where_they_land() {
+        assert_found_after_reopening_at(
+            |step, filed| matches!(step, ReadStep::File(path) if path == filed),
+        );
+    }
+
+    #[test]
+    fn tasks_moved_to_a_folder_already_read_are_found_where_they_land() {
+        assert_found_after_reopening_at(
+            |step, filed| matches!(step, ReadStep::Folder(path) if Some(path) == filed.parent()),
+        );
+    }
+
+    #[test]
+    fn files_replaced_while_read_are_read_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("FOO-0001.md");
+        fs::write(&path, source("FOO-0001", "first")).unwrap();
+        let cache = SearchCache::default();
+        let mut replaced = false;
+        let _hook = on_read_step(move |step| {
+            if let ReadStep::Text(path) = step
+                && !replaced
+            {
+                replace(path, &source("FOO-0001", "saved"));
+                replaced = true;
+            }
+        });
+        assert_eq!(titles(&cache.read(directory.path()).unwrap()), ["saved"]);
+    }
+
+    #[test]
+    fn files_replaced_during_every_pass_fail_the_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("FOO-0001.md");
+        fs::write(&path, source("FOO-0001", "first")).unwrap();
+        let cache = SearchCache::default();
+        let _hook = on_read_step(move |step| {
+            if let ReadStep::Text(path) = step {
+                replace(path, &source("FOO-0001", "saved"));
+            }
+        });
+        assert!(matches!(
+            cache.read(directory.path()),
+            Err(ObsidianStoreError::ReadTaskFile { source }) if source.to_string().contains("changed")
+        ));
     }
 
     #[test]

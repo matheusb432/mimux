@@ -373,6 +373,7 @@ At most four Claude rankings run concurrently; overload or ranker failure falls 
 
 Search caching checks retained directory identity and file metadata on each query, so freshness does not depend on watcher delivery or debounce.
 Changed files reload prepared text; malformed files fail rather than returning stale cached answers, and [duplicated IDs](#duplicated-task-ids) are left out.
+A task file that vanishes, moves to the other folder, or is replaced while a search reads it, as a synchronizer, filing, or an editor's atomic save does, makes the search read the task directory once more; that last pass leaves out files that vanished and fails on a file that changed while it was read.
 Retention budgets cover prepared payload and per-query evaluations separately; in-flight snapshots and other caches are outside them.
 See `store/task_search.rs` for budgets, eviction, metadata-check concurrency, and query-evaluation invalidation.
 The task-file worker prepares decoding and search caches on the blocking pool.
