@@ -22,6 +22,7 @@ use tonic::{Request, Response, Status, Streaming};
 use super::{
     confirmation::{GrpcConfirmationClient, confirmation_status},
     project::get_project_status,
+    run_blocking_mutation, run_blocking_read,
 };
 use crate::AppState;
 
@@ -46,14 +47,10 @@ impl NoteService for NoteGrpcService {
         request: Request<pb::AddNoteRequest>,
     ) -> Result<Response<pb::AddNoteResponse>, Status> {
         let command = proto::note::add_note_request(request.into_inner())?;
-        let _mutation_guard = self.state.mutations.lock().await;
-        add_note::execute(
-            command,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.clock,
-        )
-        .await
+        run_blocking_mutation(&self.state, move |state| async move {
+            add_note::execute(command, &state.store, &state.projects, &state.clock).await
+        })
+        .await?
         .map(proto::note::add_note_response)
         .map(Response::new)
         .map_err(add_note_status)
@@ -64,11 +61,13 @@ impl NoteService for NoteGrpcService {
         request: Request<pb::ListNotesRequest>,
     ) -> Result<Response<pb::ListNotesResponse>, Status> {
         let query = proto::note::list_notes_request(request.into_inner())?;
-        list_notes::execute(query, &self.state.store, &self.state.projects)
-            .await
-            .map(proto::note::list_notes_response)
-            .map(Response::new)
-            .map_err(list_notes_status)
+        run_blocking_read(&self.state, move |state| async move {
+            list_notes::execute(query, &state.store, &state.projects).await
+        })
+        .await?
+        .map(proto::note::list_notes_response)
+        .map(Response::new)
+        .map_err(list_notes_status)
     }
 
     async fn update_note(
@@ -76,12 +75,13 @@ impl NoteService for NoteGrpcService {
         request: Request<pb::UpdateNoteRequest>,
     ) -> Result<Response<pb::UpdateNoteResponse>, Status> {
         let command = proto::note::update_note_request(request.into_inner())?;
-        let _mutation_guard = self.state.mutations.lock().await;
-        edit_note::execute(command, &self.state.store, &self.state.projects)
-            .await
-            .map(proto::note::update_note_response)
-            .map(Response::new)
-            .map_err(edit_note_status)
+        run_blocking_mutation(&self.state, move |state| async move {
+            edit_note::execute(command, &state.store, &state.projects).await
+        })
+        .await?
+        .map(proto::note::update_note_response)
+        .map(Response::new)
+        .map_err(edit_note_status)
     }
 
     type DeleteNoteStream = ResponseStream<pb::DeleteNoteResponse>;
@@ -112,16 +112,20 @@ impl NoteService for NoteGrpcService {
         );
         let state = self.state.clone();
         self.state.confirmation_streams.spawn(async move {
-            let result =
-                remove_note::execute(command, &state.store, &state.projects, &mut confirmation)
-                    .await;
-            drop(confirmation);
-            let item = result
-                .map(proto::note::delete_note_result)
-                .map(|result| pb::DeleteNoteResponse {
-                    value: Some(pb::delete_note_response::Value::Result(result)),
-                })
-                .map_err(remove_note_status);
+            let item = run_blocking_read(&state, move |state| async move {
+                let result =
+                    remove_note::execute(command, &state.store, &state.projects, &mut confirmation)
+                        .await;
+                drop(confirmation);
+                result
+                    .map(proto::note::delete_note_result)
+                    .map(|result| pb::DeleteNoteResponse {
+                        value: Some(pb::delete_note_response::Value::Result(result)),
+                    })
+                    .map_err(remove_note_status)
+            })
+            .await
+            .and_then(std::convert::identity);
             let _ = outbound.send(item).await;
         });
         Ok(Response::new(Box::pin(ReceiverStream::new(receiver))))

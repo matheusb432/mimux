@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
-use super::project::get_project_status;
+use super::{project::get_project_status, run_blocking_mutation, run_blocking_read};
 use crate::AppState;
 
 type ResponseStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send + 'static>>;
@@ -42,13 +42,16 @@ impl TaskGroupService for TaskGroupGrpcService {
         request: Request<pb::ListTaskGroupsRequest>,
     ) -> Result<Response<pb::ListTaskGroupsResponse>, Status> {
         let project_id = request.into_inner().try_into()?;
-        list_task_groups::execute(
-            project_id,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.task_groups,
-        )
-        .await
+        run_blocking_read(&self.state, move |state| async move {
+            list_task_groups::execute(
+                project_id,
+                &state.store,
+                &state.projects,
+                &state.task_groups,
+            )
+            .await
+        })
+        .await?
         .map(proto::task::group::list_task_groups_response)
         .map(Response::new)
         .map_err(|error| list_task_groups_status(&error))
@@ -88,24 +91,28 @@ impl TaskGroupService for TaskGroupGrpcService {
         let state = self.state.clone();
         let (sender, receiver) = mpsc::channel(1);
         tokio::spawn(async move {
-            let proposal = propose_task_grouping::execute(
-                project_id,
-                &state.store,
-                &state.projects,
-                &state.task_groups,
-                &state.user_settings,
-                &state.grouping_advisor,
-            );
-            // A closed stream drops the proposal, which stops the model process.
-            tokio::select! {
-                result = proposal => {
-                    let item = result
-                        .map(Into::into)
-                        .map_err(|error| propose_task_grouping_status(&error));
-                    let _ = sender.send(item).await;
+            // The blocking thread logs its own failure; the closed stream tells the frontend.
+            let _ = run_blocking_read(&state, move |state| async move {
+                let proposal = propose_task_grouping::execute(
+                    project_id,
+                    &state.store,
+                    &state.projects,
+                    &state.task_groups,
+                    &state.user_settings,
+                    &state.grouping_advisor,
+                );
+                // A closed stream drops the proposal, which stops the model process.
+                tokio::select! {
+                    result = proposal => {
+                        let item = result
+                            .map(Into::into)
+                            .map_err(|error| propose_task_grouping_status(&error));
+                        let _ = sender.send(item).await;
+                    }
+                    () = sender.closed() => {}
                 }
-                () = sender.closed() => {}
-            }
+            })
+            .await;
         });
         Ok(Response::new(Box::pin(ReceiverStream::new(receiver))))
     }
@@ -115,14 +122,11 @@ impl TaskGroupService for TaskGroupGrpcService {
         request: Request<pb::ApplyTaskGroupingRequest>,
     ) -> Result<Response<pb::ApplyTaskGroupingResponse>, Status> {
         let command = request.into_inner().try_into()?;
-        let _mutation_guard = self.state.mutations.lock().await;
-        apply_task_grouping::execute(
-            command,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.task_groups,
-        )
-        .await
+        run_blocking_mutation(&self.state, move |state| async move {
+            apply_task_grouping::execute(command, &state.store, &state.projects, &state.task_groups)
+                .await
+        })
+        .await?
         .map(|()| Response::new(pb::ApplyTaskGroupingResponse {}))
         .map_err(|error| apply_task_grouping_status(&error))
     }

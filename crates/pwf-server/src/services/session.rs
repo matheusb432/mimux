@@ -30,6 +30,7 @@ use tonic::{Request, Response, Status, Streaming};
 
 use super::{
     confirmation::{GrpcConfirmationClient, confirmation_status},
+    run_blocking_read,
     task::{resolve_task_project_status, task_mutation_status},
 };
 use crate::AppState;
@@ -55,14 +56,17 @@ impl pb::session_service_server::SessionService for SessionGrpcService {
         request: Request<pb::PlanSessionRequest>,
     ) -> Result<Response<pb::PlanSessionResponse>, Status> {
         let command = PlanSession::try_from(request.into_inner())?;
-        let dry_run = plan_session::execute(
-            &command,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.home,
-            &session_planning_clients(&self.state),
-        )
-        .await
+        let dry_run = run_blocking_read(&self.state, move |state| async move {
+            plan_session::execute(
+                &command,
+                &state.store,
+                &state.projects,
+                &state.home,
+                &session_planning_clients(&state),
+            )
+            .await
+        })
+        .await?
         .map_err(|error| prepare_session_status(&error))?;
         Ok(Response::new(dry_run.into()))
     }
@@ -98,23 +102,33 @@ impl pb::session_service_server::SessionService for SessionGrpcService {
         );
         let state = self.state.clone();
         self.state.confirmation_streams.spawn(async move {
-            let result = dispatch_confirmed_session::execute(
-                &command,
-                &state.store,
-                &state.projects,
-                &state.home,
-                &session_planning_clients(&state),
-                &session_id,
-                &mut confirmation,
-            )
-            .await;
-            // Releases the task-writer guard before a slow frontend can hold it through delivery.
-            drop(confirmation);
-            let item = result
-                .map(|result| pb::DispatchSessionResponse {
-                    value: Some(pb::dispatch_session_response::Value::Result(result.into())),
-                })
-                .map_err(dispatch_confirmed_status);
+            let item = run_blocking_read(&state, {
+                let session_id = session_id.clone();
+                move |state| async move {
+                    let result = dispatch_confirmed_session::execute(
+                        &command,
+                        &state.store,
+                        &state.projects,
+                        &state.home,
+                        &session_planning_clients(&state),
+                        &session_id,
+                        &mut confirmation,
+                    )
+                    .await;
+                    // Releases the task-writer guard before a slow frontend can hold it through
+                    // delivery.
+                    drop(confirmation);
+                    result
+                        .map(|result| pb::DispatchSessionResponse {
+                            value: Some(pb::dispatch_session_response::Value::Result(
+                                result.into(),
+                            )),
+                        })
+                        .map_err(dispatch_confirmed_status)
+                }
+            })
+            .await
+            .and_then(std::convert::identity);
             deliver_dispatch_result(&outbound, item, &session_id).await;
         });
         Ok(Response::new(Box::pin(ReceiverStream::new(receiver))))

@@ -1,4 +1,12 @@
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use anyhow::Context as _;
 use pwf_application::{project::get_project, task::complete_task};
@@ -13,7 +21,10 @@ use pwf_wire::{
 use tonic::Request;
 
 use super::TaskGrpcService;
-use crate::task_changes::{self, Attribution};
+use crate::{
+    AppState,
+    task_changes::{self, Attribution},
+};
 
 #[tokio::test]
 async fn claims_wait_for_task_mutations_and_revalidate_the_resulting_status() -> anyhow::Result<()>
@@ -90,4 +101,124 @@ async fn claims_wait_for_task_mutations_and_revalidate_the_resulting_status() ->
     assert_eq!(state.task_claims.list(), []);
     state.pool.close().await;
     Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn task_lists_read_task_files_off_the_runtime() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (state, pipe) = state_with_a_blocking_task_file(root.path()).await?;
+    let service = TaskGrpcService::new(state.clone());
+    let list = async move {
+        service
+            .list_tasks(Request::new(pb::ListTasksRequest {
+                project_id: Some("FOO".into()),
+                detail: pb::ListDetail::Summary as i32,
+                folding: pb::TaskListFolding::Flat as i32,
+                ..Default::default()
+            }))
+            .await
+            .map(drop)
+    };
+    assert!(
+        runtime_stays_free_during(pipe, list).await?,
+        "listing tasks blocked the runtime while it read a task file"
+    );
+    state.pool.close().await;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn task_searches_read_task_files_off_the_runtime() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (state, pipe) = state_with_a_blocking_task_file(root.path()).await?;
+    let service = TaskGrpcService::new(state.clone());
+    let search = async move {
+        service
+            .search_tasks(Request::new(pb::SearchTasksRequest {
+                text: "work".into(),
+                field: pb::TaskSearchField::All as i32,
+                project_id: Some("FOO".into()),
+                detail: pb::ListDetail::Detailed as i32,
+                ..Default::default()
+            }))
+            .await
+            .map(drop)
+    };
+    assert!(
+        runtime_stays_free_during(pipe, search).await?,
+        "searching tasks blocked the runtime while it read a task file"
+    );
+    state.pool.close().await;
+    Ok(())
+}
+
+/// Composes the module over project FOO, whose task directory holds a named pipe as a task file:
+/// reading it waits until something opens it for writing.
+#[cfg(unix)]
+async fn state_with_a_blocking_task_file(root: &Path) -> anyhow::Result<(AppState, PathBuf)> {
+    let state = crate::state::test_state(root).await?;
+    let directory = root.join("tasks");
+    fs::create_dir(&directory)?;
+    FakeProjectCatalogue::insert_tracked(
+        &state.pool,
+        "FOO",
+        "foo",
+        directory
+            .to_str()
+            .context("task directory is not Unicode")?,
+        false,
+    )
+    .await?;
+    let pipe = directory.join("FOO-0001.md");
+    anyhow::ensure!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()?
+            .success(),
+        "mkfifo failed"
+    );
+    Ok((state, pipe))
+}
+
+/// Runs `request` beside a short timer on this test's only runtime thread, and reports whether the
+/// timer fired while the named pipe still held the request's read. A thread releases the pipe
+/// once the timer fires, or after a bound when the request holds the runtime thread itself.
+#[cfg(unix)]
+async fn runtime_stays_free_during(
+    pipe: PathBuf,
+    request: impl Future<Output = Result<(), tonic::Status>> + Send + 'static,
+) -> anyhow::Result<bool> {
+    const RELEASE_WAIT_MAX: Duration = Duration::from_secs(2);
+    const RELEASING_MAX: Duration = Duration::from_secs(10);
+    let (timer_fired, timer_signal) = std::sync::mpsc::channel::<()>();
+    let request_finished = Arc::new(AtomicBool::new(false));
+    let releaser = std::thread::spawn({
+        let request_finished = Arc::clone(&request_finished);
+        move || -> std::io::Result<bool> {
+            let fired = timer_signal.recv_timeout(RELEASE_WAIT_MAX).is_ok();
+            // Opening the pipe for reading and writing never waits for a peer; closing it again
+            // ends a read that opened it meanwhile, and repeating it covers each later read.
+            let releasing_since = Instant::now();
+            while !request_finished.load(Ordering::SeqCst)
+                && releasing_since.elapsed() < RELEASING_MAX
+            {
+                drop(fs::OpenOptions::new().read(true).write(true).open(&pipe)?);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(fired)
+        }
+    });
+    let request = tokio::spawn(request);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = timer_fired.send(());
+    let finished = tokio::time::timeout(RELEASING_MAX, request).await;
+    request_finished.store(true, Ordering::SeqCst);
+    let fired = releaser
+        .join()
+        .map_err(|_| anyhow::anyhow!("the pipe releaser panicked"))??;
+    // The pipe reads as an empty file, so the request's own outcome does not matter here.
+    let _outcome = finished.context("the request outlived the pipe's release")??;
+    Ok(fired)
 }

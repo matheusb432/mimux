@@ -32,13 +32,14 @@ use pwf_application::{
         task_claims::{ClaimGrant, ClaimOutcome, TaskClaims},
     },
 };
+use pwf_models::task::TaskId;
 use pwf_wire::{
     change::{BoxName, ChangeSeq, TaskChangeKind, TaskRequest},
     confirmation::{ActivateTaskConfirmation, RemoveTaskConfirmation},
     pb, proto,
     task::{
         ActivateTaskOutcome, BacklogTaskOutcome, CreatedTask, DeleteTaskOutcome, EditedTask,
-        TaskMutationResult, TaskMutationSummary,
+        GetTaskInspection, TaskMutationResult, TaskMutationSummary,
     },
 };
 use tokio::sync::mpsc;
@@ -48,6 +49,7 @@ use tonic::{Request, Response, Status, Streaming};
 use super::{
     confirmation::{GrpcConfirmationClient, confirmation_status},
     project::get_project_status,
+    run_blocking_mutation, run_blocking_read,
     task_group::read_task_grouping_status,
 };
 use crate::{
@@ -80,24 +82,22 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         let task_request =
             proto::task::task_request("CreateTask", message.request_id.take(), &message)?;
         let command = proto::task::create_task_request(message)?;
-        run_task_creation(&self.state, move |state, runtime| {
-            runtime.block_on(async move {
-                if let Some(task) = task_changes::replay(&state, task_request.as_ref()).await? {
-                    return Ok(proto::task::create_task_response(created(task)));
-                }
-                let result = add_task::execute(
-                    command,
-                    &state.store,
-                    &state.projects,
-                    &state.task_groups,
-                    &state.clock,
-                    &state.user_settings,
-                )
-                .await
-                .map_err(create_task_status)?;
-                record_created(&state, &result, box_name, task_request).await;
-                Ok(proto::task::create_task_response(result))
-            })
+        run_blocking_mutation(&self.state, move |state| async move {
+            if let Some(task) = task_changes::replay(&state, task_request.as_ref()).await? {
+                return Ok(proto::task::create_task_response(created(task)));
+            }
+            let result = add_task::execute(
+                command,
+                &state.store,
+                &state.projects,
+                &state.task_groups,
+                &state.clock,
+                &state.user_settings,
+            )
+            .await
+            .map_err(create_task_status)?;
+            record_created(&state, &result, box_name, task_request).await;
+            Ok(proto::task::create_task_response(result))
         })
         .await?
         .map(Response::new)
@@ -130,24 +130,22 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
             .map_err(|_| Status::deadline_exceeded("task source read timed out"))?
             .map_err(|error| Status::internal(format!("task source reader failed: {error}")))?
             .map_err(create_task_from_file_status)?;
-        run_task_creation(&self.state, move |state, runtime| {
-            runtime.block_on(async move {
-                if let Some(task) = task_changes::replay(&state, task_request.as_ref()).await? {
-                    return Ok(created(task).into());
-                }
-                let result = add_task_from_file::execute(
-                    command,
-                    &state.store,
-                    &state.projects,
-                    &state.task_groups,
-                    &state.clock,
-                    &state.user_settings,
-                )
-                .await
-                .map_err(create_task_from_file_status)?;
-                record_created(&state, &result, box_name, task_request).await;
-                Ok(result.into())
-            })
+        run_blocking_mutation(&self.state, move |state| async move {
+            if let Some(task) = task_changes::replay(&state, task_request.as_ref()).await? {
+                return Ok(created(task).into());
+            }
+            let result = add_task_from_file::execute(
+                command,
+                &state.store,
+                &state.projects,
+                &state.task_groups,
+                &state.clock,
+                &state.user_settings,
+            )
+            .await
+            .map_err(create_task_from_file_status)?;
+            record_created(&state, &result, box_name, task_request).await;
+            Ok(result.into())
         })
         .await?
         .map(Response::new)
@@ -162,26 +160,28 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         let task_request =
             proto::task::task_request("CloneTask", message.request_id.take(), &message)?;
         let command = message.try_into()?;
-        let _mutation_guard = self.state.mutations.lock().await;
-        if let Some(task) = task_changes::replay(&self.state, task_request.as_ref()).await? {
-            return Ok(Response::new(created(task).into()));
-        }
-        let result = clone_task::execute(
-            command,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.task_groups,
-            &self.state.clock,
-            &self.state.user_settings,
-        )
-        .await
-        .map_err(|error| match error {
-            CloneTaskError::GetTask(error) => get_task_status(&error),
-            CloneTaskError::ReadGroups(error) => read_task_grouping_status(&error),
-            CloneTaskError::AddTask(error) => create_task_status(error),
-        })?;
-        record_created(&self.state, &result, box_name, task_request).await;
-        Ok(Response::new(result.into()))
+        run_blocking_mutation(&self.state, move |state| async move {
+            if let Some(task) = task_changes::replay(&state, task_request.as_ref()).await? {
+                return Ok(Response::new(created(task).into()));
+            }
+            let result = clone_task::execute(
+                command,
+                &state.store,
+                &state.projects,
+                &state.task_groups,
+                &state.clock,
+                &state.user_settings,
+            )
+            .await
+            .map_err(|error| match error {
+                CloneTaskError::GetTask(error) => get_task_status(&error),
+                CloneTaskError::ReadGroups(error) => read_task_grouping_status(&error),
+                CloneTaskError::AddTask(error) => create_task_status(error),
+            })?;
+            record_created(&state, &result, box_name, task_request).await;
+            Ok(Response::new(result.into()))
+        })
+        .await?
     }
 
     async fn cancel_task(
@@ -190,17 +190,15 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
     ) -> Result<Response<pb::CancelTaskResponse>, Status> {
         let box_name = task_changes::request_box_name(request.metadata())?;
         let command = proto::task::cancel_task_request(request.into_inner())?;
-        let _mutation_guard = self.state.mutations.lock().await;
-        let result = cancel_task::execute(
-            &command,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.clock,
-        )
-        .await
-        .map_err(cancel_task_status)?;
-        record_updated(&self.state, result.task.as_ref(), box_name).await;
-        Ok(Response::new(proto::task::cancel_task_response(result)))
+        run_blocking_mutation(&self.state, move |state| async move {
+            let result =
+                cancel_task::execute(&command, &state.store, &state.projects, &state.clock)
+                    .await
+                    .map_err(cancel_task_status)?;
+            record_updated(&state, result.task.as_ref(), box_name).await;
+            Ok(Response::new(proto::task::cancel_task_response(result)))
+        })
+        .await?
     }
 
     async fn backlog_task(
@@ -209,14 +207,16 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
     ) -> Result<Response<pb::BacklogTaskResponse>, Status> {
         let box_name = task_changes::request_box_name(request.metadata())?;
         let command = request.into_inner().try_into()?;
-        let _mutation_guard = self.state.mutations.lock().await;
-        let result = backlog_task::execute(&command, &self.state.store, &self.state.projects)
-            .await
-            .map_err(backlog_task_status)?;
-        if result.outcome == BacklogTaskOutcome::Backlogged {
-            record_updated(&self.state, result.task.as_ref(), box_name).await;
-        }
-        Ok(Response::new(result.into()))
+        run_blocking_mutation(&self.state, move |state| async move {
+            let result = backlog_task::execute(&command, &state.store, &state.projects)
+                .await
+                .map_err(backlog_task_status)?;
+            if result.outcome == BacklogTaskOutcome::Backlogged {
+                record_updated(&state, result.task.as_ref(), box_name).await;
+            }
+            Ok(Response::new(result.into()))
+        })
+        .await?
     }
 
     async fn complete_task(
@@ -225,17 +225,15 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
     ) -> Result<Response<pb::CompleteTaskResponse>, Status> {
         let box_name = task_changes::request_box_name(request.metadata())?;
         let command = proto::task::complete_task_request(request.into_inner())?;
-        let _mutation_guard = self.state.mutations.lock().await;
-        let result = complete_task::execute(
-            &command,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.clock,
-        )
-        .await
-        .map_err(complete_task_status)?;
-        record_updated(&self.state, result.task.as_ref(), box_name).await;
-        Ok(Response::new(proto::task::complete_task_response(result)))
+        run_blocking_mutation(&self.state, move |state| async move {
+            let result =
+                complete_task::execute(&command, &state.store, &state.projects, &state.clock)
+                    .await
+                    .map_err(complete_task_status)?;
+            record_updated(&state, result.task.as_ref(), box_name).await;
+            Ok(Response::new(proto::task::complete_task_response(result)))
+        })
+        .await?
     }
 
     async fn update_task(
@@ -247,35 +245,37 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         let task_request =
             proto::task::task_request("UpdateTask", message.request_id.take(), &message)?;
         let command = proto::task::update_task_request(message)?;
-        let _mutation_guard = self.state.mutations.lock().await;
-        if let Some(task) = task_changes::replay(&self.state, task_request.as_ref()).await? {
-            return Ok(Response::new(proto::task::update_task_response(
-                TaskMutationResult {
-                    outcome: EditedTask::default(),
-                    task: Some(task),
+        run_blocking_mutation(&self.state, move |state| async move {
+            if let Some(task) = task_changes::replay(&state, task_request.as_ref()).await? {
+                return Ok(Response::new(proto::task::update_task_response(
+                    TaskMutationResult {
+                        outcome: EditedTask::default(),
+                        task: Some(task),
+                    },
+                )));
+            }
+            let result = edit_task::execute(
+                command,
+                &state.store,
+                &state.projects,
+                &state.task_groups,
+                &state.user_settings,
+            )
+            .await
+            .map_err(|error| edit_task_status(&error))?;
+            task_changes::record(
+                &state,
+                result.task.as_ref(),
+                TaskChangeKind::Updated,
+                Attribution {
+                    box_name,
+                    request: task_request,
                 },
-            )));
-        }
-        let result = edit_task::execute(
-            command,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.task_groups,
-            &self.state.user_settings,
-        )
-        .await
-        .map_err(|error| edit_task_status(&error))?;
-        task_changes::record(
-            &self.state,
-            result.task.as_ref(),
-            TaskChangeKind::Updated,
-            Attribution {
-                box_name,
-                request: task_request,
-            },
-        )
-        .await;
-        Ok(Response::new(proto::task::update_task_response(result)))
+            )
+            .await;
+            Ok(Response::new(proto::task::update_task_response(result)))
+        })
+        .await?
     }
 
     async fn get_task(
@@ -283,25 +283,29 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         request: Request<pb::GetTaskRequest>,
     ) -> Result<Response<pb::GetTaskResponse>, Status> {
         let query = request.into_inner().try_into()?;
-        get_task::execute(&query, &self.state.store, &self.state.projects)
-            .await
-            .map(Into::into)
-            .map(Response::new)
-            .map_err(|error| get_task_status(&error))
+        run_blocking_read(&self.state, move |state| async move {
+            get_task::execute(&query, &state.store, &state.projects)
+                .await
+                .map(Into::into)
+                .map(Response::new)
+                .map_err(|error| get_task_status(&error))
+        })
+        .await?
     }
 
     async fn get_task_record(
         &self,
         request: Request<pb::GetTaskRecordRequest>,
     ) -> Result<Response<pb::GetTaskRecordResponse>, Status> {
-        let id = request.into_inner().try_into()?;
-        let record = get_task_record::execute(
-            &id,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.task_groups,
-        )
-        .await
+        let id: TaskId = request.into_inner().try_into()?;
+        let record = run_blocking_read(&self.state, {
+            let id = id.clone();
+            move |state| async move {
+                get_task_record::execute(&id, &state.store, &state.projects, &state.task_groups)
+                    .await
+            }
+        })
+        .await?
         .map_err(|error| get_task_record_status(&error))?;
         let mut response = pb::GetTaskRecordResponse::from(record);
         response.claim = self.state.task_claims.get(&id).map(Into::into);
@@ -312,16 +316,15 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         &self,
         request: Request<pb::GetTaskInspectionRequest>,
     ) -> Result<Response<pb::GetTaskInspectionResponse>, Status> {
-        let query = request.into_inner().try_into()?;
-        let mut inspection = get_task_inspection::execute(
-            &query,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.task_groups,
-        )
-        .await
+        let query: GetTaskInspection = request.into_inner().try_into()?;
+        let id = query.id.clone();
+        let mut inspection = run_blocking_read(&self.state, move |state| async move {
+            get_task_inspection::execute(&query, &state.store, &state.projects, &state.task_groups)
+                .await
+        })
+        .await?
         .map_err(|error| get_task_record_status(&error))?;
-        inspection.claim = self.state.task_claims.get(&query.id);
+        inspection.claim = self.state.task_claims.get(&id);
         Ok(Response::new(inspection.into()))
     }
 
@@ -330,9 +333,11 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         request: Request<pb::GetTaskDagRequest>,
     ) -> Result<Response<pb::GetTaskDagResponse>, Status> {
         let query = proto::task::get_task_dag_request(request.into_inner())?;
-        let graph = get_task_dag::execute(&query, &self.state.store, &self.state.projects)
-            .await
-            .map_err(|error| get_task_dag_status(&error))?;
+        let graph = run_blocking_read(&self.state, move |state| async move {
+            get_task_dag::execute(&query, &state.store, &state.projects).await
+        })
+        .await?
+        .map_err(|error| get_task_dag_status(&error))?;
         Ok(Response::new(proto::task::get_task_dag_response(graph)))
     }
 
@@ -341,11 +346,13 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         request: Request<pb::GetTaskBodySectionsRequest>,
     ) -> Result<Response<pb::GetTaskBodySectionsResponse>, Status> {
         let query = request.into_inner().try_into()?;
-        get_task_body_sections::execute(query, &self.state.user_settings, &self.state.projects)
-            .await
-            .map(Into::into)
-            .map(Response::new)
-            .map_err(get_task_body_sections_status)
+        run_blocking_read(&self.state, move |state| async move {
+            get_task_body_sections::execute(query, &state.user_settings, &state.projects).await
+        })
+        .await?
+        .map(Into::into)
+        .map(Response::new)
+        .map_err(get_task_body_sections_status)
     }
 
     async fn render_task_shorthand(
@@ -353,11 +360,13 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         request: Request<pb::RenderTaskShorthandRequest>,
     ) -> Result<Response<pb::RenderTaskShorthandResponse>, Status> {
         let query = request.into_inner().try_into()?;
-        render_task_shorthand::execute(query, &self.state.projects, &self.state.user_settings)
-            .await
-            .map(Into::into)
-            .map(Response::new)
-            .map_err(|error| render_task_shorthand_status(&error))
+        run_blocking_read(&self.state, move |state| async move {
+            render_task_shorthand::execute(query, &state.projects, &state.user_settings).await
+        })
+        .await?
+        .map(Into::into)
+        .map(Response::new)
+        .map_err(|error| render_task_shorthand_status(&error))
     }
 
     async fn list_tasks(
@@ -370,16 +379,19 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         if claimed {
             query.task_ids = Some(self.state.task_claims.task_ids());
         }
-        let listed = list_tasks::execute(
-            &query,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.task_groups,
-            &self.state.task_list_snapshots,
-            &self.state.user_settings,
-            &self.state.task_claims,
-        )
-        .await
+        let listed = run_blocking_read(&self.state, move |state| async move {
+            list_tasks::execute(
+                &query,
+                &state.store,
+                &state.projects,
+                &state.task_groups,
+                &state.task_list_snapshots,
+                &state.user_settings,
+                &state.task_claims,
+            )
+            .await
+        })
+        .await?
         .map_err(list_tasks_status)?;
         let mut response = proto::task::list_tasks_response(listed);
         if !response.tasks.is_empty() || !response.rows.is_empty() {
@@ -404,16 +416,19 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         if claimed {
             query.task_ids = Some(self.state.task_claims.task_ids());
         }
-        let results = search_tasks::execute(
-            query,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.task_groups,
-            &self.state.user_settings,
-            &self.state.search_ranker,
-            &self.state.search_cache,
-        )
-        .await
+        let results = run_blocking_read(&self.state, move |state| async move {
+            search_tasks::execute(
+                query,
+                &state.store,
+                &state.projects,
+                &state.task_groups,
+                &state.user_settings,
+                &state.search_ranker,
+                &state.search_cache,
+            )
+            .await
+        })
+        .await?
         .map_err(search_tasks_status)?;
         let mut response: pb::SearchTasksResponse = results.into();
         if !response.found.is_empty() {
@@ -434,15 +449,17 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
     ) -> Result<Response<Self::ClaimTaskStream>, Status> {
         let box_name = task_changes::request_box_name(request.metadata())?;
         let command = proto::task::claim_task_request(request.into_inner(), box_name)?;
-        let _mutation_guard = self.state.mutations.lock().await;
-        let outcome = claim_task::execute(
-            command,
-            &self.state.store,
-            &self.state.projects,
-            &self.state.clock,
-            &self.state.task_claims,
-        )
-        .await
+        let outcome = run_blocking_mutation(&self.state, move |state| async move {
+            claim_task::execute(
+                command,
+                &state.store,
+                &state.projects,
+                &state.clock,
+                &state.task_claims,
+            )
+            .await
+        })
+        .await?
         .map_err(|error| claim_task_status(&error))?;
         let (sender, receiver) = mpsc::channel(STREAM_BUFFER);
         match outcome {
@@ -501,27 +518,35 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         );
         let state = self.state.clone();
         self.state.confirmation_streams.spawn(async move {
-            let result =
-                remove_task::execute(&command, &state.store, &state.projects, &mut confirmation)
-                    .await;
-            if let Ok(result) = &result
-                && result.outcome == DeleteTaskOutcome::Deleted
-            {
-                task_changes::record(
-                    &state,
-                    result.task.as_ref(),
-                    TaskChangeKind::Deleted,
-                    Attribution::from_box(box_name),
+            let item = run_blocking_read(&state, move |state| async move {
+                let result = remove_task::execute(
+                    &command,
+                    &state.store,
+                    &state.projects,
+                    &mut confirmation,
                 )
                 .await;
-            }
-            drop(confirmation);
-            let item = result
-                .map(proto::task::delete_task_result)
-                .map(|result| pb::DeleteTaskResponse {
-                    value: Some(pb::delete_task_response::Value::Result(result)),
-                })
-                .map_err(delete_task_status);
+                if let Ok(result) = &result
+                    && result.outcome == DeleteTaskOutcome::Deleted
+                {
+                    task_changes::record(
+                        &state,
+                        result.task.as_ref(),
+                        TaskChangeKind::Deleted,
+                        Attribution::from_box(box_name),
+                    )
+                    .await;
+                }
+                drop(confirmation);
+                result
+                    .map(proto::task::delete_task_result)
+                    .map(|result| pb::DeleteTaskResponse {
+                        value: Some(pb::delete_task_response::Value::Result(result)),
+                    })
+                    .map_err(delete_task_status)
+            })
+            .await
+            .and_then(std::convert::identity);
             let _ = outbound.send(item).await;
         });
         Ok(Response::new(Box::pin(ReceiverStream::new(receiver))))
@@ -571,30 +596,35 @@ impl pb::task_service_server::TaskService for TaskGrpcService {
         self.state.confirmation_streams.spawn(async move {
             // Immediate backlog activation is protected from the load onward; a closed task's
             // confirmation releases the guard while it waits.
-            let result = match confirmation.lock_task_writers().await {
-                Ok(()) => {
-                    activate_task::execute(
-                        &command,
-                        &state.store,
-                        &state.projects,
-                        &mut confirmation,
-                    )
-                    .await
+            let writers_locked = confirmation.lock_task_writers().await;
+            let item = run_blocking_read(&state, move |state| async move {
+                let result = match writers_locked {
+                    Ok(()) => {
+                        activate_task::execute(
+                            &command,
+                            &state.store,
+                            &state.projects,
+                            &mut confirmation,
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error.into()),
+                };
+                if let Ok(result) = &result
+                    && result.outcome == ActivateTaskOutcome::Activated
+                {
+                    record_updated(&state, result.task.as_ref(), box_name).await;
                 }
-                Err(error) => Err(error.into()),
-            };
-            if let Ok(result) = &result
-                && result.outcome == ActivateTaskOutcome::Activated
-            {
-                record_updated(&state, result.task.as_ref(), box_name).await;
-            }
-            drop(confirmation);
-            let item = result
-                .map(proto::task::activate_task_result)
-                .map(|result| pb::ActivateTaskResponse {
-                    value: Some(pb::activate_task_response::Value::Result(result)),
-                })
-                .map_err(activate_task_status);
+                drop(confirmation);
+                result
+                    .map(proto::task::activate_task_result)
+                    .map(|result| pb::ActivateTaskResponse {
+                        value: Some(pb::activate_task_response::Value::Result(result)),
+                    })
+                    .map_err(activate_task_status)
+            })
+            .await
+            .and_then(std::convert::identity);
             let _ = outbound.send(item).await;
         });
         Ok(Response::new(Box::pin(ReceiverStream::new(receiver))))
@@ -635,25 +665,6 @@ async fn record_updated(
         Attribution::from_box(box_name),
     )
     .await;
-}
-
-async fn run_task_creation<T, Operation>(
-    state: &AppState,
-    operation: Operation,
-) -> Result<T, Status>
-where
-    T: Send + 'static,
-    Operation: FnOnce(AppState, tokio::runtime::Handle) -> T + Send + 'static,
-{
-    let state = state.clone();
-    let mutation_guard = state.mutations.clone().lock_owned().await;
-    let runtime = tokio::runtime::Handle::current();
-    tokio::task::spawn_blocking(move || {
-        let _mutation_guard = mutation_guard;
-        operation(state, runtime)
-    })
-    .await
-    .map_err(|error| Status::internal(format!("task creation worker failed: {error}")))
 }
 
 async fn next_delete_start(

@@ -215,6 +215,7 @@ Normal client connection makes no health RPC.
 ## Server runtime
 
 mimux-server owns the process, its runtime, and its tracing; the module's handlers keep blocking work on blocking threads.
+A handler whose interactor reaches task files, notes, settings, or project directories through the synchronous ports drives it on a blocking thread through [the services' `run_blocking_read` or `run_blocking_mutation`](../../../crates/pwf-server/src/services.rs), the latter taking the task-writer guard on the runtime first.
 
 ## Enforcement
 

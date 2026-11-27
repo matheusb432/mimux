@@ -18,6 +18,7 @@ use pwf_wire::{
 };
 use tonic::{Request, Response, Status};
 
+use super::{run_blocking_mutation, run_blocking_read};
 use crate::AppState;
 
 pub(crate) struct ProjectGrpcService {
@@ -37,13 +38,16 @@ impl ProjectService for ProjectGrpcService {
         request: Request<pb::AddVaultProjectRequest>,
     ) -> Result<Response<pb::AddVaultProjectResponse>, Status> {
         let command = proto::project::add_vault_project_request(request.into_inner())?;
-        add_vault_project::execute(
-            command,
-            &self.state.projects,
-            &self.state.home,
-            &self.state.project_directory,
-        )
-        .await
+        run_blocking_read(&self.state, move |state| async move {
+            add_vault_project::execute(
+                command,
+                &state.projects,
+                &state.home,
+                &state.project_directory,
+            )
+            .await
+        })
+        .await?
         .inspect(|_| self.state.task_directories_changed.notify_one())
         .map(proto::project::add_vault_project_response)
         .map(Response::new)
@@ -123,20 +127,16 @@ impl ProjectService for ProjectGrpcService {
         request: Request<pb::RenameProjectRequest>,
     ) -> Result<Response<pb::RenameProjectResponse>, Status> {
         let command = proto::project::rename_project_request(request.into_inner())?;
-        let state = self.state.clone();
-        let mutation_guard = state.mutations.clone().lock_owned().await;
-        let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            let _mutation_guard = mutation_guard;
-            runtime.block_on(rename_project::execute(
+        run_blocking_mutation(&self.state, move |state| async move {
+            rename_project::execute(
                 command,
                 &state.projects,
                 &ObsidianProjectTaskFilesClient,
                 &state.home,
-            ))
+            )
+            .await
         })
-        .await
-        .map_err(|error| Status::internal(format!("project rename worker failed: {error}")))?
+        .await?
         .inspect(|_| self.state.task_directories_changed.notify_one())
         .map(proto::project::rename_project_response)
         .map(Response::new)
