@@ -78,6 +78,7 @@ It reads the setting from the running server, so it fails while the server is un
 
 Each other box fetches this box's `HEAD` through the SSH alias named after this box, fast-forwards its checkout, receives each `--artifact` file, given relative to the checkout root, at the same path through `rsync`, runs the install command there, `just update` or the words after `--`, and records the commit as `mimux.installedcommit` in the checkout's Git configuration.
 The install command runs with `MIMUX_BUILD_DELIVERY_PREBUILT=1` when this box's files are in place, with `MIMUX_BUILD_DELIVERY_SOURCE` naming this box, which makes a `project deliver` it runs change no other box, and with `XDG_RUNTIME_DIR` set for user services; its output streams to this terminal.
+The other box runs it under coreutils `timeout`, which stops it there before this box stops waiting for it; [the adapter](../crates/mimux-infra/src/build_delivery.rs) owns both bounds.
 A box that already installed this commit is left alone, and a listed file missing here fails before any box changes.
 
 A box receives the files only when it can run them, whatever its distribution or glibc release: this box reads each file's ELF program interpreter, `NEEDED` libraries, and the symbol versions it requires of them, and asks the box in one SSH command for its kernel and architecture and whether its linker cache has those libraries with those versions.
@@ -85,6 +86,7 @@ Weak version requirements are not checked, a file that requires `GLIBC_PRIVATE` 
 A box that cannot run the files, or gets none because no `--artifact` was given or this checkout has tracked changes, is reported and left unchanged; `--build-there` lets it build the commit itself instead.
 
 A box keeps its build when its checkout is detached, on another branch, has tracked changes, or has commits this box lacks, or when its recorded build has commits this box lacks; `--force` then installs this box's build from a temporary detached worktree `<checkout>.delivery-*` beside its checkout and removes it afterwards, leaving the checkout untouched.
+When this box stops waiting for that install or loses its connection mid-install, the install may still be running there, so the worktree stays and the failure names its path.
 `--dry-run` reports what each box would do, including the checks above, and changes no box.
 An unreachable box, or one without the checkout, is reported and skipped; a failed install exits 1.
 [The delivery plan](../crates/mimux-models/src/build_delivery/checkout.rs) owns these decisions.

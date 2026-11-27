@@ -27,7 +27,7 @@ pub mod upload_staging;
 pub use agent_client::{AgentInputClient, RemoteAgentAnswerError, RemoteAgentClient};
 pub use autostart_manager::{AutostartManager, AutostartManagerError};
 pub use build_delivery_boxes::{
-    DeliverySource, DeliveryTargetError, DeliveryTargets, InstallBuild,
+    DeliverySource, DeliveryTargetError, DeliveryTargets, InstallBuild, InstallError,
 };
 pub use claude_usage_client::{
     ClaudeCredentialsFingerprint, ClaudeRenewalFailure, ClaudeUsageClient, ClaudeUsageFailure,

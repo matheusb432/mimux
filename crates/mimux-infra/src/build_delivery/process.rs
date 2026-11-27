@@ -16,6 +16,13 @@ const CAPTURED_OUTPUT_BYTES_MAX: u64 = 64 * 1024;
 /// How long a command that exited near its deadline still has to close its output.
 const OUTPUT_CLOSE_WAIT_MIN: Duration = Duration::from_secs(1);
 
+/// How a streamed command ended.
+pub(super) enum StreamedExit {
+    Exited(ExitStatus),
+    /// It outlasted its timeout and was killed.
+    Stopped,
+}
+
 pub(super) struct CapturedOutput {
     pub(super) status: ExitStatus,
     pub(super) stdout: String,
@@ -60,7 +67,9 @@ pub(super) fn run_captured(
         .with_context(|| format!("starting {operation}"))?;
     let stdout = read_in_background(child.stdout.take());
     let stderr = read_in_background(child.stderr.take());
-    let status = wait_until(&mut child, operation, deadline)?;
+    let Some(status) = wait_until(&mut child, operation, deadline)? else {
+        bail!("{operation} did not finish in time and was stopped")
+    };
     let collect = |output: mpsc::Receiver<Vec<u8>>| {
         let remaining = deadline.saturating_duration_since(Instant::now());
         output
@@ -81,28 +90,34 @@ pub(super) fn run_streamed(
     mut command: Command,
     operation: &str,
     timeout: Duration,
-) -> anyhow::Result<ExitStatus> {
+) -> anyhow::Result<StreamedExit> {
     let deadline = Instant::now() + timeout;
     let mut child = command
         .stdin(Stdio::null())
         .spawn()
         .with_context(|| format!("starting {operation}"))?;
-    wait_until(&mut child, operation, deadline)
+    Ok(wait_until(&mut child, operation, deadline)?
+        .map_or(StreamedExit::Stopped, StreamedExit::Exited))
 }
 
-fn wait_until(child: &mut Child, operation: &str, deadline: Instant) -> anyhow::Result<ExitStatus> {
+/// The child's status, or `None` once it outlasted `deadline` and was killed.
+fn wait_until(
+    child: &mut Child,
+    operation: &str,
+    deadline: Instant,
+) -> anyhow::Result<Option<ExitStatus>> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if let Some(status) = child
         .wait_timeout(remaining)
         .with_context(|| format!("waiting for {operation}"))?
     {
-        return Ok(status);
+        return Ok(Some(status));
     }
     child
         .kill()
         .and_then(|()| child.wait().map(drop))
         .with_context(|| format!("stopping {operation}"))?;
-    bail!("{operation} did not finish in time and was stopped")
+    Ok(None)
 }
 
 fn read_in_background(source: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
@@ -119,4 +134,36 @@ fn read_in_background(source: Option<impl Read + Send + 'static>) -> mpsc::Recei
         let _ = sender.send(kept);
     });
     receiver
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    use super::{StreamedExit, run_streamed};
+
+    #[test]
+    fn a_streamed_command_past_its_timeout_is_stopped_rather_than_reported_as_exited() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let started = Instant::now();
+
+        let exit = run_streamed(command, "sleep", Duration::from_millis(50)).unwrap();
+
+        assert!(matches!(exit, StreamedExit::Stopped));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_streamed_command_within_its_timeout_reports_its_status() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exit 3"]);
+
+        let exit = run_streamed(command, "sh", Duration::from_secs(30)).unwrap();
+
+        assert!(matches!(exit, StreamedExit::Exited(status) if status.code() == Some(3)));
+    }
 }

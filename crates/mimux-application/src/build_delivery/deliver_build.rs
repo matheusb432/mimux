@@ -19,7 +19,9 @@ use mimux_models::{
 };
 use thiserror::Error;
 
-use crate::ports::{DeliverySource, DeliveryTargetError, DeliveryTargets, InstallBuild};
+use crate::ports::{
+    DeliverySource, DeliveryTargetError, DeliveryTargets, InstallBuild, InstallError,
+};
 
 pub struct DeliverBuild {
     pub this_box: MachineName,
@@ -290,11 +292,21 @@ impl<Source: DeliverySource, Targets: DeliveryTargets> SourceDelivery<'_, Source
         match &site {
             InstallSite::Checkout { .. } => {
                 self.targets.fast_forward(host, root, &self.checkout.head)?;
-                self.install_in(host, root, &build)?;
+                self.install_in(host, root, &build)
+                    .map_err(install_error_into_target_error)?;
             }
             InstallSite::Worktree(_) => {
                 let worktree = self.targets.add_worktree(host, root, &self.checkout.head)?;
-                let installed = self.install_in(host, &worktree, &build);
+                let installed = match self.install_in(host, &worktree, &build) {
+                    Err(InstallError::Abandoned(error)) => {
+                        return Err(DeliveryTargetError::Failed(error.context(format!(
+                            "kept the temporary worktree {} on {host}, since the install may \
+                             still be running there",
+                            worktree.display()
+                        ))));
+                    }
+                    installed => installed.map_err(install_error_into_target_error),
+                };
                 let removed = self.targets.remove_worktree(host, root, &worktree);
                 installed?;
                 removed?;
@@ -323,7 +335,7 @@ impl<Source: DeliverySource, Targets: DeliveryTargets> SourceDelivery<'_, Source
         host: &RemoteHost,
         directory: &std::path::Path,
         build: &TargetBuild,
-    ) -> Result<(), DeliveryTargetError> {
+    ) -> Result<(), InstallError> {
         if *build == TargetBuild::Prebuilt {
             self.targets.send_artifacts(
                 host,
@@ -339,5 +351,12 @@ impl<Source: DeliverySource, Targets: DeliveryTargets> SourceDelivery<'_, Source
             build.install_build(),
             &self.request.this_box,
         )
+    }
+}
+
+fn install_error_into_target_error(error: InstallError) -> DeliveryTargetError {
+    match error {
+        InstallError::Ended(error) => error,
+        InstallError::Abandoned(error) => DeliveryTargetError::Failed(error),
     }
 }

@@ -38,12 +38,12 @@ case "$host" in
 esac
 "#;
 
-/// Logs where the install command ran, which box delivered, whether the build was in place, and
-/// its arguments.
+/// Logs where the install command ran, the program that started it, which box delivered, whether
+/// the build was in place, and its arguments.
 const FAKE_JUST: &str = r#"#!/bin/sh
 artifact=
 [ -e target/release/acme ] && artifact=artifact
-printf '%s|%s|%s|%s|%s\n' "$PWD" "$MIMUX_BUILD_DELIVERY_SOURCE" "${MIMUX_BUILD_DELIVERY_PREBUILT-}" "$artifact" "$*" >> "$TEST_JUST_LOG"
+printf '%s|%s|%s|%s|%s|%s\n' "$PWD" "$(cat /proc/$PPID/comm)" "$MIMUX_BUILD_DELIVERY_SOURCE" "${MIMUX_BUILD_DELIVERY_PREBUILT-}" "$artifact" "$*" >> "$TEST_JUST_LOG"
 exit "${TEST_JUST_STATUS:-0}"
 "#;
 
@@ -265,15 +265,15 @@ impl DeliveryFixture {
         self.take_log("ssh.log")
     }
 
-    /// The install run in the gus's checkout: of this box's build with the artifact in place,
-    /// or compiled there.
+    /// The install run in the gus's checkout, under the gus's bound on it: of this box's build
+    /// with the artifact in place, or compiled there.
     fn checkout_install(&self, build: InstallBuild, arguments: &str) -> String {
         let flags = match build {
             InstallBuild::Prebuilt => "1|artifact",
             InstallBuild::Compile => "|",
         };
         format!(
-            "{}|desktop|{flags}|{arguments}",
+            "{}|timeout|desktop|{flags}|{arguments}",
             self.gus_checkout.display()
         )
     }
@@ -569,6 +569,51 @@ fn a_box_with_its_own_commits_keeps_its_build_unless_forced_to_install_from_a_wo
         .complains("Error: gus: `just update` on gus failed")
         .complains("not delivered to: gus");
     assert_ne!(fixture.gus_installed().as_deref(), Some(next.as_str()));
+    assert_eq!(fixture.gus_worktrees(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn an_install_cut_off_from_the_box_keeps_its_temporary_worktree_and_names_it() {
+    let fixture = DeliveryFixture::new();
+    fixture.commit(&fixture.gus_checkout, "gus-work");
+    let head = fixture.commit_on_desktop("second");
+    fixture.build_on_desktop();
+
+    let delivery = fixture.deliver(
+        &["--force", "--artifact", ARTIFACT],
+        &[("TEST_JUST_STATUS", "255")],
+    );
+
+    let worktrees = fixture.gus_worktrees();
+    assert_eq!(worktrees.len(), 1, "{worktrees:?}");
+    let shared_path = fixture
+        .desktop_checkout
+        .with_file_name(worktrees[0].file_name().unwrap());
+    delivery
+        .failed()
+        .complains(&format!(
+            "Error: gus: kept the temporary worktree {} on gus",
+            shared_path.display()
+        ))
+        .complains("not delivered to: gus");
+    assert_ne!(fixture.gus_installed().as_deref(), Some(head.as_str()));
+}
+
+#[test]
+fn an_install_the_box_stops_at_its_bound_fails_and_removes_its_temporary_worktree() {
+    let fixture = DeliveryFixture::new();
+    fixture.commit(&fixture.gus_checkout, "gus-work");
+    fixture.commit_on_desktop("second");
+    fixture.build_on_desktop();
+
+    fixture
+        .deliver(
+            &["--force", "--artifact", ARTIFACT],
+            &[("TEST_JUST_STATUS", "124")],
+        )
+        .failed()
+        .complains("Error: gus: `just update` on gus did not finish within ")
+        .complains(" and was stopped there");
     assert_eq!(fixture.gus_worktrees(), Vec::<PathBuf>::new());
 }
 

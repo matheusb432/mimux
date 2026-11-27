@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_application::ports::{
-    DeliverySource, DeliveryTargetError, DeliveryTargets, InstallBuild,
+    DeliverySource, DeliveryTargetError, DeliveryTargets, InstallBuild, InstallError,
 };
 use mimux_models::{
     MachineName, RemoteHost,
@@ -27,7 +27,7 @@ use mimux_models::{
     },
 };
 
-use self::process::{CapturedOutput, exited_message, run_captured, run_streamed};
+use self::process::{CapturedOutput, StreamedExit, exited_message, run_captured, run_streamed};
 use crate::ssh::{SSH_FAILURE_EXIT_CODE, remote_command};
 
 const INSTALLED_COMMIT_CONFIG_KEY: &str = "mimux.installedcommit";
@@ -49,6 +49,15 @@ const GIT_WORKTREE_TIMEOUT: Duration = Duration::from_mins(10);
 const PLATFORM_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const ARTIFACT_SEND_TIMEOUT: Duration = Duration::from_mins(10);
 const INSTALL_COMMAND_TIMEOUT: Duration = Duration::from_hours(1);
+/// The other box stops the install command itself, since stopping `ssh` here leaves it running
+/// there. Its bound and grace end before `INSTALL_COMMAND_TIMEOUT`, so it reports the stop before
+/// this box gives up.
+const INSTALL_COMMAND_TIMEOUT_REMOTE: Duration =
+    INSTALL_COMMAND_TIMEOUT.saturating_sub(Duration::from_mins(1));
+/// How long the install command has to exit after `TERM` before the other box kills it.
+const INSTALL_COMMAND_KILL_GRACE_REMOTE: Duration = Duration::from_secs(10);
+/// The status coreutils `timeout` exits with once it stopped its command.
+const TIMEOUT_EXPIRED_EXIT_CODE: i32 = 124;
 const WORKTREE_SUFFIX_BYTES: usize = 8;
 
 /// Runs the install command in a directory, naming the delivering box and whether its build is in
@@ -243,14 +252,22 @@ impl DeliveryTargets for SshDeliveryTargets {
         command: &InstallCommand,
         build: InstallBuild,
         source_box: &MachineName,
-    ) -> Result<(), DeliveryTargetError> {
+    ) -> Result<(), InstallError> {
         let prebuilt = match build {
             InstallBuild::Prebuilt => "1",
             InstallBuild::Compile => "",
         };
         let script = remote_install_script();
         let directory = directory.to_string_lossy();
+        let kill_grace = format!(
+            "--kill-after={}s",
+            INSTALL_COMMAND_KILL_GRACE_REMOTE.as_secs()
+        );
+        let timeout_remote = format!("{}s", INSTALL_COMMAND_TIMEOUT_REMOTE.as_secs());
         let mut words = vec![
+            "timeout",
+            &kill_grace,
+            &timeout_remote,
             "sh",
             "-c",
             &script,
@@ -267,13 +284,32 @@ impl DeliveryTargets for SshDeliveryTargets {
             .arg(host.as_ref())
             .arg(remote_command(&words));
         let operation = format!("`{command}` on {host}");
-        let status = run_streamed(ssh, &operation, INSTALL_COMMAND_TIMEOUT)?;
-        if !status.success() {
-            return Err(DeliveryTargetError::Failed(anyhow::anyhow!(
-                "{operation} failed with {status}"
-            )));
+        let status = match run_streamed(ssh, &operation, INSTALL_COMMAND_TIMEOUT)
+            .map_err(DeliveryTargetError::Failed)?
+        {
+            StreamedExit::Exited(status) => status,
+            StreamedExit::Stopped => {
+                return Err(InstallError::Abandoned(anyhow::anyhow!(
+                    "this box stopped waiting for {operation} after {} minutes",
+                    INSTALL_COMMAND_TIMEOUT.as_secs() / 60
+                )));
+            }
+        };
+        match status.code() {
+            Some(0) => Ok(()),
+            Some(SSH_FAILURE_EXIT_CODE) => Err(InstallError::Abandoned(anyhow::anyhow!(
+                "{operation} ended with ssh's connection failure status {SSH_FAILURE_EXIT_CODE}"
+            ))),
+            Some(TIMEOUT_EXPIRED_EXIT_CODE) => Err(InstallError::Ended(
+                DeliveryTargetError::Failed(anyhow::anyhow!(
+                    "{operation} did not finish within {} minutes and was stopped there",
+                    INSTALL_COMMAND_TIMEOUT_REMOTE.as_secs() / 60
+                )),
+            )),
+            _ => Err(InstallError::Ended(DeliveryTargetError::Failed(
+                anyhow::anyhow!("{operation} failed with {status}"),
+            ))),
         }
-        Ok(())
     }
 
     fn record_installed(

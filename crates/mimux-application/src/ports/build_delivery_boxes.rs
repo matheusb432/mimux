@@ -44,6 +44,17 @@ pub enum DeliveryTargetError {
     Failed(#[from] anyhow::Error),
 }
 
+/// Why an install on another box did not succeed.
+#[derive(Debug, Error)]
+pub enum InstallError {
+    /// The install never started there, or it ended there.
+    #[error(transparent)]
+    Ended(#[from] DeliveryTargetError),
+    /// This box stopped following the install, which may still be running there.
+    #[error(transparent)]
+    Abandoned(anyhow::Error),
+}
+
 /// Whether the install command finds this box's build in place or compiles the commit itself.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InstallBuild {
@@ -109,6 +120,11 @@ pub trait DeliveryTargets {
 
     /// Runs `command` in `directory`, telling it which box delivers and whether the build is in
     /// place; its output streams to this process's own.
+    ///
+    /// # Errors
+    ///
+    /// [`InstallError::Abandoned`] when this box stopped waiting for the command or lost its
+    /// connection to `host` before the command reported how it ended.
     fn install(
         &self,
         host: &RemoteHost,
@@ -116,7 +132,7 @@ pub trait DeliveryTargets {
         command: &InstallCommand,
         build: InstallBuild,
         source_box: &MachineName,
-    ) -> Result<(), DeliveryTargetError>;
+    ) -> Result<(), InstallError>;
 
     /// Records `commit` as the build a delivery installed from the checkout at `root`.
     fn record_installed(
