@@ -66,7 +66,12 @@ fn remote_agent() -> AgentStatus {
 #[tokio::test]
 async fn agent_and_session_capabilities_recover_independently() {
     let remote = remote_agent();
-    let fixture = fixture_with_agent_connection(Some(&remote_frames(&remote)), true).await;
+    let fixture = fixture_with_agent_connection(
+        Some(&remote_frames(&remote)),
+        true,
+        support::RemoteHostTimerDivisor(10),
+    )
+    .await;
     let mut stream = watch(&fixture, false).await;
     let dormant = snapshot_where(&mut stream, |snapshot| {
         matches!(

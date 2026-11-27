@@ -91,7 +91,12 @@ struct RemoteFixture {
     profile_id: i64,
 }
 
-fn spawn_server(port: u16, cwd: &Path, executables: &Path) -> Child {
+fn spawn_server(
+    port: u16,
+    cwd: &Path,
+    executables: &Path,
+    timers: support::RemoteHostTimerDivisor,
+) -> Child {
     support::migrate_data_home(&cwd.join("xdg-data"));
     support::server_command(cwd, &[executables])
         .args([
@@ -103,6 +108,7 @@ fn spawn_server(port: u16, cwd: &Path, executables: &Path) -> Child {
             "tmux",
         ])
         .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
+        .args(timers.server_args())
         .env("MIMUX_CONFIG", cwd.join("config.toml"))
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -110,10 +116,14 @@ fn spawn_server(port: u16, cwd: &Path, executables: &Path) -> Child {
 }
 
 async fn remote_fixture(running: &[&str]) -> RemoteFixture {
-    remote_fixture_with_connection(running, false).await
+    remote_fixture_with_connection(running, false, support::RemoteHostTimerDivisor::WHOLE).await
 }
 
-async fn remote_fixture_with_connection(running: &[&str], offline: bool) -> RemoteFixture {
+async fn remote_fixture_with_connection(
+    running: &[&str],
+    offline: bool,
+    timers: support::RemoteHostTimerDivisor,
+) -> RemoteFixture {
     let cwd = tempfile::tempdir().unwrap();
     let executables = cwd.path().join("bin");
     std::fs::create_dir(&executables).unwrap();
@@ -143,7 +153,8 @@ async fn remote_fixture_with_connection(running: &[&str], offline: bool) -> Remo
     let project_directory = cwd.path().join("alpha");
     std::fs::create_dir(&project_directory).unwrap();
 
-    let server = support::spawn_on_free_port(|port| spawn_server(port, cwd.path(), &executables));
+    let server =
+        support::spawn_on_free_port(|port| spawn_server(port, cwd.path(), &executables, timers));
     let channel = support::connect(server.port()).await;
     ProjectServiceClient::new(channel.clone())
         .create_project(support::create_project_request(&support::new_project(

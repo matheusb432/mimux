@@ -11,13 +11,14 @@ use mimux_wire::pb::{
 use super::{FAKE_SSH, RemoteFixture, next_tabs, remote_fixture, remote_fixture_with_connection};
 use crate::support;
 
-/// Waits for a listing `accepts`. The bound outlasts the server's background listing of a host
-/// that failed twice, which a dormant host waits for, with room for a loaded machine.
+/// Waits for a listing `accepts`. The bound outlasts a requested listing, and the shortened
+/// background listing of a host that failed twice, which a dormant host waits for, with room for
+/// a loaded machine.
 async fn remote_host_where(
     stream: &mut support::streaming::ClientStream,
     accepts: impl Fn(&pb::RemoteHostSessions) -> bool,
 ) -> pb::RemoteHostSessions {
-    tokio::time::timeout(Duration::from_secs(60), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let response = stream
                 .message::<pb::WatchRemoteHostsResponse>()
@@ -83,7 +84,8 @@ async fn hosts_are_listed_only_while_a_client_follows_them_or_asks() {
 
 #[tokio::test]
 async fn dormant_hosts_recover_on_the_background_retry() {
-    let fixture = remote_fixture_with_connection(&["alpha"], true).await;
+    let fixture =
+        remote_fixture_with_connection(&["alpha"], true, support::RemoteHostTimerDivisor(10)).await;
     let mut hosts = support::open_stream(
         fixture.server.port(),
         pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {

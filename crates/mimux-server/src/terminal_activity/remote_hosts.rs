@@ -224,7 +224,11 @@ fn start_scanner<R: HostActivityClient>(
             scanned.notify_one();
         }
     });
-    let feed = HostFeed::start(Arc::new(clients(host.clone())), host.clone());
+    let feed = HostFeed::start(
+        Arc::new(clients(host.clone())),
+        host.clone(),
+        hosts.timer_divisor(),
+    );
     Some(RemoteHostScanner {
         client: Arc::new(feed.session_client()),
         feed,

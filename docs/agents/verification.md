@@ -12,6 +12,7 @@ Keep the browser's tests in its binary's modules, as [the PWA asset tests](../..
 ## Application and server changes
 
 [Server tests](../../crates/mimux-server/tests) drive the built executable through [the isolated command builder](../../crates/mimux-server/tests/support/mod.rs), which builds the child environment from scratch so no server reaches user state; adapter tests isolate state and inject external executables through the child environment.
+A test that waits out a configured host's periodic listings or retries shortens them through the builder's `RemoteHostTimerDivisor`, which divides those server waits.
 [The GUI tests' server](../../crates/mimux-gui-tests/tests/support/mod.rs) also finds failing stand-ins for the tools that reach the user's agents, repositories, tasks, and hosts where a test provides none, and prints the end of its log when a test fails.
 
 For a live hermetic drive, use `just up`, read its emitted address and state location, and exercise the affected surface through a browser or protocol client.

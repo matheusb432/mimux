@@ -8,6 +8,7 @@
 
 use std::{
     collections::HashMap,
+    num::NonZeroU32,
     path::Path,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -39,6 +40,24 @@ const LISTING_DELAY_MAX: Duration = Duration::from_mins(2);
 const REQUESTED_LISTING_SPACING_MIN: Duration = Duration::from_secs(3);
 /// Spaces the rescans that observed title changes request, since a program may animate its title.
 const TITLE_SCAN_SPACING_MIN: Duration = Duration::from_secs(1);
+
+/// Divides the waits between attempts at configured hosts: their periodic listings, the backoff
+/// of their retries, and the spacing of requested attempts. Servers keep them whole unless a test
+/// shortens them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RemoteHostTimerDivisor(NonZeroU32);
+
+impl RemoteHostTimerDivisor {
+    pub(crate) const WHOLE: Self = Self(NonZeroU32::MIN);
+
+    pub(crate) const fn new(divisor: NonZeroU32) -> Self {
+        Self(divisor)
+    }
+
+    pub(crate) fn divide(self, wait: Duration) -> Duration {
+        wait / self.0.get()
+    }
+}
 
 /// The panes a host's latest successful scan listed, shared with every follower.
 pub(crate) type HostPanes = Arc<[TerminalPaneInspection]>;
@@ -73,6 +92,7 @@ pub(crate) struct RemoteHosts {
     listings: watch::Sender<Vec<RemoteHostSessions>>,
     requests: watch::Sender<()>,
     scans: Arc<HashMap<RemoteHost, HostScans>>,
+    timer_divisor: RemoteHostTimerDivisor,
     pub(crate) client: SshRemoteHosts,
 }
 
@@ -110,6 +130,7 @@ impl RemoteHosts {
             listings: watch::Sender::new(listings),
             requests: watch::Sender::new(()),
             scans: Arc::new(scans),
+            timer_divisor: RemoteHostTimerDivisor::WHOLE,
             client,
         }
     }
@@ -128,6 +149,20 @@ impl RemoteHosts {
     pub(crate) fn with_upstream(mut self, upstream: Option<RemoteHost>) -> Self {
         self.upstream = upstream.filter(|upstream| self.configured.contains(upstream));
         self
+    }
+
+    #[must_use]
+    pub(crate) const fn with_timer_divisor(
+        mut self,
+        timer_divisor: RemoteHostTimerDivisor,
+    ) -> Self {
+        self.timer_divisor = timer_divisor;
+        self
+    }
+
+    /// Divides the waits of everything that attempts the configured hosts.
+    pub(crate) const fn timer_divisor(&self) -> RemoteHostTimerDivisor {
+        self.timer_divisor
     }
 
     /// Serializes session effects with listing and snapshot publication.
@@ -256,7 +291,11 @@ impl RemoteHosts {
         };
         let mut requests = self.requests.subscribe();
         let mut wanted = scans.demand.subscribe();
-        let mut delays = RetryDelay::new(LISTING_INTERVAL, LISTING_DELAY_MAX);
+        let timers = self.timer_divisor;
+        let mut delays = RetryDelay::new(
+            timers.divide(LISTING_INTERVAL),
+            timers.divide(LISTING_DELAY_MAX),
+        );
         let mut requested = false;
         loop {
             if !requested && !scans.demand.is_wanted() {
@@ -277,8 +316,12 @@ impl RemoteHosts {
             let delay = delays.after(running);
             let spacing = tokio::select! {
                 () = tokio::time::sleep(delay.saturating_sub(started.elapsed())) => None,
-                Ok(()) = requests.changed() => Some(REQUESTED_LISTING_SPACING_MIN),
-                () = scans.rescans.notified(), if running => Some(TITLE_SCAN_SPACING_MIN),
+                Ok(()) = requests.changed() => {
+                    Some(timers.divide(REQUESTED_LISTING_SPACING_MIN))
+                }
+                () = scans.rescans.notified(), if running => {
+                    Some(timers.divide(TITLE_SCAN_SPACING_MIN))
+                }
             };
             requested = spacing.is_some();
             if let Some(spacing) = spacing {

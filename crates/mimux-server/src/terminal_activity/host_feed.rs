@@ -20,10 +20,12 @@ use mimux_models::{
 use mimux_wire::terminal_activity::{self, TerminalActivityFrameInflater};
 use tokio::{sync::watch, task::JoinHandle};
 
-use crate::retry_delay::RetryDelay;
+use crate::{remote_hosts::RemoteHostTimerDivisor, retry_delay::RetryDelay};
 
-/// Spaces attempts at a host whose stream fails, as its scans are spaced.
-const RETRY: RetryDelay = RetryDelay::new(Duration::from_secs(2), Duration::from_mins(2));
+/// Spaces attempts at a host whose stream fails, as its scans are spaced: the first retry after
+/// the minimum, doubling up to the maximum.
+const RETRY_DELAY_MIN: Duration = Duration::from_secs(2);
+const RETRY_DELAY_MAX: Duration = Duration::from_mins(2);
 /// Spaces attempts at a host whose Mimux predates activity streams, until an update there.
 const UNSUPPORTED_RETRY_DELAY: Duration = Duration::from_mins(10);
 /// Bounds how long a stream may take to report anything before it counts as down; the host's
@@ -49,10 +51,14 @@ pub(super) struct HostFeed {
 }
 
 impl HostFeed {
-    pub(super) fn start(client: Arc<impl HostActivityClient>, host: RemoteHost) -> Self {
+    pub(super) fn start(
+        client: Arc<impl HostActivityClient>,
+        host: RemoteHost,
+        timers: RemoteHostTimerDivisor,
+    ) -> Self {
         let (subscriptions, subscribed) = watch::channel(TerminalActivitySubscriptions::default());
         let (state_updates, state) = watch::channel(HostFeedState::Connecting);
-        let task = tokio::spawn(follow(client, host, subscribed, state_updates));
+        let task = tokio::spawn(follow(client, host, subscribed, state_updates, timers));
         Self {
             subscriptions,
             state,
@@ -109,8 +115,12 @@ async fn follow(
     host: RemoteHost,
     mut subscribed: watch::Receiver<TerminalActivitySubscriptions>,
     state: watch::Sender<HostFeedState>,
+    timers: RemoteHostTimerDivisor,
 ) {
-    let mut retry = RETRY;
+    let mut retry = RetryDelay::new(
+        timers.divide(RETRY_DELAY_MIN),
+        timers.divide(RETRY_DELAY_MAX),
+    );
     loop {
         while subscribed.borrow_and_update().sessions().is_empty() {
             state.send_if_modified(stop_running);
@@ -128,7 +138,7 @@ async fn follow(
             WatchEnd::Unsupported(reason) => {
                 tracing::info!(%host, %reason, "the host's Mimux streams no activity");
                 state.send_replace(HostFeedState::Down);
-                UNSUPPORTED_RETRY_DELAY
+                timers.divide(UNSUPPORTED_RETRY_DELAY)
             }
             WatchEnd::Failed(error) => {
                 tracing::debug!(%host, error = format!("{error:#}"), "the host's activity stream did not start");

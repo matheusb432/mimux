@@ -186,7 +186,7 @@ fn install(bin: &Path, program: &str, fixture: &str) {
     std::fs::write(bin.join(format!("{program}.fixture")), fixture).unwrap();
 }
 
-fn spawn_server(port: u16, root: &Path) -> Child {
+fn spawn_server(port: u16, root: &Path, timers: support::RemoteHostTimerDivisor) -> Child {
     support::migrate_data_home(&root.join("xdg-data"));
     support::seed_tasks(
         &root.join("xdg-data"),
@@ -204,6 +204,7 @@ fn spawn_server(port: u16, root: &Path) -> Child {
             "tmux",
         ])
         .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
+        .args(timers.server_args())
         .env("MIMUX_CONFIG", root.join("config.toml"))
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -212,12 +213,14 @@ fn spawn_server(port: u16, root: &Path) -> Child {
 
 /// A server with another host whose Mimux streams `remote_frames`, or with no other hosts.
 async fn fixture(remote_frames: Option<&[u8]>) -> AgentFixture {
-    fixture_with_agent_connection(remote_frames, false).await
+    fixture_with_agent_connection(remote_frames, false, support::RemoteHostTimerDivisor::WHOLE)
+        .await
 }
 
 async fn fixture_with_agent_connection(
     remote_frames: Option<&[u8]>,
     agents_offline: bool,
+    timers: support::RemoteHostTimerDivisor,
 ) -> AgentFixture {
     let root = tempfile::tempdir().unwrap();
     let bin = root.path().join("bin");
@@ -243,7 +246,7 @@ async fn fixture_with_agent_connection(
         ),
     )
     .unwrap();
-    let server = support::spawn_on_free_port(|port| spawn_server(port, root.path()));
+    let server = support::spawn_on_free_port(|port| spawn_server(port, root.path(), timers));
     let channel = support::connect(server.port()).await;
     AgentFixture {
         root,

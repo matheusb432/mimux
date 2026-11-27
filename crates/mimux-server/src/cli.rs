@@ -72,6 +72,10 @@ pub struct ServeArgs {
     /// Uses `.run/dev-state/` configuration and null multiplexer and project adapters.
     #[arg(long, global = true)]
     pub hermetic: bool,
+    /// Divides the waits between attempts at configured hosts, so tests can wait out a host's
+    /// listings and retries in a fraction of their usual time.
+    #[arg(long, hide = true, default_value = "1")]
+    pub remote_host_timer_divisor: std::num::NonZeroU32,
 }
 
 /// Selects a detached-server operation.

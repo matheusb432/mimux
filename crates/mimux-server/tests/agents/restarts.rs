@@ -46,7 +46,9 @@ impl AgentFixture {
     async fn restart(mut self) -> Self {
         self.server.stop();
         let root = self.root.path().to_owned();
-        let server = self.server.restart(|port| spawn_server(port, &root));
+        let server = self
+            .server
+            .restart(|port| spawn_server(port, &root, support::RemoteHostTimerDivisor::WHOLE));
         let channel = support::connect(server.port()).await;
         Self {
             root: self.root,
@@ -190,7 +192,9 @@ async fn a_subagent_stop_spooled_while_the_server_was_down_applies_as_it_starts(
     spool.extend(&torn[..torn.len() / 2]);
     std::fs::write(fixture.spool(), spool).unwrap();
     let root = fixture.root.path().to_owned();
-    fixture.server = fixture.server.restart(|port| spawn_server(port, &root));
+    fixture.server = fixture
+        .server
+        .restart(|port| spawn_server(port, &root, support::RemoteHostTimerDivisor::WHOLE));
     fixture.channel = support::connect(fixture.server.port()).await;
 
     let mut stream = watch(&fixture, true).await;
@@ -345,7 +349,9 @@ async fn a_restart_ends_threads_whose_claude_process_died_and_registers_unreport
     );
     fixture.write_panes("%3\twork\t1\tclaude\tClaude\n%4\twork\t0\tclaude\tClaude\n");
     let root = fixture.root.path().to_owned();
-    fixture.server = fixture.server.restart(|port| spawn_server(port, &root));
+    fixture.server = fixture
+        .server
+        .restart(|port| spawn_server(port, &root, support::RemoteHostTimerDivisor::WHOLE));
     fixture.channel = support::connect(fixture.server.port()).await;
 
     let mut stream = watch(&fixture, true).await;

@@ -87,7 +87,12 @@ fn line_count(path: PathBuf) -> usize {
         .count()
 }
 
-fn spawn_server(port: u16, root: &Path, executable_directory: &Path) -> Child {
+fn spawn_server(
+    port: u16,
+    root: &Path,
+    executable_directory: &Path,
+    timers: support::RemoteHostTimerDivisor,
+) -> Child {
     support::migrate_data_home(&root.join("xdg-data"));
     let config = root.join("config.toml");
     std::fs::write(
@@ -104,6 +109,7 @@ fn spawn_server(port: u16, root: &Path, executable_directory: &Path) -> Child {
             "--mux",
             "tmux",
         ])
+        .args(timers.server_args())
         .env("MIMUX_CONFIG", config)
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -167,8 +173,14 @@ async fn a_remote_tabs_title_and_attention_reach_the_stream_apart_from_its_names
     let fixture = remote_fixture();
     std::fs::write(fixture.path().join("remote-watch-frames"), b"").unwrap();
     relay_remote_activity(fixture.path(), &[("work", 3, "notes.md")]);
-    let server =
-        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
+    let server = support::spawn_on_free_port(|port| {
+        spawn_server(
+            port,
+            root.path(),
+            fixture.path(),
+            support::RemoteHostTimerDivisor::WHOLE,
+        )
+    });
     let mut socket = connect(server.port()).await;
     subscribe(&mut socket, &["work", "notebook:work"]).await;
     let titled_snapshot = until_snapshot(&mut socket, Duration::from_secs(6), |snapshot| {
@@ -258,8 +270,14 @@ async fn a_hosts_own_activity_stream_drives_its_sessions_until_its_mimux_stops()
     let root = tempfile::tempdir().unwrap();
     let fixture = remote_fixture();
     std::fs::write(fixture.path().join("remote-watch-frames"), b"").unwrap();
-    let server =
-        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
+    let server = support::spawn_on_free_port(|port| {
+        spawn_server(
+            port,
+            root.path(),
+            fixture.path(),
+            support::RemoteHostTimerDivisor::WHOLE,
+        )
+    });
     let mut socket = connect(server.port()).await;
     super::subscribe_viewing(
         &mut socket,
@@ -325,8 +343,14 @@ async fn a_hosts_own_activity_stream_drives_its_sessions_until_its_mimux_stops()
 async fn one_scan_serves_a_hosts_listing_and_its_sessions_activity() {
     let root = tempfile::tempdir().unwrap();
     let fixture = remote_fixture();
-    let server =
-        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
+    let server = support::spawn_on_free_port(|port| {
+        spawn_server(
+            port,
+            root.path(),
+            fixture.path(),
+            support::RemoteHostTimerDivisor::WHOLE,
+        )
+    });
     let mut hosts = support::open_stream(
         server.port(),
         pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {
@@ -359,8 +383,14 @@ async fn one_scan_serves_a_hosts_listing_and_its_sessions_activity() {
 async fn subscriptions_from_clients_without_remote_fields_follow_only_this_machine() {
     let root = tempfile::tempdir().unwrap();
     let fixture = remote_fixture();
-    let server =
-        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
+    let server = support::spawn_on_free_port(|port| {
+        spawn_server(
+            port,
+            root.path(),
+            fixture.path(),
+            support::RemoteHostTimerDivisor::WHOLE,
+        )
+    });
     let mut socket = connect(server.port()).await;
     let legacy = pb::TerminalActivityClientFrame {
         payload: Some(pb::terminal_activity_client_frame::Payload::Subscriptions(
@@ -393,10 +423,12 @@ async fn subscriptions_from_clients_without_remote_fields_follow_only_this_machi
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_host_backs_off_without_delaying_this_machines_activity() {
+    // Four keeps each retry long beside the time a failing attempt takes on a loaded machine.
+    let timers = support::RemoteHostTimerDivisor(4);
     let root = tempfile::tempdir().unwrap();
     let fixture = remote_fixture();
     let server =
-        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), timers));
     let mut socket = connect(server.port()).await;
     subscribe(&mut socket, &["work", "notebook:work"]).await;
     let local = observed(&mut socket, "work").await.unwrap();
@@ -404,17 +436,25 @@ async fn a_failing_host_backs_off_without_delaying_this_machines_activity() {
     wait_for_lines(watches.clone(), 1, "remote stream attempts").await;
     let first_attempt = Instant::now();
 
-    // Retries wait two, then four, then eight seconds; without backing off, a failing stream
-    // would retry every two seconds.
-    tokio::time::sleep(Duration::from_secs(10).saturating_sub(first_attempt.elapsed())).await;
+    // Retries wait two, then four, then eight seconds, shortened; without backing off, a failing
+    // stream would retry every two.
+    let window = timers.divide(Duration::from_secs(10));
+    tokio::time::sleep(window.saturating_sub(first_attempt.elapsed())).await;
     let attempts = line_count(watches);
     assert!((2..=3).contains(&attempts), "{attempts} stream attempts");
 
     std::fs::write(fixture.path().join("remote-scan-hangs"), "").unwrap();
     let scans = fixture.path().join("remote-scans");
     let scanned = line_count(scans.clone());
-    // The host's next periodic scan, at most fifteen seconds after its last.
-    wait_for_lines_within(scans, scanned + 1, "remote scans", Duration::from_secs(17)).await;
+    // The host's next periodic scan, at most fifteen seconds, shortened, after its last.
+    let scan_interval = timers.divide(Duration::from_secs(15));
+    wait_for_lines_within(
+        scans,
+        scanned + 1,
+        "remote scans",
+        scan_interval + Duration::from_secs(2),
+    )
+    .await;
     emit_output(fixture.path(), "work", "%output %1 ring\\007");
     advanced_within(&mut socket, "work", local, Duration::from_secs(2)).await;
 }
@@ -422,12 +462,13 @@ async fn a_failing_host_backs_off_without_delaying_this_machines_activity() {
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn closing_a_remote_tab_stops_its_hosts_stream_and_scans() {
+    let timers = support::RemoteHostTimerDivisor(10);
     let root = tempfile::tempdir().unwrap();
     let fixture = remote_fixture();
     std::fs::write(fixture.path().join("remote-watch-frames"), b"").unwrap();
     relay_remote_activity(fixture.path(), &[("work", 1, "notes.md")]);
     let server =
-        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), timers));
     let mut socket = connect(server.port()).await;
     subscribe(&mut socket, &["work", "notebook:work"]).await;
     assert!(observed(&mut socket, "notebook:work").await.is_some());
@@ -450,7 +491,7 @@ async fn closing_a_remote_tab_stops_its_hosts_stream_and_scans() {
     .await;
     let scans = fixture.path().join("remote-scans");
     let scanned = line_count(scans.clone());
-    // Longer than the fifteen seconds between a host's scans.
-    tokio::time::sleep(Duration::from_millis(15_500)).await;
+    // Longer than the fifteen seconds, shortened, between a host's scans.
+    tokio::time::sleep(timers.divide(Duration::from_secs(15)) + Duration::from_millis(500)).await;
     assert_eq!(line_count(scans), scanned);
 }

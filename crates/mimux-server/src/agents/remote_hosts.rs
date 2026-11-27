@@ -52,7 +52,11 @@ pub(super) async fn observe(monitor: &AgentMonitor, host: RemoteHost) {
     let mut watchers = monitor.0.remote_demand.subscribe();
     let mut syncs = monitor.0.sync_requests.subscribe();
     let mut requests = monitor.0.remote_hosts.listing_requests();
-    let mut delays = RetryDelay::new(RETRY_DELAY_MIN, RETRY_DELAY_MAX);
+    let timers = monitor.0.remote_hosts.timer_divisor();
+    let mut delays = RetryDelay::new(
+        timers.divide(RETRY_DELAY_MIN),
+        timers.divide(RETRY_DELAY_MAX),
+    );
     let replicates = monitor.replicates(&host);
     loop {
         let mode = ObservationMode {
@@ -95,7 +99,9 @@ pub(super) async fn observe(monitor: &AgentMonitor, host: RemoteHost) {
             () = tokio::time::sleep(delay.saturating_sub(started.elapsed())) => {}
             Ok(()) = requests.changed() => {
                 tokio::time::sleep(
-                    RETRY_REQUEST_SPACING_MIN.saturating_sub(started.elapsed()),
+                    timers
+                        .divide(RETRY_REQUEST_SPACING_MIN)
+                        .saturating_sub(started.elapsed()),
                 ).await;
             }
             Ok(()) = syncs.changed() => {}

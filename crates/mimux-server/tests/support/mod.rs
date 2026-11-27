@@ -205,6 +205,26 @@ pub fn seed_tasks(data_home: &Path, project: &str, tasks: &Path, entries: &[(&st
 /// socket may hold.
 pub const WEBTRANSPORT_PORT_EPHEMERAL_ARGS: [&str; 2] = ["--webtransport-port", "0"];
 
+/// Divides the waits between a test server's attempts at its configured hosts, through the
+/// server's `--remote-host-timer-divisor`, so a test waits out a host's periodic listings and
+/// retries in a fraction of their usual time.
+#[derive(Clone, Copy, Debug)]
+pub struct RemoteHostTimerDivisor(pub u32);
+
+impl RemoteHostTimerDivisor {
+    /// Keeps the server's own waits.
+    pub const WHOLE: Self = Self(1);
+
+    pub fn server_args(self) -> [String; 2] {
+        ["--remote-host-timer-divisor".to_owned(), self.0.to_string()]
+    }
+
+    /// How long the server waits for what takes `wait` with whole timers.
+    pub fn divide(self, wait: Duration) -> Duration {
+        wait / self.0
+    }
+}
+
 /// Owns a running server and reaps it on drop, including after a readiness panic.
 /// Cleanup is best-effort and never panics.
 pub struct ServerProcess {

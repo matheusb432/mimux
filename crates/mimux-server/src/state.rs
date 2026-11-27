@@ -311,14 +311,18 @@ impl AppState {
         self
     }
 
-    /// Lists and attaches the sessions of the configured SSH hosts through `client`.
+    /// Lists and attaches the sessions of the configured SSH hosts through `client`, waiting
+    /// between attempts at them as `timer_divisor` shortens.
     #[must_use]
-    pub fn with_remote_hosts(
+    pub(crate) fn with_remote_hosts(
         mut self,
         hosts: mimux_infra::remote_hosts::RemoteHostsConfig,
         client: mimux_infra::ssh::SshRemoteHosts,
+        timer_divisor: crate::remote_hosts::RemoteHostTimerDivisor,
     ) -> Self {
-        self.remote_hosts = RemoteHosts::new(hosts.hosts, client).with_upstream(hosts.upstream);
+        self.remote_hosts = RemoteHosts::new(hosts.hosts, client)
+            .with_upstream(hosts.upstream)
+            .with_timer_divisor(timer_divisor);
         self
     }
 

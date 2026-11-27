@@ -157,7 +157,9 @@ async fn peer_in(
         ),
     )
     .unwrap();
-    let server = support::spawn_on_free_port(|port| spawn_server(port, root.path()));
+    let server = support::spawn_on_free_port(|port| {
+        spawn_server(port, root.path(), support::RemoteHostTimerDivisor::WHOLE)
+    });
     relay.route(name, server.port());
     let channel = support::connect(server.port()).await;
     AgentFixture {
