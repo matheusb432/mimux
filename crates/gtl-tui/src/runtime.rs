@@ -39,6 +39,7 @@ use tokio::{
 use self::{
     frames::{FramePacer, frame_due},
     pushes::{PushOrigin, PushStep, Pushes},
+    status_retry::{StatusRetry, status_retry_due},
 };
 use super::{
     Launch, Presentation,
@@ -57,6 +58,7 @@ use super::{
 
 mod frames;
 mod pushes;
+mod status_retry;
 
 const OUTPUT_BUFFER_BYTES: usize = 64 * 1024;
 const WRITES_WAIT_MAX: Duration = Duration::from_secs(3);
@@ -154,6 +156,7 @@ enum Done {
     Search(super::paging::SearchRead),
     ProjectsPage(anyhow::Result<ViewerProjectPage>),
     Status(Option<StatusReport>),
+    StatusRetry,
     ProjectStatusSaved(anyhow::Result<()>),
     ProjectSaved(anyhow::Result<()>),
     SortSaved(anyhow::Result<()>),
@@ -184,6 +187,7 @@ struct Tasks {
     preferences_saved: TuiPreferences,
     projects_page: Option<JoinHandle<anyhow::Result<ViewerProjectPage>>>,
     statuses: Option<Reports<StatusReport>>,
+    status_retry: StatusRetry,
     project_status: Option<JoinHandle<anyhow::Result<()>>>,
     project_status_request: Option<SetViewerProjectStatus>,
     project_save: Option<JoinHandle<anyhow::Result<()>>>,
@@ -217,6 +221,7 @@ impl Tasks {
             preferences_saved,
             projects_page: None,
             statuses: None,
+            status_retry: StatusRetry::new(),
             project_status: None,
             project_status_request: None,
             project_save: None,
@@ -245,6 +250,7 @@ impl Tasks {
             result = join_pending(&mut self.search) => { self.search = None; Done::Search(result?) },
             result = join_pending(&mut self.projects_page) => Done::ProjectsPage(result?),
             report = next_report(&mut self.statuses) => Done::Status(report),
+            () = status_retry_due(self.status_retry.deadline()) => Done::StatusRetry,
             result = join_pending(&mut self.project_status) => Done::ProjectStatusSaved(result?),
             result = join_pending(&mut self.project_save) => Done::ProjectSaved(result?),
             result = join_pending(&mut self.sort_save) => Done::SortSaved(result?),
@@ -286,7 +292,9 @@ impl Tasks {
             self.settings_read = Some(backend::reread_user_settings());
         }
         if app.views.top() != View::Projects {
-            if self.statuses.take().is_some() {
+            let retrying = self.status_retry.deadline().is_some();
+            if self.statuses.take().is_some() || retrying {
+                self.status_retry.stopped();
                 app.projects.statuses_stopped();
             }
             return;
@@ -298,6 +306,7 @@ impl Tasks {
             self.projects_page = Some(backend::list_projects(request));
         } else if let Some(selection) = app.projects.take_status_selection() {
             self.statuses = Some(backend::follow_project_statuses(selection));
+            self.status_retry.followed(Instant::now());
         }
     }
 
@@ -400,7 +409,12 @@ impl Tasks {
             Done::Status(Some(report)) => app.projects.status_reported(report),
             Done::Status(None) => {
                 self.statuses = None;
+                self.status_retry.ended(Instant::now());
                 app.projects.statuses_ended();
+            }
+            Done::StatusRetry => {
+                self.status_retry.fired();
+                app.projects.statuses_stopped();
             }
             Done::ProjectStatusSaved(result) => {
                 self.project_status = None;

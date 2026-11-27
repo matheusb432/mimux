@@ -2,7 +2,7 @@ mod editor;
 mod render;
 mod rows;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 

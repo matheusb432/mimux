@@ -17,6 +17,7 @@ use crate::{
         section::SectionContent,
         tests::pending::{path, seeded, three_pending},
     },
+    projects::tests::{catalogue, loaded},
     views::View,
 };
 
@@ -280,4 +281,26 @@ async fn closing_the_diff_stops_its_read_and_releases_its_comparison() {
         "the closed diff's read stops"
     );
     assert!(!pager(&session).has_loaded(), "its comparison is released");
+}
+
+#[test]
+fn statuses_whose_following_ended_follow_again_once_the_retry_is_due() {
+    let mut session = Session::new(Launch::Pending { pinned: None });
+    session.app.projects = loaded(catalogue());
+    assert!(session.app.projects.take_status_selection().is_some());
+    session.tasks.status_retry.followed(Instant::now());
+
+    session.apply(Done::Status(None));
+    assert!(
+        session.tasks.status_retry.deadline().is_some(),
+        "an ended follow schedules a retry"
+    );
+    assert!(session.app.projects.take_status_selection().is_none());
+
+    session.apply(Done::StatusRetry);
+    assert_eq!(session.tasks.status_retry.deadline(), None);
+    assert!(
+        session.app.projects.take_status_selection().is_some(),
+        "the due retry follows the statuses again"
+    );
 }

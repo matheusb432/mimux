@@ -47,14 +47,14 @@ fn page(projects: Vec<ViewerProject>, total: u32, count_before: u32) -> ViewerPr
     ViewerProjectPage::try_new(projects, total, count_before).unwrap()
 }
 
-fn catalogue() -> Vec<ViewerProject> {
+pub(crate) fn catalogue() -> Vec<ViewerProject> {
     vec![
         project("APP", "example-app", ProjectStatus::Active),
         project("DOCS", "example-docs", ProjectStatus::Paused),
     ]
 }
 
-fn loaded(projects: Vec<ViewerProject>) -> Projects {
+pub(crate) fn loaded(projects: Vec<ViewerProject>) -> Projects {
     let mut screen = Projects::new(ProjectsSort::Changes, ProjectScopeFilter::DefaultScope);
     screen.take_page_request().unwrap();
     let total = u32::try_from(projects.len()).unwrap();
