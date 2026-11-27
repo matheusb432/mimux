@@ -21,5 +21,8 @@ bitflags = { workspace = true }
 libghostty-vt = { version = "=0.2.1", path = "../../vendor/libghostty-vt", default-features = false, features = ["kitty-graphics", "png"] }
 thiserror = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = { workspace = true }
+
 [lints]
 workspace = true

@@ -7247,6 +7247,7 @@ name = "mimux-terminal-engine"
 version = "0.1.0"
 dependencies = [
  "bitflags 2.13.0",
+ "libc",
  "libghostty-vt",
  "thiserror 2.0.19",
 ]

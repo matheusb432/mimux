@@ -4,6 +4,7 @@
 //! `just fetch-ghostty-vt` caches, with Zig resolving packages only from that
 //! cache. This script never touches the network.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -55,19 +56,71 @@ fn main() {
     let zig = resolve_zig(commit, &source);
     run_zig_build(&zig, &source, &packages, &out_dir, &install_prefix);
 
-    let library_directory = install_prefix.join("lib");
+    let built_archive = install_prefix.join("lib").join("libghostty-vt.a");
     let include_directory = install_prefix.join("include");
     assert!(
-        library_directory.join("libghostty-vt.a").is_file(),
+        built_archive.is_file(),
         "zig build did not produce {}",
-        library_directory.join("libghostty-vt.a").display()
+        built_archive.display()
     );
+    let library_directory = out_dir.join("ghostty-lib");
+    localize_c_library_definitions(&built_archive, &library_directory);
     println!(
         "cargo:rustc-link-search=native={}",
         library_directory.display()
     );
     println!("cargo:rustc-link-lib=static=ghostty-vt");
     println!("cargo:include={}", include_directory.display());
+}
+
+/// Copies the archive into `library_directory` with its weak C library definitions made local.
+///
+/// The archive bundles Zig's compiler runtime, which defines C library functions such as `memcmp`
+/// weakly. The linker prefers a static definition, even a weak one, over glibc's shared one, so
+/// left global they would replace glibc's vectorized versions in the whole binary, Rust code
+/// included. Local, they still serve their own object file, and every other caller reaches glibc.
+fn localize_c_library_definitions(archive: &Path, library_directory: &Path) {
+    std::fs::create_dir_all(library_directory).unwrap_or_else(|error| {
+        panic!("failed to create {}: {error}", library_directory.display())
+    });
+    let names = weak_c_library_definitions(archive);
+    let status = Command::new("objcopy")
+        .args(names.iter().map(|name| format!("--localize-symbol={name}")))
+        .arg(archive)
+        .arg(library_directory.join("libghostty-vt.a"))
+        .status()
+        .unwrap_or_else(|error| panic!("failed to run objcopy from binutils: {error}"));
+    assert!(
+        status.success(),
+        "objcopy failed with {status} localizing {}",
+        archive.display()
+    );
+}
+
+/// Weak definitions outside the `_`-prefixed names the C standard reserves for the
+/// implementation, which is where the runtime's own helpers such as `__udivti3` live.
+fn weak_c_library_definitions(archive: &Path) -> BTreeSet<String> {
+    let output = Command::new("nm")
+        .args(["--defined-only", "--extern-only", "--format=posix"])
+        .arg(archive)
+        .output()
+        .unwrap_or_else(|error| panic!("failed to run nm from binutils: {error}"));
+    assert!(
+        output.status.success(),
+        "nm failed with {} listing {}: {}",
+        output.status,
+        archive.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let name = fields.next()?;
+            let kind = fields.next()?;
+            (kind == "W" && !name.starts_with('_')).then(|| name.to_owned())
+        })
+        .collect()
 }
 
 fn pinned(key: &str) -> &'static str {
