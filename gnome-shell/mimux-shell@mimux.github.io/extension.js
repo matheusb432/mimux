@@ -261,11 +261,6 @@ export default class MimuxShell extends Extension {
     this._announceAttentionQuake();
     if (id === null) {
       this._attention?.setAttention(UNAVAILABLE_ATTENTION);
-      this._attention?.setQuake({
-        hidden: false,
-        edge: "right",
-        monitor: null,
-      });
       return;
     }
     const quake = this._quake(id);
@@ -478,25 +473,11 @@ export default class MimuxShell extends Extension {
         ? UNAVAILABLE_ATTENTION
         : quake.attention,
     );
-    this._dockChanged(quake);
-  }
-
-  _dockChanged(quake) {
-    if (quake.applicationId !== this._defaultQuakeId()) {
-      return;
-    }
-    const { edge, monitor } = quake.dock;
-    this._attention?.setQuake({
-      hidden: quake.state === QuakeState.HIDDEN,
-      edge,
-      monitor,
-    });
   }
 
   // io.github.mimux.Shell1
 
   _stateChanged(quake) {
-    this._dockChanged(quake);
     if (this._service === null || this._service === undefined) {
       return;
     }

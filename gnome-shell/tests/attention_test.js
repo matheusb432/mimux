@@ -6,9 +6,6 @@ import {
   EMPTY_ATTENTION,
   EntryTarget,
   entryTarget,
-  glowRect,
-  glowView,
-  hasNewWait,
   indicatorView,
   menuRows,
   notificationContent,
@@ -292,78 +289,4 @@ test("a refused answer names the session and why", () => {
     body: "atlas on gus: the agent's wait changed",
   });
   expect(refusalContent(atlas, "").body).toBe("atlas on gus");
-});
-
-test("the glow shows only over a hidden quake without a fullscreen window", () => {
-  const read = attention(entry("a", { host: "gus" }), entry("b"));
-  expect(
-    glowView({
-      attention: read,
-      quakeHidden: true,
-      fullscreen: false,
-      animations: true,
-    }),
-  ).toEqual({ visible: true, mark: AttentionMark.NEEDS_OWNER, pulse: true });
-  for (const state of [
-    { quakeHidden: false, fullscreen: false },
-    { quakeHidden: true, fullscreen: true },
-  ]) {
-    expect(
-      glowView({ attention: read, animations: true, ...state }).visible,
-    ).toBe(false);
-  }
-  expect(
-    glowView({
-      attention: EMPTY_ATTENTION,
-      quakeHidden: true,
-      fullscreen: false,
-      animations: false,
-    }).visible,
-  ).toBe(false);
-  expect(
-    glowView({
-      attention: read,
-      quakeHidden: true,
-      fullscreen: false,
-      animations: false,
-    }).pulse,
-  ).toBe(false);
-});
-
-test("the glow pulses again only for a wait it did not show", () => {
-  const read = attention(entry("a"), entry("b"));
-  expect(hasNewWait(read, new Set(["a@1", "b@1"]))).toBe(false);
-  expect(hasNewWait(read, new Set(["a@1", "b@1", "c@1"]))).toBe(false);
-  expect(hasNewWait(read, new Set(["a@1"]))).toBe(true);
-  expect(
-    hasNewWait(attention(entry("a", { revision: 2 })), new Set(["a@1"])),
-  ).toBe(true);
-});
-
-test("the glow runs along the docked edge of the work area", () => {
-  const workArea = { x: 100, y: 30, width: 1000, height: 800 };
-  expect(glowRect({ workArea, edge: "right" })).toEqual({
-    x: 1096,
-    y: 30,
-    width: 4,
-    height: 800,
-  });
-  expect(glowRect({ workArea, edge: "left" })).toEqual({
-    x: 100,
-    y: 30,
-    width: 4,
-    height: 800,
-  });
-  expect(glowRect({ workArea, edge: "top" })).toEqual({
-    x: 100,
-    y: 30,
-    width: 1000,
-    height: 4,
-  });
-  expect(glowRect({ workArea, edge: "bottom" })).toEqual({
-    x: 100,
-    y: 826,
-    width: 1000,
-    height: 4,
-  });
 });

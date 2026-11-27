@@ -933,16 +933,10 @@ async function bannerOf(notification) {
   return banner;
 }
 
-function glow() {
-  return Main.layoutManager.uiGroup
-    .get_children()
-    .find((actor) => actor.has_style_class_name?.("mimux-attention-glow"));
-}
-
 /**
- * The top bar's count and menu, the notifications' answers and withdrawals, and the hidden
- * quake's edge glow, for agents the stand-in quake lists as waiting; the checks change that list
- * as an answer from the phone or the CLI would. Starts and ends with the quake hidden.
+ * The top bar's count and menu and the notifications' answers and withdrawals, for agents the
+ * stand-in quake lists as waiting; the checks change that list as an answer from the phone or the
+ * CLI would. Starts and ends with the quake hidden.
  */
 async function attentionChecks(record, quakeWindow) {
   const hidden = async () => (await shellState()) === "hidden";
@@ -1337,125 +1331,6 @@ async function attentionChecks(record, quakeWindow) {
         posted.destroy();
       }
       await setAgents([]);
-    },
-  );
-
-  await record(
-    "the edge glow lines the hidden quake's edge, pulses a few times, and lets input through",
-    async () => {
-      await setAgents([ATLAS, QUILL]);
-      const strip = await waitFor("the glow", () =>
-        glow()?.visible ? glow() : null,
-      );
-      const monitor = global.display.get_primary_monitor();
-      const area = Main.layoutManager.getWorkAreaForMonitor(monitor);
-      const [x, y] = strip.get_transformed_position();
-      const [width, height] = strip.get_transformed_size();
-      expect(
-        Math.round(x + width) === area.x + area.width &&
-          Math.round(y) === area.y &&
-          Math.round(height) === area.height &&
-          width <= 8,
-        `along the right edge: ${[x, y, width, height]}`,
-      );
-      for (const notification of mimuxNotifications()) {
-        notification.destroy();
-      }
-      await sleep(200);
-      await shoot("attention-glow");
-      expect(!strip.reactive, "the glow takes no input");
-      const centerX = x + width / 2;
-      const centerY = y + height / 2;
-      expect(
-        global.stage.get_actor_at_pos(
-          Clutter.PickMode.REACTIVE,
-          centerX,
-          centerY,
-        ) !== strip,
-        "a click on the glow reaches what lies beneath",
-      );
-      const asked = (await calls("ShowAgent")).length;
-      const mouse = pointer();
-      mouse.notify_absolute_motion(now(), centerX, centerY);
-      mouse.notify_button(
-        now(),
-        Clutter.BUTTON_PRIMARY,
-        Clutter.ButtonState.PRESSED,
-      );
-      mouse.notify_button(
-        now(),
-        Clutter.BUTTON_PRIMARY,
-        Clutter.ButtonState.RELEASED,
-      );
-      await sleep(500);
-      expect(
-        (await calls("ShowAgent")).length === asked && (await hidden()),
-        "clicking the glow summons nothing",
-      );
-      mouse.notify_absolute_motion(now(), area.x + 40, area.y + 40);
-      await shell("Show");
-      await waitFor("the quake to show", shown);
-      expect(!glow().visible, "no glow while the quake shows");
-      await shell("Hide");
-      await waitFor("the quake to hide", hidden);
-      await waitFor("the glow again", () => glow().visible);
-
-      if (!windowTitled("Other window")) {
-        launch(`gjs -m ${harness}/other-window.js`);
-      }
-      const other = await waitFor("the other window", () =>
-        windowTitled("Other window"),
-      );
-      other.make_fullscreen();
-      Main.activateWindow(other, global.get_current_time());
-      await waitFor("no glow over a fullscreen window", () => !glow().visible);
-      let dimmest = 255;
-      const dimming = glow().connect("notify::opacity", (actor) => {
-        dimmest = Math.min(dimmest, actor.opacity);
-      });
-      try {
-        other.unmake_fullscreen();
-        await waitFor("the glow after fullscreen", () => glow().visible);
-        await waitFor(
-          "a solid glow after a few pulses",
-          () =>
-            glow().get_transition("opacity") === null && glow().opacity === 255,
-          15_000,
-        );
-      } finally {
-        glow().disconnect(dimming);
-      }
-      expect(dimmest < 200, `the glow pulsed as it came back: ${dimmest}`);
-
-      const interfaceSettings = new Gio.Settings({
-        schema_id: "org.gnome.desktop.interface",
-      });
-      interfaceSettings.set_boolean("enable-animations", false);
-      try {
-        await waitFor(
-          "animations off",
-          () => !St.Settings.get().enable_animations,
-        );
-        await setAgents([ATLAS, QUILL, LUMEN]);
-        await sleep(300);
-        expect(
-          glow().visible &&
-            glow().get_transition("opacity") === null &&
-            glow().opacity === 255,
-          "a new wait leaves the glow still with reduced motion",
-        );
-      } finally {
-        interfaceSettings.set_boolean("enable-animations", true);
-        await waitFor(
-          "animations on",
-          () => St.Settings.get().enable_animations,
-        );
-      }
-      await setAgents([]);
-      await waitFor("the glow to leave", () => !glow().visible);
-      for (const notification of mimuxNotifications()) {
-        notification.destroy();
-      }
     },
   );
 }

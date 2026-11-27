@@ -1,7 +1,6 @@
 // The agents that need the owner, as the default quake's `Attention` lists them, on GNOME's
 // desktop: a count in the top bar with a menu of the waiting sessions, a notification per wait
-// with its answers, and a glow on the hidden quake's docked edge, which takes no input. Decisions
-// come from `policy/attention.js`; nothing here raises a window or takes focus unless the owner
+// with its answers. Decisions come from `policy/attention.js`; nothing here raises a window or takes focus unless the owner
 // picks an entry, clicks a notification, or chooses its Open.
 
 import Clutter from "gi://Clutter";
@@ -20,9 +19,6 @@ import {
   EMPTY_ATTENTION,
   EntryTarget,
   entryTarget,
-  glowRect,
-  glowView,
-  hasNewWait,
   indicatorView,
   menuRows,
   notificationContent,
@@ -33,10 +29,6 @@ import {
 
 const SOURCE_TITLE = "Mimux";
 const SOURCE_ICON = "utilities-terminal-symbolic";
-/** One pulse of the glow, in and out. */
-const GLOW_PULSE_MS = 1400;
-/** How many times the glow pulses when it appears or a new wait arrives, before it stays solid. */
-const GLOW_PULSES = 3;
 
 function countLabel(count) {
   return count === 1 ? "1 needs you" : `${count} need you`;
@@ -110,7 +102,6 @@ export class AttentionPresenter {
   #showInQuake;
   #answer;
   #attention = EMPTY_ATTENTION;
-  #quake = { hidden: false, edge: "right", monitor: null };
   #button = null;
   #dot = null;
   #count = null;
@@ -118,10 +109,6 @@ export class AttentionPresenter {
   /** Each entry's notification, by entry id, with the revision it shows. */
   #notifications = new Map();
   #seen = new Set();
-  #glow = null;
-  /** The waits the glow showed when it last rendered, so a new one pulses it again. */
-  #glowWaits = new Set();
-  #signals = [];
   #settingsSignal = 0;
   #destroyed = false;
 
@@ -135,58 +122,28 @@ export class AttentionPresenter {
       "changed::indicator-always-visible",
       () => this.#render(),
     );
-    this.#signals.push([
-      global.display,
-      global.display.connect("in-fullscreen-changed", () => this.#renderGlow()),
-    ]);
-    this.#signals.push([
-      Main.layoutManager,
-      Main.layoutManager.connect("monitors-changed", () => this.#renderGlow()),
-    ]);
-    this.#signals.push([
-      global.display,
-      global.display.connect("workareas-changed", () => this.#renderGlow()),
-    ]);
-    this.#signals.push([
-      St.Settings.get(),
-      St.Settings.get().connect("notify::enable-animations", () =>
-        this.#renderGlow(),
-      ),
-    ]);
     this.#render();
   }
 
   destroy() {
     this.#destroyed = true;
     this.#settings.disconnect(this.#settingsSignal);
-    for (const [object, signal] of this.#signals) {
-      object.disconnect(signal);
-    }
-    this.#signals = [];
     for (const id of this.#notifications.keys()) {
       this.#withdraw(id);
     }
     this.#source?.destroy();
     this.#source = null;
-    this.#glow?.destroy();
-    this.#glow = null;
     this.#button?.destroy();
     this.#button = null;
   }
 
   /**
    * The quake's attention changed. While it is unavailable, as from an absent quake, the top bar
-   * and the glow show none and the notifications stay as they are.
+   * shows none and the notifications stay as they are.
    */
   setAttention(attention) {
     this.#attention = attention;
     this.#render();
-  }
-
-  /** Where the quake docks and whether it is hidden, which the glow follows. */
-  setQuake({ hidden, edge, monitor }) {
-    this.#quake = { hidden, edge, monitor };
-    this.#renderGlow();
   }
 
   /** Shows `entry`'s session in `target`, an `EntryTarget`. */
@@ -201,7 +158,6 @@ export class AttentionPresenter {
   #render() {
     this.#renderButton();
     this.#renderNotifications();
-    this.#renderGlow();
   }
 
   // The top bar.
@@ -426,96 +382,5 @@ export class AttentionPresenter {
     posted.notification.destroy(
       MessageTray.NotificationDestroyedReason.SOURCE_CLOSED,
     );
-  }
-
-  // The glow on the hidden quake's edge, which takes no input: clicks and hovers reach the window
-  // beneath it.
-
-  #renderGlow() {
-    const monitorIndex =
-      this.#quake.monitor ?? global.display.get_primary_monitor();
-    const monitor = Main.layoutManager.monitors[monitorIndex];
-    const view = glowView({
-      attention: this.#attention,
-      quakeHidden: this.#quake.hidden,
-      fullscreen: monitor?.inFullscreen === true,
-      animations: St.Settings.get().enable_animations,
-    });
-    if (!view.visible || monitor === undefined) {
-      this.#hideGlow();
-      return;
-    }
-    const glow = this.#ensureGlow();
-    const workArea = Main.layoutManager.getWorkAreaForMonitor(monitorIndex);
-    const rect = glowRect({
-      workArea: {
-        x: workArea.x,
-        y: workArea.y,
-        width: workArea.width,
-        height: workArea.height,
-      },
-      edge: this.#quake.edge,
-    });
-    glow.set_position(rect.x, rect.y);
-    glow.set_size(rect.width, rect.height);
-    for (const name of ["mimux-attention-waiting", "mimux-attention-failed"]) {
-      glow.remove_style_class_name(name);
-    }
-    glow.add_style_class_name(markClass(view.mark));
-    const appeared = !glow.visible;
-    const newWait = hasNewWait(this.#attention, this.#glowWaits);
-    this.#glowWaits = new Set(this.#attention.entries.map(waitKey));
-    if (appeared) {
-      glow.show();
-    }
-    if (!view.pulse) {
-      glow.remove_all_transitions();
-      glow.opacity = 255;
-      return;
-    }
-    if (appeared || newWait) {
-      this.#pulse(glow);
-    }
-  }
-
-  /** Pulses `glow` a few times from solid, then leaves it solid. */
-  #pulse(glow) {
-    glow.remove_all_transitions();
-    glow.opacity = 255;
-    glow.ease({
-      opacity: 110,
-      duration: GLOW_PULSE_MS / 2,
-      mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
-      repeatCount: GLOW_PULSES * 2 - 1,
-      autoReverse: true,
-      onStopped: () => {
-        glow.opacity = 255;
-      },
-    });
-  }
-
-  #ensureGlow() {
-    if (this.#glow !== null) {
-      return this.#glow;
-    }
-    const glow = new St.Widget({
-      style_class: "mimux-attention-glow",
-      reactive: false,
-      visible: false,
-    });
-    // Untracked by the layout manager, so it never joins the input region that GNOME Shells with
-    // X11 support give tracked chrome; above every window, as top chrome is.
-    Main.layoutManager.uiGroup.add_child(glow);
-    this.#glow = glow;
-    return glow;
-  }
-
-  #hideGlow() {
-    this.#glowWaits = new Set();
-    if (this.#glow === null) {
-      return;
-    }
-    this.#glow.remove_all_transitions();
-    this.#glow.hide();
   }
 }

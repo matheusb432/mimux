@@ -1,6 +1,6 @@
 //! What a window with the needs-you inbox, the quake, publishes for the desktop: the agents in
-//! its inbox, which Mimux Shell counts in GNOME's top bar, notifies about, and glows for, and the
-//! answers and jumps the desktop asks for. Each entry names its agent's thread and the revision of
+//! its inbox, which Mimux Shell counts in GNOME's top bar and notifies about, and the answers and
+//! jumps the desktop asks for. Each entry names its agent's thread and the revision of
 //! its wait, so an answer meant for an earlier wait is refused.
 
 use mimux_models::{

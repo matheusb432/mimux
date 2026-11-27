@@ -143,11 +143,6 @@ export class QuakeController {
     return this.#link.attention;
   }
 
-  /** The edge the quake docks to and the monitor it docks on, or null before it docked. */
-  get dock() {
-    return { edge: this.#link.placement.edge, monitor: this.#monitor };
-  }
-
   destroy() {
     for (const timer of [
       this.#launchTimer,

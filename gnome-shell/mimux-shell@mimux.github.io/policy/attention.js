@@ -1,9 +1,9 @@
 // What Mimux Shell shows of the agents that need the owner, from the quake's `Attention`: the top
 // bar's count, tint, and menu, which notifications go out and which are withdrawn, which window a
-// click on a row or notification shows the session in, and the glow on the hidden quake's edge.
+// click on a row or notification shows the session in.
 // `attention.js` carries these out.
 
-/** The most urgent mark among the entries, which tints the indicator and the glow. */
+/** The most urgent mark among the entries, which tints the indicator. */
 export const AttentionMark = Object.freeze({
   NONE: "none",
   NEEDS_OWNER: "needs-owner",
@@ -37,8 +37,6 @@ const QUAKE_BUTTON = 3;
 const NOTIFIED_ANSWERS = ["allow-once", "deny", "retry"];
 /** How many waits stay remembered as notified, past those the quake lists now. */
 export const SEEN_WAITS_MAX = 256;
-/** How thick the edge glow is, in logical pixels. */
-export const GLOW_THICKNESS_PX = 4;
 
 function text(value) {
   return typeof value === "string" ? value : "";
@@ -213,22 +211,6 @@ export function planNotifications({ attention, notified, seen }) {
 }
 
 /**
- * The glow on the quake's docked edge: while the quake is hidden, something needs the owner, and
- * no fullscreen window covers the monitor. It pulses unless GNOME's animations are off.
- */
-export function glowView({ attention, quakeHidden, fullscreen, animations }) {
-  if (attention.entries.length === 0 || !quakeHidden || fullscreen) {
-    return { visible: false };
-  }
-  return { visible: true, mark: attention.mark, pulse: animations };
-}
-
-/** Whether `attention` lists a wait that `earlier`, the wait keys listed before, did not. */
-export function hasNewWait(attention, earlier) {
-  return attention.entries.some((entry) => !earlier.has(waitKey(entry)));
-}
-
-/**
  * Where a click with pointer `button` shows an entry: the secondary button's shows the quake, and
  * any other click, or a key with `button` null, the session window.
  */
@@ -260,26 +242,4 @@ export function refusalContent(entry, reason) {
     title: "Couldn't answer",
     body: reason === "" ? placeLabel(entry) : `${placeLabel(entry)}: ${reason}`,
   };
-}
-
-/** The glow's rectangle along `edge` of a monitor's `workArea`. */
-export function glowRect({ workArea, edge, thickness = GLOW_THICKNESS_PX }) {
-  switch (edge) {
-    case "left":
-      return { ...workArea, width: thickness };
-    case "top":
-      return { ...workArea, height: thickness };
-    case "bottom":
-      return {
-        ...workArea,
-        y: workArea.y + workArea.height - thickness,
-        height: thickness,
-      };
-    default:
-      return {
-        ...workArea,
-        x: workArea.x + workArea.width - thickness,
-        width: thickness,
-      };
-  }
 }
