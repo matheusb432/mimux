@@ -7,6 +7,11 @@
     min-height: 0;
     flex: 1;
     overflow: hidden;
+
+    // A session switch slides the shown content alone, so the rail and keybar stay in place.
+    :root[data-switch^="slide-"] & {
+      view-transition-name: switch-content;
+    }
   }
 
   .terminal-session-panel {

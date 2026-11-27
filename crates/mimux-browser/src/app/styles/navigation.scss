@@ -21,6 +21,7 @@
 @use "../../shared/ui/file_system_browser" as file-system-browser;
 @use "../../shared/ui/key_combination_picker" as key-combination-picker;
 @use "../../shared/ui/color_picker" as color-picker;
+@use "../../shared/view_transition" as view-transition;
 
 @layer components {
   @include app-root.styles;
@@ -50,6 +51,7 @@
   @include key-combination-picker.styles;
   @include color-picker.styles;
   @include page-title.icon-styles;
+  @include view-transition.styles;
 }
 
 @layer compositions {

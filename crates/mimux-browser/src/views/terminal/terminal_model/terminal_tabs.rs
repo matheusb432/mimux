@@ -9,7 +9,10 @@ use mimux_models::{
 };
 
 use super::project_sessions::{project_for_session, project_session_names};
-use crate::shared::sequence::{SequenceDirection, nearest_available};
+use crate::shared::{
+    sequence::{SequenceDirection, nearest_available},
+    view_transition::SwitchAnimation,
+};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::views::terminal) struct VisibleTerminalTab {
@@ -24,6 +27,15 @@ pub(in crate::views::terminal) struct VisibleTerminalTab {
 pub(in crate::views::terminal) enum TerminalTabDirection {
     Previous,
     Next,
+}
+
+impl From<TerminalTabDirection> for SwitchAnimation {
+    fn from(direction: TerminalTabDirection) -> Self {
+        match direction {
+            TerminalTabDirection::Previous => Self::SlidePrevious,
+            TerminalTabDirection::Next => Self::SlideNext,
+        }
+    }
 }
 
 impl From<TerminalTabDirection> for SequenceDirection {
@@ -230,6 +242,26 @@ pub(in crate::views::terminal) fn step_workspace_session(
         running.contains(name)
     })?;
     Some(sessions[next].clone())
+}
+
+/// Which way `target` lies from `current` in rail order: by tab, then by session within a tab.
+pub(in crate::views::terminal) fn workspace_session_direction(
+    tabs: &[VisibleTerminalTab],
+    current: &HostSession,
+    target: &HostSession,
+) -> Option<TerminalTabDirection> {
+    let place = |name: &HostSession| {
+        tabs.iter().enumerate().find_map(|(tab_index, tab)| {
+            let session_index = tab.session_names.iter().position(|session| session == name);
+            (session_index.is_some() || tab.activation_name == *name)
+                .then(|| (tab_index, session_index.unwrap_or_default()))
+        })
+    };
+    match place(target)?.cmp(&place(current)?) {
+        std::cmp::Ordering::Less => Some(TerminalTabDirection::Previous),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(TerminalTabDirection::Next),
+    }
 }
 
 #[cfg(test)]
@@ -535,6 +567,49 @@ mod tests {
                 step_workspace_session(&tabs, &running, &name(current), direction),
                 expected.map(name),
                 "{current} {direction:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn switch_directions_follow_rail_order_across_projects_and_closed_tabs() {
+        let projects = tracked_projects(&["AA", "BB", "CC"]);
+        let saved_tab = |project_id: &str, session: &str| {
+            ProfileTerminalTab::new(
+                ProjectId::try_new(project_id.to_owned()).unwrap(),
+                name(session),
+            )
+        };
+        let profile_tabs = ProfileTerminalTabs::try_new(
+            ProfileId::try_new(1).unwrap(),
+            vec![saved_tab("AA", "aa-2"), saved_tab("AA", "aa")],
+        )
+        .unwrap();
+        let running = names(&["aa", "aa-1", "aa-2", "cc", "scratch"]);
+        let open = names(&["aa", "aa-2", "scratch"]);
+        let tabs = visible_tabs(
+            Some(&profile_projects(&["AA", "BB", "CC"])),
+            Some(&profile_tabs),
+            None,
+            &projects,
+            &running,
+            &open,
+            &GatewayMachine::default(),
+        );
+        for (current, target, expected) in [
+            ("aa-2", "aa", Some(TerminalTabDirection::Next)),
+            ("aa-1", "aa-2", Some(TerminalTabDirection::Previous)),
+            ("aa", "cc", Some(TerminalTabDirection::Next)),
+            ("scratch", "cc", Some(TerminalTabDirection::Previous)),
+            ("cc", "scratch", Some(TerminalTabDirection::Next)),
+            ("aa", "aa", None),
+            ("aa", "unknown", None),
+            ("unknown", "aa", None),
+        ] {
+            assert_eq!(
+                workspace_session_direction(&tabs, &name(current), &name(target)),
+                expected,
+                "{current} to {target}"
             );
         }
     }

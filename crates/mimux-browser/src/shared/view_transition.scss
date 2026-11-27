@@ -1,0 +1,131 @@
+// Animates the switches `view_transition.rs` runs, by the animation it names in the document
+// element's `data-switch`. Pushes and pops move the whole page; slides move only the element that
+// names itself `switch-content` while a slide runs, and the rest of the page crossfades in place.
+
+@mixin styles {
+  :root {
+    --switch-slide-duration: 240ms;
+    --switch-fade-duration: 150ms;
+    --switch-ease: cubic-bezier(0.25, 0.9, 0.3, 1);
+    --switch-covered-shift: -25%;
+    --switch-covered-brightness: 0.7;
+  }
+
+  // Taps during an animation reach the page beneath it, so they start the next switch at once.
+  :root::view-transition {
+    pointer-events: none;
+  }
+
+  :root[data-switch]::view-transition-group(*),
+  :root[data-switch]::view-transition-old(*),
+  :root[data-switch]::view-transition-new(*) {
+    animation-duration: var(--switch-fade-duration);
+    animation-timing-function: var(--switch-ease);
+  }
+
+  :root[data-switch="push"],
+  :root[data-switch="pop"] {
+    &::view-transition-group(root),
+    &::view-transition-old(root),
+    &::view-transition-new(root) {
+      animation-duration: var(--switch-slide-duration);
+    }
+
+    &::view-transition-old(root),
+    &::view-transition-new(root) {
+      mix-blend-mode: normal;
+    }
+  }
+
+  :root[data-switch="push"] {
+    &::view-transition-old(root) {
+      animation-name: switch-covered;
+    }
+
+    &::view-transition-new(root) {
+      animation-name: switch-enter-from-right;
+    }
+  }
+
+  :root[data-switch="pop"] {
+    &::view-transition-old(root) {
+      z-index: 1;
+      animation-name: switch-exit-to-right;
+    }
+
+    &::view-transition-new(root) {
+      animation-name: switch-uncovered;
+    }
+  }
+
+  :root[data-switch^="slide-"] {
+    &::view-transition-group(switch-content),
+    &::view-transition-old(switch-content),
+    &::view-transition-new(switch-content) {
+      animation-duration: var(--switch-slide-duration);
+    }
+
+    &::view-transition-old(switch-content),
+    &::view-transition-new(switch-content) {
+      mix-blend-mode: normal;
+    }
+  }
+
+  :root[data-switch="slide-next"] {
+    &::view-transition-old(switch-content) {
+      animation-name: switch-exit-to-left;
+    }
+
+    &::view-transition-new(switch-content) {
+      animation-name: switch-enter-from-right;
+    }
+  }
+
+  :root[data-switch="slide-previous"] {
+    &::view-transition-old(switch-content) {
+      animation-name: switch-exit-to-right;
+    }
+
+    &::view-transition-new(switch-content) {
+      animation-name: switch-enter-from-left;
+    }
+  }
+
+  @keyframes switch-covered {
+    to {
+      transform: translateX(var(--switch-covered-shift));
+      filter: brightness(var(--switch-covered-brightness));
+    }
+  }
+
+  @keyframes switch-uncovered {
+    from {
+      transform: translateX(var(--switch-covered-shift));
+      filter: brightness(var(--switch-covered-brightness));
+    }
+  }
+
+  @keyframes switch-enter-from-right {
+    from {
+      transform: translateX(100%);
+    }
+  }
+
+  @keyframes switch-enter-from-left {
+    from {
+      transform: translateX(-100%);
+    }
+  }
+
+  @keyframes switch-exit-to-right {
+    to {
+      transform: translateX(100%);
+    }
+  }
+
+  @keyframes switch-exit-to-left {
+    to {
+      transform: translateX(-100%);
+    }
+  }
+}

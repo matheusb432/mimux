@@ -521,9 +521,17 @@ impl TerminalSessionsContext {
     }
 
     pub(crate) fn activate_open_terminal(self, name: HostSession) -> TerminalOpenActivation {
-        let activation = self
-            .sessions
-            .try_with_untracked(|sessions| match sessions.find(&name) {
+        let activation = self.open_activation(&name);
+        if activation == TerminalOpenActivation::Activated {
+            self.active_terminal.set(Some(name));
+        }
+        activation
+    }
+
+    /// What [`Self::activate_open_terminal`] would do for `name`, without doing it.
+    pub(crate) fn open_activation(self, name: &HostSession) -> TerminalOpenActivation {
+        self.sessions
+            .try_with_untracked(|sessions| match sessions.find(name) {
                 Some(session)
                     if matches!(
                         session.failure(),
@@ -537,11 +545,7 @@ impl TerminalSessionsContext {
                 Some(_) => TerminalOpenActivation::Activated,
                 None => TerminalOpenActivation::NotOpen,
             })
-            .unwrap_or(TerminalOpenActivation::NotOpen);
-        if activation == TerminalOpenActivation::Activated {
-            self.active_terminal.set(Some(name));
-        }
-        activation
+            .unwrap_or(TerminalOpenActivation::NotOpen)
     }
 
     pub(crate) fn try_activate_profile_terminal(

@@ -76,6 +76,11 @@ Home remains fixed beside the scrolling rail.
 The rail lists profile projects, then other active projects with open contexts, then standalone sessions.
 Opening a project outside the profile keeps its workspace controls and browser-local selected context without changing profile membership; its extra rail entry leaves when the last context closes.
 
+[View transitions](../../crates/mimux-browser/src/shared/view_transition.rs) animate switches as [their stylesheet](../../crates/mimux-browser/src/shared/view_transition.scss) draws them.
+Screen changes push the deeper screen in from the right over the dimmed one and pop it back out; a history traversal back, an app bar's back, Home, and the gear's return pop.
+Session switches slide only the shown content toward the destination's side of the rail, as [the terminal view](../../crates/mimux-browser/src/views/terminal/terminal_view.rs) decides for the workspace's controls, while the rail, keybar, and floating controls crossfade in place; section changes crossfade.
+Navigations name their animation through `use_switching_navigate`; the others, launch restores, redirects, and every switch under a reduced-motion preference apply at once, and a switch that starts during another's animation applies the earlier update first and animates from there.
+
 [The drawer](../../crates/mimux-browser/src/views/terminal/ui/terminal_tabs/drawer.rs) overlays content without reducing terminal height and exposes context selection and, through its chevron handle, [the section row](../../crates/mimux-browser/src/views/terminal/ui/terminal_tabs/drawer_modes.rs): Terminal, Files, and one section per configured app, each as its icon or mark over its short name on one line, with the shown section's guide at the row's end.
 A context's tab wears the mark of the app it shows, in the rail and among the drawer's contexts.
 Holding a context opens its action menu; deletion requires choosing Delete, and tapping another context dismisses the menu.

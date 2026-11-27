@@ -50,6 +50,7 @@ use crate::{
             screen::TerminalScreen,
             status_state::StatusState,
         },
+        view_transition::SwitchAnimation,
     },
     views::{
         projects::{active_projects, api::query::use_list_projects},
@@ -98,7 +99,7 @@ pub(crate) fn TerminalWorkspace(
                 class="terminal-view-body"
                 data-hidden=move || (!workspace_route.get()).to_string()
             >
-                <TerminalLayout content overlay />
+                <TerminalLayout shown=workspace_route content overlay />
             </div>
             <MissingMuxSessionDialog />
         </>
@@ -331,6 +332,8 @@ fn MissingSessionCloseAction(
 /// Keeps terminal navigation and interaction chrome mounted while route focus changes.
 #[component]
 fn TerminalLayout(
+    /// Whether the workspace shows.
+    shown: Memo<bool>,
     content: Callback<HostSession, AnyView>,
     overlay: Callback<HostSession, AnyView>,
 ) -> impl IntoView {
@@ -365,14 +368,20 @@ fn TerminalLayout(
     TerminalPathViewer::provide();
     TerminalPathSelection::provide();
     let viewport = NodeRef::<leptos::html::Div>::new();
-    let navigation = use_app_navigation();
+    let workspace_tabs = super::ui::terminal_tabs::use_visible_terminal_tabs();
+    // The workspace's controls switch sessions through navigation whose switches slide.
+    let navigation = use_app_navigation()
+        .terminal
+        .with_session_switch(Callback::new(move |target: HostSession| {
+            session_switch_animation(shown, terminal_sessions_ctx, workspace_tabs, &target)
+        }));
+    provide_context(navigation);
     TerminalRailGesture::provide(
         viewport,
         Callback::new(move |name: HostSession| {
-            navigation.terminal.terminal(name);
+            navigation.terminal(name);
         }),
     );
-    let workspace_tabs = super::ui::terminal_tabs::use_visible_terminal_tabs();
     super::terminal_navigation::TerminalNavigation::provide(workspace_tabs);
     provide_context(super::ui::terminal_tabs::WorkspaceDrawer(
         crate::shared::ui::disclosure::use_disclosure_with_initial(false),
@@ -443,6 +452,27 @@ fn TerminalLayout(
 
         </TerminalScreen>
     }
+}
+
+/// Switches from the shown session slide toward the destination's place in the rail, or
+/// crossfade when the rail does not hold both.
+fn session_switch_animation(
+    shown: Memo<bool>,
+    terminal_sessions: TerminalSessionsContext,
+    tabs: Memo<Vec<super::terminal_model::terminal_tabs::VisibleTerminalTab>>,
+    target: &HostSession,
+) -> Option<SwitchAnimation> {
+    if !shown.get_untracked() {
+        return None;
+    }
+    let current = terminal_sessions.active_terminal.get_untracked()?;
+    if &current == target {
+        return None;
+    }
+    let direction = tabs.with_untracked(|tabs| {
+        super::terminal_model::terminal_tabs::workspace_session_direction(tabs, &current, target)
+    });
+    Some(direction.map_or(SwitchAnimation::Crossfade, SwitchAnimation::from))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

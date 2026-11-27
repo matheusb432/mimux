@@ -152,7 +152,9 @@ pub fn AppBar(
                                 test_id=test_ids::APP_BAR_NAVIGATION.value()
                                 aria_label=back_label
                                 disabled=back_disabled
-                                on_click=cb
+                                on_click=Callback::new(move |()| {
+                                    crate::shared::view_transition::as_back(|| cb.run(()));
+                                })
                             >
                                 <LucideIcon icon=icondata::LuArrowLeft size=22 />
                             </HeaderIconButton>

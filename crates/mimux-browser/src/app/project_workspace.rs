@@ -21,7 +21,8 @@ use crate::{
     shared::{
         browser_storage::{BrowserStorageKey, local_storage},
         ui::app_bar::{AppBar, RoutedAppBarController},
-        unsaved_changes::use_guarded_navigate,
+        unsaved_changes::{use_guarded_navigate, use_switching_navigate},
+        view_transition::SwitchAnimation,
     },
     views::{
         apps::{
@@ -438,7 +439,7 @@ fn tasks_sheet_controls(
 fn section_selection(
     current: Memo<Option<(HostSession, WorkspaceRoute)>>,
 ) -> Callback<ProjectSection> {
-    let navigate = use_guarded_navigate();
+    let navigate = use_switching_navigate();
     let frames = AppFrames::expect();
     Callback::new(move |section: ProjectSection| {
         let Some((name, mut route)) = current.get_untracked() else {
@@ -460,6 +461,7 @@ fn section_selection(
                 replace: true,
                 ..NavigateOptions::default()
             },
+            Some(SwitchAnimation::Crossfade),
         );
     })
 }
@@ -468,7 +470,7 @@ fn section_selection(
 fn settings_navigation(
     current: Memo<Option<(HostSession, WorkspaceRoute)>>,
 ) -> (Callback<()>, Callback<()>) {
-    let navigate = use_guarded_navigate();
+    let navigate = use_switching_navigate();
     let settings_returns = StoredValue::new(SettingsReturns::default());
     Effect::new(move |_| {
         current.with(|current| {
@@ -488,7 +490,11 @@ fn settings_navigation(
             let mut settings = None;
             settings_returns.update_value(|returns| settings = Some(returns.open(&route)));
             if let Some(settings) = settings {
-                navigate(&settings.url(), NavigateOptions::default());
+                navigate(
+                    &settings.url(),
+                    NavigateOptions::default(),
+                    Some(SwitchAnimation::Push),
+                );
             }
         }
     });
@@ -509,6 +515,7 @@ fn settings_navigation(
                     replace: true,
                     ..NavigateOptions::default()
                 },
+                Some(SwitchAnimation::Pop),
             ),
         }
     });

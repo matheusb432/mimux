@@ -6,6 +6,7 @@ use leptos_router::{
 use wasm_bindgen::JsValue;
 
 use super::UnsavedChanges;
+use crate::shared::view_transition::{self, SwitchAnimation};
 
 const HISTORY_INDEX: &str = "mimuxNavigationIndex";
 
@@ -78,6 +79,9 @@ pub(super) fn provide_navigation_history(guard: UnsavedChanges) {
     };
     provide_context(navigation);
     let listener = window_event_listener(leptos::ev::popstate, move |event| {
+        if view_transition::replaying_popstate() {
+            return;
+        }
         let Some(window) = web_sys::window() else {
             return;
         };
@@ -95,7 +99,12 @@ pub(super) fn provide_navigation_history(guard: UnsavedChanges) {
             }
             HistoryTraversal::Confirmed => {
                 navigation.traversal.set_value(HistoryTraversal::Idle);
+                let delta = destination - navigation.index.get_value();
                 navigation.index.set_value(destination);
+                view_transition::replay_popstate_in_switch(
+                    &event,
+                    SwitchAnimation::for_history_delta(delta),
+                );
             }
             HistoryTraversal::Idle => {
                 let delta = destination - navigation.index.get_value();
@@ -107,6 +116,10 @@ pub(super) fn provide_navigation_history(guard: UnsavedChanges) {
                     let _ = history.go_with_delta(-delta);
                 } else {
                     navigation.index.set_value(destination);
+                    view_transition::replay_popstate_in_switch(
+                        &event,
+                        SwitchAnimation::for_history_delta(delta),
+                    );
                 }
             }
         }
@@ -114,13 +127,30 @@ pub(super) fn provide_navigation_history(guard: UnsavedChanges) {
     on_cleanup(move || listener.remove());
 }
 
+fn record_navigation(history: Option<NavigationHistory>, push: bool) {
+    if let Some(history) = history {
+        let index = history.index.get_value() + i32::from(push);
+        history.index.set_value(index);
+        record_history_index(index);
+    }
+}
+
 pub(crate) fn use_guarded_navigate()
 -> impl Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static {
+    let navigate = use_switching_navigate();
+    move |path, options| navigate(path, options, None)
+}
+
+/// Navigates as [`use_guarded_navigate`] does, animating the navigation once it is confirmed;
+/// inside [`view_transition::as_back`] a push pops instead.
+pub(crate) fn use_switching_navigate()
+-> impl Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static {
     let navigate = use_navigate();
     let location = use_location();
     let guard = use_context::<UnsavedChanges>();
     let history = use_context::<NavigationHistory>();
-    move |path, options| {
+    move |path, options, animation| {
+        let animation = view_transition::directed(animation);
         let path = path.to_owned();
         let current = format!(
             "{}{}{}",
@@ -136,12 +166,13 @@ pub(crate) fn use_guarded_navigate()
         let navigate = navigate.clone();
         let push = !options.replace && path != current;
         let action = Callback::new(move |()| {
-            navigate(&path, options.clone());
-            if let Some(history) = history {
-                let index = history.index.get_value() + i32::from(push);
-                history.index.set_value(index);
-                record_history_index(index);
-            }
+            let navigate = navigate.clone();
+            let path = path.clone();
+            let options = options.clone();
+            view_transition::switch_with(animation, move || {
+                navigate(&path, options);
+                record_navigation(history, push);
+            });
         });
         if let Some(guard) = guard {
             guard.confirm_if(dirty, action);

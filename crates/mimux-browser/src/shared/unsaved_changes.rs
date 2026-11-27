@@ -11,7 +11,7 @@ use super::ui::{
 };
 
 mod navigation;
-pub(crate) use navigation::use_guarded_navigate;
+pub(crate) use navigation::{use_guarded_navigate, use_switching_navigate};
 
 #[derive(Clone, Copy)]
 pub(crate) struct UnsavedChanges {

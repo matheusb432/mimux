@@ -17,6 +17,7 @@ pub(crate) mod theme;
 pub(crate) mod toast;
 pub(crate) mod ui;
 pub(crate) mod unsaved_changes;
+pub(crate) mod view_transition;
 pub(crate) mod wire_contract;
 pub(crate) mod zoom;
 

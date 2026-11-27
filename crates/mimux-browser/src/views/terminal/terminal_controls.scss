@@ -69,6 +69,11 @@
     inset: 0;
     pointer-events: none;
     z-index: var(--z-floating-control);
+
+    // The controls stay in place while the session content beneath them slides.
+    :root[data-switch^="slide-"] & {
+      view-transition-name: terminal-floating-controls;
+    }
   }
 
   // Covers the viewport while a glass sheet shows, below the sheet and above every control but

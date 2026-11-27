@@ -62,7 +62,7 @@ features = [
   "HtmlAudioElement", "HtmlMediaElement", "HtmlIFrameElement", "MessageEvent",
   "Window", "Location", "History", "Document", "HtmlElement", "CssStyleDeclaration",
   "UrlSearchParams", "Element", "NodeList", "DomRect", "Performance",
-  "ReadableStream", "ReadableStreamDefaultReader", "WritableStream", "WritableStreamDefaultWriter", "Event", "PageTransitionEvent",
+  "ReadableStream", "ReadableStreamDefaultReader", "WritableStream", "WritableStreamDefaultWriter", "Event", "PageTransitionEvent", "PopStateEvent", "PopStateEventInit",
   "FontFaceSet", "HtmlDialogElement", "Selection",
   "Navigator", "Headers", "Response", "RequestInit", "ReferrerPolicy", "Screen", "Clipboard", "ClipboardEvent", "DataTransfer",
   "InputEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "Touch", "TouchEvent", "TouchList", "HtmlTextAreaElement",

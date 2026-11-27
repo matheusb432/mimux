@@ -21,7 +21,8 @@ use crate::{
         error::log_error,
         grpc::RequestError,
         toast::toast_context::ToastContext,
-        unsaved_changes::{UnsavedChanges, use_guarded_navigate},
+        unsaved_changes::{UnsavedChanges, use_switching_navigate},
+        view_transition::{self, SwitchAnimation},
     },
     views::terminal::{
         api::check_terminal_session::check_terminal_session,
@@ -184,7 +185,9 @@ pub(crate) struct TerminalNavigation {
     cancel_pending: Callback<()>,
     picker: Callback<()>,
     settings: Callback<()>,
-    terminal: Callback<HostSession>,
+    terminal: Callback<(HostSession, Option<SwitchAnimation>)>,
+    /// How switching the shown session to a destination animates.
+    session_switch: Option<Callback<HostSession, Option<SwitchAnimation>>>,
     created: Callback<HostSession>,
 }
 
@@ -206,7 +209,23 @@ impl TerminalNavigation {
     }
 
     pub(crate) fn terminal(self, session_name: HostSession) {
-        self.terminal.run(session_name);
+        let animation = self
+            .session_switch
+            .and_then(|session_switch| session_switch.run(session_name.clone()));
+        self.terminal.run((session_name, animation));
+    }
+
+    /// The same navigation, whose switches from the shown session animate as `session_switch`
+    /// decides for their destination.
+    #[must_use]
+    pub(crate) fn with_session_switch(
+        self,
+        session_switch: Callback<HostSession, Option<SwitchAnimation>>,
+    ) -> Self {
+        Self {
+            session_switch: Some(session_switch),
+            ..self
+        }
     }
 
     /// Opens a session the server just created, before a remote listing can report it.
@@ -219,6 +238,8 @@ impl TerminalNavigation {
 struct TerminalNavigationRequest {
     session_name: HostSession,
     source_url: String,
+    /// How the switch to the session animates once it opens.
+    animation: Option<SwitchAnimation>,
 }
 
 #[derive(Clone)]
@@ -236,7 +257,7 @@ struct TerminalNavigationCompletion<N> {
 
 impl<N> TerminalNavigationCompletion<N>
 where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
     fn handle(self, request: TerminalNavigationRequest, result: Result<bool, RequestError>) {
         match result {
@@ -269,6 +290,14 @@ where
     }
 
     fn open(&self, request: &TerminalNavigationRequest, profile_id: Option<ProfileId>) {
+        let completion = self.clone();
+        let request = request.clone();
+        view_transition::switch_with(request.animation, move || {
+            completion.open_now(&request, profile_id);
+        });
+    }
+
+    fn open_now(&self, request: &TerminalNavigationRequest, profile_id: Option<ProfileId>) {
         let Some(opened) = self
             .terminal_sessions
             .try_activate_profile_terminal(request.session_name.clone(), profile_id)
@@ -283,6 +312,35 @@ where
         self.navigate_to_terminal(request);
     }
 
+    /// Shows an open session, reports a missing one, or checks a closed one before opening it.
+    fn activate(
+        &self,
+        request: TerminalNavigationRequest,
+        healthcheck_request: RwSignal<Option<TerminalNavigationRequest>>,
+    ) {
+        match self
+            .terminal_sessions
+            .activate_open_terminal(request.session_name.clone())
+        {
+            TerminalOpenActivation::Activated => {
+                healthcheck_request.set(None);
+                self.navigate_to_terminal(&request);
+            }
+            TerminalOpenActivation::Missing => {
+                healthcheck_request.set(None);
+                self.terminal_sessions
+                    .show_missing_session_dialog(request.session_name);
+            }
+            TerminalOpenActivation::NotOpen => request_terminal_healthcheck(
+                self.terminal_sessions,
+                healthcheck_request,
+                request,
+                self.toasts,
+                self.locale,
+            ),
+        }
+    }
+
     fn leaving_dirty_settings(&self, target: &HostSession) -> bool {
         self.workspace.leaving_settings(target) && untrack(|| self.unsaved.is_dirty())
     }
@@ -290,15 +348,15 @@ where
     fn navigate_to_terminal(&self, request: &TerminalNavigationRequest) {
         let target = self.workspace.url(&request.session_name);
         let path = self.location.pathname.get_untracked();
-        let replace = (path == AppRoute::TerminalSession.path()
-            || super::workspace_route::WorkspaceRoute::parse(&path, "").is_some())
-            && target != request.source_url;
+        let in_workspace = path == AppRoute::TerminalSession.path()
+            || super::workspace_route::WorkspaceRoute::parse(&path, "").is_some();
         (self.navigate)(
             &target,
             NavigateOptions {
-                replace,
+                replace: in_workspace && target != request.source_url,
                 ..NavigateOptions::default()
             },
+            (!in_workspace).then_some(SwitchAnimation::Push),
         );
     }
 
@@ -331,26 +389,22 @@ where
 fn request_terminal_healthcheck(
     terminal_sessions: TerminalSessionsContext,
     healthcheck_request: RwSignal<Option<TerminalNavigationRequest>>,
-    location: &Location,
-    session_name: HostSession,
+    request: TerminalNavigationRequest,
     toasts: ToastContext,
     locale: Locale,
 ) {
-    let Some(can_activate) = terminal_sessions.can_activate_terminal(&session_name) else {
+    let Some(can_activate) = terminal_sessions.can_activate_terminal(&request.session_name) else {
         return;
     };
     if let Err(error) = can_activate {
         toasts.error(terminal_open_error_message(locale, error));
         return;
     }
-    healthcheck_request.set(Some(TerminalNavigationRequest {
-        session_name,
-        source_url: current_url(location),
-    }));
+    healthcheck_request.set(Some(request));
 }
 
 pub(crate) fn use_app_navigation() -> AppNavigation {
-    let navigate = use_guarded_navigate();
+    let navigate = use_switching_navigate();
     let location = use_location();
 
     let terminal = expect_context::<TerminalNavigation>();
@@ -368,7 +422,7 @@ fn apps_navigation<N>(
     terminal: TerminalNavigation,
 ) -> AppsNavigation
 where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
     let workspace = expect_context::<super::project_workspace::WorkspaceRoutes>();
     let open_screen = {
@@ -381,6 +435,7 @@ where
                     state: State::new(Some(JsValue::from_str(&current_url(&location)))),
                     ..NavigateOptions::default()
                 },
+                Some(SwitchAnimation::Push),
             );
         }
     };
@@ -398,7 +453,11 @@ where
             super::project_workspace::AppItemDestination::Workspace(route) => {
                 let url = route.url();
                 match workspace.remember(route) {
-                    Some((_, true)) | None => navigate(&url, NavigateOptions::default()),
+                    Some((_, true)) | None => navigate(
+                        &url,
+                        NavigateOptions::default(),
+                        Some(SwitchAnimation::Push),
+                    ),
                     Some((session, false)) => terminal.terminal(session),
                 }
             }
@@ -408,7 +467,7 @@ where
 }
 
 pub(crate) fn provide_terminal_navigation() {
-    let navigate = use_guarded_navigate();
+    let navigate = use_switching_navigate();
     let location = use_location();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let grpc_client = expect_context::<MimuxClient>();
@@ -428,7 +487,7 @@ pub(crate) fn provide_terminal_navigation() {
 
 fn files_navigation<N>(navigate: N, location: &Location) -> FilesNavigation
 where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
     let location = location.clone();
     let history = expect_context::<super::files_route_view::FilesRouteHistory>();
@@ -436,7 +495,11 @@ where
         browse: Callback::new({
             let navigate = navigate.clone();
             move |()| {
-                navigate(&history.0.get_untracked(), NavigateOptions::default());
+                navigate(
+                    &history.0.get_untracked(),
+                    NavigateOptions::default(),
+                    Some(SwitchAnimation::Push),
+                );
             }
         }),
         settings: Callback::new({
@@ -446,6 +509,7 @@ where
                     &navigate,
                     AppRoute::ApplicationSettings,
                     Some(&current_url(&location)),
+                    SwitchAnimation::Push,
                 );
             }
         }),
@@ -454,7 +518,7 @@ where
 
 fn settings_navigation<N>(navigate: N, location: &Location) -> SettingsNavigation
 where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
     SettingsNavigation {
         back: settings_back_navigation(navigate.clone(), location),
@@ -466,7 +530,7 @@ where
 
 fn profile_settings_navigation<N>(navigate: N, location: &Location) -> Callback<ProfileId>
 where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
     let location = location.clone();
     Callback::new(move |id| {
@@ -476,26 +540,28 @@ where
                 state: State::new(Some(JsValue::from_str(&current_url(&location)))),
                 ..NavigateOptions::default()
             },
+            Some(SwitchAnimation::Push),
         );
     })
 }
 
 fn settings_back_navigation<N>(navigate: N, location: &Location) -> Callback<()>
 where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
     let state = location.state;
     Callback::new(move |()| {
         navigate(
             &settings_return_path(&state.get_untracked()),
             NavigateOptions::default(),
+            Some(SwitchAnimation::Pop),
         );
     })
 }
 
 fn settings_route_navigation<N>(navigate: N, location: &Location) -> Callback<AppRoute>
 where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
     let location = location.clone();
     Callback::new(move |route| {
@@ -507,13 +573,13 @@ where
         } else {
             settings_return_path(&location.state.get_untracked())
         };
-        navigate_to(&navigate, route, Some(&return_to));
+        navigate_to(&navigate, route, Some(&return_to), SwitchAnimation::Push);
     })
 }
 
 fn settings_detail_navigation<N>(navigate: N, location: &Location) -> Callback<String>
 where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
     let state = location.state;
     Callback::new(move |url: String| {
@@ -525,6 +591,7 @@ where
                 )))),
                 ..NavigateOptions::default()
             },
+            Some(SwitchAnimation::Push),
         );
     })
 }
@@ -539,7 +606,7 @@ fn terminal_navigation<N>(
     locale: Locale,
 ) -> TerminalNavigation
 where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
     let location = (*location).clone();
     let healthcheck_request = RwSignal::new(None::<TerminalNavigationRequest>);
@@ -583,7 +650,6 @@ where
         healthcheck_completion.clone().handle(request, result);
     });
     let settings_location = location.clone();
-    let terminal_location = location.clone();
     TerminalNavigation {
         other_sessions: route_navigation(&navigate, AppRoute::OtherSessions),
         cancel_pending: Callback::new(move |()| healthcheck_request.set(None)),
@@ -591,7 +657,12 @@ where
             let navigate = navigate.clone();
             move |()| {
                 healthcheck_request.set(None);
-                navigate_to(&navigate, AppRoute::TerminalPicker, None);
+                navigate_to(
+                    &navigate,
+                    AppRoute::TerminalPicker,
+                    None,
+                    SwitchAnimation::Pop,
+                );
             }
         }),
         settings: Callback::new({
@@ -602,44 +673,49 @@ where
                     &navigate,
                     AppRoute::ApplicationSettings,
                     Some(&current_url(&settings_location)),
+                    SwitchAnimation::Push,
                 );
             }
         }),
         created: created_session_navigation(completion.clone(), healthcheck_request),
-        terminal: Callback::new({
-            move |session_name: HostSession| {
-                let request = TerminalNavigationRequest {
-                    source_url: current_url(&terminal_location),
-                    session_name,
-                };
-                if completion.leaving_dirty_settings(&request.session_name) {
-                    // Let the form's navigation guard run before changing the active terminal.
-                    completion.navigate_to_terminal(&request);
-                    return;
-                }
-                match terminal_sessions_ctx.activate_open_terminal(request.session_name.clone()) {
-                    TerminalOpenActivation::Activated => {
-                        healthcheck_request.set(None);
-                        completion.navigate_to_terminal(&request);
-                    }
-                    TerminalOpenActivation::Missing => {
-                        healthcheck_request.set(None);
-                        terminal_sessions_ctx.show_missing_session_dialog(request.session_name);
-                    }
-                    TerminalOpenActivation::NotOpen => {
-                        request_terminal_healthcheck(
-                            terminal_sessions_ctx,
-                            healthcheck_request,
-                            &terminal_location,
-                            request.session_name,
-                            toasts,
-                            locale,
-                        );
-                    }
-                }
-            }
-        }),
+        terminal: terminal_session_navigation(completion, healthcheck_request),
+        session_switch: None,
     }
+}
+
+fn terminal_session_navigation<N>(
+    completion: TerminalNavigationCompletion<N>,
+    healthcheck_request: RwSignal<Option<TerminalNavigationRequest>>,
+) -> Callback<(HostSession, Option<SwitchAnimation>)>
+where
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
+{
+    Callback::new(
+        move |(session_name, animation): (HostSession, Option<SwitchAnimation>)| {
+            let request = TerminalNavigationRequest {
+                source_url: current_url(&completion.location),
+                session_name,
+                animation,
+            };
+            if completion.leaving_dirty_settings(&request.session_name) {
+                // Let the form's navigation guard run before changing the active terminal.
+                completion.navigate_to_terminal(&request);
+                return;
+            }
+            // Only a switch to an open session shows it at once; the others wait for a dialog or
+            // a health check, which opens the session as its request animates.
+            let switch = request.animation.filter(|_| {
+                completion
+                    .terminal_sessions
+                    .open_activation(&request.session_name)
+                    == TerminalOpenActivation::Activated
+            });
+            let completion = completion.clone();
+            view_transition::switch_with(switch, move || {
+                completion.activate(request, healthcheck_request);
+            });
+        },
+    )
 }
 
 fn created_session_navigation<N>(
@@ -647,7 +723,7 @@ fn created_session_navigation<N>(
     healthcheck_request: RwSignal<Option<TerminalNavigationRequest>>,
 ) -> Callback<HostSession>
 where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
     let available = expect_context::<
         crate::views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext,
@@ -659,6 +735,7 @@ where
         let request = TerminalNavigationRequest {
             source_url: current_url(&completion.location),
             session_name: session,
+            animation: None,
         };
         completion.clone().handle(request, Ok(true));
     })
@@ -666,10 +743,10 @@ where
 
 fn route_navigation<N>(navigate: &N, route: AppRoute) -> Callback<()>
 where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+    N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
     let navigate = navigate.clone();
-    Callback::new(move |()| navigate_to(&navigate, route, None))
+    Callback::new(move |()| navigate_to(&navigate, route, None, SwitchAnimation::Push))
 }
 
 fn current_url(location: &Location) -> String {
@@ -696,12 +773,18 @@ fn settings_return_path(state: &State) -> String {
         .unwrap_or_else(|| AppRoute::TerminalPicker.path().to_owned())
 }
 
-fn navigate_to(navigate: &impl Fn(&str, NavigateOptions), route: AppRoute, state: Option<&str>) {
+fn navigate_to(
+    navigate: &impl Fn(&str, NavigateOptions, Option<SwitchAnimation>),
+    route: AppRoute,
+    state: Option<&str>,
+    animation: SwitchAnimation,
+) {
     navigate(
         route.path(),
         NavigateOptions {
             state: State::new(state.map(JsValue::from_str)),
             ..NavigateOptions::default()
         },
+        Some(animation),
     );
 }
