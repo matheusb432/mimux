@@ -85,6 +85,7 @@ pub async fn execute(
             connection: mimux_models::RemoteHostConnection::default(),
             host: host.clone(),
             listing: RemoteHostListing::Running(sessions),
+            wake: mimux_models::RemoteHostWake::default(),
         }));
     }
 

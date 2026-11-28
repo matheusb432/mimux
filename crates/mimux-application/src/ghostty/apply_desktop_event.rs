@@ -240,6 +240,7 @@ mod tests {
             listing: RemoteHostListing::Running(
                 sessions.iter().map(|name| session(name)).collect(),
             ),
+            wake: mimux_models::RemoteHostWake::default(),
         }])
     }
 

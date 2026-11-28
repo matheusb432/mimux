@@ -10,6 +10,7 @@ import "mimux/v1/terminal_tool.proto";
 service TerminalSessionService {
   rpc GetTerminalCatalog(GetTerminalCatalogRequest) returns (GetTerminalCatalogResponse);
   rpc RefreshRemoteHosts(RefreshRemoteHostsRequest) returns (RefreshRemoteHostsResponse);
+  rpc WakeRemoteHost(WakeRemoteHostRequest) returns (WakeRemoteHostResponse);
   rpc EnsureTerminalSession(EnsureTerminalSessionRequest) returns (EnsureTerminalSessionResponse);
   rpc StartScratchTerminalSession(StartScratchTerminalSessionRequest) returns (StartScratchTerminalSessionResponse);
   rpc DeleteTerminalSession(DeleteTerminalSessionRequest) returns (DeleteTerminalSessionResponse);
@@ -43,6 +44,23 @@ message GetTerminalCatalogResponse {
 message RefreshRemoteHostsRequest {}
 
 message RefreshRemoteHostsResponse {}
+
+// Sends a configured host's Wake-on-LAN packet from this machine: three copies to the broadcast
+// address of the network whose default gateway is the host's home gateway, as this machine's
+// `[remote] wake` names them. Success means the packets left on that network, not that the host
+// woke; WatchRemoteHosts lists it answering once it does, and RefreshRemoteHosts tries it sooner.
+// A machine wakes once however many packets reach it, so retrying is safe. An unknown host
+// returns INVALID_ARGUMENT. A host this machine cannot wake returns FAILED_PRECONDITION with
+// reason WAKE_UNCONFIGURED, WAKE_OTHER_NETWORK, or WAKE_NETWORK_UNKNOWN, as RemoteHostWake
+// describes them; a send the network refused returns UNAVAILABLE.
+message WakeRemoteHostRequest {
+  string host = 1;
+}
+
+message WakeRemoteHostResponse {
+  // The interface the packets left on, such as `eth0`.
+  string interface = 1;
+}
 
 // Creates an active project's session if missing. The server resolves its owner and directory.
 // Existing sessions satisfy the request, including concurrent creation and retries after a
@@ -101,6 +119,8 @@ message RemoteHostSessions {
   RemoteHostConnection connection = 5;
   // Set only beside `unreachable`.
   RemoteHostUnavailability unavailability = 6;
+  // Whether this server can wake the host now, whatever its listing.
+  RemoteHostWake wake = 7;
 }
 
 message RemoteSessionNames {

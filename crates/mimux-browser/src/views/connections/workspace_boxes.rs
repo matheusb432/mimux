@@ -330,6 +330,7 @@ mod tests {
         WorkspaceGateway {
             machine: machine(name),
             origin: host.map(|host| HttpsConnectionOrigin::try_from(origin(host)).unwrap()),
+            wake: mimux_models::RemoteHostWake::default(),
         }
     }
 

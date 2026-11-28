@@ -156,4 +156,12 @@ enum ErrorReason {
   ERROR_REASON_PROFILE_NAME_CONFLICT = 82;
   // The serving box holds the configured host as not answering; `host_unavailable` names it.
   ERROR_REASON_HOST_UNAVAILABLE = 83;
+  // The serving box's `[remote] wake` gives the host no wake target.
+  ERROR_REASON_WAKE_UNCONFIGURED = 84;
+  // Every default gateway the serving box knows belongs to a network other than the host's home
+  // network, so a wake packet would not reach the host.
+  ERROR_REASON_WAKE_OTHER_NETWORK = 85;
+  // The serving box has no default gateway whose card address it knows, so it cannot tell whether
+  // it is on the host's home network.
+  ERROR_REASON_WAKE_NETWORK_UNKNOWN = 86;
 }

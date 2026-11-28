@@ -24,6 +24,7 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
     match cli.command {
         Command::Agents(arguments) => crate::agents::run(resolved_port(cli.port)?, arguments).await,
         Command::Apps(arguments) => crate::apps::run(resolved_port(cli.port)?, arguments).await,
+        Command::Wake(arguments) => crate::wake::run(resolved_port(cli.port)?, arguments).await,
         Command::Workspace(arguments) => {
             crate::workspace::run(resolved_port(cli.port)?, arguments).await
         }

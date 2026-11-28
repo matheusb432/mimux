@@ -1,7 +1,8 @@
 use mimux_models::{
     RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions,
     RemoteHostShutdownKind, RemoteHostSleepReason, RemoteHostSleepRecord, RemoteHostTime,
-    RemoteHostUnavailable, RemoteHostUnavailableCause, SessionName,
+    RemoteHostUnavailable, RemoteHostUnavailableCause, RemoteHostWake, RemoteHostWakeRefusal,
+    SessionName,
 };
 
 use super::DecodeModelError;
@@ -23,6 +24,34 @@ impl From<RemoteHostConnection> for pb::RemoteHostConnection {
                     slept_at_unix_millis: sleep.slept_at().unix_millis(),
                     woke_at_unix_millis: sleep.woke_at().map(RemoteHostTime::unix_millis),
                 }),
+        }
+    }
+}
+
+impl From<RemoteHostWake> for pb::RemoteHostWake {
+    fn from(wake: RemoteHostWake) -> Self {
+        match wake {
+            RemoteHostWake::Ready => Self::Ready,
+            RemoteHostWake::Refused(RemoteHostWakeRefusal::Unconfigured) => Self::Unconfigured,
+            RemoteHostWake::Refused(RemoteHostWakeRefusal::OtherNetwork) => Self::OtherNetwork,
+            RemoteHostWake::Refused(RemoteHostWakeRefusal::NetworkUnknown) => Self::NetworkUnknown,
+        }
+    }
+}
+
+/// An older server's absent value, or a newer server's this one does not know, reads as a host
+/// the server cannot wake.
+impl From<pb::RemoteHostWake> for RemoteHostWake {
+    fn from(wake: pb::RemoteHostWake) -> Self {
+        match wake {
+            pb::RemoteHostWake::Ready => Self::Ready,
+            pb::RemoteHostWake::OtherNetwork => Self::Refused(RemoteHostWakeRefusal::OtherNetwork),
+            pb::RemoteHostWake::NetworkUnknown => {
+                Self::Refused(RemoteHostWakeRefusal::NetworkUnknown)
+            }
+            pb::RemoteHostWake::Unconfigured | pb::RemoteHostWake::Unspecified => {
+                Self::Refused(RemoteHostWakeRefusal::Unconfigured)
+            }
         }
     }
 }
@@ -230,6 +259,7 @@ impl From<RemoteHostSessions> for pb::RemoteHostSessions {
             connection: Some(state.connection.into()),
             last_known_session_names,
             unavailability,
+            wake: pb::RemoteHostWake::from(state.wake).into(),
             listing: match state.listing {
                 RemoteHostListing::Pending => None,
                 RemoteHostListing::Running(sessions) => {
@@ -249,6 +279,7 @@ impl TryFrom<pb::RemoteHostSessions> for RemoteHostSessions {
     fn try_from(state: pb::RemoteHostSessions) -> Result<Self, Self::Error> {
         use pb::remote_host_sessions::Listing;
 
+        let wake = state.wake().into();
         let host = RemoteHost::try_new(state.host)
             .map_err(|_| DecodeModelError::InvalidField("remote_hosts.host"))?;
         if !state.last_known_session_names.is_empty()
@@ -288,6 +319,7 @@ impl TryFrom<pb::RemoteHostSessions> for RemoteHostSessions {
             },
         };
         Ok(Self {
+            wake,
             host,
             listing,
             connection: state
@@ -305,6 +337,27 @@ mod tests {
 
     fn time(millis: i64) -> RemoteHostTime {
         RemoteHostTime::from_unix_millis(millis)
+    }
+
+    #[test]
+    fn wake_availability_round_trips_and_an_older_servers_absent_one_reads_as_unconfigured() {
+        for wake in [
+            RemoteHostWake::Ready,
+            RemoteHostWake::Refused(RemoteHostWakeRefusal::Unconfigured),
+            RemoteHostWake::Refused(RemoteHostWakeRefusal::OtherNetwork),
+            RemoteHostWake::Refused(RemoteHostWakeRefusal::NetworkUnknown),
+        ] {
+            assert_eq!(RemoteHostWake::from(pb::RemoteHostWake::from(wake)), wake);
+        }
+        let older = RemoteHostSessions::try_from(pb::RemoteHostSessions {
+            host: "notebook".to_owned(),
+            ..pb::RemoteHostSessions::default()
+        })
+        .unwrap();
+        assert_eq!(
+            older.wake,
+            RemoteHostWake::Refused(RemoteHostWakeRefusal::Unconfigured)
+        );
     }
 
     #[test]
@@ -330,6 +383,7 @@ mod tests {
                     last_known_sessions: Vec::new(),
                 },
                 connection,
+                wake: mimux_models::RemoteHostWake::default(),
             };
             assert_eq!(
                 RemoteHostSessions::try_from(pb::RemoteHostSessions::from(state.clone())),
@@ -528,6 +582,7 @@ mod tests {
                 connection: RemoteHostConnection::default(),
                 host: RemoteHost::try_new("notebook".to_owned()).unwrap(),
                 listing,
+                wake: mimux_models::RemoteHostWake::default(),
             };
             assert_eq!(
                 RemoteHostSessions::try_from(pb::RemoteHostSessions::from(state.clone())).unwrap(),
@@ -541,6 +596,7 @@ mod tests {
                 host: "-option".to_owned(),
                 listing: None,
                 last_known_session_names: Vec::new(),
+                wake: 0,
             }),
             Err(DecodeModelError::InvalidField("remote_hosts.host"))
         );
@@ -555,6 +611,7 @@ mod tests {
                     }
                 )),
                 last_known_session_names: Vec::new(),
+                wake: 0,
             }),
             Err(DecodeModelError::InvalidField("remote_hosts.session_names"))
         );
@@ -573,6 +630,7 @@ mod tests {
                     host: "notebook".to_owned(),
                     listing,
                     last_known_session_names: vec!["alpha".to_owned()],
+                    wake: 0,
                 }),
                 Err(DecodeModelError::InvalidField(
                     "remote_hosts.last_known_session_names"

@@ -85,6 +85,7 @@ pub async fn execute(
             connection: mimux_models::RemoteHostConnection::default(),
             host: command.host.clone(),
             listing: RemoteHostListing::Running(sessions),
+            wake: mimux_models::RemoteHostWake::default(),
         })
     } else {
         None
@@ -244,6 +245,7 @@ mod tests {
                 connection: mimux_models::RemoteHostConnection::default(),
                 host: host(),
                 listing,
+                wake: mimux_models::RemoteHostWake::default(),
             }],
             &client,
             &client,

@@ -521,6 +521,7 @@ mod tests {
                     .collect(),
             ),
             connection: mimux_models::RemoteHostConnection::default(),
+            wake: mimux_models::RemoteHostWake::default(),
         }
     }
 

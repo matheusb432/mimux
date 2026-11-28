@@ -88,6 +88,7 @@ impl From<ConnectionAuthentication> for pb::GetConnectionAuthenticationResponse 
                     .map(|peer| pb::WorkspaceGateway {
                         machine_name: peer.machine.to_string(),
                         origin: peer.origin.map(|origin| origin.as_str().to_owned()),
+                        wake: pb::RemoteHostWake::from(peer.wake).into(),
                     })
                     .collect(),
             ),
@@ -160,6 +161,7 @@ fn decode_workspace_gateway(
     gateway: pb::WorkspaceGateway,
 ) -> Result<WorkspaceGateway, DecodeModelError> {
     Ok(WorkspaceGateway {
+        wake: gateway.wake().into(),
         machine: MachineName::try_new(gateway.machine_name)
             .map_err(|_| DecodeModelError::InvalidField("workspace_peers.machine_name"))?,
         origin: gateway
@@ -343,10 +345,14 @@ mod tests {
                         origin: Some(
                             HttpsConnectionOrigin::try_new("https://gus.example.ts.net").unwrap(),
                         ),
+                        wake: mimux_models::RemoteHostWake::Ready,
                     },
                     WorkspaceGateway {
                         machine: MachineName::try_new("rig".to_owned()).unwrap(),
                         origin: None,
+                        wake: mimux_models::RemoteHostWake::Refused(
+                            mimux_models::RemoteHostWakeRefusal::OtherNetwork,
+                        ),
                     },
                 ],
             },
@@ -393,6 +399,7 @@ mod tests {
             workspace_peers: vec![pb::WorkspaceGateway {
                 machine_name: "gus".to_owned(),
                 origin: Some("http://gus.example.ts.net".to_owned()),
+                ..pb::WorkspaceGateway::default()
             }],
             ..response.clone()
         };

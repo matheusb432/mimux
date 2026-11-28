@@ -339,6 +339,8 @@ pub struct WorkspaceGateway {
     pub machine: crate::MachineName,
     /// Where the box serves the app, absent until it announced it to the answering box.
     pub origin: Option<HttpsConnectionOrigin>,
+    /// Whether the answering box can wake this box now.
+    pub wake: crate::RemoteHostWake,
 }
 
 #[derive(Clone, Debug)]

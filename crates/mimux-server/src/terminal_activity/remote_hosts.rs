@@ -263,6 +263,7 @@ mod tests {
             host: host(name),
             listing,
             connection: mimux_models::RemoteHostConnection::default(),
+            wake: mimux_models::RemoteHostWake::default(),
         };
         let listings = [
             listing(

@@ -101,14 +101,16 @@ pub use system_settings::{
     TerminalShellLifecycleError, TerminalTabTitleMode, TerminalTabTitleModeError,
 };
 pub use terminal::{
-    GatewayMachine, HostSession, MachineName, RemoteHost, RemoteHostConnection,
-    RemoteHostConnectionError, RemoteHostError, RemoteHostFailureKind, RemoteHostLanProbe,
-    RemoteHostListing, RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown,
-    RemoteHostSessions, RemoteHostShutdownKind, RemoteHostSignOfLife, RemoteHostSignals,
-    RemoteHostSleepReason, RemoteHostSleepRecord, RemoteHostSleepRecordError, RemoteHostTailnet,
-    RemoteHostTailnetPeer, RemoteHostTailnetPing, RemoteHostTime, RemoteHostUnavailable,
-    RemoteHostUnavailableCause, ScratchSessionBase, ScratchSessionBaseError, SessionName,
-    SessionNameError, terminal_control_byte,
+    GatewayMachine, HostSession, LocalNetwork, MachineName, NetworkInterfaceName,
+    NetworkInterfaceNameError, RemoteHost, RemoteHostConnection, RemoteHostConnectionError,
+    RemoteHostError, RemoteHostFailureKind, RemoteHostLanProbe, RemoteHostListing,
+    RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown, RemoteHostSessions,
+    RemoteHostShutdownKind, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostSleepReason,
+    RemoteHostSleepRecord, RemoteHostSleepRecordError, RemoteHostTailnet, RemoteHostTailnetPeer,
+    RemoteHostTailnetPing, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
+    RemoteHostWake, RemoteHostWakeRefusal, RemoteHostWakeRoute, RemoteHostWakeTarget,
+    RemoteHostWakeTargets, RemoteHostWakeTargetsError, ScratchSessionBase, ScratchSessionBaseError,
+    SessionName, SessionNameError, terminal_control_byte,
 };
 pub use terminal_action::{
     TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionCatalog,

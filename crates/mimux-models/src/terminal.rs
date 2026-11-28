@@ -40,13 +40,15 @@ pub use path_token::{
 };
 pub use quit_key::{QuitKeyInput, QuitKeyPress, foreground_agent_from_process_names};
 pub use remote_host::{
-    GatewayMachine, HostSession, MachineName, RemoteHost, RemoteHostConnection,
-    RemoteHostConnectionError, RemoteHostError, RemoteHostFailureKind, RemoteHostLanProbe,
-    RemoteHostListing, RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown,
-    RemoteHostSessions, RemoteHostShutdownKind, RemoteHostSignOfLife, RemoteHostSignals,
-    RemoteHostSleepReason, RemoteHostSleepRecord, RemoteHostSleepRecordError, RemoteHostTailnet,
-    RemoteHostTailnetPeer, RemoteHostTailnetPing, RemoteHostTime, RemoteHostUnavailable,
-    RemoteHostUnavailableCause,
+    GatewayMachine, HostSession, LocalNetwork, MachineName, NetworkInterfaceName,
+    NetworkInterfaceNameError, RemoteHost, RemoteHostConnection, RemoteHostConnectionError,
+    RemoteHostError, RemoteHostFailureKind, RemoteHostLanProbe, RemoteHostListing,
+    RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown, RemoteHostSessions,
+    RemoteHostShutdownKind, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostSleepReason,
+    RemoteHostSleepRecord, RemoteHostSleepRecordError, RemoteHostTailnet, RemoteHostTailnetPeer,
+    RemoteHostTailnetPing, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
+    RemoteHostWake, RemoteHostWakeRefusal, RemoteHostWakeRoute, RemoteHostWakeTarget,
+    RemoteHostWakeTargets, RemoteHostWakeTargetsError,
 };
 pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError};
 pub use scratch_toggle_key::ScratchToggleInput;

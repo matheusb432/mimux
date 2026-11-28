@@ -60,6 +60,22 @@ enum RemoteHostShutdownKind {
   REMOTE_HOST_SHUTDOWN_KIND_REBOOT = 2;
 }
 
+// Whether the serving box can send a host's Wake-on-LAN packet now, as WakeRemoteHost would.
+enum RemoteHostWake {
+  // From a server that predates waking; read as unconfigured.
+  REMOTE_HOST_WAKE_UNSPECIFIED = 0;
+  // The serving box's `[remote] wake` gives the host no wake target.
+  REMOTE_HOST_WAKE_UNCONFIGURED = 1;
+  // The serving box is on the host's home network and can send the packet there.
+  REMOTE_HOST_WAKE_READY = 2;
+  // Every default gateway the serving box knows is another network's, so the packet would not
+  // reach the host.
+  REMOTE_HOST_WAKE_OTHER_NETWORK = 3;
+  // The serving box has no default gateway whose card address it knows, so it cannot tell
+  // whether it is on the host's home network.
+  REMOTE_HOST_WAKE_NETWORK_UNKNOWN = 4;
+}
+
 // What the serving box can tell about a host it holds as not answering.
 message RemoteHostUnavailability {
   RemoteHostUnavailableCause cause = 1;

@@ -39,6 +39,7 @@ fn help_exposes_the_installation_and_access_commands() -> TestResult {
         "phone-card",
         "file",
         "ghostty",
+        "wake",
     ] {
         assert!(help.contains(command), "missing command {command}: {help}");
     }
@@ -99,6 +100,22 @@ fn terminal_input_is_parsed_before_effects() -> TestResult {
             !stderr(&output).contains("reading configuration"),
             "{arguments:?}"
         );
+    }
+    assert_eq!(fixture.command_log(), "");
+    Ok(())
+}
+
+#[test]
+fn wake_parses_its_host_before_effects() -> TestResult {
+    let fixture = CliFixture::new()?;
+    for arguments in [
+        &["wake"][..],
+        &["wake", "-oProxyCommand=x"],
+        &["wake", "a:b"],
+    ] {
+        let output = fixture.run(arguments)?;
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert_eq!(output.stdout, b"", "{arguments:?}");
     }
     assert_eq!(fixture.command_log(), "");
     Ok(())

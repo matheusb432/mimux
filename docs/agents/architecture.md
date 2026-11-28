@@ -86,6 +86,7 @@ Native lifecycle adapters register current-user services; CLI process/listener h
 ## Server monitors
 
 [Remote hosts](../../crates/mimux-server/src/remote_hosts.rs) owns discovery, retries, and last-known listings; clients consume snapshots and request refreshes.
+[Its wake module](../../crates/mimux-server/src/remote_hosts/wake.rs) keeps on those listings whether this box can wake each host, and sends the wake.
 [App items](../../crates/mimux-server/src/app_items.rs) owns feed retries, icons, and project matching under [the apps contract](apps.md#items-feeds).
 [Resource monitors](../../crates/mimux-server/src/resource_monitors.rs) own the recording tasks under [the resource monitor contract](backend.md#resource-monitors).
 [Backend stores](backend.md#application-database-stores) describes shared database capabilities and cache coordination.

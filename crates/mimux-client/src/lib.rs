@@ -224,7 +224,10 @@ impl RpcError {
                 | ErrorReason::TaskTrackerNotInstalled
                 | ErrorReason::TaskTrackerUnreachable
                 | ErrorReason::TaskTrackerFailed
-                | ErrorReason::PhoneCardUnconfigured,
+                | ErrorReason::PhoneCardUnconfigured
+                | ErrorReason::WakeUnconfigured
+                | ErrorReason::WakeOtherNetwork
+                | ErrorReason::WakeNetworkUnknown,
             ) => RpcErrorKind::Unavailable,
             Some(_) => RpcErrorKind::Unexpected,
             None => match self.code {

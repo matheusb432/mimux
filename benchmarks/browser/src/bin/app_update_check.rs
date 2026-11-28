@@ -213,6 +213,7 @@ fn serving_box_answer(
         workspace_peers: vec![pb::WorkspaceGateway {
             machine_name: SECOND_BOX_MACHINE.to_owned(),
             origin: Some(SECOND_BOX_ORIGIN.to_owned()),
+            ..pb::WorkspaceGateway::default()
         }],
         server_build: Some(pb::BuildIdentity {
             commit: app_build.commit.to_owned(),

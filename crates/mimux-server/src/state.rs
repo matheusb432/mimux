@@ -313,17 +313,22 @@ impl AppState {
     }
 
     /// Lists and attaches the sessions of the configured SSH hosts through `client`, waiting
-    /// between attempts at them as `timer_divisor` shortens.
+    /// between attempts at them as `timer_divisor` shortens, and wakes those with a wake target.
     #[must_use]
     pub(crate) fn with_remote_hosts(
         mut self,
-        hosts: mimux_infra::remote_hosts::RemoteHostsConfig,
+        configured: crate::remote_hosts::ConfiguredRemoteHosts,
         client: mimux_infra::ssh::SshRemoteHosts,
         timer_divisor: crate::remote_hosts::RemoteHostTimerDivisor,
     ) -> Self {
+        let crate::remote_hosts::ConfiguredRemoteHosts {
+            hosts,
+            wake_targets,
+        } = configured;
         self.remote_hosts = RemoteHosts::new(hosts.hosts, client)
             .with_upstream(hosts.upstream)
-            .with_timer_divisor(timer_divisor);
+            .with_timer_divisor(timer_divisor)
+            .with_wake_targets(wake_targets);
         self
     }
 

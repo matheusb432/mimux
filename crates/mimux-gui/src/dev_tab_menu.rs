@@ -588,6 +588,7 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
                 last_known_sessions: vec![name("harbor")?],
             },
             connection: RemoteHostConnection::default(),
+            wake: mimux_models::RemoteHostWake::default(),
         }],
     };
     if let Some(quake) = quake_scene(scene, &catalog)? {
@@ -712,6 +713,7 @@ fn quake_scene(scene: DevTabMenuScene, catalog: &TerminalCatalog) -> anyhow::Res
                 host: RemoteHost::try_new("laptop".to_owned())?,
                 listing: RemoteHostListing::Running(vec![name("quake")?]),
                 connection: RemoteHostConnection::default(),
+                wake: mimux_models::RemoteHostWake::default(),
             });
             Scene {
                 clicks_kill: matches!(scene, DevTabMenuScene::QuakeListKill),

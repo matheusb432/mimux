@@ -68,6 +68,7 @@ fn catalog(notebook: RemoteHostListing) -> TerminalCatalog {
             host: host("notebook"),
             listing: notebook,
             connection: RemoteHostConnection::default(),
+            wake: mimux_models::RemoteHostWake::default(),
         }],
     }
 }

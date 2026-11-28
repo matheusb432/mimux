@@ -15,6 +15,7 @@ pub mod fs;
 pub mod herdr_core;
 pub mod hermetic;
 pub mod lan_probe;
+pub mod local_networks;
 #[cfg(target_os = "linux")]
 pub mod logind_power_events;
 #[cfg(target_os = "linux")]

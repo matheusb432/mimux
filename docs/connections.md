@@ -130,6 +130,21 @@ The server relays a tab on another host by running `mimux terminal relay` there 
 
 Claude Code agents running on a host show up here too, as long as that host's Claude Code hooks report to its own Mimux: while a client follows every agent, as mimux-gui, the desktop pet, and the visible PWA do, this machine keeps one more `ssh` process per host running `mimux agents watch` there, and stops it shortly after the last such client leaves; answering one of those agents runs `mimux agents answer` on its host. While a host cannot be reached, its agents are unknown rather than shown as they last were.
 
+### Waking a host
+
+A computer can wake a host that sleeps or is off over Wake-on-LAN when both sit on the host's home network. Give the host's card address, and the card address of that network's router, its default gateway, in the waking computer's `config.toml`, as one `wake` line inside `[remote]` keyed by the host's alias in `hosts`:
+
+```toml
+[remote]
+name = "laptop"
+hosts = ["desktop"]
+wake = { desktop = { mac = "00:11:22:33:44:55", home_gateway_mac = "66:77:88:99:aa:bb" } }
+```
+
+`mac` is the host's card that listens for the wake packet, usually its wired one; `home_gateway_mac` tells the home network apart from others that use the same addresses, such as a café's, and `ip neigh` on a computer at home shows the router's. [The configuration reader](../crates/mimux-infra/src/remote_hosts.rs) rejects a malformed `wake`, which the server then ignores while it keeps `hosts`. The host needs its Ethernet cable plugged in and its card set to wake on a magic packet, and to start from power-off, firmware that allows waking from the network.
+
+`mimux wake desktop` has this computer's server send the host's wake packet, three copies to the broadcast address of the network whose default gateway is the home router, and prints the interface they left on; that they left does not mean the host woke. It refuses, saying why, when the configuration gives the host no wake target, when none of this computer's default gateways is the home router, as away from home, or when this computer cannot tell which network it is on, as before it resolved its gateway's card address or on a platform other than Linux. With `--wait`, it then follows the server's listing of the host, and asks the server to try the hosts every few seconds, for up to three minutes, until the host's Mimux answers. Paired devices send the same request, `WakeRemoteHost`, and the server lists whether it can wake each host now beside the host's sessions and beside each computer of the workspace it tells the app about, reading its networks again as this computer moves between them; [the wake decision](../crates/mimux-models/src/terminal/remote_host/wake.rs) owns which network a packet leaves on.
+
 ## One workspace on two machines
 
 Two machines that list each other under `[remote] hosts` can share one workspace: profiles and their projects, projects and their saved tabs, terminal layouts, keybars, actions, controls, command menus, the settings that are not specific to a machine, and paired devices. Each machine keeps its own LAN access, autostart and terminal shell setting, push subscriptions, active profile, and pairing codes.

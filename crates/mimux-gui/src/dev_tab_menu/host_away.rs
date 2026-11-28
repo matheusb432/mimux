@@ -204,6 +204,7 @@ fn invented_catalog(
             host: away.clone(),
             listing,
             connection,
+            wake: mimux_models::RemoteHostWake::default(),
         }],
     })
 }

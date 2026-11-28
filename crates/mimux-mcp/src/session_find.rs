@@ -600,11 +600,13 @@ mod tests {
                         last_known_sessions: vec![name("backup")],
                     },
                     connection: RemoteHostConnection::default(),
+                    wake: mimux_models::RemoteHostWake::default(),
                 },
                 RemoteHostSessions {
                     host: host("gus"),
                     listing: RemoteHostListing::Running(vec![name("notes")]),
                     connection: RemoteHostConnection::default(),
+                    wake: mimux_models::RemoteHostWake::default(),
                 },
             ],
             tabs: Some(

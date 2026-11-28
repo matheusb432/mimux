@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package mimux.v1;
 
+import "mimux/v1/host_session.proto";
 import "mimux/v1/pairing_stream.proto";
 import "mimux/v1/tailscale_access.proto";
 
@@ -110,6 +111,8 @@ message WorkspaceGateway {
   // The Tailscale HTTPS origin the box announced, absent until it announced one since the
   // serving machine started.
   optional string origin = 2;
+  // Whether the serving machine can wake the box now, as it lists the box among its remote hosts.
+  RemoteHostWake wake = 3;
 }
 message IssuePairingCredentialRequest {
   string origin = 1;

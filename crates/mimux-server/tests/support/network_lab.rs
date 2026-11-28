@@ -528,6 +528,17 @@ impl LabBox {
         self.link.hub_address
     }
 
+    /// The card address of the hub's end of this box's link, which this box finds as its default
+    /// gateway's.
+    pub fn hub_hardware_address(&self) -> &str {
+        &self.link.hub_hardware_address
+    }
+
+    /// The name of this box's end of its link, its interface toward the hub.
+    pub fn device_name(&self) -> &str {
+        &self.link.box_device
+    }
+
     /// Where other boxes and the test reach `port` on this box.
     pub fn socket_address(&self, port: u16) -> SocketAddr {
         SocketAddr::V4(SocketAddrV4::new(self.address(), port))

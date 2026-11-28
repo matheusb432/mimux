@@ -41,6 +41,7 @@ mimux-replica-infra = { workspace = true }
 mimux-replica-models = { workspace = true }
 mimux-infra = { workspace = true }
 mimux-local-transport = { workspace = true }
+mimux-wake-on-lan = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 axum = { workspace = true, features = [] }
 bytes = { workspace = true }

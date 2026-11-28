@@ -30,4 +30,5 @@ mod tasks_module;
 mod terminal_activity;
 mod terminal_endpoints;
 mod upload_sessions;
+mod wake;
 mod workspace;

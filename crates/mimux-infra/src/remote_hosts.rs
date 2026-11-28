@@ -1,6 +1,7 @@
 //! The other hosts this machine reaches over SSH, listed as `remote.hosts` in the user's
 //! `config.toml`, the one among them whose branches this machine's checkouts track,
-//! `remote.upstream`, and this machine's own name among them, `remote.name`.
+//! `remote.upstream`, what waking each takes, `remote.wake`, and this machine's own name among
+//! them, `remote.name`.
 
 use std::{
     ffi::OsString,
@@ -8,7 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use mimux_models::{MachineName, RemoteHost};
+use mimux_models::{
+    MachineName, RemoteHost, RemoteHostWakeTarget, RemoteHostWakeTargets, wake_on_lan::MacAddress,
+};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -27,6 +30,8 @@ pub enum RemoteHostsConfigError {
     InvalidName { path: PathBuf, detail: String },
     #[error("`remote.upstream` in `{}` {detail}", path.display())]
     InvalidUpstream { path: PathBuf, detail: String },
+    #[error("`remote.wake` in `{}` {detail}", path.display())]
+    InvalidWake { path: PathBuf, detail: String },
     #[error(
         "`ghostty.hosts` in `{}` moved to `remote.hosts`; move the list under a `[remote]` table",
         path.display()
@@ -95,6 +100,21 @@ pub fn read_name(path: &Path) -> Result<Option<MachineName>, RemoteHostsConfigEr
     })
 }
 
+/// Reads `remote.wake`, the wake target of each of `hosts` that has one; a missing file or table
+/// names none.
+pub fn read_wake_targets(
+    path: &Path,
+    hosts: &[RemoteHost],
+) -> Result<RemoteHostWakeTargets, RemoteHostsConfigError> {
+    let Some(document) = read_document(path)? else {
+        return Ok(RemoteHostWakeTargets::default());
+    };
+    parse_wake_targets(&document, hosts).map_err(|detail| RemoteHostsConfigError::InvalidWake {
+        path: path.to_owned(),
+        detail,
+    })
+}
+
 fn read_document(path: &Path) -> Result<Option<toml_edit::DocumentMut>, RemoteHostsConfigError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -147,6 +167,57 @@ fn parse_upstream(
         ));
     }
     Ok(Some(upstream))
+}
+
+const WAKE_EXAMPLE: &str =
+    "{ desktop = { mac = \"00:11:22:33:44:55\", home_gateway_mac = \"66:77:88:99:aa:bb\" } }";
+const WAKE_MAC: &str = "mac";
+const WAKE_HOME_GATEWAY_MAC: &str = "home_gateway_mac";
+
+/// `remote.wake` is a table, usually written inline, from each host to its card address and its
+/// home network's gateway card address.
+fn parse_wake_targets(
+    document: &toml_edit::DocumentMut,
+    hosts: &[RemoteHost],
+) -> Result<RemoteHostWakeTargets, String> {
+    let Some(wake) = document.get("remote").and_then(|remote| remote.get("wake")) else {
+        return Ok(RemoteHostWakeTargets::default());
+    };
+    let wake = wake.as_table_like().ok_or_else(|| {
+        format!("must be a table of each host's wake target, such as `{WAKE_EXAMPLE}`")
+    })?;
+    let mut targets = Vec::new();
+    for (host, target) in wake.iter() {
+        let host = RemoteHost::try_new(host.to_owned())
+            .map_err(|error| format!("names `{host}`, but {error}"))?;
+        let target = target.as_table_like().ok_or_else(|| {
+            format!("gives `{host}` a value that is not a table of `{WAKE_MAC}` and `{WAKE_HOME_GATEWAY_MAC}`")
+        })?;
+        if let Some((field, _)) = target
+            .iter()
+            .find(|(field, _)| ![WAKE_MAC, WAKE_HOME_GATEWAY_MAC].contains(field))
+        {
+            return Err(format!(
+                "gives `{host}` `{field}`, which is neither `{WAKE_MAC}` nor `{WAKE_HOME_GATEWAY_MAC}`"
+            ));
+        }
+        let mac = |field: &str| -> Result<MacAddress, String> {
+            let value = target
+                .get(field)
+                .ok_or_else(|| format!("gives `{host}` no `{field}`"))?
+                .as_str()
+                .ok_or_else(|| format!("gives `{host}` a `{field}` that is not a string"))?;
+            value
+                .parse()
+                .map_err(|error| format!("gives `{host}` a `{field}` that {error}"))
+        };
+        let target = RemoteHostWakeTarget {
+            mac: mac(WAKE_MAC)?,
+            home_gateway_mac: mac(WAKE_HOME_GATEWAY_MAC)?,
+        };
+        targets.push((host, target));
+    }
+    RemoteHostWakeTargets::try_new(targets, hosts).map_err(|error| error.to_string())
 }
 
 fn parse(document: &toml_edit::DocumentMut) -> Result<Vec<RemoteHost>, String> {
@@ -254,6 +325,77 @@ mod tests {
         );
         for text in ["[remote]\nname = 7\n", "[remote]\nname = \"-tower\"\n"] {
             assert!(name(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn wake_targets_are_one_inline_table_inside_remote_keyed_by_configured_host() {
+        let targets = |text: &str| {
+            let document = text.parse().unwrap();
+            let hosts = parse(&document).unwrap();
+            parse_wake_targets(&document, &hosts)
+        };
+        let desktop = RemoteHost::try_new("desktop".to_owned()).unwrap();
+        let expected = RemoteHostWakeTarget {
+            mac: "00:11:22:33:44:55".parse().unwrap(),
+            home_gateway_mac: "66:77:88:99:aa:bb".parse().unwrap(),
+        };
+        let inline = targets(&format!(
+            "[remote]\nname = \"laptop\"\nhosts = [\"desktop\", \"server\"]\nwake = {WAKE_EXAMPLE}\n"
+        ))
+        .unwrap();
+        assert_eq!(inline.get(&desktop), Some(&expected));
+        assert_eq!(
+            inline.get(&RemoteHost::try_new("server".to_owned()).unwrap()),
+            None
+        );
+        let sub_table = targets(
+            "[remote]\nhosts = [\"desktop\"]\n\n[remote.wake.desktop]\nmac = \"00-11-22-33-44-55\"\nhome_gateway_mac = \"66:77:88:99:AA:BB\"\n",
+        )
+        .unwrap();
+        assert_eq!(sub_table.get(&desktop), Some(&expected));
+        assert!(
+            targets("[remote]\nhosts = [\"desktop\"]\n")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_malformed_wake_target_is_rejected_naming_what_is_wrong() {
+        for (wake, detail) in [
+            ("\"00:11:22:33:44:55\"", "must be a table"),
+            (
+                "{ server = { mac = \"00:11:22:33:44:55\", home_gateway_mac = \"66:77:88:99:aa:bb\" } }",
+                "does not list",
+            ),
+            (
+                "{ desktop = \"00:11:22:33:44:55\" }",
+                "not a table of `mac`",
+            ),
+            (
+                "{ desktop = { mac = \"00:11:22:33:44:55\" } }",
+                "no `home_gateway_mac`",
+            ),
+            (
+                "{ desktop = { mac = \"00:11:22:33:44\", home_gateway_mac = \"66:77:88:99:aa:bb\" } }",
+                "`mac` that `00:11:22:33:44` is not a card address",
+            ),
+            (
+                "{ desktop = { mac = 7, home_gateway_mac = \"66:77:88:99:aa:bb\" } }",
+                "`mac` that is not a string",
+            ),
+            (
+                "{ desktop = { mac = \"00:11:22:33:44:55\", gateway = \"66:77:88:99:aa:bb\" } }",
+                "`gateway`, which is neither",
+            ),
+        ] {
+            let document = format!("[remote]\nhosts = [\"desktop\"]\nwake = {wake}\n")
+                .parse()
+                .unwrap();
+            let hosts = parse(&document).unwrap();
+            let error = parse_wake_targets(&document, &hosts).unwrap_err();
+            assert!(error.contains(detail), "{wake}: {error}");
         }
     }
 

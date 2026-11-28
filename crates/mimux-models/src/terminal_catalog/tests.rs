@@ -53,6 +53,7 @@ fn host(name: &str, sessions: &[&str], listing: RemoteHostListing) -> RemoteHost
             },
             RemoteHostListing::Pending => RemoteHostListing::Pending,
         },
+        wake: crate::RemoteHostWake::default(),
     }
 }
 

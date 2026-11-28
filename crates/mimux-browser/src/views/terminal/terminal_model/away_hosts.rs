@@ -99,6 +99,7 @@ mod tests {
                 }
             }),
             connection,
+            wake: mimux_models::RemoteHostWake::default(),
         }
     }
 

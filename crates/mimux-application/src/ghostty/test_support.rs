@@ -498,6 +498,7 @@ pub(super) async fn fixture_with(hosts: &[&str], settings: Settings) -> anyhow::
             connection: mimux_models::RemoteHostConnection::default(),
             host: host(name),
             listing: RemoteHostListing::Pending,
+            wake: mimux_models::RemoteHostWake::default(),
         })
         .collect();
     let renderer = Renderer::new();

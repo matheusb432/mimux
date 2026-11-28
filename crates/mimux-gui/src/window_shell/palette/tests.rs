@@ -76,6 +76,7 @@ impl Fixture {
                 connection: mimux_models::RemoteHostConnection::default(),
                 host: host("notebook"),
                 listing: RemoteHostListing::Running(vec![session_name("alpha")]),
+                wake: mimux_models::RemoteHostWake::default(),
             },
             RemoteHostSessions {
                 connection: mimux_models::RemoteHostConnection::default(),
@@ -85,6 +86,7 @@ impl Fixture {
                     reason: "connection refused".to_owned(),
                     last_known_sessions: Vec::new(),
                 },
+                wake: mimux_models::RemoteHostWake::default(),
             },
         ];
         let catalog = TerminalCatalog::from_sources(

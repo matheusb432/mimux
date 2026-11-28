@@ -36,6 +36,7 @@ pub(crate) struct ConnectionApi {
     pub(crate) transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
     pub(crate) local_machine: mimux_models::MachineName,
     pub(crate) workspace: crate::workspace_replication::WorkspaceReplication,
+    pub(crate) remote_hosts: crate::remote_hosts::RemoteHosts,
 }
 
 #[tonic::async_trait]
@@ -156,7 +157,11 @@ impl ConnectionService for ConnectionApi {
                     .workspace
                     .gateways()
                     .into_iter()
-                    .map(|(machine, origin)| WorkspaceGateway { machine, origin })
+                    .map(|(machine, origin)| WorkspaceGateway {
+                        wake: self.remote_hosts.wake_of(machine.as_remote_host()),
+                        machine,
+                        origin,
+                    })
                     .collect(),
             },
             None => ConnectionAuthenticationAccess::Unauthenticated,

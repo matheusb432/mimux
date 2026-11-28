@@ -32,6 +32,7 @@ mod settings;
 mod stdio_frames;
 mod tailscale;
 mod terminal;
+mod wake;
 mod workspace;
 
 /// Parses and runs the installed `mimux` command, then exits with its documented status code.

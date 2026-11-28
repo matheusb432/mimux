@@ -265,6 +265,7 @@ impl GrpcApi {
             transport,
             local_machine,
             workspace: self.state.workspace.clone(),
+            remote_hosts: self.state.remote_hosts.clone(),
         })
         .max_decoding_message_size(4096)
         .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE);

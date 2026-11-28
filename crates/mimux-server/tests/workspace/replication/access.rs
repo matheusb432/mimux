@@ -144,6 +144,7 @@ async fn each_box_tells_its_clients_where_the_other_serves_the_app() {
             [pb::WorkspaceGateway {
                 machine_name: other.to_owned(),
                 origin: Some(tailscale_origin(other)),
+                wake: pb::RemoteHostWake::Unconfigured.into(),
             }]
         );
     }

@@ -519,6 +519,7 @@ mod tests {
             host: RemoteHost::try_new(name.to_owned()).unwrap(),
             listing,
             connection: mimux_models::RemoteHostConnection::default(),
+            wake: mimux_models::RemoteHostWake::default(),
         };
         let hosts = [
             host("notebook", RemoteHostListing::Running(Vec::new())),

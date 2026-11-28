@@ -480,6 +480,7 @@ mod tests {
             host: RemoteHost::try_new("notebook".to_owned()).unwrap(),
             listing,
             connection,
+            wake: crate::RemoteHostWake::default(),
         }
     }
 
@@ -550,6 +551,7 @@ mod tests {
                 host: host.clone(),
                 listing,
                 connection,
+                wake: crate::RemoteHostWake::default(),
             }
         };
         let running = || RemoteHostListing::Running(Vec::new());

@@ -187,6 +187,7 @@ mod tests {
                 since.map(mimux_models::RemoteHostTime::from_unix_millis),
             )
             .unwrap(),
+            wake: mimux_models::RemoteHostWake::default(),
         };
         let reason = ": ssh: connect to host nas port 22: Connection timed out";
         assert!(

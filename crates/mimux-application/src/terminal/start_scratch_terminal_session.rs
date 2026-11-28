@@ -156,6 +156,7 @@ async fn start_remote(
             connection: mimux_models::RemoteHostConnection::default(),
             host,
             listing: RemoteHostListing::Running(sessions),
+            wake: mimux_models::RemoteHostWake::default(),
         });
     Ok(StartedScratchTerminalSession {
         session_name,

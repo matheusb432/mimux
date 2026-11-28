@@ -995,6 +995,7 @@ mod tests {
                 last_known_sessions: Vec::new(),
             },
             connection: mimux_models::RemoteHostConnection::default(),
+            wake: mimux_models::RemoteHostWake::default(),
         }])
     }
 

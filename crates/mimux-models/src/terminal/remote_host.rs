@@ -9,6 +9,7 @@ use super::{SessionCompanion, SessionName};
 
 mod power;
 mod unavailability;
+mod wake;
 
 pub use power::{
     RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown, RemoteHostShutdownKind,
@@ -18,6 +19,11 @@ pub use unavailability::{
     RemoteHostFailureKind, RemoteHostLanProbe, RemoteHostSignOfLife, RemoteHostSignals,
     RemoteHostTailnet, RemoteHostTailnetPeer, RemoteHostTailnetPing, RemoteHostUnavailable,
     RemoteHostUnavailableCause,
+};
+pub use wake::{
+    LocalNetwork, NetworkInterfaceName, NetworkInterfaceNameError, RemoteHostWake,
+    RemoteHostWakeRefusal, RemoteHostWakeRoute, RemoteHostWakeTarget, RemoteHostWakeTargets,
+    RemoteHostWakeTargetsError,
 };
 
 /// A multiplexer session together with the host that runs it; no host means this machine.
@@ -395,6 +401,8 @@ pub struct RemoteHostSessions {
     pub host: RemoteHost,
     pub listing: RemoteHostListing,
     pub connection: RemoteHostConnection,
+    /// Whether the serving box can wake the host now.
+    pub wake: RemoteHostWake,
 }
 
 /// Labels a remote session with its host, as `host: name`.

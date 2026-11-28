@@ -12,10 +12,12 @@ use mimux_application::{
             self, ScratchSessionMachine, StartScratchTerminalSession,
             StartScratchTerminalSessionError,
         },
+        wake_remote_host::WakeRemoteHostError,
     },
 };
 use mimux_models::{
-    ProjectPath, RemoteHost, RemoteHostSignOfLife, ScratchSessionBase, SessionName, host_path,
+    ProjectPath, RemoteHost, RemoteHostSignOfLife, RemoteHostWakeRefusal, ScratchSessionBase,
+    SessionName, host_path,
     terminal::{TerminalCell, TerminalPathKind, TerminalRowCells},
 };
 use mimux_wire::{
@@ -33,6 +35,7 @@ use tonic::{Code, Request, Response, Status};
 use crate::{
     grpc::{
         error_detail, files::file_operation_status, host_forward, invalid_argument, logged_status,
+        status,
     },
     state::{AppState, CommittedChange},
 };
@@ -107,6 +110,31 @@ impl TerminalSessionService for TerminalSessionApi {
     ) -> Result<Response<pb::RefreshRemoteHostsResponse>, Status> {
         self.state.remote_hosts.request_attempt();
         Ok(Response::new(pb::RefreshRemoteHostsResponse {}))
+    }
+
+    async fn wake_remote_host(
+        &self,
+        request: Request<pb::WakeRemoteHostRequest>,
+    ) -> Result<Response<pb::WakeRemoteHostResponse>, Status> {
+        let host =
+            RemoteHost::try_new(request.into_inner().host).map_err(|_| invalid_argument("host"))?;
+        let remote_hosts = self.state.remote_hosts.clone();
+        let woken = tokio::task::spawn_blocking(move || remote_hosts.wake(host))
+            .await
+            .map_err(|error| {
+                logged_status(
+                    "sending a wake packet failed",
+                    &error,
+                    Code::Internal,
+                    "the wake packet was not sent",
+                    error_detail(ErrorReason::Unexpected),
+                )
+            })?;
+        let sent = woken.map_err(wake_remote_host_status)?;
+        tracing::info!(interface = %sent.interface, "sent a wake packet");
+        Ok(Response::new(pb::WakeRemoteHostResponse {
+            interface: sent.interface.to_string(),
+        }))
     }
 
     async fn get_terminal_catalog(
@@ -551,4 +579,42 @@ fn check_terminal_session_status(error: &CheckTerminalSessionError) -> Status {
         "terminal session health is unavailable",
         error_detail(ErrorReason::TerminalUnavailable),
     )
+}
+
+fn wake_remote_host_status(error: WakeRemoteHostError) -> Status {
+    let (message, reason) = match &error {
+        WakeRemoteHostError::UnknownHost(_) => return invalid_argument("host"),
+        WakeRemoteHostError::Send(_) => {
+            return logged_status(
+                "sending a wake packet failed",
+                &format!("{:#}", anyhow::Error::from(error)),
+                Code::Unavailable,
+                "the wake packet could not be sent",
+                ErrorDetail::default(),
+            );
+        }
+        WakeRemoteHostError::NetworksUnreadable(_) => (
+            "this machine cannot tell which network it is on",
+            ErrorReason::WakeNetworkUnknown,
+        ),
+        WakeRemoteHostError::Refused { refusal, .. } => match refusal {
+            RemoteHostWakeRefusal::Unconfigured => (
+                "this machine's configuration gives the host no wake target",
+                ErrorReason::WakeUnconfigured,
+            ),
+            RemoteHostWakeRefusal::OtherNetwork => (
+                "this machine is not on the host's home network",
+                ErrorReason::WakeOtherNetwork,
+            ),
+            RemoteHostWakeRefusal::NetworkUnknown => (
+                "this machine cannot tell which network it is on",
+                ErrorReason::WakeNetworkUnknown,
+            ),
+        },
+    };
+    tracing::info!(
+        error = format!("{:#}", anyhow::Error::from(error)),
+        "refused to send a wake packet"
+    );
+    status(Code::FailedPrecondition, message, error_detail(reason))
 }

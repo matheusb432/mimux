@@ -138,6 +138,7 @@ mod tests {
             connection: RemoteHostConnection::default(),
             host: notebook(),
             listing,
+            wake: mimux_models::RemoteHostWake::default(),
         };
         let remote = HostSession::remote(notebook(), name("quake"));
         for (hosts, runs) in [

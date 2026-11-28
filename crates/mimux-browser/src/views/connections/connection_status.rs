@@ -413,6 +413,7 @@ mod tests {
             host: mimux_models::RemoteHost::try_new(host.to_owned()).unwrap(),
             listing,
             connection,
+            wake: mimux_models::RemoteHostWake::default(),
         }
     }
 

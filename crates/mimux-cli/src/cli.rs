@@ -70,6 +70,8 @@ pub enum Command {
     Tailscale(TailscaleArgs),
     /// Replicate the workspace with the other boxes.
     Workspace(crate::workspace::Arguments),
+    /// Wake a configured host over Wake-on-LAN from this machine's network.
+    Wake(crate::wake::Arguments),
 }
 
 #[derive(Debug, Args)]

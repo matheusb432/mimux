@@ -26,7 +26,8 @@ use mimux_models::{
     MachineName, RemoteHost, RemoteHostConnection, RemoteHostFailureKind, RemoteHostLanProbe,
     RemoteHostListing, RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown,
     RemoteHostSessions, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostTailnetPing,
-    RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause, SessionName,
+    RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause, RemoteHostWake,
+    RemoteHostWakeTargets, SessionName,
 };
 use tokio::sync::{Mutex, MutexGuard, Notify, watch};
 use tokio_util::sync::CancellationToken;
@@ -39,6 +40,7 @@ use crate::{
 mod sign_of_life;
 mod tailnet;
 mod terminal_relay;
+mod wake;
 
 use sign_of_life::SignOfLifeSpacing;
 use tailnet::{
@@ -132,6 +134,8 @@ pub(crate) struct RemoteHosts {
     requests: watch::Sender<ListingRequests>,
     scans: Arc<HashMap<RemoteHost, HostScans>>,
     timer_divisor: RemoteHostTimerDivisor,
+    wake_targets: Arc<RemoteHostWakeTargets>,
+    local_networks: mimux_infra::local_networks::SystemLocalNetworks,
     pub(crate) client: SshRemoteHosts,
 }
 
@@ -148,6 +152,7 @@ impl RemoteHosts {
                 host: host.clone(),
                 listing: RemoteHostListing::Pending,
                 connection: RemoteHostConnection::default(),
+                wake: RemoteHostWake::default(),
             })
             .collect();
         let scans = configured
@@ -175,6 +180,8 @@ impl RemoteHosts {
             requests: watch::Sender::new(ListingRequests::default()),
             scans: Arc::new(scans),
             timer_divisor: RemoteHostTimerDivisor::WHOLE,
+            wake_targets: Arc::default(),
+            local_networks: mimux_infra::local_networks::SystemLocalNetworks,
             client,
         }
     }
@@ -482,7 +489,8 @@ impl RemoteHosts {
         });
     }
 
-    /// Lists each host, and polls what Tailscale says of them, until cancelled.
+    /// Lists each host, and polls what Tailscale says of them and whether this box can wake each,
+    /// until cancelled.
     pub(crate) async fn run(self, cancellation: CancellationToken) {
         let watchers = self
             .configured
@@ -491,6 +499,7 @@ impl RemoteHosts {
         tokio::select! {
             _ = futures_util::future::join_all(watchers) => {}
             () = self.poll_tailnet() => {}
+            () = self.follow_local_networks() => {}
             () = cancellation.cancelled() => {}
         }
     }
@@ -1042,16 +1051,44 @@ pub(crate) fn observation_time() -> RemoteHostTime {
     RemoteHostTime::from_unix_millis(milliseconds)
 }
 
-/// Reads `remote.hosts` and `remote.upstream` from the user's configuration, warning when the
-/// hosts list `local_machine`, whose sessions there read as this machine's. A hermetic server
-/// reads only an explicit `MIMUX_CONFIG`, and an unreadable configuration names no hosts.
+/// The configured hosts and what waking each takes.
+pub(crate) struct ConfiguredRemoteHosts {
+    pub(crate) hosts: mimux_infra::remote_hosts::RemoteHostsConfig,
+    pub(crate) wake_targets: RemoteHostWakeTargets,
+}
+
+/// Reads `remote.wake` for `hosts` from the user's configuration, as [`configured_hosts`] reads
+/// the hosts; an unreadable `remote.wake` names no targets and keeps the hosts.
+fn configured_wake_targets(hermetic: bool, hosts: &[RemoteHost]) -> RemoteHostWakeTargets {
+    let override_path = std::env::var_os("MIMUX_CONFIG").filter(|path| !path.is_empty());
+    if hermetic && override_path.is_none() {
+        return RemoteHostWakeTargets::default();
+    }
+    mimux_infra::remote_hosts::config_path(override_path)
+        .and_then(|path| mimux_infra::remote_hosts::read_wake_targets(Path::new(&path), hosts))
+        .unwrap_or_else(|error| {
+            tracing::error!(
+                error = format!("{:#}", anyhow::Error::new(error)),
+                "ignoring the configured wake targets"
+            );
+            RemoteHostWakeTargets::default()
+        })
+}
+
+/// Reads `remote.hosts`, `remote.upstream`, and `remote.wake` from the user's configuration,
+/// warning when the hosts list `local_machine`, whose sessions there read as this machine's. A
+/// hermetic server reads only an explicit `MIMUX_CONFIG`, and an unreadable configuration names no
+/// hosts.
 pub(crate) fn configured_hosts(
     hermetic: bool,
     local_machine: &MachineName,
-) -> mimux_infra::remote_hosts::RemoteHostsConfig {
+) -> ConfiguredRemoteHosts {
     let override_path = std::env::var_os("MIMUX_CONFIG").filter(|path| !path.is_empty());
     if hermetic && override_path.is_none() {
-        return mimux_infra::remote_hosts::RemoteHostsConfig::default();
+        return ConfiguredRemoteHosts {
+            hosts: mimux_infra::remote_hosts::RemoteHostsConfig::default(),
+            wake_targets: RemoteHostWakeTargets::default(),
+        };
     }
     let hosts = mimux_infra::remote_hosts::config_path(override_path)
         .and_then(|path| mimux_infra::remote_hosts::read(Path::new(&path)));
@@ -1069,7 +1106,11 @@ pub(crate) fn configured_hosts(
              this machine's"
         );
     }
-    hosts
+    let wake_targets = configured_wake_targets(hermetic, &hosts.hosts);
+    ConfiguredRemoteHosts {
+        hosts,
+        wake_targets,
+    }
 }
 
 /// This machine's name, `remote.name` in the configuration, which names its saved tabs and agent

@@ -56,6 +56,7 @@ mod tests {
                 connection: mimux_models::RemoteHostConnection::default(),
                 host: host(),
                 listing,
+                wake: mimux_models::RemoteHostWake::default(),
             }],
         )
         .unwrap()
