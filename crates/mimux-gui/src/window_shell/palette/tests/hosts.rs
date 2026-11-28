@@ -177,3 +177,40 @@ fn refreshing_says_the_hosts_were_asked() {
     );
     assert!(matches!(fixture.view().notice, Some(Notice::Hint(_))));
 }
+
+#[test]
+fn a_host_that_announced_its_sleep_says_why_and_for_how_long() {
+    let mut fixture = Fixture::new();
+    let now = crate::window_shell::agents::current_agent_time()
+        .unix_micros()
+        .div_euclid(1_000);
+    let minutes_ago =
+        |minutes: i64| mimux_models::RemoteHostTime::from_unix_millis(now - minutes * 60_000);
+    let mut connection = mimux_models::RemoteHostConnection::default();
+    connection.observe_success(minutes_ago(15));
+    connection.observe_power_change(mimux_models::RemoteHostPowerChange {
+        kind: mimux_models::RemoteHostPowerChangeKind::Down(
+            mimux_models::RemoteHostPowerDown::Sleep(mimux_models::RemoteHostSleepReason::Idle),
+        ),
+        at: minutes_ago(14),
+    });
+    let rig = fixture
+        .catalog
+        .remote_hosts
+        .iter_mut()
+        .find(|state| state.host == host("rig"))
+        .unwrap();
+    rig.connection = connection;
+    rig.listing = RemoteHostListing::Unreachable {
+        cause: mimux_models::RemoteHostUnavailableCause::WentToSleep {
+            reason: mimux_models::RemoteHostSleepReason::Idle,
+        },
+        reason: "rig announced it is going to sleep".to_owned(),
+        last_known_sessions: Vec::new(),
+    };
+    fixture.search("rig");
+    assert_eq!(
+        fixture.view().selected_row().unwrap().detail.text,
+        "Went to sleep 14m ago (idle) · Last reached 15m ago"
+    );
+}

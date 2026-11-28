@@ -150,12 +150,12 @@ pub enum AttachError {
     SendTimeout,
     /// The server refused the attachment because the session's host is not answering.
     #[error("{} is not answering", .0.host())]
-    HostUnavailable(RemoteHostUnavailable),
+    HostUnavailable(Box<RemoteHostUnavailable>),
 }
 
 impl From<RemoteHostUnavailable> for AttachError {
     fn from(unavailable: RemoteHostUnavailable) -> Self {
-        Self::HostUnavailable(unavailable)
+        Self::HostUnavailable(Box::new(unavailable))
     }
 }
 
@@ -226,7 +226,9 @@ pub(super) async fn run(
                 let wait = ReattachWait {
                     retry_at: Some(retry_at),
                     refusal: match &cause {
-                        AttachError::HostUnavailable(unavailable) => Some(unavailable.clone()),
+                        AttachError::HostUnavailable(unavailable) => {
+                            Some(unavailable.as_ref().clone())
+                        }
                         _ => None,
                     },
                 };

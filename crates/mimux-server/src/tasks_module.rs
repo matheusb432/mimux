@@ -283,7 +283,9 @@ async fn publish_local_claims(
             .filter_map(|entry| PresenceEntry::try_new(entry).ok())
             .collect();
         match PresenceList::try_new(presence.clone(), entries) {
-            Ok(list) => state.workspace.presence().publish(list),
+            Ok(list) => {
+                state.workspace.presence().publish(list);
+            }
             Err(error) => tracing::warn!(%error, "this box's live claims exceed a presence list"),
         }
     }

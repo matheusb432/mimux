@@ -2,8 +2,8 @@
 //! whether the app still shows saved data.
 
 use mimux_models::{
-    RemoteHostSessions, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
-    connections::ConnectionOrigin,
+    RemoteHostPowerDown, RemoteHostSessions, RemoteHostTime, RemoteHostUnavailable,
+    RemoteHostUnavailableCause, connections::ConnectionOrigin,
 };
 
 use super::version_notice::VersionMismatch;
@@ -74,6 +74,29 @@ pub(crate) fn reported_unavailable_hosts(
         .collect()
 }
 
+/// What a box the app called told it before closing its connection, dated by this device on
+/// arrival.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AnnouncedDown {
+    pub(crate) down: RemoteHostPowerDown,
+    pub(crate) at: RemoteHostTime,
+}
+
+/// Why the app left `off`, and since when: what `off` announced outranks what the box the app
+/// uses now inferred, and the new box's word on an announcement, received later, outranks the
+/// app's.
+fn left_box_state(
+    listed: Option<RemoteHostUnavailable>,
+    announced: Option<AnnouncedDown>,
+) -> (RemoteHostUnavailableCause, Option<RemoteHostTime>) {
+    match (listed, announced) {
+        (Some(listed), _) if listed.cause().is_announced() => (listed.cause(), listed.since()),
+        (_, Some(announced)) => (announced.down.cause(), Some(announced.at)),
+        (Some(listed), None) => (listed.cause(), listed.since()),
+        (None, None) => (RemoteHostUnavailableCause::NotAnswering, None),
+    }
+}
+
 /// The box the app called, and when it last answered the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GatewayAnswer {
@@ -106,21 +129,26 @@ pub(crate) enum ConnectionStatus {
     Reconnecting {
         gateway: String,
     },
-    /// The app moved to `using` because `off` stopped answering, for `cause` as `using` tells;
-    /// sessions on `off` are unavailable until it answers again, and nothing else is lost.
+    /// The app moved to `using` because `off` stopped answering, for `cause` since `since`, as
+    /// `off` announced or `using` tells; sessions on `off` are unavailable until it answers
+    /// again, and nothing else is lost.
     MovedFrom {
         off: String,
         using: String,
         cause: RemoteHostUnavailableCause,
+        since: Option<RemoteHostTime>,
     },
     /// No box answers, and nothing the app saw says why, which points at the phone's network or
     /// Tailscale.
     NothingAnswers,
     /// No box answers, after the box the app calls, `gateway`, which last answered it at
-    /// `answered_at`, saw every other one stop answering, as `hosts` say.
+    /// `answered_at`, saw every other one stop answering, as `hosts` say, or after `gateway`
+    /// announced it went down.
     ComputersWentAway {
         gateway: String,
         answered_at: Option<RemoteHostTime>,
+        /// What `gateway` announced as it went down, if it did.
+        announced: Option<AnnouncedDown>,
         hosts: Vec<RemoteHostUnavailable>,
     },
     Unpaired,
@@ -151,6 +179,10 @@ pub(crate) struct ConnectionFacts<'a> {
     pub(crate) others: OtherBoxes,
     /// The box the app left because it stopped answering, while it still does not.
     pub(crate) left: Option<&'a str>,
+    /// What the box the app left announced as it went down, if it did.
+    pub(crate) left_announced: Option<AnnouncedDown>,
+    /// What the box the app calls announced as it went down, while no other box answered.
+    pub(crate) gateway_announced: Option<AnnouncedDown>,
     /// The hosts the box the app calls holds as not answering, as [`reported_unavailable_hosts`]
     /// chooses them.
     pub(crate) unavailable_hosts: &'a [RemoteHostUnavailable],
@@ -168,16 +200,29 @@ impl ConnectionStatus {
             AuthenticationState::Checking => Self::Connecting { gateway },
             AuthenticationState::Disconnected => match facts.others {
                 OtherBoxes::NoneKnown | OtherBoxes::Silent if !facts.checking => {
-                    match hosts_that_went_away(facts.last_known_hosts) {
-                        Some(hosts) => Self::ComputersWentAway {
-                            answered_at: facts
-                                .gateway_answer
-                                .filter(|answer| answer.machine == facts.gateway)
-                                .map(|answer| answer.at),
-                            gateway,
-                            hosts,
-                        },
-                        None => Self::NothingAnswers,
+                    // The box the app calls announcing it went down explains the silence, whatever
+                    // the others last did.
+                    let hosts = match facts.gateway_announced {
+                        Some(_) => Some(
+                            facts
+                                .last_known_hosts
+                                .iter()
+                                .filter_map(RemoteHostSessions::unavailable)
+                                .collect(),
+                        ),
+                        None => hosts_that_went_away(facts.last_known_hosts),
+                    };
+                    let Some(hosts) = hosts else {
+                        return Self::NothingAnswers;
+                    };
+                    Self::ComputersWentAway {
+                        answered_at: facts
+                            .gateway_answer
+                            .filter(|answer| answer.machine == facts.gateway)
+                            .map(|answer| answer.at),
+                        gateway,
+                        announced: facts.gateway_announced,
+                        hosts,
                     }
                 }
                 OtherBoxes::NoneKnown
@@ -191,16 +236,20 @@ impl ConnectionStatus {
                     computer: gateway,
                     mismatch: mismatch.clone(),
                 },
-                (None, Some(off)) => Self::MovedFrom {
-                    cause: facts
+                (None, Some(off)) => {
+                    let listed = facts
                         .last_known_hosts
                         .iter()
                         .find(|host| host.host.as_ref() == off)
-                        .and_then(RemoteHostSessions::unavailable)
-                        .map_or_default(|unavailable| unavailable.cause()),
-                    off: off.to_owned(),
-                    using: gateway,
-                },
+                        .and_then(RemoteHostSessions::unavailable);
+                    let (cause, since) = left_box_state(listed, facts.left_announced);
+                    Self::MovedFrom {
+                        off: off.to_owned(),
+                        using: gateway,
+                        cause,
+                        since,
+                    }
+                }
                 (None, None) if facts.showing_saved_data => Self::Connecting { gateway },
                 (None, None) => match facts.unavailable_hosts {
                     [] => Self::Hidden,
@@ -329,6 +378,8 @@ mod tests {
             gateway: "tower",
             others,
             left: None,
+            left_announced: None,
+            gateway_announced: None,
             unavailable_hosts: &[],
             last_known_hosts: &[],
             gateway_answer: None,
@@ -374,6 +425,48 @@ mod tests {
     }
 
     #[test]
+    fn with_no_other_box_answering_the_box_that_announced_it_went_down_names_why() {
+        let announced = AnnouncedDown {
+            down: RemoteHostPowerDown::Sleep(mimux_models::RemoteHostSleepReason::Idle),
+            at: RemoteHostTime::from_unix_millis(7_000),
+        };
+        let answering = listed(
+            "build",
+            mimux_models::RemoteHostListing::Running(Vec::new()),
+            reached_and_lost(),
+        );
+        let asleep = listed(
+            "gus",
+            unreachable(RemoteHostUnavailableCause::AsleepOrOff),
+            reached_and_lost(),
+        );
+        for others in [OtherBoxes::NoneKnown, OtherBoxes::Silent] {
+            for (hosts, reported) in [
+                (Vec::new(), Vec::new()),
+                (
+                    vec![asleep.clone(), answering.clone()],
+                    vec![asleep.unavailable().unwrap()],
+                ),
+            ] {
+                assert_eq!(
+                    ConnectionStatus::classify(ConnectionFacts {
+                        gateway_announced: Some(announced),
+                        last_known_hosts: &hosts,
+                        ..facts(AuthenticationState::Disconnected, others)
+                    }),
+                    ConnectionStatus::ComputersWentAway {
+                        gateway: "tower".to_owned(),
+                        answered_at: None,
+                        announced: Some(announced),
+                        hosts: reported,
+                    },
+                    "{others:?} {hosts:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn with_no_box_answering_the_status_blames_the_network_unless_the_boxes_went_away_first() {
         let asleep = listed(
             "tower",
@@ -401,6 +494,7 @@ mod tests {
             ConnectionStatus::ComputersWentAway {
                 gateway: "gus".to_owned(),
                 answered_at: Some(RemoteHostTime::from_unix_millis(9_000)),
+                announced: None,
                 hosts: vec![asleep.unavailable().unwrap()],
             }
         );
@@ -419,6 +513,7 @@ mod tests {
             ConnectionStatus::ComputersWentAway {
                 gateway: "gus".to_owned(),
                 answered_at: None,
+                announced: None,
                 hosts: vec![asleep.unavailable().unwrap()],
             },
             "another box's last answer does not date the box the app calls"
@@ -476,9 +571,60 @@ mod tests {
                     off: "tower".to_owned(),
                     using: "gus".to_owned(),
                     cause,
+                    since: None,
                 }
             );
         }
+    }
+
+    #[test]
+    fn moving_off_a_box_that_announced_its_sleep_says_so_until_the_new_box_says_otherwise() {
+        let idle = RemoteHostPowerDown::Sleep(mimux_models::RemoteHostSleepReason::Idle);
+        let announced = AnnouncedDown {
+            down: idle,
+            at: RemoteHostTime::from_unix_millis(7_000),
+        };
+        let moved = |hosts: &[RemoteHostSessions]| {
+            ConnectionStatus::classify(ConnectionFacts {
+                gateway: "gus",
+                left: Some("tower"),
+                left_announced: Some(announced),
+                last_known_hosts: hosts,
+                ..facts(AuthenticationState::Paired, OtherBoxes::Unchecked)
+            })
+        };
+        let went_to_sleep = ConnectionStatus::MovedFrom {
+            off: "tower".to_owned(),
+            using: "gus".to_owned(),
+            cause: idle.cause(),
+            since: Some(RemoteHostTime::from_unix_millis(7_000)),
+        };
+        assert_eq!(moved(&[]), went_to_sleep, "before the new box lists tower");
+        assert_eq!(
+            moved(&[listed(
+                "tower",
+                unreachable(RemoteHostUnavailableCause::NotAnswering),
+                reached_and_lost(),
+            )]),
+            went_to_sleep,
+            "the announcement outranks what the new box inferred"
+        );
+        let mut asleep = mimux_models::RemoteHostConnection::default();
+        asleep.observe_success(RemoteHostTime::from_unix_millis(1_000));
+        asleep.observe_power_change(mimux_models::RemoteHostPowerChange {
+            kind: mimux_models::RemoteHostPowerChangeKind::Down(idle),
+            at: RemoteHostTime::from_unix_millis(7_200),
+        });
+        assert_eq!(
+            moved(&[listed("tower", unreachable(idle.cause()), asleep)]),
+            ConnectionStatus::MovedFrom {
+                off: "tower".to_owned(),
+                using: "gus".to_owned(),
+                cause: idle.cause(),
+                since: Some(RemoteHostTime::from_unix_millis(7_200)),
+            },
+            "the new box's record of the announcement dates it"
+        );
     }
 
     #[test]
@@ -633,6 +779,7 @@ mod tests {
                 off: "tower".to_owned(),
                 using: "gus".to_owned(),
                 cause: RemoteHostUnavailableCause::NotAnswering,
+                since: None,
             }
         );
         assert_eq!(moved.tone(), Some(ConnectionStatusTone::Info));

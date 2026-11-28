@@ -16,7 +16,7 @@ use mimux_transport::{Millis, limits::STREAM_CONNECTION_OPEN_TIMEOUT_MS};
 
 use super::{
     authentication_gate::ConnectionSession,
-    connection_status::{AuthenticationState, GatewayAnswer, OtherBoxes},
+    connection_status::{AnnouncedDown, AuthenticationState, GatewayAnswer, OtherBoxes},
     gateway::Gateway,
     gateway_checks::{BoxCheck, check_box_at, choose_answering_box},
     gateway_choice::{
@@ -28,7 +28,7 @@ use super::{
 use crate::shared::{
     foreground::{ForegroundContext, ForegroundEvent, now_ms},
     snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
-    streaming::{SessionGeneration, SessionSince},
+    streaming::{SessionGeneration, SessionSince, going_down::GoingDown},
 };
 
 const SESSION_OPEN_POLL_MS: u32 = 250;
@@ -84,6 +84,16 @@ enum CheckRequest {
     /// Moves the app to the box at this origin once it answers and recognizes the app, as the user
     /// asked in Connections.
     Use(ConnectionOrigin),
+    /// A box the app reached said it is going to sleep or shutting down, so the app leaves it at
+    /// once.
+    GoingDown(GoingDown),
+}
+
+/// What the box at `origin` announced as it went down while the app called it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BoxAnnouncedDown {
+    pub(crate) origin: ConnectionOrigin,
+    pub(crate) down: AnnouncedDown,
 }
 
 /// Reachability the connection status and Connections show, and a way to check again at once.
@@ -95,6 +105,9 @@ pub(crate) struct GatewayReachabilityStatus {
     pub(crate) boxes: RwSignal<BTreeMap<ConnectionOrigin, BoxReachability>>,
     /// The box the app moved away from because it stopped answering, until it answers again.
     pub(crate) left: RwSignal<Option<ConnectionOrigin>>,
+    /// The box that announced it went down as the app called it, the one the app left or the one
+    /// it still calls when no other box answered, with what it announced, until it answers again.
+    pub(crate) announced: RwSignal<Option<BoxAnnouncedDown>>,
     /// When the box the app calls last answered it, kept across launches.
     pub(crate) gateway_answer: RwSignal<Option<GatewayAnswer>>,
     requests: StoredValue<Option<futures_channel::mpsc::UnboundedSender<CheckRequest>>>,
@@ -143,6 +156,24 @@ impl GatewayReachabilityStatus {
         {
             self.left.try_set(None);
         }
+        if check.probe.answered() {
+            self.forget_announcement_of(origin);
+        }
+    }
+
+    /// Forgets what the box at `origin` announced, once it answers again.
+    fn forget_announcement_of(self, origin: &ConnectionOrigin) {
+        let announced_by_origin = self
+            .announced
+            .try_with_untracked(|announced| {
+                announced
+                    .as_ref()
+                    .is_some_and(|announced| announced.origin == *origin)
+            })
+            .unwrap_or_default();
+        if announced_by_origin {
+            self.announced.try_set(None);
+        }
     }
 
     /// Records that the box the app calls answered, at most once within the spacing.
@@ -165,6 +196,7 @@ impl GatewayReachabilityStatus {
             self.gateway_answer
                 .try_set(Some(GatewayAnswer { machine, at }));
         }
+        self.forget_announcement_of(&gateway.origin_untracked());
     }
 
     fn mark_checking(self, origins: impl IntoIterator<Item = ConnectionOrigin>) {
@@ -189,6 +221,7 @@ pub(super) fn follow_gateway_reachability(
         others: RwSignal::new(unchecked_others(gateway)),
         boxes: RwSignal::new(BTreeMap::new()),
         left: RwSignal::new(None),
+        announced: RwSignal::new(None),
         gateway_answer: RwSignal::new(
             snapshot
                 .and_then(|snapshot| {
@@ -225,6 +258,21 @@ pub(super) fn follow_gateway_reachability(
             }
         }
     });
+    let (notices_abort, notices_registration) = AbortHandle::new_pair();
+    let mut notices = crate::shared::streaming::going_down::going_down_notices();
+    let notice_requests = request_sender_for_notices(status);
+    spawn_local(
+        Abortable::new(
+            async move {
+                while let Some(going_down) = notices.next().await {
+                    notice_requests(CheckRequest::GoingDown(going_down));
+                }
+            },
+            notices_registration,
+        )
+        .map(|_| ()),
+    );
+    on_cleanup(move || notices_abort.abort());
     let (abort, registration) = AbortHandle::new_pair();
     let watcher = ReachabilityWatcher {
         gateway,
@@ -247,6 +295,11 @@ pub(super) fn follow_gateway_reachability(
     );
     on_cleanup(move || abort.abort());
     status
+}
+
+/// Sends each request to the watcher of `status` while it follows reachability.
+fn request_sender_for_notices(status: GatewayReachabilityStatus) -> impl Fn(CheckRequest) {
+    move |request| status.request(request)
 }
 
 /// Refreshes everything the app shows after it moves to another box or learns the name of the one
@@ -356,6 +409,10 @@ impl ReachabilityWatcher {
         let request = self
             .wait(self.reachability.next_check_delay(streaming))
             .await;
+        if let Some(CheckRequest::GoingDown(going_down)) = request {
+            self.leave_announcing_box(going_down, left_checked_at).await;
+            return;
+        }
         if request.is_some() {
             *left_checked_at = None;
         }
@@ -376,7 +433,8 @@ impl ReachabilityWatcher {
         match request {
             Some(CheckRequest::Every) => self.check_every_box().await,
             Some(CheckRequest::Use(origin)) => self.use_box(&origin).await,
-            Some(CheckRequest::Gateway | CheckRequest::Resumed) | None => {}
+            Some(CheckRequest::Gateway | CheckRequest::Resumed | CheckRequest::GoingDown(_))
+            | None => {}
         }
         if session_answers {
             self.status.record_gateway_answer(self.gateway);
@@ -388,9 +446,22 @@ impl ReachabilityWatcher {
             }
         }
         let left = self.status.left.get_untracked();
-        let due = left_checked_at.is_none_or(|checked_at| {
-            now_ms().saturating_sub(checked_at) >= LEFT_BOX_CHECK_INTERVAL_MS
-        });
+        // A box that announced it goes down may answer for a moment longer, which says nothing
+        // of its return.
+        let announced_recently = self
+            .status
+            .announced
+            .get_untracked()
+            .filter(|announced| left.as_ref() == Some(&announced.origin))
+            .is_some_and(|announced| {
+                let now = num_traits::ToPrimitive::to_i64(&js_sys::Date::now()).unwrap_or_default();
+                now.saturating_sub(announced.down.at.unix_millis())
+                    < i64::try_from(LEFT_BOX_CHECK_INTERVAL_MS).unwrap_or(i64::MAX)
+            });
+        let due = !announced_recently
+            && left_checked_at.is_none_or(|checked_at| {
+                now_ms().saturating_sub(checked_at) >= LEFT_BOX_CHECK_INTERVAL_MS
+            });
         if let Some(left) = left
             && due
         {
@@ -491,6 +562,38 @@ impl ReachabilityWatcher {
             None => OtherBoxes::Silent,
         };
         self.status.others.try_set(others);
+    }
+
+    /// Leaves the box the app calls at once, without the checks that confirm an outage, when it
+    /// is the box that said it goes down, keeping what it said for the status, also when no other
+    /// box answers, and not checking a box it left again before the usual interval, since it may
+    /// answer until it is down.
+    async fn leave_announcing_box(
+        &mut self,
+        going_down: GoingDown,
+        left_checked_at: &mut Option<Millis>,
+    ) {
+        let current = self.gateway.name_untracked();
+        if going_down
+            .gateway
+            .name()
+            .is_some_and(|machine| machine.as_ref() != current)
+        {
+            return;
+        }
+        let origin = self.gateway.origin_untracked();
+        self.reachability.record_announced_away(now_ms());
+        self.leave_unreachable_box().await;
+        self.status.announced.try_set(Some(BoxAnnouncedDown {
+            origin: origin.clone(),
+            down: AnnouncedDown {
+                down: going_down.down,
+                at: going_down.at,
+            },
+        }));
+        if self.status.left.get_untracked() == Some(origin) {
+            *left_checked_at = Some(now_ms());
+        }
     }
 
     /// Reports the outage and moves to another box that answers and recognizes this app.

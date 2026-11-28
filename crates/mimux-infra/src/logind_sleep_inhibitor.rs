@@ -8,11 +8,32 @@ use mimux_application::ports::{SleepInhibitor, SleepInhibitorError};
 use mimux_models::agents::AgentsWorking;
 use zbus::zvariant::OwnedFd;
 
-const LOGIND_CALL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const LOGIND_CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
-enum LogindBus {
+/// The bus logind is reached on.
+pub(crate) enum LogindBus {
+    /// The system bus, or the bus `DBUS_SYSTEM_BUS_ADDRESS` names.
     System,
     Address(String),
+}
+
+impl LogindBus {
+    /// Connects within [`LOGIND_CALL_TIMEOUT`], which also bounds each call on the connection.
+    pub(crate) async fn connect(&self) -> anyhow::Result<zbus::Connection> {
+        let builder = match self {
+            Self::System => zbus::connection::Builder::system(),
+            Self::Address(address) => zbus::connection::Builder::address(address.as_str()),
+        }
+        .context("naming logind's bus")?;
+        // The call timeout leaves the connection's own handshake unbounded.
+        tokio::time::timeout(
+            LOGIND_CALL_TIMEOUT,
+            builder.method_timeout(LOGIND_CALL_TIMEOUT).build(),
+        )
+        .await
+        .context("logind's bus did not answer in time")?
+        .context("connecting to logind's bus")
+    }
 }
 
 pub struct LogindSleepInhibitor {
@@ -36,20 +57,8 @@ impl LogindSleepInhibitor {
         }
     }
 
-    async fn connect(&self) -> zbus::Result<zbus::Connection> {
-        let builder = match &self.bus {
-            LogindBus::System => zbus::connection::Builder::system()?,
-            LogindBus::Address(address) => zbus::connection::Builder::address(address.as_str())?,
-        };
-        builder.method_timeout(LOGIND_CALL_TIMEOUT).build().await
-    }
-
     async fn inhibit_sleep(&self, reason: AgentsWorking) -> anyhow::Result<LogindSleepHold> {
-        // The call timeout leaves the connection's own handshake unbounded.
-        let connection = tokio::time::timeout(LOGIND_CALL_TIMEOUT, self.connect())
-            .await
-            .context("logind's bus did not answer in time")?
-            .context("connecting to logind's bus")?;
+        let connection = self.bus.connect().await?;
         let reply = connection
             .call_method(
                 Some("org.freedesktop.login1"),

@@ -31,7 +31,7 @@ pub fn admit(
         .ok_or_else(|| CreateProjectTerminalSessionsError::UnknownHost(host.clone()))?;
     match state.unavailable() {
         Some(unavailable) => Err(CreateProjectTerminalSessionsError::HostUnavailable(
-            unavailable,
+            Box::new(unavailable),
         )),
         None => Ok(()),
     }

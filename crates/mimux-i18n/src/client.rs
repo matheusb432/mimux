@@ -8,7 +8,10 @@ pub use i18n::*;
 use leptos::prelude::*;
 use leptos_i18n::Locale as _;
 use leptos_use_locales::use_locales;
-use mimux_models::{RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause};
+use mimux_models::{
+    RemoteHostShutdownKind, RemoteHostSleepReason, RemoteHostTime, RemoteHostUnavailable,
+    RemoteHostUnavailableCause,
+};
 use mimux_wire::{
     pb::{ErrorDetail, ErrorReason},
     terminal::TerminalRejection,
@@ -882,6 +885,11 @@ pub fn host_unavailable_state(
         (RemoteHostUnavailableCause::NetworkUnreachable, _) => {
             td_string!(locale, host_states.network_unreachable, host = host)
         }
+        (
+            cause @ (RemoteHostUnavailableCause::WentToSleep { .. }
+            | RemoteHostUnavailableCause::ShutDown { .. }),
+            since,
+        ) => host_announced_state(locale, host, cause, since.as_ref()).unwrap_or_default(),
     }
 }
 
@@ -928,6 +936,182 @@ pub fn host_unavailable_brief(
         (RemoteHostUnavailableCause::NetworkUnreachable, _) => {
             td_string!(locale, host_states.brief_network_unreachable, host = host)
         }
+        (
+            cause @ (RemoteHostUnavailableCause::WentToSleep { .. }
+            | RemoteHostUnavailableCause::ShutDown { .. }),
+            since,
+        ) => host_announced_state(locale, host, cause, since.as_ref()).unwrap_or_default(),
+    }
+}
+
+/// Says in `locale` what `host` announced about going down, dated by `since` as the device shows
+/// it, such as "tower went to sleep at 20:22 (idle)"; `None` for a cause the host did not
+/// announce.
+#[must_use]
+pub fn host_announced_state(
+    locale: Locale,
+    host: &str,
+    cause: RemoteHostUnavailableCause,
+    since: Option<&DeviceTime>,
+) -> Option<String> {
+    let (date, time) = match since {
+        None => (None, None),
+        Some(DeviceTime { date, time }) => (date.as_deref(), Some(time.as_str())),
+    };
+    match cause {
+        RemoteHostUnavailableCause::WentToSleep { reason } => {
+            Some(went_to_sleep_state(locale, host, reason, date, time))
+        }
+        RemoteHostUnavailableCause::ShutDown { kind } => {
+            Some(shut_down_state(locale, host, kind, date, time))
+        }
+        RemoteHostUnavailableCause::NotAnswering
+        | RemoteHostUnavailableCause::AsleepOrOff
+        | RemoteHostUnavailableCause::MimuxNotAnswering
+        | RemoteHostUnavailableCause::NetworkUnreachable => None,
+    }
+}
+
+fn went_to_sleep_state(
+    locale: Locale,
+    host: &str,
+    reason: RemoteHostSleepReason,
+    date: Option<&str>,
+    time: Option<&str>,
+) -> String {
+    use RemoteHostSleepReason::{Idle, LidClosed, Requested, Unknown};
+    match (reason, date, time) {
+        (Idle, None, None) => td_string!(locale, host_states.went_to_sleep_idle, host = host),
+        (Idle, None, Some(time)) => {
+            td_string!(
+                locale,
+                host_states.went_to_sleep_idle_at,
+                host = host,
+                time = time
+            )
+        }
+        (Idle, Some(date), time) => td_string!(
+            locale,
+            host_states.went_to_sleep_idle_earlier,
+            host = host,
+            date = date,
+            time = time.unwrap_or_default()
+        ),
+        (LidClosed, None, None) => {
+            td_string!(locale, host_states.went_to_sleep_lid_closed, host = host)
+        }
+        (LidClosed, None, Some(time)) => td_string!(
+            locale,
+            host_states.went_to_sleep_lid_closed_at,
+            host = host,
+            time = time
+        ),
+        (LidClosed, Some(date), time) => td_string!(
+            locale,
+            host_states.went_to_sleep_lid_closed_earlier,
+            host = host,
+            date = date,
+            time = time.unwrap_or_default()
+        ),
+        (Requested | Unknown, None, None) => {
+            td_string!(locale, host_states.went_to_sleep, host = host)
+        }
+        (Requested | Unknown, None, Some(time)) => {
+            td_string!(
+                locale,
+                host_states.went_to_sleep_at,
+                host = host,
+                time = time
+            )
+        }
+        (Requested | Unknown, Some(date), time) => td_string!(
+            locale,
+            host_states.went_to_sleep_earlier,
+            host = host,
+            date = date,
+            time = time.unwrap_or_default()
+        ),
+    }
+}
+
+fn shut_down_state(
+    locale: Locale,
+    host: &str,
+    kind: RemoteHostShutdownKind,
+    date: Option<&str>,
+    time: Option<&str>,
+) -> String {
+    use RemoteHostShutdownKind::{PowerOff, Reboot, Unknown};
+    match (kind, date, time) {
+        (PowerOff | Unknown, None, None) => td_string!(locale, host_states.shut_down, host = host),
+        (PowerOff | Unknown, None, Some(time)) => {
+            td_string!(locale, host_states.shut_down_at, host = host, time = time)
+        }
+        (PowerOff | Unknown, Some(date), time) => td_string!(
+            locale,
+            host_states.shut_down_earlier,
+            host = host,
+            date = date,
+            time = time.unwrap_or_default()
+        ),
+        (Reboot, None, None) => td_string!(locale, host_states.restarting, host = host),
+        (Reboot, None, Some(time)) => {
+            td_string!(locale, host_states.restarting_at, host = host, time = time)
+        }
+        (Reboot, Some(date), time) => td_string!(
+            locale,
+            host_states.restarting_earlier,
+            host = host,
+            date = date,
+            time = time.unwrap_or_default()
+        ),
+    }
+}
+
+/// A sleep's length in `locale`'s short words, such as "14 min" or "7 h 5 min", counting at least a
+/// minute.
+#[must_use]
+pub fn host_sleep_duration(locale: Locale, asleep_for: std::time::Duration) -> String {
+    let minutes = (asleep_for.as_secs() / 60).max(1);
+    let (hours, minutes) = (minutes / 60, minutes % 60);
+    match (hours, minutes) {
+        (0, minutes) => td_string!(locale, host_states.duration_minutes, minutes = minutes),
+        (hours, 0) => td_string!(locale, host_states.duration_hours, hours = hours),
+        (hours, minutes) => td_string!(
+            locale,
+            host_states.duration_hours_minutes,
+            hours = hours,
+            minutes = minutes
+        ),
+    }
+}
+
+/// Says in `locale` when a host that announced its sleep woke and how long it slept, such as
+/// "Woke at 20:36 after 14 min asleep".
+#[must_use]
+pub fn host_woke_message(
+    locale: Locale,
+    woke: &DeviceTime,
+    asleep_for: std::time::Duration,
+) -> String {
+    let duration = host_sleep_duration(locale, asleep_for);
+    match woke {
+        DeviceTime { date: None, time } => td_string!(
+            locale,
+            connections.host_woke,
+            time = time.as_str(),
+            duration = duration.as_str()
+        ),
+        DeviceTime {
+            date: Some(date),
+            time,
+        } => td_string!(
+            locale,
+            connections.host_woke_earlier,
+            date = date.as_str(),
+            time = time.as_str(),
+            duration = duration.as_str()
+        ),
     }
 }
 
@@ -985,7 +1169,9 @@ pub fn host_last_reached_message(
 /// it would repeat a time.
 #[must_use]
 pub fn host_unavailable_state_dates_outage(unavailable: &RemoteHostUnavailable) -> bool {
-    unavailable.cause() == RemoteHostUnavailableCause::AsleepOrOff && unavailable.since().is_some()
+    (unavailable.cause() == RemoteHostUnavailableCause::AsleepOrOff
+        || unavailable.cause().is_announced())
+        && unavailable.since().is_some()
 }
 
 /// Says in `locale` why `unavailable`'s host does not answer and when this box last reached it,
@@ -1280,6 +1466,7 @@ pub fn terminal_setup_error_message(locale: Locale, error: &ErrorDetail) -> Stri
 #[cfg(test)]
 mod tests {
     use leptos_i18n::Locale as _;
+    use mimux_models::RemoteHostUnavailableCause;
     use mimux_wire::{
         pb::{ErrorDetail, ErrorReason},
         terminal::TerminalRejection,
@@ -1292,8 +1479,9 @@ mod tests {
         create_project_terminal_session_error_message, create_terminal_action_error_message,
         delete_profile_error_message, delete_profile_project_error_message,
         delete_project_error_message, get_command_palette_menu_graph_error_message,
-        host_last_answered_brief, host_unavailable_brief, list_files_error_message,
-        list_profiles_error_message, list_projects_error_message,
+        host_announced_state, host_last_answered_brief, host_sleep_duration,
+        host_unavailable_brief, host_unavailable_state, host_woke_message,
+        list_files_error_message, list_profiles_error_message, list_projects_error_message,
         move_profile_project_error_message, pause_project_error_message,
         profile_picker_project_count, read_file_error_message, rename_profile_error_message,
         replace_command_palette_menu_graph_error_message, resolve_locale,
@@ -1564,6 +1752,161 @@ mod tests {
     }
 
     #[test]
+    fn a_host_that_announced_going_down_is_worded_with_its_reason_in_both_locales() {
+        use mimux_models::{
+            RemoteHostSleepReason::{Idle, LidClosed, Requested, Unknown},
+            RemoteHostUnavailableCause::WentToSleep,
+        };
+        for (locale, cause, since, expected) in [
+            (
+                Locale::en,
+                WentToSleep { reason: Idle },
+                Some(6_000),
+                "notebook went to sleep at 20:22 (idle)",
+            ),
+            (
+                Locale::pt_BR,
+                WentToSleep { reason: Idle },
+                Some(6_000),
+                "notebook entrou em suspensão às 20:22 por inatividade",
+            ),
+            (
+                Locale::en,
+                WentToSleep { reason: LidClosed },
+                Some(6_000),
+                "notebook went to sleep at 20:22 (lid closed)",
+            ),
+            (
+                Locale::pt_BR,
+                WentToSleep { reason: LidClosed },
+                Some(500),
+                "notebook entrou em suspensão em Nov 26 às 20:22 ao fechar a tampa",
+            ),
+            (
+                Locale::en,
+                WentToSleep { reason: Requested },
+                Some(6_000),
+                "notebook went to sleep at 20:22",
+            ),
+            (
+                Locale::pt_BR,
+                WentToSleep { reason: Unknown },
+                Some(6_000),
+                "notebook entrou em suspensão às 20:22",
+            ),
+            (
+                Locale::en,
+                WentToSleep { reason: Unknown },
+                None,
+                "notebook went to sleep",
+            ),
+        ] {
+            let unavailable = unavailable(cause, None, since);
+            assert_eq!(
+                host_unavailable_state(locale, &unavailable, device_time),
+                expected
+            );
+            assert_eq!(
+                host_unavailable_brief(locale, &unavailable, device_time),
+                expected,
+                "an announcement is short enough for a list"
+            );
+        }
+        let dated = unavailable(WentToSleep { reason: Idle }, Some(5_000), Some(6_000));
+        assert_eq!(
+            terminal_rejection_message(
+                Locale::en,
+                &TerminalRejection::HostUnavailable(dated),
+                device_time
+            ),
+            "notebook went to sleep at 20:22 (idle).",
+            "the tab leaves out a last contact the announcement already dates"
+        );
+        assert_eq!(
+            host_announced_state(
+                Locale::en,
+                "notebook",
+                RemoteHostUnavailableCause::AsleepOrOff,
+                None
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_host_that_announced_its_shutdown_says_so_in_both_locales() {
+        use mimux_models::{
+            RemoteHostShutdownKind::{PowerOff, Reboot},
+            RemoteHostUnavailableCause::ShutDown,
+        };
+        for (locale, cause, since, expected) in [
+            (
+                Locale::en,
+                ShutDown { kind: PowerOff },
+                Some(6_000),
+                "notebook shut down at 20:22",
+            ),
+            (
+                Locale::pt_BR,
+                ShutDown { kind: PowerOff },
+                Some(6_000),
+                "notebook foi desligado às 20:22",
+            ),
+            (
+                Locale::en,
+                ShutDown { kind: Reboot },
+                Some(500),
+                "notebook began restarting Nov 26 at 20:22",
+            ),
+            (
+                Locale::pt_BR,
+                ShutDown { kind: Reboot },
+                Some(6_000),
+                "notebook começou a reiniciar às 20:22",
+            ),
+        ] {
+            assert_eq!(
+                host_unavailable_state(locale, &unavailable(cause, None, since), device_time),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_that_woke_says_when_and_how_long_it_slept_in_both_locales() {
+        let minutes = |minutes| std::time::Duration::from_mins(minutes);
+        let today = DeviceTime {
+            date: None,
+            time: "20:36".to_owned(),
+        };
+        assert_eq!(
+            host_woke_message(Locale::en, &today, minutes(14)),
+            "Woke at 20:36 after 14 min asleep"
+        );
+        assert_eq!(
+            host_woke_message(Locale::pt_BR, &today, minutes(14)),
+            "Acordou às 20:36 após 14 min em suspensão"
+        );
+        let earlier = DeviceTime {
+            date: Some("Nov 26".to_owned()),
+            time: "06:15".to_owned(),
+        };
+        assert_eq!(
+            host_woke_message(Locale::en, &earlier, minutes(7 * 60 + 5)),
+            "Woke Nov 26 at 06:15 after 7 h 5 min asleep"
+        );
+        assert_eq!(
+            host_woke_message(Locale::pt_BR, &earlier, minutes(8 * 60)),
+            "Acordou em Nov 26 às 06:15 após 8 h em suspensão"
+        );
+        assert_eq!(
+            host_sleep_duration(Locale::en, std::time::Duration::from_secs(20)),
+            "1 min",
+            "a short sleep counts as a minute"
+        );
+    }
+
+    #[test]
     fn a_tab_on_a_host_classified_as_gone_says_why_in_both_locales() {
         use mimux_models::RemoteHostUnavailableCause;
         for (locale, cause, last_reached, since, expected) in [
@@ -1756,6 +2099,7 @@ mod tests {
                 host: "notebook".to_owned(),
                 unavailability: cause.map(|cause| mimux_wire::pb::RemoteHostUnavailability {
                     cause: cause.into(),
+                    ..Default::default()
                 }),
                 ..Default::default()
             }),

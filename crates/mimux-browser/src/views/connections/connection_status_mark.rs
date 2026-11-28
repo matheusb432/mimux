@@ -4,14 +4,14 @@
 use leptos::prelude::*;
 use leptos_i18n::{Locale as _, t_string, td_string};
 use mimux_i18n::{
-    DeviceTime, Locale, host_last_answered_brief, host_unavailable_brief, host_unavailable_state,
-    use_i18n,
+    DeviceTime, Locale, host_announced_state, host_last_answered_brief, host_unavailable_brief,
+    host_unavailable_state, use_i18n,
 };
 use mimux_models::{RemoteHostUnavailableCause, connections::build_identity::BuildIdentity};
 use num_traits::ToPrimitive as _;
 
 use super::{
-    connection_status::{ConnectionStatus, ConnectionStatusTone, RetryOutcome},
+    connection_status::{AnnouncedDown, ConnectionStatus, ConnectionStatusTone, RetryOutcome},
     version_notice::{VersionMismatch, VersionRemedy},
 };
 use crate::shared::{
@@ -371,10 +371,26 @@ fn status_label(locale: Locale, status: &ConnectionStatus) -> String {
                 computer = gateway.as_str()
             )
         }
-        ConnectionStatus::MovedFrom { off, using, cause } => {
+        ConnectionStatus::MovedFrom {
+            off,
+            using,
+            cause,
+            since,
+        } => {
+            let since = since.map(device_time(locale));
+            if let Some(state) = host_announced_state(locale, off, *cause, since.as_ref()) {
+                return td_string!(
+                    locale,
+                    connections.status_moved_from_announced,
+                    state = state.as_str(),
+                    using = using.as_str()
+                );
+            }
             let (off, using) = (off.as_str(), using.as_str());
             match cause {
-                RemoteHostUnavailableCause::NotAnswering => td_string!(
+                RemoteHostUnavailableCause::NotAnswering
+                | RemoteHostUnavailableCause::WentToSleep { .. }
+                | RemoteHostUnavailableCause::ShutDown { .. } => td_string!(
                     locale,
                     connections.status_moved_from,
                     off = off,
@@ -449,8 +465,9 @@ fn status_detail(
         ConnectionStatus::ComputersWentAway {
             gateway,
             answered_at,
+            announced,
             hosts,
-        } => Some(last_seen_states(locale, gateway, *answered_at, hosts).join(" · ")),
+        } => Some(last_seen_states(locale, gateway, *answered_at, *announced, hosts).join(" · ")),
         _ => None,
     };
     if showing_saved_data {
@@ -460,6 +477,33 @@ fn status_detail(
         );
     }
     detail
+}
+
+/// Why the app left `off` for `using`, saying what `off` announced when it did.
+fn moved_from_description(
+    locale: Locale,
+    off: &str,
+    using: &str,
+    cause: RemoteHostUnavailableCause,
+    since: Option<mimux_models::RemoteHostTime>,
+) -> String {
+    let since = since.map(device_time(locale));
+    if let Some(state) = host_announced_state(locale, off, cause, since.as_ref()) {
+        td_string!(
+            locale,
+            connections.status_moved_from_announced_description,
+            state = state.as_str(),
+            using = using,
+            off = off
+        )
+    } else {
+        td_string!(
+            locale,
+            connections.status_moved_from_description,
+            off = off,
+            using = using
+        )
+    }
 }
 
 fn status_description(locale: Locale, status: &ConnectionStatus) -> String {
@@ -475,28 +519,21 @@ fn status_description(locale: Locale, status: &ConnectionStatus) -> String {
             connections.status_reconnecting_description,
             computer = gateway.as_str()
         ),
-        ConnectionStatus::MovedFrom { off, using, .. } => td_string!(
-            locale,
-            connections.status_moved_from_description,
-            off = off.as_str(),
-            using = using.as_str()
-        ),
+        ConnectionStatus::MovedFrom {
+            off,
+            using,
+            cause,
+            since,
+        } => moved_from_description(locale, off, using, *cause, *since),
         ConnectionStatus::NothingAnswers => {
             td_string!(locale, connections.status_nothing_answers_description).to_owned()
         }
         ConnectionStatus::ComputersWentAway {
             gateway,
             answered_at,
+            announced,
             hosts,
-        } => {
-            let last_seen = last_seen_states(locale, gateway, *answered_at, hosts).join("; ");
-            td_string!(
-                locale,
-                connections.status_computers_went_away_description,
-                last_seen = last_seen.as_str(),
-                gateway = gateway.as_str()
-            )
-        }
+        } => computers_went_away_description(locale, gateway, *answered_at, *announced, hosts),
         ConnectionStatus::Unpaired => td_string!(locale, connections.pair_notice).to_owned(),
         ConnectionStatus::HostUnavailable { first, .. } => {
             let host = first.host().as_ref();
@@ -557,17 +594,53 @@ fn status_description(locale: Locale, status: &ConnectionStatus) -> String {
 
 /// What the app last saw of each box, in a few words each: every host as `gateway`, the box the
 /// app calls, last held it, then when `gateway` last answered.
+/// What the app last saw of each computer before none answered, and what to do about it.
+fn computers_went_away_description(
+    locale: Locale,
+    gateway: &str,
+    answered_at: Option<mimux_models::RemoteHostTime>,
+    announced: Option<AnnouncedDown>,
+    hosts: &[mimux_models::RemoteHostUnavailable],
+) -> String {
+    let last_seen = last_seen_states(locale, gateway, answered_at, announced, hosts).join("; ");
+    if announced.is_some() {
+        td_string!(
+            locale,
+            connections.status_computers_went_away_announced_description,
+            last_seen = last_seen.as_str(),
+            gateway = gateway
+        )
+    } else {
+        td_string!(
+            locale,
+            connections.status_computers_went_away_description,
+            last_seen = last_seen.as_str(),
+            gateway = gateway
+        )
+    }
+}
+
 fn last_seen_states(
     locale: Locale,
     gateway: &str,
     answered_at: Option<mimux_models::RemoteHostTime>,
+    announced: Option<AnnouncedDown>,
     hosts: &[mimux_models::RemoteHostUnavailable],
 ) -> Vec<String> {
+    let gateway_state = match announced {
+        Some(announced) => host_announced_state(
+            locale,
+            gateway,
+            announced.down.cause(),
+            Some(&device_time(locale)(announced.at)),
+        ),
+        None => answered_at.map(|answered_at| {
+            host_last_answered_brief(locale, gateway, &device_time(locale)(answered_at))
+        }),
+    };
     hosts
         .iter()
         .map(|host| host_unavailable_brief(locale, host, device_time(locale)))
-        .chain(answered_at.map(|answered_at| {
-            host_last_answered_brief(locale, gateway, &device_time(locale)(answered_at))
-        }))
+        .chain(gateway_state)
         .collect()
 }

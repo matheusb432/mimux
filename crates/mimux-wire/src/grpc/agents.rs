@@ -1635,7 +1635,8 @@ mod tests {
                 AgentsSnapshot::try_from(response(Some(pb::RemoteHostConnection {
                     unavailable_since_unix_millis: None,
                     last_seen_unix_millis,
-                    disconnected_since_unix_millis
+                    disconnected_since_unix_millis,
+                    last_sleep: None,
                 }))),
                 Err(DecodeModelError::InvalidField("remote_hosts.connection"))
             );

@@ -18,6 +18,8 @@ extern "C" {
     pub fn close(this: &WebTransport);
     #[wasm_bindgen(method, js_name = createBidirectionalStream)]
     pub fn create_bidirectional_stream(this: &WebTransport) -> js_sys::Promise;
+    #[wasm_bindgen(method, getter, js_name = incomingUnidirectionalStreams)]
+    pub fn incoming_unidirectional_streams(this: &WebTransport) -> web_sys::ReadableStream;
 
     #[wasm_bindgen(js_name = WebTransportBidirectionalStream)]
     pub type WebTransportBidirectionalStream;

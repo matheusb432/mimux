@@ -5,6 +5,7 @@ package mimux.v1;
 import "mimux/v1/agents_stream.proto";
 import "mimux/v1/app_items_stream.proto";
 import "mimux/v1/catalog_changes_stream.proto";
+import "mimux/v1/host_session.proto";
 import "mimux/v1/module_streams.proto";
 import "mimux/v1/pairing_stream.proto";
 import "mimux/v1/phone_card_stream.proto";
@@ -51,5 +52,14 @@ message FeedFrame {
     // The update's message as raw DEFLATE, continuing the stream's history, with the sync flush
     // whose `00 00 FF FF` marker is left out.
     bytes deflated = 2;
+  }
+}
+
+// A notice the server sends on a unidirectional stream it opens, apart from every subscription,
+// as the only message on that stream.
+message StreamConnectionNotice {
+  oneof notice {
+    // The server's box is going to sleep or shutting down, and closes the connection next.
+    HostPowerAnnouncement going_down = 1;
   }
 }

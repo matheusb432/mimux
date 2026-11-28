@@ -37,7 +37,7 @@ pub enum CreateProjectTerminalSessionsError {
     #[error("{0} is not a configured remote host")]
     UnknownHost(mimux_models::RemoteHost),
     #[error("{} is not answering", .0.host())]
-    HostUnavailable(mimux_models::RemoteHostUnavailable),
+    HostUnavailable(Box<mimux_models::RemoteHostUnavailable>),
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
     #[error("creating project terminal session {session_name}")]

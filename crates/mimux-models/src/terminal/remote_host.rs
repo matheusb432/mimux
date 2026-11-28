@@ -7,8 +7,13 @@ use thiserror::Error;
 
 use super::{SessionCompanion, SessionName};
 
+mod power;
 mod unavailability;
 
+pub use power::{
+    RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown, RemoteHostShutdownKind,
+    RemoteHostSleepReason, RemoteHostSleepRecord, RemoteHostSleepRecordError,
+};
 pub use unavailability::{
     RemoteHostFailureKind, RemoteHostLanProbe, RemoteHostSignOfLife, RemoteHostSignals,
     RemoteHostTailnet, RemoteHostTailnetPeer, RemoteHostUnavailable, RemoteHostUnavailableCause,
@@ -227,13 +232,14 @@ impl RemoteHostTime {
     }
 }
 
-/// The last answer, the first failure of the current outage, and the best estimate of when that
-/// outage began, independently of capability.
+/// The last answer, the first failure of the current outage, the best estimate of when that
+/// outage began, and the last sleep the host announced, independently of capability.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RemoteHostConnection {
     last_answered: Option<RemoteHostTime>,
     disconnected_since: Option<RemoteHostTime>,
     unavailable_since: Option<RemoteHostTime>,
+    last_sleep: Option<RemoteHostSleepRecord>,
 }
 
 impl RemoteHostConnection {
@@ -261,7 +267,21 @@ impl RemoteHostConnection {
             last_answered,
             disconnected_since,
             unavailable_since,
+            last_sleep: None,
         })
+    }
+
+    /// The same history with `last_sleep` as the last sleep the host announced.
+    #[must_use]
+    pub const fn with_last_sleep(mut self, last_sleep: Option<RemoteHostSleepRecord>) -> Self {
+        self.last_sleep = last_sleep;
+        self
+    }
+
+    /// The last sleep the host announced, kept after it answers again.
+    #[must_use]
+    pub const fn last_sleep(self) -> Option<RemoteHostSleepRecord> {
+        self.last_sleep
     }
 
     /// When this server last had an answer from the host, whether or not a client watched it.
@@ -308,14 +328,34 @@ impl RemoteHostConnection {
         };
     }
 
+    /// Records a power change the host announced: going down starts an outage dated by the
+    /// announcement, and a sleep record; waking ends the open sleep record, while the outage lasts
+    /// until the host answers.
+    pub fn observe_power_change(&mut self, change: RemoteHostPowerChange) {
+        match change.kind {
+            RemoteHostPowerChangeKind::Down(down) => {
+                self.observe_failure(change.at);
+                self.observe_unavailable_since(Some(change.at));
+                if matches!(down, RemoteHostPowerDown::Sleep(_)) {
+                    self.last_sleep = Some(RemoteHostSleepRecord::asleep(change.at));
+                }
+            }
+            RemoteHostPowerChangeKind::Woke => {
+                self.last_sleep = self.last_sleep.map(|sleep| sleep.woke(change.at));
+            }
+        }
+    }
+
     /// Whether clients learn something from this connection that `previous` did not tell them:
-    /// the first contact, an outage starting or ending, or a new estimate of its start. A later
+    /// the first contact, an outage starting or ending, a new estimate of its start, or a sleep
+    /// the host announced starting or ending. A later
     /// `last_answered` alone tells them nothing, since they show it only for hosts that are not
     /// answering, whose `last_answered` stays.
     #[must_use]
     pub fn differs_visibly_from(self, previous: Self) -> bool {
         self.disconnected_since != previous.disconnected_since
             || self.unavailable_since != previous.unavailable_since
+            || self.last_sleep != previous.last_sleep
             || self.last_answered.is_some() != previous.last_answered.is_some()
     }
 
@@ -509,6 +549,69 @@ mod tests {
         );
         connection.observe_success(time(3_000));
         assert_eq!(connection.unavailable_since(), None);
+    }
+
+    #[test]
+    fn an_announced_sleep_dates_the_outage_on_arrival_and_its_record_outlasts_the_answer() {
+        let sleep = RemoteHostPowerChangeKind::Down(RemoteHostPowerDown::Sleep(
+            RemoteHostSleepReason::Idle,
+        ));
+        let mut connection = RemoteHostConnection::default();
+        connection.observe_success(time(1_000));
+        let answering = connection;
+        connection.observe_power_change(RemoteHostPowerChange {
+            kind: sleep,
+            at: time(5_000),
+        });
+        assert_eq!(connection.disconnected_since(), Some(time(5_000)));
+        assert_eq!(connection.unavailable_since(), Some(time(5_000)));
+        assert_eq!(
+            connection.last_sleep(),
+            Some(RemoteHostSleepRecord::asleep(time(5_000)))
+        );
+        assert!(connection.differs_visibly_from(answering));
+
+        let asleep = connection;
+        connection.observe_power_change(RemoteHostPowerChange {
+            kind: RemoteHostPowerChangeKind::Woke,
+            at: time(845_000),
+        });
+        assert!(connection.differs_visibly_from(asleep));
+        assert_eq!(
+            connection.unavailable_since(),
+            Some(time(5_000)),
+            "a host that woke is unavailable until it answers"
+        );
+        connection.observe_success(time(846_000));
+        assert_eq!(connection.unavailable_since(), None);
+        assert_eq!(
+            connection
+                .last_sleep()
+                .and_then(RemoteHostSleepRecord::asleep_for),
+            Some(std::time::Duration::from_mins(14)),
+            "the sleep record outlasts the answer that ends the outage"
+        );
+
+        connection.observe_power_change(RemoteHostPowerChange {
+            kind: RemoteHostPowerChangeKind::Down(RemoteHostPowerDown::Shutdown(
+                RemoteHostShutdownKind::Reboot,
+            )),
+            at: time(900_000),
+        });
+        assert_eq!(connection.unavailable_since(), Some(time(900_000)));
+        assert_eq!(
+            connection.last_sleep().map(RemoteHostSleepRecord::slept_at),
+            Some(time(5_000)),
+            "a shutdown is no sleep"
+        );
+
+        let mut never_reached = RemoteHostConnection::default();
+        never_reached.observe_power_change(RemoteHostPowerChange {
+            kind: sleep,
+            at: time(7_000),
+        });
+        assert_eq!(never_reached.unavailable_since(), Some(time(7_000)));
+        assert_eq!(never_reached.disconnected_since(), None);
     }
 
     #[test]

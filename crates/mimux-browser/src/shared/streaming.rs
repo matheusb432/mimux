@@ -33,6 +33,7 @@ use self::{
 };
 use crate::shared::foreground::now_ms;
 mod bindings;
+pub(crate) mod going_down;
 pub(crate) mod held_feed;
 pub(crate) mod reconnect_backoff;
 mod session_cache;
@@ -344,6 +345,10 @@ async fn open_session(
     JsFuture::from(transport.ready())
         .await
         .map_err(network_error)?;
+    wasm_bindgen_futures::spawn_local(going_down::follow_notices(
+        transport.clone(),
+        gateway.clone(),
+    ));
     mark_session_open(generation);
     Ok(StreamSession {
         generation,

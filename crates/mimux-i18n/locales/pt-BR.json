@@ -608,7 +608,25 @@
     "brief_mimux_not_answering": "{{ host }} ligado, com o Mimux sem resposta",
     "brief_network_unreachable": "{{ host }} sem acesso pela rede",
     "brief_last_answered": "{{ host }} respondeu pela última vez às {{ time }}",
-    "brief_last_answered_earlier": "{{ host }} respondeu pela última vez em {{ date }} às {{ time }}"
+    "brief_last_answered_earlier": "{{ host }} respondeu pela última vez em {{ date }} às {{ time }}",
+    "went_to_sleep": "{{ host }} entrou em suspensão",
+    "went_to_sleep_at": "{{ host }} entrou em suspensão às {{ time }}",
+    "went_to_sleep_earlier": "{{ host }} entrou em suspensão em {{ date }} às {{ time }}",
+    "went_to_sleep_idle": "{{ host }} entrou em suspensão por inatividade",
+    "went_to_sleep_idle_at": "{{ host }} entrou em suspensão às {{ time }} por inatividade",
+    "went_to_sleep_idle_earlier": "{{ host }} entrou em suspensão em {{ date }} às {{ time }} por inatividade",
+    "went_to_sleep_lid_closed": "{{ host }} entrou em suspensão ao fechar a tampa",
+    "went_to_sleep_lid_closed_at": "{{ host }} entrou em suspensão às {{ time }} ao fechar a tampa",
+    "went_to_sleep_lid_closed_earlier": "{{ host }} entrou em suspensão em {{ date }} às {{ time }} ao fechar a tampa",
+    "shut_down": "{{ host }} foi desligado",
+    "shut_down_at": "{{ host }} foi desligado às {{ time }}",
+    "shut_down_earlier": "{{ host }} foi desligado em {{ date }} às {{ time }}",
+    "restarting": "{{ host }} começou a reiniciar",
+    "restarting_at": "{{ host }} começou a reiniciar às {{ time }}",
+    "restarting_earlier": "{{ host }} começou a reiniciar em {{ date }} às {{ time }}",
+    "duration_minutes": "{{ minutes }} min",
+    "duration_hours": "{{ hours }} h",
+    "duration_hours_minutes": "{{ hours }} h {{ minutes }} min"
   },
   "terminal_palette": {
     "actions": "Ações da paleta de comandos",
@@ -1325,6 +1343,8 @@
     "host_available": "Disponível",
     "host_checking": "Verificando disponibilidade",
     "host_never_seen": "Nenhuma conexão bem-sucedida ainda",
+    "host_woke": "Acordou às {{ time }} após {{ duration }} em suspensão",
+    "host_woke_earlier": "Acordou em {{ date }} às {{ time }} após {{ duration }} em suspensão",
     "host_retry": "Tentar novamente",
     "host_agents_unavailable": "Agentes indisponíveis",
     "host_diagnostics": "Diagnóstico",
@@ -1470,8 +1490,11 @@
     "status_moved_from_asleep_or_off": "{{off}} em suspensão ou desligado, usando {{using}}",
     "status_moved_from_mimux_not_answering": "O Mimux de {{off}} não responde, usando {{using}}",
     "status_moved_from_network_unreachable": "{{off}} sem acesso pela rede, usando {{using}}",
+    "status_moved_from_announced": "{{ state }}, usando {{ using }}",
+    "status_moved_from_announced_description": "{{ state }}, então o Mimux continua em {{ using }}, que serve o mesmo espaço de trabalho. As sessões em {{ off }} ficam indisponíveis até ele responder de novo; todo o resto continua funcionando.",
     "status_computers_went_away": "Seus computadores pararam de responder",
-    "status_computers_went_away_description": "Por último, o Mimux viu {{ last_seen }}. Se {{ gateway }} também entrou em suspensão, acorde-o ou use um computador ligado. Se seus computadores deveriam estar ligados, verifique a rede deste celular e o Tailscale."
+    "status_computers_went_away_description": "Por último, o Mimux viu {{ last_seen }}. Se {{ gateway }} também entrou em suspensão, acorde-o ou use um computador ligado. Se seus computadores deveriam estar ligados, verifique a rede deste celular e o Tailscale.",
+    "status_computers_went_away_announced_description": "Por último, o Mimux viu {{ last_seen }}. Ele reconecta quando {{ gateway }} ou outro dos seus computadores responder de novo; acorde um para continuar antes."
   },
   "guided_tour": {
     "start": "Mostrar guia da tela",

@@ -25,7 +25,7 @@ pub enum OpenRemoteTerminalError {
     #[error("{0} is not a configured remote host")]
     UnknownHost(RemoteHost),
     #[error("{} is not answering", .0.host())]
-    HostUnavailable(RemoteHostUnavailable),
+    HostUnavailable(Box<RemoteHostUnavailable>),
     #[error("terminal session does not exist: {0}")]
     SessionNotFound(HostSession),
     #[error("listing {host}'s sessions")]
@@ -51,7 +51,9 @@ pub fn admit<'a>(
         .find(|state| &state.host == host)
         .ok_or_else(|| OpenRemoteTerminalError::UnknownHost(host.clone()))?;
     match state.unavailable() {
-        Some(unavailable) => Err(OpenRemoteTerminalError::HostUnavailable(unavailable)),
+        Some(unavailable) => Err(OpenRemoteTerminalError::HostUnavailable(Box::new(
+            unavailable,
+        ))),
         None => Ok(&state.listing),
     }
 }

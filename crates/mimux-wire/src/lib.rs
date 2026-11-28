@@ -17,6 +17,8 @@ pub mod feed_frames;
 mod grpc;
 #[cfg(feature = "grpc")]
 pub mod host_forward;
+#[cfg(feature = "grpc")]
+pub mod host_power;
 
 #[cfg(feature = "grpc")]
 mod stream_deflate;

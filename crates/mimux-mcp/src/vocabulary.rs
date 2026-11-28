@@ -88,20 +88,35 @@ pub(crate) fn host_text(host: &RemoteHostSessions) -> String {
         RemoteHostListing::Running(_) => format!("{} online", host.host),
         RemoteHostListing::Pending => format!("{} pending", host.host),
         RemoteHostListing::Unreachable { reason, cause, .. } => {
+            let since = host.connection.unavailable_since().map(|since| {
+                time_text(
+                    AgentTime::from_unix_micros(since.unix_millis() * 1_000),
+                    now(),
+                )
+            });
+            let at = since
+                .as_ref()
+                .map_or_default(|since| format!(" at {since}"));
             let state = match cause {
                 RemoteHostUnavailableCause::NotAnswering => "not answering".to_owned(),
-                RemoteHostUnavailableCause::AsleepOrOff => {
-                    match host.connection.unavailable_since() {
-                        Some(since) => format!(
-                            "asleep or off since {}",
-                            time_text(
-                                AgentTime::from_unix_micros(since.unix_millis() * 1_000),
-                                now()
-                            )
-                        ),
-                        None => "asleep or off".to_owned(),
+                RemoteHostUnavailableCause::AsleepOrOff => match &since {
+                    Some(since) => format!("asleep or off since {since}"),
+                    None => "asleep or off".to_owned(),
+                },
+                RemoteHostUnavailableCause::WentToSleep { reason } => match reason {
+                    mimux_models::RemoteHostSleepReason::Idle => {
+                        format!("went to sleep{at} (idle)")
                     }
-                }
+                    mimux_models::RemoteHostSleepReason::LidClosed => {
+                        format!("went to sleep{at} (lid closed)")
+                    }
+                    mimux_models::RemoteHostSleepReason::Requested
+                    | mimux_models::RemoteHostSleepReason::Unknown => format!("went to sleep{at}"),
+                },
+                RemoteHostUnavailableCause::ShutDown {
+                    kind: mimux_models::RemoteHostShutdownKind::Reboot,
+                } => format!("began restarting{at}"),
+                RemoteHostUnavailableCause::ShutDown { .. } => format!("shut down{at}"),
                 RemoteHostUnavailableCause::MimuxNotAnswering => {
                     "up, Mimux not answering".to_owned()
                 }
@@ -181,6 +196,24 @@ mod tests {
             ))
             .starts_with("nas asleep or off since 2023-11-14 22:13 UTC (")
         );
+        assert!(
+            host_text(&host(
+                RemoteHostUnavailableCause::WentToSleep {
+                    reason: mimux_models::RemoteHostSleepReason::Idle
+                },
+                Some(1_700_000_000_000)
+            ))
+            .starts_with("nas went to sleep at 2023-11-14 22:13 UTC (")
+        );
+        assert!(
+            host_text(&host(
+                RemoteHostUnavailableCause::WentToSleep {
+                    reason: mimux_models::RemoteHostSleepReason::Idle
+                },
+                Some(1_700_000_000_000)
+            ))
+            .contains(" ago) (idle): ")
+        );
         for (cause, expected) in [
             (RemoteHostUnavailableCause::AsleepOrOff, "nas asleep or off"),
             (
@@ -194,6 +227,24 @@ mod tests {
             (
                 RemoteHostUnavailableCause::NetworkUnreachable,
                 "nas unreachable over the network",
+            ),
+            (
+                RemoteHostUnavailableCause::WentToSleep {
+                    reason: mimux_models::RemoteHostSleepReason::LidClosed,
+                },
+                "nas went to sleep (lid closed)",
+            ),
+            (
+                RemoteHostUnavailableCause::ShutDown {
+                    kind: mimux_models::RemoteHostShutdownKind::PowerOff,
+                },
+                "nas shut down",
+            ),
+            (
+                RemoteHostUnavailableCause::ShutDown {
+                    kind: mimux_models::RemoteHostShutdownKind::Reboot,
+                },
+                "nas began restarting",
             ),
         ] {
             assert_eq!(host_text(&host(cause, None)), format!("{expected}{reason}"));

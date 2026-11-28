@@ -17,6 +17,16 @@ message RemoteHostConnection {
   // The best estimate of when the current outage began, between the last answer and the first
   // failure; a host never reached may carry one from Tailscale alone.
   optional int64 unavailable_since_unix_millis = 3;
+  // The last sleep the host announced, kept after it answers again.
+  RemoteHostSleepRecord last_sleep = 4;
+}
+
+// A sleep a host announced, on the observing server's clock, which dates each announcement as it
+// arrives.
+message RemoteHostSleepRecord {
+  int64 slept_at_unix_millis = 1;
+  // Absent until the host announced it woke.
+  optional int64 woke_at_unix_millis = 2;
 }
 
 // Why the serving box holds a configured host as not answering.
@@ -28,11 +38,56 @@ enum RemoteHostUnavailableCause {
   // The machine answers, but its Mimux or its ssh login does not.
   REMOTE_HOST_UNAVAILABLE_CAUSE_MIMUX_NOT_ANSWERING = 3;
   REMOTE_HOST_UNAVAILABLE_CAUSE_NETWORK_UNREACHABLE = 4;
+  // The host announced it went to sleep and has not answered since.
+  REMOTE_HOST_UNAVAILABLE_CAUSE_WENT_TO_SLEEP = 5;
+  // The host announced it was shutting down and has not answered since.
+  REMOTE_HOST_UNAVAILABLE_CAUSE_SHUT_DOWN = 6;
+}
+
+// Why a host said it went to sleep; unspecified when it could not tell.
+enum RemoteHostSleepReason {
+  REMOTE_HOST_SLEEP_REASON_UNSPECIFIED = 0;
+  // Its desktop suspended it after a stretch without input at its own keyboard.
+  REMOTE_HOST_SLEEP_REASON_IDLE = 1;
+  REMOTE_HOST_SLEEP_REASON_LID_CLOSED = 2;
+  REMOTE_HOST_SLEEP_REASON_REQUESTED = 3;
+}
+
+// What a host said its shutdown ends in; unspecified when it could not tell.
+enum RemoteHostShutdownKind {
+  REMOTE_HOST_SHUTDOWN_KIND_UNSPECIFIED = 0;
+  REMOTE_HOST_SHUTDOWN_KIND_POWER_OFF = 1;
+  REMOTE_HOST_SHUTDOWN_KIND_REBOOT = 2;
 }
 
 // What the serving box can tell about a host it holds as not answering.
 message RemoteHostUnavailability {
   RemoteHostUnavailableCause cause = 1;
+  // Set beside REMOTE_HOST_UNAVAILABLE_CAUSE_WENT_TO_SLEEP.
+  RemoteHostSleepReason sleep_reason = 2;
+  // Set beside REMOTE_HOST_UNAVAILABLE_CAUSE_SHUT_DOWN.
+  RemoteHostShutdownKind shutdown_kind = 3;
+}
+
+// What a box announced about its own power.
+enum HostPowerChange {
+  HOST_POWER_CHANGE_UNSPECIFIED = 0;
+  HOST_POWER_CHANGE_SLEEP = 1;
+  HOST_POWER_CHANGE_SHUTDOWN = 2;
+  // It resumed from sleep, or a shutdown it announced was cancelled.
+  HOST_POWER_CHANGE_WOKE = 3;
+}
+
+// A box's announcement of its own power, which its peers take as the single entry of its `power`
+// presence list, and the clients it serves on a stream it opens before closing their connection.
+message HostPowerAnnouncement {
+  HostPowerChange change = 1;
+  // Set beside HOST_POWER_CHANGE_SLEEP.
+  RemoteHostSleepReason sleep_reason = 2;
+  // Set beside HOST_POWER_CHANGE_SHUTDOWN.
+  RemoteHostShutdownKind shutdown_kind = 3;
+  // The sender's clock, for logs; a receiver dates the announcement by its own clock on arrival.
+  int64 sent_at_unix_millis = 4;
 }
 
 // A configured host the serving box holds as not answering, which refuses attachments and session

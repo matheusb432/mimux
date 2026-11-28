@@ -1,5 +1,6 @@
 use mimux_models::{
-    RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions, RemoteHostTime,
+    RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions,
+    RemoteHostShutdownKind, RemoteHostSleepReason, RemoteHostSleepRecord, RemoteHostTime,
     RemoteHostUnavailable, RemoteHostUnavailableCause, SessionName,
 };
 
@@ -16,12 +17,77 @@ impl From<RemoteHostConnection> for pb::RemoteHostConnection {
             unavailable_since_unix_millis: connection
                 .unavailable_since()
                 .map(RemoteHostTime::unix_millis),
+            last_sleep: connection
+                .last_sleep()
+                .map(|sleep| pb::RemoteHostSleepRecord {
+                    slept_at_unix_millis: sleep.slept_at().unix_millis(),
+                    woke_at_unix_millis: sleep.woke_at().map(RemoteHostTime::unix_millis),
+                }),
+        }
+    }
+}
+
+impl From<RemoteHostSleepReason> for pb::RemoteHostSleepReason {
+    fn from(reason: RemoteHostSleepReason) -> Self {
+        match reason {
+            RemoteHostSleepReason::Idle => Self::Idle,
+            RemoteHostSleepReason::LidClosed => Self::LidClosed,
+            RemoteHostSleepReason::Requested => Self::Requested,
+            RemoteHostSleepReason::Unknown => Self::Unspecified,
+        }
+    }
+}
+
+impl From<pb::RemoteHostSleepReason> for RemoteHostSleepReason {
+    fn from(reason: pb::RemoteHostSleepReason) -> Self {
+        match reason {
+            pb::RemoteHostSleepReason::Idle => Self::Idle,
+            pb::RemoteHostSleepReason::LidClosed => Self::LidClosed,
+            pb::RemoteHostSleepReason::Requested => Self::Requested,
+            pb::RemoteHostSleepReason::Unspecified => Self::Unknown,
+        }
+    }
+}
+
+impl From<RemoteHostShutdownKind> for pb::RemoteHostShutdownKind {
+    fn from(kind: RemoteHostShutdownKind) -> Self {
+        match kind {
+            RemoteHostShutdownKind::PowerOff => Self::PowerOff,
+            RemoteHostShutdownKind::Reboot => Self::Reboot,
+            RemoteHostShutdownKind::Unknown => Self::Unspecified,
+        }
+    }
+}
+
+impl From<pb::RemoteHostShutdownKind> for RemoteHostShutdownKind {
+    fn from(kind: pb::RemoteHostShutdownKind) -> Self {
+        match kind {
+            pb::RemoteHostShutdownKind::PowerOff => Self::PowerOff,
+            pb::RemoteHostShutdownKind::Reboot => Self::Reboot,
+            pb::RemoteHostShutdownKind::Unspecified => Self::Unknown,
         }
     }
 }
 
 impl From<RemoteHostUnavailableCause> for pb::RemoteHostUnavailability {
     fn from(cause: RemoteHostUnavailableCause) -> Self {
+        let (sleep_reason, shutdown_kind) = match cause {
+            RemoteHostUnavailableCause::WentToSleep { reason } => (
+                pb::RemoteHostSleepReason::from(reason),
+                pb::RemoteHostShutdownKind::default(),
+            ),
+            RemoteHostUnavailableCause::ShutDown { kind } => (
+                pb::RemoteHostSleepReason::default(),
+                pb::RemoteHostShutdownKind::from(kind),
+            ),
+            RemoteHostUnavailableCause::NotAnswering
+            | RemoteHostUnavailableCause::AsleepOrOff
+            | RemoteHostUnavailableCause::MimuxNotAnswering
+            | RemoteHostUnavailableCause::NetworkUnreachable => (
+                pb::RemoteHostSleepReason::default(),
+                pb::RemoteHostShutdownKind::default(),
+            ),
+        };
         let cause = match cause {
             RemoteHostUnavailableCause::NotAnswering => {
                 pb::RemoteHostUnavailableCause::NotAnswering
@@ -33,19 +99,38 @@ impl From<RemoteHostUnavailableCause> for pb::RemoteHostUnavailability {
             RemoteHostUnavailableCause::NetworkUnreachable => {
                 pb::RemoteHostUnavailableCause::NetworkUnreachable
             }
+            RemoteHostUnavailableCause::WentToSleep { .. } => {
+                pb::RemoteHostUnavailableCause::WentToSleep
+            }
+            RemoteHostUnavailableCause::ShutDown { .. } => pb::RemoteHostUnavailableCause::ShutDown,
         };
         Self {
             cause: cause.into(),
+            sleep_reason: sleep_reason.into(),
+            shutdown_kind: shutdown_kind.into(),
         }
     }
 }
 
 /// The cause `unavailability` names; an older server's absent one, or a newer server's cause
-/// this one does not know, reads as unclassified.
+/// this one does not know, reads as unclassified, and an announcement's unknown reason as one the
+/// host could not tell.
 fn decode_cause(
     unavailability: Option<&pb::RemoteHostUnavailability>,
 ) -> RemoteHostUnavailableCause {
     match unavailability.map(pb::RemoteHostUnavailability::cause) {
+        Some(pb::RemoteHostUnavailableCause::WentToSleep) => {
+            RemoteHostUnavailableCause::WentToSleep {
+                reason: unavailability
+                    .map_or_default(pb::RemoteHostUnavailability::sleep_reason)
+                    .into(),
+            }
+        }
+        Some(pb::RemoteHostUnavailableCause::ShutDown) => RemoteHostUnavailableCause::ShutDown {
+            kind: unavailability
+                .map_or_default(pb::RemoteHostUnavailability::shutdown_kind)
+                .into(),
+        },
         Some(pb::RemoteHostUnavailableCause::AsleepOrOff) => {
             RemoteHostUnavailableCause::AsleepOrOff
         }
@@ -67,6 +152,18 @@ impl TryFrom<pb::RemoteHostConnection> for RemoteHostConnection {
     type Error = DecodeModelError;
 
     fn try_from(connection: pb::RemoteHostConnection) -> Result<Self, Self::Error> {
+        let last_sleep = connection
+            .last_sleep
+            .map(|sleep| {
+                RemoteHostSleepRecord::try_new(
+                    RemoteHostTime::from_unix_millis(sleep.slept_at_unix_millis),
+                    sleep
+                        .woke_at_unix_millis
+                        .map(RemoteHostTime::from_unix_millis),
+                )
+            })
+            .transpose()
+            .map_err(|_| DecodeModelError::InvalidField("remote_hosts.connection.last_sleep"))?;
         Self::try_new(
             connection
                 .last_seen_unix_millis
@@ -78,6 +175,7 @@ impl TryFrom<pb::RemoteHostConnection> for RemoteHostConnection {
                 .unavailable_since_unix_millis
                 .map(RemoteHostTime::from_unix_millis),
         )
+        .map(|decoded| decoded.with_last_sleep(last_sleep))
         .map_err(|_| DecodeModelError::InvalidField("remote_hosts.connection"))
     }
 }
@@ -256,12 +354,34 @@ mod tests {
                         last_seen_unix_millis,
                         disconnected_since_unix_millis,
                         unavailable_since_unix_millis,
+                        last_sleep: None,
                     }),
                     ..pb::RemoteHostSessions::default()
                 }),
                 Err(DecodeModelError::InvalidField("remote_hosts.connection"))
             );
         }
+        let slept = RemoteHostConnection::try_new(Some(time(10)), None, None)
+            .unwrap()
+            .with_last_sleep(Some(
+                RemoteHostSleepRecord::try_new(time(20), Some(time(30))).unwrap(),
+            ));
+        assert_eq!(
+            RemoteHostConnection::try_from(pb::RemoteHostConnection::from(slept)),
+            Ok(slept)
+        );
+        assert_eq!(
+            RemoteHostConnection::try_from(pb::RemoteHostConnection {
+                last_sleep: Some(pb::RemoteHostSleepRecord {
+                    slept_at_unix_millis: 30,
+                    woke_at_unix_millis: Some(20),
+                }),
+                ..pb::RemoteHostConnection::default()
+            }),
+            Err(DecodeModelError::InvalidField(
+                "remote_hosts.connection.last_sleep"
+            ))
+        );
         let previous = RemoteHostSessions::try_from(pb::RemoteHostSessions {
             host: "notebook".to_owned(),
             ..pb::RemoteHostSessions::default()
@@ -292,9 +412,41 @@ mod tests {
             RemoteHostUnavailableCause::AsleepOrOff,
             RemoteHostUnavailableCause::MimuxNotAnswering,
             RemoteHostUnavailableCause::NetworkUnreachable,
+            RemoteHostUnavailableCause::WentToSleep {
+                reason: RemoteHostSleepReason::Idle,
+            },
+            RemoteHostUnavailableCause::WentToSleep {
+                reason: RemoteHostSleepReason::LidClosed,
+            },
+            RemoteHostUnavailableCause::WentToSleep {
+                reason: RemoteHostSleepReason::Requested,
+            },
+            RemoteHostUnavailableCause::WentToSleep {
+                reason: RemoteHostSleepReason::Unknown,
+            },
+            RemoteHostUnavailableCause::ShutDown {
+                kind: RemoteHostShutdownKind::PowerOff,
+            },
+            RemoteHostUnavailableCause::ShutDown {
+                kind: RemoteHostShutdownKind::Reboot,
+            },
+            RemoteHostUnavailableCause::ShutDown {
+                kind: RemoteHostShutdownKind::Unknown,
+            },
         ] {
             assert_eq!(cause(unreachable(Some(expected.into()))), expected);
         }
+        assert_eq!(
+            cause(unreachable(Some(pb::RemoteHostUnavailability {
+                cause: pb::RemoteHostUnavailableCause::WentToSleep.into(),
+                sleep_reason: 99,
+                ..pb::RemoteHostUnavailability::default()
+            }))),
+            RemoteHostUnavailableCause::WentToSleep {
+                reason: RemoteHostSleepReason::Unknown
+            },
+            "a newer server's reason this one does not know"
+        );
         assert_eq!(
             cause(unreachable(None)),
             RemoteHostUnavailableCause::NotAnswering,
@@ -302,7 +454,8 @@ mod tests {
         );
         assert_eq!(
             cause(unreachable(Some(pb::RemoteHostUnavailability {
-                cause: 99
+                cause: 99,
+                ..pb::RemoteHostUnavailability::default()
             }))),
             RemoteHostUnavailableCause::NotAnswering,
             "a newer server's cause this one does not know"
@@ -351,6 +504,7 @@ mod tests {
                     last_seen_unix_millis: None,
                     disconnected_since_unix_millis: Some(1),
                     unavailable_since_unix_millis: None,
+                    last_sleep: None,
                 }),
                 ..pb::TerminalHostUnavailable::default()
             }),

@@ -263,7 +263,7 @@ fn host_card(stage: &gtk4::Overlay, id: NativeTabId) -> anyhow::Result<SurfaceSt
     stage.add_overlay(status.widget());
     status.set_shown(true);
     status.show_attachment(&AttachmentState::Disconnected {
-        cause: Arc::new(AttachError::HostUnavailable(unavailable)),
+        cause: Arc::new(AttachError::HostUnavailable(Box::new(unavailable))),
         retry_at: std::time::Instant::now() + Duration::from_secs(15),
     });
     Ok(status)

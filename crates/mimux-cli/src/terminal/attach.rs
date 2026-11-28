@@ -225,5 +225,44 @@ mod tests {
             ));
             assert_eq!(describe(&rejection), expected);
         }
+        let announced = |cause| {
+            describe(&TerminalRejection::HostUnavailable(
+                RemoteHostUnavailable::new(
+                    RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                    "notebook announced it is going to sleep".to_owned(),
+                    cause,
+                    RemoteHostConnection::try_new(
+                        None,
+                        None,
+                        Some(RemoteHostTime::from_unix_millis(1_700_000_000_000)),
+                    )
+                    .unwrap(),
+                ),
+            ))
+        };
+        assert_eq!(
+            announced(mimux_models::RemoteHostUnavailableCause::WentToSleep {
+                reason: mimux_models::RemoteHostSleepReason::Idle,
+            }),
+            "notebook went to sleep at 2023-11-14T22:13:20Z (idle)"
+        );
+        assert_eq!(
+            announced(mimux_models::RemoteHostUnavailableCause::WentToSleep {
+                reason: mimux_models::RemoteHostSleepReason::Unknown,
+            }),
+            "notebook went to sleep at 2023-11-14T22:13:20Z"
+        );
+        assert_eq!(
+            announced(mimux_models::RemoteHostUnavailableCause::ShutDown {
+                kind: mimux_models::RemoteHostShutdownKind::Reboot,
+            }),
+            "notebook began restarting at 2023-11-14T22:13:20Z"
+        );
+        assert_eq!(
+            announced(mimux_models::RemoteHostUnavailableCause::ShutDown {
+                kind: mimux_models::RemoteHostShutdownKind::PowerOff,
+            }),
+            "notebook shut down at 2023-11-14T22:13:20Z"
+        );
     }
 }

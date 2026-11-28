@@ -4,6 +4,7 @@
 
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::{NavigateOptions, hooks::use_location};
+use mimux_models::connections::ConnectionOrigin;
 
 use super::{
     authentication_gate::{ConnectionSession, reload_onto_client_of},
@@ -103,10 +104,15 @@ fn classified_status(
         let unavailable_hosts = reported_unavailable_hosts(&last_known_hosts);
         let gateway_answer = reachability.gateway_answer.get();
         let name = gateway.name();
-        let left = reachability
-            .left
-            .get()
-            .map(|origin| gateway.name_of(&origin));
+        let left_origin = reachability.left.get();
+        let left = left_origin.as_ref().map(|origin| gateway.name_of(origin));
+        let announced = reachability.announced.get();
+        let announced_by = |origin: Option<&ConnectionOrigin>| {
+            announced
+                .as_ref()
+                .filter(|announced| Some(&announced.origin) == origin)
+                .map(|announced| announced.down)
+        };
         let version_mismatch = session.version_mismatch.get();
         ConnectionStatus::classify(ConnectionFacts {
             authentication: session.state.get(),
@@ -116,6 +122,8 @@ fn classified_status(
             gateway: &name,
             others: reachability.others.get(),
             left: left.as_deref(),
+            left_announced: announced_by(left_origin.as_ref()),
+            gateway_announced: announced_by(Some(&gateway.origin())),
             unavailable_hosts: &unavailable_hosts,
             last_known_hosts: &last_known_hosts,
             gateway_answer: gateway_answer.as_ref(),

@@ -847,6 +847,7 @@ mod tests {
                         unavailable_since_unix_millis: None,
                         last_seen_unix_millis: Some(2),
                         disconnected_since_unix_millis: Some(1),
+                        last_sleep: None,
                     }),
                 })
                 .as_slice()

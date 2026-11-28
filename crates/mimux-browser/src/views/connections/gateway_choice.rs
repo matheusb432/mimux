@@ -198,6 +198,15 @@ impl GatewayReachability {
         }
     }
 
+    /// Holds the box as gone at once, without the checks that confirm an outage, because it said
+    /// it is going to sleep or shutting down as it closed its connection at `at`.
+    pub(crate) const fn record_announced_away(&mut self, at: Millis) -> ReachabilityVerdict {
+        self.failed_checks = OUTAGE_FAILED_CHECKS_MIN;
+        self.failing_since = Some(at);
+        self.outage = true;
+        ReachabilityVerdict::Unreachable
+    }
+
     /// Whether an open stream session to the box shows that it answers in place of a check: only
     /// while its last check found it answering, since a doubtful box needs checks to confirm an
     /// outage.
@@ -381,6 +390,33 @@ mod tests {
         assert_eq!(
             reachability.record(check(Unreachable, restarted_at, restarted_at + timeout)),
             ReachabilityVerdict::Unreachable
+        );
+    }
+
+    #[test]
+    fn a_box_that_announced_going_down_is_gone_at_once_and_a_plain_close_still_needs_checks() {
+        let mut announced = GatewayReachability::default();
+        assert_eq!(
+            announced.record_announced_away(5_000),
+            ReachabilityVerdict::Unreachable
+        );
+        assert!(!announced.trusts_stream_session());
+        assert_eq!(
+            announced.record(check(Unreachable, 6_000, 6_100)),
+            ReachabilityVerdict::Unreachable,
+            "a failed check keeps the outage"
+        );
+        assert_eq!(
+            announced.record(check(Paired, 9_000, 9_100)),
+            ReachabilityVerdict::Answering,
+            "an answer ends it"
+        );
+
+        let mut closed = GatewayReachability::default();
+        assert_eq!(
+            closed.record(check(Unreachable, 5_000, 5_100)),
+            ReachabilityVerdict::Doubtful,
+            "a connection that only closed needs the outage confirmed"
         );
     }
 

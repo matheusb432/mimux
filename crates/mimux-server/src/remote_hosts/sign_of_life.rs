@@ -11,7 +11,10 @@ use crate::retry_delay::RetryDelay;
 #[derive(Debug)]
 pub(super) struct SignOfLifeSpacing {
     delays: RetryDelay,
+    spacing_min: Duration,
     closed_until: Option<Instant>,
+    /// When the last attempt a sign brought started, if the host did not answer it.
+    failed_at: Option<Instant>,
     held: bool,
 }
 
@@ -19,9 +22,20 @@ impl SignOfLifeSpacing {
     pub(super) const fn new(spacing_min: Duration, spacing_max: Duration) -> Self {
         Self {
             delays: RetryDelay::new(spacing_min, spacing_max),
+            spacing_min,
             closed_until: None,
+            failed_at: None,
             held: false,
         }
+    }
+
+    /// Holds a sign of life acted on without the stretched spacing, as the host's own word that it
+    /// is back: the spacing starts again from its shortest, counted from the last failed attempt,
+    /// so such signs bring at most one attempt per shortest spacing.
+    pub(super) fn hold_at_once(&mut self) {
+        self.delays.reset();
+        self.closed_until = self.failed_at.map(|failed_at| failed_at + self.spacing_min);
+        self.held = true;
     }
 
     /// Holds a sign of life that arrived until it brings an attempt.
@@ -53,6 +67,7 @@ impl SignOfLifeSpacing {
     pub(super) fn answered(&mut self) {
         self.delays.after(true);
         self.closed_until = None;
+        self.failed_at = None;
         self.held = false;
     }
 
@@ -60,6 +75,7 @@ impl SignOfLifeSpacing {
     /// not answering.
     pub(super) fn failed(&mut self, started: Instant) {
         self.closed_until = Some(started + self.delays.after(false));
+        self.failed_at = Some(started);
     }
 }
 
@@ -115,6 +131,30 @@ mod tests {
             !spacing.take(start + seconds(4)),
             "one sign brings one attempt"
         );
+    }
+
+    #[test]
+    fn a_sign_acted_on_at_once_skips_a_stretched_spacing_but_not_the_shortest() {
+        let seconds = Duration::from_secs;
+        let start = Instant::now();
+        let mut spacing = SignOfLifeSpacing::new(seconds(3), seconds(120));
+        for attempt in 0..6 {
+            spacing.failed(start + seconds(attempt));
+        }
+        spacing.hold();
+        assert!(
+            !spacing.take(start + seconds(60)),
+            "wrong signs stretched it"
+        );
+        spacing.hold_at_once();
+        assert!(spacing.take(start + seconds(60)));
+        spacing.failed(start + seconds(60));
+        spacing.hold_at_once();
+        assert!(
+            !spacing.take(start + seconds(61)),
+            "signs acted on at once still merge into one attempt per shortest spacing"
+        );
+        assert!(spacing.take(start + seconds(63)));
     }
 
     #[test]

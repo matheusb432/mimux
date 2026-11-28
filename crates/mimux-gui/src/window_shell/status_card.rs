@@ -27,7 +27,8 @@ pub fn host_unavailable_card(
     let host = unavailable.host();
     let title = host_unavailable_state(unavailable, now, clock);
     let reattaches = format!("The tab reattaches when {host} answers.");
-    let dated = unavailable.cause() == RemoteHostUnavailableCause::AsleepOrOff
+    let dated = (unavailable.cause() == RemoteHostUnavailableCause::AsleepOrOff
+        || unavailable.cause().is_announced())
         && unavailable.since().is_some();
     match unavailable
         .last_reached()
@@ -69,17 +70,75 @@ pub fn host_unavailable_state(
         RemoteHostUnavailableCause::NetworkUnreachable => {
             format!("{host} can't be reached over the network")
         }
+        cause @ (RemoteHostUnavailableCause::WentToSleep { .. }
+        | RemoteHostUnavailableCause::ShutDown { .. }) => announced_state(
+            host.as_ref(),
+            cause,
+            unavailable
+                .since()
+                .and_then(|since| moment(since, now, clock)),
+        ),
     }
 }
 
-/// Why a host does not answer, in a few words for a list.
-#[must_use]
-pub const fn host_unavailable_label(cause: RemoteHostUnavailableCause) -> &'static str {
+/// What a host announced as it went down, such as "tower went to sleep at 20:22 (idle)", with
+/// `when` as [`moment`] says it.
+fn announced_state(host: &str, cause: RemoteHostUnavailableCause, when: Option<String>) -> String {
+    use mimux_models::{RemoteHostShutdownKind, RemoteHostSleepReason};
+    let when = when.map_or_default(|when| format!(" {when}"));
     match cause {
-        RemoteHostUnavailableCause::NotAnswering => "Not answering",
-        RemoteHostUnavailableCause::AsleepOrOff => "Asleep or off",
-        RemoteHostUnavailableCause::MimuxNotAnswering => "On, Mimux not answering",
-        RemoteHostUnavailableCause::NetworkUnreachable => "Unreachable over the network",
+        RemoteHostUnavailableCause::WentToSleep {
+            reason: RemoteHostSleepReason::Idle,
+        } => format!("{host} went to sleep{when} (idle)"),
+        RemoteHostUnavailableCause::WentToSleep {
+            reason: RemoteHostSleepReason::LidClosed,
+        } => format!("{host} went to sleep{when} (lid closed)"),
+        RemoteHostUnavailableCause::WentToSleep {
+            reason: RemoteHostSleepReason::Requested | RemoteHostSleepReason::Unknown,
+        } => format!("{host} went to sleep{when}"),
+        RemoteHostUnavailableCause::ShutDown {
+            kind: RemoteHostShutdownKind::Reboot,
+        } => format!("{host} began restarting{when}"),
+        RemoteHostUnavailableCause::ShutDown {
+            kind: RemoteHostShutdownKind::PowerOff | RemoteHostShutdownKind::Unknown,
+        } => format!("{host} shut down{when}"),
+        RemoteHostUnavailableCause::NotAnswering
+        | RemoteHostUnavailableCause::AsleepOrOff
+        | RemoteHostUnavailableCause::MimuxNotAnswering
+        | RemoteHostUnavailableCause::NetworkUnreachable => format!("{host} isn't answering"),
+    }
+}
+
+/// Why a host does not answer, in a few words for a list, with `elapsed`, such as "14m", the time
+/// since the outage began for the causes that date it: "Asleep or off for 14m", or what the host
+/// announced, "Went to sleep 14m ago (idle)".
+#[must_use]
+pub fn host_unavailable_status(cause: RemoteHostUnavailableCause, elapsed: Option<&str>) -> String {
+    use mimux_models::{RemoteHostShutdownKind, RemoteHostSleepReason};
+    let ago = elapsed.map_or_default(|elapsed| format!(" {elapsed} ago"));
+    match cause {
+        RemoteHostUnavailableCause::NotAnswering => "Not answering".to_owned(),
+        RemoteHostUnavailableCause::AsleepOrOff => match elapsed {
+            Some(elapsed) => format!("Asleep or off for {elapsed}"),
+            None => "Asleep or off".to_owned(),
+        },
+        RemoteHostUnavailableCause::MimuxNotAnswering => "On, Mimux not answering".to_owned(),
+        RemoteHostUnavailableCause::NetworkUnreachable => "Unreachable over the network".to_owned(),
+        RemoteHostUnavailableCause::WentToSleep {
+            reason: RemoteHostSleepReason::Idle,
+        } => format!("Went to sleep{ago} (idle)"),
+        RemoteHostUnavailableCause::WentToSleep {
+            reason: RemoteHostSleepReason::LidClosed,
+        } => format!("Went to sleep{ago} (lid closed)"),
+        RemoteHostUnavailableCause::WentToSleep {
+            reason: RemoteHostSleepReason::Requested | RemoteHostSleepReason::Unknown,
+        } => format!("Went to sleep{ago}"),
+        RemoteHostUnavailableCause::ShutDown {
+            kind: RemoteHostShutdownKind::Reboot,
+        } => format!("Began restarting{ago}"),
+        RemoteHostUnavailableCause::ShutDown {
+            kind: RemoteHostShutdownKind::PowerOff | RemoteHostShutdownKind::Unknown,
+        } => format!("Shut down{ago}"),
     }
 }
 
@@ -359,6 +418,7 @@ mod tests {
             .0,
             "notebook is on, but its Mimux isn't answering"
         );
+
         assert_eq!(
             card(
                 RemoteHostUnavailableCause::NetworkUnreachable,
@@ -367,6 +427,96 @@ mod tests {
             )
             .0,
             "notebook can't be reached over the network"
+        );
+    }
+
+    #[test]
+    fn a_hosts_card_says_what_it_announced_and_when() {
+        use mimux_models::RemoteHostUnavailableCause;
+        let now: Zoned = "2026-11-27T23:34:00-03:00[America/Sao_Paulo]"
+            .parse()
+            .unwrap();
+        let time = |text: &str| {
+            mimux_models::RemoteHostTime::from_unix_millis(
+                text.parse::<Timestamp>().unwrap().as_millisecond(),
+            )
+        };
+        let unavailable = |cause, since: Option<&str>| {
+            RemoteHostUnavailable::new(
+                mimux_models::RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+                cause,
+                mimux_models::RemoteHostConnection::try_new(
+                    Some(time("2026-11-27T23:20:00Z")),
+                    Some(time("2026-11-27T23:30:00Z")),
+                    since.map(time),
+                )
+                .unwrap(),
+            )
+        };
+        let card =
+            |cause, since, clock| host_unavailable_card(&unavailable(cause, since), &now, clock);
+        for (cause, title) in [
+            (
+                RemoteHostUnavailableCause::WentToSleep {
+                    reason: mimux_models::RemoteHostSleepReason::Idle,
+                },
+                "notebook went to sleep at 20:22 (idle)",
+            ),
+            (
+                RemoteHostUnavailableCause::WentToSleep {
+                    reason: mimux_models::RemoteHostSleepReason::LidClosed,
+                },
+                "notebook went to sleep at 20:22 (lid closed)",
+            ),
+            (
+                RemoteHostUnavailableCause::WentToSleep {
+                    reason: mimux_models::RemoteHostSleepReason::Requested,
+                },
+                "notebook went to sleep at 20:22",
+            ),
+            (
+                RemoteHostUnavailableCause::ShutDown {
+                    kind: mimux_models::RemoteHostShutdownKind::PowerOff,
+                },
+                "notebook shut down at 20:22",
+            ),
+            (
+                RemoteHostUnavailableCause::ShutDown {
+                    kind: mimux_models::RemoteHostShutdownKind::Reboot,
+                },
+                "notebook began restarting at 20:22",
+            ),
+        ] {
+            assert_eq!(
+                card(
+                    cause,
+                    Some("2026-11-27T23:22:00Z"),
+                    DesktopClock::TwentyFourHour
+                ),
+                (
+                    title.to_owned(),
+                    "The tab reattaches when notebook answers.".to_owned()
+                ),
+                "an announcement dates the outage, so the card leaves out the last contact"
+            );
+        }
+        let slept_the_day_before = RemoteHostUnavailable::new(
+            mimux_models::RemoteHost::try_new("notebook".to_owned()).unwrap(),
+            "notebook announced it is going to sleep".to_owned(),
+            RemoteHostUnavailableCause::WentToSleep {
+                reason: mimux_models::RemoteHostSleepReason::Idle,
+            },
+            mimux_models::RemoteHostConnection::try_new(
+                None,
+                None,
+                Some(time("2026-11-26T09:15:00Z")),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            host_unavailable_card(&slept_the_day_before, &now, DesktopClock::TwelveHour).0,
+            "notebook went to sleep Nov 26 at 6:15 AM (idle)"
         );
     }
 

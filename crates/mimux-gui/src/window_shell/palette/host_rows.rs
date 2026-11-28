@@ -9,7 +9,7 @@ use mimux_models::{
 };
 
 use super::{
-    super::status_card::host_unavailable_label,
+    super::status_card::host_unavailable_status,
     Highlighted, PaletteRow, PaletteSection, RowAction, RowIcon, RowKey,
     session_rows::{command_row, command_title},
 };
@@ -88,13 +88,14 @@ fn host_detail(
 ) -> String {
     let status = match (&state.listing, state.unavailable()) {
         (_, Some(unavailable)) => {
-            let label = host_unavailable_label(unavailable.cause());
-            match unavailable.since().filter(|_| {
-                unavailable.cause() == mimux_models::RemoteHostUnavailableCause::AsleepOrOff
-            }) {
-                Some(since) => format!("{label} for {}", elapsed_label(since.unix_millis())),
-                None => label.to_owned(),
-            }
+            let elapsed = unavailable
+                .since()
+                .filter(|_| {
+                    unavailable.cause() == mimux_models::RemoteHostUnavailableCause::AsleepOrOff
+                        || unavailable.cause().is_announced()
+                })
+                .map(|since| elapsed_label(since.unix_millis()));
+            host_unavailable_status(unavailable.cause(), elapsed.as_deref())
         }
         (RemoteHostListing::Running(_), None) => "Online".to_owned(),
         (RemoteHostListing::Pending | RemoteHostListing::Unreachable { .. }, None) => {

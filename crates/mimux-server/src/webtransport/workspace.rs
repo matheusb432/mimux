@@ -21,12 +21,16 @@ use super::Updates;
 use crate::{
     connections::ConnectionAccess,
     state::AppState,
-    workspace_replication::{PresenceLists, presence_changes, record_kinds},
+    workspace_replication::{
+        LocalPresence, PresenceDelivery, PresenceLists, PresenceRevision, presence_changes,
+        record_kinds,
+    },
 };
 
 /// Streams the records to a peer's `mimux workspace watch`, which sends this machine's host
 /// credential; a paired device's credential reads nothing, since the records hold every
-/// device's credential hash.
+/// device's credential hash. A peer watching shows the boxes reach each other, so this box's
+/// observers that wait out a retry delay try their peers at once.
 pub(super) async fn watch(
     state: &AppState,
     access: &ConnectionAccess,
@@ -47,11 +51,14 @@ pub(super) async fn watch(
         format: REPLICA_FORMAT,
     };
     state.workspace.observe(identity.sync_rev);
+    state.workspace.end_retry_delays();
     let watch = RecordsWatch {
         db: state.db.clone(),
         committed: state.workspace.committed(),
         presence: state.workspace.presence().local(),
         presence_sent: PresenceLists::new(),
+        presence_delivery: state.workspace.presence().deliver(),
+        presence_handing: None,
         sent_through: ReplicaCursor::resume_after(
             request.cursor.map(ReplicaCursor::from),
             &announcement,
@@ -86,9 +93,13 @@ struct RecordsWatch {
     db: SqliteAppDb,
     committed: watch::Receiver<ReplicaSyncRevision>,
     /// This box's presence lists, which the peer takes whenever one changes.
-    presence: watch::Receiver<PresenceLists>,
+    presence: watch::Receiver<LocalPresence>,
     /// The presence lists the peer holds from this stream.
     presence_sent: PresenceLists,
+    /// Reports the revision of this box's lists this stream handed on.
+    presence_delivery: PresenceDelivery,
+    /// The revision whose lists wait in `pending`, handed on once the last of them is.
+    presence_handing: Option<PresenceRevision>,
     /// The peer holds every record through this revision once it applied what was sent.
     sent_through: ReplicaSyncRevision,
     /// Responses ready to send, at most one page's and one list per module.
@@ -101,15 +112,18 @@ impl RecordsWatch {
     /// while nothing is newer, and ends on a failed read.
     async fn next(&mut self) -> Option<Result<pb::WatchWorkspaceResponse, Status>> {
         loop {
-            if let Some(response) = self.pending.pop_front() {
+            if let Some(response) = self.pop_pending() {
                 return Some(Ok(response));
             }
             let presence = self.presence.borrow_and_update().clone();
-            let presence_lists = presence_changes(&self.presence_sent, &presence);
-            if !presence_lists.is_empty() {
+            let presence_lists = presence_changes(&self.presence_sent, &presence.lists);
+            self.presence_sent = presence.lists;
+            if presence_lists.is_empty() {
+                self.presence_delivery.handed(presence.revision);
+            } else {
                 self.pending
                     .extend(presence_lists.iter().map(mimux_wire::presence_response));
-                self.presence_sent = presence;
+                self.presence_handing = Some(presence.revision);
                 continue;
             }
             let committed = *self.committed.borrow_and_update();
@@ -122,6 +136,17 @@ impl RecordsWatch {
                 return Some(Err(unavailable(&error)));
             }
         }
+    }
+
+    /// The next ready response, reporting this box's lists handed on with the last of them.
+    fn pop_pending(&mut self) -> Option<pb::WatchWorkspaceResponse> {
+        let response = self.pending.pop_front()?;
+        if self.pending.is_empty()
+            && let Some(revision) = self.presence_handing.take()
+        {
+            self.presence_delivery.handed(revision);
+        }
+        Some(response)
     }
 
     async fn read_page(&mut self, through: ReplicaSyncRevision) -> anyhow::Result<()> {

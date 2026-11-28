@@ -22,7 +22,8 @@ use mimux_application::ports::terminal_activity_client::TerminalPaneInspection;
 use mimux_infra::ssh::SshRemoteHosts;
 use mimux_models::{
     MachineName, RemoteHost, RemoteHostConnection, RemoteHostFailureKind, RemoteHostLanProbe,
-    RemoteHostListing, RemoteHostSessions, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostTime,
+    RemoteHostListing, RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown,
+    RemoteHostSessions, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostTime,
     RemoteHostUnavailable, RemoteHostUnavailableCause, SessionName,
 };
 use tokio::sync::{Mutex, MutexGuard, Notify, watch};
@@ -83,6 +84,15 @@ struct HostScans {
     lan_probes: HostLanProbes,
     /// The latest sign of life that may wake the host's watcher.
     signs_of_life: watch::Sender<Option<RemoteHostSignOfLife>>,
+    /// What the host announced last about going down, until it answers or announces it woke.
+    announced: watch::Sender<Option<AnnouncedDown>>,
+}
+
+/// A host's announcement that it goes down, dated when this server received it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct AnnouncedDown {
+    down: RemoteHostPowerDown,
+    at: RemoteHostTime,
 }
 
 /// Requests to list the hosts again soon; an attempt someone asked for, such as the user's retry,
@@ -145,6 +155,7 @@ impl RemoteHosts {
                     tailnet: watch::Sender::new(HostTailnet::default()),
                     lan_probes: HostLanProbes::default(),
                     signs_of_life: watch::Sender::new(None),
+                    announced: watch::Sender::new(None),
                 };
                 (host, scans)
             })
@@ -297,6 +308,58 @@ impl RemoteHosts {
         if self.holds_unavailable(host) {
             scans.signs_of_life.send_replace(Some(sign));
         }
+    }
+
+    /// Records what `host` announced about its power, dated now: going down holds it as not
+    /// answering at once, for the announced cause, without trying it until a sign of life or the
+    /// longest wait between attempts, and starts a sleep record; waking ends the record and is a
+    /// sign of life acted on at once.
+    pub(crate) fn record_power_change(&self, host: &RemoteHost, kind: RemoteHostPowerChangeKind) {
+        let Some(scans) = self.scans.get(host) else {
+            return;
+        };
+        let change = RemoteHostPowerChange {
+            kind,
+            at: observation_time(),
+        };
+        match kind {
+            RemoteHostPowerChangeKind::Down(down) => {
+                scans.announced.send_replace(Some(AnnouncedDown {
+                    down,
+                    at: change.at,
+                }));
+                let listing = RemoteHostListing::Unreachable {
+                    reason: announced_reason(host, down),
+                    cause: down.cause(),
+                    last_known_sessions: self.sessions_last_known(host),
+                };
+                self.store_listing_with(host, listing, |connection, _| {
+                    connection.observe_power_change(change);
+                });
+            }
+            RemoteHostPowerChangeKind::Woke => {
+                scans.announced.send_replace(None);
+                self.listings
+                    .send_if_modified(|listings| observe_woke(listings, host, change));
+                self.observe_sign_of_life(host, RemoteHostSignOfLife::PowerAnnouncedAwake);
+            }
+        }
+    }
+
+    /// Takes this box's own resume as a sign of life of every host, since what it held about each
+    /// may be stale.
+    pub(crate) fn observe_resumed(&self) {
+        for host in self.configured.iter() {
+            self.observe_sign_of_life(host, RemoteHostSignOfLife::ThisBoxWoke);
+        }
+    }
+
+    fn sessions_last_known(&self, host: &RemoteHost) -> Vec<SessionName> {
+        self.listings
+            .borrow()
+            .iter()
+            .find(|state| &state.host == host)
+            .map_or_default(|state| state.listing.sessions_last_known().to_vec())
     }
 
     /// Resolves once `host` lists as answering after a listing that held it as not answering,
@@ -466,7 +529,10 @@ impl RemoteHosts {
             let observed = *tailnet.borrow_and_update();
             let skipped_for = skipping_since.map(|since| started.duration_since(since));
             let skipped = if skips_ssh(
-                observed,
+                HostGone {
+                    tailnet: observed,
+                    announced: scans.announced.borrow().is_some(),
+                },
                 attempted,
                 self.answered_last_contact(&host),
                 skipped_for,
@@ -538,6 +604,7 @@ impl RemoteHosts {
                 Ok(panes) => {
                     let sessions = listed_sessions(&panes);
                     scans.panes.send_replace(Some(panes.into()));
+                    scans.announced.send_replace(None);
                     self.store_listing(host, RemoteHostListing::Running(sessions), None);
                     return true;
                 }
@@ -560,21 +627,19 @@ impl RemoteHosts {
         false
     }
 
-    /// Holds `host` as gone without trying it, as Tailscale says, unless its machine answers on
-    /// the local network; true when it did hold it.
+    /// Holds `host` as gone without trying it, as it announced or Tailscale says, unless its
+    /// machine answers on the local network; true when it did hold it.
     async fn skip_scan(&self, host: &RemoteHost, scans: &HostScans, tailnet: HostTailnet) -> bool {
         let lan = self.probe_lan(scans, tailnet).await;
         if lan == Some(RemoteHostLanProbe::Answered) {
             return false;
         }
         let _host_operation = self.lock_host_operation(host).await;
-        self.store_unreachable(
-            host,
-            format!("Tailscale holds {host} as offline"),
-            None,
-            tailnet,
-            lan,
-        );
+        let reason = match *scans.announced.borrow() {
+            Some(announced) => announced_reason(host, announced.down),
+            None => format!("Tailscale holds {host} as offline"),
+        };
+        self.store_unreachable(host, reason, None, tailnet, lan);
         true
     }
 
@@ -595,7 +660,9 @@ impl RemoteHosts {
     }
 
     /// Stores why `host` did not answer, keeping the sessions it last listed for display and
-    /// dating the outage from Tailscale's last sight of it.
+    /// dating the outage from its announcement, else from Tailscale's last sight of it. A cause
+    /// other than the announced one shows the machine answered since, which ends the
+    /// announcement.
     fn store_unreachable(
         &self,
         host: &RemoteHost,
@@ -604,22 +671,31 @@ impl RemoteHosts {
         tailnet: HostTailnet,
         lan: Option<RemoteHostLanProbe>,
     ) {
+        let announced = self
+            .scans
+            .get(host)
+            .and_then(|scans| *scans.announced.borrow());
         let cause = RemoteHostUnavailableCause::classify(RemoteHostSignals {
             failure,
             tailnet: tailnet.tailnet,
             lan,
+            announced: announced.map(|announced| announced.down),
         });
+        let announced = announced.filter(|announced| announced.down.cause() == cause);
+        if announced.is_none()
+            && let Some(scans) = self.scans.get(host)
+        {
+            scans.announced.send_replace(None);
+        }
         let listing = RemoteHostListing::Unreachable {
             reason,
             cause,
-            last_known_sessions: self
-                .listings
-                .borrow()
-                .iter()
-                .find(|state| &state.host == host)
-                .map_or_default(|state| state.listing.sessions_last_known().to_vec()),
+            last_known_sessions: self.sessions_last_known(host),
         };
-        self.store_listing(host, listing, tailnet.tailnet.offline_since());
+        let gone_since = announced
+            .map(|announced| announced.at)
+            .or(tailnet.tailnet.offline_since());
+        self.store_listing(host, listing, gone_since);
     }
 
     fn store_listing(
@@ -628,21 +704,39 @@ impl RemoteHosts {
         listing: RemoteHostListing,
         gone_since: Option<RemoteHostTime>,
     ) {
+        let answered = matches!(listing, RemoteHostListing::Running(_));
+        let unreachable = matches!(listing, RemoteHostListing::Unreachable { .. });
+        self.store_listing_with(host, listing, |connection, observed_at| {
+            if answered {
+                connection.observe_success(observed_at);
+            } else if unreachable {
+                connection.observe_failure(observed_at);
+                connection.observe_unavailable_since(gone_since);
+            }
+        });
+    }
+
+    /// Stores `listing` for `host`, updating its contact history as `observe` does at the
+    /// observation time.
+    fn store_listing_with(
+        &self,
+        host: &RemoteHost,
+        listing: RemoteHostListing,
+        observe: impl FnOnce(&mut RemoteHostConnection, RemoteHostTime),
+    ) {
         let observed_at = observation_time();
         let mut transition = None;
+        if matches!(listing, RemoteHostListing::Running(_))
+            && let Some(scans) = self.scans.get(host)
+        {
+            scans.announced.send_replace(None);
+        }
         self.listings.send_if_modified(|listings| {
             let Some(state) = listings.iter_mut().find(|state| &state.host == host) else {
                 return false;
             };
             let connection_previous = state.connection;
-            match &listing {
-                RemoteHostListing::Running(_) => state.connection.observe_success(observed_at),
-                RemoteHostListing::Unreachable { .. } => {
-                    state.connection.observe_failure(observed_at);
-                    state.connection.observe_unavailable_since(gone_since);
-                }
-                RemoteHostListing::Pending => {}
-            }
+            observe(&mut state.connection, observed_at);
             // A refreshed `last_answered` is kept for the next publication without starting one.
             let changed = state.listing != listing
                 || state.connection.differs_visibly_from(connection_previous);
@@ -748,25 +842,35 @@ fn probes_lan(failure: Option<RemoteHostFailureKind>, tailnet: HostTailnet) -> b
     tailnet.tailnet.peer_offline() || failure.is_some_and(RemoteHostFailureKind::silent)
 }
 
-/// Whether the watcher may hold a host as gone on Tailscale's word instead of trying `ssh`: while
-/// Tailscale says its machine is gone, the host did not answer its last contact, whether the
-/// watcher's or another request's, and nobody asked to try it, for at most `skip_duration_max`
-/// since it began skipping, so a stale report neither overrules the host's own answer nor holds it
-/// longer than a failing host waits between attempts.
-fn skips_ssh(
+/// What says a host's machine is gone without trying it.
+#[derive(Clone, Copy, Debug)]
+struct HostGone {
     tailnet: HostTailnet,
+    /// Whether the host announced it went to sleep or shut down, and has not answered since.
+    announced: bool,
+}
+
+/// Whether the watcher may hold a host as gone on its announcement or on Tailscale's word instead
+/// of trying `ssh`: while either says its machine is gone, the host did not answer its last
+/// contact, whether the watcher's or another request's, and nobody asked to try it nor did it
+/// show a sign of life, for at most `skip_duration_max` since it began skipping, so a stale report
+/// or a lost wake announcement neither overrules the host's own answer nor holds it longer than a
+/// failing host waits between attempts.
+fn skips_ssh(
+    gone: HostGone,
     attempted: bool,
     answered_last_contact: bool,
     skipped_for: Option<Duration>,
     skip_duration_max: Duration,
 ) -> bool {
-    tailnet.tailnet.peer_offline()
+    (gone.tailnet.tailnet.peer_offline() || gone.announced)
         && !attempted
         && !answered_last_contact
         && skipped_for.is_none_or(|skipped_for| skipped_for < skip_duration_max)
 }
 
-/// Holds the sign of life `host` showed last until its spacing lets it bring an attempt.
+/// Holds the sign of life `host` showed last until its spacing lets it bring an attempt, or opens
+/// the spacing for a sign acted on at once.
 fn hold_sign_of_life(
     host: &RemoteHost,
     signs_of_life: &mut watch::Receiver<Option<RemoteHostSignOfLife>>,
@@ -774,7 +878,33 @@ fn hold_sign_of_life(
 ) {
     let sign = *signs_of_life.borrow_and_update();
     tracing::debug!(%host, ?sign, "remote host showed a sign of life");
-    spacing.hold();
+    if sign.is_some_and(RemoteHostSignOfLife::acts_at_once) {
+        spacing.hold_at_once();
+    } else {
+        spacing.hold();
+    }
+}
+
+/// Ends `host`'s sleep record as `change` announces, returning whether clients see it.
+fn observe_woke(
+    listings: &mut [RemoteHostSessions],
+    host: &RemoteHost,
+    change: RemoteHostPowerChange,
+) -> bool {
+    let Some(state) = listings.iter_mut().find(|state| &state.host == host) else {
+        return false;
+    };
+    let previous = state.connection;
+    state.connection.observe_power_change(change);
+    state.connection.differs_visibly_from(previous)
+}
+
+/// The diagnostic a host's announcement leaves as its reason.
+fn announced_reason(host: &RemoteHost, down: RemoteHostPowerDown) -> String {
+    match down {
+        RemoteHostPowerDown::Sleep(_) => format!("{host} announced it is going to sleep"),
+        RemoteHostPowerDown::Shutdown(_) => format!("{host} announced it is shutting down"),
+    }
 }
 
 /// How long the watcher waits after an attempt: the failure backoff while someone follows the
@@ -931,9 +1061,19 @@ mod tests {
             lan_address: None,
         };
         let minute = Duration::from_mins(1);
-        assert!(skips_ssh(offline, false, false, None, LISTING_DELAY_MAX));
+        let gone = |tailnet| HostGone {
+            tailnet,
+            announced: false,
+        };
         assert!(skips_ssh(
-            offline,
+            gone(offline),
+            false,
+            false,
+            None,
+            LISTING_DELAY_MAX
+        ));
+        assert!(skips_ssh(
+            gone(offline),
             false,
             false,
             Some(minute),
@@ -941,7 +1081,7 @@ mod tests {
         ));
         assert!(
             !skips_ssh(
-                offline,
+                gone(offline),
                 false,
                 false,
                 Some(LISTING_DELAY_MAX),
@@ -949,14 +1089,45 @@ mod tests {
             ),
             "a stale report holds the host no longer than the backoff ceiling"
         );
-        assert!(!skips_ssh(offline, true, false, None, LISTING_DELAY_MAX));
+        assert!(!skips_ssh(
+            gone(offline),
+            true,
+            false,
+            None,
+            LISTING_DELAY_MAX
+        ));
         assert!(
-            !skips_ssh(offline, false, true, None, LISTING_DELAY_MAX),
+            !skips_ssh(gone(offline), false, true, None, LISTING_DELAY_MAX),
             "a host that answered its last contact is tried, whatever Tailscale says"
         );
-        assert!(!skips_ssh(online, false, false, None, LISTING_DELAY_MAX));
+        let announced = HostGone {
+            tailnet: online,
+            announced: true,
+        };
+        assert!(
+            skips_ssh(announced, false, false, Some(minute), LISTING_DELAY_MAX),
+            "a host that announced it went to sleep is not tried while Tailscale lags"
+        );
         assert!(!skips_ssh(
-            HostTailnet::default(),
+            announced,
+            false,
+            false,
+            Some(LISTING_DELAY_MAX),
+            LISTING_DELAY_MAX
+        ));
+        assert!(
+            !skips_ssh(announced, true, false, None, LISTING_DELAY_MAX),
+            "a retry, a tab, a session, or a sign of life ends the hold"
+        );
+        assert!(!skips_ssh(
+            gone(online),
+            false,
+            false,
+            None,
+            LISTING_DELAY_MAX
+        ));
+        assert!(!skips_ssh(
+            gone(HostTailnet::default()),
             false,
             false,
             None,

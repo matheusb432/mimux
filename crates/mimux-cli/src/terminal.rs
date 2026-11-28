@@ -355,5 +355,36 @@ pub(crate) fn host_state(
         (RemoteHostUnavailableCause::NetworkUnreachable, _) => {
             format!("{host} cannot be reached over the network")
         }
+        (RemoteHostUnavailableCause::WentToSleep { reason }, since) => {
+            let since = since.map_or_default(|since| format!(" at {since}"));
+            match reason {
+                mimux_models::RemoteHostSleepReason::Idle => {
+                    format!("{host} went to sleep{since} (idle)")
+                }
+                mimux_models::RemoteHostSleepReason::LidClosed => {
+                    format!("{host} went to sleep{since} (lid closed)")
+                }
+                mimux_models::RemoteHostSleepReason::Requested
+                | mimux_models::RemoteHostSleepReason::Unknown => {
+                    format!("{host} went to sleep{since}")
+                }
+            }
+        }
+        (
+            RemoteHostUnavailableCause::ShutDown {
+                kind: mimux_models::RemoteHostShutdownKind::Reboot,
+            },
+            Some(since),
+        ) => format!("{host} began restarting at {since}"),
+        (
+            RemoteHostUnavailableCause::ShutDown {
+                kind: mimux_models::RemoteHostShutdownKind::Reboot,
+            },
+            None,
+        ) => format!("{host} began restarting"),
+        (RemoteHostUnavailableCause::ShutDown { .. }, since) => {
+            let since = since.map_or_default(|since| format!(" at {since}"));
+            format!("{host} shut down{since}")
+        }
     }
 }

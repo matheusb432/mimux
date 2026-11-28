@@ -3,7 +3,7 @@ use leptos_i18n::t_string;
 use mimux_client::{MimuxClient, request};
 use mimux_i18n::{
     host_last_reached_message, host_unavailable_state, host_unavailable_state_dates_outage,
-    use_i18n,
+    host_woke_message, use_i18n,
 };
 use mimux_models::{RemoteHostListing, RemoteHostSessions};
 use mimux_wire::pb::RefreshRemoteHostsRequest;
@@ -141,6 +141,19 @@ fn RemoteSshHost(host: Signal<Option<RemoteHostSessions>>) -> impl IntoView {
                     }}
                 </p>
             </Show>
+            {move || {
+                host.get()
+                    .and_then(|host| woke_after_sleep(&host))
+                    .map(|(woke_at, asleep_for)| {
+                        let locale = i18n.get_locale();
+                        let woke = device_time(locale)(woke_at);
+                        view! {
+                            <p class="connection-description">
+                                {host_woke_message(locale, &woke, asleep_for)}
+                            </p>
+                        }
+                    })
+            }}
             <div class="connection-actions">
                 <Button
                     variant=ButtonVariant::Secondary
@@ -195,4 +208,15 @@ fn RemoteSshHost(host: Signal<Option<RemoteHostSessions>>) -> impl IntoView {
             }}
         </div>
     }
+}
+
+/// When a host that answers woke from the last sleep it announced, and how long it slept.
+fn woke_after_sleep(
+    host: &RemoteHostSessions,
+) -> Option<(mimux_models::RemoteHostTime, std::time::Duration)> {
+    if !matches!(host.listing, RemoteHostListing::Running(_)) {
+        return None;
+    }
+    let sleep = host.connection.last_sleep()?;
+    Some((sleep.woke_at()?, sleep.asleep_for()?))
 }

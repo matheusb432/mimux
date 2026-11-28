@@ -47,7 +47,10 @@ mod joining;
 mod presence;
 
 pub(crate) use joining::JoinError;
-pub(crate) use presence::{PresenceLists, ReplicaPresence, presence_changes};
+pub(crate) use presence::{
+    LocalPresence, PresenceDelivery, PresenceLists, PresenceRevision, ReplicaPresence,
+    presence_changes,
+};
 
 use crate::{
     connections::ConnectionSecurity,
@@ -83,8 +86,10 @@ struct Inner {
     peers: Mutex<BTreeMap<MachineName, ReplicaPeerState>>,
     /// Wakes the observers' owner when a join or leave changes the peers.
     peers_changed: Notify,
-    /// Wakes every observer waiting out a retry.
+    /// Reconnects every observer, whether it follows its peer or waits out a retry.
     syncs: watch::Sender<()>,
+    /// Ends the retry delay of every observer waiting one out, leaving connected observers be.
+    retry_delays_ended: Notify,
     /// Whether records may wait parked, which starts true so the first retry follows startup.
     parked_waiting: AtomicBool,
     /// Where each peer last announced it serves the app.
@@ -101,6 +106,7 @@ impl Default for WorkspaceReplication {
             peers: Mutex::new(BTreeMap::new()),
             peers_changed: Notify::new(),
             syncs: watch::Sender::new(()),
+            retry_delays_ended: Notify::new(),
             parked_waiting: AtomicBool::new(true),
             peer_origins: Mutex::new(BTreeMap::new()),
             announced_origin: Mutex::new(None),
@@ -241,6 +247,13 @@ impl WorkspaceReplication {
     /// Reconnects every observer now.
     pub(crate) fn request_sync(&self) {
         self.0.syncs.send_replace(());
+    }
+
+    /// Has every observer that waits out a retry delay try its peer now, as a peer watching this
+    /// box's records shows the boxes reach each other again, such as a peer that woke after its
+    /// stream from this box dropped.
+    pub(crate) fn end_retry_delays(&self) {
+        self.0.retry_delays_ended.notify_waiters();
     }
 
     fn lock_peers(&self) -> std::sync::MutexGuard<'_, BTreeMap<MachineName, ReplicaPeerState>> {
@@ -444,7 +457,8 @@ impl WorkspaceReplication {
     }
 
     /// Pulls `host`'s records until stopped, retrying with a growing delay after each failure, or
-    /// at once when the host monitor finds the host answering again.
+    /// at once when the host monitor finds the host answering again or a peer watches this box's
+    /// records.
     async fn observe_peer(
         self,
         state: AppState,
@@ -491,6 +505,7 @@ impl WorkspaceReplication {
                 () = tokio::time::sleep(delays.after(false)) => {}
                 Ok(()) = syncs.changed() => {}
                 () = state.remote_hosts.answers_again(&host) => delays.reset(),
+                () = self.0.retry_delays_ended.notified() => delays.reset(),
             }
         }
     }
@@ -597,6 +612,38 @@ impl WorkspaceReplication {
         }
     }
 
+    /// Records what `list` announces about its host's power when it is the peer's `power`
+    /// presence list.
+    fn take_power_announcement(follow: Follow<'_>, list: &PresenceList) {
+        if !mimux_wire::host_power::is_power_presence(list) {
+            return;
+        }
+        let Follow { state, host, .. } = follow;
+        match mimux_wire::host_power::decode_power_presence(list) {
+            Ok(Some(announcement)) => {
+                let kind = announcement.kind;
+                let sent_at = jiff::Timestamp::from_millisecond(announcement.sent_at_unix_millis)
+                    .ok()
+                    .map(|sent_at| sent_at.to_string());
+                match kind {
+                    mimux_models::RemoteHostPowerChangeKind::Down(down) => {
+                        tracing::info!(%host, ?down, sent_at, "remote host announced it goes down");
+                    }
+                    mimux_models::RemoteHostPowerChangeKind::Woke => {
+                        tracing::info!(%host, sent_at, "remote host announced it woke");
+                    }
+                }
+                state.remote_hosts.record_power_change(host, kind);
+            }
+            Ok(None) => {}
+            Err(error) => tracing::debug!(
+                %host,
+                error = format!("{error:#}"),
+                "a remote host's power announcement was unreadable"
+            ),
+        }
+    }
+
     /// Takes one response after the announcement: applies a page or keeps a presence list;
     /// returns why following ends, if it does.
     async fn take(
@@ -621,6 +668,7 @@ impl WorkspaceReplication {
             pb::watch_workspace_response::Response::Presence(presence) => {
                 match PresenceList::try_from(presence) {
                     Ok(list) => {
+                        Self::take_power_announcement(follow, &list);
                         self.0.presence.receive(peer, list);
                         None
                     }

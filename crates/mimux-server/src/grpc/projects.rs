@@ -546,7 +546,7 @@ fn create_project_terminal_sessions_status(error: CreateProjectTerminalSessionsE
         ),
         CreateProjectTerminalSessionsError::UnknownHost(_) => invalid_argument("host"),
         CreateProjectTerminalSessionsError::HostUnavailable(unavailable) => {
-            host_unavailable_status(unavailable)
+            host_unavailable_status(*unavailable)
         }
         CreateProjectTerminalSessionsError::Unexpected(error) => unexpected(
             "reading project for terminal session creation failed",

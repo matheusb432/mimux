@@ -341,7 +341,7 @@ async fn handle_remote_terminal_socket(
                         failure,
                         error,
                     }),
-                    OpenRemoteTerminalError::HostUnavailable,
+                    |unavailable| OpenRemoteTerminalError::HostUnavailable(Box::new(unavailable)),
                 ))
         }
         Err(error) => Err(error),
@@ -400,7 +400,7 @@ async fn refuse_remote_terminal(
             // Tried even while Tailscale holds it as gone, so a host that answers again is listed
             // as running within the requested spacing.
             state.remote_hosts.request_attempt();
-            reject(socket, TerminalRejection::HostUnavailable(unavailable)).await
+            reject(socket, TerminalRejection::HostUnavailable(*unavailable)).await
         }
         error @ OpenRemoteTerminalError::UnknownHost(_) => {
             tracing::warn!(session = %label, %error, "remote terminal host is not configured");

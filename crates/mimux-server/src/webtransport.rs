@@ -11,11 +11,12 @@ use mimux_models::{
 use mimux_wire::{
     feed_fingerprint::FeedFingerprint,
     feed_frames::{FeedCompression, FeedFrameEncoder},
+    host_power::StreamConnectionNotice,
     pb,
     streaming::codec::FrameCodec,
 };
 use prost::Message as _;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, Semaphore, watch};
 use tonic::Status;
 use tracing::Instrument as _;
 use wtransport::{Endpoint, Identity, ServerConfig, error::ConnectionError};
@@ -51,6 +52,12 @@ pub(crate) struct StreamSocket {
 
 /// Application error code carried by streams reset after a protocol violation.
 const STREAM_PROTOCOL_VIOLATION: wtransport::VarInt = wtransport::VarInt::from_u32(1);
+/// Application error code of a connection closed because this box is going to sleep or shutting
+/// down; Chromium does not expose it to the page, so the notice before it tells the app.
+const GOING_DOWN_CLOSE_CODE: wtransport::VarInt = wtransport::VarInt::from_u32(2);
+/// Bounds the notice that this box is going down, from opening its stream until the client
+/// acknowledged it, before the connection closes anyway.
+const GOING_DOWN_NOTICE_DURATION_MAX: Duration = Duration::from_millis(500);
 
 /// Ends a stream after a protocol violation, discarding frames the peer has not received.
 pub(crate) fn reset_stream(writer: &mut StreamWriter) {
@@ -113,6 +120,8 @@ impl SessionRefusal {
 /// Why a WebTransport connection stopped serving streams.
 enum ConnectionEnd {
     AccessEnded,
+    /// This box is going to sleep or shutting down, as the notice tells the client.
+    GoingDown(StreamConnectionNotice),
     /// The peer closed or lost it, it went idle past its timeout, or the server stopped.
     Closed(ConnectionError),
 }
@@ -121,6 +130,7 @@ impl fmt::Display for ConnectionEnd {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AccessEnded => formatter.write_str("access ended"),
+            Self::GoingDown(_) => formatter.write_str("this box is going down"),
             Self::Closed(error) => error.fmt(formatter),
         }
     }
@@ -136,6 +146,10 @@ pub(crate) struct TransportRuntime {
     address: SocketAddr,
     certificates: Mutex<Certificates>,
     tickets: Mutex<HashMap<String, Ticket>>,
+    /// The notice each connection sends before it closes while this box goes down.
+    going_down: watch::Sender<Option<StreamConnectionNotice>>,
+    /// How many accepted connections are open.
+    connections_open: watch::Sender<usize>,
 }
 
 fn identity() -> anyhow::Result<Identity> {
@@ -188,7 +202,26 @@ impl TransportRuntime {
             address,
             certificates: Mutex::new(Certificates { current, next }),
             tickets: Mutex::new(HashMap::new()),
+            going_down: watch::Sender::new(None),
+            connections_open: watch::Sender::new(0),
         }))
+    }
+
+    /// Tells every client this box is going down, as `notice` says, and closes its connection;
+    /// clients that connect until [`Self::announce_up`] are told and closed at once.
+    pub(crate) fn announce_going_down(&self, notice: StreamConnectionNotice) {
+        self.going_down.send_replace(Some(notice));
+    }
+
+    /// Serves clients again once this box is back up.
+    pub(crate) fn announce_up(&self) {
+        self.going_down.send_replace(None);
+    }
+
+    /// Resolves once no accepted connection is open.
+    pub(crate) async fn connections_closed(&self) {
+        let mut open = self.connections_open.subscribe();
+        let _ = open.wait_for(|open| *open == 0).await;
     }
 
     pub(crate) async fn bootstrap(
@@ -302,12 +335,11 @@ impl TransportRuntime {
         Ok(())
     }
 
-    async fn accept(
+    /// Takes the ticket `request` names and admits the session it asks for, or says why not.
+    async fn admit(
         &self,
-        request: wtransport::endpoint::SessionRequest,
-        state: AppState,
-        security: ConnectionSecurity,
-    ) {
+        request: &wtransport::endpoint::SessionRequest,
+    ) -> Result<Ticket, SessionRefusal> {
         let url = url::Url::parse(&format!("https://localhost{}", request.path()));
         let ticket_key = url
             .ok()
@@ -317,7 +349,7 @@ impl TransportRuntime {
                     .find(|(key, _)| key == "ticket")
                     .map(|(_, value)| value.into_owned())
             });
-        let admitted = match ticket_key {
+        match ticket_key {
             Some(key) => self
                 .tickets
                 .lock()
@@ -326,8 +358,16 @@ impl TransportRuntime {
                 .ok_or(SessionRefusal::TicketUnknown),
             None => Err(SessionRefusal::TicketMissing),
         }
-        .and_then(|ticket| ticket.admit(tokio::time::Instant::now(), request.origin()));
-        let ticket = match admitted {
+        .and_then(|ticket| ticket.admit(tokio::time::Instant::now(), request.origin()))
+    }
+
+    async fn accept(
+        &self,
+        request: wtransport::endpoint::SessionRequest,
+        state: AppState,
+        security: ConnectionSecurity,
+    ) {
+        let ticket = match self.admit(&request).await {
             Ok(ticket) => ticket,
             Err(refusal) => {
                 tracing::info!(
@@ -347,6 +387,8 @@ impl TransportRuntime {
                 return;
             }
         };
+        let open = OpenConnection::count(&self.connections_open);
+        let mut going_down = self.going_down.subscribe();
         let (client, _tracked) = state.traffic.track_connection(
             TrafficClient::identify(
                 ticket.access.device.clone(),
@@ -368,8 +410,12 @@ impl TransportRuntime {
         let mut streams_opened: u64 = 0;
         let mut streams = tokio::task::JoinSet::new();
         let end = loop {
+            if let Some(notice) = *going_down.borrow_and_update() {
+                break ConnectionEnd::GoingDown(notice);
+            }
             tokio::select! {
                 () = ticket.access.cancellation.cancelled() => break ConnectionEnd::AccessEnded,
+                Ok(()) = going_down.changed() => {},
                 _ = streams.join_next(), if !streams.is_empty() => {},
                 incoming = connection.accept_bi() => {
                     let (send, receive) = match incoming {
@@ -404,8 +450,67 @@ impl TransportRuntime {
             rtt_ms = u64::try_from(connection.rtt().as_millis()).unwrap_or(u64::MAX),
             "WebTransport connection ended"
         );
-        connection.close(wtransport::VarInt::from_u32(0), b"connection closed");
+        close_connection(&connection, &end).await;
+        drop(open);
         drain_workers(&mut streams).await;
+    }
+}
+
+/// Closes `connection` as `end` asks: after a notice when this box goes down.
+async fn close_connection(connection: &wtransport::Connection, end: &ConnectionEnd) {
+    match end {
+        ConnectionEnd::GoingDown(notice) => {
+            send_going_down_notice(connection, *notice).await;
+            connection.close(GOING_DOWN_CLOSE_CODE, b"this box is going down");
+        }
+        ConnectionEnd::AccessEnded | ConnectionEnd::Closed(_) => {
+            connection.close(wtransport::VarInt::from_u32(0), b"connection closed");
+        }
+    }
+}
+
+/// Counts an accepted connection as open until it drops.
+struct OpenConnection<'open>(&'open watch::Sender<usize>);
+
+impl<'open> OpenConnection<'open> {
+    fn count(open: &'open watch::Sender<usize>) -> Self {
+        open.send_modify(|open| *open += 1);
+        Self(open)
+    }
+}
+
+impl Drop for OpenConnection<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|open| *open = open.saturating_sub(1));
+    }
+}
+
+/// Sends `notice` on a stream of its own and waits for the client to acknowledge it, within
+/// [`GOING_DOWN_NOTICE_DURATION_MAX`]; Chromium reports a connection's close code as a lost
+/// connection, so the notice is what tells the app why.
+async fn send_going_down_notice(
+    connection: &wtransport::Connection,
+    notice: StreamConnectionNotice,
+) {
+    let sent = tokio::time::timeout(GOING_DOWN_NOTICE_DURATION_MAX, async {
+        let mut stream = connection.open_uni().await?.await?;
+        stream
+            .write_all(&mimux_wire::host_power::encode_stream_connection_notice(
+                notice,
+            ))
+            .await?;
+        stream.finish().await?;
+        let _ = stream.stopped().await;
+        anyhow::Ok(())
+    })
+    .await;
+    match sent {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::debug!(
+            error = format!("{error:#}"),
+            "telling a client this box goes down failed"
+        ),
+        Err(_) => tracing::debug!("a client did not acknowledge that this box goes down in time"),
     }
 }
 

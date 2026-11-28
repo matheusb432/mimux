@@ -7018,6 +7018,7 @@ dependencies = [
  "anyhow",
  "dirs 6.0.0",
  "dunce",
+ "futures-util",
  "getrandom 0.4.3",
  "http",
  "if-addrs",

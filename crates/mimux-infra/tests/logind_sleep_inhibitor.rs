@@ -11,7 +11,7 @@ use mimux_infra::logind_sleep_inhibitor::LogindSleepInhibitor;
 use mimux_models::agents::AgentsWorking;
 use tokio::sync::mpsc;
 
-struct BusDaemon(Child);
+pub(super) struct BusDaemon(Child);
 
 impl Drop for BusDaemon {
     fn drop(&mut self) {
@@ -57,7 +57,7 @@ impl FakeLogind {
     }
 }
 
-fn start_bus() -> anyhow::Result<(BusDaemon, String)> {
+pub(super) fn start_bus() -> anyhow::Result<(BusDaemon, String)> {
     let mut daemon = BusDaemon(
         Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])

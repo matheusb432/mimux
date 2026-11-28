@@ -455,6 +455,8 @@ async fn serve_connections(
     )
     .await?;
     let connections_shutdown = tokio_util::sync::CancellationToken::new();
+    let power_worker =
+        spawn_power_announcement(&state, &listeners.transport, &connections_shutdown);
     let connection_workers =
         spawn_connection_workers(&state, security, listeners.transport, &connections_shutdown);
     let local_socket =
@@ -471,7 +473,11 @@ async fn serve_connections(
     .await;
     connections_shutdown.cancel();
     // A failed worker or local socket still lets the modules stop and the database close.
-    let connections_joined = join_workers(connection_workers).await;
+    let connections_joined =
+        join_workers(connection_workers.into_iter().chain(
+            power_worker.map(|worker| ("joining this machine's power announcements", worker)),
+        ))
+        .await;
     let local_socket_served = match local_socket {
         Some(local_socket) => local_socket
             .await
@@ -644,6 +650,37 @@ async fn spawn_local_socket(
         shutdown.clone().cancelled_owned(),
         LOCAL_SOCKET_SHUTDOWN_GRACE_PERIOD,
     )))
+}
+
+/// Tells the other boxes and this server's clients when this machine goes to sleep, shuts down, or
+/// wakes, as logind reports it, until `shutdown`.
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "other platforms have no power announcements to spawn"
+)]
+fn spawn_power_announcement(
+    state: &AppState,
+    transport: &std::sync::Arc<crate::webtransport::TransportRuntime>,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
+    Some(tokio::spawn(crate::power_announcement::follow_power(
+        mimux_infra::logind_power_events::LogindPowerEventSource::system(),
+        crate::power_announcement::ServerPowerAnnouncer {
+            state: state.clone(),
+            transport: std::sync::Arc::clone(transport),
+        },
+        shutdown.clone(),
+    )))
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn spawn_power_announcement(
+    _state: &AppState,
+    _transport: &std::sync::Arc<crate::webtransport::TransportRuntime>,
+    _shutdown: &tokio_util::sync::CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
+    None
 }
 
 /// Starts what serves the other boxes and clients beside the gRPC listener: workspace replication

@@ -2,7 +2,8 @@
 //! unavailable, and the signals that tell why it does not answer.
 
 use super::{
-    RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions, RemoteHostTime,
+    RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostPowerDown, RemoteHostSessions,
+    RemoteHostShutdownKind, RemoteHostSleepReason, RemoteHostTime,
 };
 
 /// What the serving box can tell about why a configured host does not answer.
@@ -17,6 +18,10 @@ pub enum RemoteHostUnavailableCause {
     MimuxNotAnswering,
     /// The machine may be up, but the network between it and this box does not carry `ssh`.
     NetworkUnreachable,
+    /// The host announced that it went to sleep, and has not answered since.
+    WentToSleep { reason: RemoteHostSleepReason },
+    /// The host announced that it was shutting down, and has not answered since.
+    ShutDown { kind: RemoteHostShutdownKind },
 }
 
 /// How the latest attempt at a host failed, as `ssh` or the host's Mimux reported it.
@@ -154,18 +159,36 @@ pub struct RemoteHostSignals {
     /// address is the one Tailscale reports for the machine, so a probe counts only while
     /// Tailscale reports the machine.
     pub lan: Option<RemoteHostLanProbe>,
+    /// What the host announced last, while it has not answered since.
+    pub announced: Option<RemoteHostPowerDown>,
 }
 
 impl RemoteHostUnavailableCause {
+    /// Whether the host itself announced this cause, rather than this box inferring it.
+    #[must_use]
+    pub const fn is_announced(self) -> bool {
+        matches!(self, Self::WentToSleep { .. } | Self::ShutDown { .. })
+    }
+
     /// Decides why a host does not answer from what the serving box observed, giving each cause
-    /// only when a signal points at it.
+    /// only when a signal points at it. What the host announced decides, unless something
+    /// answered since: its address refused or answered `ssh`, its Mimux ran, or it answered on the
+    /// local network.
     #[must_use]
     pub const fn classify(signals: RemoteHostSignals) -> Self {
         let RemoteHostSignals {
             failure,
             tailnet,
             lan,
+            announced,
         } = signals;
+        if let Some(announced) = announced {
+            let machine_answered = matches!(lan, Some(RemoteHostLanProbe::Answered))
+                || matches!(failure, Some(failure) if failure.reading().is_err());
+            if !machine_answered {
+                return announced.cause();
+            }
+        }
         let no_answer = match failure {
             Some(failure) => match failure.reading() {
                 Ok(no_answer) => no_answer,
@@ -293,6 +316,10 @@ pub enum RemoteHostSignOfLife {
     /// The host's Mimux announced its store to this box's replication after a failed or ended
     /// stream.
     ReplicationReconnected,
+    /// The host's Mimux announced that the host woke.
+    PowerAnnouncedAwake,
+    /// This box resumed from sleep, so what it held about every host may be stale.
+    ThisBoxWoke,
 }
 
 impl RemoteHostSignOfLife {
@@ -303,8 +330,23 @@ impl RemoteHostSignOfLife {
         match self {
             Self::TerminalOpened
             | Self::RemoteOperationSucceeded
-            | Self::ReplicationReconnected => true,
-            Self::TailnetOnline => false,
+            | Self::ReplicationReconnected
+            | Self::PowerAnnouncedAwake => true,
+            Self::TailnetOnline | Self::ThisBoxWoke => false,
+        }
+    }
+
+    /// Whether the sign has the host tried at once, without waiting out the spacing that signs
+    /// which brought no answer stretched: the host's own Mimux announced it is back.
+    #[must_use]
+    pub const fn acts_at_once(self) -> bool {
+        match self {
+            Self::PowerAnnouncedAwake => true,
+            Self::TerminalOpened
+            | Self::RemoteOperationSucceeded
+            | Self::ReplicationReconnected
+            | Self::TailnetOnline
+            | Self::ThisBoxWoke => false,
         }
     }
 }
@@ -448,7 +490,94 @@ mod tests {
         assert!(RemoteHostSignOfLife::TerminalOpened.proves_answer());
         assert!(RemoteHostSignOfLife::RemoteOperationSucceeded.proves_answer());
         assert!(RemoteHostSignOfLife::ReplicationReconnected.proves_answer());
+        assert!(RemoteHostSignOfLife::PowerAnnouncedAwake.proves_answer());
         assert!(!RemoteHostSignOfLife::TailnetOnline.proves_answer());
+        assert!(!RemoteHostSignOfLife::ThisBoxWoke.proves_answer());
+    }
+
+    #[test]
+    fn only_a_wake_the_host_announced_is_tried_at_once() {
+        assert!(RemoteHostSignOfLife::PowerAnnouncedAwake.acts_at_once());
+        for sign in [
+            RemoteHostSignOfLife::TerminalOpened,
+            RemoteHostSignOfLife::RemoteOperationSucceeded,
+            RemoteHostSignOfLife::ReplicationReconnected,
+            RemoteHostSignOfLife::TailnetOnline,
+            RemoteHostSignOfLife::ThisBoxWoke,
+        ] {
+            assert!(!sign.acts_at_once(), "{sign:?}");
+        }
+    }
+
+    #[test]
+    fn an_announcement_outranks_inference_until_the_machine_answers() {
+        use RemoteHostFailureKind::{
+            AuthenticationFailed, ConnectTimedOut, ConnectionRefused, MimuxServerStopped,
+            ResolveFailed,
+        };
+        use RemoteHostLanProbe::{Answered, Silent};
+        use RemoteHostUnavailableCause::{MimuxNotAnswering, NetworkUnreachable, NotAnswering};
+
+        let idle = RemoteHostPowerDown::Sleep(RemoteHostSleepReason::Idle);
+        let went_to_sleep = RemoteHostUnavailableCause::WentToSleep {
+            reason: RemoteHostSleepReason::Idle,
+        };
+        let announced = |failure, tailnet, lan| {
+            RemoteHostUnavailableCause::classify(RemoteHostSignals {
+                failure,
+                tailnet,
+                lan,
+                announced: Some(idle),
+            })
+        };
+        for (failure, tailnet, lan) in [
+            (None, OFFLINE, None),
+            (Some(ConnectTimedOut), ONLINE, Some(Silent)),
+            (Some(ConnectTimedOut), ONLINE, None),
+            (Some(ResolveFailed), UNKNOWN, None),
+            (None, THIS_BOX_OFFLINE, None),
+        ] {
+            assert_eq!(
+                announced(failure, tailnet, lan),
+                went_to_sleep,
+                "{failure:?} {tailnet:?} {lan:?}"
+            );
+        }
+        assert_eq!(
+            announced(Some(MimuxServerStopped), ONLINE, None),
+            MimuxNotAnswering,
+            "a login that ran shows the machine is up"
+        );
+        for refusal in [ConnectionRefused, AuthenticationFailed] {
+            assert_eq!(
+                announced(Some(refusal), UNKNOWN, None),
+                NotAnswering,
+                "{refusal:?} is an answer from the host's address"
+            );
+        }
+        assert_eq!(
+            announced(Some(ConnectTimedOut), OFFLINE, Some(Answered)),
+            NetworkUnreachable,
+            "a machine that answers at home is up"
+        );
+        assert_eq!(
+            announced(None, UNKNOWN, Some(Answered)),
+            NotAnswering,
+            "without the announcement, a probe alone names nothing"
+        );
+        assert_eq!(
+            RemoteHostUnavailableCause::classify(RemoteHostSignals {
+                failure: None,
+                tailnet: UNKNOWN,
+                lan: None,
+                announced: Some(RemoteHostPowerDown::Shutdown(
+                    RemoteHostShutdownKind::Reboot
+                )),
+            }),
+            RemoteHostUnavailableCause::ShutDown {
+                kind: RemoteHostShutdownKind::Reboot
+            }
+        );
     }
 
     fn classified(
@@ -466,6 +595,7 @@ mod tests {
                 failure,
                 tailnet,
                 lan,
+                announced: None,
             };
             assert_eq!(
                 RemoteHostUnavailableCause::classify(signals),
