@@ -22,12 +22,16 @@ const STATIC_SHELL = [
   '/fonts/maple-mono-bold.woff2',
   '/fonts/inter-latin.woff2',
 ];
-// A reachable server returns the small shell well within this; past it the cached shell starts
+// A reachable server returns the small shell well within this; past it the held shell starts
 // the app, which draws its saved workspace, and the shell check below reloads it if the server
 // later returns a different one.
 const NAVIGATION_TIMEOUT_MS = 1000;
 const SHELL_RECOVERY_INTERVAL_MS = 1000;
 const SHELL_RECOVERY_ATTEMPTS_MAX = 30;
+// Bounds each download the worker makes from a box, or waits on, so a box that stops answering
+// cannot hold shell updates; sized, like the page's wait for the worker to cache a shell, for the
+// client's build over a slow cellular link.
+const BOX_FETCH_TIMEOUT_MS = 120_000;
 
 function shellAssets(html) {
   const assets = new Set(STATIC_SHELL);
@@ -86,62 +90,121 @@ async function localResponse(response) {
 // `boxOrigin` is this worker's origin or another box of the workspace, which lets this origin
 // read its client.
 async function fetchFromBox(boxOrigin, path, init) {
-  const response = await fetch(new URL(path, boxOrigin), init);
-  if (!response.ok) throw new Error(`${path} is unavailable from ${boxOrigin}`);
-  return localResponse(response);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), BOX_FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(new URL(path, boxOrigin), { ...init, signal: controller.signal });
+    if (!response.ok) throw new Error(`${path} is unavailable from ${boxOrigin}`);
+    return await localResponse(response);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function fetchShell(boxOrigin) {
   return fetchFromBox(boxOrigin, '/index.html', { cache: 'no-cache' });
 }
 
-// The offline fallback is the newest shell any box returned, and only its build assets stay
-// cached; resolves whether `response` became it.
-async function rememberShell(response) {
-  if (await holdsNewerShellThan(response)) return false;
-  const assets = shellAssets(await response.clone().text());
-  const cache = await caches.open(SHELL_CACHE);
-  await cache.put('/index.html', response.clone());
-  await cache.put('/', response);
-  const replacedBuildAssets = (await cache.keys()).filter((request) => {
-    const { pathname } = new URL(request.url);
-    return /^\/[^/]+\.(?:css|js|wasm)$/.test(pathname) && !assets.has(pathname);
-  });
-  await Promise.all(replacedBuildAssets.map((request) => cache.delete(request)));
-  return true;
-}
-
+// Trunk names a build file by its content's 64-bit hash in hexadecimal, which drops leading
+// zeros; eight digits or more tell a hash from a word in another file's name.
 function isContentHashedBuildAsset(pathname) {
-  return /^\/[^/]+-[0-9a-f]{16}(?:_bg)?\.(?:css|js|wasm)$/.test(pathname);
+  return /^\/[^/]+-[0-9a-f]{8,16}(?:_bg)?\.(?:css|js|wasm)$/.test(pathname);
 }
 
-// rememberShell already stored the shell, and a content-hashed build never changes, so only the
-// rest is fetched; the server's ETags make an unchanged one a 304.
-async function cacheShellAssets(boxOrigin, assets) {
+// The page's request for a content-hashed build file and a shell update that needs it share one
+// download into the shell cache: each download under way, by path, settles once it ends.
+const buildAssetDownloads = new Map();
+
+function shareBuildAssetDownload(pathname, download) {
+  const ended = download.then(() => undefined, () => undefined);
+  buildAssetDownloads.set(pathname, ended);
+  ended.then(() => {
+    if (buildAssetDownloads.get(pathname) === ended) buildAssetDownloads.delete(pathname);
+  });
+  return download;
+}
+
+function buildAssetDownloadEnded(pathname) {
+  const download = buildAssetDownloads.get(pathname);
+  if (download === undefined) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`${pathname} is still downloading`)),
+      BOX_FETCH_TIMEOUT_MS,
+    );
+    download.then(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
+async function cacheBuildAsset(cache, boxOrigin, pathname) {
+  await buildAssetDownloadEnded(pathname);
+  if (await cache.match(pathname)) return;
+  const stored = fetchFromBox(boxOrigin, pathname).then((response) => cache.put(pathname, response));
+  await shareBuildAssetDownload(pathname, stored);
+}
+
+// Resolves once the shell cache holds every asset but the shell itself, fetching from `boxOrigin`
+// those it lacks. A content-hashed build never changes, so one another cache holds is copied;
+// `refreshUnhashedAssets` fetches the others again, which the server's ETags make a 304 when
+// unchanged, and stores them only once all have arrived.
+async function cacheShellAssets(boxOrigin, assets, refreshUnhashedAssets) {
   const cache = await caches.open(SHELL_CACHE);
-  const fetched = [];
+  const unhashed = [];
+  const hashed = [];
   for (const asset of assets) {
     if (asset === '/' || asset === '/index.html') continue;
     if (!isContentHashedBuildAsset(asset)) {
-      fetched.push(asset);
+      if (refreshUnhashedAssets || !(await cache.match(asset))) unhashed.push(asset);
       continue;
     }
     if (await cache.match(asset)) continue;
     const previous = await caches.match(asset);
     if (previous) await cache.put(asset, previous);
-    else fetched.push(asset);
+    else hashed.push(asset);
   }
-  const responses = await Promise.all(fetched.map((asset) => fetchFromBox(boxOrigin, asset)));
-  await Promise.all(responses.map((response, index) => cache.put(fetched[index], response)));
+  const [responses] = await Promise.all([
+    Promise.all(unhashed.map((asset) => fetchFromBox(boxOrigin, asset))),
+    Promise.all(hashed.map((asset) => cacheBuildAsset(cache, boxOrigin, asset))),
+  ]);
+  await Promise.all(responses.map((response, index) => cache.put(unhashed[index], response)));
 }
 
-// Caching the build assets before the shell keeps the cached shell able to start offline. A held
-// newer build stays, so the box's shell is then already superseded.
+// Shell updates run one at a time, so one's cleanup cannot delete the files another is caching.
+let shellUpdates = Promise.resolve();
+
+function queueShellUpdate(update) {
+  const queued = shellUpdates.then(update);
+  shellUpdates = queued.catch(() => undefined);
+  return queued;
+}
+
+// The offline fallback is the newest shell any box returned, and only its build assets stay
+// cached. A shell replaces the held one once every asset it loads is cached, so an update cut
+// short leaves the held shell able to start offline; resolves whether `response` became it.
+function rememberShell(boxOrigin, response, { refreshUnhashedAssets = false } = {}) {
+  return queueShellUpdate(async () => {
+    if (await holdsNewerShellThan(response)) return false;
+    const assets = shellAssets(await response.clone().text());
+    await cacheShellAssets(boxOrigin, assets, refreshUnhashedAssets);
+    const cache = await caches.open(SHELL_CACHE);
+    await cache.put('/index.html', response.clone());
+    await cache.put('/', response);
+    const replacedBuildAssets = (await cache.keys()).filter((request) => {
+      const { pathname } = new URL(request.url);
+      return /^\/[^/]+\.(?:css|js|wasm)$/.test(pathname) && !assets.has(pathname);
+    });
+    await Promise.all(replacedBuildAssets.map((request) => cache.delete(request)));
+    return true;
+  });
+}
+
+// A held newer build stays, so the box's shell is then already superseded.
 async function cacheNewestShell(boxOrigin) {
   const response = await fetchShell(boxOrigin);
-  if (await holdsNewerShellThan(response)) return;
-  await cacheShellAssets(boxOrigin, shellAssets(await response.clone().text()));
-  await rememberShell(response);
+  await rememberShell(boxOrigin, response, { refreshUnhashedAssets: true });
 }
 
 self.addEventListener('install', (event) => {
@@ -202,16 +265,29 @@ function isStaticAsset(pathname) {
   return /\.(?:css|js|wasm|png|svg|ico|woff2?|webmanifest)$/.test(pathname);
 }
 
-async function cacheFirst(request, cacheName) {
-  const cache = await caches.open(cacheName);
-  const cached = await cache.match(request);
-  if (cached) return cached;
-
+async function storeFromNetwork(cache, request) {
   const response = await fetch(request);
   if (response && response.status === 200 && response.type === 'basic') {
     await cache.put(request, response.clone()).catch(() => undefined);
   }
   return response;
+}
+
+async function cacheFirst(request, cacheName) {
+  const cache = await caches.open(cacheName);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+
+  const { pathname } = new URL(request.url);
+  const sharesDownload = cacheName === SHELL_CACHE && isContentHashedBuildAsset(pathname);
+  if (!sharesDownload) return storeFromNetwork(cache, request);
+  const underWay = buildAssetDownloads.get(pathname);
+  if (underWay !== undefined) {
+    await underWay;
+    const downloaded = await cache.match(request);
+    if (downloaded) return downloaded;
+  }
+  return shareBuildAssetDownload(pathname, storeFromNetwork(cache, request));
 }
 
 function respondWithCachedAsset(event, cacheName) {
@@ -233,7 +309,8 @@ async function reloadWhenShellChanges(fallbackHtml) {
     const response = await fetchShell(self.location.origin).catch(() => null);
     if (!response) continue;
     const html = await response.clone().text();
-    const remembered = await rememberShell(response);
+    const remembered = await rememberShell(self.location.origin, response).catch(() => null);
+    if (remembered === null) continue;
     if (!remembered || html === fallbackHtml) return;
     const windowClients = await self.clients.matchAll({ type: 'window' });
     await Promise.all(windowClients.map((client) => client.navigate(client.url)));
@@ -251,10 +328,17 @@ async function shellFallback() {
 // Resolves to the navigation response and the cache work that must outlive it.
 async function navigateWithOfflineFallback(request) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS);
+  const network = fetch(request, { signal: controller.signal });
+  // Handled at once so that a failure while the cache answers is not reported as unhandled.
+  network.catch(() => undefined);
+  // Without a held shell nothing could start in the server's place, so the launch waits for it.
+  const fallbackHeld = (await caches.match('/index.html').catch(() => undefined)) !== undefined;
+  const timer = fallbackHeld
+    ? setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS)
+    : undefined;
   let response;
   try {
-    response = await fetch(request, { signal: controller.signal });
+    response = await network;
   } catch (error) {
     const fallback = await shellFallback();
     if (fallback) return fallback;
@@ -267,7 +351,8 @@ async function navigateWithOfflineFallback(request) {
     if (held !== undefined && isOlderBuild(shellBuild(response), shellBuild(held))) {
       return { response: held, background: Promise.resolve() };
     }
-    return { response, background: rememberShell(response.clone()).catch(() => undefined) };
+    const background = rememberShell(self.location.origin, response.clone());
+    return { response, background: background.catch(() => undefined) };
   }
   if (response.ok) return { response, background: Promise.resolve() };
   return (await shellFallback()) || { response, background: Promise.resolve() };

@@ -12,8 +12,16 @@ const CACHE_NEWEST_SHELL_MESSAGE = "mimux.cache-newest-shell";
 const OLDER_BUILD = { commit: "7bdf1ff8", committedAt: 1795000000 };
 const NEWER_BUILD = { commit: "582a071f", committedAt: 1795100000 };
 
-function shellHtml(name) {
-  return `<html><head><script type="module" src="/${name}-0123456789abcdef.js"></script></head></html>`;
+// Trunk names a build file by its content's hash, in hexadecimal without leading zeros.
+const BUILD_HASH = "0123456789abcdef";
+const BUILD_HASH_WITHOUT_LEADING_ZERO = "123456789abcdef";
+
+function scriptPath(name, hash = BUILD_HASH) {
+  return `/${name}-${hash}.js`;
+}
+
+function shellHtml(name, hash = BUILD_HASH) {
+  return `<html><head><script type="module" src="${scriptPath(name, hash)}"></script></head></html>`;
 }
 
 function buildHeaders(build) {
@@ -31,8 +39,8 @@ function networkResponse(body, headers) {
   return response;
 }
 
-function shellResponse(name, build) {
-  return networkResponse(shellHtml(name), {
+function shellResponse(name, build, hash) {
+  return networkResponse(shellHtml(name, hash), {
     "content-type": "text/html",
     "access-control-allow-origin": WORKER_ORIGIN,
     ...buildHeaders(build),
@@ -91,21 +99,73 @@ class MemoryCacheStorage {
   }
 }
 
-// Runs sw.js against an in-memory cache and a network whose `answer` maps each requested URL to
-// a response, or to nothing for a box that does not answer.
+// Timers that fire only when a test lets their time pass.
+class ManualClock {
+  #timers = new Map();
+  #timerId = 0;
+
+  setTimeout = (callback) => {
+    this.#timerId += 1;
+    this.#timers.set(this.#timerId, callback);
+    return this.#timerId;
+  };
+
+  clearTimeout = (timerId) => {
+    this.#timers.delete(timerId);
+  };
+
+  get pending() {
+    return this.#timers.size;
+  }
+
+  // Fires every pending timer, as if the longest of their delays had passed.
+  elapse() {
+    const due = [...this.#timers.values()];
+    this.#timers.clear();
+    for (const callback of due) callback();
+  }
+}
+
+function nextTurn() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+const TURNS_MAX = 100;
+
+async function turnsUntil(condition) {
+  for (let turn = 0; turn < TURNS_MAX; turn += 1) {
+    if (condition()) return;
+    await nextTurn();
+  }
+  throw new Error("the worker never reached the awaited state");
+}
+
+// Runs sw.js against an in-memory cache, a manual clock, and a network whose `answer` maps each
+// requested URL to a response, to nothing for a box that does not answer, or to a promise of
+// either for one that answers late or never; an aborted request fails at once.
 function startWorker(answer) {
   const listeners = new Map();
   const caches = new MemoryCacheStorage();
+  const clock = new ManualClock();
   const requested = [];
-  const fetch = async (input) => {
+  const fetch = (input, init) => {
     const url = new URL(
       typeof input === "string" || input instanceof URL ? input : input.url,
       WORKER_ORIGIN,
     );
     requested.push(url.href);
-    const response = answer(url);
-    if (!response) throw new TypeError(`${url.origin} does not answer`);
-    return response;
+    return new Promise((resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) return reject(signal.reason);
+      signal?.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      });
+      Promise.resolve(answer(url)).then((response) =>
+        response
+          ? resolve(response)
+          : reject(new TypeError(`${url.origin} does not answer`)),
+      );
+    });
   };
   const self = {
     location: new URL("/sw.js", WORKER_ORIGIN),
@@ -123,11 +183,12 @@ function startWorker(answer) {
     Headers,
     URL,
     AbortController,
-    setTimeout,
-    clearTimeout,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
   });
 
-  async function dispatch(type, event) {
+  // Resolves to the event's response and, separately, the work it extends its lifetime for.
+  function dispatch(type, event) {
     const pending = [];
     let responded;
     listeners.get(type)({
@@ -137,30 +198,53 @@ function startWorker(answer) {
         responded = promise;
       },
     });
-    const response = await responded;
-    await Promise.all(pending);
-    return response;
+    return {
+      response: Promise.resolve(responded),
+      background: Promise.all(pending),
+    };
+  }
+
+  function startNavigation(path) {
+    const request = {
+      method: "GET",
+      url: new URL(path, WORKER_ORIGIN).href,
+      mode: "navigate",
+      destination: "document",
+    };
+    return dispatch("fetch", { request });
   }
 
   return {
     caches,
+    clock,
     requested,
+    async install() {
+      await dispatch("install", {}).background;
+    },
     async cacheNewestShell(data) {
       const replies = [];
       await dispatch("message", {
         data,
         ports: [{ postMessage: (reply) => replies.push(reply) }],
-      });
+      }).background;
       return replies;
     },
-    navigate(path) {
+    startNavigation,
+    async navigate(path) {
+      const navigation = startNavigation(path);
+      const response = await navigation.response;
+      await navigation.background;
+      return response;
+    },
+    // The page's request for one of the files its shell loads.
+    load(path) {
       const request = {
         method: "GET",
         url: new URL(path, WORKER_ORIGIN).href,
-        mode: "navigate",
-        destination: "document",
+        mode: "cors",
+        destination: "script",
       };
-      return dispatch("fetch", { request });
+      return dispatch("fetch", { request }).response;
     },
     async heldShell() {
       return caches.match("/index.html");
@@ -175,7 +259,7 @@ function workspace({ tower, gus }) {
     const box = { [WORKER_ORIGIN]: tower, [OTHER_BOX_ORIGIN]: gus }[url.origin];
     if (!box) return undefined;
     if (url.pathname === "/index.html" || !url.pathname.includes("."))
-      return shellResponse(box.name, box.build);
+      return shellResponse(box.name, box.build, box.hash);
     return networkResponse(`${box.name} ${url.pathname}`, {
       "content-type": "text/javascript",
       "access-control-allow-origin": WORKER_ORIGIN,
@@ -265,4 +349,118 @@ test("a box that does not answer leaves the held client and reports the failure"
     }),
   ).toEqual([]);
   expect(await (await worker.heldShell()).text()).toBe(shellHtml("gus"));
+});
+
+test("a slow launch without a held shell waits for the server", async () => {
+  const serverShell = Promise.withResolvers();
+  const worker = startWorker((url) =>
+    url.pathname === "/"
+      ? serverShell.promise
+      : workspace({ tower: { name: "tower" } })(url),
+  );
+
+  const launch = worker.startNavigation("/");
+  await nextTurn();
+  worker.clock.elapse();
+  await nextTurn();
+  serverShell.resolve(shellResponse("tower"));
+
+  expect(await (await launch.response).text()).toBe(shellHtml("tower"));
+});
+
+test("a slow launch with a held shell starts it after the navigation timeout", async () => {
+  const worker = startWorker((url) =>
+    url.pathname === "/"
+      ? new Promise(() => undefined)
+      : workspace({ tower: { name: "tower" } })(url),
+  );
+  await worker.install();
+
+  const launch = worker.startNavigation("/");
+  await turnsUntil(() => worker.clock.pending > 0);
+  worker.clock.elapse();
+
+  expect(await (await launch.response).text()).toBe(shellHtml("tower"));
+});
+
+test("an update whose build file does not arrive leaves the previous client able to start offline", async () => {
+  let tower = { name: "tower" };
+  let reachable = true;
+  const worker = startWorker((url) => {
+    if (!reachable || url.pathname === scriptPath("tower-next"))
+      return undefined;
+    return workspace({ tower })(url);
+  });
+  await worker.install();
+  tower = { name: "tower-next" };
+
+  const updated = await worker.navigate("/");
+  reachable = false;
+  const offline = worker.startNavigation("/");
+
+  expect(await updated.text()).toBe(shellHtml("tower-next"));
+  expect(await (await offline.response).text()).toBe(shellHtml("tower"));
+  const script = await worker.load(scriptPath("tower"));
+  expect(await script.text()).toBe(`tower ${scriptPath("tower")}`);
+});
+
+test("an update keeps the previous client until the new build is cached, downloading the page's file once", async () => {
+  for (const hash of [BUILD_HASH, BUILD_HASH_WITHOUT_LEADING_ZERO]) {
+    let tower = { name: "tower" };
+    const nextScript = scriptPath("tower-next", hash);
+    const scriptArrives = Promise.withResolvers();
+    const worker = startWorker((url) =>
+      url.pathname === nextScript
+        ? scriptArrives.promise.then(() => workspace({ tower })(url))
+        : workspace({ tower })(url),
+    );
+    await worker.install();
+    tower = { name: "tower-next", hash };
+
+    const launch = worker.startNavigation("/");
+    expect(await (await launch.response).text()).toBe(
+      shellHtml("tower-next", hash),
+    );
+    const pageScript = worker.load(nextScript);
+    await nextTurn();
+    expect(await (await worker.heldShell()).text()).toBe(shellHtml("tower"));
+    scriptArrives.resolve();
+
+    expect(await (await pageScript).text()).toBe(`tower-next ${nextScript}`);
+    await launch.background;
+    expect(await (await worker.heldShell()).text()).toBe(
+      shellHtml("tower-next", hash),
+    );
+    expect(await worker.caches.match(scriptPath("tower"))).toBeUndefined();
+    expect(
+      worker.requested.filter((url) => url.endsWith(nextScript)),
+    ).toHaveLength(1);
+  }
+});
+
+test("an update stops waiting for a box that stops answering, and the next update runs", async () => {
+  let tower = { name: "tower" };
+  let scriptAnswers = false;
+  const worker = startWorker((url) =>
+    url.pathname === scriptPath("tower-next") && !scriptAnswers
+      ? new Promise(() => undefined)
+      : workspace({ tower })(url),
+  );
+  await worker.install();
+  tower = { name: "tower-next" };
+
+  const launch = worker.startNavigation("/");
+  await launch.response;
+  await turnsUntil(() =>
+    worker.requested.some((url) => url.endsWith(scriptPath("tower-next"))),
+  );
+  worker.clock.elapse();
+  await launch.background;
+  expect(await (await worker.heldShell()).text()).toBe(shellHtml("tower"));
+
+  scriptAnswers = true;
+  expect(await worker.cacheNewestShell(CACHE_NEWEST_SHELL_MESSAGE)).toEqual([
+    true,
+  ]);
+  expect(await (await worker.heldShell()).text()).toBe(shellHtml("tower-next"));
 });
