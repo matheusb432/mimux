@@ -2,18 +2,27 @@
 //! that is not answering, for each reason the serving box can tell: an isolated server whose
 //! project `work` runs in a private tmux and whose configured host `notebook` answers through a
 //! stand-in `ssh`, with a stand-in `tailscale` that reports `notebook`'s machine online or gone.
+//! `notebook` runs the session `work` of `work`, the profile's project, and the session `notes` of
+//! the project `notes`, which is outside the profile.
 //!
-//! With `notebook` asleep, as Tailscale reports while its `ssh` times out, the status mark says
-//! it has been asleep or off since a time and its details say when it was last reached; the
-//! project's session list keeps `notebook`'s session, dimmed and marked unavailable; opening it
-//! says on the tab within a second that `notebook` is asleep; Connections says the same of the
-//! host. Once `notebook` answers again the tab attaches on its own, also when the server refused it
-//! from a record of `notebook` asleep after `notebook` answered again, and when one attempt
-//! failed while the server otherwise listed `notebook` as answering; in each the app hears the
-//! server hold `notebook` as not answering before it lists it answering again. A refusal whose
-//! outage the app never heard of is left to the unit tests of `terminals_on_hosts_that_answer` in
-//! mimux-browser. With `notebook` up but its Mimux stopped, and with its `ssh` timing out while
-//! Tailscale holds it online, the mark and the tab say so. A session started on `notebook` after
+//! With tabs open on `notebook` and `notebook` asleep, as Tailscale reports while its `ssh` times
+//! out, relaunching the app on its saved `notebook` tab lands on the project's session on this box;
+//! the rail tucks `notebook`'s tabs behind one mark that counts them, with no tab of `notebook`
+//! left failing in the rail, and the project's chips end with `notebook`'s mark; the mark's sheet
+//! says `notebook` is asleep or off and lists its tabs, and its Check again says `notebook` still
+//! does not answer; opening a tab from the sheet shows the away panel instead of a refusal, whose
+//! Check again says the same. The status mark says `notebook` has been asleep or off since a time
+//! and its details say when it was last reached; Connections says the same of the host. Once
+//! `notebook` answers again its tabs return to their places in the rail, the mark leaves, and the
+//! shown tab attaches in place. A shown tab whose host goes to sleep while the user gives it no
+//! input gives way to the project's session on this box. A tab opened from the sheet that the
+//! server refused from a record of `notebook` asleep after `notebook` answered again attaches on
+//! its own, and so does a tab when one attempt failed while the server otherwise listed
+//! `notebook` as answering; in each the app hears the server hold `notebook` as not answering
+//! before it lists it answering again. A refusal whose outage the app never heard of is left to
+//! the unit tests of `terminals_on_hosts_that_answer` in mimux-browser. With `notebook` up but
+//! its Mimux stopped, and with its `ssh` timing out while Tailscale holds it online, the mark and
+//! the tab say so in place, without tucking the tab away. A session started on `notebook` after
 //! the server saw it go, before the app heard, fails with a message saying why. With `notebook`
 //! asleep and then the server itself silent, the mark says the computers stopped answering, naming
 //! what each was last seen doing, instead of blaming the phone's network. Each runs in English and
@@ -34,7 +43,7 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use mimux_benchmarks::custom_report;
 use mimux_browser_benchmarks::{
-    app::{self, ServerProcess},
+    app::{self, ServerProcess, TrackedProjectSeed},
     browser::{self, Engine},
     terminal,
     tmux_project::TmuxProjectFixture,
@@ -49,7 +58,10 @@ use mimux_wire::{
         encode_terminal_server_frame,
     },
 };
-use playwright_rs::{expect, protocol::Page};
+use playwright_rs::{
+    expect, expect_page,
+    protocol::{AriaRole, Locator, Page},
+};
 
 /// The home screen, whose app bar shows the connection status while no tab is open.
 const HOME_PATH: &str = "/";
@@ -57,11 +69,26 @@ const HOME_PATH: &str = "/";
 const SETTINGS_PATH: &str = "/settings";
 const CONNECTIONS_PATH: &str = "/settings/connections";
 const MAIN_TAB_PATH: &str = "/workspaces/projects/wrk/1/terminal";
+/// The URL of `work`'s session on this box, which the app may name by the box.
+const MAIN_TAB_URL: &str = r"/workspaces/projects/wrk/(benchmark-host:)?1/terminal$";
 const NOTEBOOK_TAB_PATH: &str = "/workspaces/projects/wrk/notebook:1/terminal";
+/// `notebook`'s session of the project `notes`, outside the profile, whose rail tab it alone opens.
+const NOTEBOOK_NOTES_PATH: &str = "/workspaces/projects/nts/notebook:1/terminal";
+/// The rail tab of the project `notes`, named by the session it would start on this box.
+const NOTES_RAIL_TAB: &str = "benchmark-host: notes";
+const RAIL: &str = r#"[data-testid="terminal-tabs"] > .ui-tab-rail-scrolling"#;
+const SHELF_MARK: &str = r#"[data-testid="host-shelf-mark"][data-host="notebook"]"#;
+const SHELF_SHEET: &str = r#"[data-testid="host-shelf-sheet"]"#;
+const AWAY_PANEL: &str = r#"[data-testid="terminal-host-away"]"#;
+/// The app's `--spacing-touch-target` at the browser's default root font size.
+const TOUCH_TARGET_PX: f64 = 44.0;
 /// The tab's reason must show this soon after it opens, well inside `ssh`'s 10 s connect timeout.
 const REFUSAL_SHOWN_MAX: Duration = Duration::from_millis(1_500);
 /// Covers a requested listing of the host and the app hearing of it.
 const LISTING_WAIT_MAX: Duration = Duration::from_secs(20);
+/// Covers Check again in the shelf's sheet, which waits for the host for a while before it says the
+/// host still does not answer.
+const SHELF_CHECK_WAIT_MAX: Duration = Duration::from_secs(20);
 /// Covers the app's checks of a box that stopped answering, until it holds every box as silent.
 const SILENCE_NOTICED_MAX: Duration = Duration::from_secs(90);
 const SETTLE: Duration = Duration::from_millis(600);
@@ -75,7 +102,8 @@ const SERVER_TIMER_DIVISOR: &str = "10";
 /// `notebook-node`. While `notebook-away` exists beside it, it fails as `ssh` does when the host
 /// does not answer; while `notebook-stopped` does, as the host's Mimux does when its server is
 /// not running. Once `notebook-relay-fails-once` exists, the next relay fails as `ssh` does when
-/// the host does not answer, and removes it.
+/// the host refuses the connection, which the server tells from a host asleep or off whatever it
+/// last heard of the machine, and removes it.
 const NOTEBOOK_SSH: &str = r#"#!/bin/sh
 directory="$(dirname "$0")"
 if [ "$1" = -G ]; then printf 'hostname notebook-node\n'; exit 0; fi
@@ -89,13 +117,13 @@ if test -f "$directory/notebook-stopped"; then
   exit 5
 fi
 case "$remote" in
-  *"'terminal' 'list' '--json'"*) printf '["work"]' ;;
+  *"'terminal' 'list' '--json'"*) printf '["work","notes"]' ;;
   *"'terminal' 'panes' '--json'"*)
-    printf '[{"session_name":"work","panes":[{"pane_id":"%%1","active":true,"foreground_command":"zsh","title":null}]}]' ;;
+    printf '[{"session_name":"work","panes":[{"pane_id":"%%1","active":true,"foreground_command":"zsh","title":null}]},{"session_name":"notes","panes":[{"pane_id":"%%2","active":true,"foreground_command":"zsh","title":null}]}]' ;;
   *"'terminal' 'activity' 'watch'"*) echo 'mimux: the server is not running' >&2; exit 5 ;;
   *"'terminal' 'relay'"*)
     if rm "$directory/notebook-relay-fails-once" 2>/dev/null; then
-      echo 'ssh: connect to host notebook port 22: Connection timed out' >&2
+      echo 'ssh: connect to host notebook port 22: Connection refused' >&2
       exit 255
     fi
     cat "$directory/notebook-relay-frames"; cat > /dev/null ;;
@@ -143,7 +171,13 @@ struct Words {
     asleep: &'static str,
     last_reached: &'static str,
     details_last_reached: &'static str,
-    unavailable_session: &'static str,
+    /// What the away panel and the shelf's sheet title a sleeping `notebook`.
+    away_title: &'static str,
+    /// The rail's mark for a sleeping `notebook` holding two tabs.
+    shelf_mark: &'static str,
+    /// The project chips' mark for a sleeping `notebook` running one of its sessions.
+    chips_mark: &'static str,
+    still_away: &'static str,
     mimux_stopped: &'static str,
     network_unreachable: &'static str,
     create_session: &'static str,
@@ -158,7 +192,10 @@ const ENGLISH: Words = Words {
     asleep: "notebook has been asleep or off since ",
     last_reached: "Last reached at",
     details_last_reached: "notebook was last reached at",
-    unavailable_session: "notebook: work, unavailable",
+    away_title: "notebook is asleep or off",
+    shelf_mark: "notebook, asleep or off, 2 tabs",
+    chips_mark: "notebook asleep or off, 1 session",
+    still_away: "notebook still isn't answering.",
     mimux_stopped: "notebook is on, but its Mimux isn't answering",
     network_unreachable: "notebook can't be reached over the network",
     create_session: "Create session notebook: work-1",
@@ -173,7 +210,10 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     asleep: "notebook está em suspensão ou desligado desde ",
     last_reached: "Último contato às",
     details_last_reached: "O último contato com notebook foi às",
-    unavailable_session: "notebook: work, indisponível",
+    away_title: "notebook está em suspensão ou desligado",
+    shelf_mark: "notebook, em suspensão ou desligado, 2 abas",
+    chips_mark: "notebook em suspensão ou desligado, 1 sessão",
+    still_away: "notebook ainda não responde.",
     mimux_stopped: "notebook está ligado, mas o Mimux dele não responde",
     network_unreachable: "notebook não pode ser alcançado pela rede",
     create_session: "Criar sessão notebook: work-1",
@@ -192,6 +232,15 @@ async fn run_with_server(artifacts: &Path, words: &Words) -> Result<()> {
         .path()
         .to_path_buf();
     write_notebook(&executables)?;
+    let notes = fixture
+        .project_directory()
+        .parent()
+        .context("the project folder sits in the fixture's home")?
+        .join("notes");
+    fs::create_dir_all(&notes)?;
+    options
+        .projects
+        .push(TrackedProjectSeed::new(&notes, "NTS", "notes", "notes"));
     options.config = Some("hosts = [\"notebook\"]\n".to_owned());
     options.stream_network = true;
     options.arguments = vec![
@@ -234,6 +283,38 @@ fn write_notebook(executables: &Path) -> Result<()> {
         frames.extend(frame);
     }
     fs::write(executables.join("notebook-relay-frames"), frames)?;
+    Ok(())
+}
+
+/// The names of the tabs the rail shows, in its order.
+async fn rail_tab_names(page: &Page) -> Result<Vec<String>> {
+    let tabs = page.locator(format!("{RAIL} > .ui-tab-rail-item"));
+    expect(tabs.first()).to_be_visible().await?;
+    let mut names = Vec::new();
+    for tab in tabs.all().await? {
+        names.push(
+            tab.get_attribute("data-tab-name")
+                .await?
+                .unwrap_or_default(),
+        );
+    }
+    Ok(names)
+}
+
+/// Checks that `control` is at least as tall as the app's touch target.
+async fn expect_touch_target(control: &Locator, what: &str) -> Result<()> {
+    expect(control.clone()).to_be_visible().await?;
+    // Lets an opening sheet finish scaling in, which shrinks its rows until it rests.
+    tokio::time::sleep(SETTLE).await;
+    let height = control
+        .bounding_box()
+        .await?
+        .with_context(|| format!("{what} has no layout"))?
+        .height;
+    ensure!(
+        height >= TOUCH_TARGET_PX,
+        "{what} is {height}px tall, under the {TOUCH_TARGET_PX}px touch target"
+    );
     Ok(())
 }
 
@@ -280,7 +361,6 @@ impl Check<'_> {
         self.wait_for_notebook(|host| matches!(host.listing, Some(Listing::Running(_))))
             .await
             .context("notebook answers before it goes away")?;
-        self.put_notebook(Notebook::Asleep).await?;
         let session = match self.words.browser_locale {
             None => browser::open().await?,
             Some(locale) => browser::open_with(|options| options.locale(locale.to_owned())).await?,
@@ -300,10 +380,270 @@ impl Check<'_> {
         self.once_nothing_answers(page).await
     }
 
-    /// Checks what each screen says of `notebook` asleep, and that its tab returns once it answers.
+    /// Opens `notebook`'s tabs while it answers, then checks where the app lands, what the rail,
+    /// chips, sheet, away panel, and each screen say of `notebook` asleep, and that its tabs
+    /// return to their places once it answers.
     async fn while_asleep(&self, page: &Page) -> Result<()> {
+        // The tab of `notes` stays open for this page's life only, since it is outside the profile.
+        for path in [MAIN_TAB_PATH, NOTEBOOK_TAB_PATH, NOTEBOOK_NOTES_PATH] {
+            page.goto(&self.server.url(path), None).await?;
+            // The tmux status line of `work` here, or what `notebook`'s relay prints.
+            let output = if path == MAIN_TAB_PATH {
+                "[work]"
+            } else {
+                "notebook answers again"
+            };
+            expect(terminal::rows(page))
+                .with_timeout(LISTING_WAIT_MAX)
+                .to_contain_text(output)
+                .await
+                .with_context(|| format!("{path} attaches while notebook answers"))?;
+        }
+        let saved_rail = rail_tab_names(page).await?;
+        ensure!(
+            saved_rail.iter().any(|name| name == NOTES_RAIL_TAB),
+            "the rail holds the tab of notes while notebook answers: {saved_rail:?}"
+        );
+
+        self.relaunch_while_asleep(page, &saved_rail).await?;
+        self.expect_asleep_status(page).await?;
+        self.open_the_shelf(page).await?;
+        self.open_from_the_shelf_until_woken(page, &saved_rail)
+            .await
+    }
+
+    /// Relaunches the app on its saved `notebook` tab with `notebook` asleep, and checks that it
+    /// lands on the project's session here and what the rail shows.
+    async fn relaunch_while_asleep(&self, page: &Page, saved_rail: &[String]) -> Result<()> {
         let words = self.words;
+        page.goto("about:blank", None).await?;
+        self.put_notebook(Notebook::Asleep).await?;
         page.goto(&self.server.url(HOME_PATH), None).await?;
+        expect_page(page)
+            .with_timeout(LISTING_WAIT_MAX)
+            .to_have_url_regex(MAIN_TAB_URL)
+            .await
+            .context("relaunching on notebook's saved tab lands on the tab of work here")?;
+        println!("relaunched onto {}", page.url());
+        let mark = page.locator(SHELF_MARK);
+        expect(mark.clone())
+            .to_have_attribute("aria-label", words.shelf_mark)
+            .await
+            .context("the rail marks notebook with the count of its tabs")?;
+        expect(mark.locator(".host-shelf-mark-count"))
+            .to_have_text("2")
+            .await?;
+        expect(page.locator(format!(".ui-tab-rail-trailing {SHELF_MARK}")))
+            .to_have_count(1)
+            .await
+            .context(
+                "the mark sits at the rail's end beside the gear, outside its scrolling tabs",
+            )?;
+        expect(page.locator(AWAY_PANEL)).to_have_count(0).await?;
+        expect(page.locator(".terminal-connection-error"))
+            .to_have_count(0)
+            .await?;
+        let asleep_rail = rail_tab_names(page).await?;
+        ensure!(
+            asleep_rail
+                == saved_rail
+                    .iter()
+                    .filter(|name| *name != NOTES_RAIL_TAB)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            "the rail tucks away only the tab of notes, whose open session runs on notebook: {asleep_rail:?}"
+        );
+        expect(page.locator(format!(r#"{RAIL} [data-health="failed"]"#)))
+            .to_have_count(0)
+            .await
+            .context("no tab of notebook stays failing in the rail")?;
+        self.screenshot(page, "asleep-rail").await
+    }
+
+    /// Checks the chips' mark and the rail's mark open `notebook`'s sheet, and what the sheet and
+    /// its Check again say.
+    async fn open_the_shelf(&self, page: &Page) -> Result<()> {
+        let words = self.words;
+        let mark = page.locator(SHELF_MARK);
+        page.locator(".ui-tab-rail-drawer-trigger")
+            .click(None)
+            .await?;
+        let chips_mark = page.locator(r#"[data-testid="project-session-host-mark"]"#);
+        expect(chips_mark.clone())
+            .to_have_attribute("aria-label", words.chips_mark)
+            .await
+            .context("the project's chips end with notebook's mark")?;
+        expect(page.locator(r#"[data-tab-name="notebook: work"]"#))
+            .to_have_count(0)
+            .await
+            .context("the chips leave notebook's session to its mark")?;
+        self.screenshot(page, "asleep-chips").await?;
+        chips_mark.click(None).await?;
+        expect(page.locator(SHELF_SHEET))
+            .to_be_visible()
+            .await
+            .context("the chips' mark opens notebook's sheet")?;
+        page.keyboard().press("Escape", None).await?;
+        expect(page.locator(SHELF_SHEET))
+            .not()
+            .to_be_visible()
+            .await?;
+
+        mark.click(None).await?;
+        let sheet = page.locator(SHELF_SHEET);
+        expect(page.get_by_role(AriaRole::Dialog, None))
+            .to_contain_text(words.away_title)
+            .await
+            .context("the sheet says notebook is asleep or off")?;
+        expect(sheet.locator(r#"[data-testid="host-shelf-session"]"#))
+            .to_have_count(2)
+            .await
+            .context("the sheet lists notebook's two tabs")?;
+        expect(sheet.locator(".host-shelf-group-title"))
+            .to_have_count(0)
+            .await
+            .context("a group whose one session reads as its project shows no title above it")?;
+        for (what, control) in [
+            (
+                "a sheet row",
+                sheet.locator(r#"[data-testid="host-shelf-session"]"#),
+            ),
+            (
+                "a sheet row's close button",
+                sheet.locator(r#"[data-testid="host-shelf-close-tab"]"#),
+            ),
+        ] {
+            expect_touch_target(&control.first(), what).await?;
+        }
+        self.screenshot(page, "asleep-shelf-sheet").await?;
+        sheet
+            .locator(r#"[data-testid="host-shelf-check-again"]"#)
+            .click(None)
+            .await?;
+        expect(sheet.locator(".host-shelf-check-status"))
+            .with_timeout(SHELF_CHECK_WAIT_MAX)
+            .to_have_text(words.still_away)
+            .await
+            .context("the sheet's Check again says notebook still does not answer")?;
+        self.screenshot(page, "asleep-shelf-checked").await
+    }
+
+    /// Opens `notebook`'s tab from its open sheet, checks the away panel, then that the tab
+    /// attaches in place and the rail returns to `saved_rail` once `notebook` answers.
+    async fn open_from_the_shelf_until_woken(
+        &self,
+        page: &Page,
+        saved_rail: &[String],
+    ) -> Result<()> {
+        let words = self.words;
+        let sheet = page.locator(SHELF_SHEET);
+        let panel = page.locator(AWAY_PANEL);
+        sheet
+            .locator(r#"[data-testid="host-shelf-session"][data-tab-name="notebook: notes"]"#)
+            .click(None)
+            .await?;
+        expect(panel.locator(".terminal-host-away-title"))
+            .with_timeout(REFUSAL_SHOWN_MAX)
+            .to_have_text(words.away_title)
+            .await
+            .context(
+                "the tab of notes, which left the rail, opens from the sheet into the away panel",
+            )?;
+        expect(panel.locator(".terminal-host-away-session"))
+            .to_have_text("notes")
+            .await
+            .context("the away panel names the session it stands for")?;
+        expect(page.locator(SHELF_MARK))
+            .to_have_attribute("data-active", "true")
+            .await
+            .context("notebook's mark stands for the shown tab the rail tucked away")?;
+        self.screenshot(page, "asleep-away-panel-tucked").await?;
+        page.locator(SHELF_MARK).click(None).await?;
+        let opened = Instant::now();
+        sheet
+            .locator(r#"[data-testid="host-shelf-session"][data-tab-name="notebook: work"]"#)
+            .click(None)
+            .await?;
+        expect(panel.locator(".terminal-host-away-title"))
+            .with_timeout(REFUSAL_SHOWN_MAX)
+            .to_have_text(words.away_title)
+            .await
+            .context("a tab opened from the sheet shows the away panel")?;
+        println!(
+            "the away panel showed {:.0?} after the tab opened",
+            opened.elapsed()
+        );
+        expect_page(page)
+            .to_have_url(&self.server.url(NOTEBOOK_TAB_PATH))
+            .await?;
+        expect(page.locator(".terminal-connection-error"))
+            .to_have_count(0)
+            .await
+            .context("the away panel replaces the refusal")?;
+        for (what, control) in [
+            (
+                "the panel's Check again",
+                panel.locator(r#"[data-testid="terminal-host-away-check"]"#),
+            ),
+            (
+                "the panel's Close tab",
+                panel.locator(r#"[data-testid="terminal-host-away-close"]"#),
+            ),
+        ] {
+            expect_touch_target(&control, what).await?;
+        }
+        self.screenshot(page, "asleep-away-panel").await?;
+        panel
+            .locator(r#"[data-testid="terminal-host-away-check"]"#)
+            .click(None)
+            .await?;
+        expect(panel.locator(".terminal-host-away-check"))
+            .with_timeout(LISTING_WAIT_MAX)
+            .to_have_text(words.still_away)
+            .await
+            .context("the panel's Check again says notebook still does not answer")?;
+        self.screenshot(page, "asleep-away-panel-checked").await?;
+
+        self.put_notebook(Notebook::Answering).await?;
+        expect(panel.clone())
+            .with_timeout(LISTING_WAIT_MAX)
+            .to_have_count(0)
+            .await
+            .context("the tab attaches in place once notebook answers")?;
+        terminal::expect_output_contains(page, "notebook answers again").await?;
+        expect(page.locator(SHELF_MARK))
+            .to_have_count(0)
+            .await
+            .context("notebook's mark leaves once it answers")?;
+        expect_page(page)
+            .to_have_url(&self.server.url(NOTEBOOK_TAB_PATH))
+            .await
+            .context("the shown tab stays as notebook's tabs return")?;
+        let woke_rail = rail_tab_names(page).await?;
+        ensure!(
+            woke_rail == saved_rail,
+            "notebook's tabs return to their places: {woke_rail:?}, saved {saved_rail:?}"
+        );
+        let shown_tab = page.locator(format!(r#"{RAIL} > .ui-tab-rail-item[data-active="true"]"#));
+        expect(shown_tab.locator(".ui-tab-rail-label"))
+            .to_have_text("work")
+            .await
+            .context("a tab on notebook names its session, not notebook, so the name survives truncation")?;
+        expect(shown_tab.locator(r#".host-mark-glyph[data-outline="solid"]"#))
+            .to_have_count(1)
+            .await
+            .context("a tab on notebook marks notebook, solid once it answers")?;
+        self.screenshot(page, "woke-rail").await
+    }
+
+    /// Checks on Home what the status mark and its details say of `notebook` asleep, then returns
+    /// to the tab, all within the page's life, which keeps the tabs it opened outside the
+    /// profile.
+    async fn expect_asleep_status(&self, page: &Page) -> Result<()> {
+        let words = self.words;
+        page.locator(r#"[data-testid="terminal-picker-navigation"]"#)
+            .click(None)
+            .await?;
         let mark = page.locator(r#"[data-testid="connection-status"]"#);
         expect(mark.clone())
             .to_have_attribute("data-state", "host-unavailable")
@@ -322,65 +662,43 @@ impl Check<'_> {
             .context("the status details say when notebook was last reached")?;
         self.screenshot(page, "asleep-status-details").await?;
         page.keyboard().press("Escape", None).await?;
-
-        page.goto(&self.server.url(MAIN_TAB_PATH), None).await?;
-        page.locator(".ui-tab-rail-drawer-trigger")
-            .click(None)
-            .await?;
-        let listed = page.locator(r#"[data-tab-name="notebook: work"]"#);
-        expect(listed.clone())
-            .to_have_attribute("data-unavailable", "true")
+        page.go_back(None).await?;
+        expect_page(page)
+            .to_have_url_regex(MAIN_TAB_URL)
             .await
-            .context("the session list keeps notebook's session as unavailable")?;
-        expect(listed.locator("button"))
-            .to_have_attribute("aria-label", words.unavailable_session)
-            .await?;
-        self.screenshot(page, "asleep-session-list").await?;
-
-        let opened = Instant::now();
-        listed.locator("button").click(None).await?;
-        let reason = page.locator(".terminal-connection-error");
-        expect(reason.clone())
-            .with_timeout(REFUSAL_SHOWN_MAX)
-            .to_contain_text(words.asleep)
-            .await
-            .context("the tab says notebook is asleep")?;
-        println!(
-            "the tab said notebook was asleep {:.0?} after it opened",
-            opened.elapsed()
-        );
-        expect(reason.clone())
-            .not()
-            .to_contain_text(words.last_reached)
-            .await
-            .context("a sleep's start dates the outage without the last contact beside it")?;
-        self.screenshot(page, "asleep-tab").await?;
-
-        self.put_notebook(Notebook::Answering).await?;
-        expect(reason.clone())
-            .with_timeout(LISTING_WAIT_MAX)
-            .to_have_count(0)
-            .await
-            .context("the tab attaches once notebook answers")?;
-        terminal::expect_output_contains(page, "notebook answers again").await?;
-        self.screenshot(page, "tab-returned").await
+            .context("going back from Home returns to the tab of work")?;
+        Ok(())
     }
 
-    /// Checks that a tab the server refuses from a record of `notebook` asleep, though `notebook`
-    /// answers again, attaches on its own: the refusal has the server try `notebook`, and the app
-    /// retries the tab once the server lists it answering.
+    /// Checks that the workspace leaves a shown tab whose host goes to sleep while the user gives
+    /// it no input, and that a tab opened from the sheet, which the server refuses from a record of
+    /// `notebook` asleep though `notebook` answers again, attaches on its own: the refusal has the
+    /// server try `notebook`, and the app retries the tab once the server lists it answering.
     async fn once_refused_from_a_stale_record(&self, page: &Page) -> Result<()> {
+        page.goto(&self.server.url(NOTEBOOK_TAB_PATH), None).await?;
+        terminal::expect_output_contains(page, "notebook answers again").await?;
         self.put_notebook(Notebook::Asleep).await?;
+        expect_page(page)
+            .with_timeout(LISTING_WAIT_MAX)
+            .to_have_url_regex(MAIN_TAB_URL)
+            .await
+            .context("the workspace leaves a tab whose host went to sleep while left alone")?;
         // Tailscale still holds the machine as gone, so the server keeps its record without
         // trying `ssh`, which answers again.
         fs::remove_file(self.executables.join("notebook-away"))?;
+        page.locator(SHELF_MARK).click(None).await?;
         let opened = Instant::now();
-        page.reload(None).await?;
+        page.locator(format!(
+            r#"{SHELF_SHEET} [data-testid="host-shelf-session"][data-tab-name="notebook: work"]"#
+        ))
+        .click(None)
+        .await?;
         terminal::expect_output_contains(page, "notebook answers again").await?;
         expect(page.locator(".terminal-connection-error"))
             .to_have_count(0)
             .await
             .context("the tab refused from a stale record attaches without a retry")?;
+        expect(page.locator(AWAY_PANEL)).to_have_count(0).await?;
         println!(
             "a tab refused from a stale record attached on its own {:.1?} after it opened",
             opened.elapsed()
@@ -444,6 +762,21 @@ impl Check<'_> {
             ))
             .await
             .context("the tab says notebook cannot be reached over the network")?;
+        expect(page.locator(AWAY_PANEL))
+            .to_have_count(0)
+            .await
+            .context("network trouble keeps the tab's refusal in place")?;
+        expect(page.locator(SHELF_MARK)).to_have_count(0).await?;
+        expect(page.locator(".terminal-connection-recovery"))
+            .to_have_attribute("data-tone", "warning")
+            .await
+            .context("network trouble shows its refusal as a warning, not a failure")?;
+        expect(page.locator(format!(
+            r#"{RAIL} .terminal-tab-failure[data-tone="warning"]"#
+        )))
+        .to_have_count(1)
+        .await
+        .context("the tab on notebook warns in the rail")?;
         self.screenshot(page, "network-tab").await?;
         self.expect_mark(page, words.network_unreachable, "network-status-mark")
             .await?;
