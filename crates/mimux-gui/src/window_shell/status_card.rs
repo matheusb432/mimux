@@ -2,9 +2,13 @@
 //! Enter performs it instead of reaching the terminal.
 
 use jiff::{Timestamp, Zoned};
-use mimux_models::{RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause};
+use mimux_application::ghostty::ports::NativeTabProject;
+use mimux_models::{
+    HostSession, ProjectId, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
+    terminal_catalog::TerminalCatalog,
+};
 
-use super::{TabStop, WindowShell, tabs::NativeTabId};
+use super::{TabStop, WindowShell, host_shelf::away_hosts, tabs::NativeTabId};
 use crate::tab_terminal::AttachmentState;
 
 /// Whether the desktop shows its clock with 24 or 12 hours.
@@ -158,6 +162,50 @@ fn moment(time: RemoteHostTime, now: &Zoned, clock: DesktopClock) -> Option<Stri
     })
 }
 
+/// What the card of a tab on an away host offers beside Retry: the tab's project on this machine,
+/// where its owner can go on working.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectHereOffer {
+    project: ProjectId,
+    project_name: String,
+    /// The project's session on this machine.
+    session: HostSession,
+    /// This machine runs that session, so the offer opens it rather than starting it.
+    runs: bool,
+}
+
+impl ProjectHereOffer {
+    /// The offer for a tab of `project` whose host is away, by the sessions `catalog` lists for the
+    /// project on this machine: the running one, else the first, which the offer starts; none
+    /// when the catalog lists none.
+    #[must_use]
+    pub fn new(project: &NativeTabProject, catalog: &TerminalCatalog) -> Option<Self> {
+        let mut here = catalog.sessions.iter().filter(|entry| {
+            entry.project == project.id && entry.session.host().is_none() && !entry.host_offer
+        });
+        let first = here.next()?;
+        let entry = if first.live {
+            first
+        } else {
+            here.find(|entry| entry.live).unwrap_or(first)
+        };
+        Some(Self {
+            project: project.id.clone(),
+            project_name: entry.project_name.to_string(),
+            session: entry.session.clone(),
+            runs: entry.live,
+        })
+    }
+
+    /// What the offer's button says on `machine`, this machine's name, such as "Open cove on
+    /// gus", or "Start cove on gus" when the project's session does not run there.
+    #[must_use]
+    pub fn label(&self, machine: &str) -> String {
+        let verb = if self.runs { "Open" } else { "Start" };
+        format!("{verb} {} on {machine}", self.project_name)
+    }
+}
+
 /// What a tab's status card offers; its button and Enter perform it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatusCardAction {
@@ -278,6 +326,40 @@ impl WindowShell {
         }
         let id = self.tabs.shown_in_row()?;
         self.status_card_action(id).map(|action| (id, action))
+    }
+
+    /// What the card of tab `id` offers beside Retry while the tab's host is away: its project on
+    /// this machine.
+    #[must_use]
+    pub fn project_here_offer(&self, id: NativeTabId) -> Option<ProjectHereOffer> {
+        let tab = self.tabs.session(id)?;
+        let host = tab.session().host()?;
+        let catalog = self.catalog.as_ref()?;
+        away_hosts(Some(catalog))
+            .iter()
+            .find(|unavailable| unavailable.host() == host)?;
+        ProjectHereOffer::new(&self.current_project(tab)?, catalog)
+    }
+
+    /// Shows the project of tab `id`, whose host is away, on this machine: the window's tab of
+    /// the project's session here, else that session, attached or started, in a new tab.
+    pub fn open_project_here(&mut self, id: NativeTabId) {
+        let Some(offer) = self.project_here_offer(id) else {
+            return;
+        };
+        let open = self
+            .tabs
+            .sessions()
+            .iter()
+            .find(|tab| *tab.session() == offer.session)
+            .map(super::tabs::SessionTab::id);
+        match open {
+            Some(tab) => self.select(tab),
+            None if self.capabilities.keeps_own_sessions() => {
+                self.open_project_session(offer.project, None);
+            }
+            None => self.open_session(offer.session),
+        }
     }
 
     /// What the status card of tab `id` offers, whether or not it shows.

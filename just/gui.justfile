@@ -129,7 +129,7 @@ branches-preview output='.artifacts/branches-sidebar' *args:
     just gui _contact-sheets "$output" "$started"
     exit "$status"
 
-# Open the tab menu on invented tabs in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, and write the window with its menu into `output`, one picture per scene, with contact sheets of them: a live tab, a stopped tab, a tab with agents, Kill asking to confirm on the live and the agents tab, a tab on an offline host, that tab's card saying its host is asleep or off and since when, and saying its host went to sleep when and why, the quake's, and a quake too short for its menu; then the quake's session list, and the list asking to confirm a kill. Arguments after `output`, such as `--glass-light bold`, reach each scene.
+# Open the tab menu on invented tabs in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, and write the window with its menu into `output`, one picture per scene, with contact sheets of them: a live tab, a stopped tab, a tab with agents, Kill asking to confirm on the live and the agents tab, a tab on an offline host, that tab's card saying its host is asleep or off and since when, and saying its host went to sleep when and why, the tab row with an away host's chip in place of its tabs, the palette that chip opens, one of those tabs with its card, the row once the host answers again, the quake's list with the away host's one row, the quake's, and a quake too short for its menu; then the quake's session list, and the list asking to confirm a kill. Arguments after `output`, such as `--glass-light bold`, reach each scene.
 [linux]
 [script('bash')]
 tab-menu output='.artifacts/tab-menu' *args:
@@ -138,7 +138,7 @@ tab-menu output='.artifacts/tab-menu' *args:
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     scenes='status=0
-    for scene in live stopped agent kill agent-kill offline host-unavailable host-went-to-sleep quake quake-short quake-list quake-list-kill; do
+    for scene in live stopped agent kill agent-kill offline host-unavailable host-went-to-sleep host-away host-away-tabs host-away-card host-woken host-away-quake-list quake quake-short quake-list quake-list-kill; do
       "$1" dev-tab-menu --scene "$scene" --output "$2/$scene.png" "${@:3}" || status=1
       echo "$2/$scene.png"
     done

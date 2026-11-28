@@ -15,6 +15,7 @@ use mimux_gui::{
         },
         catalog_editor::CatalogEditorView,
         host_monogram::HostMonograms,
+        host_shelf::HostShelf,
         lost_server::LostServerView,
         palette::PaletteView,
         profile_selector::ProfileSelectorRow,
@@ -50,10 +51,14 @@ pub(crate) struct SurfaceView {
     pub(crate) stop: Option<TabStop>,
     /// Absent once the terminal stopped or the window is closing.
     pub(crate) attachment: Option<watch::Receiver<AttachmentState>>,
+    /// What the card of a tab whose host is away offers beside Retry, as its button says it.
+    pub(crate) project_here: Option<String>,
 }
 
 pub(crate) struct WindowView {
     pub(crate) tabs: Vec<TabRowEntry>,
+    /// The away hosts whose tabs the row tucks away, which `tabs` leaves out.
+    pub(crate) host_shelves: Vec<HostShelf>,
     pub(crate) surfaces: Vec<SurfaceView>,
     pub(crate) page: Page,
     /// The shown tab's terminal shows its session's scratch companion, which the content area
@@ -154,6 +159,7 @@ impl WindowView {
     pub(crate) fn new(shell: &WindowShell, sources: ViewSources<'_>) -> Self {
         let status = shell.status();
         let tabs = shell.tab_row();
+        let machine = glib::host_name();
         let surfaces: Vec<_> = shell
             .surface_ids()
             .into_iter()
@@ -161,6 +167,9 @@ impl WindowView {
                 id,
                 stop: shell.stop(id).cloned(),
                 attachment: shell.terminal(id).map(TabTerminal::attachment),
+                project_here: shell
+                    .project_here_offer(id)
+                    .map(|offer| offer.label(&machine)),
             })
             .collect();
         let page = match shell.tabs().shown_in_row() {
@@ -191,6 +200,7 @@ impl WindowView {
             .or_else(|| connection_problem(status));
         Self {
             tabs,
+            host_shelves: shell.host_shelves(),
             surfaces,
             page,
             scratch_frame,

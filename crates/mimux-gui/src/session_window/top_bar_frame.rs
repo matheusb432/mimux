@@ -118,6 +118,8 @@ impl TopBarFrame {
     pub(super) fn show(&self, view: &WindowView, frame: &TopBarView) {
         self.header.show(view);
         self.tab_row.show(&view.tabs, &view.host_monograms);
+        self.tab_row
+            .show_shelves(&view.host_shelves, &view.host_monograms);
         self.tab_row.show_upload(view.upload_status.as_ref());
         let move_failure = frame.tab_move_failure.as_ref();
         self.tab_row

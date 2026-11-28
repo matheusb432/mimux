@@ -1,6 +1,6 @@
 //! The Mimux-owned tab row: one tab per session tab, a project-colored underline running beneath
-//! each run of one project's neighboring tabs, an optional notice, then an upload's status; the
-//! quake ends it with its new-tab button.
+//! each run of one project's neighboring tabs, one chip per away host whose tabs the row tucks
+//! away, an optional notice, then an upload's status; the quake ends it with its new-tab button.
 //!
 //! Tabs share the row's whole width equally down to their minimum, the room of the session mark
 //! and the shown tab's close button, then scroll instead of widening the window; other tabs show
@@ -33,6 +33,7 @@ use gtk4::{gdk, glib, prelude::*};
 use mimux_application::ghostty::move_desktop_tabs::MoveDesktopTabs;
 use mimux_gui::window_shell::{
     host_monogram::{HostMonogram, HostMonograms},
+    host_shelf::HostShelf,
     row::{HostBadge, TabRowEntry, TabRowKey},
     tabs::NativeTabId,
     uploads::UploadStatusView,
@@ -60,6 +61,8 @@ use crate::{
 pub(crate) type TabMoveHandler = Rc<dyn Fn(MoveDesktopTabs)>;
 
 const NOTICE_WIDTH_CHARS_MAX: i32 = 28;
+const HOST_SHELF_SPACING_PX: i32 = 2;
+const HOST_SHELF_COUNT_SPACING_PX: i32 = 5;
 /// The style class of the scrolled strip holding the tabs.
 pub(crate) const STRIP_CSS_CLASS: &str = "tab-strip";
 /// The PWA's tabs draw their project icon this size.
@@ -83,6 +86,9 @@ const SCRATCH_TOOLTIP: &str = "Shows the session\u{2019}s scratch; Alt+W switche
 pub(crate) struct TabRow {
     row: gtk4::Box,
     strip: TabStrip,
+    /// One chip per away host, after the tabs.
+    shelves: gtk4::Box,
+    shelves_shown: RefCell<(Vec<HostShelf>, HostMonograms)>,
     notice: gtk4::Label,
     upload: UploadStatus,
     menu: Rc<TabMenu>,
@@ -116,13 +122,24 @@ impl TabRow {
             .orientation(gtk4::Orientation::Horizontal)
             .css_classes(["tab-row"])
             .build();
+        let shelves = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(HOST_SHELF_SPACING_PX)
+            .valign(gtk4::Align::Center)
+            .margin_bottom(UNDERLINE_ROOM_PX)
+            .css_classes(["host-shelves"])
+            .visible(false)
+            .build();
         row.append(&scroller);
+        row.append(&shelves);
         row.append(&notice);
         row.append(upload.widget());
         let menu = TabMenu::new(layer, menu_side, hooks);
         Self {
             row,
             strip,
+            shelves,
+            shelves_shown: RefCell::default(),
             notice,
             upload,
             menu,
@@ -177,6 +194,27 @@ impl TabRow {
         }
     }
 
+    /// Ends the tabs with one chip per away host of `shelves`: the host's monogram in the dashed
+    /// outline of a host that does not answer and the count of its tabs the row tucks away. A
+    /// click lists them.
+    pub(crate) fn show_shelves(&self, shelves: &[HostShelf], monograms: &HostMonograms) {
+        {
+            let shown = self.shelves_shown.borrow();
+            if shown.0 == shelves && shown.1 == *monograms {
+                return;
+            }
+        }
+        while let Some(chip) = self.shelves.first_child() {
+            self.shelves.remove(&chip);
+        }
+        for shelf in shelves {
+            self.shelves.append(&host_shelf_chip(shelf, monograms));
+        }
+        self.shelves.set_visible(!shelves.is_empty());
+        self.shelves_shown
+            .replace((shelves.to_vec(), monograms.clone()));
+    }
+
     /// Shows `entries` in order, reusing the tabs of ids already shown, and keeps a newly
     /// selected tab in view. A tab that is no longer shown gives up its clicks, keyboard, and
     /// selected look at once and shrinks out of the row.
@@ -206,6 +244,39 @@ impl TabRow {
             self.strip.keep_in_view(entry.key.clone());
         }
     }
+}
+
+fn host_shelf_chip(shelf: &HostShelf, monograms: &HostMonograms) -> gtk4::Button {
+    let marker = HostMarker::monogram();
+    marker.show(
+        MarkedMachine::Remote {
+            host: shelf.host().as_ref(),
+            offline: true,
+        },
+        monograms,
+    );
+    // The chip's own tooltip says more than where a session runs.
+    marker.widget().set_tooltip_text(None);
+    let count = gtk4::Label::builder()
+        .label(shelf.tabs.len().to_string())
+        .css_classes(["host-shelf-count"])
+        .build();
+    let content = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(HOST_SHELF_COUNT_SPACING_PX)
+        .build();
+    content.append(marker.widget());
+    content.append(&count);
+    let label = shelf.label();
+    let chip = gtk4::Button::builder()
+        .child(&content)
+        .tooltip_text(format!("{label}\nClick to list them"))
+        .action_name(TabAction::ShowHostTabs.detailed())
+        .action_target(&shelf.host().to_string().to_variant())
+        .css_classes(["flat", "host-shelf"])
+        .build();
+    chip.update_property(&[gtk4::accessible::Property::Label(&label)]);
+    chip
 }
 
 struct Tab {

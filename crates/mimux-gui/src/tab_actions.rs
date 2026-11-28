@@ -2,7 +2,8 @@
 //! keybindings activate; Ghostty's keybindings bind the keys, so no action has fixed shortcuts
 //! besides Enter on a status card.
 //!
-//! Actions that name a tab take its wire id as a `u64` target.
+//! Actions that name a tab take its wire id as a `u64` target, and the one that names a host its
+//! name as a string.
 
 use gtk4::glib;
 use mimux_gui::window_shell::status_card::StatusCardAction;
@@ -25,10 +26,14 @@ pub(crate) enum TabAction {
     Reopen,
     /// Reattaches a disconnected tab's terminal without waiting for its backoff.
     Retry,
+    /// Shows the project of a tab whose host is away on this machine.
+    OpenProjectHere,
+    /// Lists the tabs tucked away for an away host, which the action's string target names.
+    ShowHostTabs,
 }
 
 impl TabAction {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::New,
         Self::TogglePalette,
         Self::EditProjects,
@@ -38,6 +43,8 @@ impl TabAction {
         Self::Close,
         Self::Reopen,
         Self::Retry,
+        Self::OpenProjectHere,
+        Self::ShowHostTabs,
     ];
 
     /// The name widgets activate, in the window's `win` group.
@@ -52,6 +59,8 @@ impl TabAction {
             Self::Close => "win.close-tab",
             Self::Reopen => "win.reopen-tab",
             Self::Retry => "win.retry-tab",
+            Self::OpenProjectHere => "win.open-project-here",
+            Self::ShowHostTabs => "win.show-host-tabs",
         }
     }
 
@@ -62,9 +71,10 @@ impl TabAction {
 
     pub(crate) fn parameter_type(self) -> Option<&'static glib::VariantTy> {
         match self {
-            Self::Select | Self::Close | Self::Reopen | Self::Retry => {
+            Self::Select | Self::Close | Self::Reopen | Self::Retry | Self::OpenProjectHere => {
                 Some(glib::VariantTy::UINT64)
             }
+            Self::ShowHostTabs => Some(glib::VariantTy::STRING),
             Self::New
             | Self::TogglePalette
             | Self::EditProjects

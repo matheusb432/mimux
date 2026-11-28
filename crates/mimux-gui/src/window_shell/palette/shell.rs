@@ -60,9 +60,17 @@ impl WindowShell {
     }
 
     pub(in crate::window_shell) fn show_palette(&mut self, opening: PaletteOpening) {
+        if opening.page != PalettePage::Hosts {
+            self.palette_host_requested = None;
+        }
         if !self.palette_shown {
             self.palette_requested = Some(opening);
             self.send(ShellEvent::NewTab);
+        } else if let Some(host) = self.palette_host_requested.take() {
+            self.with_lifted(
+                |shell| &mut shell.palette,
+                |palette, shell| palette.show_host(&host, &shell.palette_context()),
+            );
         } else if opening.page == PalettePage::Sessions {
             self.with_lifted(
                 |shell| &mut shell.palette,
@@ -72,6 +80,28 @@ impl WindowShell {
             let effect = self.palette.show_page(opening.page);
             self.apply_palette_effect(effect);
         }
+    }
+
+    /// Opens the palette on what was asked of it, or its Sessions page, now that the picker is
+    /// selected; a Hosts page asked for a host opens on that host's tabs.
+    pub(in crate::window_shell) fn open_requested_palette(&mut self) {
+        let opening = self.palette_requested.take().unwrap_or_default();
+        let host = self
+            .palette_host_requested
+            .take()
+            .filter(|_| opening.page == PalettePage::Hosts);
+        let effect = self.with_lifted(
+            |shell| &mut shell.palette,
+            |palette, shell| {
+                let context = shell.palette_context();
+                let effect = palette.open(opening, &context);
+                if let Some(host) = host {
+                    palette.show_host(&host, &context);
+                }
+                effect
+            },
+        );
+        self.apply_palette_effect(effect);
     }
 
     /// Whether the palette shows: while the picker is selected, except beneath the catalog editor

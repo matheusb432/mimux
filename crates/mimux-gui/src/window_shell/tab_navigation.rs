@@ -1,5 +1,6 @@
 //! Ghostty's tab keys over the tab row: stepping to the adjacent tab, going to a position, and
-//! closing this tab, the others, or those to its right.
+//! closing this tab, the others, or those to its right. They count the tabs the row shows, so
+//! tabs [tucked away](super::host_shelf) keep out of their way.
 
 use mimux_models::ghostty::config::keybind::CloseTabMode;
 
@@ -21,7 +22,7 @@ impl WindowShell {
 
     fn select_adjacent_tab(&mut self, step: TabStep, ends: RowEnds) -> bool {
         let current = self.tabs.selected_in_row();
-        match adjacent_tab(&self.tabs.row(), current, step, ends) {
+        match adjacent_tab(&self.strip_row(), current, step, ends) {
             Some(id) if Some(id) != current => {
                 self.select(id);
                 true
@@ -33,7 +34,7 @@ impl WindowShell {
     /// Ghostty's `goto_tab`: a one-based position, where positions past the last select the last;
     /// returns whether the selected tab changed.
     pub fn goto_tab(&mut self, position: usize) -> bool {
-        match tab_at(&self.tabs.row(), position) {
+        match tab_at(&self.strip_row(), position) {
             Some(id) if self.tabs.selected_in_row() != Some(id) => {
                 self.select(id);
                 true
@@ -46,7 +47,7 @@ impl WindowShell {
     /// closing this tab while the palette shows dismisses the palette. Returns whether a tab
     /// closed or the palette went away.
     pub fn close_tabs(&mut self, mode: CloseTabMode) -> bool {
-        let row = self.tabs.row();
+        let row = self.strip_row();
         let closing: Vec<_> = match (mode, self.tabs.selection()) {
             (CloseTabMode::This, Selection::Session(tab)) => vec![tab.id()],
             (CloseTabMode::This, Selection::LocalShell(id) | Selection::Settings(id)) => vec![id],

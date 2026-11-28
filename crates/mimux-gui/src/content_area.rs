@@ -134,6 +134,8 @@ impl ContentArea {
             if let Some(stop) = &surface.stop {
                 tab.stop(stop);
             }
+            tab.status
+                .offer_project_here(surface.project_here.as_deref());
         }
         for (id, tab) in tabs.iter() {
             tab.status.set_shown(view.page == Page::Terminal(*id));

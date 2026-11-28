@@ -25,7 +25,7 @@ use mimux_models::{
 };
 
 use self::{
-    host_rows::{host_rows, hosts_row},
+    host_rows::{away_tab_rows, host_rows, hosts_row},
     profile_pages::{ProjectsPage, new_profile_row, new_project_row, profile_rows},
     requests::{Pending, PendingKind},
     session_rows::{appearance_row, session_rows, settings_row, upload_row},
@@ -257,6 +257,19 @@ impl Palette {
         effect
     }
 
+    /// Shows the Hosts page filtered to `host`, with the first of its tucked tabs selected, as
+    /// the host's chip at the tab row's end asks.
+    pub(super) fn show_host(&mut self, host: &RemoteHost, context: &PaletteContext<'_>) {
+        self.show_page(PalettePage::Hosts);
+        self.filter = host.to_string();
+        let rows = self.rows(context).rows;
+        self.selected = rows
+            .iter()
+            .find(|row| row.tab.is_some())
+            .or(rows.first())
+            .map(|row| row.key.clone());
+    }
+
     /// Shows the Sessions page listing `scope` while the palette shows.
     pub(super) fn show_sessions(&mut self, scope: SessionsScope, context: &PaletteContext<'_>) {
         self.sessions_scope = scope;
@@ -438,13 +451,15 @@ impl Palette {
             ),
             Page::Hosts => PageRows {
                 rows: context.catalog.map_or_default(|catalog| {
-                    host_rows(
+                    let mut rows = host_rows(
                         catalog,
                         context.remote_agents,
                         &self.filter,
                         true,
                         &self.diagnostics_expanded,
-                    )
+                    );
+                    rows.extend(away_tab_rows(catalog, context, &self.filter));
+                    rows
                 }),
                 closest: Some(0),
             },

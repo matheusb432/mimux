@@ -202,7 +202,7 @@ impl QuakeOverlay {
             .shown
             .borrow()
             .as_ref()
-            .is_none_or(|shown| shown.rows != list.rows);
+            .is_none_or(|shown| shown.rows != list.rows || shown.away_hosts != list.away_hosts);
         if rebuild {
             self.rebuild_rows(list);
         }
@@ -220,7 +220,7 @@ impl QuakeOverlay {
                 section = Some(&row.section);
                 rebuild.append(
                     &gtk4::Label::builder()
-                        .label(self.section_title(&row.section))
+                        .label(row.section.title(&self.local_host, &list.away_hosts))
                         .xalign(0.0)
                         .css_classes(["quake-group"])
                         .build(),
@@ -229,22 +229,6 @@ impl QuakeOverlay {
             rebuild.append_row(self.row(index, row, &columns));
         }
         rebuild.finish(list.rows.len());
-    }
-
-    fn section_title(&self, section: &QuakeSection) -> String {
-        match section {
-            QuakeSection::ProjectShells => "Projects".to_owned(),
-            QuakeSection::Sessions(Machine::Local) => self.local_host.clone(),
-            QuakeSection::Sessions(Machine::Remote { host, offline }) => {
-                if *offline {
-                    format!("{host}, not answering")
-                } else {
-                    host.to_string()
-                }
-            }
-            QuakeSection::Running => "Not in the quake".to_owned(),
-            QuakeSection::New => "New".to_owned(),
-        }
     }
 
     fn row(self: &Rc<Self>, index: usize, row: &QuakeRow, columns: &RowColumns) -> gtk4::Box {
@@ -395,6 +379,7 @@ fn row_marker(row: &QuakeRow) -> gtk4::Widget {
         }
         QuakeRowIcon::Session => "utilities-terminal-symbolic",
         QuakeRowIcon::Running => "insert-link-symbolic",
+        QuakeRowIcon::AwayHost => "weather-clear-night-symbolic",
         QuakeRowIcon::New => "list-add-symbolic",
         QuakeRowIcon::Picker => "system-search-symbolic",
     };

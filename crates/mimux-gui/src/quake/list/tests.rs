@@ -173,6 +173,7 @@ fn context<'a>(
             .collect(),
         catalog: Some(catalog),
         sessions_outside_projects: scratch,
+        shelves: Vec::new(),
     }
 }
 
@@ -749,4 +750,75 @@ fn an_empty_quake_pins_its_list_open() {
     fixture.command(QuakeListCommand::Close);
     fixture.command(QuakeListCommand::Toggle);
     assert!(fixture.view().is_some());
+}
+
+#[test]
+fn an_away_hosts_tucked_tabs_take_one_row_that_lists_them() {
+    let fixture = Fixture::new();
+    let mut context = context(
+        &fixture.catalog,
+        &fixture.sessions[..2],
+        0,
+        &fixture.scratch,
+        false,
+        &fixture.opened_in,
+    );
+    context.shelves = vec![AwayHostTabs {
+        host: host("rig"),
+        tab_count: 2,
+    }];
+    let mut list = QuakeList::default();
+    list.command(QuakeListCommand::Toggle, &context);
+
+    let view = list.view(&context).unwrap();
+    let row = view
+        .rows
+        .iter()
+        .position(|row| row.key == QuakeRowKey::AwayHost(host("rig")))
+        .unwrap();
+    assert_eq!(row, 3, "after the quake's sessions");
+    assert_eq!(view.rows[row].title, "2 tabs put away");
+    assert_eq!(
+        view.rows[row].section,
+        QuakeSection::Sessions(Machine::Remote {
+            host: host("rig"),
+            offline: true
+        })
+    );
+    assert_eq!(view.rows[row].shortcut, None);
+
+    list.command(QuakeListCommand::Select(row), &context);
+    assert_eq!(
+        list.command(QuakeListCommand::Activate, &context),
+        Some(QuakeListEffect::ShowHostTabs(host("rig")))
+    );
+}
+
+#[test]
+fn a_hosts_header_says_asleep_or_off_only_while_the_host_is_away() {
+    let section = |offline| {
+        QuakeSection::Sessions(Machine::Remote {
+            host: host("rig"),
+            offline,
+        })
+    };
+    let away = [host("rig")];
+    assert_eq!(section(true).title("desk", &away), "rig, asleep or off");
+    assert_eq!(section(true).title("desk", &[]), "rig, not answering");
+    assert_eq!(section(false).title("desk", &[]), "rig");
+    assert_eq!(
+        QuakeSection::Sessions(Machine::Local).title("desk", &away),
+        "desk"
+    );
+
+    // The view names the hosts its catalog holds as asleep or off, and no other silent host.
+    let mut fixture = Fixture::new();
+    fixture.command(QuakeListCommand::Toggle);
+    assert_eq!(fixture.view().unwrap().away_hosts, []);
+    for state in &mut fixture.catalog.remote_hosts {
+        if let RemoteHostListing::Unreachable { cause, .. } = &mut state.listing {
+            *cause = mimux_models::RemoteHostUnavailableCause::AsleepOrOff;
+        }
+    }
+    assert_eq!(fixture.view().unwrap().away_hosts, [host("rig")]);
 }

@@ -437,6 +437,16 @@ pub(crate) enum DevTabMenuScene {
     /// The same tab shown, with the card that says its host announced it went to sleep, when, and
     /// why, in place of a menu.
     HostWentToSleep,
+    /// The tab row while a host is asleep or off: its chip in place of its tabs.
+    HostAway,
+    /// The palette that chip opens, listing the host's tucked tabs.
+    HostAwayTabs,
+    /// One of those tabs shown on purpose, with the card that offers its project on this machine.
+    HostAwayCard,
+    /// The quake's session list with one row for the away host's tabs.
+    HostAwayQuakeList,
+    /// The tab row once that host answers again, its tabs back in their places.
+    HostWoken,
     /// A stopped scratch session's tab in the quake, which offers Reopen, Close, and Kill.
     Quake,
     /// The agents tab's menu after one click on Kill, asking to confirm.

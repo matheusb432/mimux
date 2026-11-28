@@ -17,11 +17,13 @@ use mimux_models::{
     HostSession, ProjectColor, ProjectIcon, ProjectId, RemoteHost, agents::SessionMark,
 };
 
-pub use self::context::{QuakeContext, QuakeTab};
+pub use self::context::{AwayHostTabs, QuakeContext, QuakeTab};
 use super::project_hosts::{ProjectHosts, cycle_host};
 use crate::{
     pane_folder::ShownTerminal,
-    window_shell::{ScratchFolder, WindowShell, palette::FooterHint, tabs::NativeTabId},
+    window_shell::{
+        ScratchFolder, WindowShell, host_shelf::away_hosts, palette::FooterHint, tabs::NativeTabId,
+    },
 };
 
 /// The machine a session runs on.
@@ -56,6 +58,8 @@ pub enum QuakeRowIcon {
     /// A session the catalog places in no project.
     Session,
     Running,
+    /// The tabs of a host that is asleep or off.
+    AwayHost,
     New,
     Picker,
 }
@@ -66,6 +70,8 @@ pub enum QuakeRowKey {
     /// A new shell in this project.
     ProjectShell(ProjectId),
     Session(HostSession),
+    /// The tucked tabs of this away host.
+    AwayHost(RemoteHost),
     New(Option<RemoteHost>),
     Picker,
 }
@@ -85,6 +91,8 @@ enum QuakeRowAction {
         host: Option<RemoteHost>,
     },
     OpenPicker,
+    /// Lists the tucked tabs of this away host in the session palette.
+    ShowHostTabs(RemoteHost),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -120,6 +128,34 @@ pub struct QuakeListView {
     /// Asks to confirm killing the selected session.
     pub notice: Option<String>,
     pub footer: Vec<FooterHint>,
+    /// The hosts that are asleep or off, whose section headers say so.
+    pub away_hosts: Vec<RemoteHost>,
+}
+
+impl QuakeSection {
+    /// The section's header on `local_host`, this machine's name: a host that does not answer is
+    /// named with why, asleep or off when it is one of `away_hosts`.
+    #[must_use]
+    pub fn title(&self, local_host: &str, away_hosts: &[RemoteHost]) -> String {
+        match self {
+            Self::ProjectShells => "Projects".to_owned(),
+            Self::Sessions(Machine::Local) => local_host.to_owned(),
+            Self::Sessions(Machine::Remote {
+                host,
+                offline: false,
+            }) => host.to_string(),
+            Self::Sessions(Machine::Remote {
+                host,
+                offline: true,
+            }) if away_hosts.contains(host) => format!("{host}, asleep or off"),
+            Self::Sessions(Machine::Remote {
+                host,
+                offline: true,
+            }) => format!("{host}, not answering"),
+            Self::Running => "Not in the quake".to_owned(),
+            Self::New => "New".to_owned(),
+        }
+    }
 }
 
 impl QuakeListView {
@@ -184,6 +220,8 @@ pub enum QuakeListEffect {
         host: Option<RemoteHost>,
     },
     OpenPicker,
+    /// Opens the session palette's Hosts page on this away host, which lists its tucked tabs.
+    ShowHostTabs(RemoteHost),
     /// Ends a session on its machine.
     Kill(HostSession),
     /// The list opened, so the sessions it offers should be read again.
@@ -211,6 +249,7 @@ impl QuakeListEffect {
                 shell.open_project_session(project, host);
             }
             Self::OpenPicker => shell.request_picker(),
+            Self::ShowHostTabs(host) => shell.show_host_tabs(host),
             Self::Kill(session) => shell.kill_session(session),
             Self::RefreshSessions => shell.refresh_sessions(),
         }
@@ -261,6 +300,10 @@ impl QuakeList {
             let rows = self.rows(context);
             let selected = self.selected_index(&rows, context);
             QuakeListView {
+                away_hosts: away_hosts(context.catalog)
+                    .iter()
+                    .map(|unavailable| unavailable.host().clone())
+                    .collect(),
                 footer: rows::footer(
                     selected.and_then(|index| rows.get(index)),
                     pinned,
@@ -386,7 +429,10 @@ impl QuakeList {
             .and_then(|index| rows.get(index))?;
         match &row.key {
             QuakeRowKey::Session(session) => Some(session.clone()),
-            QuakeRowKey::ProjectShell(_) | QuakeRowKey::New(_) | QuakeRowKey::Picker => None,
+            QuakeRowKey::ProjectShell(_)
+            | QuakeRowKey::AwayHost(_)
+            | QuakeRowKey::New(_)
+            | QuakeRowKey::Picker => None,
         }
     }
 
@@ -422,7 +468,7 @@ impl QuakeList {
                     host: next.cloned(),
                 });
             }
-            QuakeRowKey::New(_) | QuakeRowKey::Picker => return,
+            QuakeRowKey::AwayHost(_) | QuakeRowKey::New(_) | QuakeRowKey::Picker => return,
         }
         self.selected = Some(row.key.clone());
     }
@@ -511,6 +557,7 @@ impl QuakeList {
                 }
             }
             QuakeRowAction::OpenPicker => QuakeListEffect::OpenPicker,
+            QuakeRowAction::ShowHostTabs(host) => QuakeListEffect::ShowHostTabs(host.clone()),
         };
         self.close();
         Some(effect)

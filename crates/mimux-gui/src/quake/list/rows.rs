@@ -11,7 +11,8 @@ use crate::{quake::project_hosts::ProjectHosts, window_shell::palette::FooterHin
 /// Sessions the list numbers for its digit keys.
 const SHORTCUTS_MAX: usize = 9;
 
-/// A new shell in each of the profile's projects, then the quake's sessions by machine, then
+/// A new shell in each of the profile's projects, then the quake's sessions by machine, then one
+/// row for each away host's tucked tabs, then
 /// running sessions outside every project that it does not show, then a new session on this
 /// machine and each configured host that answers, then the session picker.
 pub(super) fn rows(
@@ -21,6 +22,7 @@ pub(super) fn rows(
 ) -> Vec<QuakeRow> {
     let mut rows = project_shell_rows(context, project_hosts);
     rows.extend(session_rows(context, session_host));
+    rows.extend(away_host_rows(context));
     rows.extend(running_rows(context));
     rows.extend(new_session_rows(context));
     rows.push(QuakeRow {
@@ -132,6 +134,35 @@ fn session_rows(
             }
         })
         .collect()
+}
+
+/// One row per away host in place of its tabs, which the tab row tucks away; Enter lists them.
+fn away_host_rows<'a>(context: &'a QuakeContext<'_>) -> impl Iterator<Item = QuakeRow> + 'a {
+    context.shelves.iter().map(|shelf| QuakeRow {
+        key: QuakeRowKey::AwayHost(shelf.host.clone()),
+        section: QuakeSection::Sessions(Machine::Remote {
+            host: shelf.host.clone(),
+            offline: true,
+        }),
+        icon: QuakeRowIcon::AwayHost,
+        title: if shelf.tab_count == 1 {
+            "1 tab put away".to_owned()
+        } else {
+            format!("{} tabs put away", shelf.tab_count)
+        },
+        detail: Some(format!(
+            "Asleep or off. Back in place when {} answers.",
+            shelf.host
+        )),
+        machine: None,
+        mark: None,
+        current: false,
+        shortcut: None,
+        verb: "List",
+        action: QuakeRowAction::ShowHostTabs(shelf.host.clone()),
+        tab: None,
+        hosts_cycle: false,
+    })
 }
 
 /// What Enter does on a session row whose host marker moved to `host`: shows the quake's tab of

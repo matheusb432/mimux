@@ -9,8 +9,8 @@ use mimux_models::{
 };
 
 use super::{
-    super::status_card::host_unavailable_status,
-    Highlighted, PaletteRow, PaletteSection, RowAction, RowIcon, RowKey,
+    super::{host_shelf::away_hosts, status_card::host_unavailable_status},
+    Highlighted, HostChip, PaletteContext, PaletteRow, PaletteSection, RowAction, RowIcon, RowKey,
     session_rows::{command_row, command_title},
 };
 
@@ -74,6 +74,61 @@ pub(super) fn host_rows(
                 tab: None,
                 action: RowAction::RetryHost,
                 project: None,
+                killable: false,
+                offer_hosts: Vec::new(),
+            })
+        })
+        .collect()
+}
+
+/// The window's tabs on away hosts, which the tab row tucks away, for the Hosts page: those whose
+/// host or session name holds `filter`, in tab order. Enter shows the tab with its card.
+pub(super) fn away_tab_rows(
+    catalog: &TerminalCatalog,
+    context: &PaletteContext<'_>,
+    filter: &str,
+) -> Vec<PaletteRow> {
+    let filter = filter.trim().to_lowercase();
+    let away = away_hosts(Some(catalog));
+    context
+        .tabs
+        .iter()
+        .filter_map(|tab| {
+            let host = tab.session.host()?;
+            away.iter().find(|unavailable| unavailable.host() == host)?;
+            let name = tab.session.name().to_string();
+            if !host.as_ref().to_lowercase().contains(&filter)
+                && !name.to_lowercase().contains(&filter)
+            {
+                return None;
+            }
+            let entry = catalog
+                .sessions
+                .iter()
+                .find(|entry| &entry.session == tab.session);
+            Some(PaletteRow {
+                key: RowKey::Session(tab.session.clone()),
+                section: PaletteSection::AwayTabs,
+                icon: entry.map_or(RowIcon::Host, |entry| RowIcon::Project {
+                    icon: entry.appearance.icon().clone(),
+                    color: entry.appearance.color(),
+                }),
+                title: Highlighted::plain(name),
+                program: tab.program.clone(),
+                detail: Highlighted::plain(entry.map_or_else(
+                    || "Reconnects when its host answers".to_owned(),
+                    |entry| format!("{}, reconnects when {host} answers", entry.project_name),
+                )),
+                host: Some(HostChip::Remote {
+                    host: Highlighted::plain(host.to_string()),
+                    offline: true,
+                    cycles: false,
+                }),
+                verb: "Show tab".to_owned(),
+                dimmed: false,
+                tab: Some(tab.id),
+                action: RowAction::SwitchTab(tab.id),
+                project: entry.map(|entry| entry.project.clone()),
                 killable: false,
                 offer_hosts: Vec::new(),
             })

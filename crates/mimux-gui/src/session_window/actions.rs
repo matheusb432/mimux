@@ -16,6 +16,7 @@ use mimux_gui::{
         task_picker::TaskPickerCommand,
     },
 };
+use mimux_models::RemoteHost;
 
 use super::SessionWindow;
 use crate::{tab_actions::TabAction, tab_row::tab_menu::TabMenuHooks};
@@ -55,6 +56,17 @@ impl SessionWindow {
         if action == TabAction::New && self.session_list.is_some() {
             if !self.shell.borrow().palette_shown() {
                 self.quake_command(QuakeListCommand::Toggle);
+            }
+            return;
+        }
+        if action == TabAction::ShowHostTabs {
+            let host = parameter
+                .and_then(glib::Variant::get::<String>)
+                .and_then(|host| RemoteHost::try_new(host).ok());
+            if let Some(host) = host {
+                self.shell.borrow_mut().show_host_tabs(host);
+                self.close_quake_list();
+                self.refresh();
             }
             return;
         }
@@ -136,9 +148,16 @@ fn apply_tab_action(shell: &mut WindowShell, action: TabAction, tab: Option<Nati
         (TabAction::Close, Some(id)) => shell.close_by_user(id),
         (TabAction::Reopen, Some(id)) => shell.reopen(id),
         (TabAction::Retry, Some(id)) => shell.retry(id),
-        (TabAction::Select | TabAction::Close | TabAction::Reopen | TabAction::Retry, None) => {
-            return false;
-        }
+        (TabAction::OpenProjectHere, Some(id)) => shell.open_project_here(id),
+        (
+            TabAction::Select
+            | TabAction::Close
+            | TabAction::Reopen
+            | TabAction::Retry
+            | TabAction::OpenProjectHere,
+            None,
+        )
+        | (TabAction::ShowHostTabs, _) => return false,
     }
     true
 }

@@ -4,7 +4,7 @@
 use mimux_application::ghostty::move_desktop_tabs::MoveDesktopTabs;
 use mimux_models::{HostSession, ProjectBeside, ProjectId, reorder_sessions_in_place};
 
-use super::{ShellEvent, WindowShell};
+use super::{ShellEvent, WindowShell, tabs::SessionTab};
 
 /// Why the desktop could not save a move, which put the tabs back, for the tab row's end.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -143,7 +143,8 @@ impl WindowShell {
     /// tabs, wrapping around the run's ends, as a drag within the run moves it, and asks the
     /// desktop to save the order. Returns whether the tab moved: a tab outside every project, the
     /// Settings tab, the only tab of its run, and the tabs of a window that keeps its own sessions
-    /// stay where they are.
+    /// stay where they are. The places are those of the tabs the row shows, so the tab steps
+    /// over tabs [tucked away](super::host_shelf), which keep theirs.
     pub fn move_shown_tab(&mut self, offset: isize) -> bool {
         if !self.moves_tabs() {
             return false;
@@ -151,15 +152,21 @@ impl WindowShell {
         let Some(shown) = self.tabs.shown_in_row() else {
             return false;
         };
-        let Some(index) = self
+        let tucked = self.tucked_tabs();
+        let row: Vec<_> = self
             .tabs
             .sessions()
             .iter()
-            .position(|tab| tab.id() == shown)
-        else {
+            .filter(|tab| !tucked.contains(&tab.id()))
+            .collect();
+        let Some(index) = row.iter().position(|tab| tab.id() == shown) else {
             return false;
         };
-        let Some(drop) = shifted_tab_move(&self.session_projects(), index, offset) else {
+        let row: Vec<_> = row
+            .into_iter()
+            .map(|tab| self.session_project(tab))
+            .collect();
+        let Some(drop) = shifted_tab_move(&row, index, offset) else {
             return false;
         };
         self.move_tabs(drop);
@@ -175,13 +182,15 @@ impl WindowShell {
         self.tabs
             .sessions()
             .iter()
-            .map(|tab| {
-                (
-                    tab.session().clone(),
-                    self.current_project(tab).map(|project| project.id),
-                )
-            })
+            .map(|tab| self.session_project(tab))
             .collect()
+    }
+
+    fn session_project(&self, tab: &SessionTab) -> (HostSession, Option<ProjectId>) {
+        (
+            tab.session().clone(),
+            self.current_project(tab).map(|project| project.id),
+        )
     }
 
     /// Why the last tab move did not save, for the tab row's end.

@@ -283,6 +283,25 @@
   border: 1px dashed alpha(@mimux_text, 0.3);
 }
 
+/* An away host's chip at the tabs' end: its dashed monogram and how many tabs wait for it, as
+   quiet as the monogram of a host that does not answer. */
+.host-shelf {
+  min-height: 22px;
+  padding: 0 6px;
+  border-radius: 7px;
+}
+
+.host-shelf-count {
+  font-size: 0.86em;
+  font-feature-settings: "tnum";
+  color: alpha(@mimux_text, 0.5);
+}
+
+.host-shelf:hover .host-shelf-count,
+.host-shelf:hover .host-marker.offline .host-monogram {
+  color: alpha(@mimux_text, 0.78);
+}
+
 .tab-close {
   min-width: 22px;
   min-height: 22px;

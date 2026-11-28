@@ -24,6 +24,10 @@ pub(crate) struct SurfaceStatus {
     title: gtk4::Label,
     detail: gtk4::Label,
     action: gtk4::Button,
+    /// Offers the tab's project on this machine while the tab's host is away.
+    project_here: gtk4::Button,
+    /// Whether the card names a host that is away.
+    host_away: Rc<Cell<bool>>,
     /// Whether the terminal needs the card.
     active: Rc<Cell<bool>>,
     /// Whether its tab is the shown one.
@@ -47,6 +51,20 @@ impl SurfaceStatus {
             .css_classes(["pill"])
             .build();
         action.set_action_target_value(Some(&id.get().to_variant()));
+        let project_here = gtk4::Button::builder()
+            .halign(gtk4::Align::Center)
+            .action_name(TabAction::OpenProjectHere.detailed())
+            .action_target(&id.get().to_variant())
+            .css_classes(["pill", "flat", "surface-status-other"])
+            .visible(false)
+            .build();
+        let actions = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .halign(gtk4::Align::Center)
+            .build();
+        actions.append(&action);
+        actions.append(&project_here);
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(10)
@@ -59,7 +77,7 @@ impl SurfaceStatus {
         card.append(&spinner);
         card.append(&title);
         card.append(&detail);
-        card.append(&action);
+        card.append(&actions);
         let scrim = gtk4::Box::builder().css_classes(["surface-status"]).build();
         let motion = Motion::rising_within(&scrim, &card);
         scrim.append(motion.widget());
@@ -70,6 +88,8 @@ impl SurfaceStatus {
             title,
             detail,
             action,
+            project_here,
+            host_away: Rc::default(),
             active: Rc::default(),
             shown: Rc::default(),
             server_lost: Rc::default(),
@@ -90,6 +110,8 @@ impl SurfaceStatus {
                     let (title, detail) =
                         host_unavailable_card(unavailable, &jiff::Zoned::now(), desktop_clock());
                     self.show(&title, Some(&detail), Some(StatusCardAction::Retry));
+                    self.host_away.set(unavailable.cause().is_away());
+                    self.update_project_here();
                     return;
                 }
                 self.show(
@@ -140,6 +162,8 @@ impl SurfaceStatus {
             None => {}
         }
         self.action.set_visible(action.is_some());
+        self.host_away.set(false);
+        self.update_project_here();
         self.active.set(true);
         self.update_visibility();
     }
@@ -148,6 +172,23 @@ impl SurfaceStatus {
         self.spinner.set_spinning(false);
         self.active.set(false);
         self.update_visibility();
+    }
+
+    /// Offers the tab's project on this machine under `label`, such as "Open cove on gus", while
+    /// the card names a host that is away; nothing without one.
+    pub(crate) fn offer_project_here(&self, label: Option<&str>) {
+        self.project_here.set_label(label.unwrap_or_default());
+        self.update_project_here();
+    }
+
+    fn update_project_here(&self) {
+        self.project_here.set_visible(
+            self.host_away.get()
+                && self
+                    .project_here
+                    .label()
+                    .is_some_and(|label| !label.is_empty()),
+        );
     }
 
     /// Only the shown tab's card covers the window's one terminal surface.

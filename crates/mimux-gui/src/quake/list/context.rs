@@ -21,6 +21,15 @@ pub struct QuakeContext<'a> {
     pub catalog: Option<&'a TerminalCatalog>,
     /// Running sessions outside every project on every machine, including those the quake shows.
     pub sessions_outside_projects: &'a [HostSession],
+    /// The away hosts whose tabs the tab row tucks away, which `tabs` leaves out.
+    pub shelves: Vec<AwayHostTabs>,
+}
+
+/// An away host and how many of the quake's tabs wait for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AwayHostTabs {
+    pub host: RemoteHost,
+    pub tab_count: usize,
 }
 
 pub struct QuakeTab {
@@ -62,6 +71,14 @@ impl<'a> QuakeContext<'a> {
             holds_local_shells: !shell.tabs().local_shells().is_empty(),
             catalog: shell.catalog(),
             sessions_outside_projects: shell.sessions_outside_projects(),
+            shelves: shell
+                .host_shelves()
+                .into_iter()
+                .map(|shelf| AwayHostTabs {
+                    host: shelf.host().clone(),
+                    tab_count: shelf.tabs.len(),
+                })
+                .collect(),
         }
     }
 

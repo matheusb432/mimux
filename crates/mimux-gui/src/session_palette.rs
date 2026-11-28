@@ -359,7 +359,9 @@ impl SessionPalette {
         verb.append(&enter);
         widget.append(&verb);
         match row.section {
-            PaletteSection::Sessions | PaletteSection::StartNew if row.tab.is_some() => {
+            PaletteSection::Sessions | PaletteSection::StartNew | PaletteSection::AwayTabs
+                if row.tab.is_some() =>
+            {
                 let close = self.row_button(
                     "window-close-symbolic",
                     "Close the tab and keep the session",
@@ -409,7 +411,7 @@ impl SessionPalette {
             PaletteSection::StartNew | PaletteSection::Available => {
                 widget.append(&self.edit_button(index, "Edit the project"));
             }
-            PaletteSection::Sessions | PaletteSection::Commands => {}
+            PaletteSection::Sessions | PaletteSection::Commands | PaletteSection::AwayTabs => {}
         }
         let click = gtk4::GestureClick::new();
         click.connect_released(glib::clone!(

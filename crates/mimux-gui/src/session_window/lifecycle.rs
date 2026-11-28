@@ -183,6 +183,10 @@ impl SessionWindow {
             #[weak(rename_to = session)]
             self,
             move |window| {
+                session
+                    .shell
+                    .borrow_mut()
+                    .set_window_focused(window.is_active());
                 session.publish_context();
                 session.content.update_focus();
                 session.column_changed(ColumnChange::Focus);

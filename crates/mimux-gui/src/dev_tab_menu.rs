@@ -5,7 +5,10 @@
 //! shows the tint it draws where nothing blurs. The quake list scenes open the quake's session list
 //! instead, derived as the quake derives it, and the host scenes show the card over a tab whose
 //! host is not answering, asleep or off as the serving box inferred, or gone to sleep as it
-//! announced. `just gui tab-menu` runs it on a private display.
+//! announced, and the [host-away scenes](host_away) a window whose host is asleep or off.
+//! `just gui tab-menu` runs it on a private display.
+
+mod host_away;
 
 use std::{path::PathBuf, process::ExitCode, rc::Rc, sync::Arc, time::Duration};
 
@@ -33,6 +36,7 @@ use mimux_models::{
     terminal_catalog::{TerminalCatalog, TerminalCatalogSession},
 };
 
+use self::host_away::HostAwayScene;
 use crate::{
     dev_glass_light,
     dev_scene::{self, SceneExit},
@@ -133,12 +137,18 @@ struct Scene {
 }
 
 pub(crate) fn run(arguments: &DevTabMenuArguments) -> anyhow::Result<ExitCode> {
-    let scene = Rc::new(scene(arguments.scene).context("inventing the tab row's sessions")?);
     let output = arguments.output.clone();
     let light = arguments.glass_light;
     let glow = arguments
         .tab_glow
         .map_or(TabGlowLook::WINDOW, TabGlowPreset::look);
+    if let Some(away) = HostAwayScene::of(arguments.scene) {
+        return dev_scene::run(APPLICATION_ID, move |application, exit| {
+            dev_glass_light::load_on_default_display(light);
+            host_away::open_window(application, away, (output, glow), exit)
+        });
+    }
+    let scene = Rc::new(scene(arguments.scene).context("inventing the tab row's sessions")?);
     dev_scene::run(APPLICATION_ID, move |application, exit| {
         dev_glass_light::load_on_default_display(light);
         open_window(application, &scene, (output, glow), exit)
@@ -297,6 +307,7 @@ fn quake_list_view(scene: &Scene, ids: &[NativeTabId]) -> anyhow::Result<QuakeLi
             .collect(),
         catalog: Some(&scene.catalog),
         sessions_outside_projects: &scene.sessions_outside_projects,
+        shelves: Vec::new(),
     };
     let mut list = QuakeList::default();
     list.command(QuakeListCommand::Toggle, &context);
@@ -601,6 +612,11 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
     offline.card = Some(StatusCardAction::Retry);
     let opened = match scene {
         DevTabMenuScene::Live
+        | DevTabMenuScene::HostAway
+        | DevTabMenuScene::HostAwayTabs
+        | DevTabMenuScene::HostAwayCard
+        | DevTabMenuScene::HostAwayQuakeList
+        | DevTabMenuScene::HostWoken
         | DevTabMenuScene::Kill
         | DevTabMenuScene::Quake
         | DevTabMenuScene::QuakeShort
@@ -618,30 +634,42 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
         opened,
         clicks_kill: matches!(scene, DevTabMenuScene::Kill | DevTabMenuScene::AgentKill),
         opens_list: false,
-        host_card: match scene {
-            DevTabMenuScene::HostUnavailable => {
-                Some(mimux_models::RemoteHostUnavailableCause::AsleepOrOff)
-            }
-            DevTabMenuScene::HostWentToSleep => {
-                Some(mimux_models::RemoteHostUnavailableCause::WentToSleep {
-                    reason: mimux_models::RemoteHostSleepReason::Idle,
-                })
-            }
-            DevTabMenuScene::Live
-            | DevTabMenuScene::Stopped
-            | DevTabMenuScene::Agent
-            | DevTabMenuScene::Kill
-            | DevTabMenuScene::Offline
-            | DevTabMenuScene::Quake
-            | DevTabMenuScene::AgentKill
-            | DevTabMenuScene::QuakeShort
-            | DevTabMenuScene::QuakeList
-            | DevTabMenuScene::QuakeListKill => None,
-        },
+        host_card: host_card_cause(scene),
         catalog,
         sessions_outside_projects: Vec::new(),
         height_px: WINDOW_HEIGHT_PX,
     })
+}
+
+/// Why the shown tab's host is not answering in the scenes that show its card.
+const fn host_card_cause(
+    scene: DevTabMenuScene,
+) -> Option<mimux_models::RemoteHostUnavailableCause> {
+    match scene {
+        DevTabMenuScene::HostUnavailable => {
+            Some(mimux_models::RemoteHostUnavailableCause::AsleepOrOff)
+        }
+        DevTabMenuScene::HostWentToSleep => {
+            Some(mimux_models::RemoteHostUnavailableCause::WentToSleep {
+                reason: mimux_models::RemoteHostSleepReason::Idle,
+            })
+        }
+        DevTabMenuScene::Live
+        | DevTabMenuScene::HostAway
+        | DevTabMenuScene::HostAwayTabs
+        | DevTabMenuScene::HostAwayCard
+        | DevTabMenuScene::HostAwayQuakeList
+        | DevTabMenuScene::HostWoken
+        | DevTabMenuScene::Stopped
+        | DevTabMenuScene::Agent
+        | DevTabMenuScene::Kill
+        | DevTabMenuScene::Offline
+        | DevTabMenuScene::Quake
+        | DevTabMenuScene::AgentKill
+        | DevTabMenuScene::QuakeShort
+        | DevTabMenuScene::QuakeList
+        | DevTabMenuScene::QuakeListKill => None,
+    }
 }
 
 /// The quake's scenes over `catalog`: a stopped scratch tab's menu, the menu in a quake too short
@@ -704,6 +732,11 @@ fn quake_scene(scene: DevTabMenuScene, catalog: &TerminalCatalog) -> anyhow::Res
         | DevTabMenuScene::Offline
         | DevTabMenuScene::HostUnavailable
         | DevTabMenuScene::HostWentToSleep
+        | DevTabMenuScene::HostAway
+        | DevTabMenuScene::HostAwayTabs
+        | DevTabMenuScene::HostAwayCard
+        | DevTabMenuScene::HostAwayQuakeList
+        | DevTabMenuScene::HostWoken
         | DevTabMenuScene::AgentKill => return Ok(None),
     };
     Ok(Some(scene))

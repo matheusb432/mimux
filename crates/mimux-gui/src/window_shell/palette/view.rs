@@ -53,6 +53,8 @@ pub enum PaletteSection {
     Members,
     Available,
     Hosts,
+    /// The window's tabs on hosts that are asleep or off, which the tab row tucks away.
+    AwayTabs,
 }
 
 impl PaletteSection {
@@ -66,6 +68,7 @@ impl PaletteSection {
             Self::Members => "In this profile",
             Self::Available => "Other active projects",
             Self::Hosts => "Hosts",
+            Self::AwayTabs => "Tabs on hosts asleep or off",
         }
     }
 }
@@ -317,6 +320,12 @@ impl Palette {
                 }
                 hints
             }
+            Page::Hosts if selected.is_some_and(|row| row.tab.is_some()) => vec![
+                hint("Enter", "show tab"),
+                hint("Del", "close tab"),
+                hint("Tab", "sessions"),
+                hint("Esc", "back"),
+            ],
             Page::Hosts => vec![
                 hint("Enter", "retry"),
                 hint("→", "diagnostics"),

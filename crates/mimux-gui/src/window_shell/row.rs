@@ -140,11 +140,13 @@ pub fn project_runs(projects: &[Option<&ProjectId>]) -> Vec<ProjectRun> {
 }
 
 impl WindowShell {
-    /// The tab row's entries in tab order: the session tabs, then the local shell tabs and the
+    /// The tab row's entries in tab order: the session tabs, without those [tucked
+    /// away](super::host_shelf) while their host is away, then the local shell tabs and the
     /// Settings tab, which name no host or project.
     #[must_use]
     pub fn tab_row(&self) -> Vec<TabRowEntry> {
         let selected = self.tabs.shown_in_row();
+        let tucked = self.tucked_tabs();
         let own = |id: NativeTabId, key: TabRowKey, title: &str| TabRowEntry {
             id,
             key,
@@ -171,6 +173,7 @@ impl WindowShell {
         self.tabs
             .sessions()
             .iter()
+            .filter(|tab| !tucked.contains(&tab.id()))
             .map(|tab| {
                 let project = self.current_project(tab);
                 TabRowEntry {

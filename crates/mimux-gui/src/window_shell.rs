@@ -27,6 +27,7 @@ pub mod agents;
 pub mod catalog_editor;
 mod desktop_messages;
 pub mod host_monogram;
+pub mod host_shelf;
 pub mod local_shell;
 pub mod lost_server;
 pub mod palette;
@@ -120,6 +121,12 @@ pub struct WindowShell {
     input_settings: InputSettings,
     new_tab_folder: NewTabFolder,
     window_visible: bool,
+    window_focus: WindowFocus,
+    /// The shown tab on an away host that its owner asked for or was reading when the host went
+    /// away, which stays shown with its card.
+    away_tab_kept: Option<NativeTabId>,
+    /// The host whose tabs a requested palette lists on its Hosts page.
+    palette_host_requested: Option<RemoteHost>,
     activity: TerminalActivityNotices,
     bells: HashSet<NativeTabId>,
     /// Tabs whose attachment shows one of their session's companions, and which.
@@ -173,6 +180,9 @@ impl WindowShell {
                 input_settings: InputSettings::default(),
                 new_tab_folder: NewTabFolder::Inherited,
                 window_visible: false,
+                window_focus: WindowFocus::Elsewhere,
+                away_tab_kept: None,
+                palette_host_requested: None,
                 activity: TerminalActivityNotices::default(),
                 bells: HashSet::new(),
                 companions_shown: HashMap::new(),
@@ -222,7 +232,14 @@ impl WindowShell {
             }
             ShellCommand::Catalog(catalog) => {
                 self.catalog_editor.observe(&catalog);
+                let away_before = self.catalog.as_ref().map(|catalog| {
+                    host_shelf::away_hosts(Some(catalog))
+                        .iter()
+                        .map(|unavailable| unavailable.host().clone())
+                        .collect::<Vec<_>>()
+                });
                 self.catalog = Some(catalog);
+                self.follow_away_hosts(away_before.as_deref());
             }
             ShellCommand::CatalogRead => self.catalog_read(),
             ShellCommand::Palette(reply) => {
@@ -413,7 +430,7 @@ impl WindowShell {
             })
         });
         if let Some(id) = shown {
-            self.select(id);
+            self.show_tab(id);
         }
         let others = created.into_iter().filter(|id| Some(*id) != shown);
         for id in shown.into_iter().chain(others) {
@@ -461,9 +478,17 @@ impl WindowShell {
         }
     }
 
-    /// Selects a tab; selecting a session or Settings tab closes the picker, which has no tab of
-    /// its own, when it may close.
+    /// Selects a tab as its owner or the desktop asked, so a tab on an away host stays shown;
+    /// selecting a session or Settings tab closes the picker, which has no tab of its own, when
+    /// it may close.
     pub fn select(&mut self, id: NativeTabId) {
+        self.keep_if_away(id);
+        self.show_tab(id);
+    }
+
+    /// Selects a tab, which a tab on an away host gives up to the nearest tab the row shows
+    /// unless [`Self::select`] asked for it.
+    fn show_tab(&mut self, id: NativeTabId) {
         let mut changed = self.tabs.select(id);
         if let Some(picker) = self.tabs.picker()
             && picker != id
@@ -726,16 +751,12 @@ impl WindowShell {
         if self.closing {
             return;
         }
+        self.settle_away_selection();
         let palette_shown = matches!(self.tabs.selection(), Selection::Picker(_));
         if palette_shown != std::mem::replace(&mut self.palette_shown, palette_shown) {
             if palette_shown {
                 self.task_picker.close();
-                let opening = self.palette_requested.take().unwrap_or_default();
-                let effect = self.with_lifted(
-                    |shell| &mut shell.palette,
-                    |palette, shell| palette.open(opening, &shell.palette_context()),
-                );
-                self.apply_palette_effect(effect);
+                self.open_requested_palette();
             } else {
                 self.palette.reset();
             }
@@ -760,6 +781,13 @@ impl WindowShell {
         }
         self.follow_task_picker_context();
     }
+}
+
+/// Whether the window has the keyboard focus, so its owner may be reading the tab it shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WindowFocus {
+    Here,
+    Elsewhere,
 }
 
 /// `text` cut to its first `chars_max` characters, as a field bounded in characters holds it.

@@ -31,6 +31,7 @@ use crate::test_fixtures::{
 };
 
 mod catalog_editor;
+mod host_shelf;
 mod local_shell;
 mod palette;
 mod settings_tab;

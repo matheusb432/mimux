@@ -91,6 +91,7 @@ fn window_view(
     branches: Option<BranchesView>,
 ) -> WindowView {
     WindowView {
+        host_shelves: Vec::new(),
         tabs,
         surfaces: Vec::new(),
         page: Page::Empty,

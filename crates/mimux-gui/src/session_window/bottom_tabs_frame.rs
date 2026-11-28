@@ -101,6 +101,8 @@ impl BottomTabsFrame {
     /// Draws the tab row and the notice.
     pub(super) fn show(&self, view: &WindowView, frame: &BottomTabsView) {
         self.tab_row.show(&view.tabs, &view.host_monograms);
+        self.tab_row
+            .show_shelves(&view.host_shelves, &view.host_monograms);
         self.tab_row.show_upload(view.upload_status.as_ref());
         self.notice.show(&frame.status_message);
         if let Some(strip) = &self.inbox_strip {
