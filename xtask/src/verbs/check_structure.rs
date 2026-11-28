@@ -131,6 +131,18 @@ fn forbidden_external_rule(source: Role, external: &str) -> Option<&'static str>
             &GRPC_AND_WEB,
             "application may not depend on web or gRPC frameworks",
         ),
+        Role::SharedAdapter => (
+            &[
+                "axum",
+                "reqwest",
+                "sqlx",
+                "tonic",
+                "tonic-health",
+                "tonic-prost",
+                "tonic-web",
+            ],
+            "shared adapters may not depend on web, gRPC, or storage frameworks",
+        ),
         Role::Wire => (
             &["axum", "reqwest", "sqlx"],
             "wire may not depend on web or storage frameworks",
@@ -273,6 +285,9 @@ enum Role {
     LocalTransport,
     /// Marks that compile away outside benchmark builds, which any crate may place.
     Instrumentation,
+    /// An adapter the server shares with native apps, which take it without the server's other
+    /// adapters.
+    SharedAdapter,
     Unclassified,
 }
 
@@ -332,6 +347,7 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux-terminal-renderer", Role::Renderer),
     ("mimux-transport", Role::Transport),
     ("mimux-ui-contracts", Role::Frontend),
+    ("mimux-wake-on-lan", Role::SharedAdapter),
     ("mimux-wire", Role::Wire),
     ("pwf-app", Role::Distribution),
     ("pwf-application", Role::Application),
@@ -381,6 +397,7 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
         (Role::BackendLibrary, _) => "backend libraries may depend only on backend libraries",
         (Role::LocalTransport, _) => "local transport may depend only on models",
         (Role::Instrumentation, _) => "instrumentation may not depend on workspace crates",
+        (Role::SharedAdapter, _) => "a shared adapter may depend only on models and application",
         (Role::Wire, _) => "wire may depend only on models",
         (Role::Application, _) => {
             "application may depend only on models, wire, or backend libraries"
@@ -390,7 +407,7 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
         }
         (Role::Migrator, _) => "migration library may not depend on workspace crates",
         (Role::Server, _) => {
-            "server may depend only on models, wire, application, infra, backend libraries, module servers, or local transport"
+            "server may depend only on models, wire, application, infra, backend libraries, module servers, local transport, or shared adapters"
         }
         (Role::ModuleServer, _) => {
             "a module's server library may depend only on its models, wire, application, infra, backend libraries, or local transport"
@@ -410,7 +427,7 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
             "client may depend only on models, wire, transport, or frontend libraries"
         }
         (Role::NativeClient, _) => {
-            "native client may depend only on models, wire, application, transport, the reusable gRPC client, the terminal engine, the terminal renderer, or native-service adapters"
+            "native client may depend only on models, wire, application, transport, the reusable gRPC client, the terminal engine, the terminal renderer, native-service adapters, or shared adapters"
         }
         (Role::TerminalEngine, _) => "the terminal engine may depend only on models",
         (Role::Renderer, _) => "terminal renderer may depend only on models",
@@ -484,6 +501,7 @@ fn allowed(source: Role, target: Role) -> bool {
         Role::LocalTransport | Role::Wire | Role::TerminalEngine | Role::Renderer => {
             target == Role::Models
         }
+        Role::SharedAdapter => matches!(target, Role::Models | Role::Application),
         Role::Application => matches!(target, Role::Models | Role::Wire | Role::BackendLibrary),
         Role::Infra => matches!(
             target,
@@ -503,6 +521,7 @@ fn allowed(source: Role, target: Role) -> bool {
                 | Role::BackendLibrary
                 | Role::ModuleServer
                 | Role::LocalTransport
+                | Role::SharedAdapter
         ),
         Role::ModuleServer => matches!(
             target,
@@ -555,6 +574,7 @@ fn allowed(source: Role, target: Role) -> bool {
                 | Role::TerminalEngine
                 | Role::Renderer
                 | Role::NativeService
+                | Role::SharedAdapter
         ),
         Role::Automation => target == Role::Automation,
         Role::TestHarness => true,
@@ -812,6 +832,29 @@ mod tests {
         for source in ["gtl-infra", "pwf-cli", "pwf-tui"] {
             assert!(edge(source, "mimux-local-transport").is_some(), "{source}");
         }
+    }
+
+    #[test]
+    fn a_shared_adapter_serves_the_server_and_native_apps_without_the_servers_other_adapters() {
+        for (source, target) in [
+            ("mimux-server", "mimux-wake-on-lan"),
+            ("mimux-gui", "mimux-wake-on-lan"),
+            ("mimux-wake-on-lan", "mimux-application"),
+            ("mimux-wake-on-lan", "mimux-models"),
+        ] {
+            assert_eq!(edge(source, target), None, "{source} -> {target}");
+        }
+        for (source, target) in [
+            ("mimux-wake-on-lan", "mimux-infra"),
+            ("mimux-wake-on-lan", "mimux-wire"),
+            ("mimux-cli", "mimux-wake-on-lan"),
+            ("mimux-browser", "mimux-wake-on-lan"),
+            ("mimux-application", "mimux-wake-on-lan"),
+        ] {
+            assert!(edge(source, target).is_some(), "{source} -> {target}");
+        }
+        assert!(forbidden_external_rule(Role::SharedAdapter, "sqlx").is_some());
+        assert!(forbidden_external_rule(Role::SharedAdapter, "tonic").is_some());
     }
 
     #[test]

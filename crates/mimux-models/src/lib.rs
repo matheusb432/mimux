@@ -38,6 +38,7 @@ pub mod terminal_keybar;
 pub mod terminal_layout;
 mod text;
 pub mod unknown_entries;
+pub mod wake_on_lan;
 pub mod workspace;
 
 pub use cmd_palette::{

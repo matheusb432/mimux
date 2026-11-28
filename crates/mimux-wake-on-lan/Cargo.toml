@@ -1,0 +1,21 @@
+[package]
+name = "mimux-wake-on-lan"
+version.workspace = true
+edition.workspace = true
+description = "Sends Wake-on-LAN magic packets over UDP for mimux-server and Mimux's native apps."
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+mimux-application = { workspace = true }
+mimux-models = { workspace = true }
+
+[lints]
+workspace = true

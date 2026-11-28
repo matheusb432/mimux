@@ -24,6 +24,7 @@ pub mod terminal_client;
 pub mod terminal_pane_client;
 pub mod traffic_reader;
 pub mod upload_staging;
+pub mod wake_packet_sender;
 
 pub use agent_client::{AgentInputClient, RemoteAgentAnswerError, RemoteAgentClient};
 pub use autostart_manager::{AutostartManager, AutostartManagerError};
@@ -63,3 +64,4 @@ pub use terminal_client::{
 pub use terminal_pane_client::TerminalPaneClient;
 pub use traffic_reader::TrafficReader;
 pub use upload_staging::{UploadStaging, UploadStagingError};
+pub use wake_packet_sender::{WakePacketSendError, WakePacketSender};

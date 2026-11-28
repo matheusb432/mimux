@@ -12,6 +12,7 @@
 | Pure syntax highlighting | [AST parser](../../crates/mimux-ast-parser/src/lib.rs) |
 | Database, filesystem, multiplexer, PTY, and SSH adapters | [Infrastructure](../../crates/mimux-infra/src/lib.rs) |
 | Native current-user service registration and lifecycle | [Native service](../../crates/mimux-native-service/src/lib.rs) |
+| Sending Wake-on-LAN packets over UDP, an adapter the server shares with native apps | [Wake-on-LAN sender](../../crates/mimux-wake-on-lan/src/lib.rs) |
 | Embedded migration catalog and ledger validation | [Migrator](../../crates/mimux-migrator/src/lib.rs) |
 | gtl's server role: services, project and worktree status watches, the box sync of checkouts shared with the other boxes, record kinds, and the diff window's launch, which mimux-server starts on core's project list and serves | [Git module](../../crates/gtl-server/src/lib.rs) and [its host](../../crates/mimux-server/src/git_module.rs); [Git](git/README.md) owns the module's crates |
 | gtl's installed command and terminal UI | [gtl CLI](../../crates/gtl-cli/src/lib.rs) and [terminal UI](../../crates/gtl-tui/src/lib.rs) |

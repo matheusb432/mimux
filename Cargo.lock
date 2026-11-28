@@ -7313,6 +7313,15 @@ name = "mimux-ui-contracts"
 version = "0.1.0"
 
 [[package]]
+name = "mimux-wake-on-lan"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mimux-application",
+ "mimux-models",
+]
+
+[[package]]
 name = "mimux-wire"
 version = "0.1.0"
 dependencies = [
