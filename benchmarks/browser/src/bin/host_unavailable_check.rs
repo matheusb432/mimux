@@ -7,12 +7,17 @@
 //! it has been asleep or off since a time and its details say when it was last reached; the
 //! project's session list keeps `notebook`'s session, dimmed and marked unavailable; opening it
 //! says on the tab within a second that `notebook` is asleep; Connections says the same of the
-//! host. Once `notebook` answers again the tab attaches on its own. With `notebook` up but its
-//! Mimux stopped, and with its `ssh` timing out while Tailscale holds it online, the mark and the
-//! tab say so. A session started on `notebook` after the server saw it go, before the app heard,
-//! fails with a message saying why. With `notebook` asleep and then the server itself silent, the
-//! mark says the computers stopped answering, naming what each was last seen doing, instead of
-//! blaming the phone's network. Each runs in English and in Brazilian Portuguese.
+//! host. Once `notebook` answers again the tab attaches on its own, also when the server refused it
+//! from a record of `notebook` asleep after `notebook` answered again, and when one attempt
+//! failed while the server otherwise listed `notebook` as answering; in each the app hears the
+//! server hold `notebook` as not answering before it lists it answering again. A refusal whose
+//! outage the app never heard of is left to the unit tests of `terminals_on_hosts_that_answer` in
+//! mimux-browser. With `notebook` up but its Mimux stopped, and with its `ssh` timing out while
+//! Tailscale holds it online, the mark and the tab say so. A session started on `notebook` after
+//! the server saw it go, before the app heard, fails with a message saying why. With `notebook`
+//! asleep and then the server itself silent, the mark says the computers stopped answering, naming
+//! what each was last seen doing, instead of blaming the phone's network. Each runs in English and
+//! in Brazilian Portuguese.
 //!
 //! `just e2e-host-unavailable` builds the debug application and runs it; it writes a screenshot of
 //! each state, and on failure the page's accessibility tree and the server log, under the
@@ -69,7 +74,8 @@ const SERVER_TIMER_DIVISOR: &str = "10";
 /// Answers as `notebook`'s Mimux does over `ssh`, its configuration naming the machine
 /// `notebook-node`. While `notebook-away` exists beside it, it fails as `ssh` does when the host
 /// does not answer; while `notebook-stopped` does, as the host's Mimux does when its server is
-/// not running.
+/// not running. Once `notebook-relay-fails-once` exists, the next relay fails as `ssh` does when
+/// the host does not answer, and removes it.
 const NOTEBOOK_SSH: &str = r#"#!/bin/sh
 directory="$(dirname "$0")"
 if [ "$1" = -G ]; then printf 'hostname notebook-node\n'; exit 0; fi
@@ -87,7 +93,12 @@ case "$remote" in
   *"'terminal' 'panes' '--json'"*)
     printf '[{"session_name":"work","panes":[{"pane_id":"%%1","active":true,"foreground_command":"zsh","title":null}]}]' ;;
   *"'terminal' 'activity' 'watch'"*) echo 'mimux: the server is not running' >&2; exit 5 ;;
-  *"'terminal' 'relay'"*) cat "$directory/notebook-relay-frames"; cat > /dev/null ;;
+  *"'terminal' 'relay'"*)
+    if rm "$directory/notebook-relay-fails-once" 2>/dev/null; then
+      echo 'ssh: connect to host notebook port 22: Connection timed out' >&2
+      exit 255
+    fi
+    cat "$directory/notebook-relay-frames"; cat > /dev/null ;;
   *) printf 'unexpected ssh command: %s\n' "$remote" >&2; exit 64 ;;
 esac
 "#;
@@ -283,6 +294,8 @@ impl Check<'_> {
     async fn on_the_phone(&self, page: &Page) -> Result<()> {
         self.server.authorize(page).await?;
         self.while_asleep(page).await?;
+        self.once_refused_from_a_stale_record(page).await?;
+        self.after_one_failed_attempt(page).await?;
         self.while_reachable_or_not(page).await?;
         self.once_nothing_answers(page).await
     }
@@ -351,6 +364,52 @@ impl Check<'_> {
             .context("the tab attaches once notebook answers")?;
         terminal::expect_output_contains(page, "notebook answers again").await?;
         self.screenshot(page, "tab-returned").await
+    }
+
+    /// Checks that a tab the server refuses from a record of `notebook` asleep, though `notebook`
+    /// answers again, attaches on its own: the refusal has the server try `notebook`, and the app
+    /// retries the tab once the server lists it answering.
+    async fn once_refused_from_a_stale_record(&self, page: &Page) -> Result<()> {
+        self.put_notebook(Notebook::Asleep).await?;
+        // Tailscale still holds the machine as gone, so the server keeps its record without
+        // trying `ssh`, which answers again.
+        fs::remove_file(self.executables.join("notebook-away"))?;
+        let opened = Instant::now();
+        page.reload(None).await?;
+        terminal::expect_output_contains(page, "notebook answers again").await?;
+        expect(page.locator(".terminal-connection-error"))
+            .to_have_count(0)
+            .await
+            .context("the tab refused from a stale record attaches without a retry")?;
+        println!(
+            "a tab refused from a stale record attached on its own {:.1?} after it opened",
+            opened.elapsed()
+        );
+        self.screenshot(page, "stale-refusal-returned").await?;
+        self.put_notebook(Notebook::Answering).await
+    }
+
+    /// Checks that a tab whose one attempt `notebook` did not answer, while the server otherwise
+    /// lists it answering, attaches again on its own once the server, which that attempt had hold
+    /// `notebook` as not answering, lists it answering again.
+    async fn after_one_failed_attempt(&self, page: &Page) -> Result<()> {
+        fs::write(self.executables.join("notebook-relay-fails-once"), "")?;
+        let opened = Instant::now();
+        page.reload(None).await?;
+        terminal::expect_output_contains(page, "notebook answers again").await?;
+        expect(page.locator(".terminal-connection-error"))
+            .to_have_count(0)
+            .await
+            .context("the tab whose attempt failed once attaches without a retry")?;
+        ensure!(
+            !self.executables.join("notebook-relay-fails-once").exists(),
+            "the tab attached without the attempt that fails"
+        );
+        println!(
+            "a tab whose attempt failed once attached on its own {:.1?} after it opened",
+            opened.elapsed()
+        );
+        self.screenshot(page, "failed-attempt-returned").await
     }
 
     /// Checks what a refused creation, the tab, and the mark say of `notebook` cut off from the

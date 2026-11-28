@@ -1,6 +1,8 @@
 //! A configured host the server holds as not answering that shows a sign of life: a request its
 //! Mimux answered, or Tailscale reporting its machine back, has the server try it at once and
-//! start its backoff again, instead of waiting out the longest wait between attempts.
+//! start its backoff again, instead of waiting out the longest wait between attempts. A host
+//! another request finds answering stays listed as answering while Tailscale holds its machine as
+//! gone.
 
 use std::time::{Duration, Instant};
 
@@ -66,6 +68,30 @@ fn scan_count(fixture: &RemoteFixture) -> usize {
         .count()
 }
 
+/// Reads a file on `notebook` through its Mimux, which answers whether or not its listings do.
+async fn read_notebook_file(fixture: &RemoteFixture) {
+    let tools = fixture.sessions.parent().unwrap();
+    let file = pb::ReadFileResponse {
+        content_type: "text/plain".to_owned(),
+        data: b"notes".to_vec(),
+        ..pb::ReadFileResponse::default()
+    };
+    std::fs::write(
+        tools.join("reply-read-file"),
+        mimux_wire::host_forward::encode_host_forward_reply(Ok(file.encode_to_vec())),
+    )
+    .unwrap();
+    pb::file_service_client::FileServiceClient::new(fixture.channel.clone())
+        .read_file(pb::ReadFileRequest {
+            path: "/srv/notes.txt".to_owned(),
+            host: Some("notebook".to_owned()),
+            preview: None,
+            version_known: None,
+        })
+        .await
+        .unwrap();
+}
+
 async fn refresh(fixture: &RemoteFixture) {
     TerminalSessionServiceClient::new(fixture.channel.clone())
         .refresh_remote_hosts(pb::RefreshRemoteHostsRequest {})
@@ -111,27 +137,8 @@ async fn a_host_that_answers_a_forwarded_request_is_listed_again_without_waiting
 
     // The failed scan holds the next one back by the 15 s backoff.
     std::fs::remove_file(fixture.sessions.with_extension("offline")).unwrap();
-    let tools = fixture.sessions.parent().unwrap();
-    let file = pb::ReadFileResponse {
-        content_type: "text/plain".to_owned(),
-        data: b"notes".to_vec(),
-        ..pb::ReadFileResponse::default()
-    };
-    std::fs::write(
-        tools.join("reply-read-file"),
-        mimux_wire::host_forward::encode_host_forward_reply(Ok(file.encode_to_vec())),
-    )
-    .unwrap();
     let answered = Instant::now();
-    pb::file_service_client::FileServiceClient::new(fixture.channel.clone())
-        .read_file(pb::ReadFileRequest {
-            path: "/srv/notes.txt".to_owned(),
-            host: Some("notebook".to_owned()),
-            preview: None,
-            version_known: None,
-        })
-        .await
-        .unwrap();
+    read_notebook_file(&fixture).await;
     let listed = notebook_where(&mut hosts, Duration::from_secs(8), running).await;
     assert!(
         listed.is_some(),
@@ -199,5 +206,92 @@ async fn a_machine_tailscale_reports_back_is_tried_at_once_and_again_soon_while_
         notebook_where(&mut hosts, Duration::from_secs(10), running)
             .await
             .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_sign_of_life_soon_after_one_that_brought_no_answer_is_acted_on_once_its_spacing_opens() {
+    let fixture = remote_fixture(&["alpha"]).await;
+    fixture.wait_for_listing(&["alpha"]).await;
+    let mut hosts = follow_hosts(&fixture).await;
+    std::fs::write(
+        fixture.sessions.with_extension("offline"),
+        "ssh: connect to host notebook port 22: Connection timed out\n",
+    )
+    .unwrap();
+    refresh(&fixture).await;
+    notebook_where(&mut hosts, Duration::from_secs(10), unreachable)
+        .await
+        .unwrap();
+
+    // notebook's Mimux answers a forwarded request while its listings still fail, so the attempt
+    // this sign brings finds it not answering and closes the spacing for 3 s.
+    let scans = scan_count(&fixture);
+    read_notebook_file(&fixture).await;
+    scanned_after(&fixture, scans, Duration::from_secs(10))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // Within that spacing notebook answers for real; its next listing is due only at the 15 s
+    // backoff.
+    std::fs::remove_file(fixture.sessions.with_extension("offline")).unwrap();
+    let signed = Instant::now();
+    read_notebook_file(&fixture).await;
+    let listed = notebook_where(&mut hosts, Duration::from_secs(8), running).await;
+    assert!(
+        listed.is_some(),
+        "a sign of life within the spacing waited {:?} without an attempt",
+        signed.elapsed()
+    );
+    println!(
+        "a sign within the spacing was acted on {:?} after it came",
+        signed.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_host_another_request_finds_answering_is_tried_rather_than_held_gone_on_tailscales_word()
+{
+    // A thirtieth of the real waits: listings every 0.5 s backing off to 4 s, which also bounds how
+    // long Tailscale's word holds off `ssh`, and Tailscale read every 2 s while hosts answer.
+    let timers = support::RemoteHostTimerDivisor(30);
+    let online = super::unavailable::tailnet_status(true, "0001-01-01T00:00:00Z", "");
+    let fixture = remote_fixture_with_tailnet(&["alpha"], false, timers, Some(&online)).await;
+    fixture.wait_for_listing(&["alpha"]).await;
+    let mut hosts = follow_hosts(&fixture).await;
+    // Tailscale holds the machine as gone while notebook still answers, then notebook stops.
+    super::unavailable::report_tailnet_peer(&fixture, false, &jiff::Timestamp::now().to_string());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    std::fs::write(
+        fixture.sessions.with_extension("offline"),
+        "ssh: connect to host notebook port 22: Connection timed out\n",
+    )
+    .unwrap();
+    notebook_where(&mut hosts, Duration::from_secs(10), |host| {
+        host.unavailability.as_ref().is_some_and(|unavailability| {
+            unavailability.cause() == pb::RemoteHostUnavailableCause::AsleepOrOff
+        })
+    })
+    .await
+    .unwrap();
+
+    // notebook answers again while Tailscale still holds its machine as gone, and a session
+    // ensured there lists it answering.
+    std::fs::remove_file(fixture.sessions.with_extension("offline")).unwrap();
+    TerminalSessionServiceClient::new(fixture.channel.clone())
+        .ensure_terminal_session(pb::EnsureTerminalSessionRequest {
+            session_name: "alpha".to_owned(),
+            host: Some("notebook".to_owned()),
+        })
+        .await
+        .unwrap();
+    notebook_where(&mut hosts, Duration::from_secs(2), running)
+        .await
+        .unwrap();
+    let relisted_gone = notebook_where(&mut hosts, Duration::from_secs(3), unreachable).await;
+    assert!(
+        relisted_gone.is_none(),
+        "notebook answered but was listed gone again on Tailscale's word: {relisted_gone:?}"
     );
 }

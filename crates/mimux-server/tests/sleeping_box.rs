@@ -5,7 +5,10 @@
 //! that every path to it goes silent, then answers again once it resumes, that a server watching
 //! it refuses its tabs and sessions at once while it sleeps, and that the watching server tells a
 //! sleeping box, from its local network probe and from Tailscale, apart from one whose Mimux
-//! stopped, without listing it over `ssh` while Tailscale holds the box as gone.
+//! stopped, without listing it over `ssh` while Tailscale holds the box as gone. A box that wakes
+//! after the watching server backed off to its longest wait is listed again, and its tabs
+//! admitted, within its shortest wait of answering, and the watching server logs its going and its
+//! return once each.
 
 use std::{
     net::SocketAddr, os::unix::fs::PermissionsExt as _, path::Path, process::Stdio, time::Instant,
@@ -352,6 +355,146 @@ async fn a_sleeping_box_reads_as_asleep_and_a_box_whose_mimux_stopped_as_up_but_
         "a box that answered at home was listed {:?} after it woke",
         resumed.elapsed()
     );
+}
+
+/// Shortens the watching server's waits a fifth: listings every 3 s backing off to 24 s, and
+/// Tailscale polled every 3 s while a host is away.
+const RETURNING_WATCHER_TIMERS: support::RemoteHostTimerDivisor =
+    support::RemoteHostTimerDivisor(5);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_that_wakes_is_noticed_and_its_tabs_admitted_within_seconds_not_at_its_backoff() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_box_that_wakes_is_noticed_and_its_tabs_admitted_within_seconds_not_at_its_backoff",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    write_executable(&notebook.login_directory().join("mimux"), BOX_MIMUX);
+    crate::remote_hosts::write_relay_frames(notebook.login_directory());
+    let watcher_root = tempfile::tempdir().unwrap();
+    let tailnet = TailnetReport {
+        status: watcher_root.path().join("bin/tailscale-status.json"),
+        lan_address: notebook.address(),
+    };
+    tailnet.report(true, "0001-01-01T00:00:00Z");
+    let watcher = start_watcher(&lab, watcher_root.path(), RETURNING_WATCHER_TIMERS);
+    // Followed as a client follows hosts, without the listing each session list asks for.
+    let mut hosts = support::open_stream(
+        watcher.port(),
+        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {
+            held_fingerprint: None,
+        }),
+    )
+    .await;
+    notebook_where(&mut hosts, |host| {
+        matches!(&host.listing, Some(Listing::Running(running)) if running.session_names == ["alpha"])
+    })
+    .await;
+
+    notebook.pause();
+    let paused_at =
+        jiff::Timestamp::try_from(notebook.pause_state().unwrap().started_at()).unwrap();
+    tailnet.report(false, &paused_at.to_string());
+    notebook_where(&mut hosts, |host| {
+        cause_is(host, pb::RemoteHostUnavailableCause::AsleepOrOff)
+    })
+    .await;
+    // Asleep this long, the watching server waits its longest between attempts.
+    let backoff_max = RETURNING_WATCHER_TIMERS.divide(Duration::from_mins(2));
+    tokio::time::sleep(backoff_max).await;
+
+    // The box wakes and Tailscale reports it back, but its Mimux answers a moment later.
+    let stopped = notebook.login_directory().join("stopped");
+    std::fs::write(&stopped, "").unwrap();
+    notebook.resume();
+    tailnet.report(true, "0001-01-01T00:00:00Z");
+    notebook_where(&mut hosts, |host| {
+        cause_is(host, pb::RemoteHostUnavailableCause::MimuxNotAnswering)
+    })
+    .await;
+    std::fs::remove_file(&stopped).unwrap();
+    let answering = Instant::now();
+    notebook_where(&mut hosts, |host| {
+        matches!(host.listing, Some(Listing::Running(_)))
+    })
+    .await;
+    let noticed = answering.elapsed();
+    assert!(
+        matches!(
+            attach(watcher.port()).await,
+            TerminalServerFrame::Hello { .. }
+        ),
+        "the watching server refused a tab on a box it lists as answering"
+    );
+    let admitted = answering.elapsed();
+    println!(
+        "notebook's Mimux answered again; listed as answering after {noticed:?}, tab admitted \
+         after {admitted:?}"
+    );
+    assert!(
+        admitted < backoff_max / 2,
+        "a tab on a box that answered again was admitted after {admitted:?}, near the longest \
+         wait {backoff_max:?}"
+    );
+
+    let log = watcher_root
+        .path()
+        .join("xdg-state/mimux/logs/mimux-server.jsonl");
+    let transitions = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["fields"]["host"] == "notebook")
+        .filter_map(|event| event["fields"]["message"].as_str().map(str::to_owned))
+        .filter(|message| message.starts_with("remote host"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        transitions,
+        ["remote host stopped answering", "remote host answers again"],
+        "the watching server's log at {}",
+        log.display()
+    );
+}
+
+/// Whether the watching server holds notebook as not answering for `expected`.
+fn cause_is(host: &pb::RemoteHostSessions, expected: pb::RemoteHostUnavailableCause) -> bool {
+    matches!(host.listing, Some(Listing::Unreachable(_)))
+        && host
+            .unavailability
+            .as_ref()
+            .is_some_and(|unavailability| unavailability.cause() == expected)
+}
+
+/// Waits for the followed listings to show notebook as `accepts` does, returning the host.
+async fn notebook_where(
+    hosts: &mut support::streaming::ClientStream,
+    accepts: impl Fn(&pb::RemoteHostSessions) -> bool,
+) -> pb::RemoteHostSessions {
+    let mut last = None;
+    let found = timeout(LISTING_WAIT_MAX, async {
+        loop {
+            let response = hosts
+                .message::<pb::WatchRemoteHostsResponse>()
+                .await
+                .unwrap()
+                .unwrap();
+            let host = response
+                .remote_hosts
+                .into_iter()
+                .find(|host| host.host == "notebook");
+            if let Some(host) = host.as_ref().filter(|host| accepts(host)) {
+                return host.clone();
+            }
+            last = host;
+        }
+    })
+    .await;
+    assert!(
+        found.is_ok(),
+        "the watching server listed notebook as {last:?}"
+    );
+    found.unwrap()
 }
 
 /// What the watching server's `tailscale` reports of notebook's machine, which it reaches
