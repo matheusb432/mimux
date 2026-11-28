@@ -408,6 +408,13 @@ e2e-host-unavailable output='.artifacts/host-unavailable-check':
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin host_unavailable_check -- "{{ output }}"
 
+# Check, in headless Chromium at phone size, that the app leaves a box that announces its sleep at once and says why, and names the sleep when the other box is asleep too, against two isolated servers, one with a stand-in logind, in English and Brazilian Portuguese, writing screenshots under `output`.
+[group('quality')]
+e2e-box-sleep output='.artifacts/box-sleep-check':
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin box_sleep_check -- "{{ output }}"
+
 # Check, in headless Chromium at phone size, that the Details screen's Closed list finds a closed thread older than the newest it lists, reopens it from its row, and says when nothing matches, writing screenshots under `.artifacts/closed-search-check/`.
 [group('quality')]
 e2e-closed-search:

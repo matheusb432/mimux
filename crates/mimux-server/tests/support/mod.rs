@@ -525,6 +525,8 @@ fn loopback(port: u16) -> SocketAddr {
 }
 
 #[cfg(target_os = "linux")]
+pub mod fake_logind;
+#[cfg(target_os = "linux")]
 pub mod network_lab;
 pub mod push;
 pub mod streaming;

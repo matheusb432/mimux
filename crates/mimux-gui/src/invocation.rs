@@ -434,6 +434,9 @@ pub(crate) enum DevTabMenuScene {
     /// The same tab shown, with the card that says its host is asleep or off and since when in
     /// place of a menu.
     HostUnavailable,
+    /// The same tab shown, with the card that says its host announced it went to sleep, when, and
+    /// why, in place of a menu.
+    HostWentToSleep,
     /// A stopped scratch session's tab in the quake, which offers Reopen, Close, and Kill.
     Quake,
     /// The agents tab's menu after one click on Kill, asking to confirm.

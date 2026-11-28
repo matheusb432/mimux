@@ -523,6 +523,11 @@ impl LabBox {
         self.link.box_address
     }
 
+    /// Where this box reaches the hub, such as a service the test runs there for the box.
+    pub fn hub_address(&self) -> Ipv4Addr {
+        self.link.hub_address
+    }
+
     /// Where other boxes and the test reach `port` on this box.
     pub fn socket_address(&self, port: u16) -> SocketAddr {
         SocketAddr::V4(SocketAddrV4::new(self.address(), port))
@@ -539,6 +544,33 @@ impl LabBox {
     /// that it listens on the box's loopback.
     pub fn run<T: Send>(&self, work: impl FnOnce() -> T + Send) -> T {
         self.namespace.run(work)
+    }
+
+    /// Runs the task `start` returns on a thread inside this box's network namespace, as a
+    /// service on the box, until the returned guard drops.
+    pub fn serve<Task>(&self, start: impl FnOnce() -> Task + Send + 'static) -> BoxService
+    where
+        Task: Future<Output = ()> + 'static,
+    {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let namespace = Namespace(self.namespace.0.try_clone().unwrap());
+        let worker = thread::spawn(move || {
+            nix::sched::setns(&namespace.0, CloneFlags::CLONE_NEWNET).unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                tokio::select! {
+                    _ = stopped => {}
+                    () = start() => {}
+                }
+            });
+        });
+        BoxService {
+            stop: Some(stop),
+            worker: Some(worker),
+        }
     }
 
     /// Accepts connections at this box's address on `port` and forwards each to the box's
@@ -613,6 +645,23 @@ impl Drop for LabBox {
     fn drop(&mut self) {
         let _ = self.sshd.kill();
         let _ = self.sshd.wait();
+    }
+}
+
+/// A task running inside a box until dropped.
+pub struct BoxService {
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for BoxService {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 

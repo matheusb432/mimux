@@ -85,6 +85,25 @@ impl StreamConnection {
         Ok(stream)
     }
 
+    /// The notice the server sends on a stream of its own, such as that its box goes down.
+    pub async fn notice(&self) -> mimux_wire::host_power::StreamConnectionNotice {
+        let stream =
+            tokio::time::timeout(Duration::from_secs(5), self.0.connection.accept_uni()).await;
+        assert!(stream.is_ok(), "the server sent no notice");
+        let mut stream = stream.unwrap().unwrap();
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 256];
+        while let Some(read) = stream.read(&mut buffer).await.unwrap() {
+            bytes.extend_from_slice(&buffer[..read]);
+        }
+        mimux_wire::host_power::decode_stream_connection_notice(&bytes).unwrap()
+    }
+
+    /// Resolves once the server closed the connection.
+    pub async fn closed(&self) {
+        self.0.connection.closed().await;
+    }
+
     /// Opens a stream without sending its [`pb::StreamOpen`] frame.
     pub async fn open_raw(&self) -> Result<ClientStream, Status> {
         let (send, receive) = tokio::time::timeout(Duration::from_secs(5), async {

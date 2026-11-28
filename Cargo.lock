@@ -6843,9 +6843,11 @@ dependencies = [
  "pwf-wire",
  "serde",
  "serde_json",
+ "sqlx",
  "tempfile",
  "tokio",
  "tonic",
+ "zbus",
 ]
 
 [[package]]
@@ -7241,6 +7243,7 @@ dependencies = [
  "web-push-native",
  "windows-sys 0.61.2",
  "wtransport",
+ "zbus",
  "zstd",
 ]
 

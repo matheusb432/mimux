@@ -3,8 +3,9 @@
 //! window to a PNG file. The menu derives from the invented state as the window derives it, and the
 //! kill scenes click Kill once as the owner does. With no terminal surface beneath it, the menu
 //! shows the tint it draws where nothing blurs. The quake list scenes open the quake's session list
-//! instead, derived as the quake derives it, and the host-unavailable scene shows the card over a
-//! tab whose host is not answering. `just gui tab-menu` runs it on a private display.
+//! instead, derived as the quake derives it, and the host scenes show the card over a tab whose
+//! host is not answering, asleep or off as the serving box inferred, or gone to sleep as it
+//! announced. `just gui tab-menu` runs it on a private display.
 
 use std::{path::PathBuf, process::ExitCode, rc::Rc, sync::Arc, time::Duration};
 
@@ -123,7 +124,8 @@ struct Scene {
     /// Opens the quake's session list rather than the tab's menu.
     opens_list: bool,
     /// Shows the opened tab's card, naming its host that is not answering, rather than its menu.
-    shows_host_card: bool,
+    /// Why the shown tab's host is not answering, which the host scenes' card says.
+    host_card: Option<mimux_models::RemoteHostUnavailableCause>,
     catalog: TerminalCatalog,
     /// Running sessions outside every project, which the quake list offers.
     sessions_outside_projects: Vec<HostSession>,
@@ -181,8 +183,8 @@ fn open_window(
     let terminal = invented_terminal(quake);
     let stage = gtk4::Overlay::builder().child(&terminal).build();
     let card = scene
-        .shows_host_card
-        .then(|| host_card(&stage, ids[scene.opened]))
+        .host_card
+        .map(|cause| host_card(&stage, ids[scene.opened], cause))
         .transpose()?;
     let list = list_view.map(|view| {
         let list = QuakeOverlay::new(
@@ -243,14 +245,18 @@ fn open_window(
 
 /// Lays the card of a tab whose host `notebook` went to sleep, as the serving box tells, over
 /// `stage`.
-fn host_card(stage: &gtk4::Overlay, id: NativeTabId) -> anyhow::Result<SurfaceStatus> {
+fn host_card(
+    stage: &gtk4::Overlay,
+    id: NativeTabId,
+    cause: mimux_models::RemoteHostUnavailableCause,
+) -> anyhow::Result<SurfaceStatus> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     let reached = now.saturating_sub(HOST_LAST_REACHED_BEFORE);
     let reached = RemoteHostTime::from_unix_millis(i64::try_from(reached.as_millis())?);
     let unavailable = RemoteHostUnavailable::new(
         RemoteHost::try_new("notebook".to_owned())?,
         "Tailscale holds notebook as offline".to_owned(),
-        mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
+        cause,
         RemoteHostConnection::try_new(
             Some(reached),
             Some(RemoteHostTime::from_unix_millis(i64::try_from(
@@ -602,7 +608,9 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
         | DevTabMenuScene::QuakeListKill => 0,
         DevTabMenuScene::Agent | DevTabMenuScene::AgentKill => 1,
         DevTabMenuScene::Stopped => 2,
-        DevTabMenuScene::Offline | DevTabMenuScene::HostUnavailable => 3,
+        DevTabMenuScene::Offline
+        | DevTabMenuScene::HostUnavailable
+        | DevTabMenuScene::HostWentToSleep => 3,
     };
     Ok(Scene {
         window: WindowCapabilities::MAIN,
@@ -610,7 +618,26 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
         opened,
         clicks_kill: matches!(scene, DevTabMenuScene::Kill | DevTabMenuScene::AgentKill),
         opens_list: false,
-        shows_host_card: matches!(scene, DevTabMenuScene::HostUnavailable),
+        host_card: match scene {
+            DevTabMenuScene::HostUnavailable => {
+                Some(mimux_models::RemoteHostUnavailableCause::AsleepOrOff)
+            }
+            DevTabMenuScene::HostWentToSleep => {
+                Some(mimux_models::RemoteHostUnavailableCause::WentToSleep {
+                    reason: mimux_models::RemoteHostSleepReason::Idle,
+                })
+            }
+            DevTabMenuScene::Live
+            | DevTabMenuScene::Stopped
+            | DevTabMenuScene::Agent
+            | DevTabMenuScene::Kill
+            | DevTabMenuScene::Offline
+            | DevTabMenuScene::Quake
+            | DevTabMenuScene::AgentKill
+            | DevTabMenuScene::QuakeShort
+            | DevTabMenuScene::QuakeList
+            | DevTabMenuScene::QuakeListKill => None,
+        },
         catalog,
         sessions_outside_projects: Vec::new(),
         height_px: WINDOW_HEIGHT_PX,
@@ -627,7 +654,7 @@ fn quake_scene(scene: DevTabMenuScene, catalog: &TerminalCatalog) -> anyhow::Res
         opened,
         clicks_kill: false,
         opens_list: false,
-        shows_host_card: false,
+        host_card: None,
         catalog: catalog.clone(),
         sessions_outside_projects: Vec::new(),
         height_px: WINDOW_HEIGHT_PX,
@@ -676,6 +703,7 @@ fn quake_scene(scene: DevTabMenuScene, catalog: &TerminalCatalog) -> anyhow::Res
         | DevTabMenuScene::Kill
         | DevTabMenuScene::Offline
         | DevTabMenuScene::HostUnavailable
+        | DevTabMenuScene::HostWentToSleep
         | DevTabMenuScene::AgentKill => return Ok(None),
     };
     Ok(Some(scene))

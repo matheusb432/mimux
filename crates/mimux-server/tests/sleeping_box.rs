@@ -8,7 +8,13 @@
 //! stopped, without listing it over `ssh` while Tailscale holds the box as gone. A box that wakes
 //! after the watching server backed off to its longest wait is listed again, and its tabs
 //! admitted, within its shortest wait of answering, and the watching server logs its going and its
-//! return once each.
+//! return once each. A box whose logind says it goes to sleep tells the watching server through
+//! replication, which lists it as gone to sleep for the reason it gave at once, holds it without
+//! `ssh` attempts while it sleeps, and admits its tabs within seconds of the box announcing it
+//! woke; the box's own clients get a notice before their connection closes, and logind waits for
+//! the box no longer than the bound on its announcement. A box that wakes while the watching
+//! server waits out a retry of its records pulls the watching server's records, which has the
+//! watching server try it at once.
 
 use std::{
     net::SocketAddr, os::unix::fs::PermissionsExt as _, path::Path, process::Stdio, time::Instant,
@@ -32,6 +38,7 @@ use tokio::time::{Duration, timeout};
 
 use crate::support::{
     self,
+    fake_logind::{FakeIdleMonitor, FakeLogind},
     network_lab::{LabBox, NetworkLab},
     streaming::StreamConnection,
 };
@@ -47,6 +54,7 @@ case "$*" in
   "terminal panes --json")
     printf '[{"session_name":"alpha","panes":[{"pane_id":"%%1","active":true,"foreground_command":"zsh","title":null}]}]' ;;
   "terminal activity watch"*) echo 'mimux: the server is not running' >&2; exit 5 ;;
+  "workspace watch") exec bash "$(dirname "$0")/watch-relay.bash" ;;
   *) printf 'unexpected mimux command: %s\n' "$*" >&2; exit 64 ;;
 esac
 "#;
@@ -457,6 +465,598 @@ async fn a_box_that_wakes_is_noticed_and_its_tabs_admitted_within_seconds_not_at
     );
 }
 
+/// Hands each `mimux workspace watch` that reaches notebook over `ssh` to the relay inside it, as
+/// notebook's own `mimux` reaches its server, sending the cursor its environment names first.
+const WATCH_RELAY: &str = r#"
+root=$(dirname "$0")
+exec 3<>"/dev/tcp/127.0.0.1/$(cat "$root/watch-relay-port")"
+printf '%s\n' "$MIMUX_WORKSPACE_WATCH_CURSOR" >&3
+exec cat <&3
+"#;
+
+/// The announcement must list the box as gone within this of logind's word, far below the 10 s
+/// connect timeout of the `ssh` that would otherwise find it gone.
+const ANNOUNCED_LISTING_MAX: Duration = Duration::from_secs(3);
+/// A tab on a box that announced it woke must be admitted within this, well before the watching
+/// server would try the box again by itself.
+const WAKE_ADMISSION_MAX: Duration = Duration::from_secs(3);
+/// How long the box sleeps.
+const ANNOUNCED_SLEEP: Duration = Duration::from_secs(4);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_that_announces_sleep_is_listed_asleep_at_once_left_untried_and_back_once_it_wakes() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_box_that_announces_sleep_is_listed_asleep_at_once_left_untried_and_back_once_it_wakes",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    let mut announcing = AnnouncingBox::start(&notebook, &[]).await;
+    let machine_held = announcing.logind.delay_inhibitor().await;
+    assert_eq!(
+        (
+            machine_held.what.as_str(),
+            machine_held.who.as_str(),
+            machine_held.why.as_str()
+        ),
+        ("sleep:shutdown", "mimux", "telling the other boxes")
+    );
+    let notebook_https = notebook.socket_address(announcing.server.port());
+    let logind = &mut announcing.logind;
+
+    let watcher_root = tempfile::tempdir().unwrap();
+    join_notebook(watcher_root.path(), announcing.root.path()).await;
+    let watcher = start_watcher(&lab, watcher_root.path(), WATCHER_TIMERS);
+    let watcher_channel = support::connect(watcher.port()).await;
+    let mut hosts = support::open_stream(
+        watcher.port(),
+        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {
+            held_fingerprint: None,
+        }),
+    )
+    .await;
+    notebook_where(&mut hosts, |host| {
+        matches!(&host.listing, Some(Listing::Running(running)) if running.session_names == ["alpha"])
+    })
+    .await;
+    wait_until_replicating(&watcher_channel, "notebook").await;
+    let (listed_after, held_for) =
+        go_to_sleep(notebook_https, logind, machine_held, &mut hosts).await;
+
+    let executables = watcher_root.path().join("bin");
+    let attempts = listing_attempts(&executables);
+    notebook.pause();
+    keep_listing_sessions(&watcher_channel, ANNOUNCED_SLEEP).await;
+    assert_eq!(
+        listing_attempts(&executables),
+        attempts,
+        "the watching server tried listing a box that announced it went to sleep"
+    );
+    notebook.resume();
+    logind.prepare_for_sleep(false).await;
+    let machine_held_again = logind.delay_inhibitor().await;
+    let woke = Instant::now();
+    let answering = notebook_where(&mut hosts, |host| {
+        matches!(host.listing, Some(Listing::Running(_)))
+    })
+    .await;
+    let listed_again_after = woke.elapsed();
+    assert!(
+        matches!(
+            attach(watcher.port()).await,
+            TerminalServerFrame::Hello { .. }
+        ),
+        "the watching server refused a tab on a box it lists as answering"
+    );
+    let admitted_after = woke.elapsed();
+    println!(
+        "notebook announced it went to sleep; listed asleep after {listed_after:?}, logind held \
+         {held_for:?}; it announced it woke: listed answering after {listed_again_after:?}, tab \
+         admitted after {admitted_after:?}"
+    );
+    assert!(
+        admitted_after < WAKE_ADMISSION_MAX,
+        "a tab on a box that announced it woke was admitted after {admitted_after:?}"
+    );
+    let sleep = answering.connection.unwrap().last_sleep.unwrap();
+    assert!(
+        sleep
+            .woke_at_unix_millis
+            .is_some_and(|woke_at| woke_at >= sleep.slept_at_unix_millis),
+        "{sleep:?}"
+    );
+    assert_eq!(
+        machine_held_again.mode, "delay",
+        "notebook holds its sleep for the next announcement"
+    );
+
+    assert_eq!(
+        notebook_messages(watcher_root.path(), "remote host announced"),
+        [
+            "remote host announced it goes down",
+            "remote host announced it woke"
+        ],
+        "the watching server's log under {}",
+        watcher_root.path().display()
+    );
+}
+
+/// Has the watching server's `ssh` give up connecting after 2 s rather than 10 s, so its
+/// replication of a sleeping box backs off to an 8 s delay within a short sleep.
+const QUICK_GIVING_UP_SSH_OPTIONS: [&str; 2] = ["-o", "ConnectTimeout=2"];
+/// A box that woke while the watching server waits out a retry of its records must be listed
+/// answering, and its tabs admitted, within this of its network returning, far below the 8 s delay
+/// the watching server waits out by then.
+const LONG_SLEEP_WAKE_ADMISSION_MAX: Duration = Duration::from_secs(3);
+/// Answers as `ssh` on notebook does for the peer it pulls records from: a `mimux workspace watch`
+/// goes to the relay at the address in `peer-relay-address` beside it, sending the cursor first,
+/// and every other command finds the peer silent.
+const PEER_SSH: &str = r#"#!/bin/bash
+case "$*" in
+  *"'mimux' 'workspace' 'watch'") ;;
+  *) echo 'ssh: connect to host port 22: Connection timed out' >&2; exit 255 ;;
+esac
+cursor=$(printf '%s\n' "$*" | sed -n "s/.*'MIMUX_WORKSPACE_WATCH_CURSOR=\([^']*\)'.*/\1/p")
+exec 3<>"/dev/tcp/$(cat "$(dirname "$0")/peer-relay-address")"
+printf '%s\n' "$cursor" >&3
+exec cat <&3
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_that_wakes_while_the_watcher_waits_to_retry_it_is_back_within_seconds() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_box_that_wakes_while_the_watcher_waits_to_retry_it_is_back_within_seconds",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    let mut announcing = AnnouncingBox::start(&notebook, &[support::HOST_NAME]).await;
+    let machine_held = announcing.logind.delay_inhibitor().await;
+    let notebook_https = notebook.socket_address(announcing.server.port());
+
+    let watcher_root = tempfile::tempdir().unwrap();
+    join_notebook(watcher_root.path(), announcing.root.path()).await;
+    let watcher = start_watcher_with_ssh_options(
+        &lab,
+        watcher_root.path(),
+        SKIPPING_WATCHER_TIMERS,
+        &QUICK_GIVING_UP_SSH_OPTIONS,
+    );
+    let _relay = relay_peer_watches(&notebook, announcing.root.path(), watcher.port()).await;
+    let notebook_channel = support::connect_at(notebook_https).await;
+    join_watcher(announcing.root.path(), &notebook_channel).await;
+    let watcher_channel = support::connect(watcher.port()).await;
+    let mut hosts = support::open_stream(
+        watcher.port(),
+        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {
+            held_fingerprint: None,
+        }),
+    )
+    .await;
+    notebook_where(&mut hosts, |host| {
+        matches!(host.listing, Some(Listing::Running(_)))
+    })
+    .await;
+    wait_until_replicating(&watcher_channel, "notebook").await;
+    wait_until_replicating(&notebook_channel, support::HOST_NAME).await;
+    go_to_sleep(notebook_https, &announcing.logind, machine_held, &mut hosts).await;
+
+    let executables = watcher_root.path().join("bin");
+    let pulls_before_sleep = workspace_watch_attempts(&executables);
+    notebook.pause();
+    // Going down ended the stream; the watching server tries again after 2 s and 4 s, each try
+    // giving up connecting after 2 s, and then waits 8 s.
+    wait_for_workspace_watch_attempts(&executables, pulls_before_sleep + 2).await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    let asleep_for = notebook.pause_state().unwrap().elapsed();
+    notebook.resume();
+    let returned = Instant::now();
+    announcing.logind.prepare_for_sleep(false).await;
+    notebook_where(&mut hosts, |host| {
+        matches!(host.listing, Some(Listing::Running(_)))
+    })
+    .await;
+    let listed_again_after = returned.elapsed();
+    assert!(
+        matches!(
+            attach(watcher.port()).await,
+            TerminalServerFrame::Hello { .. }
+        ),
+        "the watching server refused a tab on a box it lists as answering"
+    );
+    let admitted_after = returned.elapsed();
+    println!(
+        "notebook slept {asleep_for:?} while the watching server backed off retrying its \
+         records; once its network returned and it announced it woke, it was listed answering \
+         after {listed_again_after:?} and its tab admitted after {admitted_after:?}"
+    );
+    assert!(
+        admitted_after < LONG_SLEEP_WAKE_ADMISSION_MAX,
+        "a tab on a box that woke while the watching server waited to retry it was admitted after \
+         {admitted_after:?}"
+    );
+    assert_eq!(
+        notebook_messages(watcher_root.path(), "remote host announced"),
+        [
+            "remote host announced it goes down",
+            "remote host announced it woke"
+        ],
+        "the watching server's log under {}",
+        watcher_root.path().display()
+    );
+}
+
+/// How many times the watching server tried pulling notebook's records.
+fn workspace_watch_attempts(executables: &Path) -> usize {
+    std::fs::read_to_string(executables.join("ssh-attempts"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|command| command.contains("'mimux' 'workspace' 'watch'"))
+        .count()
+}
+
+/// Waits until the watching server tried pulling notebook's records `attempts` times.
+async fn wait_for_workspace_watch_attempts(executables: &Path, attempts: usize) {
+    let tried = timeout(Duration::from_secs(30), async {
+        while workspace_watch_attempts(executables) < attempts {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        tried.is_ok(),
+        "the watching server tried pulling notebook's records {} times, not {attempts}",
+        workspace_watch_attempts(executables)
+    );
+}
+
+/// Relays each `mimux workspace watch` that notebook's `ssh` sends to the hub on to the watching
+/// server at `watcher_port`, as the watching box's `mimux` would, telling the `ssh` under
+/// `notebook_root` where the relay listens.
+async fn relay_peer_watches(
+    notebook: &LabBox,
+    notebook_root: &Path,
+    watcher_port: u16,
+) -> tokio::task::JoinHandle<()> {
+    let listener = tokio::net::TcpListener::bind((notebook.hub_address(), 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    std::fs::write(
+        notebook_root.join("bin/peer-relay-address"),
+        format!("{}/{}", address.ip(), address.port()),
+    )
+    .unwrap();
+    tokio::spawn(async move {
+        while let Ok((connection, _)) = listener.accept().await {
+            tokio::spawn(relay_workspace_watch(connection, watcher_port));
+        }
+    })
+}
+
+/// Joins notebook, whose data lives under `notebook_root` and whose server `notebook` reaches,
+/// to the watching server, and has it read its peers again.
+async fn join_watcher(notebook_root: &Path, notebook: &support::Channel) {
+    let database = mimux_infra::db::database_path_in(&root_data(notebook_root));
+    let pool = mimux_infra::db::build_runtime_pool(&database)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO replica_peer (peer_machine, sync_rev, joined_at) VALUES (?1, 0, 0)")
+        .bind(support::HOST_NAME)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    pb::workspace_service_client::WorkspaceServiceClient::new(notebook.clone())
+        .sync_workspace_peers(pb::SyncWorkspacePeersRequest {})
+        .await
+        .unwrap();
+}
+
+/// A box whose server follows a stand-in logind and GNOME idle monitor, answers its `mimux` over
+/// `ssh`, and serves its records to a watcher's `mimux workspace watch`.
+struct AnnouncingBox {
+    root: tempfile::TempDir,
+    logind: FakeLogind,
+    _idle_monitor: FakeIdleMonitor,
+    server: support::ServerProcess,
+    _tailnet: support::network_lab::LoopbackForward,
+    _watch_relay: support::network_lab::BoxService,
+}
+
+impl AnnouncingBox {
+    /// Starts the box with `peers` as its configured hosts, each reached through the relay that
+    /// `peer-relay-address` beside its `ssh` names.
+    async fn start(lab_box: &LabBox, peers: &[&str]) -> Self {
+        write_executable(&lab_box.login_directory().join("mimux"), BOX_MIMUX);
+        crate::remote_hosts::write_relay_frames(lab_box.login_directory());
+        std::fs::write(
+            lab_box.login_directory().join("watch-relay.bash"),
+            WATCH_RELAY,
+        )
+        .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let logind = FakeLogind::start(&root.path().join("system-bus")).await;
+        let idle_monitor =
+            FakeIdleMonitor::start(&root.path().join("session-bus"), Duration::from_hours(1)).await;
+        let server =
+            start_announcing_box_server(lab_box, root.path(), peers, &logind, &idle_monitor);
+        Self {
+            _tailnet: lab_box.forward_to_loopback(server.port()),
+            _watch_relay: serve_workspace_watches(lab_box, server.port()),
+            root,
+            logind,
+            _idle_monitor: idle_monitor,
+            server,
+        }
+    }
+}
+
+/// Has notebook's logind say it is about to sleep while a client streams from notebook, and checks
+/// that the client hears why before its connection closes, that the watching server lists notebook
+/// asleep for that reason at once, and that logind waits for notebook no longer than its bound;
+/// returns how soon notebook was listed asleep and how long logind waited.
+async fn go_to_sleep(
+    notebook_https: SocketAddr,
+    logind: &FakeLogind,
+    machine_held: support::fake_logind::Inhibitor,
+    hosts: &mut support::streaming::ClientStream,
+) -> (Duration, Duration) {
+    let client = StreamConnection::connect(
+        support::stream_bootstrap_at(notebook_https).await,
+        &origin(notebook_https),
+    )
+    .await
+    .unwrap();
+
+    let released = tokio::spawn(machine_held.released());
+    let announced = Instant::now();
+    let announced_at = jiff::Timestamp::now().as_millisecond();
+    logind.prepare_for_sleep(true).await;
+    let mimux_wire::host_power::StreamConnectionNotice::GoingDown { down, .. } =
+        client.notice().await;
+    assert_eq!(
+        down,
+        mimux_models::RemoteHostPowerDown::Sleep(mimux_models::RemoteHostSleepReason::Idle),
+        "notebook's own client hears it goes to sleep, and why"
+    );
+    assert!(
+        timeout(Duration::from_secs(2), client.closed())
+            .await
+            .is_ok(),
+        "notebook kept its client's connection open as it went to sleep"
+    );
+    let asleep = notebook_where(hosts, |host| {
+        host.unavailability.as_ref().is_some_and(|unavailability| {
+            unavailability.cause() == pb::RemoteHostUnavailableCause::WentToSleep
+                && unavailability.sleep_reason() == pb::RemoteHostSleepReason::Idle
+        })
+    })
+    .await;
+    let listed_after = announced.elapsed();
+    let held_for = released.await.unwrap();
+    assert_asleep_since(&asleep, announced_at);
+    assert!(
+        listed_after < ANNOUNCED_LISTING_MAX,
+        "notebook was listed asleep {listed_after:?} after it announced it"
+    );
+    assert!(
+        held_for < Duration::from_millis(1_500),
+        "logind waited {held_for:?} for notebook's announcement"
+    );
+    (listed_after, held_for)
+}
+
+/// Checks that the watching server lists notebook as asleep since about `announced_at`, with an
+/// open sleep record from then.
+fn assert_asleep_since(asleep: &pb::RemoteHostSessions, announced_at: i64) {
+    let connection = asleep.connection.unwrap();
+    let since = connection.unavailable_since_unix_millis.unwrap();
+    assert!(
+        (since - announced_at).abs() < 1_000,
+        "notebook is listed asleep since {since}, a second or more from its announcement at \
+         {announced_at}"
+    );
+    assert_eq!(
+        connection
+            .last_sleep
+            .map(|sleep| (sleep.slept_at_unix_millis, sleep.woke_at_unix_millis)),
+        Some((since, None))
+    );
+}
+
+/// Lists the watching server's sessions every so often for `duration`, as open session lists do,
+/// each asking it to list the hosts again.
+async fn keep_listing_sessions(channel: &support::Channel, duration: Duration) {
+    let mut sessions = TerminalSessionServiceClient::new(channel.clone());
+    let until = Instant::now() + duration;
+    while Instant::now() < until {
+        sessions
+            .list_terminal_sessions(pb::ListTerminalSessionsRequest {})
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The messages the watching server under `root` logged about notebook that start with `prefix`.
+fn notebook_messages(root: &Path, prefix: &str) -> Vec<String> {
+    let log = root.join("xdg-state/mimux/logs/mimux-server.jsonl");
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["fields"]["host"] == "notebook")
+        .filter_map(|event| event["fields"]["message"].as_str().map(str::to_owned))
+        .filter(|message| message.starts_with(prefix))
+        .collect()
+}
+
+/// Starts a hermetic server on `lab_box` named after it, listening on the box's loopback, with
+/// `logind` as its system's logind, `idle_monitor` as GNOME's, a `gsettings` that says GNOME
+/// suspends after an hour without input, and `peers` as its configured hosts, reached through
+/// [`PEER_SSH`].
+fn start_announcing_box_server(
+    lab_box: &LabBox,
+    root: &Path,
+    peers: &[&str],
+    logind: &FakeLogind,
+    idle_monitor: &FakeIdleMonitor,
+) -> support::ServerProcess {
+    let executables = root.join("bin");
+    std::fs::create_dir_all(&executables).unwrap();
+    write_executable(
+        &executables.join("gsettings"),
+        &support::fake_logind::gsettings_idle_suspend(3_600),
+    );
+    if !peers.is_empty() {
+        write_executable(&executables.join("ssh"), PEER_SSH);
+    }
+    let configuration = root.join("config.toml");
+    std::fs::write(
+        &configuration,
+        format!("[remote]\nname = \"notebook\"\nhosts = {peers:?}\n"),
+    )
+    .unwrap();
+    support::migrate_data_home(&root.join(".run/dev-state/data"));
+    let (system_bus, session_bus) = (
+        logind.address().to_owned(),
+        idle_monitor.address().to_owned(),
+    );
+    lab_box.run(|| {
+        support::spawn_on_free_port(|port| {
+            support::server_command(root, &[&executables])
+                .args(["--hermetic", "--port", &port.to_string()])
+                .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
+                .env("MIMUX_CONFIG", &configuration)
+                .env("DBUS_SYSTEM_BUS_ADDRESS", &system_bus)
+                .env("DBUS_SESSION_BUS_ADDRESS", &session_bus)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+    })
+}
+
+/// Relays each `mimux workspace watch` that reaches notebook to its server's record stream, as
+/// notebook's own `mimux` does, writing each response as a length-prefixed frame.
+fn serve_workspace_watches(lab_box: &LabBox, server_port: u16) -> support::network_lab::BoxService {
+    let (bound, port) = std::sync::mpsc::sync_channel(1);
+    let service = lab_box.serve(move || async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        bound.send(listener.local_addr().unwrap().port()).unwrap();
+        while let Ok((connection, _)) = listener.accept().await {
+            tokio::spawn(relay_workspace_watch(connection, server_port));
+        }
+    });
+    let port = port.recv_timeout(Duration::from_secs(5)).unwrap();
+    std::fs::write(
+        lab_box.login_directory().join("watch-relay-port"),
+        port.to_string(),
+    )
+    .unwrap();
+    service
+}
+
+async fn relay_workspace_watch(connection: tokio::net::TcpStream, server_port: u16) {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+
+    let (input, mut output) = connection.into_split();
+    let mut input = tokio::io::BufReader::new(input);
+    let mut cursor = String::new();
+    if input.read_line(&mut cursor).await.is_err() {
+        return;
+    }
+    let request = mimux_wire::workspace::watch_environment::watch_request(|name| {
+        (name == mimux_wire::workspace::watch_environment::WORKSPACE_WATCH_CURSOR_VARIABLE)
+            .then(|| cursor.trim().to_owned())
+    });
+    let connection = support::stream_connection(server_port).await;
+    let mut stream = connection
+        .open(pb::stream_open::Request::Workspace(request))
+        .await
+        .unwrap();
+    let mut closed = [0; 1];
+    loop {
+        tokio::select! {
+            _ = input.read(&mut closed) => return,
+            response = stream.message::<pb::WatchWorkspaceResponse>() => {
+                let Ok(Some(response)) = response else { return };
+                let frame = response.encode_to_vec();
+                let length = u32::try_from(frame.len()).unwrap().to_be_bytes();
+                if output.write_all(&length).await.is_err() || output.write_all(&frame).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Joins the watching server, whose data lives under `root`, to notebook, whose server's data
+/// lives under `notebook_root`, as a first merge leaves them: one workspace in both databases.
+async fn join_notebook(root: &Path, notebook_root: &Path) {
+    let notebook_data = root_data(notebook_root);
+    let notebook_database = mimux_infra::db::database_path_in(&notebook_data);
+    let pool = mimux_infra::db::build_runtime_pool(&notebook_database)
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let data = root.join("xdg-data");
+    support::migrate_data_home(&data);
+    let database = mimux_infra::db::database_path_in(&data);
+    for suffix in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
+    }
+    std::fs::copy(&notebook_database, &database).unwrap();
+    let pool = mimux_infra::db::build_runtime_pool(&database)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO replica_peer (peer_machine, sync_rev, joined_at) VALUES (?1, 0, 0)")
+        .bind("notebook")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+fn root_data(root: &Path) -> std::path::PathBuf {
+    root.join(".run/dev-state/data")
+}
+
+/// Waits until the server `channel` reaches pulls `peer`'s records over its stream.
+async fn wait_until_replicating(channel: &support::Channel, peer: &str) {
+    let mut workspace = pb::workspace_service_client::WorkspaceServiceClient::new(channel.clone());
+    let mut last = None;
+    let synced = timeout(LISTING_WAIT_MAX, async {
+        loop {
+            let peer = workspace
+                .get_workspace_replication(pb::GetWorkspaceReplicationRequest {})
+                .await
+                .unwrap()
+                .into_inner()
+                .peers
+                .into_iter()
+                .find(|replicated| replicated.machine == peer);
+            if peer.as_ref().is_some_and(|peer| {
+                matches!(
+                    peer.state,
+                    Some(pb::workspace_peer_replication::State::Synced(_))
+                )
+            }) {
+                return;
+            }
+            last = peer;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(synced.is_ok(), "the server replicates {peer} as {last:?}");
+}
+
 /// Whether the watching server holds notebook as not answering for `expected`.
 fn cause_is(host: &pb::RemoteHostSessions, expected: pb::RemoteHostUnavailableCause) -> bool {
     matches!(host.listing, Some(Listing::Unreachable(_)))
@@ -664,6 +1264,17 @@ fn start_watcher(
     root: &Path,
     timers: support::RemoteHostTimerDivisor,
 ) -> support::ServerProcess {
+    start_watcher_with_ssh_options(lab, root, timers, &[])
+}
+
+/// Starts the server [`start_watcher`] starts, with `ssh_options` ahead of the options it gives
+/// each `ssh` connection, where `ssh` takes the first value of each.
+fn start_watcher_with_ssh_options(
+    lab: &NetworkLab,
+    root: &Path,
+    timers: support::RemoteHostTimerDivisor,
+    ssh_options: &[&str],
+) -> support::ServerProcess {
     let executables = root.join("bin");
     std::fs::create_dir_all(&executables).unwrap();
     std::os::unix::fs::symlink("/usr/bin/true", executables.join("tmux")).unwrap();
@@ -671,8 +1282,9 @@ fn start_watcher(
     write_executable(
         &executables.join("ssh"),
         &format!(
-            "#!/bin/sh\n[ \"$1\" = -G ] || printf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/ssh-attempts\"\nexec '{}' \"$@\"\n",
-            lab.ssh_directory().join("ssh").display()
+            "#!/bin/sh\n[ \"$1\" = -G ] || printf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/ssh-attempts\"\nexec '{}' {} \"$@\"\n",
+            lab.ssh_directory().join("ssh").display(),
+            ssh_options.join(" ")
         ),
     );
     let configuration = root.join("config.toml");

@@ -54,6 +54,11 @@ pub struct ServerOptions {
     pub environment: Vec<(String, std::ffi::OsString)>,
     /// Arguments the server gets after the harness's own, such as a shortened wait.
     pub arguments: Vec<String>,
+    /// The machine name `[remote] name` gives the server, [`MACHINE_NAME`] without one.
+    pub machine_name: Option<String>,
+    /// A database the server starts from, copied into its data home, such as another server's
+    /// snapshot, so both recognize one paired device.
+    pub database: Option<PathBuf>,
 }
 
 impl ServerOptions {
@@ -405,6 +410,21 @@ fn private_runtime_directory(data_home: &Path) -> Result<PathBuf> {
     Ok(runtime)
 }
 
+/// Bus addresses where nothing listens, so the server reaches no logind, idle monitor, or other
+/// bus of this machine's, unless a check gives its own through `ServerOptions::environment`.
+fn no_buses(data_home: &Path) -> [(&'static str, String); 2] {
+    [
+        (
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            format!("unix:path={}", data_home.join("no-system-bus").display()),
+        ),
+        (
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", data_home.join("no-session-bus").display()),
+        ),
+    ]
+}
+
 /// Chooses an available loopback TCP port.
 ///
 /// # Errors
@@ -434,6 +454,14 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     let data_home = tempfile::tempdir().context("creating a temporary XDG_DATA_HOME")?;
     let autostart = fixtures::autostart()?;
     let database_path = mimux_infra::db::database_path_in(data_home.path());
+    if let Some(database) = &options.database {
+        std::fs::create_dir_all(
+            database_path
+                .parent()
+                .context("the database has a directory")?,
+        )?;
+        std::fs::copy(database, &database_path).context("copying the server's database")?;
+    }
     let migration_pool = mimux_infra::db::build_migration_pool(&database_path).await?;
     mimux_infra::db::migrate_database(&database_path, &migration_pool).await?;
     migration_pool.close().await;
@@ -459,12 +487,14 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
             private_runtime_directory(data_home.path())?,
         )
         .env("XDG_CONFIG_HOME", autostart.config_home())
+        .envs(no_buses(data_home.path()))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
     // The server refuses to start without this machine's name; `options.config` holds tables.
     let config = format!(
-        "[remote]\nname = \"{MACHINE_NAME}\"\n\n{}",
+        "[remote]\nname = \"{}\"\n\n{}",
+        options.machine_name.as_deref().unwrap_or(MACHINE_NAME),
         options.config.as_deref().unwrap_or_default()
     );
     let config_path = data_home.path().join("config.toml");
