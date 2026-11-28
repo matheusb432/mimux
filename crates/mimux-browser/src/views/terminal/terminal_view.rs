@@ -5,7 +5,7 @@ use mimux_client::MimuxClient;
 use mimux_i18n::{
     create_project_terminal_session_confirmation, terminal_rejection_message, use_i18n,
 };
-use mimux_models::{HostSession, Project, find_project_session_owner};
+use mimux_models::{HostSession, Project, RemoteHostUnavailable, find_project_session_owner};
 use mimux_wire::terminal::TerminalRejection;
 
 use super::{
@@ -17,15 +17,16 @@ use super::{
     terminal_session_renderer_host::TerminalSessionRendererHost,
     terminal_session_state::TerminalSessionState,
     terminal_state::{
-        MissingSessionDialogState, SessionGeneration, TerminalFailure, TerminalSession,
-        TerminalSessions, TerminalSessionsContext, TerminalStatus, terminal_failure_message,
-        terminal_status_label,
+        MissingSessionDialogState, SessionGeneration, TerminalFailure, TerminalFailureTone,
+        TerminalLastInput, TerminalSession, TerminalSessions, TerminalSessionsContext,
+        TerminalStatus, terminal_failure_message, terminal_status_label,
     },
     ui::{
         terminal_action_execution::provide_terminal_action_handlers,
         terminal_command_palette::{
             TerminalCommandPaletteSurface, provide_terminal_command_palette,
         },
+        terminal_host_away::TerminalHostAway,
         terminal_keybar::TerminalKeybar,
         terminal_path_selection::TerminalPathSelection,
         terminal_path_viewer::{TerminalPathSurface, TerminalPathViewer},
@@ -370,7 +371,12 @@ fn TerminalLayout(
     TerminalPathViewer::provide();
     TerminalPathSelection::provide();
     let viewport = NodeRef::<leptos::html::Div>::new();
-    let workspace_tabs = super::ui::terminal_tabs::use_visible_terminal_tabs();
+    let actions = NodeRef::<leptos::html::Div>::new();
+    let launch_navigation = use_app_navigation().terminal;
+    let last_input = TerminalLastInput::provide();
+    record_terminal_input(viewport, actions, terminal_sessions_ctx, last_input);
+    let workspace_rail = super::terminal_rail::use_terminal_rail();
+    let workspace_tabs = Memo::new(move |_| workspace_rail.with(|rail| rail.tabs.clone()));
     // The workspace's controls switch sessions through navigation whose switches slide.
     let navigation = use_app_navigation()
         .terminal
@@ -378,13 +384,24 @@ fn TerminalLayout(
             session_switch_animation(shown, terminal_sessions_ctx, workspace_tabs, &target)
         }));
     provide_context(navigation);
+    // The connection controls close tabs through the switching navigation.
+    let connection_controls = use_terminal_connection_controls();
+    let presentation = connection_controls.presentation;
+    let host_away =
+        Memo::new(move |_| presentation.with(|presentation| presentation.host_away().is_some()));
+    super::host_away_landing::follow_host_away_landing(
+        shown,
+        navigation,
+        launch_navigation,
+        last_input,
+    );
     TerminalRailGesture::provide(
         viewport,
         Callback::new(move |name: HostSession| {
             navigation.terminal(name);
         }),
     );
-    super::terminal_navigation::TerminalNavigation::provide(workspace_tabs);
+    super::terminal_navigation::TerminalNavigation::provide(workspace_rail);
     provide_context(super::ui::terminal_tabs::WorkspaceDrawer(
         crate::shared::ui::disclosure::use_disclosure_with_initial(false),
     ));
@@ -411,7 +428,7 @@ fn TerminalLayout(
                     })
             }}
             <Show when=move || terminal_sessions_ctx.active_terminal.get().is_some() fallback=|| ()>
-                <TerminalTabs visible_terminal_tabs=workspace_tabs />
+                <TerminalTabs rail=workspace_rail visible_terminal_tabs=workspace_tabs />
             </Show> <super::ui::terminal_quick_upload::TerminalQuickUpload />
             <div
                 node_ref=viewport
@@ -440,8 +457,34 @@ fn TerminalLayout(
                         overlay
                     />
                 </For>
-                <Show when=move || visible.get()>
+                <Show when=move || visible.get() && host_away.get()>
+                    <TerminalHostAway
+                        session=Signal::derive(move || {
+                            terminal_sessions_ctx.active_terminal.get()
+                        })
+                        refusal=Signal::derive(move || {
+                            presentation.with(|presentation| presentation.host_away().cloned())
+                        })
+                        trying=Signal::derive(move || {
+                            presentation
+                                .with(|presentation| {
+                                    matches!(
+                                        presentation,
+                                        TerminalConnectionPresentation::HostAway {
+                                            reconnecting: true,
+                                            ..
+                                        }
+                                    )
+                                })
+                        })
+                        check=connection_controls.recover
+                        close=connection_controls.close
+                    />
+                </Show>
+                <Show when=move || visible.get() && !host_away.get()>
                     <super::terminal_controls::TerminalFloatingControls />
+                </Show>
+                <Show when=move || visible.get()>
                     <TerminalSelectionOverlay />
                 </Show>
             </div>
@@ -449,7 +492,7 @@ fn TerminalLayout(
                 when=move || visible.get() && terminal_sessions_ctx.active_terminal.get().is_some()
                 fallback=|| ()
             >
-                <ActiveTerminalChrome />
+                <ActiveTerminalChrome controls=connection_controls.clone() actions />
             </Show>
 
         </TerminalScreen>
@@ -708,13 +751,61 @@ fn PersistentTerminalSession(
     }
 }
 
+/// Records the user's keys, touches, and pastes in the shown terminal and on its keybar as its
+/// last input.
+fn record_terminal_input(
+    viewport: NodeRef<leptos::html::Div>,
+    actions: NodeRef<leptos::html::Div>,
+    terminal_sessions: TerminalSessionsContext,
+    last_input: TerminalLastInput,
+) {
+    let record = move || {
+        if let Some(active) = terminal_sessions.active_terminal.get_untracked() {
+            last_input.record(active, crate::shared::foreground::now_ms());
+        }
+    };
+    // Capture sees the keys xterm stops from bubbling.
+    let options = || {
+        leptos_use_event_listener::UseEventListenerOptions::default()
+            .capture(true)
+            .passive(true)
+    };
+    let _ = leptos_use_event_listener::use_event_listener_with_options(
+        viewport,
+        leptos::ev::pointerdown,
+        move |_| record(),
+        options(),
+    );
+    let _ = leptos_use_event_listener::use_event_listener_with_options(
+        viewport,
+        leptos::ev::keydown,
+        move |_| record(),
+        options(),
+    );
+    let _ = leptos_use_event_listener::use_event_listener_with_options(
+        viewport,
+        leptos::ev::paste,
+        move |_| record(),
+        options(),
+    );
+    let _ = leptos_use_event_listener::use_event_listener_with_options(
+        actions,
+        leptos::ev::pointerdown,
+        move |_| record(),
+        options(),
+    );
+}
+
 #[component]
-fn ActiveTerminalChrome() -> impl IntoView {
+fn ActiveTerminalChrome(
+    controls: TerminalConnectionControlsBindings,
+    actions: NodeRef<leptos::html::Div>,
+) -> impl IntoView {
     view! {
         <>
             <TerminalStatusAnnouncement />
-            <div class="terminal-view-actions">
-                <TerminalConnectionControls />
+            <div node_ref=actions class="terminal-view-actions">
+                <TerminalConnectionControls bindings=controls />
             </div>
             <TerminalCommandPaletteSurface />
             <TerminalQuickReadSurface />
@@ -728,11 +819,31 @@ enum TerminalConnectionPresentation {
     Hidden,
     Interactive,
     Progress(TerminalStatus),
-    Recovery { failure: TerminalFailure },
+    /// The session's host is away, as `unavailable` says; the terminal area shows the away panel
+    /// while the terminal is refused and while it tries the host again.
+    HostAway {
+        unavailable: RemoteHostUnavailable,
+        reconnecting: bool,
+    },
+    Recovery {
+        failure: TerminalFailure,
+    },
 }
 
+impl TerminalConnectionPresentation {
+    const fn host_away(&self) -> Option<&RemoteHostUnavailable> {
+        match self {
+            Self::HostAway { unavailable, .. } => Some(unavailable),
+            _ => None,
+        }
+    }
+}
+
+/// Presents `session`'s connection; `away_before` is why its host was away when the session last
+/// presented as away, which a new attempt keeps presenting until it settles.
 fn terminal_connection_presentation(
     session: Option<&TerminalSession>,
+    away_before: Option<&RemoteHostUnavailable>,
 ) -> TerminalConnectionPresentation {
     let Some(session) = session else {
         return TerminalConnectionPresentation::Hidden;
@@ -740,9 +851,21 @@ fn terminal_connection_presentation(
     if session.is_interactive() {
         return TerminalConnectionPresentation::Interactive;
     }
+    if let Some(unavailable) = session.away_refusal() {
+        return TerminalConnectionPresentation::HostAway {
+            unavailable: unavailable.clone(),
+            reconnecting: false,
+        };
+    }
     if let Some(failure) = session.failure() {
         return TerminalConnectionPresentation::Recovery {
             failure: failure.clone(),
+        };
+    }
+    if let Some(unavailable) = away_before {
+        return TerminalConnectionPresentation::HostAway {
+            unavailable: unavailable.clone(),
+            reconnecting: true,
         };
     }
     TerminalConnectionPresentation::Progress(session.status())
@@ -759,12 +882,22 @@ fn use_terminal_connection_controls() -> TerminalConnectionControlsBindings {
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_sessions = terminal_sessions_ctx.sessions;
     let close_session_tab = use_close_session_tab();
-    let presentation = Memo::new(move |_| {
-        let active = terminal_sessions_ctx.active_terminal.get();
-        terminal_sessions.with(|sessions| {
-            terminal_connection_presentation(active.as_ref().and_then(|name| sessions.find(name)))
-        })
-    });
+    let shown = Memo::new(
+        move |previous: Option<&(Option<HostSession>, TerminalConnectionPresentation)>| {
+            let active = terminal_sessions_ctx.active_terminal.get();
+            let away_before = previous
+                .filter(|(shown, _)| *shown == active)
+                .and_then(|(_, presentation)| presentation.host_away());
+            let presentation = terminal_sessions.with(|sessions| {
+                terminal_connection_presentation(
+                    active.as_ref().and_then(|name| sessions.find(name)),
+                    away_before,
+                )
+            });
+            (active, presentation)
+        },
+    );
+    let presentation = Memo::new(move |_| shown.with(|(_, presentation)| presentation.clone()));
     let recover = Callback::new(move |()| {
         terminal_sessions_ctx
             .with_active_capabilities_untracked(|capabilities| (capabilities.retry)());
@@ -786,17 +919,17 @@ fn use_terminal_connection_controls() -> TerminalConnectionControlsBindings {
 }
 
 #[component]
-fn TerminalConnectionControls() -> impl IntoView {
+fn TerminalConnectionControls(bindings: TerminalConnectionControlsBindings) -> impl IntoView {
     let i18n = use_i18n();
     let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
-    let bindings = use_terminal_connection_controls();
     let presentation = bindings.presentation;
     let recover = bindings.recover;
     let close = bindings.close;
     view! {
         {move || {
             match presentation.get() {
-                TerminalConnectionPresentation::Hidden => ().into_any(),
+                TerminalConnectionPresentation::Hidden
+                | TerminalConnectionPresentation::HostAway { .. } => ().into_any(),
                 TerminalConnectionPresentation::Interactive => {
                     view! { <TerminalKeybar /> }.into_any()
                 }
@@ -808,9 +941,14 @@ fn TerminalConnectionControls() -> impl IntoView {
                         &gateway.name(),
                         device_time(locale),
                     );
+                    let tone = failure.tone();
+                    let icon = match tone {
+                        TerminalFailureTone::Warning => icondata::LuCircleAlert,
+                        TerminalFailureTone::Danger => icondata::LuCircleX,
+                    };
                     view! {
-                        <div class="terminal-connection-recovery">
-                            <LucideIcon icon=icondata::LuCircleX size=16 />
+                        <div class="terminal-connection-recovery" data-tone=tone.as_str()>
+                            <LucideIcon icon size=16 />
                             <span class="terminal-connection-error">{message}</span>
                             <Button
                                 size=ButtonSize::Compact
@@ -905,7 +1043,7 @@ mod tests {
     #[test]
     fn connection_controls_hide_without_a_session() {
         assert_eq!(
-            terminal_connection_presentation(None),
+            terminal_connection_presentation(None, None),
             TerminalConnectionPresentation::Hidden
         );
     }
@@ -915,7 +1053,7 @@ mod tests {
         let session = session(ConnState::Connected, None);
 
         assert_eq!(
-            terminal_connection_presentation(Some(&session)),
+            terminal_connection_presentation(Some(&session), None),
             TerminalConnectionPresentation::Interactive
         );
     }
@@ -930,7 +1068,7 @@ mod tests {
         );
 
         assert_eq!(
-            terminal_connection_presentation(Some(&session)),
+            terminal_connection_presentation(Some(&session), None),
             TerminalConnectionPresentation::Progress(TerminalStatus::Reconnecting {
                 attempt: ReconnectAttempt::Third,
             })
@@ -942,7 +1080,90 @@ mod tests {
         let session = session(ConnState::Failed, Some(TerminalFailure::RetryExhausted));
 
         assert_eq!(
-            terminal_connection_presentation(Some(&session)),
+            terminal_connection_presentation(Some(&session), None),
+            TerminalConnectionPresentation::Recovery {
+                failure: TerminalFailure::RetryExhausted,
+            }
+        );
+    }
+
+    fn host_unavailable(cause: mimux_models::RemoteHostUnavailableCause) -> RemoteHostUnavailable {
+        RemoteHostUnavailable::new(
+            mimux_models::RemoteHost::try_new("tower".to_owned()).unwrap(),
+            "timed out".to_owned(),
+            cause,
+            mimux_models::RemoteHostConnection::default(),
+        )
+    }
+
+    fn refused(cause: mimux_models::RemoteHostUnavailableCause) -> TerminalSession {
+        session(
+            ConnState::Failed,
+            Some(TerminalFailure::Rejected(
+                TerminalRejection::HostUnavailable(host_unavailable(cause)),
+            )),
+        )
+    }
+
+    #[test]
+    fn connection_controls_give_an_away_host_the_away_panel_and_other_refusals_recovery() {
+        for cause in [
+            mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
+            mimux_models::RemoteHostUnavailableCause::WentToSleep {
+                reason: mimux_models::RemoteHostSleepReason::Idle,
+            },
+        ] {
+            assert_eq!(
+                terminal_connection_presentation(Some(&refused(cause)), None),
+                TerminalConnectionPresentation::HostAway {
+                    unavailable: host_unavailable(cause),
+                    reconnecting: false,
+                },
+                "{cause:?}"
+            );
+        }
+        let unreachable = mimux_models::RemoteHostUnavailableCause::NetworkUnreachable;
+        assert_eq!(
+            terminal_connection_presentation(Some(&refused(unreachable)), None),
+            TerminalConnectionPresentation::Recovery {
+                failure: TerminalFailure::Rejected(TerminalRejection::HostUnavailable(
+                    host_unavailable(unreachable)
+                )),
+            }
+        );
+    }
+
+    #[test]
+    fn connection_controls_keep_the_away_panel_while_the_terminal_tries_its_host_again() {
+        let away = host_unavailable(mimux_models::RemoteHostUnavailableCause::AsleepOrOff);
+        let trying = session(ConnState::Connecting, None);
+        assert_eq!(
+            terminal_connection_presentation(Some(&trying), Some(&away)),
+            TerminalConnectionPresentation::HostAway {
+                unavailable: away.clone(),
+                reconnecting: true,
+            }
+        );
+        assert_eq!(
+            terminal_connection_presentation(Some(&trying), None),
+            TerminalConnectionPresentation::Progress(TerminalStatus::Connecting)
+        );
+        assert_eq!(
+            terminal_connection_presentation(
+                Some(&session(ConnState::Connected, None)),
+                Some(&away)
+            ),
+            TerminalConnectionPresentation::Interactive,
+            "the terminal takes the panel's place once its host answers"
+        );
+        assert_eq!(
+            terminal_connection_presentation(
+                Some(&session(
+                    ConnState::Failed,
+                    Some(TerminalFailure::RetryExhausted)
+                )),
+                Some(&away)
+            ),
             TerminalConnectionPresentation::Recovery {
                 failure: TerminalFailure::RetryExhausted,
             }

@@ -1,14 +1,15 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use leptos::prelude::*;
 use leptos_i18n::td_string;
 use mimux_i18n::{DeviceTime, Locale, terminal_rejection_message};
 use mimux_models::{
     HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RecentFiles,
-    RemoteHostTime,
+    RemoteHostTime, RemoteHostUnavailable,
     terminal::{AttachedTerminal, SessionCompanion},
 };
 use mimux_transport::{
+    Millis,
     client::ConnState,
     limits::{RECONNECT_ATTEMPTS_MAX, ReconnectAttempt},
 };
@@ -97,12 +98,46 @@ pub(in crate::views::terminal) enum TerminalFailure {
     Rejected(TerminalRejection),
 }
 
+/// How loudly a failure shows: a host that does not answer is a fault the user may fix or wait
+/// out, while a connection that gave up or a session the host could not open failed for real.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::views::terminal) enum TerminalFailureTone {
+    Warning,
+    Danger,
+}
+
+impl TerminalFailureTone {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Warning => "warning",
+            Self::Danger => "danger",
+        }
+    }
+}
+
+impl TerminalFailure {
+    #[must_use]
+    pub const fn tone(&self) -> TerminalFailureTone {
+        match self {
+            Self::Rejected(TerminalRejection::HostUnavailable(_)) => TerminalFailureTone::Warning,
+            Self::RetryExhausted
+            | Self::Rejected(
+                TerminalRejection::SessionNotFound { .. }
+                | TerminalRejection::SessionInspectionFailed
+                | TerminalRejection::OpenFailed,
+            ) => TerminalFailureTone::Danger,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::views::terminal) enum TerminalStatusKind {
     Connecting,
     Connected,
     Reconnecting,
     Paused,
+    HostUnavailable,
     Failed,
 }
 
@@ -115,6 +150,8 @@ pub(in crate::views::terminal) enum TerminalStatus {
     },
     /// Detached while out of view; showing the session reattaches it.
     Paused,
+    /// Refused because the session's host does not answer.
+    HostUnavailable,
     Failed,
 }
 
@@ -126,6 +163,7 @@ impl TerminalStatus {
             Self::Connected => TerminalStatusKind::Connected,
             Self::Reconnecting { .. } => TerminalStatusKind::Reconnecting,
             Self::Paused => TerminalStatusKind::Paused,
+            Self::HostUnavailable => TerminalStatusKind::HostUnavailable,
             Self::Failed => TerminalStatusKind::Failed,
         }
     }
@@ -146,6 +184,9 @@ pub(in crate::views::terminal) fn terminal_status_label(
             attempts_max = RECONNECT_ATTEMPTS_MAX
         ),
         TerminalStatus::Paused => td_string!(locale, terminal_status.ready).to_owned(),
+        TerminalStatus::HostUnavailable => {
+            td_string!(locale, terminal_status.host_unavailable).to_owned()
+        }
         TerminalStatus::Failed => td_string!(locale, terminal_status.failed).to_owned(),
     }
 }
@@ -190,7 +231,10 @@ impl TerminalSession {
             ConnState::Connected => TerminalStatus::Connected,
             ConnState::Reconnecting { attempt } => TerminalStatus::Reconnecting { attempt },
             ConnState::Paused => TerminalStatus::Paused,
-            ConnState::Failed => TerminalStatus::Failed,
+            ConnState::Failed => match self.failure().map(TerminalFailure::tone) {
+                Some(TerminalFailureTone::Warning) => TerminalStatus::HostUnavailable,
+                Some(TerminalFailureTone::Danger) | None => TerminalStatus::Failed,
+            },
         }
     }
 
@@ -202,6 +246,58 @@ impl TerminalSession {
     #[must_use]
     pub fn failure(&self) -> Option<&TerminalFailure> {
         self.failure.as_ref()
+    }
+
+    /// Why and since when the session's host is away, when that refused its terminal.
+    #[must_use]
+    pub fn away_refusal(&self) -> Option<&RemoteHostUnavailable> {
+        match self.failure() {
+            Some(TerminalFailure::Rejected(TerminalRejection::HostUnavailable(unavailable)))
+                if unavailable.cause().is_away() =>
+            {
+                Some(unavailable)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The user's last input to a terminal: keys, touches, or pastes, on the page's monotonic clock.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::views::terminal) struct TerminalInputMoment {
+    session: HostSession,
+    at_ms: Millis,
+}
+
+impl TerminalInputMoment {
+    /// How long before `now_ms` the user gave `session` this input, when it went to `session`.
+    #[must_use]
+    pub fn since(&self, session: &HostSession, now_ms: Millis) -> Option<Duration> {
+        (&self.session == session).then(|| Duration::from_millis(now_ms.saturating_sub(self.at_ms)))
+    }
+}
+
+/// The workspace's last terminal input, which keeps a terminal the user works in shown when its
+/// host goes away.
+#[derive(Clone, Copy)]
+pub(in crate::views::terminal) struct TerminalLastInput(StoredValue<Option<TerminalInputMoment>>);
+
+impl TerminalLastInput {
+    pub fn provide() -> Self {
+        let last_input = Self(StoredValue::new(None));
+        provide_context(last_input);
+        last_input
+    }
+
+    pub fn record(self, session: HostSession, at_ms: Millis) {
+        self.0
+            .set_value(Some(TerminalInputMoment { session, at_ms }));
+    }
+
+    #[must_use]
+    pub fn since(self, session: &HostSession, now_ms: Millis) -> Option<Duration> {
+        self.0
+            .with_value(|moment| moment.as_ref()?.since(session, now_ms))
     }
 }
 
@@ -822,6 +918,75 @@ mod tests {
 
     fn names(values: &[&str]) -> Vec<HostSession> {
         values.iter().map(|value| name(value)).collect()
+    }
+
+    #[test]
+    fn a_host_that_does_not_answer_warns_while_real_failures_stay_dangerous() {
+        let refused = |cause| {
+            TerminalFailure::Rejected(TerminalRejection::HostUnavailable(
+                RemoteHostUnavailable::new(
+                    mimux_models::RemoteHost::try_new("tower".to_owned()).unwrap(),
+                    "timed out".to_owned(),
+                    cause,
+                    mimux_models::RemoteHostConnection::default(),
+                ),
+            ))
+        };
+        for cause in [
+            mimux_models::RemoteHostUnavailableCause::NotAnswering,
+            mimux_models::RemoteHostUnavailableCause::NetworkUnreachable,
+            mimux_models::RemoteHostUnavailableCause::MimuxNotAnswering,
+            mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
+        ] {
+            assert_eq!(
+                refused(cause).tone(),
+                TerminalFailureTone::Warning,
+                "{cause:?}"
+            );
+        }
+        for failure in [
+            TerminalFailure::RetryExhausted,
+            TerminalFailure::Rejected(TerminalRejection::OpenFailed),
+            TerminalFailure::Rejected(TerminalRejection::SessionInspectionFailed),
+        ] {
+            assert_eq!(failure.tone(), TerminalFailureTone::Danger, "{failure:?}");
+        }
+
+        let mut sessions = TerminalSessions::default();
+        sessions.open(name("work")).unwrap();
+        let generation = sessions.find(&name("work")).unwrap().generation;
+        sessions.set_failure(
+            &name("work"),
+            generation,
+            refused(mimux_models::RemoteHostUnavailableCause::NetworkUnreachable),
+        );
+        assert_eq!(
+            sessions.find(&name("work")).unwrap().status(),
+            TerminalStatus::HostUnavailable
+        );
+        sessions.set_failure(&name("work"), generation, TerminalFailure::RetryExhausted);
+        assert_eq!(
+            sessions.find(&name("work")).unwrap().status(),
+            TerminalStatus::Failed
+        );
+    }
+
+    #[test]
+    fn input_is_recent_only_for_the_terminal_that_took_it() {
+        let moment = TerminalInputMoment {
+            session: name("work"),
+            at_ms: 5_000,
+        };
+        assert_eq!(
+            moment.since(&name("work"), 65_000),
+            Some(Duration::from_mins(1))
+        );
+        assert_eq!(moment.since(&name("logs"), 65_000), None);
+        assert_eq!(
+            moment.since(&name("work"), 4_000),
+            Some(Duration::ZERO),
+            "a clock read before the input counts it as just now"
+        );
     }
 
     fn project_tabs(

@@ -8,19 +8,151 @@ use mimux_models::{
     terminal_activity::TerminalTitle,
 };
 
-use super::project_sessions::{project_for_session, project_session_names};
+use super::{
+    away_hosts::{AwayHost, AwayHosts},
+    project_sessions::{project_for_session, project_session_names},
+};
 use crate::shared::{
     sequence::{SequenceDirection, nearest_available},
     view_transition::SwitchAnimation,
 };
 
+/// A tab the rail shows. Its sessions on away hosts stay apart from `session_names`, so its
+/// segments, chips, and session steps leave them out.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(in crate::views::terminal) struct VisibleTerminalTab {
+pub(crate) struct VisibleTerminalTab {
     pub(in crate::views::terminal) name: HostSession,
     pub(in crate::views::terminal) project_id: Option<ProjectId>,
     pub(in crate::views::terminal) session_names: Vec<HostSession>,
+    /// The tab's sessions on away hosts, open or not, in the order `session_names` would hold
+    /// them.
+    pub(in crate::views::terminal) away_session_names: Vec<HostSession>,
+    /// The session the tab opens: an answering one.
     pub(in crate::views::terminal) activation_name: HostSession,
+    /// Whether one of `session_names` is open.
     pub(in crate::views::terminal) is_open: bool,
+}
+
+/// What the rail shows: its tabs, and the tabs it tucks away for each away host.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct TerminalRail {
+    /// In saved order: project tabs, other open projects, then standalone sessions.
+    pub(crate) tabs: Vec<VisibleTerminalTab>,
+    /// One for each away host that runs an open tab or a session a shown tab lists, in
+    /// configuration order.
+    pub(crate) shelves: Vec<HostShelf>,
+}
+
+impl TerminalRail {
+    /// The shelves that hold open tabs, which the rail marks.
+    pub(crate) fn marked_shelves(&self) -> impl Iterator<Item = &HostShelf> {
+        self.shelves.iter().filter(|shelf| shelf.tab_count() > 0)
+    }
+
+    pub(crate) fn shelf(&self, host: &mimux_models::RemoteHost) -> Option<&HostShelf> {
+        self.shelves.iter().find(|shelf| shelf.host.host() == host)
+    }
+
+    /// The tabs this rail shows that `previous` tucked away whole, as when their host answers
+    /// again.
+    pub(in crate::views::terminal) fn returned_tab_names(
+        &self,
+        previous: &Self,
+    ) -> Vec<HostSession> {
+        self.tabs
+            .iter()
+            .filter(|tab| {
+                previous
+                    .shelves
+                    .iter()
+                    .flat_map(|shelf| &shelf.tabs)
+                    .any(|tucked| !tucked.shown && tucked.name == tab.name)
+                    && !previous.tabs.iter().any(|shown| shown.name == tab.name)
+            })
+            .map(|tab| tab.name.clone())
+            .collect()
+    }
+
+    /// Steps as [`step_workspace_session`] does, and from a session the rail tucks away as from
+    /// where its tab sits: after the answering sessions of a tab the rail still shows, or before
+    /// the shown tab that follows one that left.
+    pub(in crate::views::terminal) fn step_session(
+        &self,
+        running: &[HostSession],
+        current: &HostSession,
+        direction: TerminalTabDirection,
+    ) -> Option<HostSession> {
+        let Some(tucked) = self
+            .shelves
+            .iter()
+            .flat_map(|shelf| &shelf.tabs)
+            .find(|tucked| tucked.session_names.contains(current))
+        else {
+            return step_workspace_session(&self.tabs, running, current, direction);
+        };
+        let boundary = tucked.rail_place + usize::from(tucked.shown);
+        let mut sessions = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.is_open)
+            .flat_map(|(index, tab)| tab.session_names.iter().map(move |name| (index, name)));
+        match direction {
+            TerminalTabDirection::Previous => sessions
+                .filter(|(index, name)| *index < boundary && running.contains(name))
+                .collect::<Vec<_>>()
+                .pop(),
+            TerminalTabDirection::Next => {
+                sessions.find(|(index, name)| *index >= boundary && running.contains(name))
+            }
+        }
+        .map(|(_, name)| name.clone())
+    }
+}
+
+/// An away host with the open tabs the rail tucks away for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct HostShelf {
+    pub(crate) host: AwayHost,
+    /// Its open sessions, grouped by the rail tab that lists them, in saved order: tabs that left
+    /// the rail, and the away sessions of tabs it still shows.
+    pub(crate) tabs: Vec<TuckedTerminalTab>,
+}
+
+impl HostShelf {
+    /// How many open session tabs the host holds.
+    pub(crate) fn tab_count(&self) -> usize {
+        self.tabs.iter().map(|tab| tab.session_names.len()).sum()
+    }
+}
+
+/// A rail tab's open sessions on one away host.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct TuckedTerminalTab {
+    /// The rail tab's own name, as [`VisibleTerminalTab::name`].
+    pub(crate) name: HostSession,
+    pub(crate) project_id: Option<ProjectId>,
+    /// Never empty, in saved order.
+    pub(crate) session_names: Vec<HostSession>,
+    /// Where the rail tab sits among the shown tabs: its own index while the rail shows it, else
+    /// the index of the first shown tab after it.
+    pub(crate) rail_place: usize,
+    /// Whether the rail still shows the tab for its sessions on hosts that answer.
+    pub(crate) shown: bool,
+}
+
+/// What the rail is built from.
+#[derive(Clone, Copy)]
+pub(in crate::views::terminal) struct TerminalRailSources<'a> {
+    pub(in crate::views::terminal) profile_projects: Option<&'a [ProfileProject]>,
+    pub(in crate::views::terminal) profile_tabs: Option<&'a ProfileTerminalTabs>,
+    pub(in crate::views::terminal) project_selections: Option<&'a HashMap<ProjectId, HostSession>>,
+    pub(in crate::views::terminal) projects: &'a [Project],
+    /// The sessions the hosts list, with those an unavailable host listed last.
+    pub(in crate::views::terminal) available_terminal_sessions: &'a [HostSession],
+    pub(in crate::views::terminal) open: &'a [HostSession],
+    pub(in crate::views::terminal) gateway: &'a GatewayMachine,
+    pub(in crate::views::terminal) away: &'a AwayHosts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,16 +228,100 @@ pub(in crate::views::terminal) fn replacement_after_deletion(
         })
 }
 
-/// Builds profile project tabs, other open projects, then standalone sessions.
-pub(in crate::views::terminal) fn visible_tabs(
-    profile_projects: Option<&[ProfileProject]>,
-    profile_tabs: Option<&ProfileTerminalTabs>,
-    project_selections: Option<&HashMap<ProjectId, HostSession>>,
-    projects: &[Project],
-    available_terminal_sessions: &[HostSession],
-    open: &[HostSession],
-    gateway: &GatewayMachine,
-) -> Vec<VisibleTerminalTab> {
+/// Builds profile project tabs, other open projects, then standalone sessions, and tucks away
+/// the open sessions of away hosts: a tab whose open sessions all run on away hosts leaves the
+/// rail unless it is a profile project's, and every tab keeps its away sessions apart.
+pub(in crate::views::terminal) fn terminal_rail(sources: &TerminalRailSources<'_>) -> TerminalRail {
+    let profile_projects = sources.profile_projects.unwrap_or_default();
+    let mut tabs = Vec::new();
+    let mut tucked = Vec::<(&AwayHost, TuckedTerminalTab)>::new();
+    for tab in all_tabs(sources) {
+        let (away_session_names, session_names): (Vec<_>, Vec<_>) = tab
+            .session_names
+            .iter()
+            .cloned()
+            .partition(|name| sources.away.runs(name));
+        let is_open = session_names.iter().any(|name| sources.open.contains(name));
+        let in_profile = tab.project_id.as_ref().is_some_and(|project_id| {
+            profile_projects
+                .iter()
+                .any(|member| member.id() == project_id)
+        });
+        let open_away = away_session_names
+            .iter()
+            .filter(|name| sources.open.contains(name))
+            .collect::<Vec<_>>();
+        let shown = is_open || open_away.is_empty() || in_profile;
+        for host in sources.away.iter() {
+            let on_host = open_away
+                .iter()
+                .filter(|name| host.runs(name))
+                .map(|name| (*name).clone())
+                .collect::<Vec<_>>();
+            if !on_host.is_empty() {
+                tucked.push((
+                    host,
+                    TuckedTerminalTab {
+                        name: tab.name.clone(),
+                        project_id: tab.project_id.clone(),
+                        session_names: on_host,
+                        rail_place: tabs.len(),
+                        shown,
+                    },
+                ));
+            }
+        }
+        if shown {
+            let activation_name = if session_names.contains(&tab.activation_name) {
+                tab.activation_name
+            } else {
+                session_names
+                    .iter()
+                    .find(|name| sources.open.contains(name))
+                    .cloned()
+                    .unwrap_or_else(|| tab.name.clone())
+            };
+            tabs.push(VisibleTerminalTab {
+                session_names,
+                away_session_names,
+                activation_name,
+                is_open,
+                ..tab
+            });
+        }
+    }
+    let shelves = sources
+        .away
+        .iter()
+        .filter_map(|host| {
+            let host_tabs = tucked
+                .iter()
+                .filter(|(tucked_host, _)| *tucked_host == host)
+                .map(|(_, tab)| tab.clone())
+                .collect::<Vec<_>>();
+            let listed = tabs
+                .iter()
+                .any(|tab| tab.away_session_names.iter().any(|name| host.runs(name)));
+            (!host_tabs.is_empty() || listed).then(|| HostShelf {
+                host: host.clone(),
+                tabs: host_tabs,
+            })
+        })
+        .collect();
+    TerminalRail { tabs, shelves }
+}
+
+fn all_tabs(sources: &TerminalRailSources<'_>) -> Vec<VisibleTerminalTab> {
+    let TerminalRailSources {
+        profile_projects,
+        profile_tabs,
+        project_selections,
+        projects,
+        available_terminal_sessions,
+        open,
+        gateway,
+        away: _,
+    } = *sources;
     let profile_projects = profile_projects.unwrap_or_default();
     let open_projects = open
         .iter()
@@ -167,6 +383,7 @@ pub(in crate::views::terminal) fn visible_tabs(
                 name: canonical_name,
                 project_id: Some(project.id().clone()),
                 session_names,
+                away_session_names: Vec::new(),
                 activation_name,
                 is_open,
             })
@@ -188,6 +405,7 @@ fn ungrouped_open_tab(name: HostSession) -> VisibleTerminalTab {
         name: name.clone(),
         project_id: None,
         session_names: vec![name.clone()],
+        away_session_names: Vec::new(),
         activation_name: name,
         is_open: true,
     }
@@ -275,6 +493,29 @@ mod tests {
 
     fn name(value: &str) -> HostSession {
         HostSession::local(SessionName::try_new(value.to_owned()).unwrap())
+    }
+
+    /// The tabs of a rail no host of which is away.
+    fn visible_tabs(
+        profile_projects: Option<&[ProfileProject]>,
+        profile_tabs: Option<&ProfileTerminalTabs>,
+        project_selections: Option<&HashMap<ProjectId, HostSession>>,
+        projects: &[Project],
+        available_terminal_sessions: &[HostSession],
+        open: &[HostSession],
+        gateway: &GatewayMachine,
+    ) -> Vec<VisibleTerminalTab> {
+        terminal_rail(&TerminalRailSources {
+            profile_projects,
+            profile_tabs,
+            project_selections,
+            projects,
+            available_terminal_sessions,
+            open,
+            gateway,
+            away: &AwayHosts::default(),
+        })
+        .tabs
     }
 
     #[test]
@@ -735,6 +976,211 @@ mod tests {
             .map(|tab| tab.name)
             .collect::<Vec<_>>(),
             names(&["scratch", "logs"])
+        );
+    }
+
+    fn on_tower(value: &str) -> HostSession {
+        HostSession::remote(
+            mimux_models::RemoteHost::try_new("tower".to_owned()).unwrap(),
+            SessionName::try_new(value.to_owned()).unwrap(),
+        )
+    }
+
+    fn tower_asleep() -> AwayHosts {
+        AwayHosts::from_remote_hosts(&[mimux_models::RemoteHostSessions {
+            host: mimux_models::RemoteHost::try_new("tower".to_owned()).unwrap(),
+            listing: mimux_models::RemoteHostListing::Unreachable {
+                reason: "timed out".to_owned(),
+                cause: mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
+                last_known_sessions: Vec::new(),
+            },
+            connection: mimux_models::RemoteHostConnection::default(),
+        }])
+    }
+
+    fn rail_with_tower_asleep(
+        profile: &[&str],
+        selections: &HashMap<ProjectId, HostSession>,
+        available: &[HostSession],
+        open: &[HostSession],
+    ) -> TerminalRail {
+        terminal_rail(&TerminalRailSources {
+            profile_projects: Some(&profile_projects(profile)),
+            profile_tabs: None,
+            project_selections: Some(selections),
+            projects: &tracked_projects(&["AA", "BB", "CC"]),
+            available_terminal_sessions: available,
+            open,
+            gateway: &GatewayMachine::default(),
+            away: &tower_asleep(),
+        })
+    }
+
+    #[test]
+    fn tabs_whose_open_sessions_all_run_on_an_away_host_leave_for_its_shelf_unless_profiled() {
+        let open = [
+            on_tower("aa-1"),
+            on_tower("bb"),
+            name("cc"),
+            on_tower("cc-1"),
+            on_tower("scratch"),
+            name("logs"),
+        ];
+        let mut available = open.to_vec();
+        available.push(name("aa"));
+        let project = |id: &str| ProjectId::try_new(id.to_owned()).unwrap();
+        let selections = HashMap::from([
+            (project("AA"), on_tower("aa-1")),
+            (project("CC"), on_tower("cc-1")),
+        ]);
+        let rail = rail_with_tower_asleep(&["AA", "CC"], &selections, &available, &open);
+
+        assert_eq!(
+            rail.tabs
+                .iter()
+                .map(|tab| (
+                    tab.name.clone(),
+                    tab.session_names.clone(),
+                    tab.away_session_names.clone(),
+                    tab.activation_name.clone(),
+                    tab.is_open
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    name("aa"),
+                    names(&["aa"]),
+                    vec![on_tower("aa-1")],
+                    name("aa"),
+                    false
+                ),
+                (
+                    name("cc"),
+                    names(&["cc"]),
+                    vec![on_tower("cc-1")],
+                    name("cc"),
+                    true
+                ),
+                (
+                    name("logs"),
+                    names(&["logs"]),
+                    Vec::new(),
+                    name("logs"),
+                    true
+                ),
+            ]
+        );
+        assert_eq!(rail.shelves.len(), 1);
+        let shelf = &rail.shelves[0];
+        assert_eq!(shelf.host.host().as_ref(), "tower");
+        assert_eq!(
+            shelf
+                .tabs
+                .iter()
+                .map(|tab| (
+                    tab.name.clone(),
+                    tab.session_names.clone(),
+                    tab.rail_place,
+                    tab.shown
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (name("aa"), vec![on_tower("aa-1")], 0, true),
+                (name("cc"), vec![on_tower("cc-1")], 1, true),
+                (name("bb"), vec![on_tower("bb")], 2, false),
+                (on_tower("scratch"), vec![on_tower("scratch")], 2, false),
+            ]
+        );
+        assert_eq!(shelf.tab_count(), 4);
+    }
+
+    #[test]
+    fn steps_and_cycling_leave_a_mixed_tabs_away_sessions_out() {
+        let open = [name("aa"), on_tower("aa-1"), name("aa-2"), name("logs")];
+        let rail = rail_with_tower_asleep(&["AA"], &HashMap::new(), &open, &open);
+        let mixed = &rail.tabs[0];
+        assert_eq!(mixed.session_names, names(&["aa", "aa-2"]));
+        assert_eq!(cycle_tab_session(mixed, Some(&name("aa"))), name("aa-2"));
+        assert_eq!(
+            step_workspace_session(&rail.tabs, &open, &name("aa"), TerminalTabDirection::Next),
+            Some(name("aa-2"))
+        );
+        assert_eq!(
+            step_workspace_session(
+                &rail.tabs,
+                &open,
+                &name("logs"),
+                TerminalTabDirection::Previous
+            ),
+            Some(name("aa-2"))
+        );
+    }
+
+    #[test]
+    fn steps_from_a_tucked_session_reach_the_answering_tabs_around_its_rail_place() {
+        let open = [
+            name("aa"),
+            on_tower("aa-1"),
+            on_tower("bb"),
+            name("cc"),
+            name("logs"),
+        ];
+        let rail = rail_with_tower_asleep(&["AA", "CC"], &HashMap::new(), &open, &open);
+        let step =
+            |current: &str, direction| rail.step_session(&open, &on_tower(current), direction);
+
+        assert_eq!(
+            step("aa-1", TerminalTabDirection::Previous),
+            Some(name("aa"))
+        );
+        assert_eq!(step("aa-1", TerminalTabDirection::Next), Some(name("cc")));
+        assert_eq!(step("bb", TerminalTabDirection::Previous), Some(name("cc")));
+        assert_eq!(step("bb", TerminalTabDirection::Next), Some(name("logs")));
+        assert_eq!(
+            rail.step_session(&open, &name("cc"), TerminalTabDirection::Next),
+            Some(name("logs"))
+        );
+        assert_eq!(
+            rail.step_session(&[name("aa")], &on_tower("bb"), TerminalTabDirection::Next),
+            None
+        );
+    }
+
+    #[test]
+    fn a_tab_that_left_for_a_shelf_returns_when_the_rail_shows_it_again() {
+        let open = [name("aa"), on_tower("bb"), on_tower("aa-1")];
+        let asleep = rail_with_tower_asleep(&["AA"], &HashMap::new(), &open, &open);
+        let awake = terminal_rail(&TerminalRailSources {
+            profile_projects: Some(&profile_projects(&["AA"])),
+            profile_tabs: None,
+            project_selections: Some(&HashMap::new()),
+            projects: &tracked_projects(&["AA", "BB", "CC"]),
+            available_terminal_sessions: &open,
+            open: &open,
+            gateway: &GatewayMachine::default(),
+            away: &AwayHosts::default(),
+        });
+
+        assert_eq!(awake.returned_tab_names(&asleep), [name("bb")]);
+        assert_eq!(asleep.returned_tab_names(&awake), Vec::<HostSession>::new());
+        assert_eq!(awake.returned_tab_names(&awake), Vec::<HostSession>::new());
+    }
+
+    #[test]
+    fn an_away_host_only_a_shown_tab_lists_has_a_shelf_without_a_mark() {
+        let rail = rail_with_tower_asleep(
+            &["AA"],
+            &HashMap::new(),
+            &[name("aa"), on_tower("aa-1")],
+            &[name("aa")],
+        );
+        assert_eq!(rail.tabs[0].away_session_names, [on_tower("aa-1")]);
+        assert_eq!(rail.shelves.len(), 1);
+        assert_eq!(rail.shelves[0].tab_count(), 0);
+        assert_eq!(rail.marked_shelves().count(), 0);
+        assert!(
+            rail.shelf(&mimux_models::RemoteHost::try_new("tower".to_owned()).unwrap())
+                .is_some()
         );
     }
 

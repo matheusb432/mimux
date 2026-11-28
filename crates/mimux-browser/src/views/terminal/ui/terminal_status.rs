@@ -107,11 +107,15 @@ pub(in crate::views::terminal) fn TerminalStatusGlyph(
         TerminalStatusKind::Connected => icondata::LuCircleCheck,
         TerminalStatusKind::Reconnecting => icondata::LuRefreshCw,
         TerminalStatusKind::Paused => icondata::LuCircle,
+        TerminalStatusKind::HostUnavailable => icondata::LuCircleAlert,
         TerminalStatusKind::Failed => icondata::LuCircleX,
     };
     let connecting = kind == TerminalStatusKind::Connecting;
     let connected = kind == TerminalStatusKind::Connected;
-    let warning = kind == TerminalStatusKind::Reconnecting;
+    let warning = matches!(
+        kind,
+        TerminalStatusKind::Reconnecting | TerminalStatusKind::HostUnavailable
+    );
     let failed = kind == TerminalStatusKind::Failed;
     let spinning = matches!(
         kind,

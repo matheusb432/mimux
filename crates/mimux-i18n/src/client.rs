@@ -1169,9 +1169,7 @@ pub fn host_last_reached_message(
 /// it would repeat a time.
 #[must_use]
 pub fn host_unavailable_state_dates_outage(unavailable: &RemoteHostUnavailable) -> bool {
-    (unavailable.cause() == RemoteHostUnavailableCause::AsleepOrOff
-        || unavailable.cause().is_announced())
-        && unavailable.since().is_some()
+    unavailable.cause().is_away() && unavailable.since().is_some()
 }
 
 /// Says in `locale` why `unavailable`'s host does not answer and when this box last reached it,
@@ -1189,6 +1187,103 @@ pub fn host_unavailable_message(
         Some(last_reached) => format!("{state}. {last_reached}"),
         None => format!("{state}."),
     }
+}
+
+/// Says in `locale` what state `unavailable`'s host is in, undated, as a headline above
+/// [`host_away_since`], such as "tower is asleep or off" or "tower went to sleep (idle)".
+#[must_use]
+pub fn host_away_title(locale: Locale, unavailable: &RemoteHostUnavailable) -> String {
+    let host = unavailable.host().as_ref();
+    match unavailable.cause() {
+        RemoteHostUnavailableCause::NotAnswering => {
+            td_string!(locale, host_states.not_answering, host = host)
+        }
+        RemoteHostUnavailableCause::AsleepOrOff => {
+            td_string!(locale, host_states.asleep_or_off, host = host)
+        }
+        RemoteHostUnavailableCause::MimuxNotAnswering => {
+            td_string!(locale, host_states.mimux_not_answering, host = host)
+        }
+        RemoteHostUnavailableCause::NetworkUnreachable => {
+            td_string!(locale, host_states.network_unreachable, host = host)
+        }
+        cause @ (RemoteHostUnavailableCause::WentToSleep { .. }
+        | RemoteHostUnavailableCause::ShutDown { .. }) => {
+            host_announced_state(locale, host, cause, None).unwrap_or_default()
+        }
+    }
+}
+
+/// Says in `locale` since when an away host has not answered, as the device shows `since`, and how
+/// long ago that was, such as "Since 6:18 AM, 15 hours ago.".
+#[must_use]
+pub fn host_away_since(locale: Locale, since: &DeviceTime, elapsed: std::time::Duration) -> String {
+    let elapsed = host_away_elapsed(locale, elapsed);
+    match since {
+        DeviceTime { date: None, time } => td_string!(
+            locale,
+            host_away.since,
+            time = time.as_str(),
+            elapsed = elapsed.as_str()
+        ),
+        DeviceTime {
+            date: Some(date),
+            time,
+        } => td_string!(
+            locale,
+            host_away.since_earlier,
+            date = date.as_str(),
+            time = time.as_str(),
+            elapsed = elapsed.as_str()
+        ),
+    }
+}
+
+/// How long ago, in `locale`'s words, counting whole minutes below an hour, whole hours below a
+/// day, and whole days after that.
+fn host_away_elapsed(locale: Locale, elapsed: std::time::Duration) -> String {
+    const MINUTE_SECONDS: u64 = 60;
+    const HOUR_SECONDS: u64 = 60 * MINUTE_SECONDS;
+    const DAY_SECONDS: u64 = 24 * HOUR_SECONDS;
+    match elapsed.as_secs() {
+        seconds if seconds < MINUTE_SECONDS => {
+            td_string!(locale, host_away.elapsed_under_minute).to_owned()
+        }
+        seconds if seconds < HOUR_SECONDS => td_string!(
+            locale,
+            host_away.elapsed_minutes,
+            count = seconds / MINUTE_SECONDS
+        ),
+        seconds if seconds < DAY_SECONDS => td_string!(
+            locale,
+            host_away.elapsed_hours,
+            count = seconds / HOUR_SECONDS
+        ),
+        seconds => td_string!(
+            locale,
+            host_away.elapsed_days,
+            count = seconds / DAY_SECONDS
+        ),
+    }
+}
+
+/// Names in `locale` the rail's mark for an away `host` that holds `tab_count` tabs, such as
+/// "tower, asleep or off, 3 tabs".
+#[must_use]
+pub fn host_away_shelf_mark_label(locale: Locale, host: &str, tab_count: usize) -> String {
+    td_string!(locale, host_away.shelf_mark, host = host, count = tab_count)
+}
+
+/// Names in `locale` the drawer's row for an away `host` that runs `session_count` of the
+/// project's sessions, such as "tower asleep or off, 2 sessions".
+#[must_use]
+pub fn host_away_drawer_row_label(locale: Locale, host: &str, session_count: usize) -> String {
+    td_string!(
+        locale,
+        host_away.drawer_row,
+        host = host,
+        count = session_count
+    )
 }
 
 /// Presents a failed project terminal session creation in `locale`: saying why the host does not
@@ -1479,7 +1574,8 @@ mod tests {
         create_project_terminal_session_error_message, create_terminal_action_error_message,
         delete_profile_error_message, delete_profile_project_error_message,
         delete_project_error_message, get_command_palette_menu_graph_error_message,
-        host_announced_state, host_last_answered_brief, host_sleep_duration,
+        host_announced_state, host_away_drawer_row_label, host_away_shelf_mark_label,
+        host_away_since, host_away_title, host_last_answered_brief, host_sleep_duration,
         host_unavailable_brief, host_unavailable_state, host_woke_message,
         list_files_error_message, list_profiles_error_message, list_projects_error_message,
         move_profile_project_error_message, pause_project_error_message,
@@ -1870,6 +1966,137 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn an_away_hosts_title_leaves_the_time_to_its_since_line_in_both_locales() {
+        use mimux_models::{
+            RemoteHostShutdownKind::PowerOff,
+            RemoteHostSleepReason::Idle,
+            RemoteHostUnavailableCause::{AsleepOrOff, ShutDown, WentToSleep},
+        };
+        for (locale, cause, expected) in [
+            (Locale::en, AsleepOrOff, "notebook is asleep or off"),
+            (
+                Locale::pt_BR,
+                AsleepOrOff,
+                "notebook está em suspensão ou desligado",
+            ),
+            (
+                Locale::en,
+                WentToSleep { reason: Idle },
+                "notebook went to sleep (idle)",
+            ),
+            (
+                Locale::pt_BR,
+                ShutDown { kind: PowerOff },
+                "notebook foi desligado",
+            ),
+        ] {
+            assert_eq!(
+                host_away_title(locale, &unavailable(cause, None, Some(6_000))),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn an_away_hosts_since_line_says_how_long_ago_in_whole_units_in_both_locales() {
+        let today = DeviceTime {
+            date: None,
+            time: "6:18 AM".to_owned(),
+        };
+        let earlier = DeviceTime {
+            date: Some("Nov 26".to_owned()),
+            time: "6:18".to_owned(),
+        };
+        let seconds = std::time::Duration::from_secs;
+        for (locale, since, elapsed, expected) in [
+            (
+                Locale::en,
+                &today,
+                seconds(15 * 3_600 + 59 * 60),
+                "Since 6:18 AM, 15 hours ago.",
+            ),
+            (
+                Locale::pt_BR,
+                &today,
+                seconds(15 * 3_600),
+                "Desde 6:18 AM, há 15 horas.",
+            ),
+            (
+                Locale::en,
+                &today,
+                seconds(59),
+                "Since 6:18 AM, less than a minute ago.",
+            ),
+            (
+                Locale::pt_BR,
+                &today,
+                seconds(30),
+                "Desde 6:18 AM, há menos de um minuto.",
+            ),
+            (
+                Locale::en,
+                &today,
+                seconds(60),
+                "Since 6:18 AM, 1 minute ago.",
+            ),
+            (
+                Locale::pt_BR,
+                &today,
+                seconds(59 * 60),
+                "Desde 6:18 AM, há 59 minutos.",
+            ),
+            (
+                Locale::en,
+                &today,
+                seconds(3_600),
+                "Since 6:18 AM, 1 hour ago.",
+            ),
+            (
+                Locale::en,
+                &earlier,
+                seconds(2 * 86_400),
+                "Since Nov 26 at 6:18, 2 days ago.",
+            ),
+            (
+                Locale::pt_BR,
+                &earlier,
+                seconds(86_400),
+                "Desde Nov 26 às 6:18, há 1 dia.",
+            ),
+        ] {
+            assert_eq!(host_away_since(locale, since, elapsed), expected);
+        }
+    }
+
+    #[test]
+    fn an_away_hosts_mark_and_drawer_row_count_in_both_locales() {
+        assert_eq!(
+            host_away_shelf_mark_label(Locale::en, "tower", 3),
+            "tower, asleep or off, 3 tabs"
+        );
+        assert_eq!(
+            host_away_shelf_mark_label(Locale::en, "tower", 1),
+            "tower, asleep or off, 1 tab"
+        );
+        assert_eq!(
+            host_away_shelf_mark_label(Locale::pt_BR, "tower", 3),
+            "tower, em suspensão ou desligado, 3 abas"
+        );
+        assert_eq!(
+            host_away_shelf_mark_label(Locale::pt_BR, "tower", 1),
+            "tower, em suspensão ou desligado, 1 aba"
+        );
+        assert_eq!(
+            host_away_drawer_row_label(Locale::en, "tower", 2),
+            "tower asleep or off, 2 sessions"
+        );
+        assert_eq!(
+            host_away_drawer_row_label(Locale::pt_BR, "tower", 1),
+            "tower em suspensão ou desligado, 1 sessão"
+        );
     }
 
     #[test]

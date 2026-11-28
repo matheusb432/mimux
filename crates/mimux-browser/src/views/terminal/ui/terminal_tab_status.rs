@@ -18,6 +18,7 @@ pub(crate) enum TabHealth {
     Connected,
     Connecting,
     Reconnecting,
+    HostUnavailable,
     Failed,
 }
 
@@ -26,6 +27,7 @@ impl TabHealth {
         match status {
             Some(TerminalStatus::Connecting) => Self::Connecting,
             Some(TerminalStatus::Reconnecting { .. }) => Self::Reconnecting,
+            Some(TerminalStatus::HostUnavailable) => Self::HostUnavailable,
             Some(TerminalStatus::Failed) => Self::Failed,
             Some(TerminalStatus::Connected) => Self::Connected,
             Some(TerminalStatus::Paused) | None => Self::Ready,
@@ -38,6 +40,7 @@ impl TabHealth {
             Self::Connected => "connected",
             Self::Connecting => "connecting",
             Self::Reconnecting => "reconnecting",
+            Self::HostUnavailable => "host-unavailable",
             Self::Failed => "failed",
         }
     }
@@ -97,9 +100,9 @@ pub(super) fn TerminalTabStatus(health: Signal<TabHealth>) -> impl IntoView {
     }
 }
 
-/// A failed connection, else the tab's mark: a check once an agent finished unseen and the
-/// attention dot for a session without agents; [`TerminalTabTint`] marks an agent that needs the
-/// owner or failed.
+/// A failed connection or a host that does not answer, else the tab's mark: a check once an agent
+/// finished unseen and the attention dot for a session without agents; [`TerminalTabTint`] marks an
+/// agent that needs the owner or failed.
 #[component]
 pub(super) fn TerminalTabNotice(
     health: Signal<TabHealth>,
@@ -116,6 +119,19 @@ pub(super) fn TerminalTabNotice(
                         class="terminal-tab-failure"
                     >
                         <LucideIcon icon=icondata::LuCircleX size=14 />
+                    </span>
+                }
+                    .into_any()
+            }
+            (TabHealth::HostUnavailable, _) => {
+                view! {
+                    <span
+                        role="img"
+                        aria-label=move || t_string!(i18n, terminal_status.host_unavailable)
+                        class="terminal-tab-failure"
+                        data-tone="warning"
+                    >
+                        <LucideIcon icon=icondata::LuCircleAlert size=14 />
                     </span>
                 }
                     .into_any()

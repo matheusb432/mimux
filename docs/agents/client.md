@@ -61,7 +61,7 @@ Project settings keep the `settings` route segment, but no drawer mode selects t
 [Project workspace](../../crates/mimux-browser/src/app/project_workspace.rs) retains each context's selected section and Files state while project settings and referenced layouts remain shared.
 It remembers, for this page only, the route each context showed before the gear opened its settings: the settings app bar's back, and the gear tapped again, go back in history while the gear's entry is the one shown, so the browser's back lands in the same place, and otherwise navigate to the remembered route, or to Terminal after a reload.
 Section changes retain terminal runtimes, file locations, and app frames; selecting an app's section returns to the link its frame in that context last reported.
-[Workspace resume](../../crates/mimux-browser/src/app/workspace_resume.rs) restores the previous project's section, an app's at its link, unless the user returned Home.
+[Workspace resume](../../crates/mimux-browser/src/app/workspace_resume.rs) restores the previous project's section, an app's at its link, unless the user returned Home; where the workspace moved on its own off a tab on an away host, it keeps the location it moved from, so the next launch returns there once the host answers.
 [Apps](apps.md#places-and-frames) describes the app frames, their mount lifetime, and the standalone `/apps/<id>` screen.
 
 [Session navigation](../../crates/mimux-browser/src/views/terminal/terminal_navigation.rs) owns horizontal destinations; [rail gestures](../../crates/mimux-browser/src/views/terminal/terminal_rail_gesture.rs) and [scrub feedback](../../crates/mimux-browser/src/shared/ui/tab_rail/scrub.rs) own gesture lifecycle and feedback.
@@ -73,7 +73,7 @@ Holding a gesture must not navigate or recenter.
 Activation centers the tab once; later manual scrolling stays under user control until another activation.
 Pending indicators keep fixed geometry and map progress linearly to opacity, with one active underline or session segment.
 Home remains fixed beside the scrolling rail.
-The rail lists profile projects, then other active projects with open contexts, then standalone sessions.
+The rail lists profile projects, then other active projects with open contexts, then standalone sessions, and ends with the marks of away hosts, as [Sessions on other hosts](../connections.md#sessions-on-other-hosts) describes.
 Opening a project outside the profile keeps its workspace controls and browser-local selected context without changing profile membership; its extra rail entry leaves when the last context closes.
 
 [View transitions](../../crates/mimux-browser/src/shared/view_transition.rs) animate switches as [their stylesheet](../../crates/mimux-browser/src/shared/view_transition.scss) draws them.

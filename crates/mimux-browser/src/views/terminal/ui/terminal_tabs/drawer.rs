@@ -111,10 +111,16 @@ pub(super) fn TerminalDrawer(
                             .with(|tab| tab.as_ref().map(|tab| tab.session_names.clone()))
                             .unwrap_or_default()
                     });
+                    let away_session_names = Signal::derive(move || {
+                        active_tab
+                            .with(|tab| tab.as_ref().map(|tab| tab.away_session_names.clone()))
+                            .unwrap_or_default()
+                    });
                     view! {
                         <super::super::project_sessions::ProjectContextTabs
                             project
                             session_names
+                            away_session_names
                             controls
                         />
                     }

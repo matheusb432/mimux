@@ -1,0 +1,211 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin host-shelf-mark-components {
+  .host-mark-glyph {
+    display: inline-grid;
+    width: ui.space(5.5);
+    height: ui.space(5.5);
+    flex: none;
+    place-items: center;
+    border: 1.5px dashed currentcolor;
+    border-radius: var(--radius-md);
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-bold);
+    line-height: 1;
+
+    &[data-outline="solid"] {
+      border-style: solid;
+    }
+
+    &[data-size="small"] {
+      width: ui.space(4.5);
+      height: ui.space(4.5);
+      border-width: 1px;
+      border-radius: 0.3125rem;
+      font-size: var(--text-micro);
+    }
+  }
+
+  .host-shelf-mark {
+    display: inline-flex;
+    min-width: var(--spacing-touch-target);
+    height: var(--spacing-touch-target);
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: ui.space(1.5);
+    align-self: center;
+    padding-inline: ui.space(2.5);
+    border-radius: var(--radius-lg);
+    color: var(--faint);
+    touch-action: manipulation;
+
+    @include ui.hover {
+      color: var(--dim);
+    }
+
+    &[data-active="true"] {
+      color: var(--accent);
+    }
+
+    &[data-size="small"] {
+      gap: ui.space(1);
+      padding-inline: ui.space(2);
+    }
+  }
+
+  .ui-tab-rail-trailing:has(> .host-shelf-rail-marks) {
+    position: relative;
+  }
+
+  // Overlays the end of the scrolling tabs, which keep their width under it.
+  .host-shelf-rail-marks {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 100%;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    padding-inline-start: ui.space(4);
+    background-image: linear-gradient(to right, transparent, var(--bg2) ui.space(4));
+
+    .host-shelf-mark {
+      gap: ui.space(1);
+      padding-inline: ui.space(1.5);
+    }
+  }
+
+  .host-shelf-mark-count {
+    font-size: var(--text-xs);
+    font-weight: var(--font-weight-semibold);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+}
+
+@mixin host-shelf-components {
+  .host-shelf {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(4);
+  }
+
+  .host-shelf-since {
+    @include ui.type(sm);
+    color: var(--dim);
+  }
+
+  // The rows' own inset lines their text up with the sheet's other lines.
+  .host-shelf-tabs {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(3);
+    margin-inline: calc(-1 * #{ui.space(2)});
+  }
+
+  .host-shelf-group-title {
+    margin-bottom: ui.space(1);
+    padding-inline: ui.space(2);
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--faint);
+  }
+
+  .host-shelf-sessions {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .host-shelf-session {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    align-items: center;
+    gap: ui.space(1);
+
+    & + & {
+      border-top: 1px solid var(--line);
+    }
+
+    .ui-icon-button-surface {
+      background: transparent;
+      border-color: transparent;
+      color: var(--faint);
+    }
+
+    .ui-icon-button:enabled {
+      @include ui.hover {
+        .ui-icon-button-surface {
+          color: var(--text);
+        }
+      }
+    }
+  }
+
+  .host-shelf-session-open {
+    display: flex;
+    min-width: 0;
+    min-height: var(--spacing-touch-target);
+    flex: 1;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    padding-inline: ui.space(2);
+    padding-block: ui.space(1.5);
+    border: 0;
+    border-radius: var(--radius-lg);
+    background-color: transparent;
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+    touch-action: manipulation;
+
+    @include ui.hover {
+      background-color: var(--surface2);
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px, true);
+    }
+  }
+
+  .host-shelf-session-name {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .host-shelf-session-title {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    @include ui.type(caption);
+    color: var(--faint);
+  }
+
+  .host-shelf-check {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+    padding-top: ui.space(3);
+    border-top: 1px solid var(--line);
+  }
+
+  .host-shelf-check-status {
+    min-width: 0;
+    @include ui.type(sm);
+    color: var(--dim);
+  }
+}

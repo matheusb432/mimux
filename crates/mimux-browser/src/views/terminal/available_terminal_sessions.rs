@@ -11,6 +11,7 @@ use mimux_wire::{
 
 use super::{
     api::refresh_terminal_sessions::{TerminalSessionListing, refresh_terminal_sessions},
+    terminal_model::away_hosts::AwayHosts,
     terminal_state::{TerminalFailure, TerminalSession},
 };
 use crate::shared::{
@@ -216,6 +217,17 @@ impl AvailableTerminalSessionsContext {
     pub(in crate::views::terminal) fn unavailable_sessions(self) -> Vec<HostSession> {
         self.state
             .with(|state| unavailable_sessions(&state.remote_hosts))
+    }
+
+    /// The configured hosts that are away, with why and since when.
+    pub(crate) fn away_hosts(self) -> AwayHosts {
+        self.state
+            .with(|state| AwayHosts::from_remote_hosts(&state.remote_hosts))
+    }
+
+    pub(crate) fn away_hosts_untracked(self) -> AwayHosts {
+        self.state
+            .with_untracked(|state| AwayHosts::from_remote_hosts(&state.remote_hosts))
     }
 
     pub(in crate::views::terminal) fn is_unavailable(self, session: &HostSession) -> bool {

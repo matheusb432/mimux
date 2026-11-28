@@ -581,6 +581,7 @@
     "connected": "Conectado",
     "reconnecting": "Reconectando {{ attempt }}/{{ attempts_max }}",
     "failed": "Falhou",
+    "host_unavailable": "Computador sem resposta",
     "ready": "Pronto"
   },
   "terminal_errors": {
@@ -627,6 +628,32 @@
     "duration_minutes": "{{ minutes }} min",
     "duration_hours": "{{ hours }} h",
     "duration_hours_minutes": "{{ hours }} h {{ minutes }} min"
+  },
+  "host_away": {
+    "shelf_mark_one": "{{ host }}, em suspensão ou desligado, {{ count }} aba",
+    "shelf_mark_other": "{{ host }}, em suspensão ou desligado, {{ count }} abas",
+    "sheet_label": "Abas em {{ host }}",
+    "since": "Desde {{ time }}, {{ elapsed }}.",
+    "since_earlier": "Desde {{ date }} às {{ time }}, {{ elapsed }}.",
+    "elapsed_under_minute": "há menos de um minuto",
+    "elapsed_minutes_one": "há {{ count }} minuto",
+    "elapsed_minutes_other": "há {{ count }} minutos",
+    "elapsed_hours_one": "há {{ count }} hora",
+    "elapsed_hours_other": "há {{ count }} horas",
+    "elapsed_days_one": "há {{ count }} dia",
+    "elapsed_days_other": "há {{ count }} dias",
+    "reconnects": "Esta aba se reconecta sozinha quando {{ host }} responder.",
+    "check_again": "Verificar novamente",
+    "checking": "Verificando…",
+    "check_still_away": "{{ host }} ainda não responde.",
+    "check_answered": "{{ host }} voltou a responder.",
+    "check_failed": "Não foi possível verificar {{ host }}. Tente novamente.",
+    "open_on": "Abrir {{ project }} em {{ host }}",
+    "start_on": "Iniciar {{ project }} em {{ host }}",
+    "close_named": "Fechar {{ name }}",
+    "drawer_row_one": "{{ host }} em suspensão ou desligado, {{ count }} sessão",
+    "drawer_row_other": "{{ host }} em suspensão ou desligado, {{ count }} sessões",
+    "session": "{{ name }}, {{ host }} em suspensão ou desligado"
   },
   "terminal_palette": {
     "actions": "Ações da paleta de comandos",

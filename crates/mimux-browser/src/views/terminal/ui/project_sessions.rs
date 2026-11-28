@@ -8,22 +8,27 @@ use leptos::{
 };
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
-use mimux_i18n::use_i18n;
-use mimux_models::{HostSession, Project, ProjectId, ProjectSessionIndex};
+use mimux_i18n::{host_away_drawer_row_label, use_i18n};
+use mimux_models::{HostSession, Project, ProjectId, ProjectSessionIndex, RemoteHost};
 use mimux_ui_contracts::test_ids;
 
 use self::session_tab_feedback::SessionTabFeedback;
-use super::super::{
-    api::create_project_terminal_sessions::{self, create_project_terminal_sessions},
-    available_terminal_sessions::AvailableTerminalSessionsContext,
-    close_session_tab::use_close_session_tab,
-    profile_terminal_tabs::ProfileTerminalTabsContext,
-    terminal_activity::TerminalActivityContext,
-    terminal_model::{
-        project_sessions::{RemoteSessionOffer, project_drawer_sessions, remote_session_offers},
-        terminal_tabs::terminal_tab_accessible_name,
+use super::{
+    super::{
+        api::create_project_terminal_sessions::{self, create_project_terminal_sessions},
+        available_terminal_sessions::AvailableTerminalSessionsContext,
+        close_session_tab::use_close_session_tab,
+        profile_terminal_tabs::ProfileTerminalTabsContext,
+        terminal_activity::TerminalActivityContext,
+        terminal_model::{
+            project_sessions::{
+                RemoteSessionOffer, project_drawer_sessions, remote_session_offers,
+            },
+            terminal_tabs::terminal_tab_accessible_name,
+        },
+        terminal_state::TerminalSessionsContext,
     },
-    terminal_state::TerminalSessionsContext,
+    host_shelf::{HostMarkGlyph, HostMarkSize, HostShelfMark, SessionHostMark},
 };
 use crate::{
     app::application_navigation::use_app_navigation,
@@ -158,6 +163,10 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
     /// The project's sessions in rail order: those with a saved tab first, in the saved order.
     #[prop(into)]
     session_names: Signal<Vec<HostSession>>,
+    /// The project's sessions on away hosts, which leave the chips for one mark per host, except
+    /// the shown one, opened on purpose.
+    #[prop(into)]
+    away_session_names: Signal<Vec<HostSession>>,
     controls: Disclosure,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -169,8 +178,29 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
     let available = expect_context::<AvailableTerminalSessionsContext>();
     let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
     let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
+    let terminal = expect_context::<TerminalSessionsContext>();
     let project = StoredValue::new(project);
     let actions = ProjectSessionActions::new();
+    let chip_names = Signal::derive(move || {
+        let mut names = session_names.get();
+        if let Some(shown_away) = terminal
+            .active_terminal
+            .get()
+            .filter(|active| away_session_names.with(|away| away.contains(active)))
+        {
+            names.push(shown_away);
+        }
+        names
+    });
+    let away_host_counts = Memo::new(move |_| {
+        let away = available.away_hosts();
+        away_session_names.with(|names| {
+            away.session_counts(names)
+                .into_iter()
+                .map(|(host, count)| (host.host().clone(), count))
+                .collect::<Vec<_>>()
+        })
+    });
     let offers = Memo::new(move |_| {
         let projects = projects.get().and_then(Result::ok).unwrap_or_default();
         let shown = session_names.get();
@@ -201,7 +231,7 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
                 <For
                     each=move || {
                         let projects = projects.get().and_then(Result::ok).unwrap_or_default();
-                        let shown = session_names.get();
+                        let shown = chip_names.get();
                         let saved_tabs = profile_tabs
                             .tabs()
                             .map_or_default(|tabs| tabs.sessions().cloned().collect::<Vec<_>>());
@@ -226,6 +256,13 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
                 <Show when=move || offers.with(|offers| !offers.is_empty())>
                     <OtherHostsTab offers pending feedback actions start />
                 </Show>
+                <For
+                    each=move || away_host_counts.get()
+                    key=Clone::clone
+                    children=move |(host, count)| {
+                        view! { <ProjectSessionHostMark host count controls /> }
+                    }
+                />
             </TabRail>
             <ProjectSessionActionsMenu actions pending delete offers start />
         </div>
@@ -583,6 +620,27 @@ fn OtherHostsTab(
     }
 }
 
+/// The mark that ends the chips for an away host that runs `count` of the project's sessions,
+/// which opens the host's sheet.
+#[component]
+fn ProjectSessionHostMark(host: RemoteHost, count: usize, controls: Disclosure) -> impl IntoView {
+    let i18n = use_i18n();
+    let labelled = host.clone();
+    let aria_label = Signal::derive(move || {
+        host_away_drawer_row_label(i18n.get_locale(), labelled.as_ref(), count)
+    });
+    view! {
+        <HostShelfMark
+            host
+            count=Signal::stored(count)
+            aria_label
+            size=HostMarkSize::Small
+            test_id=test_ids::PROJECT_SESSION_HOST_MARK
+            on_open=Callback::new(move |()| controls.close())
+        />
+    }
+}
+
 #[component]
 fn ProjectContextTab(
     name: HostSession,
@@ -607,6 +665,12 @@ fn ProjectContextTab(
     let exists = Signal::derive(move || available.contains(&name.get_value()));
     // A session of a host that is not answering opens its tab, which says why it cannot attach.
     let unavailable = Signal::derive(move || available.is_unavailable(&name.get_value()));
+    let away_host = Memo::new(move |_| {
+        available
+            .away_hosts()
+            .running(&name.get_value())
+            .map(|away| away.host().clone())
+    });
     let represented = Signal::derive(move || {
         exists.get()
             || unavailable.get()
@@ -623,7 +687,15 @@ fn ProjectContextTab(
     let accessible_name = use_session_accessible_name();
     let label = Signal::derive(move || {
         let session_name = name.get_value();
-        if unavailable.get() {
+        if let Some(host) = away_host.get() {
+            td_string!(
+                i18n.get_locale(),
+                host_away.session,
+                name = accessible_name.run(session_name),
+                host = host.to_string()
+            )
+            .to_owned()
+        } else if unavailable.get() {
             td_string!(
                 i18n.get_locale(),
                 project_sessions.unavailable,
@@ -704,6 +776,10 @@ fn ProjectContextTab(
                     on:animationend=move |_| finish_confirmation_feedback()
                 >
                     {move || {
+                        if let Some(host) = away_host.get() {
+                            return view! { <HostMarkGlyph host size=HostMarkSize::Small /> }
+                                .into_any();
+                        }
                         let icon = if unavailable.get() {
                             icondata::LuServerOff
                         } else if represented.get() {
@@ -727,17 +803,12 @@ fn ProjectContextTab(
                         };
                         view! { <LucideIcon size=16 icon /> }.into_any()
                     }}
-                    <span>
-                        {move || {
-                            name.with_value(|name| {
-                                let label = (u64::from(place.get()) + 1).to_string();
-                                gateway
-                                    .machine()
-                                    .relative_host(name.host())
-                                    .map_or_else(|| label.clone(), |host| format!("{host} {label}"))
-                            })
-                        }}
-                    </span>
+                    {move || {
+                        away_host
+                            .with(Option::is_none)
+                            .then(|| view! { <SessionHostMark session=name.get_value() /> })
+                    }}
+                    <span>{move || (u64::from(place.get()) + 1).to_string()}</span>
                 </span>
             </TabRailItemTrigger>
             <span aria-hidden="true" class="terminal-session-change-progress"></span>

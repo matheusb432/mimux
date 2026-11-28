@@ -10,7 +10,7 @@ use super::{
         available_terminal_sessions::AvailableTerminalSessionsContext,
         profile_terminal_tabs::ProfileTerminalTabsContext,
         terminal_model::terminal_tabs::{
-            VisibleTerminalTab, replacement_after_deletion, visible_tabs,
+            TerminalRailSources, VisibleTerminalTab, replacement_after_deletion, terminal_rail,
         },
         terminal_state::{SessionGeneration, TerminalSessions, TerminalSessionsContext},
     },
@@ -63,15 +63,17 @@ pub(super) fn use_delete_terminal_session(
             .and_then(Result::ok)
             .unwrap_or_default();
         let open = terminal.sessions.with_untracked(TerminalSessions::names);
-        let visible = visible_tabs(
-            active_profile.as_ref().map(mimux_models::Profile::projects),
-            profile.tabs_untracked().as_ref(),
-            Some(&profile.project_selections_untracked()),
-            &projects,
-            &available_names,
-            &open,
-            &gateway.machine_untracked(),
-        );
+        let visible = terminal_rail(&TerminalRailSources {
+            profile_projects: active_profile.as_ref().map(mimux_models::Profile::projects),
+            profile_tabs: profile.tabs_untracked().as_ref(),
+            project_selections: Some(&profile.project_selections_untracked()),
+            projects: &projects,
+            available_terminal_sessions: &available_names,
+            open: &open,
+            gateway: &gateway.machine_untracked(),
+            away: &available.away_hosts_untracked(),
+        })
+        .tabs;
         spawn_local(async move {
             if let Err(cause) = delete_terminal_session(&grpc_client, &name).await {
                 log_error("deleting terminal session failed", cause);

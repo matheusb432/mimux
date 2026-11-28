@@ -581,6 +581,7 @@
     "connected": "Connected",
     "reconnecting": "Reconnecting {{ attempt }}/{{ attempts_max }}",
     "failed": "Failed",
+    "host_unavailable": "Host not answering",
     "ready": "Ready"
   },
   "terminal_errors": {
@@ -627,6 +628,32 @@
     "duration_minutes": "{{ minutes }} min",
     "duration_hours": "{{ hours }} h",
     "duration_hours_minutes": "{{ hours }} h {{ minutes }} min"
+  },
+  "host_away": {
+    "shelf_mark_one": "{{ host }}, asleep or off, {{ count }} tab",
+    "shelf_mark_other": "{{ host }}, asleep or off, {{ count }} tabs",
+    "sheet_label": "Tabs on {{ host }}",
+    "since": "Since {{ time }}, {{ elapsed }}.",
+    "since_earlier": "Since {{ date }} at {{ time }}, {{ elapsed }}.",
+    "elapsed_under_minute": "less than a minute ago",
+    "elapsed_minutes_one": "{{ count }} minute ago",
+    "elapsed_minutes_other": "{{ count }} minutes ago",
+    "elapsed_hours_one": "{{ count }} hour ago",
+    "elapsed_hours_other": "{{ count }} hours ago",
+    "elapsed_days_one": "{{ count }} day ago",
+    "elapsed_days_other": "{{ count }} days ago",
+    "reconnects": "This tab reconnects on its own when {{ host }} answers.",
+    "check_again": "Check again",
+    "checking": "Checking…",
+    "check_still_away": "{{ host }} still isn't answering.",
+    "check_answered": "{{ host }} answers again.",
+    "check_failed": "Couldn't check {{ host }}. Try again.",
+    "open_on": "Open {{ project }} on {{ host }}",
+    "start_on": "Start {{ project }} on {{ host }}",
+    "close_named": "Close {{ name }}",
+    "drawer_row_one": "{{ host }} asleep or off, {{ count }} session",
+    "drawer_row_other": "{{ host }} asleep or off, {{ count }} sessions",
+    "session": "{{ name }}, {{ host }} asleep or off"
   },
   "terminal_palette": {
     "actions": "Command palette actions",

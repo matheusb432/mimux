@@ -109,6 +109,13 @@ pub mod test_ids {
     define_test_id!(FILE_SORT_ORDER, "file-sort-order");
     define_test_id!(AUTOSTART, "autostart");
     define_test_id!(TERMINAL_HOST, "terminal-host");
+    define_test_id!(TERMINAL_HOST_AWAY, "terminal-host-away");
+    define_test_id!(
+        TERMINAL_HOST_AWAY_ALTERNATIVE,
+        "terminal-host-away-alternative"
+    );
+    define_test_id!(TERMINAL_HOST_AWAY_CHECK, "terminal-host-away-check");
+    define_test_id!(TERMINAL_HOST_AWAY_CLOSE, "terminal-host-away-close");
     define_test_id!(TERMINAL_COMMAND_PALETTE, "terminal-command-palette");
     define_test_id!(TERMINAL_COPY_SELECTION, "terminal-copy-selection");
     define_test_id!(TERMINAL_CANCEL_SELECTION, "terminal-cancel-selection");
@@ -120,6 +127,12 @@ pub mod test_ids {
     define_test_id!(TERMINAL_NOTICE_BADGE, "terminal-notice-badge");
     define_test_id!(MISSING_SESSION_CLOSE_TAB, "missing-session-close-tab");
     define_test_id!(PROJECT_SESSION_ACTIONS, "project-session-actions");
+    define_test_id!(HOST_SHELF_MARK, "host-shelf-mark");
+    define_test_id!(PROJECT_SESSION_HOST_MARK, "project-session-host-mark");
+    define_test_id!(HOST_SHELF_SHEET, "host-shelf-sheet");
+    define_test_id!(HOST_SHELF_SESSION, "host-shelf-session");
+    define_test_id!(HOST_SHELF_CLOSE_TAB, "host-shelf-close-tab");
+    define_test_id!(HOST_SHELF_CHECK_AGAIN, "host-shelf-check-again");
     define_test_id!(TERMINAL_PICKER_NAVIGATION, "terminal-picker-navigation");
     define_test_id!(WORKSPACE_PROJECT_SETTINGS, "workspace-project-settings");
     define_test_id!(WORKSPACE_APP_MODE, "workspace-app-mode");

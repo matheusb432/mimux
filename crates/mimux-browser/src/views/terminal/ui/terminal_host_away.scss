@@ -1,0 +1,108 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-host-away-components {
+  .terminal-host-away {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    overflow-y: auto;
+    background-color: var(--surface);
+    padding-inline: ui.space(6);
+    padding-block: ui.space(8);
+    text-align: center;
+    color: var(--dim);
+
+    @include ui.motion {
+      animation: terminal-host-away-in 240ms ease-out both;
+    }
+  }
+
+  // The rail's shelf mark at the size of the panel: the host's initial in a dashed outline.
+  .terminal-host-away-mark {
+    display: grid;
+    width: ui.space(18);
+    height: ui.space(18);
+    flex: none;
+    place-items: center;
+    border: 2px dashed var(--faint);
+    border-radius: var(--radius-2xl);
+    @include ui.type(2xl);
+    font-weight: var(--font-weight-semibold);
+    color: var(--faint);
+  }
+
+  .terminal-host-away-session {
+    max-width: 100%;
+    margin-top: ui.space(3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(xs);
+    color: var(--faint);
+
+    &:empty {
+      display: none;
+    }
+  }
+
+  .terminal-host-away-title {
+    max-width: 32ch;
+    margin-top: ui.space(5);
+    @include ui.type(lg);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+    text-wrap: balance;
+  }
+
+  .terminal-host-away-since {
+    margin-top: ui.space(1.5);
+    @include ui.type(sm);
+    font-variant-numeric: tabular-nums;
+
+    &:empty {
+      display: none;
+    }
+  }
+
+  .terminal-host-away-reconnects {
+    max-width: 36ch;
+    margin-top: ui.space(4);
+    @include ui.type(sm);
+    color: var(--faint);
+    text-wrap: pretty;
+  }
+
+  .terminal-host-away-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: ui.space(3);
+    margin-top: ui.space(8);
+  }
+
+  .terminal-host-away-quiet-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: ui.space(2);
+  }
+
+  .terminal-host-away-check {
+    min-height: var(--text-xs--line-height);
+    @include ui.type(xs);
+    color: var(--faint);
+  }
+}
+
+@mixin terminal-host-away-animations {
+  @keyframes terminal-host-away-in {
+    from {
+      opacity: 0;
+    }
+  }
+}

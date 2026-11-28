@@ -3,49 +3,52 @@ use mimux_models::HostSession;
 
 use super::{
     available_terminal_sessions::AvailableTerminalSessionsContext,
-    terminal_model::terminal_tabs::{
-        TerminalTabDirection, VisibleTerminalTab, step_workspace_session,
-    },
+    terminal_model::terminal_tabs::{TerminalRail, TerminalTabDirection},
     terminal_rail_gesture::TerminalRailGesture,
     terminal_state::{TerminalSessions, TerminalSessionsContext},
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct TerminalNavigation {
-    tabs: Memo<Vec<VisibleTerminalTab>>,
+    rail: Memo<TerminalRail>,
     terminals: TerminalSessionsContext,
     available: AvailableTerminalSessionsContext,
-    rail: TerminalRailGesture,
+    gesture: TerminalRailGesture,
 }
 
 impl TerminalNavigation {
-    pub(super) fn provide(tabs: Memo<Vec<VisibleTerminalTab>>) {
+    pub(super) fn provide(rail: Memo<TerminalRail>) {
         provide_context(Self {
-            tabs,
+            rail,
             terminals: expect_context(),
             available: expect_context(),
-            rail: expect_context(),
+            gesture: expect_context(),
         });
     }
 
     pub(super) fn target(self, direction: TerminalTabDirection) -> Option<HostSession> {
         let current = self.terminals.active_terminal.get()?;
         // Until the session listing arrives, or when it fails, open tabs are the best evidence
-        // of which sessions run.
+        // of which sessions run, except those on away hosts.
         let running = self
             .available
             .session_names()
             .and_then(Result::ok)
-            .unwrap_or_else(|| self.terminals.sessions.with(TerminalSessions::names));
-        self.tabs
-            .with(|tabs| step_workspace_session(tabs, &running, &current, direction))
+            .unwrap_or_else(|| {
+                let away = self.available.away_hosts();
+                let mut open = self.terminals.sessions.with(TerminalSessions::names);
+                open.retain(|name| !away.runs(name));
+                open
+            });
+        self.rail
+            .with(|rail| rail.step_session(&running, &current, direction))
     }
 
     pub(super) fn navigate(self, direction: TerminalTabDirection) -> bool {
         let Some(target) = untrack(|| self.target(direction)) else {
             return false;
         };
-        self.rail.navigate(target);
+        self.gesture.navigate(target);
         true
     }
 }

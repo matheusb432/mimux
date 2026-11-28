@@ -172,12 +172,14 @@ fn AuthenticatedAppShell() -> impl IntoView {
     files_route_view::provide_files_route_history();
     provide_terminal_state();
     provide_available_terminal_sessions();
+    crate::views::terminal::host_away_landing::AwaySessionsOpenedOnPurpose::provide();
+    crate::views::terminal::host_away_landing::HostAwayRedirects::provide();
     crate::views::apps::api::list_apps::provide_local_apps();
     crate::views::apps::app_frames::AppFrames::provide();
     let workspace = project_workspace::provide_project_workspace();
     provide_profile_terminal_tabs();
     provide_terminal_navigation();
-    workspace_resume::provide_workspace_resume();
+    workspace_resume::provide_workspace_resume(workspace.target);
     let location = use_location();
     let shown_app_location = location.clone();
     let shown_app = Memo::new(move |_| {

@@ -323,11 +323,13 @@ fn OtherSessionsNoticeBadge(
     let i18n = use_i18n();
     let terminal = expect_context::<TerminalSessionsContext>();
     let activity = expect_context::<TerminalActivityContext>();
+    let available = expect_context::<AvailableTerminalSessionsContext>();
     let notices = Memo::new(move |_| {
         let Some(Ok(projects)) = projects.get() else {
             return OtherSessionNotices::default();
         };
         let selected = activity.selected();
+        let away = available.away_hosts();
         terminal.sessions.with(|sessions| {
             sessions
                 .sessions()
@@ -337,7 +339,10 @@ fn OtherSessionsNoticeBadge(
                         && project_for_session(&projects, &session.name).is_none()
                 })
                 .fold(OtherSessionNotices::default(), |notices, session| {
-                    let failed = session.status() == TerminalStatus::Failed;
+                    let failed = matches!(
+                        session.status(),
+                        TerminalStatus::Failed | TerminalStatus::HostUnavailable
+                    ) && !away.runs(&session.name);
                     let pending = activity.has_pending(std::slice::from_ref(&session.name));
                     OtherSessionNotices {
                         count: notices.count + usize::from(failed || pending),

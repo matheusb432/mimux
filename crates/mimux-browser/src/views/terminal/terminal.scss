@@ -35,6 +35,11 @@
     background-color: var(--surface);
     padding-inline: ui.space(3);
     padding-block: ui.space(2);
+    color: var(--danger);
+
+    &[data-tone="warning"] {
+      color: var(--warning);
+    }
   }
 
   .terminal-connection-error {
@@ -42,7 +47,6 @@
     flex: 1;
     @include ui.type(xs);
     font-weight: var(--font-weight-semibold);
-    color: var(--danger);
   }
 
   .terminal-connection-progress {

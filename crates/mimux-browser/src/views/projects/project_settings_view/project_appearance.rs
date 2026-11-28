@@ -227,9 +227,7 @@ fn ProjectTerminalTabTitleEditor(
                         <ProjectTerminalTabTitleContent
                             appearance=draft
                             project_name
-                            session_name=mimux_models::HostSession::local(
-                                SessionName::from(session_name),
-                            )
+                            session_name=SessionName::from(session_name)
                         />
                     </span>
                 </TabRailItem>

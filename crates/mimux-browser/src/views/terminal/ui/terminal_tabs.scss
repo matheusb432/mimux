@@ -86,7 +86,7 @@
     border-style: solid;
     border-width: 1px;
 
-    &[data-health="ready"], &[data-health="connected"], &[data-health="failed"] {
+    &[data-health="ready"], &[data-health="connected"], &[data-health="host-unavailable"], &[data-health="failed"] {
       display: none;
     }
 
@@ -219,9 +219,14 @@
       background-color: var(--warning);
     }
 
+    &[data-health="host-unavailable"] {
+      height: ui.space(0.5);
+      background-color: var(--warning);
+    }
+
     &[data-health="failed"] {
       height: ui.space(0.5);
-      background-color: #cf405d;
+      background-color: var(--danger);
     }
 
     &[data-selected="true"] {
@@ -264,7 +269,11 @@
   .terminal-tab-failure {
     display: inline-flex;
     flex-shrink: 0;
-    color: #cf405d;
+    color: var(--danger);
+
+    &[data-tone="warning"] {
+      color: var(--warning);
+    }
   }
 
   .terminal-tab-app-mark {
@@ -333,6 +342,24 @@
 
     &[data-hidden="true"] {
       display: none;
+    }
+  }
+}
+
+@mixin terminal-tab-return-components {
+  .ui-tab-rail-item[data-returning="true"] {
+    @include ui.motion {
+      overflow: clip;
+      animation: terminal-tab-return 220ms var(--ease-out) both;
+    }
+  }
+}
+
+@mixin terminal-tab-return-animations {
+  @keyframes terminal-tab-return {
+    from {
+      flex-basis: 0;
+      opacity: 0;
     }
   }
 }

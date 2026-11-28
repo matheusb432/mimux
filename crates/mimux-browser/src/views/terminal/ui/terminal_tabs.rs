@@ -2,9 +2,9 @@
 
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::{t_string, td_string};
-use mimux_i18n::use_i18n;
+use mimux_i18n::{host_away_shelf_mark_label, use_i18n};
 use mimux_models::{
-    HostSession, ProjectId,
+    HostSession, ProjectId, RemoteHost,
     agents::SessionMark,
     apps::items::AppIcon,
     project::terminal_tab_title::ProjectTerminalTabTitle,
@@ -21,16 +21,15 @@ pub(crate) mod drawer_modes;
 
 use super::{
     super::{
-        available_terminal_sessions::AvailableTerminalSessionsContext,
         close_session_tab::use_close_session_tab,
-        profile_terminal_tabs::ProfileTerminalTabsContext,
         terminal_activity::TerminalActivityContext,
         terminal_model::terminal_tabs::{
-            SCRATCH_MARK_GLYPH, VisibleTerminalTab, attached_terminal_identity, cycle_tab_session,
-            terminal_tab_accessible_name, visible_tabs,
+            HostShelf, SCRATCH_MARK_GLYPH, TerminalRail, VisibleTerminalTab,
+            attached_terminal_identity, cycle_tab_session, terminal_tab_accessible_name,
         },
-        terminal_state::{TerminalSessions, TerminalSessionsContext, terminal_status_label},
+        terminal_state::{TerminalSessionsContext, terminal_status_label},
     },
+    host_shelf::{HostShelfMark, HostShelfSheet, HostShelfSheetView, SessionHostMark},
     terminal_tab_status::{
         TabHealth, TerminalSessionSegments, TerminalTabNotice, TerminalTabStatus, TerminalTabTint,
         mark_label, session_health, session_mark,
@@ -53,9 +52,7 @@ use crate::{
         agents::agents_feed::AgentsContext,
         apps::{api::list_apps::use_listed_apps, app_mark::AppMark},
         details::app_items_feed::AppItemsContext,
-        profiles::api::query::use_get_active_profile,
         projects::{
-            active_projects,
             api::query::use_list_projects,
             project_terminal_tab_title::ProjectTerminalTabTitleContent,
             workspace_navigation::{ProjectSection, ProjectWorkspaceNavigation},
@@ -67,48 +64,25 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(in crate::views::terminal) struct WorkspaceDrawer(pub(in crate::views::terminal) Disclosure);
 
-pub(in crate::views::terminal) fn use_visible_terminal_tabs() -> Memo<Vec<VisibleTerminalTab>> {
-    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
-    let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
-    let active_profile_resource = use_get_active_profile();
-    let projects_resource = use_list_projects();
-    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
-    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
-    Memo::new(move |_| {
-        let active_profile = active_profile_resource.get().and_then(Result::ok).flatten();
-        let projects = active_projects(
-            projects_resource
-                .get()
-                .and_then(Result::ok)
-                .unwrap_or_default(),
-        );
-        // Sessions of a host that is not answering keep their place, shown as unavailable.
-        let mut available_session_names = available_terminal_sessions.session_names_or_empty();
-        available_session_names.extend(available_terminal_sessions.unavailable_sessions());
-        let open = terminal_sessions.with(TerminalSessions::names);
-        visible_tabs(
-            active_profile.as_ref().map(mimux_models::Profile::projects),
-            profile_tabs.tabs().as_ref(),
-            Some(&profile_tabs.project_selections()),
-            &projects,
-            &available_session_names,
-            &open,
-            &gateway.machine(),
-        )
-    })
-}
-
-/// Renders project tabs and groups their available terminal sessions.
+/// Renders project tabs and groups their available terminal sessions, then one mark for each away
+/// host that holds tabs the rail tucks away.
 #[component]
 pub(in crate::views::terminal) fn TerminalTabs(
+    rail: Memo<TerminalRail>,
     visible_terminal_tabs: Memo<Vec<VisibleTerminalTab>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
+    HostShelfSheet::provide();
+    let returning = use_returning_tabs(rail);
     let app_navigation = use_app_navigation();
     let terminal = expect_context::<TerminalSessionsContext>();
     let active_tab = Memo::new(move |_| {
         let active = terminal.active_terminal.get()?;
-        visible_terminal_tabs.with(|tabs| tabs.iter().find(|tab| tab.contains(&active)).cloned())
+        visible_terminal_tabs.with(|tabs| {
+            tabs.iter()
+                .find(|tab| tab.contains(&active) || tab.away_session_names.contains(&active))
+                .cloned()
+        })
     });
     let controls = expect_context::<WorkspaceDrawer>().0;
     let agents = expect_context::<AgentsContext>();
@@ -161,7 +135,12 @@ pub(in crate::views::terminal) fn TerminalTabs(
                     </TabRailAction>
                 }
             })
-            trailing=ViewFn::from(move || view! { <ProjectSettingsAction active_tab /> })
+            trailing=ViewFn::from(move || {
+                view! {
+                    <RailHostShelfMarks rail />
+                    <ProjectSettingsAction active_tab />
+                }
+            })
             on_centered_change=Callback::new(move |index: usize| {
                 if let Some(tab) = visible_terminal_tabs
                     .with_untracked(|tabs| tabs.get(index).cloned())
@@ -176,7 +155,10 @@ pub(in crate::views::terminal) fn TerminalTabs(
             })
         >
             <For each=move || visible_terminal_tabs.get() key=VisibleTerminalTab::clone let:tab>
-                <TerminalTab tab />
+                <TerminalTab
+                    returning=returning.with_untracked(|(_, returned)| returned.contains(&tab.name))
+                    tab
+                />
             </For>
             <TabRailDrawer
                 slot:drawer
@@ -189,7 +171,73 @@ pub(in crate::views::terminal) fn TerminalTabs(
                 <drawer::TerminalDrawer active_tab controls />
             </TabRailDrawer>
         </TabRail>
+        <HostShelfSheetView rail />
     }
+}
+
+/// The rail, with the tabs it shows again that it tucked away before it changed last.
+fn use_returning_tabs(rail: Memo<TerminalRail>) -> Memo<(TerminalRail, Vec<HostSession>)> {
+    Memo::new(move |previous: Option<&(TerminalRail, Vec<HostSession>)>| {
+        let current = rail.get();
+        let returned = previous.map_or_else(Vec::new, |(previous, _)| {
+            current.returned_tab_names(previous)
+        });
+        (current, returned)
+    })
+}
+
+/// One mark for each away host that holds tabs the rail tucks away, at the rail's end beside its
+/// trailing actions, over its scrolling tabs, so they stay in reach and leave the tabs their width.
+#[component]
+fn RailHostShelfMarks(rail: Memo<TerminalRail>) -> impl IntoView {
+    let marked_hosts = Memo::new(move |_| {
+        rail.with(|rail| {
+            rail.marked_shelves()
+                .map(|shelf| shelf.host.host().clone())
+                .collect::<Vec<_>>()
+        })
+    });
+    view! {
+        <Show when=move || marked_hosts.with(|hosts| !hosts.is_empty())>
+            <div class="host-shelf-rail-marks">
+                <For each=move || marked_hosts.get() key=RemoteHost::clone let:host>
+                    <RailHostShelfMark host rail />
+                </For>
+            </div>
+        </Show>
+    }
+}
+
+/// The rail's mark for an away host, counting its tucked tabs; it shows as current while the
+/// shown session is one of them.
+#[component]
+fn RailHostShelfMark(host: RemoteHost, rail: Memo<TerminalRail>) -> impl IntoView {
+    let i18n = use_i18n();
+    let terminal = expect_context::<TerminalSessionsContext>();
+    let counted = host.clone();
+    let count = Signal::derive(move || {
+        rail.with(|rail| rail.shelf(&counted).map_or(0, HostShelf::tab_count))
+    });
+    let labelled = host.clone();
+    let aria_label = Signal::derive(move || {
+        host_away_shelf_mark_label(i18n.get_locale(), labelled.as_ref(), count.get())
+    });
+    let shown = host.clone();
+    let active = Signal::derive(move || {
+        terminal.active_terminal.with(|active| {
+            active.as_ref().is_some_and(|active| {
+                rail.with(|rail| {
+                    rail.shelf(&shown).is_some_and(|shelf| {
+                        shelf
+                            .tabs
+                            .iter()
+                            .any(|tab| tab.session_names.contains(active))
+                    })
+                })
+            })
+        })
+    });
+    view! { <HostShelfMark host count aria_label active test_id=test_ids::HOST_SHELF_MARK /> }
 }
 
 /// Opens the active context's project settings, or leaves them while they show.
@@ -250,8 +298,9 @@ fn use_terminal_tab(session_names: &[HostSession]) -> TerminalTabBindings {
     }
 }
 
+/// `returning` marks a tab that comes back from its host's shelf, which grows into its place.
 #[component]
-fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
+fn TerminalTab(tab: VisibleTerminalTab, returning: bool) -> impl IntoView {
     let bindings = use_terminal_tab(&tab.session_names);
     let is_open = bindings.is_open;
     let is_active = bindings.is_active;
@@ -297,6 +346,8 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
             available=is_open
             custom_indicator=true
             preview_target
+            {..}
+            data-returning=returning.to_string()
         >
             <TerminalTabTint mark />
             <TerminalTabStatus health />
@@ -319,6 +370,15 @@ fn TerminalTabTitle(
     let activity = expect_context::<TerminalActivityContext>();
     let title_session = session_name.clone();
     let terminal_title = Memo::new(move |_| activity.title(&title_session));
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
+    let hosted_session = session_name.clone();
+    // The host's mark stands in for the tab's icon beside a name, to leave the name its room.
+    let on_other_host = Memo::new(move |_| {
+        gateway
+            .machine()
+            .relative_host(hosted_session.host())
+            .is_some()
+    });
 
     let scratch_session = session_name.clone();
 
@@ -332,40 +392,43 @@ fn TerminalTabTitle(
                 })
                 .map_or_else(
                     || {
-                        let session_name = session_name.clone();
-                        let gateway = expect_context::<
-                            crate::views::connections::gateway::Gateway,
-                        >();
+                        let session_label = session_name.name().to_string();
                         let label = move || {
                             terminal_title
                                 .with(|title| {
                                     request_text_presentation(
-                                        &title_mode
-                                            .get()
-                                            .label(
-                                                &gateway.session_label(&session_name),
-                                                title.as_ref(),
-                                            ),
+                                        &title_mode.get().label(&session_label, title.as_ref()),
                                     )
                                 })
                         };
                         view! {
-                            <span class="terminal-tabs-toggle-icon" aria-hidden="true">
-                                <LucideIcon icon=icondata::LuSquareTerminal size=16 />
-                            </span>
+                            <Show when=move || !on_other_host.get()>
+                                <span class="terminal-tabs-toggle-icon" aria-hidden="true">
+                                    <LucideIcon icon=icondata::LuSquareTerminal size=16 />
+                                </span>
+                            </Show>
+                            <SessionHostMark session=session_name.clone() />
                             <TabRailLabel>{label}</TabRailLabel>
                         }
                             .into_any()
                     },
                     |project| {
+                        let marked = session_name.clone();
+                        let shows_name = project.appearance().terminal_tab_title().shows_name();
+                        let icon_replaced = Signal::derive(move || {
+                            app_shown.get() || (shows_name && on_other_host.get())
+                        });
                         view! {
                             <ProjectTerminalTabTitleContent
                                 appearance=project.appearance().clone()
                                 project_name=project.display_name().clone()
-                                session_name=session_name.clone()
+                                session_name=session_name.name().clone()
                                 title_mode
                                 terminal_title
-                                icon_replaced=app_shown
+                                icon_replaced
+                                host_mark=ViewFn::from(move || {
+                                    view! { <SessionHostMark session=marked.clone() /> }
+                                })
                             />
                         }
                             .into_any()

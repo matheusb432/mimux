@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use mimux_models::{
-    HostSession, ProjectAppearance, ProjectName, TerminalTabTitleMode,
+    ProjectAppearance, ProjectName, SessionName, TerminalTabTitleMode,
     project::terminal_tab_title::ProjectTerminalTabTitle, terminal_activity::TerminalTitle,
 };
 
@@ -24,15 +24,16 @@ pub(crate) fn project_tab_text(
 pub(crate) fn ProjectTerminalTabTitleContent(
     #[prop(into)] appearance: Signal<ProjectAppearance>,
     project_name: ProjectName,
-    session_name: HostSession,
+    /// The session's own name; `host_mark` stands for the host that runs it.
+    session_name: SessionName,
     #[prop(optional, into)] title_mode: Signal<TerminalTabTitleMode>,
     #[prop(optional, into)] terminal_title: Signal<Option<TerminalTitle>>,
     /// Hides the project's icon while another mark, such as an open app's, stands in for it.
     #[prop(optional, into)]
     icon_replaced: Signal<bool>,
+    #[prop(optional)] host_mark: Option<ViewFn>,
 ) -> impl IntoView {
     let tab_title = Memo::new(move |_| appearance.with(ProjectAppearance::terminal_tab_title));
-    let gateway = use_context::<crate::views::connections::gateway::Gateway>();
     let show_icon = move || tab_title.get().shows_icon() && !icon_replaced.get();
     let text = Memo::new(move |_| {
         terminal_title.with(|terminal_title| {
@@ -40,10 +41,7 @@ pub(crate) fn ProjectTerminalTabTitleContent(
                 tab_title.get(),
                 title_mode.get(),
                 project_name.as_ref(),
-                &gateway.map_or_else(
-                    || session_name.to_string(),
-                    |gateway| gateway.session_label(&session_name),
-                ),
+                session_name.as_ref(),
                 terminal_title.as_ref(),
             )
         })
@@ -56,6 +54,7 @@ pub(crate) fn ProjectTerminalTabTitleContent(
                 presentation=ProjectAppearanceMarkPresentation::Bare
             />
         </Show>
+        {host_mark.map(|host_mark| host_mark.run())}
         {move || {
             text.get()
                 .map(|text| {

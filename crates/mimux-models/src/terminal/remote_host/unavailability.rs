@@ -227,6 +227,16 @@ impl RemoteHostUnavailableCause {
         matches!(self, Self::WentToSleep { .. } | Self::ShutDown { .. })
     }
 
+    /// Whether the host is away: asleep or off by this box's evidence, or by its own announcement
+    /// that it went to sleep or shut down. Every other cause may be network or Mimux trouble.
+    #[must_use]
+    pub const fn is_away(self) -> bool {
+        matches!(
+            self,
+            Self::AsleepOrOff | Self::WentToSleep { .. } | Self::ShutDown { .. }
+        )
+    }
+
     /// Decides why a host does not answer from what the serving box observed, giving each cause
     /// only when a signal points at it. What the host announced decides, unless something
     /// answered since: its address refused or answered `ssh`, its Mimux ran, or it answered on the
@@ -470,6 +480,27 @@ mod tests {
             host: RemoteHost::try_new("notebook".to_owned()).unwrap(),
             listing,
             connection,
+        }
+    }
+
+    #[test]
+    fn only_a_host_asleep_or_off_or_announced_down_is_away() {
+        use RemoteHostUnavailableCause::{
+            AsleepOrOff, MimuxNotAnswering, NetworkUnreachable, NotAnswering, ShutDown, WentToSleep,
+        };
+        for away in [
+            AsleepOrOff,
+            WentToSleep {
+                reason: RemoteHostSleepReason::LidClosed,
+            },
+            ShutDown {
+                kind: RemoteHostShutdownKind::Reboot,
+            },
+        ] {
+            assert!(away.is_away(), "{away:?}");
+        }
+        for answering_soon in [NotAnswering, MimuxNotAnswering, NetworkUnreachable] {
+            assert!(!answering_soon.is_away(), "{answering_soon:?}");
         }
     }
 

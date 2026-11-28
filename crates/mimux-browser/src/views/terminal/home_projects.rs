@@ -14,7 +14,7 @@ use mimux_models::{
 use super::{
     available_terminal_sessions::AvailableTerminalSessionsContext,
     profile_terminal_tabs::ProfileTerminalTabsContext,
-    terminal_model::terminal_tabs::{VisibleTerminalTab, visible_tabs},
+    terminal_model::terminal_tabs::{TerminalRailSources, VisibleTerminalTab, terminal_rail},
     terminal_state::{TerminalSessions, TerminalSessionsContext},
     ui::terminal_status::TerminalSessionStatusGlyph,
 };
@@ -175,15 +175,17 @@ fn use_home_project_tabs(groups: Memo<Vec<DetailsProjectGroup>>) -> Memo<Vec<Vis
             .iter()
             .map(|project| mimux_models::ProfileProject::new(project.id().clone()))
             .collect::<Vec<_>>();
-        visible_tabs(
-            Some(&order),
-            profile_tabs.tabs().as_ref(),
-            Some(&profile_tabs.project_selections()),
-            &projects,
-            &available.session_names_or_empty(),
-            &sessions.with(TerminalSessions::names),
-            &gateway.machine(),
-        )
+        terminal_rail(&TerminalRailSources {
+            profile_projects: Some(&order),
+            profile_tabs: profile_tabs.tabs().as_ref(),
+            project_selections: Some(&profile_tabs.project_selections()),
+            projects: &projects,
+            available_terminal_sessions: &available.session_names_or_empty(),
+            open: &sessions.with(TerminalSessions::names),
+            gateway: &gateway.machine(),
+            away: &available.away_hosts(),
+        })
+        .tabs
         .into_iter()
         .filter(|tab| tab.project_id.is_some())
         .collect()

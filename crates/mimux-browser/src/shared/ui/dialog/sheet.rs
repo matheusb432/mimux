@@ -10,7 +10,7 @@ pub enum DialogSheetPresentation {
 
 #[component]
 pub fn DialogSheet(
-    #[prop(into)] title: String,
+    #[prop(into)] title: Signal<String>,
     #[prop(into)] description: String,
     presentation: DialogSheetPresentation,
     #[prop(into)] close_label: String,
@@ -20,7 +20,7 @@ pub fn DialogSheet(
 ) -> impl IntoView {
     view! {
         <DialogSurface
-            title=title.into()
+            title
             description
             close_label
             close_disabled

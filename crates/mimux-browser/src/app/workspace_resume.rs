@@ -17,6 +17,7 @@ use crate::{
         profiles::api::query::use_get_active_profile,
         projects::workspace_navigation::ProjectSection,
         settings::workspace_resume_preference::WorkspaceResumePreference,
+        terminal::host_away_landing::{HostAwayRedirect, HostAwayRedirects},
     },
 };
 
@@ -97,7 +98,58 @@ impl fmt::Display for SavedWorkspaceLocation {
     }
 }
 
-pub(super) fn provide_workspace_resume() {
+/// How the saved location follows the workspace while it moves off a session on an away host on
+/// its own, so the next launch returns to that session once its host answers.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+enum ResumeHold {
+    #[default]
+    Free,
+    /// The workspace is moving from `from_url` toward `to`.
+    Redirecting {
+        to: HostAwayRedirect,
+        from_url: String,
+    },
+    /// The workspace shows `url`, where a redirect took it.
+    Redirected { url: String },
+}
+
+/// Where the workspace shows: `url`, and the session it names.
+#[derive(Clone, Copy, Debug)]
+struct ShownWorkspaceLocation<'a> {
+    url: &'a str,
+    target: Option<&'a HostSession>,
+}
+
+impl ShownWorkspaceLocation<'_> {
+    fn shows(&self, redirect: &HostAwayRedirect) -> bool {
+        match redirect {
+            HostAwayRedirect::Session(session) => self.target == Some(session),
+            HostAwayRedirect::Home => self.url == AppRoute::TerminalPicker.path(),
+        }
+    }
+}
+
+impl ResumeHold {
+    /// The hold once the workspace shows `shown`, and whether the saved location takes it: every
+    /// location saves except where a redirect took the workspace, until it leaves there.
+    fn follow(self, shown: ShownWorkspaceLocation<'_>) -> (Self, bool) {
+        match self {
+            Self::Redirecting { to, .. } if shown.shows(&to) => (
+                Self::Redirected {
+                    url: shown.url.to_owned(),
+                },
+                false,
+            ),
+            Self::Redirecting { to, from_url } if from_url == shown.url => {
+                (Self::Redirecting { to, from_url }, true)
+            }
+            Self::Redirected { url } if url == shown.url => (Self::Redirected { url }, false),
+            Self::Free | Self::Redirecting { .. } | Self::Redirected { .. } => (Self::Free, true),
+        }
+    }
+}
+
+pub(super) fn provide_workspace_resume(target: Memo<Option<HostSession>>) {
     let location = use_location();
     let startup_home = location.pathname.get_untracked() == AppRoute::TerminalPicker.path()
         && location.search.get_untracked().is_empty();
@@ -105,6 +157,9 @@ pub(super) fn provide_workspace_resume() {
     let resume_preference = expect_context::<WorkspaceResumePreference>();
     let profile = use_get_active_profile();
     let navigate = use_guarded_navigate();
+    let redirects = expect_context::<HostAwayRedirects>();
+    let hold = StoredValue::new(ResumeHold::Free);
+    let shown_url = StoredValue::new(None::<String>);
     Effect::new(move |_| {
         let Some(Ok(Some(profile))) = profile.get() else {
             return;
@@ -139,6 +194,22 @@ pub(super) fn provide_workspace_resume() {
         } else {
             format!("{path}?{search}")
         };
+        let target = target.get();
+        if let Some(to) = redirects.take() {
+            hold.set_value(ResumeHold::Redirecting {
+                to,
+                from_url: shown_url.get_value().unwrap_or_default(),
+            });
+        }
+        shown_url.set_value(Some(url.clone()));
+        let (next_hold, saves) = hold.get_value().follow(ShownWorkspaceLocation {
+            url: &url,
+            target: target.as_ref(),
+        });
+        hold.set_value(next_hold);
+        if !saves {
+            return;
+        }
         if let Some(saved) = SavedWorkspaceLocation::new(SavedProfile::new(&profile), url) {
             let _ = WORKSPACE_RESUME_STORAGE_KEY.write(&storage, &saved);
         }
@@ -170,6 +241,76 @@ fn valid_workspace_url(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn session(value: &str) -> HostSession {
+        HostSession::remote(
+            mimux_models::RemoteHost::try_new("tower".to_owned()).unwrap(),
+            mimux_models::SessionName::try_new(value.to_owned()).unwrap(),
+        )
+    }
+
+    /// Follows the workspace through `shown` from `hold`, listing the urls the saved location
+    /// takes.
+    fn saved_urls(mut hold: ResumeHold, shown: &[(&str, Option<HostSession>)]) -> Vec<String> {
+        let mut saved_urls = Vec::new();
+        for (url, target) in shown {
+            let takes_url;
+            (hold, takes_url) = hold.follow(ShownWorkspaceLocation {
+                url,
+                target: target.as_ref(),
+            });
+            if takes_url {
+                saved_urls.push((*url).to_owned());
+            }
+        }
+        saved_urls
+    }
+
+    #[test]
+    fn a_redirect_off_an_away_session_keeps_the_saved_location_until_the_user_moves_on() {
+        let away = "/workspaces/projects/mux/tower:1/terminal";
+        let answering = "/workspaces/projects/cove/1/terminal";
+        let elsewhere = "/workspaces/projects/cove/1/files";
+        let redirecting = |to| ResumeHold::Redirecting {
+            to,
+            from_url: away.to_owned(),
+        };
+        assert_eq!(
+            saved_urls(
+                redirecting(HostAwayRedirect::Session(session("cove"))),
+                &[
+                    (away, Some(session("mux"))),
+                    (answering, Some(session("cove"))),
+                    (answering, Some(session("cove"))),
+                    (elsewhere, Some(session("cove"))),
+                ],
+            ),
+            [away, elsewhere],
+            "the session it moved to saves once the user moves from it"
+        );
+        assert_eq!(
+            saved_urls(
+                redirecting(HostAwayRedirect::Home),
+                &[("/", None), (answering, Some(session("cove")))],
+            ),
+            [answering]
+        );
+        assert_eq!(
+            saved_urls(
+                redirecting(HostAwayRedirect::Home),
+                &[(elsewhere, Some(session("cove"))), ("/", None)],
+            ),
+            [elsewhere, "/"],
+            "a redirect overtaken by the user's own move holds nothing"
+        );
+        assert_eq!(
+            saved_urls(
+                ResumeHold::Free,
+                &[(away, Some(session("mux"))), ("/", None)]
+            ),
+            [away, "/"]
+        );
+    }
 
     #[test]
     fn saved_workspace_location_requires_a_profile_and_valid_route() {
