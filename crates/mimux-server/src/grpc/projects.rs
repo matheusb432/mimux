@@ -15,8 +15,8 @@ use mimux_application::projects::{
     update_project::{self, UpdateProjectError},
 };
 use mimux_models::{
-    ProjectChanges, ProjectColor, ProjectIcon, ProjectId, RemoteHost, SessionName,
-    project::session_selection::ProjectTerminalSessionSelection,
+    ProjectChanges, ProjectColor, ProjectIcon, ProjectId, RemoteHost, RemoteHostSignOfLife,
+    SessionName, project::session_selection::ProjectTerminalSessionSelection,
 };
 use mimux_wire::{
     DecodeModelError, decode_project_update_warnings, encode_project_update_warnings,
@@ -305,6 +305,8 @@ impl ProjectService for ProjectApi {
             .await
             .map_err(refused)?;
             remote_hosts.record_created(&host, &session_names);
+            remote_hosts
+                .observe_sign_of_life(&host, RemoteHostSignOfLife::RemoteOperationSucceeded);
             remote_hosts.request_listing();
             return Ok(Response::new(CreateProjectTerminalSessionsResponse {}));
         }

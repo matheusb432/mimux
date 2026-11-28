@@ -46,8 +46,11 @@ enum ObservationEnd {
 
 /// Follows `host` until cancelled. Once the last watcher of every agent has gone, its live
 /// agents return to pending, so a later watcher does not see them as they were, and its rows
-/// keep arriving. Every connection asks for its rows again, so a host whose Mimux predated
-/// replication is pulled once it is upgraded; until then it is retried with the backoff.
+/// keep arriving. After a failure it retries on its backoff, and sooner on a listing request or
+/// once the host monitor finds the host answering again; listing requests do not hasten it while
+/// the monitor holds the host as not answering. Every connection asks for its rows again, so a host
+/// whose Mimux predated replication is pulled once it is upgraded; until then it is retried with
+/// the backoff.
 pub(super) async fn observe(monitor: &AgentMonitor, host: RemoteHost) {
     let mut watchers = monitor.0.remote_demand.subscribe();
     let mut syncs = monitor.0.sync_requests.subscribe();
@@ -95,9 +98,13 @@ pub(super) async fn observe(monitor: &AgentMonitor, host: RemoteHost) {
             }
         }
         let delay = delays.after(false);
+        // A host the monitor holds as not answering is left to its watcher, whose answer resumes
+        // this observation, rather than tried again on each listing request.
+        let unavailable = monitor.0.remote_hosts.holds_unavailable(&host);
         tokio::select! {
             () = tokio::time::sleep(delay.saturating_sub(started.elapsed())) => {}
-            Ok(()) = requests.changed() => {
+            () = monitor.0.remote_hosts.answers_again(&host) => delays.reset(),
+            Ok(()) = requests.changed(), if !unavailable => {
                 tokio::time::sleep(
                     timers
                         .divide(RETRY_REQUEST_SPACING_MIN)

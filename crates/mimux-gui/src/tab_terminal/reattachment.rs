@@ -117,6 +117,12 @@ impl Reattachment {
         }
     }
 
+    /// Starts the backoff again from its shortest delay, as when the session's host answers
+    /// again.
+    pub(super) const fn host_answers(&mut self) {
+        self.delay_next = self.delay_min;
+    }
+
     fn next_delay(&mut self) -> Duration {
         let delay = self.delay_next;
         self.delay_next = delay.saturating_mul(2).min(self.delay_max);
@@ -200,9 +206,33 @@ pub(super) fn host_may_answer(hosts: &[RemoteHostSessions], host: &RemoteHost) -
     })
 }
 
+/// What the server's report says of `host`, if it reports it.
+pub(super) fn host_listing(
+    hosts: &[RemoteHostSessions],
+    host: &RemoteHost,
+) -> Option<RemoteHostSessions> {
+    hosts.iter().find(|state| &state.host == host).cloned()
+}
+
+/// Whether a tab waiting to reattach may attach at once because its host answers again: the
+/// server's `current` report lists it answering after `previous` held it as not answering, or
+/// shows it answering since `refusal`, the server's refusal of the tab's last attempt, whether or
+/// not a report in between held it as not answering.
+pub(super) fn host_answers_again(
+    previous: Option<&RemoteHostSessions>,
+    current: Option<&RemoteHostSessions>,
+    refusal: Option<&RemoteHostUnavailable>,
+) -> bool {
+    let Some(current) = current else {
+        return false;
+    };
+    refusal.is_some_and(|refusal| refusal.answered_in(current))
+        || previous.is_some_and(|previous| current.listing.answers_again_after(&previous.listing))
+}
+
 #[cfg(test)]
 mod tests {
-    use mimux_models::RemoteHostConnection;
+    use mimux_models::{RemoteHostConnection, RemoteHostTime, RemoteHostUnavailableCause};
     use mimux_transport::pause::TAB_HIDDEN_GRACE_MS;
 
     use super::*;
@@ -453,6 +483,68 @@ mod tests {
         assert!(
             host_may_answer(&[], &host("notebook")),
             "no report holds nothing back"
+        );
+    }
+
+    /// `notebook` as the server reports it: answering, last answered at `answered_at`, or not
+    /// answering since its first failure at `failed_at`.
+    fn notebook(answered_at: i64, failed_at: Option<i64>) -> RemoteHostSessions {
+        let mut connection = RemoteHostConnection::default();
+        connection.observe_success(RemoteHostTime::from_unix_millis(answered_at));
+        let listing = match failed_at {
+            Some(failed_at) => {
+                connection.observe_failure(RemoteHostTime::from_unix_millis(failed_at));
+                RemoteHostListing::Unreachable {
+                    cause: RemoteHostUnavailableCause::AsleepOrOff,
+                    reason: "timed out".to_owned(),
+                    last_known_sessions: Vec::new(),
+                }
+            }
+            None => RemoteHostListing::Running(Vec::new()),
+        };
+        RemoteHostSessions {
+            host: host("notebook"),
+            listing,
+            connection,
+        }
+    }
+
+    #[test]
+    fn a_waiting_tab_attaches_at_once_when_its_host_answers_after_holding_it_or_its_refusal() {
+        let away = notebook(1_000, Some(2_000));
+        let refusal = away.unavailable().unwrap();
+        let back = notebook(3_000, None);
+        let before = notebook(1_000, None);
+        assert!(host_answers_again(Some(&away), Some(&back), None));
+        assert!(
+            host_answers_again(Some(&before), Some(&back), Some(&refusal)),
+            "a refusal answered since counts even when no report held the host as away"
+        );
+        assert!(!host_answers_again(
+            Some(&before),
+            Some(&before),
+            Some(&refusal)
+        ));
+        assert!(!host_answers_again(Some(&before), Some(&back), None));
+        assert!(!host_answers_again(
+            Some(&away),
+            Some(&away),
+            Some(&refusal)
+        ));
+        assert!(!host_answers_again(Some(&away), None, Some(&refusal)));
+    }
+
+    #[test]
+    fn a_host_that_answers_again_starts_the_backoff_from_its_shortest_delay() {
+        let target = remote("notebook", "alpha");
+        let mut reattachment = Reattachment::for_target(&target);
+        for _ in 0..5 {
+            reattachment.after(lost(None));
+        }
+        reattachment.host_answers();
+        assert_eq!(
+            next_steps(&mut reattachment, vec![lost(None), lost(None)]),
+            reattach_after([Duration::from_secs(1), Duration::from_secs(2)])
         );
     }
 }

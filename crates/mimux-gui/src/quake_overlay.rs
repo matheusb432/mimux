@@ -237,7 +237,7 @@ impl QuakeOverlay {
             QuakeSection::Sessions(Machine::Local) => self.local_host.clone(),
             QuakeSection::Sessions(Machine::Remote { host, offline }) => {
                 if *offline {
-                    format!("{host}, offline")
+                    format!("{host}, not answering")
                 } else {
                     host.to_string()
                 }

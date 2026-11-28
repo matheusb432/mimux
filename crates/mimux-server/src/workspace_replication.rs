@@ -23,7 +23,7 @@ use mimux_infra::{
     workspace::store::SqliteWorkspaceStore,
 };
 use mimux_models::{
-    MachineName, RemoteHost,
+    MachineName, RemoteHost, RemoteHostSignOfLife,
     connections::{HttpsConnectionOrigin, TailscaleAccess},
     workspace::WorkspaceRecordKind,
 };
@@ -443,7 +443,8 @@ impl WorkspaceReplication {
             .collect()
     }
 
-    /// Pulls `host`'s records until stopped, retrying with a growing delay after each failure.
+    /// Pulls `host`'s records until stopped, retrying with a growing delay after each failure, or
+    /// at once when the host monitor finds the host answering again.
     async fn observe_peer(
         self,
         state: AppState,
@@ -489,6 +490,7 @@ impl WorkspaceReplication {
                 () = stop.cancelled() => return,
                 () = tokio::time::sleep(delays.after(false)) => {}
                 Ok(()) = syncs.changed() => {}
+                () = state.remote_hosts.answers_again(&host) => delays.reset(),
             }
         }
     }
@@ -560,7 +562,11 @@ impl WorkspaceReplication {
                 REPLICA_FORMAT.get()
             ));
         }
-        self.record_peer(peer, ReplicaPeerState::Synced);
+        if self.record_peer(peer, ReplicaPeerState::Synced) {
+            state
+                .remote_hosts
+                .observe_sign_of_life(host, RemoteHostSignOfLife::ReplicationReconnected);
+        }
         delays.after(true);
         let ended = self
             .follow_stream(follow, &announcement, &mut observer, syncs, delays)

@@ -11,7 +11,7 @@ use mimux_application::{
         open_terminal::{self, Error, OpenTerminal},
     },
 };
-use mimux_models::{RemoteHost, TerminalMultiplexer, terminal::SessionName};
+use mimux_models::{RemoteHost, RemoteHostSignOfLife, TerminalMultiplexer, terminal::SessionName};
 use mimux_wire::{
     feed_fingerprint::FeedFingerprint,
     pb,
@@ -319,10 +319,12 @@ async fn handle_remote_terminal_socket(
     .await
     {
         Ok(opened) => {
-            match opened.observation {
-                Some(observation) => state.remote_hosts.record_observation(observation),
-                None => state.remote_hosts.record_answer(&host),
+            if let Some(observation) = opened.observation {
+                state.remote_hosts.record_observation(observation);
             }
+            state
+                .remote_hosts
+                .observe_sign_of_life(&host, RemoteHostSignOfLife::TerminalOpened);
             Ok(opened.session)
         }
         Err(OpenRemoteTerminalError::Terminal(TerminalClientError::HostUnreachable {

@@ -1,11 +1,18 @@
 use leptos::prelude::*;
 use mimux_client::MimuxClient;
 use mimux_models::{
-    GatewayMachine, HostSession, MachineName, RemoteHostListing, RemoteHostSessions,
+    GatewayMachine, HostSession, MachineName, RemoteHost, RemoteHostListing, RemoteHostSessions,
 };
-use mimux_wire::pb::{WatchRemoteHostsRequest, WatchRemoteHostsResponse, stream_open};
+use mimux_transport::client::ConnState;
+use mimux_wire::{
+    pb::{WatchRemoteHostsRequest, WatchRemoteHostsResponse, stream_open},
+    terminal::TerminalRejection,
+};
 
-use super::api::refresh_terminal_sessions::{TerminalSessionListing, refresh_terminal_sessions};
+use super::{
+    api::refresh_terminal_sessions::{TerminalSessionListing, refresh_terminal_sessions},
+    terminal_state::{TerminalFailure, TerminalSession},
+};
 use crate::shared::{
     error::log_error,
     grpc::RequestError,
@@ -308,6 +315,7 @@ pub(crate) fn provide_available_terminal_sessions() {
     provide_context(context);
     follow_remote_hosts(context);
     retry_terminals_whose_sessions_return(context);
+    retry_terminals_on_hosts_that_answer(context);
 }
 
 /// The sessions each host that is not answering listed last, for the hosts this box reached
@@ -357,6 +365,63 @@ fn retry_terminals_whose_sessions_return(context: AvailableTerminalSessionsConte
         returned_sessions(previous.as_deref().unwrap_or(&current), &current)
             .iter()
             .filter(|session| has_failed(session))
+            .for_each(|session| terminal.retry_terminal(session));
+        current
+    });
+}
+
+/// The open terminals to try again once `current` lists the hosts: each refused because its host
+/// was not answering, once `current` shows the host answering since, whether or not a listing
+/// in between held it as not answering; and each that gave up or is reconnecting on a host that
+/// answers again after `previous` held it as not answering.
+fn terminals_on_hosts_that_answer(
+    previous: &[RemoteHostSessions],
+    current: &[RemoteHostSessions],
+    terminals: &[TerminalSession],
+) -> Vec<HostSession> {
+    let listing = |hosts: &'_ [RemoteHostSessions], host: &RemoteHost| {
+        hosts.iter().find(|state| &state.host == host).cloned()
+    };
+    terminals
+        .iter()
+        .filter(|terminal| {
+            let Some(host) = terminal.name.host() else {
+                return false;
+            };
+            let Some(now) = listing(current, host) else {
+                return false;
+            };
+            match (terminal.connection, terminal.failure()) {
+                (
+                    ConnState::Failed,
+                    Some(TerminalFailure::Rejected(TerminalRejection::HostUnavailable(refusal))),
+                ) => refusal.answered_in(&now),
+                (ConnState::Failed | ConnState::Reconnecting { .. }, _) => listing(previous, host)
+                    .is_some_and(|before| now.listing.answers_again_after(&before.listing)),
+                _ => false,
+            }
+        })
+        .map(|terminal| terminal.name.clone())
+        .collect()
+}
+
+/// Reconnects the open terminals on a host that answers again, without waiting for the user's
+/// retry: a tab the host's absence refused, and one that gave up or is reconnecting while the
+/// host was not answering. Tabs that are not mounted connect when shown.
+fn retry_terminals_on_hosts_that_answer(context: AvailableTerminalSessionsContext) {
+    let terminal = expect_context::<super::terminal_state::TerminalSessionsContext>();
+    Effect::new(move |previous: Option<Vec<RemoteHostSessions>>| {
+        let current = context.remote_hosts();
+        terminal
+            .sessions
+            .with(|sessions| {
+                terminals_on_hosts_that_answer(
+                    previous.as_deref().unwrap_or(&current),
+                    &current,
+                    sessions.sessions(),
+                )
+            })
+            .iter()
             .for_each(|session| terminal.retry_terminal(session));
         current
     });
@@ -475,6 +540,119 @@ mod tests {
             RemoteHost::try_new(host.to_owned()).unwrap(),
             SessionName::try_new(name.to_owned()).unwrap(),
         )
+    }
+
+    fn at(millis: i64) -> mimux_models::RemoteHostTime {
+        mimux_models::RemoteHostTime::from_unix_millis(millis)
+    }
+
+    /// `tower` as a listing shows it: answering, last answered at `answered_at`, or not
+    /// answering since its first failure at `failed_at` after an answer at `answered_at`.
+    fn tower(answered_at: i64, failed_at: Option<i64>) -> RemoteHostSessions {
+        let mut connection = mimux_models::RemoteHostConnection::default();
+        connection.observe_success(at(answered_at));
+        let listing = match failed_at {
+            Some(failed_at) => {
+                connection.observe_failure(at(failed_at));
+                RemoteHostListing::Unreachable {
+                    reason: "timed out".to_owned(),
+                    cause: mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
+                    last_known_sessions: Vec::new(),
+                }
+            }
+            None => RemoteHostListing::Running(Vec::new()),
+        };
+        RemoteHostSessions {
+            connection,
+            listing,
+            ..remote_host("tower", &[])
+        }
+    }
+
+    /// Open terminals on `tower`, each in its state: `mux` refused while `tower` was not
+    /// answering since 2 000, `logs` gave up reconnecting, `notes` is reconnecting, `shell` is
+    /// attached.
+    fn open_terminals() -> super::super::terminal_state::TerminalSessions {
+        let mut terminals = super::super::terminal_state::TerminalSessions::default();
+        for name in ["mux", "logs", "notes", "shell"] {
+            terminals.open(named("tower", name)).unwrap();
+        }
+        let generation = |terminals: &super::super::terminal_state::TerminalSessions, name| {
+            terminals.find(&named("tower", name)).unwrap().generation
+        };
+        let refusal = tower(1_000, Some(2_000)).unavailable().unwrap();
+        let mux = generation(&terminals, "mux");
+        terminals.set_failure(
+            &named("tower", "mux"),
+            mux,
+            TerminalFailure::Rejected(TerminalRejection::HostUnavailable(refusal)),
+        );
+        let logs = generation(&terminals, "logs");
+        terminals.set_failure(
+            &named("tower", "logs"),
+            logs,
+            TerminalFailure::RetryExhausted,
+        );
+        let notes = generation(&terminals, "notes");
+        terminals.set_connection(
+            &named("tower", "notes"),
+            notes,
+            ConnState::Reconnecting {
+                attempt: mimux_transport::limits::ReconnectAttempt::First,
+            },
+        );
+        let shell = generation(&terminals, "shell");
+        terminals.set_connection(&named("tower", "shell"), shell, ConnState::Connected);
+        terminals
+    }
+
+    #[test]
+    fn a_host_that_answers_again_reconnects_its_refused_and_failed_terminals() {
+        let terminals = open_terminals();
+        assert_eq!(
+            terminals_on_hosts_that_answer(
+                &[tower(1_000, Some(2_000))],
+                &[tower(3_000, None)],
+                terminals.sessions(),
+            ),
+            [
+                named("tower", "mux"),
+                named("tower", "logs"),
+                named("tower", "notes")
+            ]
+        );
+        assert_eq!(
+            terminals_on_hosts_that_answer(
+                &[tower(1_000, Some(2_000))],
+                &[tower(1_000, Some(2_000))],
+                terminals.sessions(),
+            ),
+            [],
+            "nothing reconnects while the host is still not answering"
+        );
+    }
+
+    #[test]
+    fn a_refused_terminal_reconnects_once_its_host_answered_since_even_unseen_going_away() {
+        let terminals = open_terminals();
+        assert_eq!(
+            terminals_on_hosts_that_answer(
+                &[tower(1_000, None)],
+                &[tower(3_000, None)],
+                terminals.sessions(),
+            ),
+            [named("tower", "mux")],
+            "a refusal from an outage the listings never showed ends with a newer answer"
+        );
+        assert_eq!(
+            terminals_on_hosts_that_answer(
+                &[tower(1_000, None)],
+                &[tower(1_000, None)],
+                terminals.sessions(),
+            ),
+            [],
+            "a listing older than the refusal does not retry it"
+        );
     }
 
     #[test]

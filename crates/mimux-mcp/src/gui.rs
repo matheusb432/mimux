@@ -184,7 +184,7 @@ fn render(state: &State) -> String {
     for offline in &state.offline_hosts {
         let _ = writeln!(
             text,
-            "host: {} offline: {}",
+            "host: {} not answering: {}",
             offline.host,
             vocabulary::reason_text(&offline.reason)
         );
@@ -262,7 +262,7 @@ mod tests {
         assert_eq!(
             render(&state),
             "profile: Work (id 2)\nserver: connected\ntab: mux\ntab: notes detached\n\
-             tab: mux host=gus\nhost: nas offline: timed out\n"
+             tab: mux host=gus\nhost: nas not answering: timed out\n"
         );
     }
 

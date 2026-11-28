@@ -21,6 +21,12 @@ impl RetryDelay {
         }
     }
 
+    /// Starts again from the initial wait, as when a sign of life suggests the next attempt may
+    /// succeed.
+    pub(crate) const fn reset(&mut self) {
+        self.next = self.initial;
+    }
+
     /// How long to wait after an attempt.
     pub(crate) fn after(&mut self, succeeded: bool) -> Duration {
         if succeeded {
@@ -46,5 +52,20 @@ mod tests {
             .map(|succeeded| delays.after(succeeded).as_secs())
             .collect();
         assert_eq!(waits, [2, 4, 8, 10, 2, 2, 2, 2]);
+    }
+
+    #[test]
+    fn a_reset_starts_the_backoff_again_from_its_initial_wait() {
+        let seconds = Duration::from_secs;
+        let mut delays = RetryDelay::new(seconds(2), seconds(10));
+        for _ in 0..4 {
+            delays.after(false);
+        }
+        delays.reset();
+        let waits: Vec<_> = [false, false]
+            .into_iter()
+            .map(|succeeded| delays.after(succeeded).as_secs())
+            .collect();
+        assert_eq!(waits, [2, 4]);
     }
 }

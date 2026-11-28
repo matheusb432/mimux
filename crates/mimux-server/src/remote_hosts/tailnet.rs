@@ -10,7 +10,8 @@ use std::{
 
 use mimux_infra::{lan_probe::LanProbe, tailnet_peers::TailscaleStatusReader};
 use mimux_models::{
-    RemoteHost, RemoteHostLanProbe, RemoteHostListing, RemoteHostTailnet, RemoteHostTailnetPeer,
+    RemoteHost, RemoteHostLanProbe, RemoteHostListing, RemoteHostSignOfLife, RemoteHostTailnet,
+    RemoteHostTailnetPeer,
 };
 use tokio::sync::watch;
 
@@ -135,18 +136,26 @@ impl RemoteHosts {
         }
     }
 
-    /// Gives `host`'s watcher what `poll` says of it, waking it only when that changed.
+    /// Gives `host`'s watcher what `poll` says of it, waking it only when that changed, and takes
+    /// Tailscale's word that the host's machine came back as a sign of life.
     fn apply_tailnet_poll(
         &self,
         host: &RemoteHost,
         poll: Option<TailnetPoll>,
         was_on_tailnet: bool,
     ) {
-        if let Some(scans) = self.scans.get(host) {
-            scans.tailnet.send_if_modified(|state| {
-                let polled = polled_tailnet(*state, poll, was_on_tailnet);
-                std::mem::replace(state, polled) != polled
-            });
+        let Some(scans) = self.scans.get(host) else {
+            return;
+        };
+        let mut came_back = false;
+        scans.tailnet.send_if_modified(|state| {
+            let polled = polled_tailnet(*state, poll, was_on_tailnet);
+            came_back = state.tailnet.peer_offline()
+                && polled.tailnet == RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Online);
+            std::mem::replace(state, polled) != polled
+        });
+        if came_back {
+            self.observe_sign_of_life(host, RemoteHostSignOfLife::TailnetOnline);
         }
     }
 

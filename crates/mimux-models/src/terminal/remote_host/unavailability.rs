@@ -262,6 +262,62 @@ impl RemoteHostUnavailable {
     }
 }
 
+impl RemoteHostUnavailable {
+    /// Whether `current` shows this refusal's host answering after it refused: listed as running
+    /// with an answer later than the outage's first failure, or, for a host never reached before,
+    /// with any answer. A listing published before the refusal never shows that, so a client may
+    /// try again on it without repeating a refusal.
+    #[must_use]
+    pub fn answered_in(&self, current: &RemoteHostSessions) -> bool {
+        current.host == self.host
+            && matches!(current.listing, RemoteHostListing::Running(_))
+            && current.connection.last_answered().is_some_and(|answered| {
+                self.connection
+                    .disconnected_since()
+                    .is_none_or(|failed| answered > failed)
+            })
+    }
+}
+
+/// Evidence that a configured host this server holds as unavailable may answer again, which has
+/// its watcher try it now and start its backoff again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RemoteHostSignOfLife {
+    /// A terminal on the host opened through its own Mimux.
+    TerminalOpened,
+    /// Another operation on the host, such as creating a session or forwarding a request, went
+    /// through its own Mimux.
+    RemoteOperationSucceeded,
+    /// Tailscale turned from holding the host's machine as gone to reporting it online.
+    TailnetOnline,
+    /// The host's Mimux announced its store to this box's replication after a failed or ended
+    /// stream.
+    ReplicationReconnected,
+}
+
+impl RemoteHostSignOfLife {
+    /// Whether the host's own Mimux answered, which dates its last answer; Tailscale vouches only
+    /// for the machine.
+    #[must_use]
+    pub const fn proves_answer(self) -> bool {
+        match self {
+            Self::TerminalOpened
+            | Self::RemoteOperationSucceeded
+            | Self::ReplicationReconnected => true,
+            Self::TailnetOnline => false,
+        }
+    }
+}
+
+impl RemoteHostListing {
+    /// Whether this listing shows the host answering again after `previous` held it as not
+    /// answering.
+    #[must_use]
+    pub const fn answers_again_after(&self, previous: &Self) -> bool {
+        matches!(previous, Self::Unreachable { .. }) && matches!(self, Self::Running(_))
+    }
+}
+
 impl RemoteHostSessions {
     /// The refusal an attachment or a session creation on this host receives, which only an
     /// unreachable listing gives: a pending host has not been tried, and a running one answers.
@@ -322,6 +378,77 @@ mod tests {
             sessions(RemoteHostListing::Running(Vec::new())).unavailable(),
             None
         );
+    }
+
+    #[test]
+    fn a_refused_host_answers_only_in_a_listing_newer_than_its_outage() {
+        let host = RemoteHost::try_new("notebook".to_owned()).unwrap();
+        let refusal = sessions(RemoteHostListing::Unreachable {
+            reason: "timed out".to_owned(),
+            cause: RemoteHostUnavailableCause::NotAnswering,
+            last_known_sessions: Vec::new(),
+        })
+        .unavailable()
+        .unwrap();
+        let listed = |listing, answered_at: Option<i64>| {
+            let mut connection = RemoteHostConnection::default();
+            if let Some(answered_at) = answered_at {
+                connection.observe_success(RemoteHostTime::from_unix_millis(answered_at));
+            }
+            RemoteHostSessions {
+                host: host.clone(),
+                listing,
+                connection,
+            }
+        };
+        let running = || RemoteHostListing::Running(Vec::new());
+        assert!(refusal.answered_in(&listed(running(), Some(2_001))));
+        assert!(
+            !refusal.answered_in(&listed(running(), Some(2_000))),
+            "an answer no later than the first failure may predate the refusal"
+        );
+        assert!(
+            !refusal.answered_in(&listed(running(), Some(1_000))),
+            "a listing from before the outage says nothing of the host since"
+        );
+        assert!(!refusal.answered_in(&listed(RemoteHostListing::Pending, Some(3_000))));
+        let elsewhere = RemoteHostSessions {
+            host: RemoteHost::try_new("tower".to_owned()).unwrap(),
+            ..listed(running(), Some(3_000))
+        };
+        assert!(!refusal.answered_in(&elsewhere));
+
+        let never_reached = RemoteHostUnavailable::new(
+            host.clone(),
+            "timed out".to_owned(),
+            RemoteHostUnavailableCause::NotAnswering,
+            RemoteHostConnection::default(),
+        );
+        assert!(never_reached.answered_in(&listed(running(), Some(5))));
+        assert!(!never_reached.answered_in(&listed(running(), None)));
+    }
+
+    #[test]
+    fn a_host_answers_again_only_when_a_listing_follows_one_that_held_it_unreachable() {
+        let running = RemoteHostListing::Running(Vec::new());
+        let unreachable = RemoteHostListing::Unreachable {
+            reason: "timed out".to_owned(),
+            cause: RemoteHostUnavailableCause::AsleepOrOff,
+            last_known_sessions: Vec::new(),
+        };
+        assert!(running.answers_again_after(&unreachable));
+        assert!(!running.answers_again_after(&RemoteHostListing::Pending));
+        assert!(!running.answers_again_after(&running));
+        assert!(!unreachable.answers_again_after(&running));
+        assert!(!unreachable.answers_again_after(&unreachable));
+    }
+
+    #[test]
+    fn only_the_hosts_own_mimux_answering_dates_its_last_answer() {
+        assert!(RemoteHostSignOfLife::TerminalOpened.proves_answer());
+        assert!(RemoteHostSignOfLife::RemoteOperationSucceeded.proves_answer());
+        assert!(RemoteHostSignOfLife::ReplicationReconnected.proves_answer());
+        assert!(!RemoteHostSignOfLife::TailnetOnline.proves_answer());
     }
 
     fn classified(

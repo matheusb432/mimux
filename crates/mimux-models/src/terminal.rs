@@ -42,8 +42,9 @@ pub use quit_key::{QuitKeyInput, QuitKeyPress, foreground_agent_from_process_nam
 pub use remote_host::{
     GatewayMachine, HostSession, MachineName, RemoteHost, RemoteHostConnection,
     RemoteHostConnectionError, RemoteHostError, RemoteHostFailureKind, RemoteHostLanProbe,
-    RemoteHostListing, RemoteHostSessions, RemoteHostSignals, RemoteHostTailnet,
-    RemoteHostTailnetPeer, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
+    RemoteHostListing, RemoteHostSessions, RemoteHostSignOfLife, RemoteHostSignals,
+    RemoteHostTailnet, RemoteHostTailnetPeer, RemoteHostTime, RemoteHostUnavailable,
+    RemoteHostUnavailableCause,
 };
 pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError};
 pub use scratch_toggle_key::ScratchToggleInput;

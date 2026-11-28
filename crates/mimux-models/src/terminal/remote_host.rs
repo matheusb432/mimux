@@ -10,8 +10,8 @@ use super::{SessionCompanion, SessionName};
 mod unavailability;
 
 pub use unavailability::{
-    RemoteHostFailureKind, RemoteHostLanProbe, RemoteHostSignals, RemoteHostTailnet,
-    RemoteHostTailnetPeer, RemoteHostUnavailable, RemoteHostUnavailableCause,
+    RemoteHostFailureKind, RemoteHostLanProbe, RemoteHostSignOfLife, RemoteHostSignals,
+    RemoteHostTailnet, RemoteHostTailnetPeer, RemoteHostUnavailable, RemoteHostUnavailableCause,
 };
 
 /// A multiplexer session together with the host that runs it; no host means this machine.

@@ -23,8 +23,8 @@ use mimux_application::{
 };
 use mimux_ast_parser::{SyntaxToken, SyntaxTokenClass};
 use mimux_models::{
-    FileSearchQuery, ProjectId, RemoteHost, SessionName, UploadDirectoryPath, UploadFileBytes,
-    UploadFileName, UploadFileNameError, files::FileVersion, host_path,
+    FileSearchQuery, ProjectId, RemoteHost, RemoteHostSignOfLife, SessionName, UploadDirectoryPath,
+    UploadFileBytes, UploadFileName, UploadFileNameError, files::FileVersion, host_path,
 };
 use mimux_wire::{
     host_forward::HostForwardMethod,
@@ -314,7 +314,7 @@ impl FileService for FileApi {
             let _permit = permit;
             let path = upload_remote_project_file::execute(
                 UploadRemoteProjectFile {
-                    host,
+                    host: host.clone(),
                     project_id,
                     file_name,
                     file_bytes,
@@ -324,6 +324,9 @@ impl FileService for FileApi {
             )
             .await
             .map_err(upload_remote_project_file_status)?;
+            self.state
+                .remote_hosts
+                .observe_sign_of_life(&host, RemoteHostSignOfLife::RemoteOperationSucceeded);
             return Ok(Response::new(UploadProjectFileResponse {
                 path: path.into_inner(),
             }));

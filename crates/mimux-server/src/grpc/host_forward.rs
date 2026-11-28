@@ -1,7 +1,7 @@
 //! Answers requests for a configured host's files and sessions through that host's own Mimux.
 
 use mimux_infra::ssh::HostForwardError;
-use mimux_models::RemoteHost;
+use mimux_models::{RemoteHost, RemoteHostSignOfLife};
 use mimux_wire::{
     host_forward::{HostForwardMethod, decode_host_forward_reply},
     pb::ErrorReason,
@@ -40,6 +40,9 @@ pub(super) async fn forward<Response: prost::Message + Default>(
                 error_detail(ErrorReason::Unexpected),
             ),
         })?;
+    state
+        .remote_hosts
+        .observe_sign_of_life(host, RemoteHostSignOfLife::RemoteOperationSucceeded);
     decode_host_forward_reply(&reply).map_err(|error| {
         logged_status(
             "decoding a remote host's reply failed",

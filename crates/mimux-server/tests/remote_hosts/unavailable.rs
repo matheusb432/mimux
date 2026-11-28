@@ -34,7 +34,7 @@ const SILENT_HOME_ADDRESS: &str = "10.255.255.1";
 
 /// What the fixture's `tailscale` says of `notebook`'s machine, `notebook-node`: online or gone
 /// since `last_seen`, reached directly at `current_address` when it is not empty.
-fn tailnet_status(online: bool, last_seen: &str, current_address: &str) -> String {
+pub(super) fn tailnet_status(online: bool, last_seen: &str, current_address: &str) -> String {
     format!(
         r#"{{"BackendState": "Running", "Self": {{"HostName": "test-host", "Online": true}},
   "Peer": {{"nodekey:notebook": {{"HostName": "notebook-node",
@@ -45,7 +45,7 @@ fn tailnet_status(online: bool, last_seen: &str, current_address: &str) -> Strin
 
 /// Makes the fixture's `tailscale` report `notebook`'s machine online or gone since `last_seen`,
 /// without a direct path to it.
-fn report_tailnet_peer(fixture: &RemoteFixture, online: bool, last_seen: &str) {
+pub(super) fn report_tailnet_peer(fixture: &RemoteFixture, online: bool, last_seen: &str) {
     let status = tailnet_status(online, last_seen, "");
     let path = fixture.sessions.with_file_name("tailscale-status.json");
     std::fs::write(path.with_extension("next"), status).unwrap();

@@ -65,7 +65,7 @@ Closing a tab, with its close button, a middle click, or the `close_tab` keybind
 While the window is reconnecting to the server, the saved tab stays and its tab returns once the window reconnects.
 When a tab's session exits or detaches, the tab stays, shows why it stopped, and offers Reopen, which attaches the session again or starts it in its project when it is missing; its saved tab stays.
 A tab whose connection drops shows that it is disconnected and reattaches on its own; Retry now reattaches at once.
-A tab on another host waits to reattach until the server reports that host running again, and in the session window, while hidden, until it is shown.
+A tab on another host waits to reattach until the server reports that host running again, then reattaches at once, and in the session window, while hidden, waits until it is shown.
 When the server refuses a tab because its host is not answering, the tab's card says why as far as the server can tell, such as that the host has been asleep or off since a time, and otherwise when the server last reached it, on the clock GNOME's interface settings choose, with the date when it was not today, and says the tab reattaches when the host answers; Retry now tries at once.
 In the session window, a tab on another host that stays hidden for [the shared grace period](../../crates/mimux-transport/src/pause.rs) detaches, so its output stops crossing the network, and attaches afresh when shown, with its program's current screen and without the scrollback it had; the [quake](quake.md#quake-window) keeps such tabs attached.
 A hidden tab stops sizing its session's windows, on this machine or the host, until it shows again, so the clients that show the session size it.

@@ -15,7 +15,7 @@ use mimux_application::{
     },
 };
 use mimux_models::{
-    ProjectPath, RemoteHost, ScratchSessionBase, SessionName, host_path,
+    ProjectPath, RemoteHost, RemoteHostSignOfLife, ScratchSessionBase, SessionName, host_path,
     terminal::{TerminalCell, TerminalPathKind, TerminalRowCells},
 };
 use mimux_wire::{
@@ -93,6 +93,7 @@ impl TerminalSessionApi {
             .committed_changes
             .publish(CommittedChange::ProjectTerminalTabs);
         remote_hosts.record_deleted(&host, &session_name);
+        remote_hosts.observe_sign_of_life(&host, RemoteHostSignOfLife::RemoteOperationSucceeded);
         remote_hosts.request_listing();
         Ok(Response::new(DeleteTerminalSessionResponse {}))
     }
@@ -123,7 +124,8 @@ impl TerminalSessionService for TerminalSessionApi {
         let session =
             mimux_wire::decode_host_session(request.host, request.session_name, "session_name")
                 .map_err(|error| invalid_argument(error.field()))?;
-        let _host_operation = match session.host() {
+        let host = session.host().cloned();
+        let _host_operation = match &host {
             Some(host) => self.state.remote_hosts.lock_host_operation(host).await,
             None => None,
         };
@@ -139,6 +141,11 @@ impl TerminalSessionService for TerminalSessionApi {
         .map_err(ensure_terminal_session_status)?;
         if let Some(observation) = observation {
             self.state.remote_hosts.record_observation(observation);
+        }
+        if let Some(host) = &host {
+            self.state
+                .remote_hosts
+                .observe_sign_of_life(host, RemoteHostSignOfLife::RemoteOperationSucceeded);
         }
         Ok(Response::new(pb::EnsureTerminalSessionResponse {}))
     }
@@ -170,7 +177,10 @@ impl TerminalSessionService for TerminalSessionApi {
             }
             ScratchSessionMachine::Local { .. } => None,
         };
-        let remote = matches!(machine, ScratchSessionMachine::Remote { .. });
+        let remote = match &machine {
+            ScratchSessionMachine::Remote { host, .. } => Some(host.clone()),
+            ScratchSessionMachine::Local { .. } => None,
+        };
         let started = start_scratch_terminal_session::execute(
             StartScratchTerminalSession { base, machine },
             &self.state.db,
@@ -184,8 +194,13 @@ impl TerminalSessionService for TerminalSessionApi {
         .map_err(start_scratch_terminal_session_status)?;
         match started.observation {
             Some(observation) => self.state.remote_hosts.record_observation(observation),
-            None if remote => self.state.remote_hosts.request_listing(),
+            None if remote.is_some() => self.state.remote_hosts.request_listing(),
             None => {}
+        }
+        if let Some(host) = &remote {
+            self.state
+                .remote_hosts
+                .observe_sign_of_life(host, RemoteHostSignOfLife::RemoteOperationSucceeded);
         }
         Ok(Response::new(pb::StartScratchTerminalSessionResponse {
             session_name: started.session_name.into_inner(),

@@ -1321,7 +1321,7 @@
   },
   "connections": {
     "remote_hosts": "Remote SSH hosts",
-    "remote_hosts_hint": "Hosts configured on this computer. Offline hosts return automatically when available.",
+    "remote_hosts_hint": "Hosts configured on this computer. A host that isn't answering returns on its own, with its tabs, once it answers.",
     "host_available": "Available",
     "host_checking": "Checking availability",
     "host_never_seen": "No successful connection yet",

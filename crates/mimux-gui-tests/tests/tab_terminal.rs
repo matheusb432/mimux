@@ -12,7 +12,7 @@ use mimux_gui::tab_terminal::{
     AttachError, AttachmentState, HiddenRemoteStream, SendInputError, TabTerminal, TabTerminalEnd,
     TabTerminalEvent, UserInput, UserInputSender,
 };
-use mimux_models::{HostSession, RemoteHost, SessionName};
+use mimux_models::{HostSession, RemoteHost, RemoteHostSessions, SessionName};
 use mimux_terminal_engine::RenderFrame;
 use mimux_transport::pause::TAB_HIDDEN_GRACE_MS;
 use mimux_wire::terminal::{
@@ -23,6 +23,7 @@ use support::{
     start_tab_through, wait_for_attachment, wait_for_file, wait_for_screen, wait_until_file,
     wait_until_screen, within, write_executable,
 };
+use tokio::sync::watch;
 
 use crate::support;
 
@@ -381,6 +382,106 @@ async fn a_remote_tab_survives_lost_connections_and_ends_when_detached() {
         within("the tab's end", tab.finished()).await,
         TabTerminalEnd::SessionEnded
     ));
+}
+
+/// Keeps `reports` holding the hosts `server` lists, as the window's server link does.
+async fn report_remote_hosts(server: &Server, reports: watch::Sender<Vec<RemoteHostSessions>>) {
+    let client = server.client().await;
+    loop {
+        let listed = client
+            .terminal_sessions()
+            .list_terminal_sessions(mimux_client::request(
+                mimux_wire::pb::ListTerminalSessionsRequest {},
+            ))
+            .await;
+        if let Ok(listed) = listed {
+            let hosts = listed
+                .into_inner()
+                .remote_hosts
+                .into_iter()
+                .map(RemoteHostSessions::try_from)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            reports
+                .send_if_modified(|reported| std::mem::replace(reported, hosts.clone()) != hosts);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_tab_waiting_on_its_host_attaches_as_soon_as_the_server_lists_it_answering() {
+    let (executables, server) = remote_server();
+    let (reports, remote_hosts) = watch::channel(Vec::new());
+    let mut listed = remote_hosts.clone();
+    let connector = server.connector().await.with_remote_hosts(remote_hosts);
+    let (tab, _events) = start_tab_through(connector, notebook_alpha(), TerminalVisibility::Shown);
+    wait_for_screen(&tab, "REMOTE_ATTACHED 24 80").await;
+    let reporter = report_remote_hosts(&server, reports);
+    tokio::pin!(reporter);
+
+    let offline = executables.path().join("remote-offline");
+    std::fs::write(&offline, "").unwrap();
+    tab.send_input(input(
+        "drop
+",
+    ))
+    .unwrap();
+    let refused = |state: &AttachmentState| {
+        matches!(
+            state,
+            AttachmentState::Disconnected { cause, .. }
+                if matches!(cause.as_ref(), AttachError::HostUnavailable(_))
+        )
+    };
+    let mut attachment = tab.attachment();
+    // Each retry the server refuses doubles the tab's wait, until it waits close to its longest.
+    let waits_long = |state: &AttachmentState| {
+        refused(state)
+            && retry_time(state).is_some_and(|retry_at| {
+                retry_at.saturating_duration_since(Instant::now()) > Duration::from_secs(8)
+            })
+    };
+    tokio::select! {
+        () = &mut reporter => unreachable!("the reporter runs until the test ends"),
+        () = within("a long wait on the host", async {
+            while !waits_long(&attachment.borrow_and_update()) {
+                if refused(&attachment.borrow()) {
+                    tab.retry_now();
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }) => {}
+    }
+    let retry_at = retry_time(&tab.attachment().borrow()).unwrap();
+
+    std::fs::remove_file(&offline).unwrap();
+    let answering = |hosts: &Vec<RemoteHostSessions>| {
+        hosts
+            .iter()
+            .any(|host| matches!(host.listing, mimux_models::RemoteHostListing::Running(_)))
+    };
+    tokio::select! {
+        () = &mut reporter => unreachable!("the reporter runs until the test ends"),
+        listed = within("the server listing notebook again", listed.wait_for(answering)) => {
+            listed.unwrap();
+        }
+    }
+    let answered = Instant::now();
+    tokio::select! {
+        () = &mut reporter => unreachable!("the reporter runs until the test ends"),
+        () = wait_for_attachment(&tab, |state| matches!(state, AttachmentState::Attached)) => {}
+    }
+    let attached_after = answered.elapsed();
+    assert!(
+        Instant::now() + Duration::from_secs(3) < retry_at,
+        "the tab attached {attached_after:?} after its host answered, as its own wait would"
+    );
+    assert!(
+        attached_after < Duration::from_secs(2),
+        "the tab attached {attached_after:?} after its host answered"
+    );
+    wait_for_screen(&tab, "REMOTE_ATTACHED 24 80").await;
 }
 
 /// When a disconnected tab reattaches next.

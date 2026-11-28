@@ -38,7 +38,7 @@ use super::{
     attachment_timing::{AttachmentStep, AttachmentTiming},
     reattachment::{
         AttachmentEnd, Finish, HiddenGrace, HiddenRemoteStream, NextStep, Reattachment,
-        host_may_answer,
+        host_answers_again, host_listing, host_may_answer,
     },
     terminal_thread::EngineInput,
 };
@@ -209,13 +209,27 @@ pub(super) async fn run(
             NextStep::Resume => {
                 tracing::debug!(session = %target, "hidden terminal detached");
                 channels.attachment.send_replace(AttachmentState::Paused);
-                if let Some(finish) = channels.wait_to_reattach(None, &target, &mut gate).await {
+                let wait = ReattachWait {
+                    retry_at: None,
+                    refusal: None,
+                };
+                if let Some(finish) = channels
+                    .wait_to_reattach(wait, &target, &mut gate, &mut reattachment)
+                    .await
+                {
                     return finish;
                 }
             }
             NextStep::Reattach { delay, cause } => {
                 tracing::info!(session = %target, error = %cause, ?delay, "terminal attachment lost");
                 let retry_at = Instant::now() + delay;
+                let wait = ReattachWait {
+                    retry_at: Some(retry_at),
+                    refusal: match &cause {
+                        AttachError::HostUnavailable(unavailable) => Some(unavailable.clone()),
+                        _ => None,
+                    },
+                };
                 channels
                     .attachment
                     .send_replace(AttachmentState::Disconnected {
@@ -223,7 +237,7 @@ pub(super) async fn run(
                         retry_at: retry_at.into_std(),
                     });
                 if let Some(finish) = channels
-                    .wait_to_reattach(Some(retry_at), &target, &mut gate)
+                    .wait_to_reattach(wait, &target, &mut gate, &mut reattachment)
                     .await
                 {
                     return finish;
@@ -403,22 +417,41 @@ impl StreamChannels {
         }
     }
 
-    /// Waits until `retry_at`, or at once without one, and then until `gate` admits another
-    /// attachment, or for an explicit retry, discarding input meanwhile; returns a finish when the
-    /// tab terminal closes or its terminal thread stops first.
+    /// Waits until the wait's retry time, or at once without one, and then until `gate` admits
+    /// another attachment, or for an explicit retry, discarding input meanwhile; a host that
+    /// answers again ends the wait at once and starts `reattachment`'s backoff again. Returns a
+    /// finish when the tab terminal closes or its terminal thread stops first.
     async fn wait_to_reattach(
         &mut self,
-        retry_at: Option<Instant>,
+        wait: ReattachWait,
         target: &HostSession,
         gate: &mut ReattachGate,
+        reattachment: &mut Reattachment,
     ) -> Option<Finish> {
         self.retry.borrow_and_update();
         let mut retry_open = true;
         let mut visibility_open = true;
-        let mut due = retry_at.is_none();
-        let delay = sleep_until_some(retry_at.map(Instant::into_std));
+        let mut due = wait.retry_at.is_none();
+        let delay = sleep_until_some(wait.retry_at.map(Instant::into_std));
         tokio::pin!(delay);
+        let host_listing_of = |gate: &ReattachGate| {
+            target
+                .host()
+                .and_then(|host| host_listing(&gate.remote_hosts.borrow(), host))
+        };
+        let mut previous = host_listing_of(gate);
         loop {
+            let current = host_listing_of(gate);
+            let answers =
+                host_answers_again(previous.as_ref(), current.as_ref(), wait.refusal.as_ref());
+            if answers && !due {
+                tracing::debug!(session = %target, "the terminal's host answers again");
+            }
+            if answers {
+                reattachment.host_answers();
+                due = true;
+            }
+            previous = current;
             if due && gate.admits(target) {
                 return None;
             }
@@ -455,6 +488,12 @@ impl StreamChannels {
             }
         }
     }
+}
+
+/// When a tab terminal attaches next, and the server's refusal of its last attempt, if it refused.
+struct ReattachWait {
+    retry_at: Option<Instant>,
+    refusal: Option<RemoteHostUnavailable>,
 }
 
 /// What holds a tab terminal's next attachment back besides its backoff.
