@@ -153,7 +153,7 @@ async fn a_machine_tailscale_reports_back_is_tried_at_once_and_again_soon_while_
     // every 0.5 s.
     let timers = support::RemoteHostTimerDivisor(30);
     let online = super::unavailable::tailnet_status(true, "0001-01-01T00:00:00Z", "");
-    let fixture = remote_fixture_with_tailnet(&["alpha"], false, timers, Some(&online)).await;
+    let fixture = remote_fixture_with_tailnet(&["alpha"], None, timers, Some(&online)).await;
     fixture.wait_for_listing(&["alpha"]).await;
     let mut hosts = follow_hosts(&fixture).await;
     std::fs::write(
@@ -257,7 +257,7 @@ async fn a_host_another_request_finds_answering_is_tried_rather_than_held_gone_o
     // long Tailscale's word holds off `ssh`, and Tailscale read every 2 s while hosts answer.
     let timers = support::RemoteHostTimerDivisor(30);
     let online = super::unavailable::tailnet_status(true, "0001-01-01T00:00:00Z", "");
-    let fixture = remote_fixture_with_tailnet(&["alpha"], false, timers, Some(&online)).await;
+    let fixture = remote_fixture_with_tailnet(&["alpha"], None, timers, Some(&online)).await;
     fixture.wait_for_listing(&["alpha"]).await;
     let mut hosts = follow_hosts(&fixture).await;
     // Tailscale holds the machine as gone while notebook still answers, then notebook stops.

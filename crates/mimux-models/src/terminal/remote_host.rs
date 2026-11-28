@@ -16,7 +16,8 @@ pub use power::{
 };
 pub use unavailability::{
     RemoteHostFailureKind, RemoteHostLanProbe, RemoteHostSignOfLife, RemoteHostSignals,
-    RemoteHostTailnet, RemoteHostTailnetPeer, RemoteHostUnavailable, RemoteHostUnavailableCause,
+    RemoteHostTailnet, RemoteHostTailnetPeer, RemoteHostTailnetPing, RemoteHostUnavailable,
+    RemoteHostUnavailableCause,
 };
 
 /// A multiplexer session together with the host that runs it; no host means this machine.

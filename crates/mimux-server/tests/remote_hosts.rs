@@ -34,9 +34,20 @@ mod sessions;
 mod unavailable;
 
 /// Answers `tailscale status --json` with `tailscale-status.json` beside it, and as a box whose
-/// tailscaled does not run without it.
+/// tailscaled does not run without it. It answers `tailscale ping`, which it records in
+/// `tailscale-pings`, with a reply while `tailscale-ping` beside it says `pong`, with none while
+/// it says `silent`, and as a box whose tailscaled does not run otherwise.
 const FAKE_TAILSCALE: &str = r#"#!/bin/sh
 status="$(dirname "$0")/tailscale-status.json"
+if [ "$1" = ping ]; then
+  printf '%s\n' "$*" >> "$(dirname "$0")/tailscale-pings"
+  for argument in "$@"; do address="$argument"; done
+  case "$(cat "$(dirname "$0")/tailscale-ping" 2>/dev/null)" in
+    pong) echo "pong from notebook-node ($address) via DERP(test) in 40ms"; exit 0 ;;
+    silent) echo "ping \"$address\" timed out"; echo 'no reply' >&2; exit 1 ;;
+    *) echo 'failed to connect to local tailscaled' >&2; exit 1 ;;
+  esac
+fi
 [ "$*" = 'status --json' ] || exit 64
 if test -f "$status"; then cat "$status"; else echo 'failed to connect to local tailscaled' >&2; exit 1; fi
 "#;
@@ -141,14 +152,20 @@ async fn remote_fixture_with_connection(
     offline: bool,
     timers: support::RemoteHostTimerDivisor,
 ) -> RemoteFixture {
-    remote_fixture_with_tailnet(running, offline, timers, None).await
+    remote_fixture_with_tailnet(
+        running,
+        offline.then_some("host unreachable\n"),
+        timers,
+        None,
+    )
+    .await
 }
 
 /// A fixture whose `tailscale` reports `tailnet_status` from the server's start, or fails
-/// without one.
+/// without one, and whose host fails as `ssh` says in `offline` from the server's start.
 async fn remote_fixture_with_tailnet(
     running: &[&str],
-    offline: bool,
+    offline: Option<&str>,
     timers: support::RemoteHostTimerDivisor,
     tailnet_status: Option<&str>,
 ) -> RemoteFixture {
@@ -176,8 +193,8 @@ async fn remote_fixture_with_tailnet(
         }),
     )
     .unwrap();
-    if offline {
-        std::fs::write(sessions.with_extension("offline"), "host unreachable\n").unwrap();
+    if let Some(offline) = offline {
+        std::fs::write(sessions.with_extension("offline"), offline).unwrap();
     }
     std::fs::write(
         cwd.path().join("config.toml"),

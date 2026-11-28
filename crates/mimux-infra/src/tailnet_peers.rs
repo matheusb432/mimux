@@ -1,5 +1,6 @@
 //! What this box's Tailscale says about itself and the machines of its tailnet, read from
-//! `tailscale status --json`, which needs no privileges.
+//! `tailscale status --json`, and whether a machine answers on the tailnet, from `tailscale ping`;
+//! neither needs privileges.
 
 use std::{
     collections::HashMap,
@@ -13,16 +14,33 @@ use serde::Deserialize;
 
 /// Bounds one status read; tailscaled answers it from memory.
 const TAILSCALE_STATUS_DURATION_MAX: Duration = Duration::from_secs(3);
+/// Leaves `tailscale ping` time to start and report after its own wait has passed.
+const TAILSCALE_PING_EXIT_MARGIN: Duration = Duration::from_secs(2);
 /// The state tailscaled reports while this box is logged in and connected.
 const BACKEND_STATE_RUNNING: &str = "Running";
+/// Starts the line `tailscale ping` prints for each reply.
+const PING_REPLY_PREFIX: &str = "pong from ";
+/// The line `tailscale ping` ends with when no ping came back.
+const PING_NO_REPLY: &str = "no reply";
+/// How the warnings in a status's `Health` begin when they tell nothing of whether this box's own
+/// link to the tailnet works, of those tailscaled gives that are commonly present while it does:
+/// available updates, Tailscale SSH access controls, and host configuration notes. Any other
+/// warning may concern that link.
+const LINK_UNRELATED_WARNING_PREFIXES: [&str; 5] = [
+    "An update from version ",
+    "A security update from version ",
+    "Tailscale SSH enabled, but access controls don't allow anyone",
+    "Stateful filtering is enabled and Docker was detected",
+    "UDP GRO forwarding is suboptimally configured",
+];
 
-/// Reads the tailnet's state through the `tailscale` executable on `PATH`.
+/// Reads the tailnet's state and pings its machines through the `tailscale` executable on `PATH`.
 #[derive(Clone, Debug)]
-pub struct TailscaleStatusReader {
+pub struct TailscaleTailnet {
     executable: &'static str,
 }
 
-impl Default for TailscaleStatusReader {
+impl Default for TailscaleTailnet {
     fn default() -> Self {
         Self {
             executable: "tailscale",
@@ -45,7 +63,21 @@ pub enum TailnetStatusError {
     Undecodable(#[source] serde_json::Error),
 }
 
-impl TailscaleStatusReader {
+#[derive(Debug, thiserror::Error)]
+pub enum TailnetPingError {
+    #[error("running tailscale failed")]
+    Spawn(#[source] std::io::Error),
+    #[error("tailscale ping did not finish within {0:?}")]
+    TimedOut(Duration),
+    /// It neither got a reply nor said none came, as when tailscaled does not run.
+    #[error("tailscale ping failed ({status}): {output}")]
+    Failed {
+        status: std::process::ExitStatus,
+        output: String,
+    },
+}
+
+impl TailscaleTailnet {
     #[cfg(test)]
     const fn at(executable: &'static str) -> Self {
         Self { executable }
@@ -79,12 +111,81 @@ impl TailscaleStatusReader {
         }
         TailnetStatus::parse(&output.stdout)
     }
+
+    /// Sends one ping over the tailnet to the machine at its Tailscale `address` and waits up to
+    /// `wait` for its reply, through the relay or directly.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `tailscale` is missing, outlasts `wait` by more than a margin, or
+    /// fails without saying whether a reply came.
+    pub async fn ping(
+        &self,
+        address: IpAddr,
+        wait: Duration,
+    ) -> Result<TailnetPingReply, TailnetPingError> {
+        let duration_max = wait + TAILSCALE_PING_EXIT_MARGIN;
+        let output = tokio::time::timeout(
+            duration_max,
+            tokio::process::Command::new(self.executable)
+                .args([
+                    "ping".to_owned(),
+                    "--c".to_owned(),
+                    "1".to_owned(),
+                    "--until-direct=false".to_owned(),
+                    "--timeout".to_owned(),
+                    format!("{}ms", wait.as_millis()),
+                    address.to_string(),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| TailnetPingError::TimedOut(duration_max))?
+        .map_err(TailnetPingError::Spawn)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        parse_ping(&stdout, &stderr).ok_or_else(|| TailnetPingError::Failed {
+            status: output.status,
+            output: format!("{}\n{}", stdout.trim(), stderr.trim())
+                .trim()
+                .to_owned(),
+        })
+    }
 }
 
-/// Whether this box is on the tailnet, and each other machine Tailscale lists.
+/// Whether a ping got a reply, as `tailscale ping` said.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TailnetPingReply {
+    Answered,
+    /// Nothing came back within the ping's wait, which may be this box's own network's fault.
+    NoReply,
+}
+
+/// Reads what `tailscale ping` printed: a reply line, whatever followed it, or its word that none
+/// came; `None` when it said neither.
+fn parse_ping(stdout: &str, stderr: &str) -> Option<TailnetPingReply> {
+    let mut lines = stdout.lines().chain(stderr.lines()).map(str::trim);
+    let mut no_reply = false;
+    for line in &mut lines {
+        if line.starts_with(PING_REPLY_PREFIX) {
+            return Some(TailnetPingReply::Answered);
+        }
+        no_reply |= line == PING_NO_REPLY;
+    }
+    no_reply.then_some(TailnetPingReply::NoReply)
+}
+
+/// Whether this box is on the tailnet and its link there works, and each other machine Tailscale
+/// lists.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TailnetStatus {
     this_box_online: bool,
+    /// Whether no warning in the status may concern this box's own link to the tailnet.
+    this_box_link_unwarned: bool,
     peers: Vec<TailnetPeer>,
 }
 
@@ -96,6 +197,7 @@ pub struct TailnetPeer {
     addresses: Vec<IpAddr>,
     online: bool,
     last_seen: Option<RemoteHostTime>,
+    last_handshake: Option<RemoteHostTime>,
     lan_address: Option<Ipv4Addr>,
 }
 
@@ -108,6 +210,8 @@ struct StatusJson {
     this_box: Option<PeerJson>,
     #[serde(default)]
     peer: Option<HashMap<String, PeerJson>>,
+    #[serde(default)]
+    health: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +228,8 @@ struct PeerJson {
     #[serde(default)]
     last_seen: Option<String>,
     #[serde(default)]
+    last_handshake: Option<String>,
+    #[serde(default)]
     cur_addr: Option<String>,
 }
 
@@ -133,6 +239,11 @@ impl TailnetStatus {
             serde_json::from_slice(stdout).map_err(TailnetStatusError::Undecodable)?;
         let this_box_online = status.backend_state == BACKEND_STATE_RUNNING
             && status.this_box.is_some_and(|this_box| this_box.online);
+        let this_box_link_unwarned = status
+            .health
+            .unwrap_or_default()
+            .iter()
+            .all(|warning| warning_spares_link(warning));
         let peers = status
             .peer
             .unwrap_or_default()
@@ -141,6 +252,7 @@ impl TailnetStatus {
             .collect();
         Ok(Self {
             this_box_online,
+            this_box_link_unwarned,
             peers,
         })
     }
@@ -149,6 +261,14 @@ impl TailnetStatus {
     #[must_use]
     pub const fn this_box_online(&self) -> bool {
         self.this_box_online
+    }
+
+    /// Whether this box is on the tailnet and Tailscale warns of nothing that may concern its own
+    /// link there, such as the network being down or contact lost with the coordination server or
+    /// the relays, so a machine that does not answer a ping is the one that is silent.
+    #[must_use]
+    pub const fn this_box_link_works(&self) -> bool {
+        self.this_box_online && self.this_box_link_unwarned
     }
 
     /// The machine an `ssh` alias reaches when its configuration resolves it to `hostname`: the one
@@ -180,6 +300,7 @@ impl TailnetPeer {
                 .filter_map(|address| address.parse().ok())
                 .collect(),
             last_seen: peer.last_seen.as_deref().and_then(parse_last_seen),
+            last_handshake: peer.last_handshake.as_deref().and_then(parse_last_seen),
             lan_address: peer.cur_addr.as_deref().and_then(lan_address),
             host_name: peer.host_name,
             dns_name: peer.dns_name,
@@ -187,12 +308,16 @@ impl TailnetPeer {
         }
     }
 
-    /// Whether the coordination server holds the machine as connected, and when it last saw it
-    /// otherwise.
+    /// Whether the coordination server holds the machine as connected, and when Tailscale last
+    /// saw it: for an offline machine, the coordination server's last sight, and for an online
+    /// one, this box's last `WireGuard` handshake with it, since its last sight is left from an
+    /// earlier time it went offline.
     #[must_use]
     pub const fn state(&self) -> RemoteHostTailnetPeer {
         if self.online {
-            RemoteHostTailnetPeer::Online
+            RemoteHostTailnetPeer::Online {
+                last_handshake: self.last_handshake,
+            }
         } else {
             RemoteHostTailnetPeer::Offline {
                 last_seen: self.last_seen,
@@ -206,13 +331,29 @@ impl TailnetPeer {
     pub const fn lan_address(&self) -> Option<Ipv4Addr> {
         self.lan_address
     }
+
+    /// The machine's Tailscale address to ping: its first IPv4 one, else its first.
+    #[must_use]
+    pub fn ping_address(&self) -> Option<IpAddr> {
+        self.addresses
+            .iter()
+            .find(|address| address.is_ipv4())
+            .or_else(|| self.addresses.first())
+            .copied()
+    }
 }
 
-/// Tailscale's time of last sight, which it reports as the zero time for a machine never seen.
+/// A time of Tailscale's, which it reports as the zero time for a machine never seen.
 fn parse_last_seen(text: &str) -> Option<RemoteHostTime> {
     let timestamp = text.parse::<jiff::Timestamp>().ok()?;
     (timestamp.as_second() > 0)
         .then(|| RemoteHostTime::from_unix_millis(timestamp.as_millisecond()))
+}
+
+fn warning_spares_link(warning: &str) -> bool {
+    LINK_UNRELATED_WARNING_PREFIXES
+        .iter()
+        .any(|prefix| warning.starts_with(prefix))
 }
 
 fn lan_address(current_address: &str) -> Option<Ipv4Addr> {
@@ -296,7 +437,12 @@ mod tests {
         );
         assert_eq!(build.lan_address(), None);
         let notebook = status.peer_for("notebook").unwrap();
-        assert_eq!(notebook.state(), RemoteHostTailnetPeer::Online);
+        assert_eq!(
+            notebook.state(),
+            RemoteHostTailnetPeer::Online {
+                last_handshake: None
+            }
+        );
         assert_eq!(notebook.lan_address(), Some(Ipv4Addr::new(10, 20, 30, 40)));
         assert_eq!(
             status.peer_for("phone").unwrap().lan_address(),
@@ -311,6 +457,54 @@ mod tests {
             never_seen.peer_for("x").unwrap().state(),
             RemoteHostTailnetPeer::Offline { last_seen: None }
         );
+    }
+
+    #[test]
+    fn this_boxs_own_link_works_only_while_online_without_a_warning_that_may_concern_it() {
+        let link_works = |health: &str| {
+            TailnetStatus::parse(
+                format!(
+                    r#"{{"BackendState": "Running", "Self": {{"Online": true}}, "Health": {health}}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+            .this_box_link_works()
+        };
+        assert!(link_works("[]"));
+        assert!(link_works("null"));
+        for unrelated in [
+            "An update from version 1.104.2 to 1.106.0 is available.",
+            "A security update from version 1.104.2 to 1.104.4 is available. Run `tailscale update` or `tailscale set --auto-update` to update now.",
+            "Tailscale SSH enabled, but access controls don't allow anyone to access this device. Update your tailnet's ACLs to allow access.",
+            "Stateful filtering is enabled and Docker was detected; this may prevent Docker containers on this host from resolving DNS and connecting to Tailscale nodes. See https://tailscale.com/s/stateful-docker",
+            "UDP GRO forwarding is suboptimally configured on enp3s0, UDP forwarding throughput capability will increase with a configuration change.",
+        ] {
+            assert!(
+                link_works(&serde_json::to_string(&[unrelated]).unwrap()),
+                "{unrelated}"
+            );
+        }
+        for concerning in [
+            "Tailscale cannot connect because the network is down. Check your Internet connection.",
+            "Unable to connect to the Tailscale coordination server to synchronize the state of your tailnet. Peer reachability might degrade over time.",
+            "Tailscale could not connect to any relay server. Check your Internet connection.",
+            "Tailscale hasn't heard from the home relay server (region ID '11') in 2m0s. The server might be temporarily unavailable, or your Internet connection might be down.",
+            "Tailscale hasn't received a network map from the coordination server in 5m0s.",
+            "A warning this Mimux does not know",
+        ] {
+            let health = serde_json::to_string(&[
+                "An update from version 1.104.2 to 1.106.0 is available.",
+                concerning,
+            ])
+            .unwrap();
+            assert!(!link_works(&health), "{concerning}");
+        }
+        let offline = TailnetStatus::parse(
+            br#"{"BackendState": "Running", "Self": {"Online": false}, "Health": []}"#,
+        )
+        .unwrap();
+        assert!(!offline.this_box_link_works());
     }
 
     #[test]
@@ -330,23 +524,128 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn an_online_machine_is_dated_by_its_handshake_and_an_offline_one_by_its_last_sight() {
+        // An online machine's non-zero `LastSeen` is left from an earlier time it went offline.
+        let status = TailnetStatus::parse(
+            br#"{"BackendState": "Running", "Peer": {
+  "k1": {"HostName": "stale", "TailscaleIPs": ["fd7a:115c:a1e0::5", "100.64.0.5"], "Online": true,
+    "LastSeen": "2026-01-02T03:00:00Z", "LastHandshake": "2026-01-02T05:30:00-03:00"},
+  "k2": {"HostName": "idle", "Online": true, "LastSeen": "2026-01-02T03:00:00Z",
+    "LastHandshake": "0001-01-01T00:00:00Z"},
+  "k3": {"HostName": "gone", "Online": false, "LastSeen": "2026-01-02T07:00:00Z",
+    "LastHandshake": "2026-01-02T08:00:00Z"}}}"#,
+        )
+        .unwrap();
+        let at = |text: &str| {
+            Some(RemoteHostTime::from_unix_millis(
+                text.parse::<jiff::Timestamp>().unwrap().as_millisecond(),
+            ))
+        };
+        let stale = status.peer_for("stale").unwrap();
+        assert_eq!(
+            stale.state(),
+            RemoteHostTailnetPeer::Online {
+                last_handshake: at("2026-01-02T08:30:00Z")
+            }
+        );
+        assert_eq!(
+            stale.ping_address(),
+            Some("100.64.0.5".parse().unwrap()),
+            "an IPv4 address is pinged first"
+        );
+        assert_eq!(
+            status.peer_for("idle").unwrap().state(),
+            RemoteHostTailnetPeer::Online {
+                last_handshake: None
+            },
+            "an online machine without a handshake has no time"
+        );
+        assert_eq!(
+            status.peer_for("gone").unwrap().state(),
+            RemoteHostTailnetPeer::Offline {
+                last_seen: at("2026-01-02T07:00:00Z")
+            }
+        );
+        assert_eq!(status.peer_for("idle").unwrap().ping_address(), None);
+    }
+
+    #[tokio::test]
+    async fn a_ping_reads_a_reply_or_its_absence_and_anything_else_is_an_error() {
+        let address: IpAddr = "100.64.0.8".parse().unwrap();
+        let wait = Duration::from_millis(1_500);
+        let ping = |script: &str| {
+            fixture_executable(
+                "tailscale",
+                &format!(
+                    "[ \"$*\" = 'ping --c 1 --until-direct=false --timeout 1500ms 100.64.0.8' ] || exit 64\n{script}"
+                ),
+            )
+        };
+        let (_directory, executable) =
+            ping("echo 'pong from notebook (100.64.0.8) via DERP(sao) in 52ms'");
+        assert_eq!(
+            TailscaleTailnet::at(executable)
+                .ping(address, wait)
+                .await
+                .unwrap(),
+            TailnetPingReply::Answered
+        );
+        let (_directory, executable) = ping(
+            "echo 'pong from notebook (100.64.0.8) via DERP(sao) in 52ms'\necho 'direct connection not established' >&2; exit 1",
+        );
+        assert_eq!(
+            TailscaleTailnet::at(executable)
+                .ping(address, wait)
+                .await
+                .unwrap(),
+            TailnetPingReply::Answered,
+            "a reply through the relay is a reply"
+        );
+        let (_directory, executable) =
+            ping("echo 'ping \"100.64.0.8\" timed out'\necho 'no reply' >&2; exit 1");
+        assert_eq!(
+            TailscaleTailnet::at(executable)
+                .ping(address, wait)
+                .await
+                .unwrap(),
+            TailnetPingReply::NoReply
+        );
+        let (_directory, executable) = ping(
+            "echo 'failed to connect to local tailscaled; it doesn’t appear to be running' >&2; exit 1",
+        );
+        let failed = TailscaleTailnet::at(executable)
+            .ping(address, wait)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&failed, TailnetPingError::Failed { output, .. } if output.contains("tailscaled")),
+            "{failed:?}"
+        );
+        let (_directory, executable) = fixture_executable("tailscale", "exec sleep 30");
+        let started = std::time::Instant::now();
+        let hung = TailscaleTailnet::at(executable)
+            .ping(address, Duration::from_millis(100))
+            .await
+            .unwrap_err();
+        assert!(matches!(hung, TailnetPingError::TimedOut(_)), "{hung:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
     #[tokio::test]
     async fn the_status_is_read_from_tailscale_and_its_failures_are_errors() {
         let (_directory, executable) = fixture_executable(
             "tailscale",
             &format!("[ \"$*\" = 'status --json' ] || exit 64\ncat <<'JSON'\n{STATUS}\nJSON"),
         );
-        let status = TailscaleStatusReader::at(executable).read().await.unwrap();
+        let status = TailscaleTailnet::at(executable).read().await.unwrap();
         assert!(status.peer_for("notebook").is_some());
 
         let (_directory, executable) = fixture_executable(
             "tailscale",
             "echo 'failed to connect to local tailscaled' >&2; exit 1",
         );
-        let failed = TailscaleStatusReader::at(executable)
-            .read()
-            .await
-            .unwrap_err();
+        let failed = TailscaleTailnet::at(executable).read().await.unwrap_err();
         assert!(
             matches!(&failed, TailnetStatusError::Failed { stderr, .. } if stderr.contains("tailscaled")),
             "{failed:?}"

@@ -5,7 +5,9 @@
 //! that every path to it goes silent, then answers again once it resumes, that a server watching
 //! it refuses its tabs and sessions at once while it sleeps, and that the watching server tells a
 //! sleeping box, from its local network probe and from Tailscale, apart from one whose Mimux
-//! stopped, without listing it over `ssh` while Tailscale holds the box as gone. A box that wakes
+//! stopped, without listing it over `ssh` while Tailscale holds the box as gone, and that a box
+//! Tailscale keeps listing online reads as asleep, dated from this box's last handshake with it,
+//! once it answers no ping, and is listed again once it answers one. A box that wakes
 //! after the watching server backed off to its longest wait is listed again, and its tabs
 //! admitted, within its shortest wait of answering, and the watching server logs its going and its
 //! return once each. A box whose logind says it goes to sleep tells the watching server through
@@ -361,6 +363,72 @@ async fn a_sleeping_box_reads_as_asleep_and_a_box_whose_mimux_stopped_as_up_but_
     assert!(
         resumed.elapsed() < Duration::from_secs(12),
         "a box that answered at home was listed {:?} after it woke",
+        resumed.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_tailscale_keeps_listing_online_reads_as_asleep_since_its_last_handshake_when_it_answers_no_ping()
+ {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_box_tailscale_keeps_listing_online_reads_as_asleep_since_its_last_handshake_when_it_answers_no_ping",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    write_executable(&notebook.login_directory().join("mimux"), BOX_MIMUX);
+    let watcher_root = tempfile::tempdir().unwrap();
+    let executables = watcher_root.path().join("bin");
+    let tailnet = TailnetReport {
+        status: executables.join("tailscale-status.json"),
+        lan_address: notebook.address(),
+    };
+    std::fs::create_dir_all(&executables).unwrap();
+    std::fs::write(
+        executables.join("tailscale-ping-box"),
+        notebook.address().to_string(),
+    )
+    .unwrap();
+    // The box went to sleep before the watching server started, so it never reached it, and
+    // Tailscale still lists it online, with this box's last handshake as it went and a last sight
+    // left from an earlier time it went offline.
+    notebook.pause();
+    let last_handshake = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(30);
+    let last_seen = last_handshake - jiff::SignedDuration::from_hours(5);
+    tailnet.report_online_through_the_relay(&last_seen.to_string(), &last_handshake.to_string());
+    let watcher = start_watcher(&lab, watcher_root.path(), SKIPPING_WATCHER_TIMERS);
+    let watcher_channel = support::connect(watcher.port()).await;
+
+    // Two listings time out, each followed by a ping without a reply, a ping spacing apart.
+    let asleep = wait_for_listing_within(&watcher_channel, LISTING_WAIT_MAX * 2, |host| {
+        cause_is(host, pb::RemoteHostUnavailableCause::AsleepOrOff)
+    })
+    .await;
+    let connection = asleep.connection.unwrap();
+    assert_eq!(connection.last_seen_unix_millis, None);
+    assert_eq!(
+        connection.unavailable_since_unix_millis,
+        Some(last_handshake.as_millisecond()),
+        "the outage is not dated from the last handshake with notebook"
+    );
+    let pings = std::fs::read_to_string(executables.join("tailscale-pings")).unwrap();
+    assert!(
+        pings.lines().all(|ping| ping.ends_with(" 100.64.0.9")),
+        "{pings}"
+    );
+
+    // Woken, the box answers the next ping, which has the watching server list it again before
+    // the skip, which began after the box read as asleep, would have tried it anyway.
+    notebook.resume();
+    let resumed = Instant::now();
+    wait_for_listing(&watcher_channel, |listing| {
+        matches!(listing, Listing::Running(running) if running.session_names == ["alpha"])
+    })
+    .await;
+    let skip_max = SKIPPING_WATCHER_TIMERS.divide(Duration::from_mins(2));
+    assert!(
+        resumed.elapsed() < skip_max,
+        "a box that answered its ping was listed {:?} after it woke",
         resumed.elapsed()
     );
 }
@@ -1111,11 +1179,23 @@ impl TailnetReport {
         } else {
             String::new()
         };
+        self.write(online, last_seen, "0001-01-01T00:00:00Z", &current_address);
+    }
+
+    /// Reports notebook's machine online, without a direct path to it, as Tailscale keeps doing
+    /// for hours after a machine went silent.
+    fn report_online_through_the_relay(&self, last_seen: &str, last_handshake: &str) {
+        self.write(true, last_seen, last_handshake, "");
+    }
+
+    fn write(&self, online: bool, last_seen: &str, last_handshake: &str, current_address: &str) {
         let status = format!(
             r#"{{"BackendState": "Running", "Self": {{"HostName": "watcher", "Online": true}},
+  "Health": [],
   "Peer": {{"nodekey:notebook": {{"HostName": "notebook",
     "DNSName": "notebook.example-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.9"],
-    "Online": {online}, "LastSeen": "{last_seen}", "CurAddr": "{current_address}"}}}}}}"#
+    "Online": {online}, "LastSeen": "{last_seen}", "LastHandshake": "{last_handshake}",
+    "CurAddr": "{current_address}"}}}}}}"#
         );
         std::fs::create_dir_all(self.status.parent().unwrap()).unwrap();
         std::fs::write(self.status.with_extension("next"), status).unwrap();
@@ -1242,9 +1322,23 @@ fn start_box_server(lab_box: &LabBox, root: &Path) -> support::ServerProcess {
 }
 
 /// Answers `tailscale status --json` with `tailscale-status.json` beside it, and as a box whose
-/// tailscaled does not run without it.
+/// tailscaled does not run without it. It answers `tailscale ping`, which it records in
+/// `tailscale-pings`, as tailscaled would for the box whose address `tailscale-ping-box` beside it
+/// holds: with a reply when a connection to the box's `sshd` opens within the ping's 3 s, with
+/// none otherwise, and as a box whose tailscaled does not run without that file.
 const WATCHER_TAILSCALE: &str = r#"#!/bin/sh
 status="$(dirname "$0")/tailscale-status.json"
+if [ "$1" = ping ]; then
+  printf '%s\n' "$*" >> "$(dirname "$0")/tailscale-pings"
+  for argument in "$@"; do address="$argument"; done
+  box="$(cat "$(dirname "$0")/tailscale-ping-box" 2>/dev/null)" || {
+    echo 'failed to connect to local tailscaled' >&2; exit 1
+  }
+  if timeout 3 bash -c "exec 3<>/dev/tcp/$box/22" 2>/dev/null; then
+    echo "pong from notebook ($address) via DERP(lab) in 1ms"; exit 0
+  fi
+  echo "ping \"$address\" timed out"; echo 'no reply' >&2; exit 1
+fi
 [ "$*" = 'status --json' ] || exit 64
 if test -f "$status"; then cat "$status"; else echo 'failed to connect to local tailscaled' >&2; exit 1; fi
 "#;
@@ -1336,9 +1430,19 @@ async fn wait_for_listing_with(
     channel: &support::Channel,
     accepts: impl Fn(&pb::RemoteHostSessions) -> bool,
 ) -> pb::RemoteHostSessions {
+    wait_for_listing_within(channel, LISTING_WAIT_MAX, accepts).await
+}
+
+/// Waits up to `wait_max` for the watching server to hold `notebook` as `accepts` does,
+/// returning the host.
+async fn wait_for_listing_within(
+    channel: &support::Channel,
+    wait_max: Duration,
+    accepts: impl Fn(&pb::RemoteHostSessions) -> bool,
+) -> pb::RemoteHostSessions {
     let mut sessions = TerminalSessionServiceClient::new(channel.clone());
     let mut last = None;
-    let found = timeout(LISTING_WAIT_MAX, async {
+    let found = timeout(wait_max, async {
         loop {
             let response = sessions
                 .list_terminal_sessions(pb::ListTerminalSessionsRequest {})

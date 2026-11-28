@@ -5,10 +5,12 @@
 //! for the activity monitor, what each shows. A host is scanned often while a client follows the
 //! listings or the activity of one of its sessions, at a low rate otherwise, so its last answer
 //! stays known, and once for each request. While this box's Tailscale holds a host's machine as
-//! gone and the host did not answer its last contact, it is scanned only when someone asks to try
-//! it, it shows a sign of life, its machine answers on the local network, or the skip has lasted
-//! the longest wait between attempts, and a host that does not answer is classified from
-//! Tailscale, a local network probe, and how its `ssh` failed.
+//! gone, by its offline flag or, while it lists the machine online, by two pings in a row that got
+//! no reply while this box's own link to the tailnet worked, and
+//! the host did not answer its last contact, it is scanned only when someone asks to try it, it
+//! shows a sign of life, its machine answers on the local network or a later ping, or the skip has
+//! lasted the longest wait between attempts, and a host that does not answer is classified from
+//! Tailscale, a Tailscale ping, a local network probe, and how its `ssh` failed.
 
 use std::{
     collections::HashMap,
@@ -23,8 +25,8 @@ use mimux_infra::ssh::SshRemoteHosts;
 use mimux_models::{
     MachineName, RemoteHost, RemoteHostConnection, RemoteHostFailureKind, RemoteHostLanProbe,
     RemoteHostListing, RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown,
-    RemoteHostSessions, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostTime,
-    RemoteHostUnavailable, RemoteHostUnavailableCause, SessionName,
+    RemoteHostSessions, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostTailnetPing,
+    RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause, SessionName,
 };
 use tokio::sync::{Mutex, MutexGuard, Notify, watch};
 use tokio_util::sync::CancellationToken;
@@ -39,7 +41,10 @@ mod tailnet;
 mod terminal_relay;
 
 use sign_of_life::SignOfLifeSpacing;
-use tailnet::{HostLanProbes, HostTailnet, LAN_PROBE_SPACING_MIN, tailnet_turned};
+use tailnet::{
+    HostLanProbes, HostTailnet, HostTailnetPings, LAN_PROBE_SPACING_MIN, TAILNET_PING_SPACING_MIN,
+    tailnet_turned,
+};
 pub(crate) use terminal_relay::RelayedTerminals;
 
 /// Keeps listings, and with them a shared SSH connection, fresh between requests.
@@ -82,6 +87,7 @@ struct HostScans {
     rescans: Arc<Notify>,
     tailnet: watch::Sender<HostTailnet>,
     lan_probes: HostLanProbes,
+    tailnet_pings: HostTailnetPings,
     /// The latest sign of life that may wake the host's watcher.
     signs_of_life: watch::Sender<Option<RemoteHostSignOfLife>>,
     /// What the host announced last about going down, until it answers or announces it woke.
@@ -154,6 +160,7 @@ impl RemoteHosts {
                     rescans: Arc::new(Notify::new()),
                     tailnet: watch::Sender::new(HostTailnet::default()),
                     lan_probes: HostLanProbes::default(),
+                    tailnet_pings: HostTailnetPings::default(),
                     signs_of_life: watch::Sender::new(None),
                     announced: watch::Sender::new(None),
                 };
@@ -249,9 +256,9 @@ impl RemoteHosts {
     }
 
     /// Records that `host` did not answer an attempt other than a scan, which failed as `failure`,
-    /// as a failed scan would, probing the local network as it does, keeping the root cause of
-    /// `error` as the host's reason without the contexts that name the attempt, and returns the
-    /// refusal the updated listing gives; `None` for a host that is not configured.
+    /// as a failed scan would, probing the local network and pinging as it does, keeping the root
+    /// cause of `error` as the host's reason without the contexts that name the attempt, and
+    /// returns the refusal the updated listing gives; `None` for a host that is not configured.
     pub(crate) async fn record_unreachable(
         &self,
         host: &RemoteHost,
@@ -260,17 +267,13 @@ impl RemoteHosts {
     ) -> Option<RemoteHostUnavailable> {
         let scans = self.scans.get(host)?;
         let tailnet = *scans.tailnet.borrow();
-        let lan = if probes_lan(Some(failure), tailnet) {
-            self.probe_lan(scans, tailnet).await
-        } else {
-            None
-        };
+        let probes = self.probe_silence(scans, failure, tailnet).await;
         self.store_unreachable(
             host,
             error.root_cause().to_string(),
             Some(failure),
             tailnet,
-            lan,
+            probes,
         );
         self.listings
             .borrow()
@@ -284,6 +287,9 @@ impl RemoteHosts {
     /// waits for its next scan to read as answering.
     pub(crate) fn record_answer(&self, host: &RemoteHost) {
         let answered_at = observation_time();
+        if let Some(scans) = self.scans.get(host) {
+            scans.tailnet_pings.forget();
+        }
         self.listings.send_if_modified(|listings| {
             if let Some(state) = listings.iter_mut().find(|state| &state.host == host)
                 && !matches!(state.listing, RemoteHostListing::Unreachable { .. })
@@ -347,9 +353,13 @@ impl RemoteHosts {
     }
 
     /// Takes this box's own resume as a sign of life of every host, since what it held about each
-    /// may be stale.
+    /// may be stale, and forgets each host's latest probes, which would read as recent.
     pub(crate) fn observe_resumed(&self) {
         for host in self.configured.iter() {
+            if let Some(scans) = self.scans.get(host) {
+                scans.tailnet_pings.forget();
+                scans.lan_probes.forget();
+            }
             self.observe_sign_of_life(host, RemoteHostSignOfLife::ThisBoxWoke);
         }
     }
@@ -528,17 +538,15 @@ impl RemoteHosts {
             };
             let observed = *tailnet.borrow_and_update();
             let skipped_for = skipping_since.map(|since| started.duration_since(since));
+            let gone = HostGone::observed(scans, observed);
             let skipped = if skips_ssh(
-                HostGone {
-                    tailnet: observed,
-                    announced: scans.announced.borrow().is_some(),
-                },
+                gone,
                 attempted,
                 self.answered_last_contact(&host),
                 skipped_for,
                 skip_duration_max,
             ) {
-                self.skip_scan(&host, scans, observed).await
+                self.skip_scan(&host, scans, gone).await
             } else {
                 false
             };
@@ -547,7 +555,7 @@ impl RemoteHosts {
                 false
             } else {
                 skipping_since = None;
-                self.scan_host(&host, scans, observed).await
+                self.scan_host(&host, scans).await
             };
             if running {
                 sign_spacing.answered();
@@ -596,8 +604,9 @@ impl RemoteHosts {
     }
 
     /// Lists `host`'s panes, sharing them with its followers, and its sessions from them, or
-    /// classifies why it did not answer; true when it answered.
-    async fn scan_host(&self, host: &RemoteHost, scans: &HostScans, tailnet: HostTailnet) -> bool {
+    /// classifies why it did not answer from what Tailscale said once it failed; true when it
+    /// answered.
+    async fn scan_host(&self, host: &RemoteHost, scans: &HostScans) -> bool {
         let failed = {
             let _host_operation = self.lock_host_operation(host).await;
             match self.client.scan_panes(host).await {
@@ -617,30 +626,88 @@ impl RemoteHosts {
             "listing remote tmux panes failed"
         );
         let failure = failed.kind();
-        let lan = if probes_lan(Some(failure), tailnet) {
-            self.probe_lan(scans, tailnet).await
-        } else {
-            None
-        };
+        // A scan that waited out a connect timeout began before the latest Tailscale poll.
+        let tailnet = *scans.tailnet.borrow();
+        let probes = self.probe_silence(scans, failure, tailnet).await;
         let _host_operation = self.lock_host_operation(host).await;
-        self.store_unreachable(host, failed.to_string(), Some(failure), tailnet, lan);
+        self.store_unreachable(host, failed.to_string(), Some(failure), tailnet, probes);
         false
     }
 
     /// Holds `host` as gone without trying it, as it announced or Tailscale says, unless its
-    /// machine answers on the local network; true when it did hold it.
-    async fn skip_scan(&self, host: &RemoteHost, scans: &HostScans, tailnet: HostTailnet) -> bool {
-        let lan = self.probe_lan(scans, tailnet).await;
-        if lan == Some(RemoteHostLanProbe::Answered) {
+    /// machine answers on the local network, or, when only pings that got no reply hold it, a ping
+    /// again once the last one is older than its spacing tells less than that; true when it did
+    /// hold it.
+    async fn skip_scan(&self, host: &RemoteHost, scans: &HostScans, gone: HostGone) -> bool {
+        let tailnet = gone.tailnet;
+        let held_by_ping = !gone.announced && tailnet.tailnet.peer_online();
+        let (lan, tailnet_ping) = tokio::join!(self.probe_lan(scans, tailnet), async {
+            if held_by_ping {
+                self.ping_tailnet(scans, tailnet).await
+            } else {
+                None
+            }
+        });
+        let ping_released = held_by_ping && tailnet_ping != Some(RemoteHostTailnetPing::NoReply);
+        if lan == Some(RemoteHostLanProbe::Answered) || ping_released {
             return false;
         }
         let _host_operation = self.lock_host_operation(host).await;
         let reason = match *scans.announced.borrow() {
             Some(announced) => announced_reason(host, announced.down),
+            None if held_by_ping => format!("{host} does not answer Tailscale's ping"),
             None => format!("Tailscale holds {host} as offline"),
         };
-        self.store_unreachable(host, reason, None, tailnet, lan);
+        self.store_unreachable(
+            host,
+            reason,
+            None,
+            tailnet,
+            SilenceProbes { lan, tailnet_ping },
+        );
         true
+    }
+
+    /// Asks what tells a machine that is gone from one the network does not carry `ssh` to, after
+    /// `failure`: the local network probe, and a Tailscale ping while Tailscale lists the machine
+    /// online and the failure was silent, side by side.
+    async fn probe_silence(
+        &self,
+        scans: &HostScans,
+        failure: RemoteHostFailureKind,
+        tailnet: HostTailnet,
+    ) -> SilenceProbes {
+        let (lan, tailnet_ping) = tokio::join!(
+            async {
+                if probes_lan(Some(failure), tailnet) {
+                    self.probe_lan(scans, tailnet).await
+                } else {
+                    None
+                }
+            },
+            async {
+                if pings_tailnet(failure, tailnet) {
+                    self.ping_tailnet(scans, tailnet).await
+                } else {
+                    None
+                }
+            },
+        );
+        SilenceProbes { lan, tailnet_ping }
+    }
+
+    /// Pings the host's machine at its Tailscale address, within the pings' spacing; `None`
+    /// without an online machine to ping or when the ping could not run.
+    async fn ping_tailnet(
+        &self,
+        scans: &HostScans,
+        tailnet: HostTailnet,
+    ) -> Option<RemoteHostTailnetPing> {
+        let address = tailnet.ping_address?;
+        scans
+            .tailnet_pings
+            .ping(address, self.timer_divisor.divide(TAILNET_PING_SPACING_MIN))
+            .await
     }
 
     /// Probes the host's machine at the local address Tailscale gave, within the probes' spacing;
@@ -660,30 +727,36 @@ impl RemoteHosts {
     }
 
     /// Stores why `host` did not answer, keeping the sessions it last listed for display and
-    /// dating the outage from its announcement, else from Tailscale's last sight of it. A cause
-    /// other than the announced one shows the machine answered since, which ends the
-    /// announcement.
+    /// dating the outage from its announcement, else from Tailscale's last sight of it while its
+    /// evidence holds the machine as gone. A cause other than the announced one shows the machine
+    /// answered since, which ends the announcement, and an answer at the host's address or on the
+    /// local network outdates the latest ping.
     fn store_unreachable(
         &self,
         host: &RemoteHost,
         reason: String,
         failure: Option<RemoteHostFailureKind>,
         tailnet: HostTailnet,
-        lan: Option<RemoteHostLanProbe>,
+        probes: SilenceProbes,
     ) {
-        let announced = self
-            .scans
-            .get(host)
-            .and_then(|scans| *scans.announced.borrow());
-        let cause = RemoteHostUnavailableCause::classify(RemoteHostSignals {
+        let scans = self.scans.get(host);
+        let machine_answered = failure.is_some_and(RemoteHostFailureKind::something_answered)
+            || probes.lan == Some(RemoteHostLanProbe::Answered);
+        if machine_answered && let Some(scans) = scans {
+            scans.tailnet_pings.forget();
+        }
+        let announced = scans.and_then(|scans| *scans.announced.borrow());
+        let signals = RemoteHostSignals {
             failure,
             tailnet: tailnet.tailnet,
-            lan,
+            lan: probes.lan,
             announced: announced.map(|announced| announced.down),
-        });
+            tailnet_ping: probes.tailnet_ping,
+        };
+        let cause = RemoteHostUnavailableCause::classify(signals);
         let announced = announced.filter(|announced| announced.down.cause() == cause);
         if announced.is_none()
-            && let Some(scans) = self.scans.get(host)
+            && let Some(scans) = scans
         {
             scans.announced.send_replace(None);
         }
@@ -694,7 +767,7 @@ impl RemoteHosts {
         };
         let gone_since = announced
             .map(|announced| announced.at)
-            .or(tailnet.tailnet.offline_since());
+            .or(signals.tailnet_gone_since());
         self.store_listing(host, listing, gone_since);
     }
 
@@ -711,7 +784,8 @@ impl RemoteHosts {
                 connection.observe_success(observed_at);
             } else if unreachable {
                 connection.observe_failure(observed_at);
-                connection.observe_unavailable_since(gone_since);
+                // Another clock's time, which may run ahead of this server's.
+                connection.observe_unavailable_since(gone_since.map(|gone| gone.min(observed_at)));
             }
         });
     }
@@ -730,6 +804,7 @@ impl RemoteHosts {
             && let Some(scans) = self.scans.get(host)
         {
             scans.announced.send_replace(None);
+            scans.tailnet_pings.forget();
         }
         self.listings.send_if_modified(|listings| {
             let Some(state) = listings.iter_mut().find(|state| &state.host == host) else {
@@ -842,17 +917,47 @@ fn probes_lan(failure: Option<RemoteHostFailureKind>, tailnet: HostTailnet) -> b
     tailnet.tailnet.peer_offline() || failure.is_some_and(RemoteHostFailureKind::silent)
 }
 
+/// Whether a failure leaves the question a Tailscale ping answers: whether a machine Tailscale
+/// lists online still answers on the tailnet. A failure in which something answered needs none,
+/// and Tailscale's word that the machine is gone needs none either.
+fn pings_tailnet(failure: RemoteHostFailureKind, tailnet: HostTailnet) -> bool {
+    tailnet.tailnet.peer_online() && failure.silent()
+}
+
+/// What the probes after a silent failure found.
+#[derive(Clone, Copy, Debug, Default)]
+struct SilenceProbes {
+    lan: Option<RemoteHostLanProbe>,
+    tailnet_ping: Option<RemoteHostTailnetPing>,
+}
+
 /// What says a host's machine is gone without trying it.
 #[derive(Clone, Copy, Debug)]
 struct HostGone {
     tailnet: HostTailnet,
+    /// The latest ping of the machine while Tailscale lists it online, however old.
+    tailnet_ping: Option<RemoteHostTailnetPing>,
     /// Whether the host announced it went to sleep or shut down, and has not answered since.
     announced: bool,
 }
 
+impl HostGone {
+    /// What says the host's machine is gone, with `tailnet` the latest Tailscale poll.
+    fn observed(scans: &HostScans, tailnet: HostTailnet) -> Self {
+        Self {
+            tailnet,
+            tailnet_ping: tailnet
+                .ping_address
+                .and_then(|address| scans.tailnet_pings.latest(address)),
+            announced: scans.announced.borrow().is_some(),
+        }
+    }
+}
+
 /// Whether the watcher may hold a host as gone on its announcement or on Tailscale's word instead
-/// of trying `ssh`: while either says its machine is gone, the host did not answer its last
-/// contact, whether the watcher's or another request's, and nobody asked to try it nor did it
+/// of trying `ssh`: while either says its machine is gone, by its offline flag or by pings that
+/// got no reply while it lists the machine online, the host did not answer its last contact,
+/// whether the watcher's or another request's, and nobody asked to try it nor did it
 /// show a sign of life, for at most `skip_duration_max` since it began skipping, so a stale report
 /// or a lost wake announcement neither overrules the host's own answer nor holds it longer than a
 /// failing host waits between attempts.
@@ -863,7 +968,7 @@ fn skips_ssh(
     skipped_for: Option<Duration>,
     skip_duration_max: Duration,
 ) -> bool {
-    (gone.tailnet.tailnet.peer_offline() || gone.announced)
+    (gone.tailnet.tailnet.peer_gone(gone.tailnet_ping) || gone.announced)
         && !attempted
         && !answered_last_contact
         && skipped_for.is_none_or(|skipped_for| skipped_for < skip_duration_max)
@@ -1053,16 +1158,21 @@ mod tests {
                 mimux_models::RemoteHostTailnetPeer::Offline { last_seen: None },
             ),
             lan_address: None,
+            ping_address: None,
         };
         let online = HostTailnet {
             tailnet: mimux_models::RemoteHostTailnet::Peer(
-                mimux_models::RemoteHostTailnetPeer::Online,
+                mimux_models::RemoteHostTailnetPeer::Online {
+                    last_handshake: None,
+                },
             ),
             lan_address: None,
+            ping_address: Some(std::net::IpAddr::from([100, 64, 0, 9])),
         };
         let minute = Duration::from_mins(1);
         let gone = |tailnet| HostGone {
             tailnet,
+            tailnet_ping: None,
             announced: false,
         };
         assert!(skips_ssh(
@@ -1102,6 +1212,7 @@ mod tests {
         );
         let announced = HostGone {
             tailnet: online,
+            tailnet_ping: None,
             announced: true,
         };
         assert!(
@@ -1133,5 +1244,94 @@ mod tests {
             None,
             LISTING_DELAY_MAX
         ));
+    }
+
+    #[test]
+    fn a_ping_that_got_no_reply_skips_ssh_as_the_offline_flag_does_up_to_the_same_ceiling() {
+        let online = HostTailnet {
+            tailnet: mimux_models::RemoteHostTailnet::Peer(
+                mimux_models::RemoteHostTailnetPeer::Online {
+                    last_handshake: None,
+                },
+            ),
+            lan_address: None,
+            ping_address: Some(std::net::IpAddr::from([100, 64, 0, 9])),
+        };
+        let pinged = |tailnet_ping| HostGone {
+            tailnet: online,
+            tailnet_ping: Some(tailnet_ping),
+            announced: false,
+        };
+        let silent = pinged(RemoteHostTailnetPing::NoReply);
+        assert!(skips_ssh(silent, false, false, None, LISTING_DELAY_MAX));
+        assert!(skips_ssh(
+            silent,
+            false,
+            false,
+            Some(Duration::from_mins(1)),
+            LISTING_DELAY_MAX
+        ));
+        assert!(!skips_ssh(
+            silent,
+            false,
+            false,
+            Some(LISTING_DELAY_MAX),
+            LISTING_DELAY_MAX
+        ));
+        assert!(
+            !skips_ssh(silent, true, false, None, LISTING_DELAY_MAX),
+            "a retry, a tab, a session, or a sign of life ends the hold"
+        );
+        assert!(!skips_ssh(silent, false, true, None, LISTING_DELAY_MAX));
+        assert!(
+            !skips_ssh(
+                pinged(RemoteHostTailnetPing::Answered),
+                false,
+                false,
+                None,
+                LISTING_DELAY_MAX
+            ),
+            "a machine that answers on the tailnet is tried"
+        );
+        assert!(
+            !skips_ssh(
+                pinged(RemoteHostTailnetPing::NoReplyUnconfirmed),
+                false,
+                false,
+                None,
+                LISTING_DELAY_MAX
+            ),
+            "a ping without a reply that may be this box's own silence holds nothing"
+        );
+    }
+
+    #[test]
+    fn only_a_silent_failure_at_a_machine_tailscale_lists_online_is_pinged() {
+        use RemoteHostFailureKind::{
+            AuthenticationFailed, ConnectTimedOut, ConnectionLost, ConnectionRefused,
+            DurationExceeded, MimuxServerStopped, NoRoute, ResolveFailed,
+        };
+        let tailnet = |state| HostTailnet {
+            tailnet: mimux_models::RemoteHostTailnet::Peer(state),
+            lan_address: None,
+            ping_address: None,
+        };
+        let online = tailnet(mimux_models::RemoteHostTailnetPeer::Online {
+            last_handshake: None,
+        });
+        for failure in [ConnectTimedOut, NoRoute, ConnectionLost, DurationExceeded] {
+            assert!(pings_tailnet(failure, online), "{failure:?}");
+        }
+        for failure in [
+            ConnectionRefused,
+            AuthenticationFailed,
+            MimuxServerStopped,
+            ResolveFailed,
+        ] {
+            assert!(!pings_tailnet(failure, online), "{failure:?}");
+        }
+        let offline = tailnet(mimux_models::RemoteHostTailnetPeer::Offline { last_seen: None });
+        assert!(!pings_tailnet(ConnectTimedOut, offline));
+        assert!(!pings_tailnet(ConnectTimedOut, HostTailnet::default()));
     }
 }

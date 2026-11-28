@@ -96,17 +96,27 @@ impl RemoteHostFailureKind {
             Ok(NoAnswer::ConnectSilent | NoAnswer::LaterSilent)
         )
     }
+
+    /// Whether something answered at the host's address: its `sshd`, even with a refusal, or its
+    /// Mimux, which outdates what an earlier silence said of the machine.
+    #[must_use]
+    pub const fn something_answered(self) -> bool {
+        self.reading().is_err()
+    }
 }
 
 /// What this box's Tailscale says about a host's machine.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RemoteHostTailnetPeer {
-    Online,
+    /// The coordination server holds the machine as connected, which can stay so for hours after
+    /// the machine went silent; `last_handshake` is this box's last `WireGuard` handshake with it,
+    /// the one time Tailscale keeps current for a machine it lists online.
+    Online {
+        last_handshake: Option<RemoteHostTime>,
+    },
     /// The coordination server lost the machine; `last_seen` is when it last saw it, as Tailscale
     /// reports it.
-    Offline {
-        last_seen: Option<RemoteHostTime>,
-    },
+    Offline { last_seen: Option<RemoteHostTime> },
 }
 
 /// What this box's Tailscale can tell about a host.
@@ -127,16 +137,52 @@ impl RemoteHostTailnet {
         matches!(self, Self::Peer(RemoteHostTailnetPeer::Offline { .. }))
     }
 
-    /// When Tailscale last saw the host's machine, while it holds it as gone.
+    /// Whether Tailscale lists the host's machine as online, so a ping can tell whether it still
+    /// answers on the tailnet.
     #[must_use]
-    pub const fn offline_since(self) -> Option<RemoteHostTime> {
+    pub const fn peer_online(self) -> bool {
+        matches!(self, Self::Peer(RemoteHostTailnetPeer::Online { .. }))
+    }
+
+    /// Whether Tailscale's evidence holds the host's machine as gone: its coordination server lost
+    /// it, or it lists it online but pings got no reply while this box's own link worked.
+    #[must_use]
+    pub const fn peer_gone(self, ping: Option<RemoteHostTailnetPing>) -> bool {
         match self {
-            Self::Peer(RemoteHostTailnetPeer::Offline { last_seen }) => last_seen,
-            Self::Unknown | Self::ThisBoxOffline | Self::Peer(RemoteHostTailnetPeer::Online) => {
-                None
+            Self::Peer(RemoteHostTailnetPeer::Offline { .. }) => true,
+            Self::Peer(RemoteHostTailnetPeer::Online { .. }) => {
+                matches!(ping, Some(RemoteHostTailnetPing::NoReply))
             }
+            Self::Unknown | Self::ThisBoxOffline => false,
         }
     }
+
+    /// When Tailscale last saw the host's machine, while its evidence holds the machine as gone,
+    /// as [`Self::peer_gone`] decides with `ping`.
+    #[must_use]
+    pub const fn gone_since(self, ping: Option<RemoteHostTailnetPing>) -> Option<RemoteHostTime> {
+        match self {
+            Self::Peer(
+                RemoteHostTailnetPeer::Offline { last_seen: since }
+                | RemoteHostTailnetPeer::Online {
+                    last_handshake: since,
+                },
+            ) if self.peer_gone(ping) => since,
+            Self::Peer(_) | Self::Unknown | Self::ThisBoxOffline => None,
+        }
+    }
+}
+
+/// Whether the host's machine answered a ping this box's Tailscale sent it over the tailnet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RemoteHostTailnetPing {
+    Answered,
+    /// Neither this ping nor the one a spacing before it got a reply, and Tailscale's status, read
+    /// after each, showed this box online with no warning about its own connectivity.
+    NoReply,
+    /// No reply came, without that evidence that the silence is the machine's rather than this
+    /// box's own network's, so it tells nothing.
+    NoReplyUnconfirmed,
 }
 
 /// Whether the host's machine answered a direct connection on the local network.
@@ -161,6 +207,17 @@ pub struct RemoteHostSignals {
     pub lan: Option<RemoteHostLanProbe>,
     /// What the host announced last, while it has not answered since.
     pub announced: Option<RemoteHostPowerDown>,
+    /// `None` when no ping ran, as while Tailscale does not list the machine online, or it
+    /// failed to run.
+    pub tailnet_ping: Option<RemoteHostTailnetPing>,
+}
+
+impl RemoteHostSignals {
+    /// When Tailscale last saw the host's machine, while its evidence holds the machine as gone.
+    #[must_use]
+    pub const fn tailnet_gone_since(self) -> Option<RemoteHostTime> {
+        self.tailnet.gone_since(self.tailnet_ping)
+    }
 }
 
 impl RemoteHostUnavailableCause {
@@ -173,7 +230,9 @@ impl RemoteHostUnavailableCause {
     /// Decides why a host does not answer from what the serving box observed, giving each cause
     /// only when a signal points at it. What the host announced decides, unless something
     /// answered since: its address refused or answered `ssh`, its Mimux ran, or it answered on the
-    /// local network.
+    /// local network or a Tailscale ping. A machine Tailscale lists online that does not answer
+    /// pings while this box's own link works counts as one it holds as gone; a ping without that
+    /// evidence counts as none.
     #[must_use]
     pub const fn classify(signals: RemoteHostSignals) -> Self {
         let RemoteHostSignals {
@@ -181,9 +240,11 @@ impl RemoteHostUnavailableCause {
             tailnet,
             lan,
             announced,
+            tailnet_ping,
         } = signals;
         if let Some(announced) = announced {
             let machine_answered = matches!(lan, Some(RemoteHostLanProbe::Answered))
+                || matches!(tailnet_ping, Some(RemoteHostTailnetPing::Answered))
                 || matches!(failure, Some(failure) if failure.reading().is_err());
             if !machine_answered {
                 return announced.cause();
@@ -198,15 +259,21 @@ impl RemoteHostUnavailableCause {
         };
         match tailnet {
             RemoteHostTailnet::ThisBoxOffline => Self::NetworkUnreachable,
-            RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Offline { .. }) => match lan {
-                Some(RemoteHostLanProbe::Answered) => Self::NetworkUnreachable,
-                Some(RemoteHostLanProbe::Silent) | None => Self::AsleepOrOff,
-            },
-            RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Online) => match (no_answer, lan) {
+            RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Offline { .. }) => Self::gone(lan),
+            RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Online { .. })
+                if matches!(tailnet_ping, Some(RemoteHostTailnetPing::NoReply)) =>
+            {
+                Self::gone(lan)
+            }
+            RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Online { .. }) => match (no_answer, lan)
+            {
+                // A machine that answered the ping is up, wherever it is.
                 (
                     NoAnswer::Skipped | NoAnswer::ConnectSilent | NoAnswer::LaterSilent,
                     Some(RemoteHostLanProbe::Silent),
-                ) => Self::AsleepOrOff,
+                ) if !matches!(tailnet_ping, Some(RemoteHostTailnetPing::Answered)) => {
+                    Self::AsleepOrOff
+                }
                 (NoAnswer::ConnectSilent | NoAnswer::NameUnresolved, _) => Self::NetworkUnreachable,
                 (NoAnswer::Skipped | NoAnswer::LaterSilent | NoAnswer::Unexplained, _) => {
                     Self::NotAnswering
@@ -219,6 +286,17 @@ impl RemoteHostUnavailableCause {
                 | NoAnswer::LaterSilent
                 | NoAnswer::Unexplained => Self::NotAnswering,
             },
+        }
+    }
+}
+
+impl RemoteHostUnavailableCause {
+    /// The cause for a machine Tailscale's evidence holds as gone: asleep or off, unless it
+    /// answers on the local network, which leaves the tailnet at fault.
+    const fn gone(lan: Option<RemoteHostLanProbe>) -> Self {
+        match lan {
+            Some(RemoteHostLanProbe::Answered) => Self::NetworkUnreachable,
+            Some(RemoteHostLanProbe::Silent) | None => Self::AsleepOrOff,
         }
     }
 }
@@ -528,6 +606,7 @@ mod tests {
                 tailnet,
                 lan,
                 announced: Some(idle),
+                tailnet_ping: None,
             })
         };
         for (failure, tailnet, lan) in [
@@ -573,6 +652,7 @@ mod tests {
                 announced: Some(RemoteHostPowerDown::Shutdown(
                     RemoteHostShutdownKind::Reboot
                 )),
+                tailnet_ping: None,
             }),
             RemoteHostUnavailableCause::ShutDown {
                 kind: RemoteHostShutdownKind::Reboot
@@ -590,12 +670,31 @@ mod tests {
             ),
         >,
     ) {
-        for (failure, tailnet, lan, expected) in cases {
+        pinged(
+            cases
+                .into_iter()
+                .map(|(failure, tailnet, lan, expected)| (failure, tailnet, lan, None, expected)),
+        );
+    }
+
+    fn pinged(
+        cases: impl IntoIterator<
+            Item = (
+                Option<RemoteHostFailureKind>,
+                RemoteHostTailnet,
+                Option<RemoteHostLanProbe>,
+                Option<RemoteHostTailnetPing>,
+                RemoteHostUnavailableCause,
+            ),
+        >,
+    ) {
+        for (failure, tailnet, lan, tailnet_ping, expected) in cases {
             let signals = RemoteHostSignals {
                 failure,
                 tailnet,
                 lan,
                 announced: None,
+                tailnet_ping,
             };
             assert_eq!(
                 RemoteHostUnavailableCause::classify(signals),
@@ -605,7 +704,9 @@ mod tests {
         }
     }
 
-    const ONLINE: RemoteHostTailnet = RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Online);
+    const ONLINE: RemoteHostTailnet = RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Online {
+        last_handshake: None,
+    });
     const OFFLINE: RemoteHostTailnet =
         RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Offline { last_seen: None });
     const UNKNOWN: RemoteHostTailnet = RemoteHostTailnet::Unknown;
@@ -713,5 +814,283 @@ mod tests {
                 ),
             ]);
         }
+    }
+    #[test]
+    fn a_machine_tailscale_lists_online_that_does_not_answer_a_ping_is_gone_as_if_offline() {
+        use RemoteHostFailureKind::{
+            AuthenticationFailed, ConnectTimedOut, ConnectionLost, ConnectionRefused,
+            DurationExceeded, MimuxServerStopped, NoRoute,
+        };
+        use RemoteHostLanProbe::{Answered, Silent};
+        use RemoteHostTailnetPing::NoReply;
+        use RemoteHostUnavailableCause::{
+            AsleepOrOff, MimuxNotAnswering, NetworkUnreachable, NotAnswering,
+        };
+
+        pinged([
+            (
+                Some(ConnectTimedOut),
+                ONLINE,
+                None,
+                Some(NoReply),
+                AsleepOrOff,
+            ),
+            (Some(NoRoute), ONLINE, None, Some(NoReply), AsleepOrOff),
+            (
+                Some(ConnectionLost),
+                ONLINE,
+                None,
+                Some(NoReply),
+                AsleepOrOff,
+            ),
+            (
+                Some(DurationExceeded),
+                ONLINE,
+                None,
+                Some(NoReply),
+                AsleepOrOff,
+            ),
+            (
+                Some(ConnectTimedOut),
+                ONLINE,
+                Some(Silent),
+                Some(NoReply),
+                AsleepOrOff,
+            ),
+            // Held without `ssh` on the ping's word.
+            (None, ONLINE, None, Some(NoReply), AsleepOrOff),
+            (
+                Some(ConnectTimedOut),
+                ONLINE,
+                Some(Answered),
+                Some(NoReply),
+                NetworkUnreachable,
+            ),
+            (
+                Some(MimuxServerStopped),
+                ONLINE,
+                None,
+                Some(NoReply),
+                MimuxNotAnswering,
+            ),
+            (
+                Some(ConnectionRefused),
+                ONLINE,
+                None,
+                Some(NoReply),
+                NotAnswering,
+            ),
+            (
+                Some(AuthenticationFailed),
+                ONLINE,
+                None,
+                Some(NoReply),
+                NotAnswering,
+            ),
+            // A ping counts only while Tailscale lists the machine online.
+            (
+                Some(ConnectTimedOut),
+                UNKNOWN,
+                None,
+                Some(NoReply),
+                NotAnswering,
+            ),
+            (
+                Some(ConnectTimedOut),
+                THIS_BOX_OFFLINE,
+                None,
+                Some(NoReply),
+                NetworkUnreachable,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_ping_unanswered_without_proof_of_this_boxs_own_link_reads_as_no_ping_at_all() {
+        use RemoteHostFailureKind::{
+            AuthenticationFailed, ConnectTimedOut, ConnectionLost, ConnectionRefused,
+            DurationExceeded, MimuxServerStopped, NoRoute, Other, ResolveFailed,
+        };
+        let failures = [
+            None,
+            Some(ConnectTimedOut),
+            Some(NoRoute),
+            Some(ConnectionLost),
+            Some(DurationExceeded),
+            Some(ConnectionRefused),
+            Some(AuthenticationFailed),
+            Some(MimuxServerStopped),
+            Some(ResolveFailed),
+            Some(Other),
+        ];
+        let lans = [
+            None,
+            Some(RemoteHostLanProbe::Silent),
+            Some(RemoteHostLanProbe::Answered),
+        ];
+        let announcements = [
+            None,
+            Some(RemoteHostPowerDown::Sleep(RemoteHostSleepReason::Idle)),
+        ];
+        let mut cases = vec![RemoteHostSignals::default()];
+        cases = cases
+            .into_iter()
+            .flat_map(|case| failures.map(|failure| RemoteHostSignals { failure, ..case }))
+            .collect();
+        cases = cases
+            .into_iter()
+            .flat_map(|case| {
+                [ONLINE, OFFLINE, UNKNOWN, THIS_BOX_OFFLINE]
+                    .map(|tailnet| RemoteHostSignals { tailnet, ..case })
+            })
+            .collect();
+        cases = cases
+            .into_iter()
+            .flat_map(|case| lans.map(|lan| RemoteHostSignals { lan, ..case }))
+            .collect();
+        cases = cases
+            .into_iter()
+            .flat_map(|case| announcements.map(|announced| RemoteHostSignals { announced, ..case }))
+            .collect();
+        for without_ping in cases {
+            let unconfirmed = RemoteHostSignals {
+                tailnet_ping: Some(RemoteHostTailnetPing::NoReplyUnconfirmed),
+                ..without_ping
+            };
+            assert_eq!(
+                RemoteHostUnavailableCause::classify(unconfirmed),
+                RemoteHostUnavailableCause::classify(without_ping),
+                "{unconfirmed:?}"
+            );
+            assert_eq!(unconfirmed.tailnet_gone_since(), None, "{unconfirmed:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_failure_in_which_something_answered_at_the_address_says_so() {
+        use RemoteHostFailureKind::{
+            AuthenticationFailed, ConnectTimedOut, ConnectionLost, ConnectionRefused,
+            DurationExceeded, MimuxMissing, MimuxOutdated, MimuxServerStopped, MimuxSilent,
+            NoRoute, Other, ResolveFailed,
+        };
+        for failure in [
+            ConnectionRefused,
+            AuthenticationFailed,
+            MimuxMissing,
+            MimuxServerStopped,
+            MimuxOutdated,
+            MimuxSilent,
+        ] {
+            assert!(failure.something_answered(), "{failure:?}");
+        }
+        for failure in [
+            ConnectTimedOut,
+            NoRoute,
+            ConnectionLost,
+            DurationExceeded,
+            ResolveFailed,
+            Other,
+        ] {
+            assert!(!failure.something_answered(), "{failure:?}");
+        }
+    }
+
+    #[test]
+    fn a_machine_that_answers_a_ping_is_up_so_only_the_online_rules_apply() {
+        use RemoteHostFailureKind::{ConnectTimedOut, ConnectionLost, NoRoute};
+        use RemoteHostLanProbe::Silent;
+        use RemoteHostTailnetPing::Answered;
+        use RemoteHostUnavailableCause::{NetworkUnreachable, NotAnswering};
+
+        pinged([
+            (
+                Some(ConnectTimedOut),
+                ONLINE,
+                None,
+                Some(Answered),
+                NetworkUnreachable,
+            ),
+            (
+                Some(NoRoute),
+                ONLINE,
+                None,
+                Some(Answered),
+                NetworkUnreachable,
+            ),
+            (
+                Some(ConnectionLost),
+                ONLINE,
+                None,
+                Some(Answered),
+                NotAnswering,
+            ),
+            (
+                Some(ConnectTimedOut),
+                ONLINE,
+                Some(Silent),
+                Some(Answered),
+                NetworkUnreachable,
+            ),
+            (
+                Some(ConnectionLost),
+                ONLINE,
+                Some(Silent),
+                Some(Answered),
+                NotAnswering,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn an_announcement_holds_against_a_silent_ping_and_ends_on_a_reply() {
+        let idle = RemoteHostPowerDown::Sleep(RemoteHostSleepReason::Idle);
+        let announced = |tailnet_ping| {
+            RemoteHostUnavailableCause::classify(RemoteHostSignals {
+                failure: Some(RemoteHostFailureKind::ConnectTimedOut),
+                tailnet: ONLINE,
+                lan: None,
+                announced: Some(idle),
+                tailnet_ping,
+            })
+        };
+        assert_eq!(
+            announced(Some(RemoteHostTailnetPing::NoReply)),
+            RemoteHostUnavailableCause::WentToSleep {
+                reason: RemoteHostSleepReason::Idle
+            }
+        );
+        assert_eq!(
+            announced(Some(RemoteHostTailnetPing::Answered)),
+            RemoteHostUnavailableCause::NetworkUnreachable,
+            "a machine that answers on the tailnet is awake"
+        );
+    }
+
+    #[test]
+    fn tailscale_dates_a_machine_gone_by_its_flag_or_by_a_silent_ping() {
+        use RemoteHostTailnetPing::{Answered, NoReply};
+
+        let seen = Some(RemoteHostTime::from_unix_millis(5_000));
+        let offline = RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Offline { last_seen: seen });
+        let online = RemoteHostTailnet::Peer(RemoteHostTailnetPeer::Online {
+            last_handshake: seen,
+        });
+        let gone_since = |tailnet, tailnet_ping| {
+            RemoteHostSignals {
+                tailnet,
+                tailnet_ping,
+                ..RemoteHostSignals::default()
+            }
+            .tailnet_gone_since()
+        };
+        assert_eq!(gone_since(offline, None), seen);
+        assert_eq!(gone_since(online, Some(NoReply)), seen);
+        assert_eq!(
+            gone_since(online, Some(Answered)),
+            None,
+            "a machine that answers is not gone"
+        );
+        assert_eq!(gone_since(online, None), None);
+        assert_eq!(gone_since(UNKNOWN, Some(NoReply)), None);
     }
 }

@@ -32,21 +32,66 @@ const TIMERS: support::RemoteHostTimerDivisor = support::RemoteHostTimerDivisor(
 /// home leaves the address Tailscale last reached it at directly.
 const SILENT_HOME_ADDRESS: &str = "10.255.255.1";
 
+/// What the fixture's `tailscale` says of this box and of `notebook`'s machine, `notebook-node`.
+#[derive(Clone, Copy, Default)]
+struct TailnetStatusReport<'a> {
+    online: bool,
+    /// Tailscale's zero time when empty, as for each time below.
+    last_seen: &'a str,
+    last_handshake: &'a str,
+    /// Where Tailscale reaches the machine directly; none when empty.
+    current_address: &'a str,
+    /// The warnings Tailscale's status gives.
+    health: &'a [&'a str],
+}
+
+impl TailnetStatusReport<'_> {
+    fn json(self) -> String {
+        let time = |time: &str| {
+            if time.is_empty() {
+                "0001-01-01T00:00:00Z".to_owned()
+            } else {
+                time.to_owned()
+            }
+        };
+        let Self {
+            online,
+            current_address,
+            ..
+        } = self;
+        let last_seen = time(self.last_seen);
+        let last_handshake = time(self.last_handshake);
+        let health = serde_json::to_string(self.health).unwrap();
+        format!(
+            r#"{{"BackendState": "Running", "Self": {{"HostName": "test-host", "Online": true}},
+  "Health": {health},
+  "Peer": {{"nodekey:notebook": {{"HostName": "notebook-node",
+    "DNSName": "notebook-node.example-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.9"],
+    "Online": {online}, "LastSeen": "{last_seen}", "LastHandshake": "{last_handshake}",
+    "CurAddr": "{current_address}"}}}}}}"#
+        )
+    }
+}
+
 /// What the fixture's `tailscale` says of `notebook`'s machine, `notebook-node`: online or gone
 /// since `last_seen`, reached directly at `current_address` when it is not empty.
 pub(super) fn tailnet_status(online: bool, last_seen: &str, current_address: &str) -> String {
-    format!(
-        r#"{{"BackendState": "Running", "Self": {{"HostName": "test-host", "Online": true}},
-  "Peer": {{"nodekey:notebook": {{"HostName": "notebook-node",
-    "DNSName": "notebook-node.example-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.9"],
-    "Online": {online}, "LastSeen": "{last_seen}", "CurAddr": "{current_address}"}}}}}}"#
-    )
+    TailnetStatusReport {
+        online,
+        last_seen,
+        current_address,
+        ..TailnetStatusReport::default()
+    }
+    .json()
 }
 
 /// Makes the fixture's `tailscale` report `notebook`'s machine online or gone since `last_seen`,
 /// without a direct path to it.
 pub(super) fn report_tailnet_peer(fixture: &RemoteFixture, online: bool, last_seen: &str) {
-    let status = tailnet_status(online, last_seen, "");
+    report_tailnet_status(fixture, &tailnet_status(online, last_seen, ""));
+}
+
+fn report_tailnet_status(fixture: &RemoteFixture, status: &str) {
     let path = fixture.sessions.with_file_name("tailscale-status.json");
     std::fs::write(path.with_extension("next"), status).unwrap();
     std::fs::rename(path.with_extension("next"), path).unwrap();
@@ -189,6 +234,11 @@ async fn an_online_machine_whose_ssh_refuses_is_not_answering_and_one_whose_ssh_
     .unwrap();
     // Something refused at the address, which does not tell that the host's Mimux is at fault.
     wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::NotAnswering).await;
+    assert_eq!(
+        pings(&fixture),
+        Vec::<String>::new(),
+        "an address that refused needs no ping"
+    );
 
     std::fs::write(
         fixture.sessions.with_extension("offline"),
@@ -208,7 +258,7 @@ async fn an_online_machine_whose_ssh_refuses_is_not_answering_and_one_whose_ssh_
 async fn a_tab_whose_relay_times_out_on_a_machine_silent_at_home_reads_as_asleep() {
     let fixture = remote_fixture_with_tailnet(
         &["alpha"],
-        false,
+        None,
         support::RemoteHostTimerDivisor::WHOLE,
         Some(&tailnet_status(
             true,
@@ -339,6 +389,196 @@ async fn a_relay_the_host_does_not_answer_is_refused_and_lists_the_host_as_unrea
         "{host:?}"
     );
     assert_eq!(host.last_known_session_names, ["alpha-3"]);
+}
+
+/// The `tailscale ping` commands the server ran, each with its arguments.
+fn pings(fixture: &RemoteFixture) -> Vec<String> {
+    std::fs::read_to_string(fixture.sessions.with_file_name("tailscale-pings"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Makes the fixture's `tailscale ping` get a reply, or none.
+fn answer_pings(fixture: &RemoteFixture, answers: bool) {
+    let answer = if answers { "pong" } else { "silent" };
+    std::fs::write(fixture.sessions.with_file_name("tailscale-ping"), answer).unwrap();
+}
+
+/// Shortens the server's waits less than [`TIMERS`], so a check that `ssh` stays skipped on the
+/// pings' word ends well before the skip's 12 s cap.
+const SKIPPING_TIMERS: support::RemoteHostTimerDivisor = support::RemoteHostTimerDivisor(10);
+
+#[tokio::test]
+async fn a_machine_tailscale_lists_online_that_answers_no_ping_is_asleep_since_its_last_handshake()
+{
+    // The server starts while the machine is away, so it never reached the host. The machine's
+    // `LastSeen` is left from an earlier time it went offline.
+    let last_handshake = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1);
+    let last_seen = last_handshake - jiff::SignedDuration::from_hours(5);
+    let status = TailnetStatusReport {
+        online: true,
+        last_seen: &last_seen.to_string(),
+        last_handshake: &last_handshake.to_string(),
+        ..TailnetStatusReport::default()
+    };
+    let fixture = remote_fixture_with_tailnet(
+        &["alpha"],
+        Some("ssh: connect to host notebook-node port 22: Connection timed out\n"),
+        SKIPPING_TIMERS,
+        Some(&status.json()),
+    )
+    .await;
+    answer_pings(&fixture, false);
+
+    let asleep = wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::AsleepOrOff).await;
+    let connection = asleep.connection.unwrap();
+    assert_eq!(connection.last_seen_unix_millis, None);
+    assert_eq!(
+        connection.unavailable_since_unix_millis,
+        Some(last_handshake.as_millisecond()),
+        "the outage dates from this box's last handshake with the machine"
+    );
+    assert!(
+        pings(&fixture).len() >= 2,
+        "one ping without a reply named the machine asleep: {:?}",
+        pings(&fixture)
+    );
+    assert_eq!(
+        pings(&fixture).first().map(String::as_str),
+        Some("ping --c 1 --until-direct=false --timeout 3000ms 100.64.0.9")
+    );
+
+    // While the machine answers no ping, session lists bring no ssh attempts, and the pings that
+    // check whether it answers again keep their spacing.
+    let scans = scan_count(&fixture);
+    let pinged = pings(&fixture).len();
+    let quiet_for = SKIPPING_TIMERS.divide(Duration::from_secs(60));
+    let quiet_until = Instant::now() + quiet_for;
+    while Instant::now() < quiet_until {
+        remote_host(&fixture).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        scan_count(&fixture),
+        scans,
+        "the server tried a machine that answers no ping"
+    );
+    let ping_spacing = SKIPPING_TIMERS.divide(Duration::from_secs(30));
+    let pinged_since = pings(&fixture).len() - pinged;
+    let pings_max = usize::try_from(quiet_for.as_millis() / ping_spacing.as_millis()).unwrap() + 1;
+    assert!(
+        pinged_since <= pings_max,
+        "the server pinged {pinged_since} times in {quiet_for:?}"
+    );
+    let refused = rejection(&fixture, "alpha").await;
+    assert_eq!(
+        refused.cause(),
+        mimux_models::RemoteHostUnavailableCause::AsleepOrOff
+    );
+
+    // A machine that answers the ping again is tried at once, and its silent ssh reads as the
+    // network's fault.
+    answer_pings(&fixture, true);
+    let unreachable =
+        wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::NetworkUnreachable).await;
+    assert!(scan_count(&fixture) > scans);
+    assert_eq!(
+        unreachable
+            .connection
+            .unwrap()
+            .unavailable_since_unix_millis,
+        None,
+        "a machine that answers is not dated as gone"
+    );
+}
+
+#[tokio::test]
+async fn a_ping_unanswered_while_tailscale_warns_of_this_boxs_own_link_names_no_cause() {
+    let network_down = TailnetStatusReport {
+        online: true,
+        health: &[
+            "Tailscale cannot connect because the network is down. Check your Internet connection.",
+        ],
+        ..TailnetStatusReport::default()
+    };
+    let fixture = remote_fixture_with_tailnet(
+        &["alpha"],
+        Some("ssh: connect to host notebook-node port 22: Connection timed out\n"),
+        TIMERS,
+        Some(&network_down.json()),
+    )
+    .await;
+    answer_pings(&fixture, false);
+
+    // Each ping gets no reply, but each status read after it warns that this box's network is
+    // down, so the host keeps the wording from before pings and its ssh is still tried.
+    wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::NetworkUnreachable).await;
+    let scans = scan_count(&fixture);
+    let pinged_enough = tokio::time::timeout(Duration::from_secs(15), async {
+        while pings(&fixture).len() < 3 {
+            let host = remote_host(&fixture).await;
+            assert_eq!(
+                host.unavailability.unwrap().cause(),
+                pb::RemoteHostUnavailableCause::NetworkUnreachable
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(pinged_enough.is_ok(), "pinged {:?}", pings(&fixture));
+    assert!(
+        scan_count(&fixture) > scans,
+        "pings without a reply held off ssh"
+    );
+
+    // Once Tailscale no longer warns, pings without a reply name the machine asleep.
+    report_tailnet_status(
+        &fixture,
+        &TailnetStatusReport {
+            online: true,
+            ..TailnetStatusReport::default()
+        }
+        .json(),
+    );
+    wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::AsleepOrOff).await;
+}
+
+#[tokio::test]
+async fn a_refusal_after_pings_without_a_reply_outdates_them() {
+    let fixture = remote_fixture_with_tailnet(
+        &["alpha"],
+        Some("ssh: connect to host notebook-node port 22: Connection timed out\n"),
+        TIMERS,
+        Some(&tailnet_status(true, "", "")),
+    )
+    .await;
+    answer_pings(&fixture, false);
+    wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::AsleepOrOff).await;
+
+    // The machine woke before its `sshd` started; the user's retry reaches it.
+    std::fs::write(
+        fixture.sessions.with_extension("offline"),
+        "ssh: connect to host notebook-node port 22: Connection refused\n",
+    )
+    .unwrap();
+    TerminalSessionServiceClient::new(fixture.channel.clone())
+        .refresh_remote_hosts(pb::RefreshRemoteHostsRequest {})
+        .await
+        .unwrap();
+    wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::NotAnswering).await;
+
+    // Several ping spacings pass, in which the pings from before the refusal would hold the
+    // machine as gone again.
+    let watched_until = Instant::now() + TIMERS.divide(Duration::from_secs(30)) * 4;
+    while Instant::now() < watched_until {
+        assert_eq!(
+            remote_host(&fixture).await.unavailability.unwrap().cause(),
+            pb::RemoteHostUnavailableCause::NotAnswering
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// Attaches the host's `session` and returns the host the server's rejection names.
