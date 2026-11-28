@@ -449,6 +449,15 @@ e2e-app-update:
     PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS=1 MIMUX_BROWSER=chromium MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin app_update_check
 
+# Check in headless Chromium that the installed app waits for a slow server once the browser evicted the copy its service worker keeps, and starts its previous copy offline after an update whose build files never arrived.
+[group('quality')]
+e2e-app-launch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just build
+    PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS=1 MIMUX_BROWSER=chromium MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin app_launch_check
+
 # Collect Nextest and doctest coverage, then remove the isolated coverage target.
 [group('quality')]
 coverage *args: _check-setup
