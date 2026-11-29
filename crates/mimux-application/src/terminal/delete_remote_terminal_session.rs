@@ -60,6 +60,9 @@ pub async fn execute(
             RemoteHostCommandError::Failed(error) => {
                 DeleteRemoteTerminalSessionError::Remote(error)
             }
+            refused @ RemoteHostCommandError::CheckoutMissing(_) => {
+                DeleteRemoteTerminalSessionError::Remote(anyhow::Error::new(refused))
+            }
         })?;
     let closed =
         sqlx::query("DELETE FROM project_terminal_tab WHERE host = ?1 AND session_name = ?2")

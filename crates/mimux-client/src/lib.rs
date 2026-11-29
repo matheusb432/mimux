@@ -161,6 +161,7 @@ impl RpcError {
                 | ErrorReason::ProfileProjectNotFound
                 | ErrorReason::TerminalActionNotFound
                 | ErrorReason::ResourceMonitorNotFound
+                | ErrorReason::ProjectCheckoutMissing
                 | ErrorReason::NotFound,
             ) => RpcErrorKind::NotFound,
             Some(

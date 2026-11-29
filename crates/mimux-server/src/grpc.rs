@@ -438,6 +438,8 @@ pub(super) fn host_unavailable_status_with(
     Status::with_details(Code::Unavailable, message, detail.encode_to_vec().into())
 }
 
+/// Logs `error` in its alternate form, which for an `anyhow::Error` or an [`ErrorChain`] names
+/// every cause beneath it, and answers with `message` and `detail`.
 pub(super) fn logged_status(
     context: &str,
     error: &impl Display,
@@ -445,8 +447,47 @@ pub(super) fn logged_status(
     message: &'static str,
     detail: ErrorDetail,
 ) -> Status {
-    tracing::warn!(context, %error, "gRPC request failed");
+    tracing::warn!(context, error = %format_args!("{error:#}"), "gRPC request failed");
     status(code, message, detail)
+}
+
+/// Bounds the causes an [`ErrorChain`] follows, which no error nests this deep.
+const ERROR_CHAIN_CAUSES_MAX: usize = 16;
+
+/// Shows an error with every cause beneath it, such as a multiplexer's refusal under a failed
+/// creation, as `anyhow` shows its chain.
+pub(super) struct ErrorChain<'error>(pub &'error (dyn std::error::Error + 'static));
+
+impl Display for ErrorChain<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut causes = std::iter::successors(Some(self.0), |error| error.source())
+            .take(ERROR_CHAIN_CAUSES_MAX);
+        if let Some(error) = causes.next() {
+            write!(formatter, "{error}")?;
+        }
+        causes.try_for_each(|cause| write!(formatter, ": {cause}"))
+    }
+}
+
+/// Refuses creating a project's session on `machine`, which has no checkout of the project at
+/// its catalog `directory`.
+pub(super) fn project_checkout_missing_status(
+    project_id: mimux_models::ProjectId,
+    directory: &mimux_models::ProjectPath,
+    machine: &mimux_models::RemoteHost,
+) -> Status {
+    let message = format!("project {project_id} has no checkout at {directory} on {machine}");
+    let detail = ErrorDetail {
+        project_id: Some(project_id.into_inner()),
+        path: Some(directory.to_string()),
+        host: Some(machine.to_string()),
+        ..error_detail(ErrorReason::ProjectCheckoutMissing)
+    };
+    Status::with_details(
+        Code::FailedPrecondition,
+        message,
+        detail.encode_to_vec().into(),
+    )
 }
 
 pub(super) async fn acquire_database_connection(

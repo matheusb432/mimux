@@ -1580,14 +1580,23 @@ pub fn host_wake_refusal_message(
     }
 }
 
-/// Presents a failed project terminal session creation in `locale`: saying why the host does not
-/// answer, with its times as `device_time` shows them, or asking to try again.
+/// Presents a failed creation of `project`'s terminal session in `locale`: saying why the host
+/// does not answer, with its times as `device_time` shows them, or which box has no checkout of
+/// the project, or asking to try again.
 #[must_use]
 pub fn create_project_terminal_session_error_message(
     locale: Locale,
+    project: &str,
     error: Option<&ErrorDetail>,
     device_time: impl Fn(RemoteHostTime) -> DeviceTime,
 ) -> String {
+    if let Some(host) = error
+        .filter(|error| error_reason(error) == ErrorReason::ProjectCheckoutMissing)
+        .and_then(|error| error.host.clone())
+        .and_then(|host| mimux_models::RemoteHost::try_new(host).ok())
+    {
+        return project_checkout_missing_message(locale, project, host.as_ref());
+    }
     match error
         .filter(|error| error_reason(error) == ErrorReason::HostUnavailable)
         .and_then(|error| error.host_unavailable.clone())
@@ -1603,6 +1612,18 @@ pub fn create_project_terminal_session_error_message(
         }
         None => td_string!(locale, terminal_errors.create_session_failed).to_owned(),
     }
+}
+
+/// Says in `locale` that `host` has no checkout of `project`, so a session of it was not created
+/// there, such as "gus has no checkout of acme, so the session wasn't created.".
+#[must_use]
+pub fn project_checkout_missing_message(locale: Locale, project: &str, host: &str) -> String {
+    td_string!(
+        locale,
+        terminal_errors.create_session_checkout_missing,
+        project = project,
+        host = host
+    )
 }
 
 /// Presents a terminal stream rejection in `locale`, with the times it names as `device_time`
@@ -1936,11 +1957,10 @@ mod tests {
         create_project_error_message, create_project_terminal_session_error_message,
         create_terminal_action_error_message, delete_profile_error_message,
         delete_profile_project_error_message, delete_project_error_message,
-        delete_terminal_session_error_message,
-        get_command_palette_menu_graph_error_message, host_announced_state,
-        host_away_drawer_row_label, host_away_shelf_mark_label, host_away_since, host_away_title,
-        host_kept_awake_states, host_last_answered_brief, host_sleep_duration,
-        host_unavailable_brief, host_unavailable_state, host_woke_message,
+        delete_terminal_session_error_message, get_command_palette_menu_graph_error_message,
+        host_announced_state, host_away_drawer_row_label, host_away_shelf_mark_label,
+        host_away_since, host_away_title, host_kept_awake_states, host_last_answered_brief,
+        host_sleep_duration, host_unavailable_brief, host_unavailable_state, host_woke_message,
         list_files_error_message, list_profiles_error_message, list_projects_error_message,
         move_profile_project_error_message, pause_project_error_message,
         profile_picker_project_count, read_file_error_message, rename_profile_error_message,
@@ -2853,7 +2873,7 @@ mod tests {
             ..detail(ErrorReason::HostUnavailable)
         };
         let message = |locale, detail: Option<&ErrorDetail>| {
-            create_project_terminal_session_error_message(locale, detail, device_time)
+            create_project_terminal_session_error_message(locale, "notes", detail, device_time)
         };
         assert_eq!(
             message(Locale::en, Some(&refused(None))),
@@ -2893,6 +2913,37 @@ mod tests {
         assert_eq!(
             message(Locale::pt_BR, None),
             "Não foi possível criar a sessão do terminal. Tente novamente."
+        );
+    }
+
+    #[test]
+    fn a_creation_refused_on_a_box_without_the_projects_checkout_names_the_box() {
+        let refused = |host: &str| ErrorDetail {
+            host: Some(host.to_owned()),
+            project_id: Some("NTS".to_owned()),
+            path: Some("/srv/notes".to_owned()),
+            ..detail(ErrorReason::ProjectCheckoutMissing)
+        };
+        let message = |locale, detail: &ErrorDetail| {
+            create_project_terminal_session_error_message(
+                locale,
+                "notes",
+                Some(detail),
+                device_time,
+            )
+        };
+        assert_eq!(
+            message(Locale::en, &refused("gus")),
+            "gus has no checkout of notes, so the session wasn't created."
+        );
+        assert_eq!(
+            message(Locale::pt_BR, &refused("gus")),
+            "gus não tem uma cópia local de notes, então a sessão não foi criada."
+        );
+        assert_eq!(
+            message(Locale::en, &refused("-oProxyCommand=x")),
+            "The terminal session could not be created. Try again.",
+            "a box whose name does not decode is not named"
         );
     }
 

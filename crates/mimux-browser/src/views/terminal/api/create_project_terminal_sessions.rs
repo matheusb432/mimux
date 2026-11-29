@@ -1,7 +1,7 @@
 use mimux_client::{MimuxClient, host_request};
 use mimux_i18n::{Locale, create_project_terminal_session_error_message};
-use mimux_models::{ProjectId, RemoteHost, SessionName};
-use mimux_wire::pb::CreateProjectTerminalSessionsRequest;
+use mimux_models::{ProjectId, ProjectName, RemoteHost, SessionName};
+use mimux_wire::pb::{CreateProjectTerminalSessionsRequest, ErrorReason};
 
 use crate::shared::{device_time::device_time, grpc::RequestError};
 
@@ -24,15 +24,28 @@ pub(in crate::views::terminal) async fn create_project_terminal_sessions(
     Ok(())
 }
 
-/// Says in `locale` why creating the sessions failed: why the host does not answer, or to try
-/// again.
+/// Says in `locale` why creating `project`'s sessions failed: why the host does not answer,
+/// which box has no checkout of the project, or to try again.
 pub(in crate::views::terminal) fn creation_failure_message(
     locale: Locale,
+    project: &ProjectName,
     error: &RequestError,
 ) -> String {
-    let detail = match error {
-        RequestError::Api { detail } => Some(detail.as_ref()),
-        _ => None,
-    };
-    create_project_terminal_session_error_message(locale, detail, device_time(locale))
+    create_project_terminal_session_error_message(
+        locale,
+        project.as_ref(),
+        error.api_detail(),
+        device_time(locale),
+    )
+}
+
+/// The box that refused to create a project's sessions for having no checkout of the project.
+pub(in crate::views::terminal) fn checkout_missing_host(
+    error: &RequestError,
+) -> Option<RemoteHost> {
+    error
+        .api_detail()
+        .filter(|detail| detail.reason == i32::from(ErrorReason::ProjectCheckoutMissing))
+        .and_then(|detail| detail.host.clone())
+        .and_then(|host| RemoteHost::try_new(host).ok())
 }

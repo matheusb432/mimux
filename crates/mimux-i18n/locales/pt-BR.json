@@ -592,6 +592,7 @@
     "open_failed": "Não foi possível abrir o terminal.",
     "create_session_failed": "Não foi possível criar a sessão do terminal. Tente novamente.",
     "create_session_host_unavailable": "{{ state }}, então a sessão não foi criada.",
+    "create_session_checkout_missing": "{{ host }} não tem uma cópia local de {{ project }}, então a sessão não foi criada.",
     "host_last_reached": "Último contato às {{ time }}.",
     "host_last_reached_earlier": "Último contato em {{ date }} às {{ time }}."
   },

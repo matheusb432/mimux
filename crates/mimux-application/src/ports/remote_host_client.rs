@@ -86,6 +86,10 @@ pub struct RemoteHostUnreachable {
 pub enum RemoteHostCommandError {
     #[error(transparent)]
     Unreachable(RemoteHostUnreachable),
+    /// The host has no checkout of the project, or no active project with its ID, which its Mimux
+    /// answers alike.
+    #[error("{0}")]
+    CheckoutMissing(String),
     #[error(transparent)]
     Failed(anyhow::Error),
 }

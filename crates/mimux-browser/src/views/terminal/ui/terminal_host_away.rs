@@ -247,6 +247,9 @@ fn HostAwayAlternativeAction(session: Signal<Option<HostSession>>) -> impl IntoV
     let client = expect_context::<MimuxClient>();
     let toasts = expect_context::<ToastContext>();
     let starting = RwSignal::new(false);
+    // The starts a box refused for having no checkout of the project, which the panel stops
+    // offering.
+    let refused_starts = RwSignal::new(Vec::<HostSession>::new());
     let alternative = Memo::new(move |_| {
         let projects = active_projects(projects.get().and_then(Result::ok).unwrap_or_default());
         let session = session.get()?;
@@ -258,6 +261,11 @@ fn HostAwayAlternativeAction(session: Signal<Option<HostSession>>) -> impl IntoV
             &available.away_hosts(),
             &gateway.machine(),
         );
+        if let HostAwayAlternative::Start(start) = &alternative
+            && refused_starts.with(|refused| refused.contains(start))
+        {
+            return None;
+        }
         Some((project.clone(), alternative))
     });
     let label = move || {
@@ -314,8 +322,13 @@ fn HostAwayAlternativeAction(session: Signal<Option<HostSession>>) -> impl IntoV
                 Err(error) => {
                     available.refetch();
                     toasts.error(create_project_terminal_sessions::creation_failure_message(
-                        locale, &error,
+                        locale,
+                        project.display_name(),
+                        &error,
                     ));
+                    if create_project_terminal_sessions::checkout_missing_host(&error).is_some() {
+                        refused_starts.try_update(|refused| refused.push(session));
+                    }
                     log_error("starting a project session off an away host failed", error);
                 }
             }

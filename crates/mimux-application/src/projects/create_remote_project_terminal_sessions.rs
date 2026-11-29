@@ -37,7 +37,8 @@ impl From<RemoteHostAdmissionError> for CreateProjectTerminalSessionsError {
 /// not reach fails its creation as [`TerminalClientError::HostUnreachable`].
 ///
 /// The selection is checked against this machine's catalog, so the host needs a project with the
-/// same ID and session grammar.
+/// same ID and session grammar; a host without the project's checkout refuses as
+/// [`CreateProjectTerminalSessionsError::CheckoutMissing`].
 #[cqrsy::command]
 pub async fn execute(
     command: CreateRemoteProjectTerminalSessions,
@@ -47,14 +48,15 @@ pub async fn execute(
 ) -> Result<(), CreateProjectTerminalSessionsError> {
     remote_host_admission::admit(&command.host, remote_hosts)?;
     let projects = db.projects().list(db).await?;
-    if !projects
+    let Some(directory) = projects
         .iter()
-        .any(|project| project.id() == &command.project_id && project.is_active())
-    {
+        .find(|project| project.id() == &command.project_id && project.is_active())
+        .map(|project| project.path().clone())
+    else {
         return Err(CreateProjectTerminalSessionsError::ProjectNotFound {
             project_id: command.project_id,
         });
-    }
+    };
     let active_projects = projects
         .iter()
         .filter(|project| project.is_active())
@@ -66,16 +68,26 @@ pub async fn execute(
     )?;
     let mut created_session_names = Vec::with_capacity(session_names.len());
     for session_name in session_names {
-        if let Err(error) = client
+        match client
             .create_project_session(&command.host, &command.project_id, &session_name)
             .await
         {
-            return Err(CreateProjectTerminalSessionsError::Creation {
-                project_id: command.project_id,
-                session_name,
-                created_session_names,
-                source: ProjectTerminalSessionCreationError::Terminal(creation_failure(error)),
-            });
+            Ok(()) => {}
+            Err(RemoteHostCommandError::CheckoutMissing(_)) if created_session_names.is_empty() => {
+                return Err(CreateProjectTerminalSessionsError::CheckoutMissing {
+                    project_id: command.project_id,
+                    directory,
+                    host: Some(command.host),
+                });
+            }
+            Err(error) => {
+                return Err(CreateProjectTerminalSessionsError::Creation {
+                    project_id: command.project_id,
+                    session_name,
+                    created_session_names,
+                    source: ProjectTerminalSessionCreationError::Terminal(creation_failure(error)),
+                });
+            }
         }
         created_session_names.push(session_name);
     }
@@ -89,5 +101,8 @@ fn creation_failure(error: RemoteHostCommandError) -> TerminalClientError {
             error: anyhow::Error::new(unreachable),
         },
         RemoteHostCommandError::Failed(error) => TerminalClientError::Creation(error),
+        refused @ RemoteHostCommandError::CheckoutMissing(_) => {
+            TerminalClientError::Creation(anyhow::Error::new(refused))
+        }
     }
 }

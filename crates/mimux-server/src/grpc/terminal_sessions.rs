@@ -35,8 +35,9 @@ use tonic::{Code, Request, Response, Status};
 
 use crate::{
     grpc::{
-        error_detail, files::file_operation_status, host_forward, host_unavailable_status,
-        invalid_argument, logged_status, status, unavailable_hosts,
+        ErrorChain, error_detail, files::file_operation_status, host_forward,
+        host_unavailable_status, invalid_argument, logged_status, project_checkout_missing_status,
+        status, unavailable_hosts,
     },
     state::{AppState, CommittedChange},
 };
@@ -192,11 +193,12 @@ impl TerminalSessionService for TerminalSessionApi {
             &self.state.db,
             &self.state.active_terminal_shell_lifecycle,
             self.state.terminal.clone(),
+            &self.state.file_system,
             self.state.remote_hosts.configured(),
             &self.state.remote_hosts.client,
         )
         .await
-        .map_err(ensure_terminal_session_status)?;
+        .map_err(|error| ensure_terminal_session_status(error, &self.state.local_machine))?;
         if let Some(observation) = observation {
             self.state.remote_hosts.record_observation(observation);
         }
@@ -477,8 +479,20 @@ impl TerminalSessionService for TerminalSessionApi {
     }
 }
 
-fn ensure_terminal_session_status(error: EnsureTerminalSessionError) -> Status {
+fn ensure_terminal_session_status(
+    error: EnsureTerminalSessionError,
+    local_machine: &mimux_models::MachineName,
+) -> Status {
     match error {
+        EnsureTerminalSessionError::CheckoutMissing {
+            project_id,
+            directory,
+            host,
+        } => project_checkout_missing_status(
+            project_id,
+            &directory,
+            host.as_ref().unwrap_or(local_machine.as_remote_host()),
+        ),
         EnsureTerminalSessionError::SessionNotManaged(_) => {
             Status::not_found("no active project owns the session")
         }
@@ -495,7 +509,7 @@ fn ensure_terminal_session_status(error: EnsureTerminalSessionError) -> Status {
         ),
         error => logged_status(
             "ensuring terminal session failed",
-            &error,
+            &ErrorChain(&error),
             Code::Unavailable,
             "terminal session could not be started",
             error_detail(ErrorReason::TerminalUnavailable),

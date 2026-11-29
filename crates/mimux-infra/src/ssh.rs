@@ -98,7 +98,8 @@ impl Ssh {
     }
 
     /// Creates a project's session through the host's own Mimux, which knows where the project
-    /// lives there and how its sessions start, without prompting for credentials.
+    /// lives there and how its sessions start, without prompting for credentials. The host's Mimux
+    /// answers as not found for a project it has no checkout of, or no active project with the ID.
     pub async fn create_project_session(
         &self,
         host: &RemoteHost,
@@ -116,6 +117,12 @@ impl Ssh {
             return Ok(());
         }
         let stderr = shown_stderr(&output.stderr);
+        if output.status.code() == Some(MIMUX_NOT_FOUND_EXIT_CODE) {
+            return Err(RemoteHostCommandError::CheckoutMissing(format!(
+                "{host} cannot start {project}'s sessions: {}",
+                stderr.trim_prefix(MIMUX_ERROR_PREFIX)
+            )));
+        }
         Err(
             match host_unreachable(host, output.status.code(), &stderr) {
                 Some(unreachable) => RemoteHostCommandError::Unreachable(unreachable),
@@ -781,6 +788,29 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "creating alpha on notebook failed: error: Mimux server is not running on port 7681"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_without_the_projects_checkout_refuses_its_session_as_missing() {
+        let (_directory, ssh) = fake_ssh(
+            "echo 'mimux: project ALP has no checkout at /srv/alpha on notebook' >&2; exit 6",
+        );
+        let error = ssh
+            .create_project_session(
+                &host(),
+                &ProjectId::try_new("ALP".to_owned()).unwrap(),
+                &SessionName::try_new("alpha".to_owned()).unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, RemoteHostCommandError::CheckoutMissing(_)),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "notebook cannot start ALP's sessions: project ALP has no checkout at /srv/alpha on notebook"
         );
     }
 

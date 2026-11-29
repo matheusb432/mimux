@@ -470,6 +470,12 @@ impl WindowShell {
     }
 }
 
+/// Says that `host` has no checkout of `project`, so a session of it was not created there.
+#[must_use]
+pub fn project_checkout_missing_message(project: &ProjectId, host: &str) -> String {
+    format!("{host} has no checkout of {project}, so the session wasn't created")
+}
+
 #[cfg(test)]
 mod tests {
     use std::{sync::Arc, time::Instant};

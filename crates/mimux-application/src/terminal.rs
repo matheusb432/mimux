@@ -117,13 +117,40 @@ pub(crate) fn existing_session_directory(
     file_system: &impl FileSystemProbe,
     directory: ProjectPath,
 ) -> Result<ProjectPath, NewSessionDirectoryError> {
+    present_directory(file_system, directory).map_err(|error| match error {
+        DirectoryPresenceError::Missing(directory) => NewSessionDirectoryError::NotFound(directory),
+        DirectoryPresenceError::Unreadable { directory, source } => {
+            NewSessionDirectoryError::Unreadable { directory, source }
+        }
+    })
+}
+
+/// Why a directory a session would start in cannot hold it.
+#[derive(Debug, Error)]
+pub(crate) enum DirectoryPresenceError {
+    /// Nothing, or something other than a directory, is at the path.
+    #[error("the directory {0} does not exist")]
+    Missing(ProjectPath),
+    #[error("reading the directory {directory}")]
+    Unreadable {
+        directory: ProjectPath,
+        #[source]
+        source: FileSystemError,
+    },
+}
+
+/// Requires `directory` to exist as a directory on this machine.
+pub(crate) fn present_directory(
+    file_system: &impl FileSystemProbe,
+    directory: ProjectPath,
+) -> Result<ProjectPath, DirectoryPresenceError> {
     match file_system.metadata(directory.as_path()) {
         Ok(metadata) if metadata.is_dir => Ok(directory),
-        Ok(_) => Err(NewSessionDirectoryError::NotFound(directory)),
+        Ok(_) => Err(DirectoryPresenceError::Missing(directory)),
         Err(error) if error.kind == FileSystemErrorKind::NotFound => {
-            Err(NewSessionDirectoryError::NotFound(directory))
+            Err(DirectoryPresenceError::Missing(directory))
         }
-        Err(source) => Err(NewSessionDirectoryError::Unreadable { directory, source }),
+        Err(source) => Err(DirectoryPresenceError::Unreadable { directory, source }),
     }
 }
 

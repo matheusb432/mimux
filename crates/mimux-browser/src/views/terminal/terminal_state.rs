@@ -2,10 +2,12 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use leptos::prelude::*;
 use leptos_i18n::td_string;
-use mimux_i18n::{DeviceTime, Locale, terminal_rejection_message};
+use mimux_i18n::{
+    DeviceTime, Locale, project_checkout_missing_message, terminal_rejection_message,
+};
 use mimux_models::{
-    HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RecentFiles,
-    RemoteHostTime, RemoteHostUnavailable,
+    HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, ProjectName,
+    RecentFiles, RemoteHost, RemoteHostTime, RemoteHostUnavailable,
     terminal::{AttachedTerminal, SessionCompanion},
 };
 use mimux_transport::{
@@ -66,7 +68,19 @@ pub(in crate::views::terminal) enum TerminalFailure {
     Rejected(TerminalRejection),
     /// The server did not create the tab's missing project session, for a reason other than its
     /// host not answering, which reads as the host's refusal.
-    CreationFailed,
+    CreationFailed(TerminalCreationFailure),
+}
+
+/// Why the server did not create a tab's missing project session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::views::terminal) enum TerminalCreationFailure {
+    /// `host`, the box that would run the session, has no checkout of `project`.
+    CheckoutMissing {
+        project: ProjectName,
+        host: RemoteHost,
+    },
+    /// A reason the app does not word.
+    Unexplained,
 }
 
 /// How loudly a failure shows: a host that does not answer is a fault the user may fix or wait
@@ -93,7 +107,7 @@ impl TerminalFailure {
         match self {
             Self::Rejected(TerminalRejection::HostUnavailable(_)) => TerminalFailureTone::Warning,
             Self::RetryExhausted
-            | Self::CreationFailed
+            | Self::CreationFailed(_)
             | Self::Rejected(
                 TerminalRejection::SessionNotFound { .. }
                 | TerminalRejection::SessionInspectionFailed
@@ -180,7 +194,11 @@ pub(in crate::views::terminal) fn terminal_failure_message(
             attempts_max = RECONNECT_ATTEMPTS_MAX
         ),
         TerminalFailure::Rejected(error) => terminal_rejection_message(locale, error, device_time),
-        TerminalFailure::CreationFailed => {
+        TerminalFailure::CreationFailed(TerminalCreationFailure::CheckoutMissing {
+            project,
+            host,
+        }) => project_checkout_missing_message(locale, project.as_ref(), host.as_ref()),
+        TerminalFailure::CreationFailed(TerminalCreationFailure::Unexplained) => {
             td_string!(locale, terminal_errors.create_session_failed).to_owned()
         }
     }
@@ -197,6 +215,14 @@ pub(in crate::views::terminal) fn held_input_notice_message(
         HeldInputNotice::Dropped => td_string!(locale, terminal_status.input_dropped),
     }
     .to_owned()
+}
+
+/// How a creation of a tab's missing project session settled.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::views::terminal) enum TerminalCreationOutcome {
+    /// The session was created or already runs, so the tab attaches.
+    Attach,
+    Failed(TerminalFailure),
 }
 
 /// Whether the app may create a tab's project session that its stream finds missing, which it
@@ -564,7 +590,7 @@ impl TerminalSessions {
         &mut self,
         name: &HostSession,
         generation: SessionGeneration,
-        outcome: Result<(), TerminalFailure>,
+        outcome: TerminalCreationOutcome,
     ) -> bool {
         let Some(session) = self.find_matching_mut(name, generation) else {
             return false;
@@ -573,11 +599,11 @@ impl TerminalSessions {
             return false;
         }
         match outcome {
-            Ok(()) if session.is_interactive() => {
+            TerminalCreationOutcome::Attach if session.is_interactive() => {
                 session.creation = TerminalSessionCreation::Allowed;
             }
-            Ok(()) => session.creation = TerminalSessionCreation::Spent,
-            Err(failure) => {
+            TerminalCreationOutcome::Attach => session.creation = TerminalSessionCreation::Spent,
+            TerminalCreationOutcome::Failed(failure) => {
                 session.creation = TerminalSessionCreation::Allowed;
                 if !session.is_interactive() {
                     session.connection = ConnState::Failed;
@@ -1014,7 +1040,7 @@ mod tests {
             TerminalFailure::RetryExhausted,
             TerminalFailure::Rejected(TerminalRejection::OpenFailed),
             TerminalFailure::Rejected(TerminalRejection::SessionInspectionFailed),
-            TerminalFailure::CreationFailed,
+            TerminalFailure::CreationFailed(TerminalCreationFailure::Unexplained),
         ] {
             assert_eq!(failure.tone(), TerminalFailureTone::Danger, "{failure:?}");
         }
@@ -1403,7 +1429,7 @@ mod tests {
             !sessions.begin_creation(&work, generation),
             "one creation at a time"
         );
-        assert!(sessions.finish_creation(&work, generation, Ok(())));
+        assert!(sessions.finish_creation(&work, generation, TerminalCreationOutcome::Attach));
 
         sessions.set_failure(&work, generation, missing(&work));
         assert!(
@@ -1417,7 +1443,7 @@ mod tests {
         );
 
         assert!(sessions.begin_creation(&work, generation));
-        assert!(sessions.finish_creation(&work, generation, Ok(())));
+        assert!(sessions.finish_creation(&work, generation, TerminalCreationOutcome::Attach));
         sessions.set_connection(&work, generation, ConnState::Connected);
         sessions.set_failure(&work, generation, missing(&work));
         assert!(
@@ -1439,13 +1465,26 @@ mod tests {
             !sessions.finish_creation(
                 &work,
                 SessionGeneration(generation.0 + 1),
-                Err(TerminalFailure::CreationFailed)
+                TerminalCreationOutcome::Failed(TerminalFailure::CreationFailed(
+                    TerminalCreationFailure::Unexplained
+                ))
             ),
             "a creation settles only the tab that started it"
         );
-        assert!(sessions.finish_creation(&work, generation, Err(TerminalFailure::CreationFailed)));
+        assert!(sessions.finish_creation(
+            &work,
+            generation,
+            TerminalCreationOutcome::Failed(TerminalFailure::CreationFailed(
+                TerminalCreationFailure::Unexplained
+            ))
+        ));
         let session = sessions.find(&work).unwrap();
-        assert_eq!(session.failure(), Some(&TerminalFailure::CreationFailed));
+        assert_eq!(
+            session.failure(),
+            Some(&TerminalFailure::CreationFailed(
+                TerminalCreationFailure::Unexplained
+            ))
+        );
         assert_eq!(session.status(), TerminalStatus::Failed);
         assert!(!session.awaits_creation(), "the failure waits for Retry");
 

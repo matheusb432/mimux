@@ -28,7 +28,9 @@ use crate::{
         ScratchFolder,
         palette::{ProfileProjects, ProfileProjectsUpdate},
         profile_selector::ProfileSummaries,
-        status_card::{HostRefusedWork, host_refusal_message, refused_host},
+        status_card::{
+            HostRefusedWork, host_refusal_message, project_checkout_missing_message, refused_host,
+        },
     },
 };
 
@@ -148,7 +150,8 @@ impl DesktopClient for RpcDesktopClient {
                 session_name: session.name().to_string(),
                 host: session.host().map(ToString::to_string),
             }))
-            .await?;
+            .await
+            .map_err(session_start_failure)?;
         Ok(())
     }
 
@@ -785,11 +788,58 @@ fn conflict_or_rpc_error(
     }
 }
 
+/// Why the server did not start a session, in the window's words for a box without the
+/// project's checkout.
+fn session_start_failure(status: tonic::Status) -> anyhow::Error {
+    let error = RpcError::from_status(&status);
+    let refused = error
+        .detail()
+        .filter(|_| error.reason() == Some(pb::ErrorReason::ProjectCheckoutMissing))
+        .and_then(|detail| {
+            let project = ProjectId::try_new(detail.project_id.clone()?).ok()?;
+            let host = RemoteHost::try_new(detail.host.clone()?).ok()?;
+            Some((project, host))
+        });
+    match refused {
+        Some((project, host)) => {
+            anyhow::anyhow!(project_checkout_missing_message(&project, host.as_ref()))
+        }
+        None => status.into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use prost::Message as _;
 
     use super::*;
+
+    #[test]
+    fn a_box_without_the_projects_checkout_says_so_when_a_session_would_start() {
+        let refused = tonic::Status::with_details(
+            tonic::Code::FailedPrecondition,
+            "project ACME has no checkout at /work/acme on gus",
+            pb::ErrorDetail {
+                reason: pb::ErrorReason::ProjectCheckoutMissing.into(),
+                project_id: Some("ACME".to_owned()),
+                path: Some("/work/acme".to_owned()),
+                host: Some("gus".to_owned()),
+                ..pb::ErrorDetail::default()
+            }
+            .encode_to_vec()
+            .into(),
+        );
+        assert_eq!(
+            session_start_failure(refused).to_string(),
+            "gus has no checkout of ACME, so the session wasn't created"
+        );
+        let unavailable = tonic::Status::unavailable("terminal session could not be started");
+        assert!(
+            session_start_failure(unavailable)
+                .to_string()
+                .contains("terminal session could not be started")
+        );
+    }
 
     fn refusal(code: tonic::Code, reason: Option<pb::ErrorReason>) -> RpcError {
         let status = match reason {

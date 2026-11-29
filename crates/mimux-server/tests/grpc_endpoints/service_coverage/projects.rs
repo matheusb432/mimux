@@ -1,5 +1,5 @@
 //! Covers the project service: creation, reads, updates, appearance, terminal session creation
-//! without a multiplexer, and deletion.
+//! without the project's checkout and without a multiplexer, and deletion.
 
 use super::*;
 
@@ -153,6 +153,28 @@ async fn project_service_rpcs_create_read_update_and_delete_projects() {
         detail(&missing_project).reason(),
         ErrorReason::ProjectNotFound
     );
+    let missing_checkout = projects
+        .create_project_terminal_sessions(CreateProjectTerminalSessionsRequest {
+            host: None,
+            project_id: "ONE".to_owned(),
+            session_names: vec!["one".to_owned()],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(missing_checkout.code(), Code::FailedPrecondition);
+    let missing_checkout = detail(&missing_checkout);
+    assert_eq!(
+        missing_checkout.reason(),
+        ErrorReason::ProjectCheckoutMissing
+    );
+    assert_eq!(missing_checkout.project_id.as_deref(), Some("ONE"));
+    assert_eq!(
+        missing_checkout.path.as_deref(),
+        home.path().join("one").to_str()
+    );
+    assert_eq!(missing_checkout.host.as_deref(), Some(support::HOST_NAME));
+
+    std::fs::create_dir(home.path().join("one")).unwrap();
     let unavailable_project_mux = projects
         .create_project_terminal_sessions(CreateProjectTerminalSessionsRequest {
             host: None,

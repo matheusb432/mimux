@@ -261,7 +261,7 @@ The grant must match the contacted loopback server; an explicit device origin mu
 
 | RPC or action | State boundary | CLI access |
 | -- | -- | -- |
-| `CreateProjectTerminalSessions` | Creates session processes or logical sessions through the selected terminal lifecycle; no database write. | `project sessions ID SESSION...` |
+| `CreateProjectTerminalSessions` | Creates session processes or logical sessions through the selected terminal lifecycle; no database write. A machine without the project's directory refuses with `PROJECT_CHECKOUT_MISSING`, naming itself, which the CLI exits as not found. | `project sessions ID SESSION...` |
 | `StartScratchTerminalSession` | Starts a session outside every project, on this machine or a configured host, in a directory the request names there or else the home directory there, through the selected multiplexer; no database write. A host whose Mimux predates `--dir` refuses a directory rather than starting in its home directory. | `terminal scratch BASE [--dir DIRECTORY] [--host HOST]`; with `-- COMMAND...`, it starts the session through `RunTerminalCommand` and types the command once the shell answers |
 | `DeleteTerminalSession` | Terminates the session process and clears in-memory recent-file state; no database write. | `terminal delete SESSION [--host HOST]` |
 | `WakeRemoteHost` | Sends a configured host's Wake-on-LAN packet on this machine's network when it is the host's home network, as [Waking a host](connections.md#waking-a-host) describes; no database write. | `wake HOST [--wait]` |

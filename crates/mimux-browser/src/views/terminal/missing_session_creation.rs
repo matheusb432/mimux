@@ -4,15 +4,19 @@
 use leptos::{prelude::*, task::spawn_local};
 use mimux_client::MimuxClient;
 use mimux_models::{
-    HostSession, Project, ProjectId, RemoteHostUnavailable, find_project_session_owner,
+    HostSession, Project, ProjectId, ProjectName, RemoteHostUnavailable, find_project_session_owner,
 };
 use mimux_wire::{pb::ErrorReason, terminal::TerminalRejection};
 
 use super::{
-    api::create_project_terminal_sessions::create_project_terminal_sessions,
+    api::create_project_terminal_sessions::{
+        checkout_missing_host, create_project_terminal_sessions,
+    },
     available_terminal_sessions::AvailableTerminalSessionsContext,
     profile_terminal_tabs::ProfileTerminalTabsContext,
-    terminal_state::{TerminalFailure, TerminalSessionsContext},
+    terminal_state::{
+        TerminalCreationFailure, TerminalCreationOutcome, TerminalFailure, TerminalSessionsContext,
+    },
 };
 use crate::{
     shared::{error::log_error, grpc::RequestError},
@@ -20,7 +24,7 @@ use crate::{
 };
 
 /// Creates the session of the tab the workspace `shown` shows, once the tab's stream finds it
-/// missing and a project owns it, then attaches the tab; a failure stays on the tab.
+/// missing and an active project owns it, then attaches the tab; a failure stays on the tab.
 pub(in crate::views::terminal) fn create_missing_project_sessions(shown: Memo<bool>) {
     let terminal_sessions = expect_context::<TerminalSessionsContext>();
     let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
@@ -43,12 +47,10 @@ pub(in crate::views::terminal) fn create_missing_project_sessions(shown: Memo<bo
             return;
         };
         let saved_project = profile_tabs.project_id_for_session(&session);
-        let Some(project_id) = projects.with(|catalog| {
-            let listed = catalog
-                .as_ref()
-                .and_then(|catalog| catalog.as_ref().ok())
-                .map(Vec::as_slice);
-            missing_session_project(&session, saved_project, listed)
+        let Some((project_id, project_name)) = projects.with(|catalog| {
+            let projects = catalog.as_ref()?.as_ref().ok()?;
+            missing_session_project(&session, saved_project.as_ref(), projects)
+                .map(|project| (project.id().clone(), project.display_name().clone()))
         }) else {
             return;
         };
@@ -68,8 +70,8 @@ pub(in crate::views::terminal) fn create_missing_project_sessions(shown: Memo<bo
                 std::slice::from_ref(session.name()),
             )
             .await;
-            let outcome = creation_outcome(&result);
-            let attach = outcome.is_ok();
+            let outcome = creation_outcome(&result, project_name);
+            let attach = outcome == TerminalCreationOutcome::Attach;
             terminal_sessions
                 .sessions
                 .try_update(|sessions| sessions.finish_creation(&session, generation, outcome));
@@ -86,64 +88,73 @@ pub(in crate::views::terminal) fn create_missing_project_sessions(shown: Memo<bo
     });
 }
 
-/// The project that owns `session`: its saved tab's, else the active project among `projects`
-/// whose session names include it; `None` for a session outside every project and, without a
-/// saved tab, while the projects load.
-fn missing_session_project(
+/// The active project among `projects` that owns `session`: its saved tab's, else the one whose
+/// session names include it; `None` for a session outside every active project.
+fn missing_session_project<'projects>(
     session: &HostSession,
-    saved_project: Option<ProjectId>,
-    projects: Option<&[Project]>,
-) -> Option<ProjectId> {
-    if saved_project.is_some() {
-        return saved_project;
-    }
-    let active = projects?
+    saved_project: Option<&ProjectId>,
+    projects: &'projects [Project],
+) -> Option<&'projects Project> {
+    let active = projects
         .iter()
         .filter(|project| project.is_active())
         .collect::<Vec<_>>();
-    find_project_session_owner(&active, session.name(), |project| {
-        project.mux_session_name()
-    })
-    .map(|(project, _)| project.id().clone())
+    saved_project
+        .and_then(|saved| active.iter().find(|project| project.id() == saved))
+        .or_else(|| {
+            find_project_session_owner(&active, session.name(), |project| {
+                project.mux_session_name()
+            })
+            .map(|(project, _)| project)
+        })
+        .copied()
 }
 
-/// What a creation's answer means for its tab: attach, when the session was created or already
-/// runs, else the failure the tab shows, where a host that does not answer reads as its refusal.
-fn creation_outcome(result: &Result<(), RequestError>) -> Result<(), TerminalFailure> {
+/// What a creation of `project`'s session answered means for its tab: attach, when the session
+/// was created or already runs, else the failure the tab shows, where a host that does not answer
+/// reads as its refusal.
+fn creation_outcome(
+    result: &Result<(), RequestError>,
+    project: ProjectName,
+) -> TerminalCreationOutcome {
     let Err(error) = result else {
-        return Ok(());
+        return TerminalCreationOutcome::Attach;
     };
     if error.has_api_reason(ErrorReason::AlreadyExists) {
-        return Ok(());
+        return TerminalCreationOutcome::Attach;
+    }
+    if let Some(host) = checkout_missing_host(error) {
+        return TerminalCreationOutcome::Failed(TerminalFailure::CreationFailed(
+            TerminalCreationFailure::CheckoutMissing { project, host },
+        ));
     }
     let unavailable = error
         .api_detail()
         .filter(|detail| detail.reason == i32::from(ErrorReason::HostUnavailable))
         .and_then(|detail| detail.host_unavailable.clone())
         .and_then(|unavailable| RemoteHostUnavailable::try_from(unavailable).ok());
-    Err(
-        unavailable.map_or(TerminalFailure::CreationFailed, |unavailable| {
-            TerminalFailure::Rejected(TerminalRejection::HostUnavailable(unavailable))
-        }),
-    )
+    TerminalCreationOutcome::Failed(unavailable.map_or(
+        TerminalFailure::CreationFailed(TerminalCreationFailure::Unexplained),
+        |unavailable| TerminalFailure::Rejected(TerminalRejection::HostUnavailable(unavailable)),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use mimux_models::{
-        ProjectColor, ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus, RemoteHost,
-        RemoteHostUnavailableCause, SessionName,
+        ProjectColor, ProjectMuxSessionName, ProjectPath, ProjectPauseSelector, ProjectStatus,
+        RemoteHost, RemoteHostUnavailableCause, SessionName,
     };
     use mimux_wire::pb::{ErrorDetail, TerminalHostUnavailable};
 
     use super::*;
 
-    fn project(id: &str, status: ProjectStatus) -> Project {
+    fn project(id: &str, canonical: &str, status: ProjectStatus) -> Project {
         Project::new(
             ProjectId::try_new(id.to_owned()).unwrap(),
-            ProjectName::try_new(id.to_owned()).unwrap(),
-            ProjectMuxSessionName::try_new(id.to_lowercase()).unwrap(),
-            ProjectPath::try_new(format!("/projects/{id}").into()).unwrap(),
+            ProjectName::try_new(canonical.to_owned()).unwrap(),
+            ProjectMuxSessionName::try_new(canonical.to_owned()).unwrap(),
+            ProjectPath::try_new(format!("/projects/{canonical}").into()).unwrap(),
             Some(ProjectColor::default()),
             status,
         )
@@ -163,58 +174,59 @@ mod tests {
     #[test]
     fn only_a_session_an_active_project_owns_is_created() {
         let projects = [
-            project("WRK", ProjectStatus::Active),
+            project("WRK", "work", ProjectStatus::Active),
             project(
                 "OLD",
+                "old",
                 ProjectStatus::Paused {
-                    by: mimux_models::ProjectPauseSelector::Id,
+                    by: ProjectPauseSelector::Id,
                 },
             ),
+            project("WRB", "workbench", ProjectStatus::Active),
         ];
+        let owner = |session: &str, saved: Option<&str>| {
+            missing_session_project(&on_notebook(session), saved.map(id).as_ref(), &projects)
+                .map(|project| project.id().to_string())
+        };
+        assert_eq!(owner("work-2", None).as_deref(), Some("WRK"));
         assert_eq!(
-            missing_session_project(&on_notebook("wrk-2"), None, Some(&projects)),
-            Some(id("WRK"))
-        );
-        assert_eq!(
-            missing_session_project(&on_notebook("old"), None, Some(&projects)),
+            owner("old", None),
             None,
-            "a paused project's session is left missing"
+            "a paused project's session stays missing"
+        );
+        assert_eq!(owner("scratch", None), None);
+        assert_eq!(
+            owner("work-2", Some("WRB")).as_deref(),
+            Some("WRB"),
+            "a saved tab names its project"
         );
         assert_eq!(
-            missing_session_project(&on_notebook("scratch"), None, Some(&projects)),
-            None
-        );
-        assert_eq!(
-            missing_session_project(&on_notebook("wrk"), None, None),
+            owner("old", Some("OLD")),
             None,
-            "without a saved tab, the session waits for the projects to load"
-        );
-        assert_eq!(
-            missing_session_project(&on_notebook("wrk"), Some(id("WRK")), None),
-            Some(id("WRK")),
-            "a saved tab names its project before the projects load"
+            "a saved tab of a paused project creates nothing"
         );
     }
 
-    fn refused(
-        reason: ErrorReason,
-        host_unavailable: Option<TerminalHostUnavailable>,
-    ) -> Result<(), RequestError> {
+    fn refused(reason: ErrorReason, detail: ErrorDetail) -> Result<(), RequestError> {
         Err(RequestError::Api {
             detail: Box::new(ErrorDetail {
                 reason: reason.into(),
-                host_unavailable,
-                ..ErrorDetail::default()
+                ..detail
             }),
         })
     }
 
+    fn name(value: &str) -> ProjectName {
+        ProjectName::try_new(value.to_owned()).unwrap()
+    }
+
     #[test]
-    fn a_session_that_already_runs_attaches_and_an_unanswering_host_reads_as_its_refusal() {
-        assert_eq!(creation_outcome(&Ok(())), Ok(()));
+    fn a_running_session_attaches_and_each_refusal_reads_as_the_tab_shows_it() {
+        let outcome = |result: &Result<(), RequestError>| creation_outcome(result, name("work"));
+        assert_eq!(outcome(&Ok(())), TerminalCreationOutcome::Attach);
         assert_eq!(
-            creation_outcome(&refused(ErrorReason::AlreadyExists, None)),
-            Ok(())
+            outcome(&refused(ErrorReason::AlreadyExists, ErrorDetail::default())),
+            TerminalCreationOutcome::Attach
         );
         let unavailable = RemoteHostUnavailable::new(
             RemoteHost::try_new("notebook".to_owned()).unwrap(),
@@ -223,22 +235,43 @@ mod tests {
             mimux_models::RemoteHostConnection::default(),
         );
         assert_eq!(
-            creation_outcome(&refused(
+            outcome(&refused(
                 ErrorReason::HostUnavailable,
-                Some(TerminalHostUnavailable::from(unavailable.clone()))
+                ErrorDetail {
+                    host_unavailable: Some(TerminalHostUnavailable::from(unavailable.clone())),
+                    ..ErrorDetail::default()
+                }
             )),
-            Err(TerminalFailure::Rejected(
+            TerminalCreationOutcome::Failed(TerminalFailure::Rejected(
                 TerminalRejection::HostUnavailable(unavailable)
             ))
         );
+        assert_eq!(
+            outcome(&refused(
+                ErrorReason::ProjectCheckoutMissing,
+                ErrorDetail {
+                    host: Some("gus".to_owned()),
+                    ..ErrorDetail::default()
+                }
+            )),
+            TerminalCreationOutcome::Failed(TerminalFailure::CreationFailed(
+                TerminalCreationFailure::CheckoutMissing {
+                    project: name("work"),
+                    host: RemoteHost::try_new("gus".to_owned()).unwrap(),
+                }
+            ))
+        );
         for failed in [
-            refused(ErrorReason::TerminalUnavailable, None),
-            refused(ErrorReason::HostUnavailable, None),
+            refused(ErrorReason::TerminalUnavailable, ErrorDetail::default()),
+            refused(ErrorReason::HostUnavailable, ErrorDetail::default()),
+            refused(ErrorReason::ProjectCheckoutMissing, ErrorDetail::default()),
             Err(RequestError::Transport),
         ] {
             assert_eq!(
-                creation_outcome(&failed),
-                Err(TerminalFailure::CreationFailed),
+                outcome(&failed),
+                TerminalCreationOutcome::Failed(TerminalFailure::CreationFailed(
+                    TerminalCreationFailure::Unexplained
+                )),
                 "{failed:?}"
             );
         }

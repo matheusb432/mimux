@@ -140,6 +140,13 @@ mod tests {
             (
                 failed(
                     Code::FailedPrecondition,
+                    Some(ErrorReason::ProjectCheckoutMissing),
+                ),
+                ExitCode::NotFound,
+            ),
+            (
+                failed(
+                    Code::FailedPrecondition,
                     Some(ErrorReason::ProjectAlreadyPaused),
                 ),
                 ExitCode::Conflict,

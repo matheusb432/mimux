@@ -173,7 +173,7 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
     let pending = RwSignal::new(false);
     let feedback = RwSignal::new(None);
     let delete = session_deletion::use_delete_terminal_session(pending, feedback);
-    let start = use_start_project_session(project.id().clone(), controls, pending, feedback);
+    let start = use_start_project_session(&project, controls, pending, feedback);
     let projects = use_list_projects();
     let available = expect_context::<AvailableTerminalSessionsContext>();
     let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
@@ -272,7 +272,7 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
 /// Starts a project session and opens it once the server confirms it, while the drawer still
 /// shows the same project.
 fn use_start_project_session(
-    project_id: ProjectId,
+    project: &Project,
     controls: Disclosure,
     pending: RwSignal<bool>,
     feedback: RwSignal<Option<SessionTabFeedback>>,
@@ -284,6 +284,8 @@ fn use_start_project_session(
     let navigation = use_app_navigation();
     let client = expect_context::<MimuxClient>();
     let toasts = expect_context::<ToastContext>();
+    let project_id = project.id().clone();
+    let project_name = project.display_name().clone();
     Callback::new(move |name: HostSession| {
         if pending.get_untracked() {
             return;
@@ -291,6 +293,7 @@ fn use_start_project_session(
         pending.set(true);
         let client = client.clone();
         let project_id = project_id.clone();
+        let project_name = project_name.clone();
         feedback.set(Some(SessionTabFeedback::Creating(name.clone())));
         spawn_local(async move {
             let result = create_project_terminal_sessions(
@@ -306,6 +309,7 @@ fn use_start_project_session(
                 available.refetch();
                 toasts.error(create_project_terminal_sessions::creation_failure_message(
                     i18n.get_locale_untracked(),
+                    &project_name,
                     &error,
                 ));
                 log_error("creating project terminal session failed", error);

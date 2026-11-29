@@ -24,6 +24,9 @@ message ErrorDetail {
   repeated ProjectUpdateWarning project_update_warnings = 14;
   optional TailscaleUnavailableReason tailscale_unavailable_reason = 15;
   TerminalHostUnavailable host_unavailable = 16;
+  // The machine the failure concerns, by the name its Mimux takes, such as one without a project's
+  // checkout.
+  optional string host = 18;
 }
 
 enum ErrorReason {
@@ -164,4 +167,7 @@ enum ErrorReason {
   // The serving box has no default gateway whose card address it knows, so it cannot tell whether
   // it is on the host's home network.
   ERROR_REASON_WAKE_NETWORK_UNKNOWN = 86;
+  // The project's directory, `path`, does not exist on `host`, the machine that would start the
+  // project's session; `project_id` names the project.
+  ERROR_REASON_PROJECT_CHECKOUT_MISSING = 91;
 }

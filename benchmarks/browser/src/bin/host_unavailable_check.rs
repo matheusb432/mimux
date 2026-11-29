@@ -30,9 +30,10 @@
 //! and so does deleting one of its sessions then.
 //! With `notebook` asleep and then the server itself silent, the mark says the computers stopped
 //! answering, naming what each was last seen doing, instead of blaming the phone's network. A tab
-//! whose project session runs nowhere starts it without asking: here it attaches, and on
-//! `notebook`, whose Mimux here refuses to start it, the tab says the session wasn't created, tries
-//! again only on Retry, and offers no dialog. Each runs in English and in Brazilian Portuguese.
+//! whose project session runs nowhere starts it without asking: here it attaches; on `notebook`,
+//! whose Mimux has no checkout of `work`, the tab says so; and where `notebook`'s Mimux fails
+//! without saying why, the tab says the session wasn't created and tries again only on Retry; no
+//! dialog asks first. Each runs in English and in Brazilian Portuguese.
 //!
 //! `just e2e-host-unavailable` builds the debug application and runs it; it writes a screenshot of
 //! each state, and on failure the page's accessibility tree and the server log, under the
@@ -82,8 +83,10 @@ const NOTEBOOK_TAB_PATH: &str = "/workspaces/projects/wrk/notebook:1/terminal";
 const NOTEBOOK_NOTES_PATH: &str = "/workspaces/projects/nts/notebook:1/terminal";
 /// `work-2`, which runs on no box until a tab of it shows.
 const MISSING_TAB_PATH: &str = "/workspaces/projects/wrk/3/terminal";
-/// `notebook`'s `work-2`, which `notebook`'s Mimux refuses to start.
-const NOTEBOOK_MISSING_TAB_PATH: &str = "/workspaces/projects/wrk/notebook:3/terminal";
+/// `notebook`'s `work-2`, which `notebook`'s Mimux refuses to start without a checkout of `work`.
+const NOTEBOOK_NO_CHECKOUT_TAB_PATH: &str = "/workspaces/projects/wrk/notebook:3/terminal";
+/// `notebook`'s `notes-1`, which `notebook`'s Mimux fails to start without saying why.
+const NOTEBOOK_MISSING_TAB_PATH: &str = "/workspaces/projects/nts/notebook:2/terminal";
 /// The rail tab of the project `notes`, named by the session it would start on this box.
 const NOTES_RAIL_TAB: &str = "benchmark-host: notes";
 const RAIL: &str = r#"[data-testid="terminal-tabs"] > .ui-tab-rail-scrolling"#;
@@ -131,6 +134,9 @@ case "$remote" in
   *"'terminal' 'panes' '--json'"*)
     printf '[{"session_name":"work","panes":[{"pane_id":"%%1","active":true,"foreground_command":"zsh","title":null}]},{"session_name":"notes","panes":[{"pane_id":"%%2","active":true,"foreground_command":"zsh","title":null}]}]' ;;
   *"'terminal' 'activity' 'watch'"*) echo 'mimux: the server is not running' >&2; exit 5 ;;
+  *"'project' 'sessions' 'WRK'"*)
+    echo 'mimux: project WRK has no checkout at /home/notebook/projects on notebook' >&2
+    exit 6 ;;
   *"'project' 'sessions'"*)
     echo "$remote" >> "$directory/notebook-creations"
     echo 'mimux: project terminal sessions could not be created' >&2
@@ -211,6 +217,8 @@ struct Words {
     delete_refused: &'static str,
     /// What a tab says when its session could not be created for a reason the app does not word.
     create_failed: &'static str,
+    /// What a tab says when `notebook` has no checkout of `work`.
+    no_checkout: &'static str,
     went_away: &'static str,
     went_away_host: &'static str,
     wake: &'static str,
@@ -235,6 +243,7 @@ const ENGLISH: Words = Words {
     delete_session: "Delete session",
     delete_refused: "notebook can't be reached over the network, so the session wasn't deleted.",
     create_failed: "The terminal session could not be created. Try again.",
+    no_checkout: "notebook has no checkout of work, so the session wasn't created.",
     went_away: "Your computers stopped answering",
     went_away_host: "notebook asleep or off since ",
     wake: "Wake notebook",
@@ -259,6 +268,7 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     delete_session: "Excluir sessão",
     delete_refused: "notebook não pode ser alcançado pela rede, então a sessão não foi excluída.",
     create_failed: "Não foi possível criar a sessão do terminal. Tente novamente.",
+    no_checkout: "notebook não tem uma cópia local de work, então a sessão não foi criada.",
     went_away: "Seus computadores pararam de responder",
     went_away_host: "notebook em suspensão ou desligado desde ",
     wake: "Acordar notebook",
@@ -912,8 +922,9 @@ impl Check<'_> {
     }
 
     /// Opens a tab of a project session that runs nowhere, here and on `notebook`, and checks that
-    /// each starts its session without a dialog: here it attaches, and on `notebook`, whose Mimux
-    /// refuses it, the tab says the session wasn't created and tries again only on Retry.
+    /// each starts its session without a dialog: here it attaches; on `notebook` without a checkout
+    /// of `work` the tab says so; and where `notebook` fails without saying why, the tab says the
+    /// session wasn't created and tries again only on Retry.
     async fn opening_missing_sessions(&self, page: &Page) -> Result<()> {
         let words = self.words;
         self.put_notebook(Notebook::Answering).await?;
@@ -929,6 +940,15 @@ impl Check<'_> {
             .context("the app starts a missing session without asking")?;
         self.screenshot(page, "missing-session-started").await?;
 
+        page.goto(&self.server.url(NOTEBOOK_NO_CHECKOUT_TAB_PATH), None)
+            .await?;
+        expect(page.locator(".terminal-connection-error"))
+            .with_timeout(LISTING_WAIT_MAX)
+            .to_have_text(words.no_checkout)
+            .await
+            .context("a tab whose session notebook cannot start without a checkout says so")?;
+        self.screenshot(page, "missing-session-no-checkout").await?;
+
         let creations = self.executables.join("notebook-creations");
         page.goto(&self.server.url(NOTEBOOK_MISSING_TAB_PATH), None)
             .await?;
@@ -937,7 +957,7 @@ impl Check<'_> {
             .with_timeout(LISTING_WAIT_MAX)
             .to_have_text(words.create_failed)
             .await
-            .context("a tab whose session notebook refused to start says so")?;
+            .context("a tab whose session notebook failed to start says so")?;
         expect(page.locator(".terminal-connection-recovery"))
             .to_have_attribute("data-tone", "danger")
             .await?;
@@ -946,14 +966,10 @@ impl Check<'_> {
             .await?;
         self.screenshot(page, "missing-session-refused").await?;
         tokio::time::sleep(SETTLE * 3).await;
-        let attempts = || {
-            fs::read_to_string(&creations)
-                .map(|log| log.lines().count())
-                .unwrap_or_default()
-        };
+        let attempts = || fs::read_to_string(&creations).map_or(0, |log| log.lines().count());
         ensure!(
             attempts() == 1,
-            "notebook was asked to start work-2 {} times before any Retry",
+            "notebook was asked to start notes-1 {} times before any Retry",
             attempts()
         );
         page.locator(".terminal-connection-recovery button")
@@ -964,7 +980,7 @@ impl Check<'_> {
         while attempts() < 2 {
             ensure!(
                 Instant::now() < deadline,
-                "Retry did not ask notebook to start work-2 again"
+                "Retry did not ask notebook to start notes-1 again"
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }

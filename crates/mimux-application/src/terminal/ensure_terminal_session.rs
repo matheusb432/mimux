@@ -1,14 +1,18 @@
 use std::sync::Arc;
 
 use mimux_models::{
-    HostSession, RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName,
-    TerminalShellLifecycle, find_project_session_owner,
+    HostSession, ProjectId, ProjectPath, RemoteHost, RemoteHostListing, RemoteHostSessions,
+    SessionName, TerminalShellLifecycle, find_project_session_owner,
 };
 use thiserror::Error;
 
 use crate::{
-    ports::{RemoteHostClient, TerminalClient, TerminalClientError, app_db::AppDb},
+    ports::{
+        FileSystemError, FileSystemProbe, RemoteHostClient, RemoteHostCommandError, TerminalClient,
+        TerminalClientError, app_db::AppDb,
+    },
     projects::project_store::ProjectReadStore as _,
+    terminal::{DirectoryPresenceError, present_directory},
 };
 
 #[derive(Debug, Error)]
@@ -19,6 +23,24 @@ pub enum EnsureTerminalSessionError {
     UnknownHost(RemoteHost),
     #[error("named session creation requires a multiplexer lifecycle")]
     UnsupportedLifecycle,
+    /// The machine that would start the session has no checkout of its project at the catalog's
+    /// directory: this one without a host, else the host, whose Mimux refused for it.
+    #[error(
+        "project {project_id} has no checkout at {directory} on {}",
+        .host.as_ref().map_or_else(|| "this machine".to_owned(), ToString::to_string)
+    )]
+    CheckoutMissing {
+        project_id: ProjectId,
+        directory: ProjectPath,
+        host: Option<RemoteHost>,
+    },
+    #[error("reading project {project_id}'s directory {directory}")]
+    CheckoutUnreadable {
+        project_id: ProjectId,
+        directory: ProjectPath,
+        #[source]
+        source: FileSystemError,
+    },
     #[error("creating terminal session")]
     Terminal(#[source] TerminalClientError),
     #[error("terminal creation worker failed")]
@@ -31,15 +53,17 @@ pub enum EnsureTerminalSessionError {
 
 /// Ensures an active project's named session exists, without changing saved tab intent.
 ///
-/// Ownership and the working directory come from the server's project catalog. Existing
-/// sessions and concurrent creation satisfy the request, so a lost reply can be retried.
-/// A remote result carries the confirmed listing for the server to publish immediately.
+/// Ownership and the working directory come from the server's project catalog, and the directory
+/// must exist on the machine that starts the session. Existing sessions and concurrent creation
+/// satisfy the request, so a lost reply can be retried. A remote result carries the confirmed
+/// listing for the server to publish immediately.
 #[cqrsy::command]
 pub async fn execute(
     session: HostSession,
     db: &impl AppDb,
     lifecycle: &TerminalShellLifecycle,
     terminal: Arc<dyn TerminalClient>,
+    file_system: &impl FileSystemProbe,
     configured_hosts: &[RemoteHost],
     remote: &impl RemoteHostClient,
 ) -> Result<Option<RemoteHostSessions>, EnsureTerminalSessionError> {
@@ -67,18 +91,27 @@ pub async fn execute(
             .await
             .map_err(EnsureTerminalSessionError::Remote)?;
         if !sessions.contains(session.name()) {
-            if let Err(error) = remote
+            match remote
                 .create_project_session(host, project.id(), session.name())
                 .await
             {
-                // SSH exposes process failures without a typed AlreadyExists result. A second
-                // listing distinguishes a racing creator (or a lost reply) from a failed creation.
-                sessions = match remote.list_sessions(host).await {
-                    Ok(sessions) if sessions.contains(session.name()) => sessions,
-                    _ => return Err(EnsureTerminalSessionError::Remote(error.into())),
-                };
-            } else {
-                sessions.push(session.name().clone());
+                Ok(()) => sessions.push(session.name().clone()),
+                Err(RemoteHostCommandError::CheckoutMissing(_)) => {
+                    return Err(EnsureTerminalSessionError::CheckoutMissing {
+                        project_id: project.id().clone(),
+                        directory: project.path().clone(),
+                        host: Some(host.clone()),
+                    });
+                }
+                Err(error) => {
+                    // SSH exposes process failures without a typed AlreadyExists result. A second
+                    // listing distinguishes a racing creator (or a lost reply) from a failed
+                    // creation.
+                    sessions = match remote.list_sessions(host).await {
+                        Ok(sessions) if sessions.contains(session.name()) => sessions,
+                        _ => return Err(EnsureTerminalSessionError::Remote(error.into())),
+                    };
+                }
             }
         }
         return Ok(Some(RemoteHostSessions {
@@ -89,7 +122,23 @@ pub async fn execute(
         }));
     }
 
-    let directory = project.path().clone();
+    let directory =
+        present_directory(file_system, project.path().clone()).map_err(|error| match error {
+            DirectoryPresenceError::Missing(directory) => {
+                EnsureTerminalSessionError::CheckoutMissing {
+                    project_id: project.id().clone(),
+                    directory,
+                    host: None,
+                }
+            }
+            DirectoryPresenceError::Unreadable { directory, source } => {
+                EnsureTerminalSessionError::CheckoutUnreadable {
+                    project_id: project.id().clone(),
+                    directory,
+                    source,
+                }
+            }
+        })?;
     let name = session.name().clone();
     match tokio::task::spawn_blocking(move || terminal.create(&name, &directory))
         .await

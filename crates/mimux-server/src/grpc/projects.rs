@@ -39,8 +39,9 @@ use tonic::{Code, Request, Response, Status};
 
 use crate::{
     grpc::{
-        error_detail, host_unavailable_status, host_unavailable_status_with, invalid_argument,
-        logged_status, status, unavailable_hosts,
+        ErrorChain, error_detail, host_unavailable_status, host_unavailable_status_with,
+        invalid_argument, logged_status, project_checkout_missing_status, status,
+        unavailable_hosts,
     },
     remote_hosts::RemoteHosts,
     state::{AppState, CommittedChange},
@@ -316,10 +317,16 @@ impl ProjectService for ProjectApi {
                 session_names: selection,
             },
             &self.state.db,
+            &self.state.file_system,
             self.state.terminal.clone(),
         )
         .await
-        .map_err(create_project_terminal_sessions_status)?;
+        .map_err(|error| {
+            create_project_terminal_sessions_status(
+                error,
+                self.state.local_machine.as_remote_host(),
+            )
+        })?;
         Ok(Response::new(CreateProjectTerminalSessionsResponse {}))
     }
 }
@@ -571,14 +578,35 @@ async fn remote_creation_status(
                         TerminalClientError::HostUnreachable { failure, error },
                     ),
                 },
+                host,
             ),
         },
-        error => create_project_terminal_sessions_status(error),
+        error => create_project_terminal_sessions_status(error, host),
     }
 }
 
-fn create_project_terminal_sessions_status(error: CreateProjectTerminalSessionsError) -> Status {
+/// Answers a failed creation on `machine`, the one the request asked to start the sessions on.
+fn create_project_terminal_sessions_status(
+    error: CreateProjectTerminalSessionsError,
+    machine: &RemoteHost,
+) -> Status {
     match error {
+        CreateProjectTerminalSessionsError::CheckoutMissing {
+            project_id,
+            directory,
+            host,
+        } => project_checkout_missing_status(
+            project_id,
+            &directory,
+            host.as_ref().unwrap_or(machine),
+        ),
+        error @ CreateProjectTerminalSessionsError::CheckoutUnreadable { .. } => logged_status(
+            "reading the project's directory failed",
+            &ErrorChain(&error),
+            Code::Unavailable,
+            "the project's directory could not be read",
+            error_detail(ErrorReason::TerminalUnavailable),
+        ),
         CreateProjectTerminalSessionsError::ProjectNotFound { project_id } => {
             project_not_found(project_id)
         }
@@ -636,7 +664,7 @@ fn create_project_terminal_sessions_status(error: CreateProjectTerminalSessionsE
             } else {
                 logged_status(
                     "creating project terminal sessions failed",
-                    &source,
+                    &ErrorChain(&source),
                     Code::Unavailable,
                     "project terminal sessions could not be created",
                     detail,
