@@ -10,7 +10,7 @@ signing_properties := env('MIMUX_ANDROID_SIGNING', env('HOME') + '/.config/mimux
 _default:
     @just --list android
 
-# Build the release APKs for the given ABIs, all of them by default, signed with the release key that MIMUX_ANDROID_SIGNING names or ~/.config/mimux/android-signing/mimux-release.properties, into the Gradle project's app/build/outputs/apk/release/.
+# Build the release APKs for the given ABIs, all of them by default, signed with the release key that MIMUX_ANDROID_SIGNING names or ~/.config/mimux/android-signing/mimux-release.properties, into the Gradle project's app/build/outputs/apk/release/, with the fingerprint of their sources after a + in their version name.
 [script('bash')]
 build *abis:
     set -Eeuo pipefail
@@ -18,9 +18,10 @@ build *abis:
     [[ -f {{ quote(signing_properties) }} ]] || { echo "no release key at {{ signing_properties }}; set MIMUX_ANDROID_SIGNING to its properties file" >&2; exit 1; }
     abis=("$@")
     ((${#abis[@]})) || abis=({{ abis_supported }})
+    source_fingerprint=$(cargo run --quiet -p xtask -- android source-fingerprint)
     just android _rust-library "${abis[@]}"
     (IFS=,; {{ gradle_project }}/gradlew -p {{ gradle_project }} --quiet -Pmimux.abis="${abis[*]}" \
-      -Pmimux.signing={{ quote(signing_properties) }} assembleRelease)
+      -Pmimux.signing={{ quote(signing_properties) }} -Pmimux.sourceFingerprint="$source_fingerprint" assembleRelease)
     for abi in "${abis[@]}"; do ls {{ gradle_project }}/app/build/outputs/apk/release/app-"$abi"-release.apk; done
 
 # Build the APK for the device with this adb serial and install it there, replacing an earlier install.
@@ -29,7 +30,11 @@ install serial:
     set -Eeuo pipefail
     abi=$(just android _device-abi "$1")
     just android build "$abi"
-    adb -s "$1" install -r {{ gradle_project }}/app/build/outputs/apk/release/app-"$abi"-release.apk
+    timeout 600 adb -s "$1" install -r {{ gradle_project }}/app/build/outputs/apk/release/app-"$abi"-release.apk
+
+# Update the app on each phone attached over USB that already has it, when its sources changed since the build there: build and install it, exempt it from battery optimisation again, and check that its wake relay runs. Prints why in one line when it skips.
+update:
+    @cargo run --quiet -p xtask -- android update
 
 # Start the installed app on the device with this adb serial.
 run serial:

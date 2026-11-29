@@ -7,6 +7,9 @@ plugins {
 // The ABIs whose Rust libraries `just android build` put in jniLibs; each gets its own APK.
 val abis = providers.gradleProperty("mimux.abis").get().split(",")
 // The release key's properties file, outside the repository, which `just android build` names.
+// The fingerprint of the build's sources, which `just android update` reads back from the installed
+// app to tell whether its sources changed.
+val sourceFingerprint = providers.gradleProperty("mimux.sourceFingerprint").orNull
 val signingProperties = providers.gradleProperty("mimux.signing").orNull?.let(::file)
 
 android {
@@ -20,7 +23,7 @@ android {
         minSdk = providers.gradleProperty("mimux.minSdk").get().toInt()
         targetSdk = 37
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = listOfNotNull("0.1.0", sourceFingerprint).joinToString("+")
     }
 
     signingConfigs {

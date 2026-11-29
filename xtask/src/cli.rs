@@ -10,6 +10,11 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Build and install Mimux's Android app.
+    Android {
+        #[command(subcommand)]
+        command: AndroidCommand,
+    },
     /// Build the frontend before the backend server that embeds it.
     Build(BuildArgs),
     /// Build the client, preserving unchanged embedded assets.
@@ -44,6 +49,14 @@ pub enum Command {
     Styles,
     /// Rasterize the hand-authored SVG icon into its committed PWA PNGs.
     Icons,
+}
+
+#[derive(Subcommand)]
+pub enum AndroidCommand {
+    /// Update the app on each phone attached over USB that has it, when its sources changed.
+    Update,
+    /// Print the fingerprint of the sources an Android build compiles.
+    SourceFingerprint,
 }
 
 #[derive(clap::Args)]

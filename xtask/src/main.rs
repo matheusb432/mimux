@@ -19,6 +19,12 @@ fn main() {
 fn run(cli: cli::Cli) -> Result<()> {
     let root = repo_root()?;
     match cli.command {
+        cli::Command::Android { command } => match command {
+            cli::AndroidCommand::Update => verbs::android::update(&root),
+            cli::AndroidCommand::SourceFingerprint => {
+                verbs::android::print_source_fingerprint(&root)
+            }
+        },
         cli::Command::Build(args) => verbs::build::exec(&root, args.release),
         cli::Command::CheckSetup => verbs::check_setup::exec(&root),
         cli::Command::CheckStructure => verbs::check_structure::exec(&root),

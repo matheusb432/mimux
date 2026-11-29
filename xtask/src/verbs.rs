@@ -1,3 +1,4 @@
+pub(crate) mod android;
 pub mod build;
 pub(crate) mod check_setup;
 pub mod check_structure;

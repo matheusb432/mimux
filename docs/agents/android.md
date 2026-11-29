@@ -19,11 +19,24 @@ Skia has no prebuilt libraries for 32-bit ARM or x86, so the first build of each
 | -- | -- |
 | `just android build [abi...]` | Release APKs for the given ABIs, every ABI by default, one APK each |
 | `just android install <serial>` | Builds the APK for the device's ABI and installs it with `adb install -r` |
+| `just android update` | [Updates the app on the attached phones](#updating-the-phone) whose build is of other sources |
 | `just android run <serial>` | Starts the installed app |
 | `just android check <serial>` | [The device check](verification.md#android-app) |
 | `just android lint` | Clippy on the library built for 32-bit ARM, then Android lint with warnings denied |
 | `just android render` | PNGs from the software renderer, under `.artifacts/android-render/`: every home screen state and screen in both languages, and one state in each theme |
 | `just android page-check [output]` | [The wake relay's page check](#wake-relay) in headless WebKit, with screenshots under `.artifacts/android-relay-page/` by default |
+
+## Updating the phone
+
+`just android update`, which `just update` runs last, updates the app on each phone that adb reaches over USB and that already has the app installed; emulators, devices over wireless adb, and devices without the app are left alone, so the rule needs no configuration and a phone joins once the app was installed on it with `just android install`.
+[The update](../../xtask/src/verbs/android.rs) installs over the app, which keeps its data and the phone's `computers.toml`, repeats [the battery-optimisation exemption](#wake-relay), and waits for `RelayService` to be in the foreground, which `BootReceiver` starts once the install replaced the app; if it is not, the update opens the app, which starts it, and presses Home.
+
+Each release build carries a fingerprint of the sources it compiles after a `+` in its version name: the files Git tracks or would track, as they are on disk, under `mimux-android` and each workspace package it builds against, and the workspace's build files ([the fingerprint](../../xtask/src/verbs/android/source_fingerprint.rs) lists them).
+A phone whose installed version name carries this checkout's fingerprint already runs these sources, and the update leaves it alone.
+The update says in one line why it skips: the box lacks the Android toolchain, no phone qualifies, or a phone runs these sources.
+
+In `just update` it runs after every other step, so whether it updates, skips, or fails, the rest of the update does what it did; a failure fails `just update` once the rest is done.
+A `just update` that `mimux project deliver` runs with another box's build skips it, since that install compiles nothing; `just android update` on the box with the phone updates it then.
 
 ## Screens, components, and themes
 

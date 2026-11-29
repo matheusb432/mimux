@@ -213,7 +213,7 @@ fetch-ghostty-vt:
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, the desktop pet, gtl, and pwf with its Neovim and MCP children on Linux, retiring gtl-server and pwf-server, whose git and tasks modules the server now hosts, and gtl-viewer, whose diffs the native terminal's git window shows, restarting a running server on its new build and a running Clawd, stopping a running quake and Ask window, and starting an Ask window that ran in GNOME again minimized, then, while the server runs, on the other box, gus or the tower, through `mimux project deliver`, which installs this box's built files there without compiling when that box fast-forwards to this commit and can run them; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
+# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, the desktop pet, gtl, and pwf with its Neovim and MCP children on Linux, retiring gtl-server and pwf-server, whose git and tasks modules the server now hosts, and gtl-viewer, whose diffs the native terminal's git window shows, restarting a running server on its new build and a running Clawd, stopping a running quake and Ask window, and starting an Ask window that ran in GNOME again minimized, then, while the server runs, on the other box, gus or the tower, through `mimux project deliver`, which installs this box's built files there without compiling when that box fast-forwards to this commit and can run them, and last `just android update`, which updates the Android app on an attached phone whose build is of other sources, failing the update once the rest is done when it fails; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -329,6 +329,14 @@ update *args:
             --artifact "$build/pwf" --artifact "$build/pwf-nvim" --artifact "$build/pwf-mcp"
     elif [[ $(uname -s) == Linux ]]; then
         echo "The server is not answering, so the other box keeps its build; start it with \`mimux up\` and run \`just update\` again." >&2
+    fi
+    # The Android app comes last, so whether it updates, skips, or fails leaves the steps above as
+    # they were; a failure still fails the update once they are done.
+    if [[ -n ${MIMUX_BUILD_DELIVERY_PREBUILT:-} ]]; then
+        echo "Android app: skipped; this box installs another box's build without compiling, so \`just android update\` here updates the phone."
+    elif ! just android update; then
+        echo "Android app: the update failed, so the phone keeps its build; run \`just android update\` again." >&2
+        exit 1
     fi
 
 # Run the hot-reloading hermetic development server.

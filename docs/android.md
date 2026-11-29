@@ -92,5 +92,6 @@ just android install <adb serial>
 ```
 
 `adb devices -l` lists the serials of the attached phone and running emulators.
+Once the app is installed on a phone attached over USB, `just update` on that box reinstalls it whenever its sources changed, keeping the phone's computer list and starting the wake relay again.
 The build signs the app with the release key in `~/.config/mimux/android-signing/`, so a later install replaces the app in place; a build signed with another key installs only after the app is uninstalled.
 [The agent guide](agents/android.md) covers building, checking, and the key.
