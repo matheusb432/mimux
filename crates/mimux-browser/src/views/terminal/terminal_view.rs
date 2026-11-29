@@ -1,25 +1,18 @@
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::t_string;
-use mimux_client::MimuxClient;
-use mimux_i18n::{
-    create_project_terminal_session_confirmation, terminal_rejection_message, use_i18n,
-};
-use mimux_models::{HostSession, Project, RemoteHostUnavailable, find_project_session_owner};
-use mimux_wire::terminal::TerminalRejection;
+use mimux_i18n::use_i18n;
+use mimux_models::{HostSession, RemoteHostUnavailable};
 
 use super::{
-    api::create_project_terminal_sessions,
-    available_terminal_sessions::AvailableTerminalSessionsContext,
     close_session_tab::use_close_session_tab,
-    profile_terminal_tabs::ProfileTerminalTabsContext,
     terminal_rail_gesture::TerminalRailGesture,
     terminal_session_renderer_host::TerminalSessionRendererHost,
     terminal_session_state::TerminalSessionState,
     terminal_state::{
-        MissingSessionDialogState, SessionGeneration, TerminalFailure, TerminalFailureTone,
-        TerminalLastInput, TerminalSession, TerminalSessions, TerminalSessionsContext,
-        TerminalStatus, terminal_failure_message, terminal_status_label,
+        SessionGeneration, TerminalFailure, TerminalFailureTone, TerminalLastInput,
+        TerminalSession, TerminalSessions, TerminalSessionsContext, TerminalStatus,
+        terminal_failure_message, terminal_status_label,
     },
     ui::{
         terminal_action_execution::provide_terminal_action_handlers,
@@ -41,25 +34,18 @@ use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
         device_time::device_time,
-        error::log_error,
         toast::toast_context::ToastContext,
         ui::{
             button::{Button, ButtonSize, ButtonVariant},
-            dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
-            icon_button::{IconButton, IconButtonTone, IconButtonVariant},
-            loading_ping::LoadingPing,
             lucide_icon::LucideIcon,
             screen::TerminalScreen,
             status_state::StatusState,
         },
         view_transition::SwitchAnimation,
     },
-    views::{
-        projects::{active_projects, api::query::use_list_projects},
-        terminal::terminal_settings::{
-            terminal_settings_model::{TerminalFontSize, TerminalSettings, TerminalTheme},
-            terminal_settings_storage::TerminalSettingsContext,
-        },
+    views::terminal::terminal_settings::{
+        terminal_settings_model::{TerminalFontSize, TerminalSettings, TerminalTheme},
+        terminal_settings_storage::TerminalSettingsContext,
     },
 };
 
@@ -96,241 +82,14 @@ pub(crate) fn TerminalWorkspace(
     provide_context(TerminalVisibility(terminal_route));
 
     view! {
-        <>
-            <div
-                class="terminal-view-body"
-                data-hidden=move || (!workspace_route.get()).to_string()
-            >
-                <TerminalLayout shown=workspace_route content overlay />
-            </div>
-            <MissingMuxSessionDialog />
-        </>
+        <div class="terminal-view-body" data-hidden=move || (!workspace_route.get()).to_string()>
+            <TerminalLayout shown=workspace_route content overlay />
+        </div>
     }
 }
 
 #[derive(Clone, Copy)]
 struct TerminalVisibility(Memo<bool>);
-
-#[component]
-fn MissingMuxSessionDialog() -> impl IntoView {
-    let i18n = use_i18n();
-    let app_navigation = use_app_navigation();
-    let dialog_state = expect_context::<TerminalSessionsContext>().missing_session_dialog;
-    let projects_resource = use_list_projects();
-    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
-
-    view! {
-        <ConfirmationDialog open=dialog_state
-            .open_signal()>
-            {move || {
-                let Some(session_name) = dialog_state.session_name() else {
-                    return ().into_any();
-                };
-                let durable_project_id = profile_tabs.project_id_for_session(&session_name);
-                let project = projects_resource
-                    .get()
-                    .and_then(Result::ok)
-                    .and_then(|projects| {
-                        let projects = active_projects(projects);
-                        durable_project_id
-                            .as_ref()
-                            .and_then(|project_id| {
-                                projects.iter().find(|project| project.id() == project_id).cloned()
-                            })
-                            .or_else(|| {
-                                find_project_session_owner(
-                                        &projects,
-                                        session_name.name(),
-                                        Project::mux_session_name,
-                                    )
-                                    .map(|(project, _)| project.clone())
-                            })
-                    });
-                if let Some(project) = project {
-                    view! {
-                        <MissingProjectMuxSessionDialogContent project session_name dialog_state />
-                    }
-                        .into_any()
-                } else {
-                    let loading = projects_resource.get().is_none();
-                    let description = if loading {
-                        String::new()
-                    } else {
-                        terminal_rejection_message(
-                            i18n.get_locale(),
-                            &TerminalRejection::SessionNotFound {
-                                session_name: session_name.name().clone(),
-                            },
-                            device_time(i18n.get_locale()),
-                        )
-                    };
-                    let busy = RwSignal::new(false);
-                    let close_name = StoredValue::new(session_name);
-                    view! {
-                        <ConfirmationDialogContent
-                            close_label=t_string!(i18n, common.close)
-                            on_dismiss=Callback::new(move |()| {
-                                dialog_state.dismiss();
-                                app_navigation.terminal.picker();
-                            })
-                            on_close=Callback::new(move |()| dialog_state.dismiss())
-                            title=t_string!(i18n, terminal.missing_session_title)
-                            description
-                            close_disabled=Signal::derive(move || busy.get())
-                        >
-                            <LoadingPing
-                                active=loading
-                                label=t_string!(i18n, terminal.missing_session_project_loading)
-                            />
-                            <DialogActions slot:actions>
-                                <MissingSessionCloseAction
-                                    session_name=close_name.get_value()
-                                    dialog_state
-                                    busy
-                                />
-                            </DialogActions>
-                        </ConfirmationDialogContent>
-                    }
-                        .into_any()
-                }
-            }}
-        </ConfirmationDialog>
-    }
-}
-
-#[component]
-fn MissingProjectMuxSessionDialogContent(
-    project: Project,
-    session_name: HostSession,
-    dialog_state: MissingSessionDialogState,
-) -> impl IntoView {
-    let i18n = use_i18n();
-    let app_navigation = use_app_navigation();
-    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
-    let grpc_client = expect_context::<MimuxClient>();
-    let toasts = expect_context::<ToastContext>();
-    let creating = RwSignal::new(false);
-    let project_id = project.id().clone();
-    let description = create_project_terminal_session_confirmation(
-        i18n.get_locale(),
-        project.display_name().as_ref(),
-        &expect_context::<crate::views::connections::gateway::Gateway>()
-            .session_label(&session_name),
-    );
-    let close_name = StoredValue::new(session_name.clone());
-    let create = Callback::new(move |()| {
-        if creating.get_untracked() {
-            return;
-        }
-        creating.set(true);
-        let grpc_client = grpc_client.clone();
-        let project_id = project_id.clone();
-        let session_name = session_name.clone();
-        let locale = i18n.get_locale_untracked();
-        spawn_local(async move {
-            let result = create_project_terminal_sessions::create_project_terminal_sessions(
-                &grpc_client,
-                &project_id,
-                session_name.host(),
-                std::slice::from_ref(session_name.name()),
-            )
-            .await;
-            creating.set(false);
-            available_terminal_sessions.refetch();
-            match result {
-                Ok(()) => {
-                    dialog_state.dismiss();
-                    terminal_sessions_ctx.retry_terminal(&session_name);
-                    app_navigation.terminal.terminal(session_name);
-                }
-                Err(error) => {
-                    toasts.error(create_project_terminal_sessions::creation_failure_message(
-                        locale, &error,
-                    ));
-                    log_error("creating a managed project terminal session failed", error);
-                }
-            }
-        });
-    });
-    let pending = Signal::derive(move || creating.get());
-
-    view! {
-        <ConfirmationDialogContent
-            close_label=t_string!(i18n, common.close)
-            on_dismiss=Callback::new(move |()| {
-                dialog_state.dismiss();
-                app_navigation.terminal.picker();
-            })
-            on_close=Callback::new(move |()| dialog_state.dismiss())
-            close_disabled=pending
-            title=t_string!(i18n, terminal.missing_project_session_title)
-            description
-        >
-            <DialogActions slot:actions>
-                <MissingSessionCloseAction
-                    session_name=close_name.get_value()
-                    dialog_state
-                    busy=creating
-                />
-                <IconButton
-                    variant=IconButtonVariant::Primary
-                    aria_label_signal=Signal::derive(move || {
-                        t_string!(i18n, terminal.create_session)
-                    })
-                    aria_busy=pending
-                    disabled=pending
-                    on_click=create
-                >
-                    <LucideIcon icon=icondata::LuTerminal size=24 />
-                </IconButton>
-            </DialogActions>
-        </ConfirmationDialogContent>
-    }
-}
-
-#[component]
-fn MissingSessionCloseAction(
-    session_name: HostSession,
-    dialog_state: MissingSessionDialogState,
-    busy: RwSignal<bool>,
-) -> impl IntoView {
-    let i18n = use_i18n();
-    let terminal = expect_context::<TerminalSessionsContext>();
-    let app_navigation = use_app_navigation();
-    let close_session_tab = use_close_session_tab();
-    let close = Callback::new(move |()| {
-        if busy.get_untracked() {
-            return;
-        }
-        let closing = close_session_tab.close(session_name.clone());
-        let closed_name = session_name.clone();
-        busy.set(true);
-        spawn_local(async move {
-            let closed = closing.await;
-            busy.try_set(false);
-            if closed && dialog_state.session_name().as_ref() == Some(&closed_name) {
-                dialog_state.dismiss();
-                if terminal.active_terminal.get_untracked().is_none() {
-                    app_navigation.terminal.picker();
-                }
-            }
-        });
-    });
-    let pending = Signal::derive(move || busy.get());
-    view! {
-        <IconButton
-            tone=IconButtonTone::Danger
-            aria_label_signal=Signal::derive(move || t_string!(i18n, terminal.close_tab))
-            test_id=mimux_ui_contracts::test_ids::MISSING_SESSION_CLOSE_TAB.value()
-            disabled=pending
-            aria_busy=pending
-            on_click=close
-        >
-            <LucideIcon icon=icondata::LuCircleX size=24 />
-        </IconButton>
-    }
-}
 
 /// Keeps terminal navigation and interaction chrome mounted while route focus changes.
 #[component]
@@ -409,6 +168,7 @@ fn TerminalLayout(
     provide_terminal_action_handlers();
     provide_terminal_command_palette();
     provide_terminal_quick_read();
+    super::missing_session_creation::create_missing_project_sessions(visible);
 
     view! {
         <TerminalScreen>
@@ -546,7 +306,6 @@ struct PersistentTerminalSessionBindings {
     name: HostSession,
     generation: SessionGeneration,
     on_ended: Callback<()>,
-    on_missing: Callback<HostSession>,
 }
 
 fn schedule_active_terminal_refit(
@@ -651,37 +410,10 @@ fn use_persistent_terminal_session(
             None => app_navigation.terminal.picker(),
         }
     });
-    let missing_name = name.clone();
-    let on_missing = Callback::new(move |reported_name: HostSession| {
-        if reported_name != missing_name {
-            return;
-        }
-        let was_active = terminal_sessions_ctx
-            .active_terminal
-            .with_untracked(|active| active.as_ref() == Some(&missing_name));
-        let failure_recorded = terminal_sessions
-            .try_update(|sessions| {
-                sessions.set_failure(
-                    &missing_name,
-                    generation,
-                    TerminalFailure::Rejected(TerminalRejection::SessionNotFound {
-                        session_name: missing_name.name().clone(),
-                    }),
-                )
-            })
-            .unwrap_or(false);
-        if failure_recorded && was_active {
-            terminal_sessions_ctx
-                .missing_session_dialog
-                .show(missing_name.clone());
-        }
-    });
-
     PersistentTerminalSessionBindings {
         name,
         generation,
         on_ended,
-        on_missing,
     }
 }
 
@@ -737,7 +469,6 @@ fn PersistentTerminalSession(
                     session_name=name.clone()
                     generation=bindings.generation
                     on_ended=bindings.on_ended
-                    on_missing=bindings.on_missing
                 />
             </div>
             <super::ui::workspace_content::WorkspaceContent
@@ -899,6 +630,11 @@ fn use_terminal_connection_controls() -> TerminalConnectionControlsBindings {
     );
     let presentation = Memo::new(move |_| shown.with(|(_, presentation)| presentation.clone()));
     let recover = Callback::new(move |()| {
+        if let Some(active) = terminal_sessions_ctx.active_terminal.get_untracked() {
+            terminal_sessions_ctx
+                .sessions
+                .maybe_update(|sessions| sessions.allow_creation(&active));
+        }
         terminal_sessions_ctx
             .with_active_capabilities_untracked(|capabilities| (capabilities.retry)());
     });
@@ -986,6 +722,7 @@ fn TerminalConnectionControls(bindings: TerminalConnectionControlsBindings) -> i
 #[cfg(test)]
 mod tests {
     use mimux_transport::{client::ConnState, limits::ReconnectAttempt};
+    use mimux_wire::terminal::TerminalRejection;
 
     use super::*;
     use crate::views::terminal::{

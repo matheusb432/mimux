@@ -33,39 +33,6 @@ use crate::shared::browser_storage::local_storage;
 
 pub(in crate::views::terminal) const MAX_OPEN_TERMINALS: usize = PROFILE_TERMINAL_TABS_MAX;
 
-#[derive(Clone, Copy)]
-pub(in crate::views::terminal) struct MissingSessionDialogState {
-    open: RwSignal<bool>,
-    session_name: RwSignal<Option<HostSession>>,
-}
-
-impl MissingSessionDialogState {
-    fn new() -> Self {
-        Self {
-            open: RwSignal::new(false),
-            session_name: RwSignal::new(None),
-        }
-    }
-
-    pub fn show(self, session_name: HostSession) {
-        self.session_name.set(Some(session_name));
-        self.open.set(true);
-    }
-
-    pub fn dismiss(self) {
-        self.open.set(false);
-        self.session_name.set(None);
-    }
-
-    pub fn open_signal(self) -> RwSignal<bool> {
-        self.open
-    }
-
-    pub fn session_name(self) -> Option<HostSession> {
-        self.open.get().then(|| self.session_name.get()).flatten()
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::views::terminal) struct SessionGeneration(u64);
 
@@ -97,6 +64,9 @@ pub(in crate::views::terminal) struct MountedTerminalCapabilities {
 pub(in crate::views::terminal) enum TerminalFailure {
     RetryExhausted,
     Rejected(TerminalRejection),
+    /// The server did not create the tab's missing project session, for a reason other than its
+    /// host not answering, which reads as the host's refusal.
+    CreationFailed,
 }
 
 /// How loudly a failure shows: a host that does not answer is a fault the user may fix or wait
@@ -123,6 +93,7 @@ impl TerminalFailure {
         match self {
             Self::Rejected(TerminalRejection::HostUnavailable(_)) => TerminalFailureTone::Warning,
             Self::RetryExhausted
+            | Self::CreationFailed
             | Self::Rejected(
                 TerminalRejection::SessionNotFound { .. }
                 | TerminalRejection::SessionInspectionFailed
@@ -209,6 +180,9 @@ pub(in crate::views::terminal) fn terminal_failure_message(
             attempts_max = RECONNECT_ATTEMPTS_MAX
         ),
         TerminalFailure::Rejected(error) => terminal_rejection_message(locale, error, device_time),
+        TerminalFailure::CreationFailed => {
+            td_string!(locale, terminal_errors.create_session_failed).to_owned()
+        }
     }
 }
 
@@ -225,6 +199,17 @@ pub(in crate::views::terminal) fn held_input_notice_message(
     .to_owned()
 }
 
+/// Whether the app may create a tab's project session that its stream finds missing, which it
+/// does once for each attachment, retry, or showing of the tab.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TerminalSessionCreation {
+    Allowed,
+    Creating,
+    /// The session was created since the tab last attached or the user last asked, so a stream
+    /// that still finds it missing shows that instead of creating it again.
+    Spent,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::views::terminal) struct TerminalSession {
     pub name: HostSession,
@@ -235,6 +220,7 @@ pub(in crate::views::terminal) struct TerminalSession {
     pub recent_files: RecentFiles,
     /// The terminal the session's stream shows; each new stream starts on the session's own.
     pub attached: AttachedTerminal,
+    creation: TerminalSessionCreation,
 }
 
 impl TerminalSession {
@@ -260,6 +246,18 @@ impl TerminalSession {
     #[must_use]
     pub fn failure(&self) -> Option<&TerminalFailure> {
         self.failure.as_ref()
+    }
+
+    /// Whether the tab's stream found its session missing and the app may create it now.
+    #[must_use]
+    pub fn awaits_creation(&self) -> bool {
+        self.creation == TerminalSessionCreation::Allowed
+            && matches!(
+                self.failure(),
+                Some(TerminalFailure::Rejected(
+                    TerminalRejection::SessionNotFound { .. }
+                ))
+            )
     }
 
     /// Why and since when the session's host is away, when that refused its terminal.
@@ -360,6 +358,7 @@ impl TerminalSessions {
             failure: None,
             recent_files: RecentFiles::default(),
             attached: AttachedTerminal::Session,
+            creation: TerminalSessionCreation::Allowed,
         });
         Ok(())
     }
@@ -492,6 +491,10 @@ impl TerminalSessions {
         if connection != ConnState::Failed {
             session.failure = None;
         }
+        if connection == ConnState::Connected && session.creation == TerminalSessionCreation::Spent
+        {
+            session.creation = TerminalSessionCreation::Allowed;
+        }
         // The next stream starts on the session's own terminal.
         if connection != ConnState::Connected {
             session.attached = AttachedTerminal::Session;
@@ -528,9 +531,72 @@ impl TerminalSessions {
         let Some(session) = self.find_matching_mut(name, generation) else {
             return false;
         };
+        let missing = matches!(
+            failure,
+            TerminalFailure::Rejected(TerminalRejection::SessionNotFound { .. })
+        );
+        if !missing && session.creation == TerminalSessionCreation::Spent {
+            session.creation = TerminalSessionCreation::Allowed;
+        }
         session.connection = ConnState::Failed;
         session.failure = Some(failure);
         true
+    }
+
+    /// Starts creating the session the tab's stream found missing; the tab reads as connecting
+    /// until [`Self::finish_creation`]. False unless the tab awaits creation.
+    pub fn begin_creation(&mut self, name: &HostSession, generation: SessionGeneration) -> bool {
+        let Some(session) = self.find_matching_mut(name, generation) else {
+            return false;
+        };
+        if !session.awaits_creation() {
+            return false;
+        }
+        session.creation = TerminalSessionCreation::Creating;
+        session.connection = ConnState::Connecting;
+        session.failure = None;
+        true
+    }
+
+    /// Settles a creation that [`Self::begin_creation`] started: a created session waits for the
+    /// tab's stream to attach, and a failure shows on the tab, which may create the session again.
+    pub fn finish_creation(
+        &mut self,
+        name: &HostSession,
+        generation: SessionGeneration,
+        outcome: Result<(), TerminalFailure>,
+    ) -> bool {
+        let Some(session) = self.find_matching_mut(name, generation) else {
+            return false;
+        };
+        if session.creation != TerminalSessionCreation::Creating {
+            return false;
+        }
+        match outcome {
+            Ok(()) if session.is_interactive() => {
+                session.creation = TerminalSessionCreation::Allowed;
+            }
+            Ok(()) => session.creation = TerminalSessionCreation::Spent,
+            Err(failure) => {
+                session.creation = TerminalSessionCreation::Allowed;
+                if !session.is_interactive() {
+                    session.connection = ConnState::Failed;
+                    session.failure = Some(failure);
+                }
+            }
+        }
+        true
+    }
+
+    /// Lets the tab create its missing session again, as the user asks by retrying or showing it.
+    pub fn allow_creation(&mut self, name: &HostSession) -> bool {
+        match self.find_mut(name) {
+            Some(session) if session.creation == TerminalSessionCreation::Spent => {
+                session.creation = TerminalSessionCreation::Allowed;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn update_recent_files(
@@ -586,7 +652,6 @@ pub(crate) struct TerminalSessionsContext {
     pub(in crate::views::terminal) active_terminal: RwSignal<Option<HostSession>>,
     pub(in crate::views::terminal) armed_modifier: RwSignal<Option<TerminalModifier>>,
     pub(in crate::views::terminal) input_focused: RwSignal<bool>,
-    pub(in crate::views::terminal) missing_session_dialog: MissingSessionDialogState,
     /// Notified when the active renderer's selection, scroll position, or dimensions change.
     pub(in crate::views::terminal) selection_layout_changed: Trigger,
     terminal_grid: RwSignal<Option<TerminalGrid>>,
@@ -600,7 +665,6 @@ pub(crate) struct TerminalSessionsContext {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TerminalOpenActivation {
     Activated,
-    Missing,
     NotOpen,
 }
 
@@ -624,10 +688,6 @@ fn retry_generation(
 }
 
 impl TerminalSessionsContext {
-    pub(crate) fn show_missing_session_dialog(self, session_name: HostSession) {
-        self.missing_session_dialog.show(session_name);
-    }
-
     pub(crate) fn can_activate_terminal(
         self,
         name: &HostSession,
@@ -636,9 +696,12 @@ impl TerminalSessionsContext {
             .try_with_untracked(|sessions| sessions.can_open(name))
     }
 
+    /// Shows `name` when it is open, which lets it create its missing session again.
     pub(crate) fn activate_open_terminal(self, name: HostSession) -> TerminalOpenActivation {
         let activation = self.open_activation(&name);
         if activation == TerminalOpenActivation::Activated {
+            self.sessions
+                .maybe_update(|sessions| sessions.allow_creation(&name));
             self.active_terminal.set(Some(name));
         }
         activation
@@ -648,16 +711,6 @@ impl TerminalSessionsContext {
     pub(crate) fn open_activation(self, name: &HostSession) -> TerminalOpenActivation {
         self.sessions
             .try_with_untracked(|sessions| match sessions.find(name) {
-                Some(session)
-                    if matches!(
-                        session.failure(),
-                        Some(TerminalFailure::Rejected(
-                            TerminalRejection::SessionNotFound { .. }
-                        ))
-                    ) =>
-                {
-                    TerminalOpenActivation::Missing
-                }
                 Some(_) => TerminalOpenActivation::Activated,
                 None => TerminalOpenActivation::NotOpen,
             })
@@ -902,7 +955,6 @@ fn terminal_sessions_context() -> TerminalSessionsContext {
         active_terminal,
         armed_modifier: RwSignal::new(None),
         input_focused: RwSignal::new(false),
-        missing_session_dialog: MissingSessionDialogState::new(),
         selection_layout_changed: Trigger::new(),
         terminal_grid: RwSignal::new(None),
         active_generation: RwSignal::new(None),
@@ -962,6 +1014,7 @@ mod tests {
             TerminalFailure::RetryExhausted,
             TerminalFailure::Rejected(TerminalRejection::OpenFailed),
             TerminalFailure::Rejected(TerminalRejection::SessionInspectionFailed),
+            TerminalFailure::CreationFailed,
         ] {
             assert_eq!(failure.tone(), TerminalFailureTone::Danger, "{failure:?}");
         }
@@ -1309,14 +1362,95 @@ mod tests {
                 );
             });
             assert_eq!(
-                terminal_sessions_ctx.activate_open_terminal(missing_name),
-                TerminalOpenActivation::Missing
+                terminal_sessions_ctx.activate_open_terminal(missing_name.clone()),
+                TerminalOpenActivation::Activated,
+                "a tab whose session is missing shows, so it can create its session"
             );
             assert_eq!(
                 terminal_sessions_ctx.active_terminal.get_untracked(),
-                Some(name("ready"))
+                Some(missing_name)
             );
         });
+    }
+
+    fn missing(session_name: &HostSession) -> TerminalFailure {
+        TerminalFailure::Rejected(TerminalRejection::SessionNotFound {
+            session_name: session_name.name().clone(),
+        })
+    }
+
+    #[test]
+    fn a_tab_creates_its_missing_session_once_until_it_attaches_or_the_user_asks_again() {
+        let mut sessions = TerminalSessions::default();
+        let work = name("work");
+        sessions.open(work.clone()).unwrap();
+        let generation = sessions.find(&work).unwrap().generation;
+        let awaits = |sessions: &TerminalSessions| sessions.find(&work).unwrap().awaits_creation();
+
+        assert!(
+            !awaits(&sessions),
+            "a tab creates nothing before its stream finds the session missing"
+        );
+        sessions.set_failure(&work, generation, missing(&work));
+        assert!(awaits(&sessions));
+        assert!(sessions.begin_creation(&work, generation));
+        assert_eq!(
+            sessions.find(&work).unwrap().status(),
+            TerminalStatus::Connecting,
+            "the tab reads as connecting while its session is created"
+        );
+        assert!(
+            !sessions.begin_creation(&work, generation),
+            "one creation at a time"
+        );
+        assert!(sessions.finish_creation(&work, generation, Ok(())));
+
+        sessions.set_failure(&work, generation, missing(&work));
+        assert!(
+            !awaits(&sessions),
+            "a session still missing after its creation shows that instead of being created again"
+        );
+        assert!(sessions.allow_creation(&work));
+        assert!(
+            awaits(&sessions),
+            "Retry or showing the tab creates it once more"
+        );
+
+        assert!(sessions.begin_creation(&work, generation));
+        assert!(sessions.finish_creation(&work, generation, Ok(())));
+        sessions.set_connection(&work, generation, ConnState::Connected);
+        sessions.set_failure(&work, generation, missing(&work));
+        assert!(
+            awaits(&sessions),
+            "a session that ended after attaching is created again"
+        );
+    }
+
+    #[test]
+    fn a_failed_creation_shows_on_the_tab_and_lets_the_next_missing_report_create_again() {
+        let mut sessions = TerminalSessions::default();
+        let work = name("work");
+        sessions.open(work.clone()).unwrap();
+        let generation = sessions.find(&work).unwrap().generation;
+        sessions.set_failure(&work, generation, missing(&work));
+        assert!(sessions.begin_creation(&work, generation));
+
+        assert!(
+            !sessions.finish_creation(
+                &work,
+                SessionGeneration(generation.0 + 1),
+                Err(TerminalFailure::CreationFailed)
+            ),
+            "a creation settles only the tab that started it"
+        );
+        assert!(sessions.finish_creation(&work, generation, Err(TerminalFailure::CreationFailed)));
+        let session = sessions.find(&work).unwrap();
+        assert_eq!(session.failure(), Some(&TerminalFailure::CreationFailed));
+        assert_eq!(session.status(), TerminalStatus::Failed);
+        assert!(!session.awaits_creation(), "the failure waits for Retry");
+
+        sessions.set_failure(&work, generation, missing(&work));
+        assert!(sessions.find(&work).unwrap().awaits_creation());
     }
 
     #[test]

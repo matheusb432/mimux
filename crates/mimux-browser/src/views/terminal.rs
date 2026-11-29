@@ -7,6 +7,7 @@ pub(crate) mod cmd_pallete;
 mod home_projects;
 mod home_tour;
 pub(crate) mod host_away_landing;
+mod missing_session_creation;
 mod other_sessions_tour;
 pub(crate) mod profile_terminal_tabs;
 pub(crate) mod terminal_actions;

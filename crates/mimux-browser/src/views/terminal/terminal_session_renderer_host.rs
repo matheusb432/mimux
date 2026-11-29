@@ -85,19 +85,12 @@ pub(in crate::views::terminal) fn TerminalSessionRendererHost(
     session_name: HostSession,
     generation: SessionGeneration,
     on_ended: Callback<()>,
-    on_missing: Callback<HostSession>,
 ) -> impl IntoView {
     let terminal_host = NodeRef::<leptos::html::Div>::new();
     let terminal_session_name = session_name.to_string();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     use_terminal_touch_interaction(terminal_host, generation, use_terminal_session_navigation());
-    synchronize_terminal_session_mount(
-        terminal_host,
-        session_name,
-        generation,
-        on_ended,
-        on_missing,
-    );
+    synchronize_terminal_session_mount(terminal_host, session_name, generation, on_ended);
 
     let block_mouse_input = |event: web_sys::MouseEvent| {
         event.prevent_default();
@@ -166,7 +159,6 @@ fn synchronize_terminal_session_mount(
     session_name: HostSession,
     generation: SessionGeneration,
     on_ended: Callback<()>,
-    on_missing: Callback<HostSession>,
 ) {
     let client = expect_context::<mimux_client::MimuxClient>();
     let terminal_settings = expect_context::<TerminalSettingsContext>();
@@ -190,15 +182,12 @@ fn synchronize_terminal_session_mount(
         let configuration = TerminalRendererConfig::new(theme, font_size);
         let session_name = session_name.clone();
         let ended_handler = Rc::new(move || on_ended.run(())) as Rc<dyn Fn()>;
-        let missing_handler =
-            Rc::new(move |session_name| on_missing.run(session_name)) as Rc<dyn Fn(HostSession)>;
         let registration = TerminalRuntimeRegistration::new(
             client.clone(),
             terminal_sessions_ctx,
             terminal_session_state,
             generation,
             ended_handler,
-            missing_handler,
         );
         let lifecycle = TerminalRendererMountLifecycle::new();
         let mount_error_message = mount_error_message.clone();

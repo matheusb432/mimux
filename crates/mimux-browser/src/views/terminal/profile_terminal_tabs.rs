@@ -603,7 +603,6 @@ fn leave_removed_active_terminal(
         return;
     }
     terminal_sessions.active_terminal.set(None);
-    terminal_sessions.missing_session_dialog.dismiss();
     navigate_to_picker.run(());
 }
 
@@ -628,7 +627,6 @@ fn reconcile_active_terminal(
             active,
         )
     });
-    terminal_sessions.missing_session_dialog.dismiss();
     if let Some(replacement) = replacement {
         terminal_sessions
             .active_terminal

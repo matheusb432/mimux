@@ -452,21 +452,6 @@ fn project_not_found_message(
         .map_or_else(unexpected, not_found)
 }
 
-/// Presents the confirmation for creating one managed project's terminal session.
-#[must_use]
-pub fn create_project_terminal_session_confirmation(
-    locale: Locale,
-    project_name: &str,
-    session_name: &str,
-) -> String {
-    td_string!(
-        locale,
-        terminal.missing_project_session_confirmation,
-        project = project_name,
-        session_name = session_name
-    )
-}
-
 /// Presents a profile-project append RPC error in `locale`.
 #[must_use]
 pub fn add_profile_projects_error_message(locale: Locale, error: &ErrorDetail) -> String {
@@ -1948,10 +1933,10 @@ mod tests {
     use super::{
         APPLICATION_LANGUAGE_OPTIONS, ApplicationLanguageSelection, DeviceTime, Locale,
         add_profile_projects_error_message, create_profile_error_message,
-        create_project_error_message, create_project_terminal_session_confirmation,
-        create_project_terminal_session_error_message, create_terminal_action_error_message,
-        delete_profile_error_message, delete_profile_project_error_message,
-        delete_project_error_message, delete_terminal_session_error_message,
+        create_project_error_message, create_project_terminal_session_error_message,
+        create_terminal_action_error_message, delete_profile_error_message,
+        delete_profile_project_error_message, delete_project_error_message,
+        delete_terminal_session_error_message,
         get_command_palette_menu_graph_error_message, host_announced_state,
         host_away_drawer_row_label, host_away_shelf_mark_label, host_away_since, host_away_title,
         host_kept_awake_states, host_last_answered_brief, host_sleep_duration,
@@ -2908,18 +2893,6 @@ mod tests {
         assert_eq!(
             message(Locale::pt_BR, None),
             "Não foi possível criar a sessão do terminal. Tente novamente."
-        );
-    }
-
-    #[test]
-    fn project_session_confirmation_names_the_project_and_managed_session() {
-        assert_eq!(
-            create_project_terminal_session_confirmation(Locale::en, "mimux", "mimux-work"),
-            "No terminal session exists for mimux. Create one with name mimux-work?",
-        );
-        assert_eq!(
-            create_project_terminal_session_confirmation(Locale::pt_BR, "mimux", "mimux-work"),
-            "Não existe uma sessão do terminal para mimux. Criar uma com o nome mimux-work?",
         );
     }
 

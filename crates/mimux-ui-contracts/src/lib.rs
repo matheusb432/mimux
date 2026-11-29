@@ -127,7 +127,6 @@ pub mod test_ids {
     define_test_id!(TERMINAL_TAB_ITEM, "terminal-tab-item");
     define_test_id!(TERMINAL_SESSION_SEGMENT, "terminal-session-segment");
     define_test_id!(TERMINAL_NOTICE_BADGE, "terminal-notice-badge");
-    define_test_id!(MISSING_SESSION_CLOSE_TAB, "missing-session-close-tab");
     define_test_id!(PROJECT_SESSION_ACTIONS, "project-session-actions");
     define_test_id!(HOST_SHELF_MARK, "host-shelf-mark");
     define_test_id!(PROJECT_SESSION_HOST_MARK, "project-session-host-mark");

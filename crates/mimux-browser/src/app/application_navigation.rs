@@ -260,12 +260,11 @@ impl<N> TerminalNavigationCompletion<N>
 where
     N: Fn(&str, NavigateOptions, Option<SwitchAnimation>) + Clone + Send + Sync + 'static,
 {
+    /// Opens the session's tab whether or not the session runs, since showing a tab whose project
+    /// session is missing creates it.
     fn handle(self, request: TerminalNavigationRequest, result: Result<bool, RequestError>) {
         match result {
-            Ok(true) => spawn_local(self.persist_and_open(request)),
-            Ok(false) => self
-                .terminal_sessions
-                .show_missing_session_dialog(request.session_name),
+            Ok(_) => spawn_local(self.persist_and_open(request)),
             Err(error) => self.report_healthcheck_error(error),
         }
     }
@@ -313,7 +312,7 @@ where
         self.navigate_to_terminal(request);
     }
 
-    /// Shows an open session, reports a missing one, or checks a closed one before opening it.
+    /// Shows an open session, or checks a closed one before opening it.
     fn activate(
         &self,
         request: TerminalNavigationRequest,
@@ -326,11 +325,6 @@ where
             TerminalOpenActivation::Activated => {
                 healthcheck_request.set(None);
                 self.navigate_to_terminal(&request);
-            }
-            TerminalOpenActivation::Missing => {
-                healthcheck_request.set(None);
-                self.terminal_sessions
-                    .show_missing_session_dialog(request.session_name);
             }
             TerminalOpenActivation::NotOpen => request_terminal_healthcheck(
                 self.terminal_sessions,
@@ -640,7 +634,7 @@ where
         let Some(Some((request, result))) = healthcheck_resource.get() else {
             return;
         };
-        if matches!(result, Ok(true)) && !tabs.active_profile_loaded() {
+        if result.is_ok() && !tabs.active_profile_loaded() {
             return;
         }
         if healthcheck_request.get_untracked().as_ref() != Some(&request) {
@@ -705,8 +699,8 @@ where
                 completion.navigate_to_terminal(&request);
                 return;
             }
-            // Only a switch to an open session shows it at once; the others wait for a dialog or
-            // a health check, which opens the session as its request animates.
+            // Only a switch to an open session shows it at once; the others wait for a health
+            // check, which opens the session as its request animates.
             let switch = request.animation.filter(|_| {
                 completion
                     .terminal_sessions

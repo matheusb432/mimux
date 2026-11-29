@@ -223,7 +223,6 @@ pub(in crate::views::terminal) struct TerminalRuntimeRegistration {
     terminal_session_state: TerminalSessionState,
     generation: SessionGeneration,
     on_ended: Rc<dyn Fn()>,
-    on_missing: Rc<dyn Fn(HostSession)>,
     request_wire_contract_check: Rc<dyn Fn()>,
     toasts: ToastContext,
     i18n: I18nContext<Locale>,
@@ -359,7 +358,6 @@ impl TerminalRuntimeRegistration {
         terminal_session_state: TerminalSessionState,
         generation: SessionGeneration,
         on_ended: Rc<dyn Fn()>,
-        on_missing: Rc<dyn Fn(HostSession)>,
     ) -> Self {
         Self {
             client,
@@ -370,7 +368,6 @@ impl TerminalRuntimeRegistration {
             terminal_session_state,
             generation,
             on_ended,
-            on_missing,
             request_wire_contract_check: use_wire_contract_check(),
             toasts: expect_context(),
             i18n: use_i18n(),
@@ -399,7 +396,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         terminal_session_state,
         generation,
         on_ended,
-        on_missing,
         request_wire_contract_check,
         toasts,
         i18n,
@@ -479,12 +475,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                     ));
                     connection.accept_handshake();
                     connection.reconcile_renderer();
-                }
-                TerminalServerFrame::Rejected {
-                    error: TerminalRejection::SessionNotFound { .. },
-                } if !ready => {
-                    on_missing(frame_session_name.clone());
-                    connection.reject();
                 }
                 TerminalServerFrame::Rejected { error } if !ready => {
                     record_terminal_rejection(
