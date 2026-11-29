@@ -80,3 +80,69 @@ msgstr "Não dá para saber que rede é esta"
 
 msgid "This phone doesn't let the app see the network's router, so the app can't check that a wake would reach your computers."
 msgstr "Este celular não deixa o app ver o roteador da rede, então o app não consegue conferir se o pedido para acordar chegaria aos seus computadores."
+
+msgid "Wake relay is running"
+msgstr "Acordar à distância está ativo"
+
+msgid "Wake relay is starting"
+msgstr "Acordar à distância está começando"
+
+msgid "Wake relay is stopped"
+msgstr "Acordar à distância está parado"
+
+msgid "Other devices on the tailnet can wake a computer at {}"
+msgstr "Outros aparelhos na tailnet podem acordar um computador em {}"
+
+msgid "Tailscale is off on this phone. The relay starts once it connects."
+msgstr "O Tailscale está desligado neste celular. O Acordar à distância começa assim que ele conectar."
+
+msgid "It can't listen at {}. It tries again every few seconds."
+msgstr "Não dá para escutar em {}. Ele tenta de novo a cada poucos segundos."
+
+msgid "It could not start. The app's log says why."
+msgstr "Não conseguiu começar. O registro do app diz por quê."
+
+msgid "The phone is not on the home Wi-Fi"
+msgstr "O celular está fora do Wi-Fi de casa"
+
+msgid "A computer wakes only from its own network. Connect the phone that serves this page to the home Wi-Fi to wake your computers."
+msgstr "Um computador só acorda pela própria rede. Conecte ao Wi-Fi de casa o celular que serve esta página para acordar seus computadores."
+
+msgid "The phone can't tell which network it is on"
+msgstr "O celular não sabe dizer em que rede está"
+
+msgid "The phone doesn't let the app see the network's router, so the app can't check that a wake would reach your computers."
+msgstr "O celular não deixa o app ver o roteador da rede, então o app não consegue conferir se o pedido para acordar chegaria aos seus computadores."
+
+msgid "No computers on the phone yet"
+msgstr "Nenhum computador no celular ainda"
+
+msgid "Connect the phone by USB to a computer that runs Mimux and install the app from there. The install adds your computers."
+msgstr "Conecte o celular por USB a um computador com o Mimux e instale o app por lá. A instalação adiciona seus computadores."
+
+msgid "Served by the phone at home"
+msgstr "Servida pelo celular de casa"
+
+msgid "It sends each wake on the home Wi-Fi."
+msgstr "Ele envia cada pedido para acordar pelo Wi-Fi de casa."
+
+msgid "The phone did not answer. The page tries again every few seconds."
+msgstr "O celular não respondeu. A página tenta de novo a cada poucos segundos."
+
+msgid "The phone is not on the home Wi-Fi, so it sent nothing."
+msgstr "O celular está fora do Wi-Fi de casa, então não enviou nada."
+
+msgid "{} is not asleep, so the phone sent nothing."
+msgstr "{} não está em suspensão, então o celular não enviou nada."
+
+msgid "The phone has no computer named {}."
+msgstr "O celular não tem nenhum computador chamado {}."
+
+msgid "Too many wake requests. Try again in {} s."
+msgstr "Pedidos demais para acordar. Tente de novo em {} s."
+
+msgid "The phone takes wake requests only from its own page."
+msgstr "O celular só aceita pedidos para acordar da própria página."
+
+msgid "Open this page at the phone's tailnet address."
+msgstr "Abra esta página pelo endereço do celular na tailnet."

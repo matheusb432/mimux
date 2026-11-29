@@ -1,11 +1,36 @@
 //! The home screen's states with invented sample computers, tower and gus.
 
-use std::time::Duration;
+use std::{
+    net::{Ipv4Addr, SocketAddrV4},
+    time::Duration,
+};
 
 use anyhow::Context as _;
 use mimux_android::{
-    Computer, ComputerKind, ComputerName, ComputerState, HomeState, PhoneNetwork, TimeOfDay,
+    Computer, ComputerKind, ComputerName, ComputerState, HomeState, PhoneNetwork, RELAY_PORT,
+    RelayStatus, TimeOfDay,
 };
+
+/// The home phone's tailnet address and the relay's port.
+const RELAY_ADDRESS: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(100, 64, 0, 12), RELAY_PORT);
+
+/// The relay serving its page, as the home screen's samples show it.
+pub const RELAY_RUNNING: RelayStatus = RelayStatus::Listening {
+    address: RELAY_ADDRESS,
+};
+
+/// The relay's other states, each with the name its picture takes.
+pub const RELAY_NOT_RUNNING: [(RelayStatus, &str); 4] = [
+    (RelayStatus::Starting, "relay-starting"),
+    (RelayStatus::NoTailnetAddress, "relay-no-tailnet"),
+    (
+        RelayStatus::CannotListen {
+            address: RELAY_ADDRESS,
+        },
+        "relay-cannot-listen",
+    ),
+    (RelayStatus::Stopped, "relay-stopped"),
+];
 
 /// How many computers, `lab-1` and on, the list that outgrows the screen adds to tower and gus;
 /// the last is asleep.

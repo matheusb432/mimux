@@ -5,8 +5,12 @@ use std::{fmt, rc::Rc, time::Duration};
 
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::screens::{
-    AppWindow, ComputerKind, ComputerStatus, ComputerView, HomeView, NetworkStatus,
+use crate::{
+    relay::RelayStatus,
+    screens::{
+        AppWindow, ComputerKind, ComputerStatus, ComputerView, HomeView, NetworkStatus, RelayState,
+        RelayView,
+    },
 };
 
 /// How long a computer usually takes to answer after a wake, which the waking progress fills
@@ -180,6 +184,29 @@ impl Computer {
             }
         }
         view
+    }
+}
+
+impl RelayStatus {
+    /// Shows this status in the home screen's relay line.
+    pub fn show(self, window: &AppWindow) {
+        window.set_relay(self.view());
+    }
+
+    fn view(self) -> RelayView {
+        let (state, address) = match self {
+            Self::Starting => (RelayState::Starting, String::new()),
+            Self::Listening { .. } => {
+                (RelayState::Running, self.page_address().unwrap_or_default())
+            }
+            Self::NoTailnetAddress => (RelayState::NoTailnet, String::new()),
+            Self::CannotListen { address } => (RelayState::CannotListen, address.to_string()),
+            Self::Stopped => (RelayState::Stopped, String::new()),
+        };
+        RelayView {
+            state,
+            address: address.into(),
+        }
     }
 }
 

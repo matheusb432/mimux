@@ -1,21 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- The app looks for its computers over TCP and wakes them with UDP broadcasts. -->
+    <!-- The app looks for its computers over TCP, wakes them with UDP broadcasts, and serves the
+         wake relay's page. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The relay runs as a foreground service from boot, holding Wi-Fi awake. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- Slint's backend runs the Rust library in the framework's NativeActivity, so the app has
-         no Java code of its own yet. -->
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="false"
-        android:hasCode="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Mimux"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        <!-- A NativeActivity that loads the Rust library and calls its android_main. -->
         <activity
-            android:name="android.app.NativeActivity"
+            android:name=".MainActivity"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|keyboard|navigation"
             android:exported="true"
             android:launchMode="singleTask"
@@ -28,5 +34,24 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".RelayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            tools:targetApi="29">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Serves a page on the user's tailnet that wakes the user's computers on the home network with Wake-on-LAN" />
+        </service>
+
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

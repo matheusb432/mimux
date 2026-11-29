@@ -33,7 +33,7 @@ install serial:
 
 # Start the installed app on the device with this adb serial.
 run serial:
-    adb -s "$1" shell am start -n "$(just android _application-id)/android.app.NativeActivity"
+    adb -s "$1" shell am start -n "$(just android _application-id)/.MainActivity"
 
 # Restart the installed app on the device with this adb serial and check that it draws its home screen, saving the screenshot as .artifacts/android/<serial>-home.png.
 check serial:
@@ -55,6 +55,12 @@ lint:
 render:
     mkdir -p .artifacts/android-render
     MIMUX_ANDROID_RENDER_DIRECTORY="$PWD/.artifacts/android-render" cargo nextest run --locked -p mimux-android --test integration render::
+
+# Check the wake relay's page in headless WebKit at the iPhone 11's size, in both languages and colour schemes, against the relay on this box with stand-ins for the phone's networks and packets, writing screenshots into `output`.
+page-check output='.artifacts/android-relay-page':
+    PLAYWRIGHT_DRIVER_CACHE_DIR="$PWD/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- webkit
+    MIMUX_ANDROID_RELAY_PAGE_DIRECTORY="$(realpath -m "$1")" PLAYWRIGHT_DRIVER_CACHE_DIR="$PWD/.cache/playwright-driver" \
+      cargo nextest run --locked -p mimux-android --test integration --run-ignored only relay_page::
 
 # Build the library for each ABI into the Gradle project's jniLibs, which holds only these ABIs afterwards.
 [script('bash')]

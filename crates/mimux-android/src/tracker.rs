@@ -213,6 +213,14 @@ impl ComputerTracker {
         })
     }
 
+    /// Whether the list it follows has a computer named `name`.
+    #[must_use]
+    pub fn follows(&self, name: &ComputerName) -> bool {
+        self.computers
+            .iter()
+            .any(|computer| computer.listed.name == *name)
+    }
+
     /// Takes back a wake whose packet did not go out.
     pub fn wake_not_sent(&mut self, name: &ComputerName) {
         if let Some(computer) = self.computer_mut(name) {

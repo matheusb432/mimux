@@ -13,24 +13,30 @@ name = "integration"
 path = "tests/main.rs"
 
 [dependencies]
+axum = { workspace = true }
+hyper = { version = "1.10.1", features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
 if-addrs = { workspace = true }
 log = "0.4.29"
 mimux-application = { workspace = true }
 mimux-models = { workspace = true }
+mimux-wake-on-lan = { workspace = true }
 serde = { workspace = true }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2"] }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 toml = { workspace = true }
 
 # Slint's Android backend draws with Skia, whose build needs the Android NDK.
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15.1", default-features = false }
-mimux-wake-on-lan = { workspace = true }
+jni = "0.22.4"
 slint = { version = "=1.19.1", default-features = false, features = ["backend-android-activity-06"] }
 
 [target.'cfg(not(target_os = "android"))'.dev-dependencies]
 anyhow = { workspace = true }
 i-slint-backend-testing = "=1.19.1"
+playwright-rs = { version = "=0.18.0", default-features = false, features = ["native-tls", "ring"] }
 png = "0.18.1"
 slint = { version = "=1.19.1", default-features = false, features = ["renderer-software"] }
 tempfile = { workspace = true }

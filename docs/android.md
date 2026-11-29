@@ -50,6 +50,21 @@ The phone sends a packet only from the computer's home network, which it recogni
 Off it, or with Wi-Fi off, a notice says the phone is not on the home Wi-Fi and the Wake buttons are disabled.
 Android 10 and later keep that table from apps, and give an app the Wi-Fi network's name only with location access, so there the app says it cannot tell which network it is on and sends nothing.
 
+## Wake relay
+
+The app keeps a wake relay running, so another device on the tailnet, such as an iPhone away from home, can wake a computer through the phone while every computer is asleep.
+The relay is a small web server in the app that listens only on the phone's Tailscale address, at port 7979: with the home phone, `http://100.64.0.12:7979/` or the phone's tailnet name at that port.
+Access to it is by tailnet policy alone; the page has no login.
+
+The page shows a card for each computer in [the phone's computer list](#the-computer-list) with the same states, **Wake** buttons, progress, and wording as the home screen, and refreshes every few seconds while it is open.
+It follows the browser's language, English or Brazilian Portuguese, and its colour scheme, in Paper while the browser prefers light and Mimux while it prefers dark, and it loads nothing from beyond the phone.
+A wake from the page goes out as one from the home screen does: only from the computers' home network, and only for a computer that is asleep, off, or unknown.
+The phone takes a wake only from the page it served itself, and only a handful a minute, so a page from another site, or a request repeated in a loop, wakes nothing.
+
+The relay runs in a service that Android shows as a permanent **Wake relay** notification.
+The service starts when the app opens and when the phone finishes booting, keeps running with the screen off and the app closed, and keeps the phone's Wi-Fi awake.
+The line at the bottom of the home screen says whether the relay runs and at which address; while Tailscale is off on the phone, the relay listens on nothing and says so, and it starts listening within a few seconds of Tailscale connecting.
+
 ## Themes
 
 The app carries the web app's five themes: Mimux, Clay, Paper, Nocturne, and Fjord.
@@ -65,6 +80,7 @@ It reads the phone's language each time it starts.
 ## Devices
 
 The app runs on Android 8.1 and newer.
+For the relay to stay reachable with the screen off, the app is exempt from Android's battery optimisation, which [the agent guide](agents/android.md#wake-relay) sets over adb.
 It builds for the home phone's 32-bit ARM and for the x86 and x86_64 of the tower's emulators.
 
 ## Installing

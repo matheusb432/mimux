@@ -23,13 +23,14 @@ Skia has no prebuilt libraries for 32-bit ARM or x86, so the first build of each
 | `just android check <serial>` | [The device check](verification.md#android-app) |
 | `just android lint` | Clippy on the library built for 32-bit ARM, then Android lint with warnings denied |
 | `just android render` | PNGs from the software renderer, under `.artifacts/android-render/`: every home screen state and screen in both languages, and one state in each theme |
+| `just android page-check [output]` | [The wake relay's page check](#wake-relay) in headless WebKit, with screenshots under `.artifacts/android-relay-page/` by default |
 
 ## Screens, components, and themes
 
 - [The app window](../../crates/mimux-android/ui/app.slint) owns which screen shows and the Back key; each screen has a Slint file beside it.
 - [The design tokens](../../crates/mimux-android/ui/theme.slint) hold the web app's five themes, its type scale, spacing and radii, and the `Theme` global that resolves the theme setting against the phone's light or dark setting. The app draws in Inter, which [the fonts directory](../../crates/mimux-android/fonts) bundles with its provenance.
 - [The components](../../crates/mimux-android/ui/components) are domain-free: app bar and icon button, button, state tag, progress bar, notice, icons, and the tones that colour them. Screen-specific parts, such as the computer card and the settings rows, stay in their screen's file.
-- [The home screen's state](../../crates/mimux-android/src/home.rs), `HomeState`, says which computers the phone has, what each is doing, and whether the phone is on their network; `HomeState::show` turns it into the view the home screen draws. The window's `wake-requested` callback names the computer whose Wake or Try again was pressed.
+- [The home screen's state](../../crates/mimux-android/src/home.rs), `HomeState`, says which computers the phone has, what each is doing, and whether the phone is on their network; `HomeState::show` turns it into the view the home screen draws, and `RelayStatus::show` fills the relay line at its bottom. The window's `wake-requested` callback names the computer whose Wake or Try again was pressed.
 - [The theme setting's file](../../crates/mimux-android/src/theme.rs) keeps the setting in the app's data directory; [the process root](../../crates/mimux-android/src/android.rs) loads it at start and saves each choice the window's `theme-chosen` callback hands it.
 
 Mark user-visible text with `@tr` and add its translation to the Brazilian Portuguese `.po` file; the build bundles translations into the library without context, and [the screen tests](../../crates/mimux-android/tests/screens.rs) read the screens in both languages.
@@ -44,7 +45,32 @@ Slint's royalty-free licence asks for its `AboutSlint` credit on an About screen
 - [The phone's networks](../../crates/mimux-android/src/phone_network.rs) read the kernel's neighbour table and the interfaces' addresses into the `LocalNetwork`s that the wake decision's `RemoteHostWakeTarget::route` takes, as the server's reader does from its routing table.
 - [The probe](../../crates/mimux-android/src/probe.rs) looks for a computer at its addresses within a bound.
 - [The tracker](../../crates/mimux-android/src/tracker.rs) is the functional core: it decides when each look is due, what each answer means, and whether a press of Wake sends a packet, and holds the intervals and the wake's deadline.
-- [The process root](../../crates/mimux-android/src/android.rs) is the shell: it reads the list and the networks again whenever the app comes to the front, runs the looks on their own threads, sends the packets through the shared [wake use case](../../crates/mimux-application/src/wake_on_lan/send_wake_packet.rs) and [UDP sender](../../crates/mimux-wake-on-lan/src/lib.rs), and logs what it read and sent under the `mimux` tag.
+- [The watch](../../crates/mimux-android/src/watch.rs) is the shell the home screen and the wake relay share in the app's process: it reads the list again when the app comes to the front or after a pause in reads, moves the tracker on whenever one of them reads it, so the phone looks for its computers only while one of them shows them, runs the looks on their own threads, sends the packets through the shared [wake use case](../../crates/mimux-application/src/wake_on_lan/send_wake_packet.rs) and [UDP sender](../../crates/mimux-wake-on-lan/src/lib.rs), and logs what it read and sent under the `mimux` tag. Its `WatchPorts` are where the tests put stand-ins for the networks, looks, and packets.
+- [The process root](../../crates/mimux-android/src/android.rs) makes the one watch both roots share and shows the watch and the relay on the home screen every second while the app is in front.
+
+## Wake relay
+
+[The product page](../android.md#wake-relay) describes the behaviour; these own it:
+
+- [The relay](../../crates/mimux-android/src/relay/mod.rs) holds its port, how often it looks for the phone's tailnet address, its status, and the thread that runs [its listener](../../crates/mimux-android/src/relay/server.rs), which serves the page, its cards, the fonts, and `POST /computers/{name}/wake`, and bounds connections, header reads, and connection lifetimes.
+- [The access rule](../../crates/mimux-android/src/relay/access.rs) turns away a request addressed to a host other than the phone's tailnet address or a tailnet name, and a wake whose `Origin` is not the page's own; [the wake limit](../../crates/mimux-android/src/relay/wake_limit.rs) bounds wakes a minute.
+- [The page](../../crates/mimux-android/src/relay/page.rs), with [its style](../../crates/mimux-android/src/relay/page.css) and [its script](../../crates/mimux-android/src/relay/page.js), draws the Cards look from the theme's tokens; [its wording](../../crates/mimux-android/src/relay/wording.rs) takes Brazilian Portuguese from the app's `.po` file, which also holds the page's own messages.
+- [The Java classes](../../crates/mimux-android/android/app/src/main/java/com/mimux/android): `MainActivity` extends `NativeActivity` and starts `RelayService`, the foreground service that holds a Wi-Fi lock and calls the library's `startRelay` over JNI; `BootReceiver` starts the service at boot and after an install replaced the app. [The manifest](../../crates/mimux-android/android/app/src/main/AndroidManifest.xml) declares them, the `specialUse` service type, and their permissions, and [its resources](../../crates/mimux-android/android/app/src/main/res) hold the notification's words and icon.
+
+The app is exempt from battery optimisation on the home phone, so Doze leaves its network open with the screen off.
+After installing the app on a phone for the first time, exempt it with:
+
+```sh
+adb -s <serial> shell dumpsys deviceidle whitelist +com.mimux.android
+```
+
+`adb shell dumpsys deviceidle whitelist` lists the exempt apps.
+
+Checks:
+
+- [The relay tests](../../crates/mimux-android/tests/relay.rs) drive the listener over TCP on the loopback address, in front of [a fixture](../../crates/mimux-android/tests/support/relay_fixture.rs) whose networks, looks, and packets are stand-ins; `just test` runs them.
+- `just android page-check` runs [the page check](../../crates/mimux-android/tests/relay_page.rs) in headless WebKit at the iPhone 11's size against that fixture, in both languages and colour schemes, through a wake's progress and outcome and off the home network.
+- On a device, `adb shell dumpsys activity services com.mimux.android` shows `RelayService` with `isForeground=true`, and the app's log says `wake relay: Listening` with the address, or `NoTailnetAddress` on an emulator, which has no tailnet.
 
 ## Release key
 
@@ -54,5 +80,5 @@ Android installs an update only when its key matches the installed app's.
 
 ## Java
 
-The manifest runs the framework's `NativeActivity`, which loads the library and calls its `android_main`, and declares that the app has no code of its own; Slint's backend loads its own Java helper.
-A Java class, such as a service that calls into Rust, needs Java sources in the Gradle project and `android:hasCode` removed from [the manifest](../../crates/mimux-android/android/app/src/main/AndroidManifest.xml).
+`MainActivity` extends the framework's `NativeActivity`, which loads the library and calls its `android_main`; Slint's backend loads its own Java helper.
+Java calls into the library through `native` methods whose Rust side, in [the process root](../../crates/mimux-android/src/android.rs), is an exported `Java_com_mimux_android_<Class>_<method>` function built on the `jni` crate that Slint's backend also uses.

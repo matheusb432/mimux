@@ -15,8 +15,8 @@ use slint::{Color, ComponentHandle as _, Rgb8Pixel};
 
 use crate::support::Frame;
 
-/// The framework class the manifest starts, which runs the library's `android_main`.
-const ACTIVITY: &str = "android.app.NativeActivity";
+/// The activity the manifest starts, which runs the library's `android_main`.
+const ACTIVITY: &str = ".MainActivity";
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 const HOME_SCREEN_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);

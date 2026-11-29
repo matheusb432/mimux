@@ -3,7 +3,10 @@ use std::path::PathBuf;
 use mimux_android::{AppWindow, Language, Screen, Theme, ThemeSetting};
 use slint::{ComponentHandle as _, PhysicalSize};
 
-use crate::support::{Frame, SoftwareScreen, samples::Sample};
+use crate::support::{
+    Frame, SoftwareScreen,
+    samples::{RELAY_NOT_RUNNING, RELAY_RUNNING, Sample},
+};
 
 /// The directory `just android render` names for this test to write its pictures into.
 const RENDER_DIRECTORY_VARIABLE: &str = "MIMUX_ANDROID_RENDER_DIRECTORY";
@@ -67,11 +70,19 @@ fn every_home_state_and_screen_draws_in_both_languages_and_one_state_in_every_th
     for (language, language_name) in LANGUAGES {
         language.select().unwrap();
         window.set_screen(Screen::Home);
+        RELAY_RUNNING.show(window);
         for sample in Sample::ALL {
             sample.state().unwrap().show(window);
             let name = format!("home-{}-{language_name}", sample.slug());
             frames.push((name.clone(), renderer.draw(&name).unwrap()));
         }
+        Sample::OneAsleep.state().unwrap().show(window);
+        for (status, status_name) in RELAY_NOT_RUNNING {
+            status.show(window);
+            let name = format!("home-{status_name}-{language_name}");
+            frames.push((name.clone(), renderer.draw(&name).unwrap()));
+        }
+        RELAY_RUNNING.show(window);
         for (screen, screen_name) in [(Screen::Settings, "settings"), (Screen::About, "about")] {
             window.set_screen(screen);
             let name = format!("{screen_name}-{language_name}");

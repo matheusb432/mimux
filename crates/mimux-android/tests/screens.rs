@@ -8,7 +8,7 @@ use slint::{
     platform::{Key, WindowEvent, WindowEventDispatchResult},
 };
 
-use crate::support::samples::{MANY_COMPUTERS_MORE, Sample};
+use crate::support::samples::{MANY_COMPUTERS_MORE, RELAY_NOT_RUNNING, RELAY_RUNNING, Sample};
 
 fn open_app_window(language: Language) -> anyhow::Result<AppWindow> {
     i_slint_backend_testing::init_no_event_loop();
@@ -231,4 +231,34 @@ fn following_the_phone_shows_mimux_when_it_is_dark_and_paper_otherwise() {
         theme.set_phone_color_scheme(scheme);
         assert_eq!(theme.get_name(), expected, "{scheme:?}");
     }
+}
+
+#[test]
+fn the_home_screen_says_whether_the_relay_runs_and_at_which_address() {
+    let relay_line = |window: &AppWindow| text_of(window, "HomeScreen::relay-line");
+    let window = open_app_window(Language::English).unwrap();
+    RELAY_RUNNING.show(&window);
+    assert_eq!(
+        relay_line(&window).as_deref(),
+        Some(
+            "Wake relay is running Other devices on the tailnet can wake a computer at http://100.64.0.12:7979/"
+        )
+    );
+    let [_, (no_tailnet, _), ..] = RELAY_NOT_RUNNING;
+    no_tailnet.show(&window);
+    assert_eq!(
+        relay_line(&window).as_deref(),
+        Some(
+            "Wake relay is stopped Tailscale is off on this phone. The relay starts once it connects."
+        )
+    );
+
+    Language::BrazilianPortuguese.select().unwrap();
+    RELAY_RUNNING.show(&window);
+    assert_eq!(
+        relay_line(&window).as_deref(),
+        Some(
+            "Acordar à distância está ativo Outros aparelhos na tailnet podem acordar um computador em http://100.64.0.12:7979/"
+        )
+    );
 }

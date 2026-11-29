@@ -1,9 +1,9 @@
 import { AboutScreen } from "about.slint";
-import { ComputerKind, ComputerStatus, ComputerView, HomeScreen, HomeView, NetworkStatus } from "home.slint";
+import { ComputerKind, ComputerStatus, ComputerView, HomeScreen, HomeView, NetworkStatus, RelayState, RelayView } from "home.slint";
 import { SettingsScreen } from "settings.slint";
 import { Theme, ThemeColors, ThemeName, ThemeSetting, Typography } from "theme.slint";
 
-export { ComputerKind, ComputerStatus, ComputerView, HomeView, NetworkStatus, Theme, ThemeColors, ThemeName, ThemeSetting }
+export { ComputerKind, ComputerStatus, ComputerView, HomeView, NetworkStatus, RelayState, RelayView, Theme, ThemeColors, ThemeName, ThemeSetting }
 
 export enum Screen {
     home,
@@ -14,6 +14,7 @@ export enum Screen {
 export component AppWindow inherits Window {
     in-out property <Screen> screen: Screen.home;
     in property <HomeView> home;
+    in property <RelayView> relay;
     callback wake-requested(name: string);
     callback theme-chosen(setting: ThemeSetting);
 
@@ -55,6 +56,7 @@ export component AppWindow inherits Window {
             padding-right: root.safe-area-insets.right;
             if root.screen == Screen.home: HomeScreen {
                 view: root.home;
+                relay: root.relay;
                 settings-requested => {
                     root.show(Screen.settings);
                 }

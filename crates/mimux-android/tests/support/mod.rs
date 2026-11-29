@@ -1,3 +1,4 @@
+pub mod relay_fixture;
 pub mod samples;
 
 use std::{fs::File, io::BufWriter, ops::Range, path::Path, rc::Rc};

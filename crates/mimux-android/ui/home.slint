@@ -34,6 +34,68 @@ export struct HomeView {
     network: NetworkStatus,
 }
 
+// What the wake relay is doing; `address` is the page's address while it runs, or the one it
+// cannot listen at.
+export enum RelayState { starting, running, no-tailnet, cannot-listen, stopped }
+
+export struct RelayView {
+    state: RelayState,
+    address: string,
+}
+
+// The wake relay's state as a sentence, and where other devices reach it or why they cannot,
+// after the relay's icon.
+component RelayLine {
+    in property <RelayView> relay;
+    property <bool> running: relay.state == RelayState.running;
+    accessible-role: text;
+    accessible-label: sentence.text + (body.text == "" ? "" : " " + body.text);
+
+    HorizontalLayout {
+        padding-left: Spacing.page-inline;
+        padding-right: Spacing.page-inline;
+        padding-top: 2 * Spacing.step;
+        padding-bottom: 5 * Spacing.step;
+        spacing: 3 * Spacing.step;
+        VerticalLayout {
+            alignment: start;
+            padding-top: 1px;
+            Icon {
+                name: IconName.relay;
+                tint: root.running ? Theme.colors.success : Theme.colors.faint;
+                size: 18px;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            sentence := Text {
+                text: root.running ? @tr("Wake relay is running")
+                    : root.relay.state == RelayState.starting ? @tr("Wake relay is starting")
+                    : @tr("Wake relay is stopped");
+                color: Theme.colors.text;
+                font-size: Typography.sm;
+                font-weight: Typography.weight-medium;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+            body := Text {
+                text: root.running ? @tr("Other devices on the tailnet can wake a computer at {}", root.relay.address)
+                    : root.relay.state == RelayState.no-tailnet ? @tr("Tailscale is off on this phone. The relay starts once it connects.")
+                    : root.relay.state == RelayState.cannot-listen ? @tr("It can't listen at {}. It tries again every few seconds.", root.relay.address)
+                    : root.relay.state == RelayState.stopped ? @tr("It could not start. The app's log says why.")
+                    : "";
+                visible: self.text != "";
+                color: Theme.colors.faint;
+                font-size: Typography.xs;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
 // A computer's card: its kind, name and state, and inside it the action or outcome its state calls for.
 component ComputerCard inherits Rectangle {
     in property <ComputerView> computer;
@@ -203,6 +265,7 @@ component NoComputers inherits VerticalLayout {
 
 export component HomeScreen {
     in property <HomeView> view;
+    in property <RelayView> relay;
     callback settings-requested();
     callback wake-requested(name: string);
 
@@ -251,6 +314,9 @@ export component HomeScreen {
                     }
                 }
             }
+        }
+        relay-line := RelayLine {
+            relay: root.relay;
         }
     }
 }

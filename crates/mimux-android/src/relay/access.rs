@@ -1,0 +1,127 @@
+//! Which requests the relay serves: those addressed to the phone by its tailnet address or a
+//! tailnet name, which a page another site serves cannot make its own by pointing a name of its own
+//! at the phone, and wakes only from the page's own origin.
+
+use std::net::SocketAddrV4;
+
+/// Why the relay turned a request away.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccessRefusal {
+    /// The request names a host other than the phone's tailnet address or a tailnet name, on
+    /// another port, or none.
+    Host,
+    /// A wake that did not come from a page the relay served at the request's own host.
+    Origin,
+}
+
+/// Lets a request through when its `Host` is the address the relay listens at, or a tailnet name at
+/// its port: a name of one label, as Tailscale's short names are, or one under `ts.net`.
+pub fn check_host(host: Option<&str>, listen: SocketAddrV4) -> Result<(), AccessRefusal> {
+    let host = host.ok_or(AccessRefusal::Host)?;
+    let (name, port) = host.rsplit_once(':').ok_or(AccessRefusal::Host)?;
+    if port.parse::<u16>().ok() != Some(listen.port()) {
+        return Err(AccessRefusal::Host);
+    }
+    if name == listen.ip().to_string() || is_tailnet_name(name) {
+        Ok(())
+    } else {
+        Err(AccessRefusal::Host)
+    }
+}
+
+/// Lets a wake through when its `Origin` is the request's own host over plain HTTP, as a request
+/// the relay's page sends carries; a browser adds `Origin` to every such request.
+pub fn check_wake_origin(host: Option<&str>, origin: Option<&str>) -> Result<(), AccessRefusal> {
+    let (Some(host), Some(origin)) = (host, origin) else {
+        return Err(AccessRefusal::Origin);
+    };
+    match origin.strip_prefix("http://") {
+        Some(origin_host) if origin_host.eq_ignore_ascii_case(host) => Ok(()),
+        _ => Err(AccessRefusal::Origin),
+    }
+}
+
+fn is_tailnet_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let labels_valid = name.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    });
+    let single_label = !name.contains('.') && !name.bytes().all(|byte| byte.is_ascii_digit());
+    labels_valid && (single_label || name.ends_with(".ts.net"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, SocketAddrV4};
+
+    use super::{AccessRefusal, check_host, check_wake_origin};
+
+    const LISTEN: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(100, 64, 0, 12), 7979);
+
+    #[test]
+    fn the_phone_answers_at_its_tailnet_address_and_names_on_its_port_only() {
+        for host in [
+            "100.64.0.12:7979",
+            "home-phone:7979",
+            "home-phone.tail1234.ts.net:7979",
+            "Home-Phone.Tail1234.TS.NET:7979",
+        ] {
+            assert_eq!(check_host(Some(host), LISTEN), Ok(()), "{host}");
+        }
+        for host in [
+            "100.64.0.12",
+            "100.64.0.12:80",
+            "192.0.2.146:7979",
+            "evil.example:7979",
+            "home-phone.evil.example:7979",
+            "ts.net.evil.example:7979",
+            "[::1]:7979",
+            "1234:7979",
+            ":7979",
+            "",
+        ] {
+            assert_eq!(
+                check_host(Some(host), LISTEN),
+                Err(AccessRefusal::Host),
+                "{host}"
+            );
+        }
+        assert_eq!(check_host(None, LISTEN), Err(AccessRefusal::Host));
+    }
+
+    #[test]
+    fn a_wake_comes_only_from_the_page_at_the_requests_own_host() {
+        let host = Some("100.64.0.12:7979");
+        assert_eq!(
+            check_wake_origin(host, Some("http://100.64.0.12:7979")),
+            Ok(())
+        );
+        assert_eq!(
+            check_wake_origin(
+                Some("home-phone:7979"),
+                Some("http://Home-Phone:7979")
+            ),
+            Ok(())
+        );
+        for origin in [
+            Some("https://100.64.0.12:7979"),
+            Some("http://evil.example"),
+            Some("http://home-phone:7979"),
+            Some("null"),
+            None,
+        ] {
+            assert_eq!(
+                check_wake_origin(host, origin),
+                Err(AccessRefusal::Origin),
+                "{origin:?}"
+            );
+        }
+        assert_eq!(
+            check_wake_origin(None, Some("http://100.64.0.12:7979")),
+            Err(AccessRefusal::Origin)
+        );
+    }
+}

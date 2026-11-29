@@ -7,6 +7,8 @@
 mod computer_list_file;
 mod device;
 mod probe;
+mod relay;
+mod relay_page;
 mod render;
 mod screens;
 mod support;
