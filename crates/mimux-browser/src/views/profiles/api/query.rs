@@ -194,10 +194,14 @@ pub(crate) async fn reconcile_profile_after_update<T>(
 }
 
 async fn list_profiles() -> Result<Vec<Profile>, RequestError> {
-    expect_context::<MimuxClient>()
+    let response = expect_context::<MimuxClient>()
         .profiles()
         .list_profiles(request(ListProfilesRequest {}))
-        .await?
+        .await?;
+    if let Some(snapshot) = use_context::<SnapshotStore>() {
+        snapshot.refreshed(PROFILES_SNAPSHOT);
+    }
+    response
         .into_inner()
         .try_into()
         .map_err(|_| RequestError::InvalidResponse)
@@ -212,6 +216,7 @@ async fn get_active_profile() -> Result<Option<Profile>, RequestError> {
         && let Some(snapshot) = use_context::<SnapshotStore>()
     {
         snapshot.mark_fresh();
+        snapshot.refreshed(ACTIVE_PROFILE_SNAPSHOT);
     }
     match response {
         Ok(response) => response

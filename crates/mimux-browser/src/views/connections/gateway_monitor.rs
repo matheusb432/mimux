@@ -225,7 +225,7 @@ pub(super) fn follow_gateway_reachability(
         gateway_answer: RwSignal::new(
             snapshot
                 .and_then(|snapshot| {
-                    snapshot.restore::<SavedGatewayAnswer>(GATEWAY_ANSWER_SNAPSHOT)
+                    snapshot.restore_record::<SavedGatewayAnswer>(GATEWAY_ANSWER_SNAPSHOT)
                 })
                 .and_then(SavedGatewayAnswer::decode),
         ),

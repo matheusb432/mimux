@@ -190,7 +190,8 @@ pub(crate) fn provide_agents_feed() {
             Some((GatewayMachine::new(machine), saved.response?))
         })
         .or_else(|| {
-            let response = snapshot.restore::<WatchAgentsResponse>(LEGACY_AGENTS_SNAPSHOT)?;
+            let response = snapshot
+                .restore_legacy::<WatchAgentsResponse>(LEGACY_AGENTS_SNAPSHOT, AGENTS_SNAPSHOT)?;
             Some((snapshot.legacy_machine(), response))
         })
         .and_then(|(machine, response)| {
@@ -247,6 +248,7 @@ pub(crate) fn provide_agents_feed() {
             detail: *detail,
             held_summary,
             followed: None,
+            snapshot,
         },
     );
 }
@@ -261,6 +263,7 @@ struct AgentsStream {
     /// The feed a stream from another box than the feed's builds from its first answer on, until
     /// that answer arrives.
     followed: Option<AgentsFeed>,
+    snapshot: SnapshotStore,
 }
 
 impl AgentsStream {
@@ -313,6 +316,7 @@ impl VisibleFeed for AgentsStream {
             Ok(next) => {
                 self.gateway.set(gateway.clone());
                 self.feed.set(next);
+                self.snapshot.refreshed(AGENTS_SNAPSHOT);
                 Ok(())
             }
             Err(error) => {

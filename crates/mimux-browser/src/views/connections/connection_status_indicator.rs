@@ -17,6 +17,7 @@ use super::{
     },
     gateway::Gateway,
     gateway_monitor::GatewayReachabilityStatus,
+    saved_data_age::follow_saved_data_age,
 };
 use crate::shared::{
     snapshot_store::SnapshotStore, ui::app_bar::AppBarStatus, unsaved_changes::use_guarded_navigate,
@@ -37,7 +38,9 @@ pub(crate) struct ShownConnectionTone(pub(crate) Signal<Option<ConnectionStatusT
 pub(crate) fn provide_connection_status() -> impl IntoView {
     let session = expect_context::<ConnectionSession>();
     let reachability = expect_context::<GatewayReachabilityStatus>();
-    let showing_saved_data = expect_context::<SnapshotStore>().showing_saved_data();
+    let snapshot = expect_context::<SnapshotStore>();
+    let showing_saved_data = snapshot.showing_saved_data();
+    let saved_data = follow_saved_data_age(snapshot.saved_data_shown_since());
     let status = classified_status(session, reachability, showing_saved_data);
     let dismissed = RwSignal::new(None::<ConnectionStatus>);
     let shown = shown_status(status, dismissed);
@@ -74,13 +77,13 @@ pub(crate) fn provide_connection_status() -> impl IntoView {
         shown.with(ConnectionStatus::tone)
     })));
     provide_context(AppBarStatus(ViewFn::from(move || {
-        view! { <ConnectionStatusMark status=shown showing_saved_data on_open /> }
+        view! { <ConnectionStatusMark status=shown saved_data on_open /> }
     })));
     view! {
         <ConnectionStatusDetails
             open
             status=explained
-            showing_saved_data
+            saved_data
             retry
             error=session.error
             app_update

@@ -49,12 +49,13 @@ pub(crate) fn use_branches_feed() -> ReadSignal<BranchesFeed> {
             .flatten()
         },
     );
-    follow_while_visible(move || BranchesStream { feed });
+    follow_while_visible(move || BranchesStream { feed, snapshot });
     feed.read_only()
 }
 
 struct BranchesStream {
     feed: RwSignal<BranchesFeed>,
+    snapshot: SnapshotStore,
 }
 
 impl VisibleFeed for BranchesStream {
@@ -74,6 +75,7 @@ impl VisibleFeed for BranchesStream {
     ) -> Result<(), UndecodableUpdate> {
         let snapshot = decode_snapshot(update.message).map_err(UndecodableUpdate::new)?;
         self.feed.set(BranchesFeed::Known(snapshot));
+        self.snapshot.refreshed(BRANCHES_SNAPSHOT);
         Ok(())
     }
 

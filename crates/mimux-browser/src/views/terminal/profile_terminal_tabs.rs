@@ -240,6 +240,7 @@ pub(crate) fn provide_profile_terminal_tabs() {
     let stream_key = RwSignal::new(None::<TabsSubscriptionKey>);
     let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
     let foreground = expect_context::<ForegroundContext>();
+    let snapshot = expect_context::<SnapshotStore>();
     let workspace_routes = expect_context::<crate::app::WorkspaceRoutes>();
     let navigate = use_guarded_navigate();
     let navigate_to_picker = Callback::new(move |()| {
@@ -314,6 +315,7 @@ pub(crate) fn provide_profile_terminal_tabs() {
                 terminal_sessions,
                 navigate_to_picker,
                 navigate_to_terminal,
+                snapshot,
             }
             .watch(foreground_recovery);
             let _ = Abortable::new(watch, registration).await;
@@ -380,6 +382,7 @@ struct TabsStream {
     terminal_sessions: TerminalSessionsContext,
     navigate_to_picker: Callback<()>,
     navigate_to_terminal: Callback<HostSession>,
+    snapshot: SnapshotStore,
 }
 
 impl TabsStream {
@@ -392,6 +395,7 @@ impl TabsStream {
             terminal_sessions,
             navigate_to_picker,
             navigate_to_terminal,
+            snapshot,
         } = self;
         let mut backoff = crate::shared::streaming::reconnect_backoff::ReconnectBackoff::new(
             STREAM_RECONNECT_DELAY_INITIAL_MS,
@@ -417,6 +421,7 @@ impl TabsStream {
             open_timeout_ms = STREAM_CONNECTION_OPEN_TIMEOUT_MS;
             let open_ms = match response {
                 Ok(response) => {
+                    snapshot.refreshed(PROFILE_TABS_SNAPSHOT);
                     let opened_at = crate::shared::foreground::now_ms();
                     consume_tab_updates(
                         response,

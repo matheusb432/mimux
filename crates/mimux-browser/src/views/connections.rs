@@ -25,6 +25,7 @@ mod pairing_address;
 mod pairing_code;
 mod pasted_pairing;
 mod remote_ssh_hosts;
+mod saved_data_age;
 mod secure_access_setup;
 pub(crate) mod version_notice;
 pub(crate) mod workspace_boxes;

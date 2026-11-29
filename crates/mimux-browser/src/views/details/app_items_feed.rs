@@ -215,6 +215,7 @@ pub(crate) fn provide_app_items_feed() {
             detail: *detail,
             shown_app: shown_app.clone(),
             held_summary,
+            snapshot,
         },
     );
 }
@@ -227,6 +228,7 @@ struct AppItemsStream {
     shown_app: Option<AppId>,
     /// The counts response the feed shows, while it shows one.
     held_summary: HeldFeed,
+    snapshot: SnapshotStore,
 }
 
 impl VisibleFeed for AppItemsStream {
@@ -263,7 +265,11 @@ impl VisibleFeed for AppItemsStream {
         };
         let detail = self.detail;
         match self.feed.try_update(|feed| receive(feed, detail, response)) {
-            None | Some(Ok(())) => Ok(()),
+            None => Ok(()),
+            Some(Ok(())) => {
+                self.snapshot.refreshed(APP_ITEMS_SNAPSHOT);
+                Ok(())
+            }
             Some(Err(error)) => {
                 self.held_summary.forget();
                 Err(UndecodableUpdate::new(error))

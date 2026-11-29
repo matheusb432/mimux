@@ -181,10 +181,14 @@ fn list_apps_query(
     QueryScopeLocal::new(move || {
         let grpc_client = grpc_client.clone();
         async move {
-            grpc_client
+            let response = grpc_client
                 .apps()
                 .list_apps(request(pb::ListAppsRequest {}))
-                .await?
+                .await?;
+            if let Some(snapshot) = use_context::<SnapshotStore>() {
+                snapshot.refreshed(LOCAL_APPS_SNAPSHOT);
+            }
+            response
                 .into_inner()
                 .apps
                 .into_iter()

@@ -275,8 +275,9 @@ pub(crate) fn provide_available_terminal_sessions() {
         .restore::<SavedSessionListing>(SESSIONS_SNAPSHOT)
         .and_then(SavedSessionListing::decode)
         .or_else(|| {
-            let legacy = snapshot.restore::<mimux_wire::pb::ListTerminalSessionsResponse>(
+            let legacy = snapshot.restore_legacy::<mimux_wire::pb::ListTerminalSessionsResponse>(
                 LEGACY_SESSIONS_SNAPSHOT,
+                SESSIONS_SNAPSHOT,
             )?;
             TerminalSessionListing::decode(legacy, snapshot.legacy_machine()).ok()
         });
@@ -311,8 +312,12 @@ pub(crate) fn provide_available_terminal_sessions() {
             return;
         };
         let hosts_streamed = state.with_untracked(|state| state.remote_hosts.clone());
+        let answered = result.is_ok();
         if let Some(Err(error)) = state.try_update(|state| state.finish_read(read, result)) {
             log_error("loading available terminal sessions", error);
+        }
+        if answered {
+            snapshot.refreshed(SESSIONS_SNAPSHOT);
         }
         if state.with_untracked(|state| state.remote_hosts != hosts_streamed) {
             held_remote_hosts.forget();

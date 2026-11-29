@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use leptos_i18n::{Locale as _, t_string, td_string};
 use mimux_i18n::{
     DeviceTime, Locale, host_announced_state, host_kept_awake_states, host_last_answered_brief,
-    host_unavailable_brief, host_unavailable_state, use_i18n,
+    host_unavailable_brief, host_unavailable_state, saved_data_age, saved_data_saved_at, use_i18n,
 };
 use mimux_models::{RemoteHostUnavailableCause, connections::build_identity::BuildIdentity};
 use num_traits::ToPrimitive as _;
@@ -15,6 +15,7 @@ use super::{
         AnnouncedDown, ConnectionStatus, ConnectionStatusTone, KeptAwakeBox, RetryOutcome,
     },
     host_wake_action::HostWakeAction,
+    saved_data_age::SavedDataAge,
     version_notice::{VersionMismatch, VersionRemedy},
 };
 use crate::shared::{
@@ -33,7 +34,7 @@ const STATUS_MARK_TEST_ID: &str = "connection-status";
 #[component]
 pub(crate) fn ConnectionStatusMark(
     #[prop(into)] status: Signal<ConnectionStatus>,
-    #[prop(into)] showing_saved_data: Signal<bool>,
+    #[prop(into)] saved_data: Signal<Option<SavedDataAge>>,
     on_open: Callback<()>,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -47,7 +48,7 @@ pub(crate) fn ConnectionStatusMark(
                     status
                         .with(|status| {
                             let label = status_label(locale, status);
-                            match status_detail(locale, status, showing_saved_data.get()) {
+                            match status_detail(locale, status, saved_data.get()) {
                                 Some(detail) => format!("{label} · {detail}"),
                                 None => label,
                             }
@@ -86,7 +87,7 @@ pub(crate) enum AppUpdate {
 pub(crate) fn ConnectionStatusDetails(
     open: RwSignal<bool>,
     #[prop(into)] status: Signal<ConnectionStatus>,
-    #[prop(into)] showing_saved_data: Signal<bool>,
+    #[prop(into)] saved_data: Signal<Option<SavedDataAge>>,
     #[prop(into)] retry: Signal<RetryOutcome>,
     /// The last check's failure, which a retry clears when it starts.
     #[prop(into)]
@@ -121,10 +122,23 @@ pub(crate) fn ConnectionStatusDetails(
                             }
                         }}
                     </p>
-                    <Show when=move || showing_saved_data.get() && !connected()>
+                    <Show when=move || saved_data.with(Option::is_some) && !connected()>
                         <p class="connection-status-saved">
                             <strong>{t_string!(i18n, connections.status_saved_data)}</strong>
                             " · "
+                            {move || {
+                                saved_data
+                                    .get()
+                                    .map(|age| {
+                                        let locale = i18n.get_locale();
+                                        saved_data_saved_at(
+                                            locale,
+                                            &device_time(locale)(age.saved_moment()),
+                                            age.elapsed,
+                                        )
+                                    })
+                            }}
+                            " "
                             {t_string!(i18n, connections.status_saved_data_description)}
                         </p>
                     </Show>
@@ -490,11 +504,11 @@ fn status_label(locale: Locale, status: &ConnectionStatus) -> String {
     }
 }
 
-/// What else is true beside the status, or that the shown data is saved.
+/// What else is true beside the status, or how long ago the shown data was saved.
 fn status_detail(
     locale: Locale,
     status: &ConnectionStatus,
-    showing_saved_data: bool,
+    saved_data: Option<SavedDataAge>,
 ) -> Option<String> {
     let detail = match status {
         ConnectionStatus::NothingAnswers => {
@@ -508,11 +522,9 @@ fn status_detail(
         } => Some(last_seen_states(locale, gateway, *answered_at, *announced, hosts).join(" · ")),
         _ => None,
     };
-    if showing_saved_data {
-        let saved = td_string!(locale, connections.status_saved_data);
-        return Some(
-            detail.map_or_else(|| saved.to_owned(), |detail| format!("{saved} · {detail}")),
-        );
+    if let Some(saved_data) = saved_data {
+        let saved = saved_data_age(locale, saved_data.elapsed);
+        return Some(detail.map_or_else(|| saved.clone(), |detail| format!("{saved} · {detail}")));
     }
     detail
 }

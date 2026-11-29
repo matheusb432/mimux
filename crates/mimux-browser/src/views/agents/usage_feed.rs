@@ -59,7 +59,7 @@ pub(crate) fn use_usage_feed() -> ReadSignal<UsageFeed> {
             .flatten()
         },
     );
-    follow_while_visible(move || UsageStream { feed });
+    follow_while_visible(move || UsageStream { feed, snapshot });
     feed.read_only()
 }
 
@@ -67,6 +67,7 @@ pub(crate) fn use_usage_feed() -> ReadSignal<UsageFeed> {
 /// the server is away.
 struct UsageStream {
     feed: RwSignal<UsageFeed>,
+    snapshot: SnapshotStore,
 }
 
 impl VisibleFeed for UsageStream {
@@ -86,6 +87,7 @@ impl VisibleFeed for UsageStream {
     ) -> Result<(), UndecodableUpdate> {
         let usage = ShownUsage::try_from(update.message).map_err(UndecodableUpdate::new)?;
         self.feed.set(UsageFeed::Known(usage));
+        self.snapshot.refreshed(USAGE_SNAPSHOT);
         Ok(())
     }
 

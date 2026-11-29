@@ -73,6 +73,9 @@ fn list_projects_query(
                 .projects()
                 .list_projects(request(ListProjectsRequest {}))
                 .await?;
+            if let Some(snapshot) = use_context::<SnapshotStore>() {
+                snapshot.refreshed(PROJECTS_SNAPSHOT);
+            }
 
             response
                 .into_inner()

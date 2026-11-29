@@ -30,6 +30,7 @@ Pairing and reachability checks share the short check deadline of the gateway po
 
 [The snapshot store](../../crates/mimux-browser/src/shared/snapshot_store.rs) keeps one snapshot of the workspace, the protobuf messages of what Home and the tab rail render with every session named by its machine, and documents why it uses local storage and how it is bounded, versioned, and migrated from the snapshots it kept per server origin.
 Each owner of that data restores its entry when it starts and follows its value: query owners seed the query cache and read it synchronously until their resource resolves, so the first frame draws the snapshot, and feeds start from it.
+Each entry keeps when its value was current, and the store holds a restored entry as shown from the saved copy until its owner reports a box's answer through `refreshed` or goes, so the connection status says how long ago the oldest such entry was saved and a write keeps that entry's time; `just e2e-saved-data` runs [the saved data check](../../benchmarks/browser/src/bin/saved_data_check.rs), which reads that age in a phone-size browser.
 A failed refresh keeps a query's last answer through `latest_answer`, and feeds keep known data across stream reconnects; the connection status, not greyed content, says the data is stale.
 Without a snapshot, Home draws placeholders from [the skeleton primitive](../../crates/mimux-browser/src/shared/ui/skeleton.rs) with the geometry of the content they stand for.
 

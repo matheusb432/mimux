@@ -4,20 +4,28 @@
 //! they change and when the page is hidden, and keeps the last value of an owner that unmounted,
 //! such as a Home section while another screen shows, until that owner follows it again.
 //!
+//! Each entry keeps when its value was current. The store holds the entries an owner restored as
+//! shown from the saved copy until a box answers that owner or the owner goes, so the connection
+//! status can say how old the shown data is, and a write keeps a held entry's saved time rather
+//! than dating the old value anew.
+//!
 //! The snapshot lives in local storage rather than `IndexedDB` because the first frame must read it
 //! synchronously and its bound, [`snapshot_format::SNAPSHOT_TEXT_LENGTH_MAX`], fits local storage's
 //! quota beside the app's preferences.
 
 pub(crate) mod snapshot_format;
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use leptos::prelude::*;
 use mimux_models::GatewayMachine;
 use num_traits::ToPrimitive as _;
 use send_wrapper::SendWrapper;
 
-use self::snapshot_format::{SnapshotEntries, SnapshotEntryName, decode_snapshot, encode_snapshot};
+use self::snapshot_format::{
+    SnapshotEntries, SnapshotEntry, SnapshotEntryName, SnapshotSavedAt, decode_snapshot,
+    encode_snapshot,
+};
 use crate::shared::{
     browser_storage::local_storage,
     error::{log_warning, opaque_diagnostic},
@@ -53,12 +61,65 @@ struct SnapshotState {
     hidden_subscription: Option<ForegroundSubscription>,
 }
 
+/// The entries owners show from the saved copy, which no box has refreshed since, each with when
+/// it was saved and the hold its owner took; each entry has one owner at a time.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SavedEntriesShown {
+    entries: BTreeMap<SnapshotEntryName, SavedEntryHold>,
+    next_hold: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SavedEntryHold {
+    saved_at: SnapshotSavedAt,
+    hold: u64,
+}
+
+impl SavedEntriesShown {
+    /// Holds `name` as shown from its copy saved at `saved_at`, in place of an earlier owner's
+    /// hold.
+    fn hold(&mut self, name: SnapshotEntryName, saved_at: SnapshotSavedAt) {
+        let hold = self.next_hold;
+        self.next_hold = self.next_hold.wrapping_add(1);
+        self.entries.insert(name, SavedEntryHold { saved_at, hold });
+    }
+
+    /// The hold `name`'s owner took, while one holds it.
+    fn hold_of(&self, name: SnapshotEntryName) -> Option<u64> {
+        self.entries.get(&name).map(|entry| entry.hold)
+    }
+
+    fn saved_at(&self, name: SnapshotEntryName) -> Option<SnapshotSavedAt> {
+        self.entries.get(&name).map(|entry| entry.saved_at)
+    }
+
+    /// Releases `name`, as when a box answers its owner; `false` when nothing held it.
+    fn release(&mut self, name: SnapshotEntryName) -> bool {
+        self.entries.remove(&name).is_some()
+    }
+
+    /// Releases `name` only while `hold` holds it, so an owner that goes after its successor
+    /// restored the entry leaves the successor's hold.
+    fn release_hold(&mut self, name: SnapshotEntryName, hold: u64) -> bool {
+        if self.hold_of(name) != Some(hold) {
+            return false;
+        }
+        self.release(name)
+    }
+
+    /// When the oldest entry shown from the saved copy was saved, while any is.
+    fn oldest(&self) -> Option<SnapshotSavedAt> {
+        self.entries.values().map(|entry| entry.saved_at).min()
+    }
+}
+
 /// The workspace's snapshot: the entries restored at launch and the values followed since.
 #[derive(Clone, Copy)]
 pub(crate) struct SnapshotStore {
     state: StoredValue<SendWrapper<Rc<RefCell<SnapshotState>>>>,
     saved: bool,
     stale: RwSignal<bool>,
+    shown: RwSignal<SavedEntriesShown>,
     /// The machine whose sessions a snapshot migrated from the per-origin format names with no
     /// host; unknown for the workspace snapshot, whose entries name every session's machine.
     legacy_machine: StoredValue<GatewayMachine>,
@@ -107,6 +168,7 @@ impl SnapshotStore {
             })))),
             saved,
             stale: RwSignal::new(saved),
+            shown: RwSignal::new(SavedEntriesShown::default()),
             legacy_machine: StoredValue::new(legacy_machine.unwrap_or_default()),
         }
     }
@@ -133,6 +195,12 @@ impl SnapshotStore {
         self.stale.into()
     }
 
+    /// When the oldest entry the app shows from the saved copy was saved, while it shows any.
+    pub(crate) fn saved_data_shown_since(self) -> Signal<Option<SnapshotSavedAt>> {
+        let shown = self.shown;
+        Memo::new(move |_| shown.with(SavedEntriesShown::oldest)).into()
+    }
+
     /// The machine a migrated snapshot's entries name with no host.
     pub(crate) fn legacy_machine(self) -> GatewayMachine {
         self.legacy_machine.get_value()
@@ -145,15 +213,61 @@ impl SnapshotStore {
         }
     }
 
-    /// Decodes the restored `name` entry, or `None` when the snapshot lacks it or it is invalid.
+    /// Records that a box answered `name`'s owner, so what it shows is no longer the saved copy.
+    pub(crate) fn refreshed(self, name: SnapshotEntryName) {
+        let held = self
+            .shown
+            .try_with_untracked(|shown| shown.hold_of(name).is_some())
+            .unwrap_or_default();
+        if held {
+            self.shown.try_update(|shown| shown.release(name));
+        }
+    }
+
+    /// Decodes the restored `name` entry, or `None` when the snapshot lacks it or it is invalid,
+    /// holding it as shown from the saved copy until [`Self::refreshed`] or its owner goes.
     pub(crate) fn restore<M: prost::Message + Default>(self, name: SnapshotEntryName) -> Option<M> {
-        self.with_state(|state| {
-            let bytes = state.restored.get(name)?;
-            M::decode(bytes)
-                .map_err(|error| log_warning("discarding a saved snapshot entry", error))
-                .ok()
-        })
-        .flatten()
+        self.restore_as(name, Some(name))
+    }
+
+    /// Decodes `legacy`, the entry a migrated snapshot keeps in place of `name`, holding it as
+    /// `name`'s saved copy.
+    pub(crate) fn restore_legacy<M: prost::Message + Default>(
+        self,
+        legacy: SnapshotEntryName,
+        name: SnapshotEntryName,
+    ) -> Option<M> {
+        self.restore_as(legacy, Some(name))
+    }
+
+    /// Decodes the restored `name` entry, a record that dates itself, such as when a box last
+    /// answered, which therefore never reads as stale saved data.
+    pub(crate) fn restore_record<M: prost::Message + Default>(
+        self,
+        name: SnapshotEntryName,
+    ) -> Option<M> {
+        self.restore_as(name, None)
+    }
+
+    fn restore_as<M: prost::Message + Default>(
+        self,
+        name: SnapshotEntryName,
+        shown_as: Option<SnapshotEntryName>,
+    ) -> Option<M> {
+        let (message, saved_at) = self
+            .with_state(|state| {
+                let entry = state.restored.get(name)?;
+                let message = M::decode(entry.message.as_slice())
+                    .map_err(|error| log_warning("discarding a saved snapshot entry", error))
+                    .ok()?;
+                Some((message, entry.saved_at))
+            })
+            .flatten()?;
+        if let Some(shown_as) = shown_as {
+            self.shown
+                .try_update(|shown| shown.hold(shown_as, saved_at));
+        }
+        Some(message)
     }
 
     /// Saves `encode`'s message as the `name` entry whenever `track`'s dependencies change after
@@ -177,6 +291,10 @@ impl SnapshotStore {
                 id
             })
             .unwrap_or_default();
+        let hold = self
+            .shown
+            .try_with_untracked(|shown| shown.hold_of(name))
+            .flatten();
         Effect::new(move |previous: Option<()>| {
             track();
             if previous.is_some() {
@@ -185,6 +303,10 @@ impl SnapshotStore {
         });
         on_cleanup(move || {
             self.with_state(|state| state.sources.retain(|source| source.id != id));
+            if let Some(hold) = hold {
+                self.shown
+                    .try_update(|shown| shown.release_hold(name, hold));
+            }
         });
     }
 
@@ -210,22 +332,26 @@ impl SnapshotStore {
 
     /// Writes the followed values over the kept ones, when any changed since the last write.
     fn write(self) {
+        let shown = self.shown.try_get_untracked().unwrap_or_default();
+        let now = SnapshotSavedAt::from_unix_ms(js_sys::Date::now().to_i64().unwrap_or_default());
         let Some(text) = self
             .with_state(|state| {
                 state.write_scheduled = false;
                 if !std::mem::replace(&mut state.changed, false) {
                     return None;
                 }
+                let now = now?;
                 for source in &state.sources {
                     keep_entry(
                         &mut state.kept,
                         &state.restored,
+                        &shown,
                         source.name,
                         (source.encode)(),
+                        now,
                     );
                 }
-                let saved_at_unix_ms = js_sys::Date::now().to_i64().unwrap_or_default();
-                encode_snapshot(&state.kept, mimux_wire::WIRE_CONTRACT, saved_at_unix_ms)
+                encode_snapshot(&state.kept, mimux_wire::WIRE_CONTRACT, now)
             })
             .flatten()
         else {
@@ -249,20 +375,28 @@ impl SnapshotStore {
 #[error("browser storage refused the snapshot")]
 struct SnapshotWriteError(#[source] anyhow::Error);
 
-/// Keeps `name`'s current value, or while its source has none, what was kept or restored of it.
+/// Keeps `name`'s `current` message, dated when its copy was saved while `shown` holds it as the
+/// saved copy and `now` otherwise, or while its source has none, what was kept or restored of it.
 fn keep_entry(
     kept: &mut SnapshotEntries,
     restored: &SnapshotEntries,
+    shown: &SavedEntriesShown,
     name: SnapshotEntryName,
     current: Option<Vec<u8>>,
+    now: SnapshotSavedAt,
 ) {
-    let message = current.or_else(|| {
-        (!kept.contains(name))
-            .then(|| restored.get(name).map(<[u8]>::to_vec))
-            .flatten()
-    });
-    if let Some(message) = message {
-        kept.insert(name, message);
+    let entry = current
+        .map(|message| SnapshotEntry {
+            message,
+            saved_at: shown.saved_at(name).unwrap_or(now),
+        })
+        .or_else(|| {
+            (!kept.contains(name))
+                .then(|| restored.get(name).cloned())
+                .flatten()
+        });
+    if let Some(entry) = entry {
+        kept.insert(name, entry);
     }
 }
 
@@ -317,26 +451,104 @@ mod tests {
     use mimux_models::MachineName;
 
     use super::{
-        GatewayMachine, SnapshotEntries, SnapshotEntryName, choose_legacy_snapshot, keep_entry,
-        latest_answer,
+        GatewayMachine, SavedEntriesShown, SnapshotEntries, SnapshotEntry, SnapshotEntryName,
+        SnapshotSavedAt, choose_legacy_snapshot, keep_entry, latest_answer,
     };
 
     const BRANCHES: SnapshotEntryName = SnapshotEntryName::new("git_branches");
+    const USAGE: SnapshotEntryName = SnapshotEntryName::new("usage");
+
+    fn saved_at(unix_ms: i64) -> SnapshotSavedAt {
+        SnapshotSavedAt::from_unix_ms(unix_ms).unwrap()
+    }
+
+    fn entry(message: Vec<u8>, unix_ms: i64) -> SnapshotEntry {
+        SnapshotEntry {
+            message,
+            saved_at: saved_at(unix_ms),
+        }
+    }
 
     #[test]
     fn a_source_with_nothing_current_keeps_its_last_value_then_the_restored_one() {
-        let restored = SnapshotEntries::from_iter([(BRANCHES, vec![1])]);
+        let restored = SnapshotEntries::from_iter([(BRANCHES, entry(vec![1], 10))]);
+        let shown = SavedEntriesShown::default();
         let mut kept = SnapshotEntries::default();
-        keep_entry(&mut kept, &restored, BRANCHES, None);
-        assert_eq!(kept.get(BRANCHES), Some([1].as_slice()));
+        keep_entry(&mut kept, &restored, &shown, BRANCHES, None, saved_at(50));
+        assert_eq!(kept.get(BRANCHES), Some(&entry(vec![1], 10)));
 
-        keep_entry(&mut kept, &restored, BRANCHES, Some(vec![2]));
-        keep_entry(&mut kept, &restored, BRANCHES, None);
-        assert_eq!(kept.get(BRANCHES), Some([2].as_slice()));
+        keep_entry(
+            &mut kept,
+            &restored,
+            &shown,
+            BRANCHES,
+            Some(vec![2]),
+            saved_at(50),
+        );
+        keep_entry(&mut kept, &restored, &shown, BRANCHES, None, saved_at(60));
+        assert_eq!(kept.get(BRANCHES), Some(&entry(vec![2], 50)));
 
         let mut kept = SnapshotEntries::default();
-        keep_entry(&mut kept, &SnapshotEntries::default(), BRANCHES, None);
+        keep_entry(
+            &mut kept,
+            &SnapshotEntries::default(),
+            &shown,
+            BRANCHES,
+            None,
+            saved_at(50),
+        );
         assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn a_value_still_shown_from_the_saved_copy_keeps_the_time_it_was_saved() {
+        let restored = SnapshotEntries::from_iter([(BRANCHES, entry(vec![1], 10))]);
+        let mut shown = SavedEntriesShown::default();
+        shown.hold(BRANCHES, saved_at(10));
+        let mut kept = SnapshotEntries::default();
+        keep_entry(
+            &mut kept,
+            &restored,
+            &shown,
+            BRANCHES,
+            Some(vec![1]),
+            saved_at(50),
+        );
+        assert_eq!(kept.get(BRANCHES), Some(&entry(vec![1], 10)));
+
+        shown.release(BRANCHES);
+        keep_entry(
+            &mut kept,
+            &restored,
+            &shown,
+            BRANCHES,
+            Some(vec![2]),
+            saved_at(60),
+        );
+        assert_eq!(kept.get(BRANCHES), Some(&entry(vec![2], 60)));
+    }
+
+    #[test]
+    fn the_shown_saved_data_is_as_old_as_its_oldest_entry_no_box_refreshed() {
+        let mut shown = SavedEntriesShown::default();
+        assert_eq!(shown.oldest(), None);
+        shown.hold(BRANCHES, saved_at(10));
+        shown.hold(USAGE, saved_at(30));
+        assert_eq!(shown.oldest(), Some(saved_at(10)));
+
+        assert!(shown.release(BRANCHES));
+        assert!(!shown.release(BRANCHES), "a refreshed entry holds nothing");
+        assert_eq!(shown.oldest(), Some(saved_at(30)));
+
+        let gone = shown.hold_of(USAGE).unwrap();
+        shown.hold(USAGE, saved_at(20));
+        assert!(
+            !shown.release_hold(USAGE, gone),
+            "an owner that goes after its successor restored the entry leaves its hold"
+        );
+        let current = shown.hold_of(USAGE).unwrap();
+        assert!(shown.release_hold(USAGE, current));
+        assert_eq!(shown.oldest(), None);
     }
 
     #[test]

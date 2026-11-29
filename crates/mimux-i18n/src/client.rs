@@ -1260,7 +1260,7 @@ pub fn host_away_title(locale: Locale, unavailable: &RemoteHostUnavailable) -> S
 /// long ago that was, such as "Since 6:18 AM, 15 hours ago.".
 #[must_use]
 pub fn host_away_since(locale: Locale, since: &DeviceTime, elapsed: std::time::Duration) -> String {
-    let elapsed = host_away_elapsed(locale, elapsed);
+    let elapsed = elapsed_ago(locale, elapsed);
     match since {
         DeviceTime { date: None, time } => td_string!(
             locale,
@@ -1281,9 +1281,50 @@ pub fn host_away_since(locale: Locale, since: &DeviceTime, elapsed: std::time::D
     }
 }
 
+/// Says in `locale` that the screen shows data saved `elapsed` ago, such as "Showing data saved 3
+/// hours ago".
+#[must_use]
+pub fn saved_data_age(locale: Locale, elapsed: std::time::Duration) -> String {
+    let elapsed = elapsed_ago(locale, elapsed);
+    td_string!(
+        locale,
+        connections.status_saved_data_age,
+        elapsed = elapsed.as_str()
+    )
+}
+
+/// Says in `locale` when the shown data was saved, as the device shows `saved_at`, and how long
+/// ago that was, such as "Saved at 6:18 AM, 3 hours ago.".
+#[must_use]
+pub fn saved_data_saved_at(
+    locale: Locale,
+    saved_at: &DeviceTime,
+    elapsed: std::time::Duration,
+) -> String {
+    let elapsed = elapsed_ago(locale, elapsed);
+    match saved_at {
+        DeviceTime { date: None, time } => td_string!(
+            locale,
+            connections.status_saved_data_at,
+            time = time.as_str(),
+            elapsed = elapsed.as_str()
+        ),
+        DeviceTime {
+            date: Some(date),
+            time,
+        } => td_string!(
+            locale,
+            connections.status_saved_data_at_earlier,
+            date = date.as_str(),
+            time = time.as_str(),
+            elapsed = elapsed.as_str()
+        ),
+    }
+}
+
 /// How long ago, in `locale`'s words, counting whole minutes below an hour, whole hours below a
 /// day, and whole days after that.
-fn host_away_elapsed(locale: Locale, elapsed: std::time::Duration) -> String {
+fn elapsed_ago(locale: Locale, elapsed: std::time::Duration) -> String {
     const MINUTE_SECONDS: u64 = 60;
     const HOUR_SECONDS: u64 = 60 * MINUTE_SECONDS;
     const DAY_SECONDS: u64 = 24 * HOUR_SECONDS;
@@ -1706,9 +1747,10 @@ mod tests {
         move_profile_project_error_message, pause_project_error_message,
         profile_picker_project_count, read_file_error_message, rename_profile_error_message,
         replace_command_palette_menu_graph_error_message, resolve_locale,
-        resume_project_error_message, set_active_profile_error_message,
-        set_profile_file_filter_error_message, set_project_appearance_error_message,
-        terminal_rejection_message, update_profile_error_message, update_project_error_message,
+        resume_project_error_message, saved_data_age, saved_data_saved_at,
+        set_active_profile_error_message, set_profile_file_filter_error_message,
+        set_project_appearance_error_message, terminal_rejection_message,
+        update_profile_error_message, update_project_error_message,
         update_terminal_action_error_message, upload_file_error_message,
     };
 
@@ -2193,6 +2235,55 @@ mod tests {
             ),
         ] {
             assert_eq!(host_away_since(locale, since, elapsed), expected);
+        }
+    }
+
+    #[test]
+    fn saved_data_says_when_it_was_saved_and_how_long_ago_in_both_locales() {
+        let today = DeviceTime {
+            date: None,
+            time: "6:18 AM".to_owned(),
+        };
+        let earlier = DeviceTime {
+            date: Some("Nov 26".to_owned()),
+            time: "6:18".to_owned(),
+        };
+        let seconds = std::time::Duration::from_secs;
+        assert_eq!(
+            saved_data_age(Locale::en, seconds(3 * 3_600)),
+            "Showing data saved 3 hours ago"
+        );
+        assert_eq!(
+            saved_data_age(Locale::pt_BR, seconds(30)),
+            "Mostrando dados salvos há menos de um minuto"
+        );
+        for (locale, saved_at, elapsed, expected) in [
+            (
+                Locale::en,
+                &today,
+                seconds(3 * 3_600),
+                "Saved at 6:18 AM, 3 hours ago.",
+            ),
+            (
+                Locale::pt_BR,
+                &today,
+                seconds(5 * 60),
+                "Salvos às 6:18 AM, há 5 minutos.",
+            ),
+            (
+                Locale::en,
+                &earlier,
+                seconds(2 * 86_400),
+                "Saved Nov 26 at 6:18, 2 days ago.",
+            ),
+            (
+                Locale::pt_BR,
+                &earlier,
+                seconds(86_400),
+                "Salvos em Nov 26 às 6:18, há 1 dia.",
+            ),
+        ] {
+            assert_eq!(saved_data_saved_at(locale, saved_at, elapsed), expected);
         }
     }
 
