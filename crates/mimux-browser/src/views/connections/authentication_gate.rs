@@ -16,6 +16,7 @@ use mimux_models::{
         client_start::PageRestartReason,
         parse_pairing_url,
     },
+    sleep_hold::SleepHolds,
 };
 use mimux_ui_contracts::test_ids;
 use mimux_wire::pb::ErrorReason;
@@ -101,6 +102,8 @@ pub(crate) struct ConnectionSession {
     /// How the box the app calls differs from this client, while it was built from other
     /// protobuf definitions.
     pub version_mismatch: Signal<Option<VersionMismatch>>,
+    /// What holds the box the app calls awake, as its last pairing check said.
+    pub sleep_holds: Signal<SleepHolds>,
     pub initial_grant: RwSignal<Option<PairingGrant>>,
     pub refresh: RwSignal<u32>,
     /// A pairing check is running.
@@ -205,6 +208,15 @@ fn version_mismatch(
                 check.origin.clone(),
             ),
             Some((_, Err(_))) | None => None,
+        })
+    })
+}
+
+fn gateway_sleep_holds(authentication: LocalResource<CheckedAuthentication>) -> Signal<SleepHolds> {
+    Signal::derive(move || {
+        authentication.with(|checked| match checked {
+            Some((_, Ok(check))) => check.sleep_holds,
+            Some((_, Err(_))) | None => SleepHolds::default(),
         })
     })
 }
@@ -390,6 +402,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
         state,
         device_id,
         version_mismatch: version_mismatch(authentication),
+        sleep_holds: gateway_sleep_holds(authentication),
         initial_grant,
         refresh,
         checking: Signal::derive(move || checked_generation.get() != Some(refresh.get())),
@@ -559,6 +572,8 @@ struct AuthenticationCheck {
     upload_size_bytes_max: Option<u64>,
     machine: Option<MachineName>,
     peers: Vec<WorkspaceGateway>,
+    /// What holds the answering box's sleep off.
+    sleep_holds: SleepHolds,
     /// The credential a setup link's pairing returned.
     paired_credential: Option<ConnectionCredential>,
 }
@@ -586,6 +601,7 @@ async fn authenticate(
             upload_size_bytes_max,
             machine: None,
             peers: Vec::new(),
+            sleep_holds: SleepHolds::default(),
             paired_credential: None,
         };
         match access {
@@ -593,10 +609,12 @@ async fn authenticate(
                 device,
                 machine,
                 workspace_peers,
+                sleep_holds,
             } => {
                 check.device_id = Some(device.ok_or(RequestError::InvalidResponse)?);
                 check.machine = machine;
                 check.peers = workspace_peers;
+                check.sleep_holds = sleep_holds;
             }
             ConnectionAuthenticationAccess::Unauthenticated => {
                 let Some(entry) = entry.filter(|entry| entry.setup) else {

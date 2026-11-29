@@ -330,6 +330,8 @@ pub enum ConnectionAuthenticationAccess {
         /// The other boxes of the serving machine's joined workspace; empty from servers that
         /// predate it.
         workspace_peers: Vec<WorkspaceGateway>,
+        /// What holds the serving machine's sleep off; empty from servers that predate it.
+        sleep_holds: crate::sleep_hold::SleepHolds,
     },
 }
 

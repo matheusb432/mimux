@@ -57,7 +57,8 @@ impl LogindSleepInhibitor {
         }
     }
 
-    async fn inhibit_sleep(&self, reason: AgentsWorking) -> anyhow::Result<LogindSleepHold> {
+    /// Takes a `sleep` block inhibitor that `systemd-inhibit --list` shows with `why`.
+    pub(crate) async fn inhibit_sleep(&self, why: &str) -> anyhow::Result<LogindSleepHold> {
         let connection = self.bus.connect().await?;
         let reply = connection
             .call_method(
@@ -65,7 +66,7 @@ impl LogindSleepInhibitor {
                 "/org/freedesktop/login1",
                 Some("org.freedesktop.login1.Manager"),
                 "Inhibit",
-                &("sleep", "mimux", reason.to_string(), "block"),
+                &("sleep", "mimux", why, "block"),
             )
             .await
             .context("asking logind for a sleep inhibitor")?;
@@ -86,7 +87,7 @@ impl SleepInhibitor for LogindSleepInhibitor {
     type Hold = LogindSleepHold;
 
     async fn inhibit(&self, reason: AgentsWorking) -> Result<Self::Hold, SleepInhibitorError> {
-        self.inhibit_sleep(reason)
+        self.inhibit_sleep(&reason.to_string())
             .await
             .map_err(SleepInhibitorError)
     }

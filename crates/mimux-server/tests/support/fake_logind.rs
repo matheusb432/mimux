@@ -1,5 +1,6 @@
-//! A stand-in logind on a private bus, and a stand-in GNOME idle monitor on another, whose sockets
-//! are paths, so a server in a network lab box reaches them as well as one beside the test.
+//! A stand-in logind on a private bus, and a stand-in GNOME idle monitor or session on another,
+//! whose sockets are paths, so a server in a network lab box reaches them as well as one beside
+//! the test.
 
 use std::{
     io::{BufRead as _, BufReader, PipeReader, Read as _},
@@ -249,6 +250,121 @@ impl FakeIdleMonitor {
     /// The address a server's `DBUS_SESSION_BUS_ADDRESS` names to reach this monitor.
     pub fn address(&self) -> &str {
         self.bus.address()
+    }
+}
+
+/// An inhibitor a server asked GNOME's session manager for.
+pub struct SessionInhibitor {
+    pub app_id: String,
+    pub toplevel_xid: u32,
+    pub reason: String,
+    pub flags: u32,
+    /// The caller's unique name on the session bus, which the session manager drops the inhibitor
+    /// with.
+    caller: String,
+}
+
+struct SessionManager {
+    inhibitors: mpsc::UnboundedSender<SessionInhibitor>,
+}
+
+#[zbus::interface(name = "org.gnome.SessionManager")]
+impl SessionManager {
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "zbus hands a method its message header by value"
+    )]
+    fn inhibit(
+        &self,
+        app_id: String,
+        toplevel_xid: u32,
+        reason: String,
+        flags: u32,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> u32 {
+        let _ = self.inhibitors.send(SessionInhibitor {
+            app_id,
+            toplevel_xid,
+            reason,
+            flags,
+            caller: header
+                .sender()
+                .map_or_else(String::new, ToString::to_string),
+        });
+        1
+    }
+}
+
+/// Stands in for a GNOME session on a session bus of its own: its session manager, which records
+/// inhibitors, and its power daemon's name, which says GNOME idle-suspends the machine.
+pub struct FakeGnomeSession {
+    connection: zbus::Connection,
+    inhibitors: mpsc::UnboundedReceiver<SessionInhibitor>,
+    bus: BusDaemon,
+}
+
+impl FakeGnomeSession {
+    pub async fn start(directory: &Path) -> Self {
+        let bus = BusDaemon::start(directory);
+        let (inhibitors, received) = mpsc::unbounded_channel();
+        let connection = zbus::connection::Builder::address(bus.address())
+            .unwrap()
+            .name("org.gnome.SessionManager")
+            .unwrap()
+            .name("org.gnome.SettingsDaemon.Power")
+            .unwrap()
+            .serve_at("/org/gnome/SessionManager", SessionManager { inhibitors })
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        Self {
+            connection,
+            inhibitors: received,
+            bus,
+        }
+    }
+
+    /// The address a server's `DBUS_SESSION_BUS_ADDRESS` names to reach this session.
+    pub fn address(&self) -> &str {
+        self.bus.address()
+    }
+
+    /// The next inhibitor a server asked for.
+    pub async fn inhibitor(&mut self) -> SessionInhibitor {
+        let inhibitor = tokio::time::timeout(CALL_WAIT_MAX, self.inhibitors.recv()).await;
+        assert!(inhibitor.is_ok(), "no server asked GNOME for an inhibitor");
+        inhibitor.unwrap().unwrap()
+    }
+
+    /// Waits until the connection that asked for `inhibitor` closes, which has GNOME drop it,
+    /// returning how long that took.
+    pub async fn released(&self, inhibitor: &SessionInhibitor) -> Duration {
+        let started = Instant::now();
+        let released = tokio::time::timeout(CALL_WAIT_MAX, async {
+            while self.has_owner(&inhibitor.caller).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(released.is_ok(), "the server kept GNOME's inhibitor");
+        started.elapsed()
+    }
+
+    async fn has_owner(&self, name: &str) -> bool {
+        self.connection
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "NameHasOwner",
+                &name,
+            )
+            .await
+            .unwrap()
+            .body()
+            .deserialize()
+            .unwrap()
     }
 }
 

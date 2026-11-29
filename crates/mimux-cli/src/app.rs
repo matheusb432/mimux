@@ -85,7 +85,9 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
         }
         Command::Up => crate::lifecycle::up(),
         Command::Down => crate::lifecycle::down(),
-        Command::Status(args) => crate::server::status(resolved_port(cli.port)?, args.json),
+        Command::Status(args) => {
+            crate::server::status_with_sleep_holds(resolved_port(cli.port)?, args.json).await
+        }
         Command::Autostart(args) => {
             let port = resolved_port(cli.port)?;
             match args.command {

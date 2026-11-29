@@ -256,6 +256,7 @@ impl From<RemoteHostSessions> for pb::RemoteHostSessions {
         };
         Self {
             host: state.host.to_string(),
+            sleep_holds: crate::sleep_hold::encode_sleep_holds(state.connection.sleep_holds()),
             connection: Some(state.connection.into()),
             last_known_session_names,
             unavailability,
@@ -318,6 +319,8 @@ impl TryFrom<pb::RemoteHostSessions> for RemoteHostSessions {
                     })?,
             },
         };
+        let sleep_holds = crate::sleep_hold::decode_sleep_holds(state.sleep_holds)
+            .map_err(|_| DecodeModelError::InvalidField("remote_hosts.sleep_holds"))?;
         Ok(Self {
             wake,
             host,
@@ -326,7 +329,8 @@ impl TryFrom<pb::RemoteHostSessions> for RemoteHostSessions {
                 .connection
                 .map(RemoteHostConnection::try_from)
                 .transpose()?
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .with_sleep_holds(sleep_holds),
         })
     }
 }
@@ -442,6 +446,31 @@ mod tests {
         })
         .unwrap();
         assert_eq!(previous.connection, RemoteHostConnection::default());
+    }
+
+    #[test]
+    fn a_hosts_sleep_holds_round_trip_beside_its_listing_and_are_absent_while_none_holds() {
+        let holds = mimux_models::sleep_hold::SleepHolds {
+            agents_working: std::num::NonZeroUsize::new(3)
+                .map(mimux_models::agents::AgentsWorking::new),
+            terminal_in_use_until: Some(jiff::Timestamp::from_second(1_764_285_780).unwrap()),
+        };
+        let state = |holds| RemoteHostSessions {
+            host: RemoteHost::try_new("notebook".to_owned()).unwrap(),
+            listing: RemoteHostListing::Running(Vec::new()),
+            connection: RemoteHostConnection::try_new(Some(time(10)), None, None)
+                .unwrap()
+                .with_sleep_holds(holds),
+            wake: mimux_models::RemoteHostWake::default(),
+        };
+        let held = state(holds);
+        assert_eq!(
+            RemoteHostSessions::try_from(pb::RemoteHostSessions::from(held.clone())),
+            Ok(held)
+        );
+        let free =
+            pb::RemoteHostSessions::from(state(mimux_models::sleep_hold::SleepHolds::default()));
+        assert_eq!(free.sleep_holds, None);
     }
 
     #[test]
@@ -597,6 +626,7 @@ mod tests {
                 listing: None,
                 last_known_session_names: Vec::new(),
                 wake: 0,
+                sleep_holds: None,
             }),
             Err(DecodeModelError::InvalidField("remote_hosts.host"))
         );
@@ -612,6 +642,7 @@ mod tests {
                 )),
                 last_known_session_names: Vec::new(),
                 wake: 0,
+                sleep_holds: None,
             }),
             Err(DecodeModelError::InvalidField("remote_hosts.session_names"))
         );
@@ -631,6 +662,7 @@ mod tests {
                     listing,
                     last_known_session_names: vec!["alpha".to_owned()],
                     wake: 0,
+                    sleep_holds: None,
                 }),
                 Err(DecodeModelError::InvalidField(
                     "remote_hosts.last_known_session_names"

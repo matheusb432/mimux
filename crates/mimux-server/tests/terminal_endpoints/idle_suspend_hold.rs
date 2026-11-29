@@ -1,0 +1,109 @@
+//! Input typed into a terminal holds GNOME's idle suspend off through its session manager until
+//! GNOME's own idle-suspend delay has passed since the last input, and the server says so to its
+//! clients meanwhile.
+
+use std::{os::unix::fs::PermissionsExt as _, path::Path, process::Stdio, time::Duration};
+
+use mimux_wire::pb::{
+    self, GetConnectionAuthenticationRequest, connection_service_client::ConnectionServiceClient,
+};
+
+use super::{connect_named_terminal, send_terminal_input, support};
+use crate::support::fake_logind::{FakeGnomeSession, FakeLogind, gsettings_idle_suspend};
+
+/// GNOME's idle-suspend delay as the stand-in `gsettings` reports it.
+const IDLE_SUSPEND_SECONDS: u64 = 2;
+/// Bounds a wait for the server to report a hold it took or ended.
+const REPORT_WAIT_MAX: Duration = Duration::from_secs(10);
+
+fn start_server(
+    root: &Path,
+    logind: &FakeLogind,
+    gnome: &FakeGnomeSession,
+) -> support::ServerProcess {
+    let executables = root.join("bin");
+    std::fs::create_dir_all(&executables).unwrap();
+    let gsettings = executables.join("gsettings");
+    std::fs::write(&gsettings, gsettings_idle_suspend(IDLE_SUSPEND_SECONDS)).unwrap();
+    std::fs::set_permissions(&gsettings, std::fs::Permissions::from_mode(0o755)).unwrap();
+    support::migrate_data_home(&root.join(".run/dev-state/data"));
+    support::spawn_on_free_port(|port| {
+        support::server_command(root, &[&executables])
+            .args(["--hermetic", "--port", &port.to_string()])
+            .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", logind.address())
+            .env("DBUS_SESSION_BUS_ADDRESS", gnome.address())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    })
+}
+
+async fn sleep_holds(channel: &support::Channel) -> Option<pb::HostSleepHolds> {
+    ConnectionServiceClient::new(channel.clone())
+        .get_connection_authentication(GetConnectionAuthenticationRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .sleep_holds
+}
+
+async fn wait_for_sleep_holds(
+    channel: &support::Channel,
+    held: impl Fn(Option<&pb::HostSleepHolds>) -> bool,
+) -> Option<pb::HostSleepHolds> {
+    let waited = tokio::time::timeout(REPORT_WAIT_MAX, async {
+        loop {
+            let holds = sleep_holds(channel).await;
+            if held(holds.as_ref()) {
+                return holds;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    assert!(
+        waited.is_ok(),
+        "the server never reported the expected hold"
+    );
+    waited.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_input_holds_gnomes_idle_suspend_off_for_its_delay_and_the_server_says_so() {
+    let root = tempfile::tempdir().unwrap();
+    let logind = FakeLogind::start(&root.path().join("system-bus")).await;
+    let mut gnome = FakeGnomeSession::start(&root.path().join("session-bus")).await;
+    let server = start_server(root.path(), &logind, &gnome);
+    let channel = support::connect(server.port()).await;
+    assert_eq!(
+        sleep_holds(&channel).await,
+        None,
+        "nothing holds a box nobody uses"
+    );
+
+    let mut terminal = connect_named_terminal(server.port(), mimux_server::ECHO_TERM).await;
+    send_terminal_input(&mut terminal, b"x".to_vec()).await;
+    let inhibitor = gnome.inhibitor().await;
+    assert_eq!(
+        (inhibitor.app_id.as_str(), inhibitor.flags),
+        ("mimux", 4),
+        "GNOME is asked to hold off suspending alone, so its screen still blanks and locks"
+    );
+    assert_eq!(inhibitor.reason, "a terminal on this computer is in use");
+    assert_eq!(inhibitor.toplevel_xid, 0, "no window asks");
+    let held = wait_for_sleep_holds(&channel, |holds| {
+        holds.is_some_and(|holds| holds.terminal_in_use_until_unix_millis.is_some())
+    })
+    .await
+    .unwrap();
+    assert_eq!(held.agents_working, 0);
+
+    let released_after = gnome.released(&inhibitor).await;
+    assert!(
+        released_after < Duration::from_secs(IDLE_SUSPEND_SECONDS + 3),
+        "the hold lasted {released_after:?} past input"
+    );
+    wait_for_sleep_holds(&channel, |holds| holds.is_none()).await;
+    drop(terminal);
+}

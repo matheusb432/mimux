@@ -9,6 +9,7 @@ pub mod file_name_indexes;
 pub mod file_system;
 pub mod file_upload_store;
 pub mod git_projects;
+pub mod idle_suspend_inhibitor;
 pub mod local_app_sockets;
 pub mod local_app_starter;
 pub mod local_networks;
@@ -43,6 +44,7 @@ pub use file_system::{
 };
 pub use file_upload_store::{FileUploadStore, FileUploadStoreError, FileUploadStoreErrorKind};
 pub use git_projects::GitProjects;
+pub use idle_suspend_inhibitor::IdleSuspendInhibitor;
 pub use local_app_sockets::{AppSocketError, LocalAppSockets};
 pub use local_app_starter::{AppStartError, LocalAppStarter};
 pub use local_networks::{LocalNetworkReader, LocalNetworksError};

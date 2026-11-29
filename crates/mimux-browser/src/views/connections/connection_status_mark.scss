@@ -28,6 +28,19 @@
     color: var(--dim);
   }
 
+  .connection-status-kept-awake {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(1);
+    @include ui.type(sm);
+    color: var(--dim);
+
+    & > ul {
+      margin: 0;
+      padding-left: ui.space(4);
+    }
+  }
+
   .connection-status-outcome {
     display: flex;
     flex-direction: column;

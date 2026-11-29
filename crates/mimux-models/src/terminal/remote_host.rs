@@ -6,6 +6,7 @@ pub use mimux_replica_models::{MachineName, RemoteHost, RemoteHostError};
 use thiserror::Error;
 
 use super::{SessionCompanion, SessionName};
+use crate::sleep_hold::SleepHolds;
 
 mod power;
 mod unavailability;
@@ -240,13 +241,15 @@ impl RemoteHostTime {
 }
 
 /// The last answer, the first failure of the current outage, the best estimate of when that
-/// outage began, and the last sleep the host announced, independently of capability.
+/// outage began, the last sleep the host announced, and what it says holds its sleep off,
+/// independently of capability.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RemoteHostConnection {
     last_answered: Option<RemoteHostTime>,
     disconnected_since: Option<RemoteHostTime>,
     unavailable_since: Option<RemoteHostTime>,
     last_sleep: Option<RemoteHostSleepRecord>,
+    sleep_holds: SleepHolds,
 }
 
 impl RemoteHostConnection {
@@ -275,6 +278,7 @@ impl RemoteHostConnection {
             disconnected_since,
             unavailable_since,
             last_sleep: None,
+            sleep_holds: SleepHolds::default(),
         })
     }
 
@@ -289,6 +293,19 @@ impl RemoteHostConnection {
     #[must_use]
     pub const fn last_sleep(self) -> Option<RemoteHostSleepRecord> {
         self.last_sleep
+    }
+
+    /// The same history with `sleep_holds` as what the host says holds its sleep off.
+    #[must_use]
+    pub const fn with_sleep_holds(mut self, sleep_holds: SleepHolds) -> Self {
+        self.sleep_holds = sleep_holds;
+        self
+    }
+
+    /// What the host says holds its sleep off, while its replication stream lasts.
+    #[must_use]
+    pub const fn sleep_holds(self) -> SleepHolds {
+        self.sleep_holds
     }
 
     /// When this server last had an answer from the host, whether or not a client watched it.

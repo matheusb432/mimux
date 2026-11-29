@@ -19,6 +19,8 @@ mod grpc;
 pub mod host_forward;
 #[cfg(feature = "grpc")]
 pub mod host_power;
+#[cfg(feature = "grpc")]
+pub mod sleep_hold;
 
 #[cfg(feature = "grpc")]
 mod stream_deflate;

@@ -1,12 +1,19 @@
-use std::{collections::HashSet, net::IpAddr, path::Path};
+use std::{collections::HashSet, net::IpAddr, path::Path, time::Duration};
 
-use mimux_models::connections::ConfiguredServerPort;
+use jiff::tz::TimeZone;
+use mimux_models::{
+    connections::{ConfiguredServerPort, ConnectionAuthenticationAccess},
+    sleep_hold::SleepHolds,
+};
 use serde::Serialize;
 
 use crate::{
     error::Error,
     output::{ExitCode, Outcome},
 };
+
+/// Bounds asking a healthy server what holds its machine's sleep off.
+const SLEEP_HOLDS_WAIT_MAX: Duration = Duration::from_secs(2);
 
 #[cfg_attr(target_os = "linux", path = "server/linux.rs")]
 #[cfg_attr(
@@ -22,14 +29,55 @@ mod platform;
 const SCHEMA_VERSION: u8 = 1;
 
 pub fn status(port: ConfiguredServerPort, json: bool) -> Result<Outcome, Error> {
-    let state = match platform::inspect(port) {
-        Ok(snapshot) => evaluate(port, &snapshot),
-        Err(Error::Unavailable(reason)) => ServerState::Unavailable {
+    report(current_state(port)?, None, json)
+}
+
+/// [`status`], with what holds this machine's sleep off when the server is healthy and tells it
+/// within [`SLEEP_HOLDS_WAIT_MAX`].
+pub async fn status_with_sleep_holds(
+    port: ConfiguredServerPort,
+    json: bool,
+) -> Result<Outcome, Error> {
+    let state = current_state(port)?;
+    let sleep_holds = match state {
+        ServerState::Healthy { .. } => sleep_holds(port).await,
+        ServerState::Stopped { .. }
+        | ServerState::Unhealthy { .. }
+        | ServerState::Unavailable { .. } => None,
+    };
+    report(state, sleep_holds, json)
+}
+
+fn current_state(port: ConfiguredServerPort) -> Result<ServerState, Error> {
+    match platform::inspect(port) {
+        Ok(snapshot) => Ok(evaluate(port, &snapshot)),
+        Err(Error::Unavailable(reason)) => Ok(ServerState::Unavailable {
             port: port.get(),
             reason,
-        },
-        Err(error) => return Err(error),
+        }),
+        Err(error) => Err(error),
+    }
+}
+
+async fn sleep_holds(port: ConfiguredServerPort) -> Option<SleepHolds> {
+    let asked = async {
+        let client = crate::rpc::connect(port).await.ok()?;
+        match client.connection_authentication().await.ok()?.access {
+            ConnectionAuthenticationAccess::Authenticated { sleep_holds, .. } => Some(sleep_holds),
+            ConnectionAuthenticationAccess::Unauthenticated => None,
+        }
     };
+    tokio::time::timeout(SLEEP_HOLDS_WAIT_MAX, asked)
+        .await
+        .ok()
+        .flatten()
+}
+
+fn report(
+    state: ServerState,
+    sleep_holds: Option<SleepHolds>,
+    json: bool,
+) -> Result<Outcome, Error> {
     let code = state.exit_code();
     if json {
         return Outcome::json(
@@ -37,10 +85,30 @@ pub fn status(port: ConfiguredServerPort, json: bool) -> Result<Outcome, Error> 
             &ServerStatusReport {
                 schema_version: SCHEMA_VERSION,
                 state,
+                sleep_holds: sleep_holds.map(SleepHoldsReport::from),
             },
         );
     }
-    Ok(Outcome::stdout(code, state.human_message()))
+    let mut message = state.human_message();
+    for line in sleep_hold_lines(sleep_holds.unwrap_or_default(), &TimeZone::system()) {
+        message.push('\n');
+        message.push_str(&line);
+    }
+    Ok(Outcome::stdout(code, message))
+}
+
+/// What keeps the machine awake, a line per hold, with times in `zone`.
+fn sleep_hold_lines(holds: SleepHolds, zone: &TimeZone) -> Vec<String> {
+    let agents = holds
+        .agents_working
+        .map(|working| format!("Kept awake: {working}"));
+    let terminal = holds.terminal_in_use_until.map(|until| {
+        format!(
+            "Kept awake: a terminal is in use, until about {}",
+            until.to_zoned(zone.clone()).strftime("%H:%M")
+        )
+    });
+    agents.into_iter().chain(terminal).collect()
 }
 
 /// Refuses with a conflict while any process listens on `port` or, where the platform lists open
@@ -158,6 +226,26 @@ struct ServerStatusReport {
     schema_version: u8,
     #[serde(flatten)]
     state: ServerState,
+    /// Present once a healthy server told what holds its machine's sleep off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sleep_holds: Option<SleepHoldsReport>,
+}
+
+#[derive(Serialize)]
+struct SleepHoldsReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agents_working: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terminal_in_use_until: Option<String>,
+}
+
+impl From<SleepHolds> for SleepHoldsReport {
+    fn from(holds: SleepHolds) -> Self {
+        Self {
+            agents_working: holds.agents_working.map(|working| working.count().get()),
+            terminal_in_use_until: holds.terminal_in_use_until.map(|until| until.to_string()),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -228,6 +316,26 @@ impl ServerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hold_that_keeps_the_machine_awake_is_a_line_each() {
+        let holds = SleepHolds {
+            agents_working: std::num::NonZeroUsize::new(2)
+                .map(mimux_models::agents::AgentsWorking::new),
+            terminal_in_use_until: Some("2026-11-29T15:02:00Z".parse().unwrap()),
+        };
+        assert_eq!(
+            sleep_hold_lines(holds, &TimeZone::UTC),
+            [
+                "Kept awake: 2 agents working",
+                "Kept awake: a terminal is in use, until about 15:02"
+            ]
+        );
+        assert_eq!(
+            sleep_hold_lines(SleepHolds::default(), &TimeZone::UTC),
+            Vec::<String>::new()
+        );
+    }
 
     #[test]
     fn healthy_requires_one_mimux_process_to_own_every_listener() {

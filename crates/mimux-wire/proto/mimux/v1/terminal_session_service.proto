@@ -121,6 +121,9 @@ message RemoteHostSessions {
   RemoteHostUnavailability unavailability = 6;
   // Whether this server can wake the host now, whatever its listing.
   RemoteHostWake wake = 7;
+  // What the host says holds its sleep off, while its workspace replication stream to the serving
+  // box lasts; absent while nothing does.
+  HostSleepHolds sleep_holds = 8;
 }
 
 message RemoteSessionNames {

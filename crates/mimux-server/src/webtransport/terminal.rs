@@ -105,6 +105,8 @@ struct TerminalStreamPolicy {
     reconnect: TerminalReconnectPolicy,
     state: TerminalStreamState,
     multiplexer: Option<TerminalMultiplexer>,
+    /// Records the stream's input as this machine's terminal in use, for sessions it runs.
+    terminal_use: Option<crate::sleep_hold::TerminalUse>,
 }
 
 /// Shuts a session down off the async workers, since it waits for its process to exit.
@@ -123,6 +125,7 @@ async fn accept_terminal_socket(
     output_cadence: Option<TerminalOutputCadence>,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
+    let terminal_use = policy.terminal_use.clone();
     let (encoder, recent_files, recent_files_sent) =
         match send_handshake(&mut socket, policy, recent_files).await {
             Ok(sent) => sent,
@@ -140,6 +143,7 @@ async fn accept_terminal_socket(
             recent_files,
             recent_files_sent,
             output_cadence,
+            terminal_use,
         },
         cancellation,
     )
@@ -214,6 +218,7 @@ async fn handle_named_terminal_socket(
                         reconnect: TerminalReconnectPolicy::Explicit,
                         state: TerminalStreamState::Fresh,
                         multiplexer: None,
+                        terminal_use: Some(state.sleep_holds.terminal_use()),
                     },
                     None,
                     output_cadence,
@@ -269,6 +274,7 @@ async fn handle_named_terminal_socket(
                 mimux_models::TerminalShellLifecycle::Shell => TerminalStreamState::Continued,
             },
             multiplexer: state.active_terminal_shell_lifecycle.multiplexer(),
+            terminal_use: Some(state.sleep_holds.terminal_use()),
         },
         Some(HeldRecentFiles {
             bridge: recent_files,
@@ -366,6 +372,7 @@ async fn handle_remote_terminal_socket(
             reconnect: TerminalReconnectPolicy::Automatic,
             state: TerminalStreamState::Fresh,
             multiplexer: None,
+            terminal_use: None,
         },
         None,
         output_cadence,
@@ -435,6 +442,7 @@ async fn handle_picker_terminal_socket(
                     reconnect: TerminalReconnectPolicy::Explicit,
                     state: TerminalStreamState::Fresh,
                     multiplexer: None,
+                    terminal_use: None,
                 },
                 None,
                 output_cadence,

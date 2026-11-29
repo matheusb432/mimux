@@ -23,6 +23,8 @@ mod catalog;
 mod direct_shell;
 mod echo_terminal;
 pub(crate) mod herdr_core;
+#[cfg(target_os = "linux")]
+mod idle_suspend_hold;
 mod mux_bridges;
 mod output_cadence;
 mod panes;

@@ -1,15 +1,82 @@
-//! Holds this machine's sleep off while any of its own agents works.
+//! Holds this machine's sleep off while any of its own agents works, and its desktop's idle
+//! suspend off while one of its terminals is in use, and keeps what holds it for its peers and
+//! clients.
 
-use mimux_application::ports::SleepInhibitor;
-use mimux_models::agents::{AgentStatuses, AgentsWorking};
-use tokio::sync::watch;
+use std::{sync::Arc, time::Duration};
+
+use mimux_application::ports::{IdleSuspendInhibitor, SleepInhibitor};
+use mimux_models::{
+    agents::{AgentStatuses, AgentsWorking},
+    sleep_hold::{IdleSuspendDelay, SleepHolds},
+};
+use tokio::{sync::watch, time::Instant};
 use tokio_util::sync::CancellationToken;
 
+/// Spaces the reads of a desktop that does not idle-suspend this machine, or refused to hold off
+/// doing so, so terminal input does not ask it again on every keystroke.
+const IDLE_SUSPEND_RECHECK_INTERVAL: Duration = Duration::from_mins(5);
+
+/// What holds this machine's sleep off, and when one of its terminals last got input.
+#[derive(Clone)]
+pub(crate) struct SleepHoldState {
+    terminal_input_at: Arc<watch::Sender<Option<Instant>>>,
+    holds: Arc<watch::Sender<SleepHolds>>,
+}
+
+impl Default for SleepHoldState {
+    fn default() -> Self {
+        Self {
+            terminal_input_at: Arc::new(watch::Sender::new(None)),
+            holds: Arc::new(watch::Sender::new(SleepHolds::default())),
+        }
+    }
+}
+
+impl SleepHoldState {
+    /// What records input typed into this machine's terminals.
+    pub(crate) fn terminal_use(&self) -> TerminalUse {
+        TerminalUse(Arc::clone(&self.terminal_input_at))
+    }
+
+    /// What holds this machine's sleep off now.
+    pub(crate) fn current(&self) -> SleepHolds {
+        *self.holds.borrow()
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<SleepHolds> {
+        self.holds.subscribe()
+    }
+
+    fn hold_agents(&self, working: Option<AgentsWorking>) {
+        self.holds.send_if_modified(|holds| {
+            std::mem::replace(&mut holds.agents_working, working) != working
+        });
+    }
+
+    fn hold_terminal_until(&self, until: Option<jiff::Timestamp>) {
+        self.holds.send_if_modified(|holds| {
+            std::mem::replace(&mut holds.terminal_in_use_until, until) != until
+        });
+    }
+}
+
+/// Records input a client types into a terminal of this machine, which holds its idle suspend off.
+#[derive(Clone)]
+pub(crate) struct TerminalUse(Arc<watch::Sender<Option<Instant>>>);
+
+impl TerminalUse {
+    pub(crate) fn record_input(&self) {
+        self.0.send_replace(Some(Instant::now()));
+    }
+}
+
 /// Follows `agents` until `cancellation` or until their sender closes, keeping one hold whose
-/// reason names how many agents work, and dropping it once none do.
+/// reason names how many agents work, and dropping it once none do; `published` names the agents
+/// a hold exists for.
 pub(crate) async fn follow_agents<I: SleepInhibitor>(
     inhibitor: I,
     mut agents: watch::Receiver<AgentStatuses>,
+    published: SleepHoldState,
     cancellation: CancellationToken,
 ) {
     let mut current: Option<(AgentsWorking, I::Hold)> = None;
@@ -46,9 +113,140 @@ pub(crate) async fn follow_agents<I: SleepInhibitor>(
                 }
             },
         }
+        published.hold_agents(current.as_ref().map(|(working, _)| *working));
         tokio::select! {
             () = cancellation.cancelled() => break,
             changed = agents.changed() => if changed.is_err() { break },
+        }
+    }
+    drop(current);
+    published.hold_agents(None);
+}
+
+/// Follows the input typed into this machine's terminals until `cancellation`, holding its
+/// desktop's idle suspend off from an input until the desktop's own idle-suspend delay has passed
+/// since the last one, and holding nothing while the desktop does not idle-suspend the machine.
+pub(crate) async fn follow_terminal_use<I: IdleSuspendInhibitor>(
+    inhibitor: I,
+    published: SleepHoldState,
+    cancellation: CancellationToken,
+) {
+    let mut inputs = published.terminal_input_at.subscribe();
+    // Input recorded before this follower first ran counts too.
+    inputs.mark_changed();
+    let mut quiet_until: Option<Instant> = None;
+    loop {
+        let input_at = tokio::select! {
+            () = cancellation.cancelled() => return,
+            changed = inputs.changed() => match changed {
+                Ok(()) => *inputs.borrow_and_update(),
+                Err(_) => return,
+            },
+        };
+        let Some(input_at) = input_at else {
+            continue;
+        };
+        if quiet_until.is_some_and(|until| input_at < until) {
+            continue;
+        }
+        let Some(delay) = inhibitor.idle_suspend_delay().await else {
+            tracing::debug!(
+                "this machine's desktop does not idle-suspend it, so terminal input holds nothing"
+            );
+            quiet_until = Some(Instant::now() + IDLE_SUSPEND_RECHECK_INTERVAL);
+            continue;
+        };
+        let hold = match inhibitor.inhibit().await {
+            Ok(hold) => hold,
+            Err(error) => {
+                tracing::warn!(
+                    error = format!("{:#}", anyhow::Error::from(error)),
+                    "could not hold idle suspend off while a terminal is in use"
+                );
+                quiet_until = Some(Instant::now() + IDLE_SUSPEND_RECHECK_INTERVAL);
+                continue;
+            }
+        };
+        quiet_until = None;
+        tracing::info!(
+            idle_suspend_delay_s = delay.get().as_secs(),
+            "holding idle suspend off while a terminal is in use"
+        );
+        let ended = hold_while_in_use(&mut inputs, delay, &published, &cancellation).await;
+        drop(hold);
+        published.hold_terminal_until(None);
+        if ended == TerminalHold::Stopped {
+            return;
+        }
+        tracing::info!(
+            "no terminal was used for the idle-suspend delay, so this machine may idle-suspend again"
+        );
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum TerminalHold {
+    Lapsed,
+    Stopped,
+}
+
+/// Waits until `delay` has passed since the latest of `inputs`, keeping when the hold ends in
+/// `published`.
+async fn hold_while_in_use(
+    inputs: &mut watch::Receiver<Option<Instant>>,
+    delay: IdleSuspendDelay,
+    published: &SleepHoldState,
+    cancellation: &CancellationToken,
+) -> TerminalHold {
+    loop {
+        let input_at = inputs.borrow_and_update().unwrap_or_else(Instant::now);
+        let ends_at = input_at + delay.get();
+        published.hold_terminal_until(Some(hold_end_on_clock(ends_at)));
+        tokio::select! {
+            () = cancellation.cancelled() => return TerminalHold::Stopped,
+            () = tokio::time::sleep_until(ends_at) => return TerminalHold::Lapsed,
+            changed = inputs.changed() => if changed.is_err() { return TerminalHold::Stopped },
+        }
+    }
+}
+
+/// When a hold that ends at `ends_at` ends on this machine's clock, rounded up to the minute, so
+/// what the peers and clients are told changes at most once a minute while input goes on.
+fn hold_end_on_clock(ends_at: Instant) -> jiff::Timestamp {
+    let remaining = ends_at.saturating_duration_since(Instant::now());
+    let ends = jiff::Timestamp::now()
+        .checked_add(remaining)
+        .unwrap_or(jiff::Timestamp::MAX);
+    rounded_up_to_minute(ends)
+}
+
+fn rounded_up_to_minute(at: jiff::Timestamp) -> jiff::Timestamp {
+    at.round(
+        jiff::TimestampRound::new()
+            .smallest(jiff::Unit::Minute)
+            .mode(jiff::RoundMode::Ceil),
+    )
+    .unwrap_or(at)
+}
+
+/// Tells this machine's peers what holds its sleep off, through `publish`, each time it changes
+/// from the first hold on, until `cancellation`; a machine nothing held tells them nothing.
+pub(crate) async fn tell_peers(
+    published: SleepHoldState,
+    publish: impl Fn(SleepHolds) + Send,
+    cancellation: CancellationToken,
+) {
+    let mut holds = published.subscribe();
+    let mut told = false;
+    loop {
+        let current = *holds.borrow_and_update();
+        if told || !current.is_empty() {
+            publish(current);
+            told = true;
+        }
+        tokio::select! {
+            () = cancellation.cancelled() => return,
+            changed = holds.changed() => if changed.is_err() { return },
         }
     }
 }
@@ -163,6 +361,7 @@ mod tests {
     struct Follower {
         agents: watch::Sender<AgentStatuses>,
         events: mpsc::UnboundedReceiver<Event>,
+        published: SleepHoldState,
         cancellation: CancellationToken,
         task: tokio::task::JoinHandle<()>,
     }
@@ -176,10 +375,17 @@ mod tests {
                 events: events_sender,
                 failures_left: AtomicUsize::new(failures),
             };
-            let task = tokio::spawn(follow_agents(inhibitor, receiver, cancellation.clone()));
+            let published = SleepHoldState::default();
+            let task = tokio::spawn(follow_agents(
+                inhibitor,
+                receiver,
+                published.clone(),
+                cancellation.clone(),
+            ));
             Self {
                 agents,
                 events,
+                published,
                 cancellation,
                 task,
             }
@@ -206,11 +412,24 @@ mod tests {
         Event::Released(reason.to_owned())
     }
 
+    async fn published_agents(published: &SleepHoldState, count: Option<usize>) {
+        let mut holds = published.subscribe();
+        let seen = tokio::time::timeout(
+            Duration::from_secs(5),
+            holds.wait_for(|holds| {
+                holds.agents_working.map(|working| working.count().get()) == count
+            }),
+        )
+        .await;
+        assert!(seen.is_ok(), "the hold never named {count:?} agents");
+    }
+
     #[tokio::test]
     async fn the_hold_follows_the_working_count_and_ends_once_every_agent_rests() {
         let mut follower =
             Follower::start(statuses(vec![agent("a", AgentActivity::Working, 1)]), 0);
         assert_eq!(follower.next().await, held("1 agent working"));
+        published_agents(&follower.published, Some(1)).await;
 
         follower.agents.send_replace(statuses(vec![
             agent("a", AgentActivity::Working, 2),
@@ -224,6 +443,7 @@ mod tests {
             agent("b", AgentActivity::Done(None), 2),
         ]));
         assert_eq!(follower.next().await, released("2 agents working"));
+        published_agents(&follower.published, None).await;
         follower.stop().await;
     }
 
@@ -251,5 +471,174 @@ mod tests {
 
         assert_eq!(follower.next().await, held("1 agent working"));
         follower.stop().await;
+    }
+
+    /// Stands in for a desktop that idle-suspends after `delay`, or never without one.
+    struct FakeDesktop {
+        delay: Option<IdleSuspendDelay>,
+        reads: Arc<AtomicUsize>,
+        events: mpsc::UnboundedSender<Event>,
+    }
+
+    impl IdleSuspendInhibitor for FakeDesktop {
+        type Hold = FakeHold;
+
+        fn idle_suspend_delay(&self) -> impl Future<Output = Option<IdleSuspendDelay>> + Send {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+            std::future::ready(self.delay)
+        }
+
+        fn inhibit(&self) -> impl Future<Output = Result<FakeHold, SleepInhibitorError>> + Send {
+            let _ = self.events.send(held("terminal"));
+            std::future::ready(Ok(FakeHold {
+                reason: "terminal".to_owned(),
+                events: self.events.clone(),
+            }))
+        }
+    }
+
+    struct TerminalFollower {
+        published: SleepHoldState,
+        events: mpsc::UnboundedReceiver<Event>,
+        reads: Arc<AtomicUsize>,
+        cancellation: CancellationToken,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl TerminalFollower {
+        fn start(delay: Option<Duration>) -> Self {
+            let (events_sender, events) = mpsc::unbounded_channel();
+            let reads = Arc::default();
+            let published = SleepHoldState::default();
+            let cancellation = CancellationToken::new();
+            let desktop = FakeDesktop {
+                delay: delay.and_then(IdleSuspendDelay::new),
+                reads: Arc::clone(&reads),
+                events: events_sender,
+            };
+            let task = tokio::spawn(follow_terminal_use(
+                desktop,
+                published.clone(),
+                cancellation.clone(),
+            ));
+            Self {
+                published,
+                events,
+                reads,
+                cancellation,
+                task,
+            }
+        }
+
+        async fn settle(&self) {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        async fn input(&self) {
+            self.published.terminal_use().record_input();
+            self.settle().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_input_holds_idle_suspend_off_until_the_delay_passes_after_the_last_input() {
+        let mut follower = TerminalFollower::start(Some(Duration::from_mins(60)));
+        follower.input().await;
+        assert_eq!(follower.events.try_recv(), Ok(held("terminal")));
+        assert!(follower.published.current().terminal_in_use_until.is_some());
+
+        tokio::time::sleep(Duration::from_mins(40)).await;
+        follower.input().await;
+        tokio::time::sleep(Duration::from_mins(59)).await;
+        follower.settle().await;
+        assert!(
+            follower.events.try_recv().is_err(),
+            "input renews the hold, without taking another"
+        );
+
+        tokio::time::sleep(Duration::from_mins(1)).await;
+        follower.settle().await;
+        assert_eq!(follower.events.try_recv(), Ok(released("terminal")));
+        assert_eq!(follower.published.current(), SleepHolds::default());
+
+        follower.input().await;
+        assert_eq!(
+            follower.events.try_recv(),
+            Ok(held("terminal")),
+            "input after the hold ended takes a new one"
+        );
+        follower.cancellation.cancel();
+        follower.task.await.unwrap();
+        assert_eq!(follower.events.try_recv(), Ok(released("terminal")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_desktop_that_does_not_idle_suspend_holds_nothing_and_is_asked_again_only_later() {
+        let mut follower = TerminalFollower::start(None);
+        follower.input().await;
+        tokio::time::sleep(Duration::from_mins(4)).await;
+        follower.input().await;
+        assert_eq!(follower.reads.load(Ordering::Relaxed), 1);
+
+        tokio::time::sleep(IDLE_SUSPEND_RECHECK_INTERVAL).await;
+        follower.input().await;
+        assert_eq!(follower.reads.load(Ordering::Relaxed), 2);
+        assert!(follower.events.try_recv().is_err(), "no hold was taken");
+        assert_eq!(follower.published.current(), SleepHolds::default());
+        follower.cancellation.cancel();
+        follower.task.await.unwrap();
+    }
+
+    #[test]
+    fn the_end_a_terminal_hold_names_is_rounded_up_to_the_minute() {
+        let at = |text: &str| text.parse::<jiff::Timestamp>().unwrap();
+        assert_eq!(
+            rounded_up_to_minute(at("2026-11-29T15:02:00.001Z")),
+            at("2026-11-29T15:03:00Z")
+        );
+        assert_eq!(
+            rounded_up_to_minute(at("2026-11-29T15:02:00Z")),
+            at("2026-11-29T15:02:00Z")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn peers_hear_of_holds_from_the_first_one_on() {
+        let published = SleepHoldState::default();
+        let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cancellation = CancellationToken::new();
+        let task = tokio::spawn(tell_peers(
+            published.clone(),
+            {
+                let told = Arc::clone(&told);
+                move |holds| told.lock().unwrap().push(holds)
+            },
+            cancellation.clone(),
+        ));
+        tokio::task::yield_now().await;
+        assert!(
+            told.lock().unwrap().is_empty(),
+            "a machine nothing held tells nothing"
+        );
+
+        let working = AgentsWorking::new(std::num::NonZeroUsize::MIN);
+        published.hold_agents(Some(working));
+        tokio::task::yield_now().await;
+        published.hold_agents(None);
+        tokio::task::yield_now().await;
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                SleepHolds {
+                    agents_working: Some(working),
+                    terminal_in_use_until: None,
+                },
+                SleepHolds::default(),
+            ]
+        );
+        cancellation.cancel();
+        task.await.unwrap();
     }
 }

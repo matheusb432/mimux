@@ -37,6 +37,7 @@ pub(crate) struct ConnectionApi {
     pub(crate) local_machine: mimux_models::MachineName,
     pub(crate) workspace: crate::workspace_replication::WorkspaceReplication,
     pub(crate) remote_hosts: crate::remote_hosts::RemoteHosts,
+    pub(crate) sleep_holds: crate::sleep_hold::SleepHoldState,
 }
 
 #[tonic::async_trait]
@@ -163,6 +164,7 @@ impl ConnectionService for ConnectionApi {
                         origin,
                     })
                     .collect(),
+                sleep_holds: self.sleep_holds.current(),
             },
             None => ConnectionAuthenticationAccess::Unauthenticated,
         };

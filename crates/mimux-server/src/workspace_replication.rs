@@ -587,6 +587,9 @@ impl WorkspaceReplication {
             .follow_stream(follow, &announcement, &mut observer, syncs, delays)
             .await;
         self.0.presence.lapse(peer);
+        state
+            .remote_hosts
+            .record_sleep_holds(host, mimux_models::sleep_hold::SleepHolds::default());
         ended
     }
 
@@ -644,6 +647,23 @@ impl WorkspaceReplication {
         }
     }
 
+    /// Records what `list` says holds its host's sleep off when it is the peer's `sleep_hold`
+    /// presence list.
+    fn take_sleep_holds(follow: Follow<'_>, list: &PresenceList) {
+        if !mimux_wire::sleep_hold::is_sleep_hold_presence(list) {
+            return;
+        }
+        let Follow { state, host, .. } = follow;
+        match mimux_wire::sleep_hold::decode_sleep_hold_presence(list) {
+            Ok(holds) => state.remote_hosts.record_sleep_holds(host, holds),
+            Err(error) => tracing::debug!(
+                %host,
+                error = format!("{error:#}"),
+                "what holds a remote host's sleep off was unreadable"
+            ),
+        }
+    }
+
     /// Takes one response after the announcement: applies a page or keeps a presence list;
     /// returns why following ends, if it does.
     async fn take(
@@ -669,6 +689,7 @@ impl WorkspaceReplication {
                 match PresenceList::try_from(presence) {
                     Ok(list) => {
                         Self::take_power_announcement(follow, &list);
+                        Self::take_sleep_holds(follow, &list);
                         self.0.presence.receive(peer, list);
                         None
                     }

@@ -106,6 +106,16 @@ message HostPowerAnnouncement {
   int64 sent_at_unix_millis = 4;
 }
 
+// What holds a box's sleep off now, which it tells its peers as the single entry of its
+// `sleep_hold` presence list, leaving the list empty while nothing does.
+message HostSleepHolds {
+  // How many of the box's own agents work, while their work holds every sleep off; 0 when none.
+  uint32 agents_working = 1;
+  // Set while input typed into one of the box's terminals holds its idle suspend off: when that
+  // hold ends unless more input arrives, on the box's clock, rounded up to the minute.
+  optional int64 terminal_in_use_until_unix_millis = 2;
+}
+
 // A configured host the serving box holds as not answering, which refuses attachments and session
 // creation there at once.
 message TerminalHostUnavailable {

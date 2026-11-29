@@ -2,8 +2,9 @@
 //! whether the app still shows saved data.
 
 use mimux_models::{
-    RemoteHostPowerDown, RemoteHostSessions, RemoteHostTime, RemoteHostUnavailable,
-    RemoteHostUnavailableCause, connections::ConnectionOrigin,
+    RemoteHostListing, RemoteHostPowerDown, RemoteHostSessions, RemoteHostTime,
+    RemoteHostUnavailable, RemoteHostUnavailableCause, connections::ConnectionOrigin,
+    sleep_hold::SleepHolds,
 };
 
 use super::version_notice::VersionMismatch;
@@ -71,6 +72,38 @@ pub(crate) fn reported_unavailable_hosts(
                 || (unavailable.cause() == RemoteHostUnavailableCause::AsleepOrOff
                     && unavailable.since().is_some())
         })
+        .collect()
+}
+
+/// A box that holds keep awake, as the app last heard, and what holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct KeptAwakeBox {
+    pub(crate) name: String,
+    pub(crate) holds: SleepHolds,
+}
+
+/// The boxes that holds keep awake: `gateway`, the box the app calls, as its pairing check said
+/// with `gateway_holds`, then each host it reaches, as it last listed them, leaving out a host it
+/// holds as not answering.
+pub(crate) fn kept_awake_boxes(
+    gateway: &str,
+    gateway_holds: SleepHolds,
+    remote_hosts: &[RemoteHostSessions],
+) -> Vec<KeptAwakeBox> {
+    let gateway = KeptAwakeBox {
+        name: gateway.to_owned(),
+        holds: gateway_holds,
+    };
+    let hosts = remote_hosts
+        .iter()
+        .filter(|host| !matches!(host.listing, RemoteHostListing::Unreachable { .. }))
+        .map(|host| KeptAwakeBox {
+            name: host.host.to_string(),
+            holds: host.connection.sleep_holds(),
+        });
+    std::iter::once(gateway)
+        .chain(hosts)
+        .filter(|kept| !kept.holds.is_empty())
         .collect()
 }
 
@@ -842,6 +875,52 @@ mod tests {
             RetryOutcome::Idle.observe(false, false),
             RetryOutcome::Idle,
             "checks the user did not ask for leave the outcome alone"
+        );
+    }
+
+    #[test]
+    fn the_boxes_kept_awake_are_the_gateway_then_each_answering_host_that_names_a_hold() {
+        let terminal = SleepHolds {
+            agents_working: None,
+            terminal_in_use_until: "2026-11-29T15:02:00Z".parse().ok(),
+        };
+        let agents = SleepHolds {
+            agents_working: std::num::NonZeroUsize::new(1)
+                .map(mimux_models::agents::AgentsWorking::new),
+            terminal_in_use_until: None,
+        };
+        let answering = |host, holds| {
+            listed(
+                host,
+                mimux_models::RemoteHostListing::Running(Vec::new()),
+                mimux_models::RemoteHostConnection::default().with_sleep_holds(holds),
+            )
+        };
+        let hosts = [
+            answering("gus", agents),
+            answering("rig", SleepHolds::default()),
+            listed(
+                "nas",
+                unreachable(RemoteHostUnavailableCause::AsleepOrOff),
+                reached_and_lost().with_sleep_holds(agents),
+            ),
+        ];
+        assert_eq!(
+            kept_awake_boxes("tower", terminal, &hosts),
+            [
+                KeptAwakeBox {
+                    name: "tower".to_owned(),
+                    holds: terminal,
+                },
+                KeptAwakeBox {
+                    name: "gus".to_owned(),
+                    holds: agents,
+                },
+            ]
+        );
+        assert!(
+            kept_awake_boxes("tower", SleepHolds::default(), &hosts[1..]).is_empty(),
+            "a box that nothing holds and a host held as not answering list nothing"
         );
     }
 }

@@ -625,6 +625,10 @@
     "restarting": "{{ host }} começou a reiniciar",
     "restarting_at": "{{ host }} começou a reiniciar às {{ time }}",
     "restarting_earlier": "{{ host }} começou a reiniciar em {{ date }} às {{ time }}",
+    "kept_awake_agents_one": "{{ host }} fica acordado enquanto {{ count }} agente trabalha",
+    "kept_awake_agents_other": "{{ host }} fica acordado enquanto {{ count }} agentes trabalham",
+    "kept_awake_terminal_until": "{{ host }} fica acordado enquanto um terminal nele está em uso, até cerca de {{ time }}",
+    "kept_awake_terminal_until_date": "{{ host }} fica acordado enquanto um terminal nele está em uso, até cerca de {{ date }} às {{ time }}",
     "duration_minutes": "{{ minutes }} min",
     "duration_hours": "{{ hours }} h",
     "duration_hours_minutes": "{{ hours }} h {{ minutes }} min"
@@ -1499,6 +1503,7 @@
     "status_still_silent": "Ainda sem resposta, tentativa {{count}}",
     "status_connected": "Conectado",
     "status_connected_description": "Um computador responde de novo, e a tela mostra os dados atuais.",
+    "status_kept_awake": "Mantidos acordados",
     "check_computers": "Verificar de novo",
     "use_computer": "Usar este computador",
     "computer_in_use": "Em uso",

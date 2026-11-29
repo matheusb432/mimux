@@ -1073,7 +1073,9 @@ fn spawn_usage(
     })
 }
 
-/// Holds this machine's sleep off through logind while its agents work, until `cancellation`.
+/// Holds this machine's sleep off through logind while its agents work, and its desktop's idle
+/// suspend off while its terminals are in use, telling its peers what holds it, until
+/// `cancellation`.
 #[cfg(target_os = "linux")]
 #[expect(
     clippy::unnecessary_wraps,
@@ -1083,11 +1085,34 @@ fn spawn_sleep_hold(
     state: &AppState,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> Option<tokio::task::JoinHandle<()>> {
-    Some(tokio::spawn(crate::sleep_hold::follow_agents(
+    let agents = crate::sleep_hold::follow_agents(
         mimux_infra::logind_sleep_inhibitor::LogindSleepInhibitor::system(),
         state.agents.subscribe_local(),
+        state.sleep_holds.clone(),
         cancellation.clone(),
-    )))
+    );
+    let terminal_use = crate::sleep_hold::follow_terminal_use(
+        mimux_infra::desktop_idle_suspend::DesktopIdleSuspendInhibitor::system(),
+        state.sleep_holds.clone(),
+        cancellation.clone(),
+    );
+    let workspace = state.workspace.clone();
+    let peers = crate::sleep_hold::tell_peers(
+        state.sleep_holds.clone(),
+        move |holds| match mimux_wire::sleep_hold::sleep_hold_presence(holds) {
+            Ok(list) => {
+                workspace.presence().publish(list);
+            }
+            Err(error) => tracing::warn!(
+                error = format!("{:#}", anyhow::Error::from(error)),
+                "what holds this machine's sleep off fits no presence list"
+            ),
+        },
+        cancellation.clone(),
+    );
+    Some(tokio::spawn(async move {
+        tokio::join!(agents, terminal_use, peers);
+    }))
 }
 
 #[cfg(not(target_os = "linux"))]

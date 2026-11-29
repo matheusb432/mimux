@@ -219,6 +219,7 @@ fn serving_box_answer(
             commit: app_build.commit.to_owned(),
             committed_at_unix_seconds: app_build.committed_at_unix_seconds,
         }),
+        sleep_holds: None,
     }
 }
 
@@ -235,6 +236,7 @@ fn second_box_answer(
         machine_name: Some(SECOND_BOX_MACHINE.to_owned()),
         workspace_peers: Vec::new(),
         server_build: Some(second_box_build(app_build)),
+        sleep_holds: None,
     }
 }
 

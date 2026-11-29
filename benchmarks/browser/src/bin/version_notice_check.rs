@@ -141,6 +141,7 @@ async fn answer_authentication(
             commit: SERVER_COMMIT.to_owned(),
             committed_at_unix_seconds: app_committed_at + offset,
         }),
+        sleep_holds: None,
     });
     route
         .fulfill(

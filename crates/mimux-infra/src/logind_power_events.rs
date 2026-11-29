@@ -46,11 +46,32 @@ pub enum IdleSleep {
     Unknown,
 }
 
-enum SessionBus {
+/// The user's session bus, which GNOME's idle monitor, power daemon, and session manager are on.
+pub(crate) enum SessionBus {
     /// The bus `DBUS_SESSION_BUS_ADDRESS` names.
     Environment,
     Address(String),
     None,
+}
+
+impl SessionBus {
+    /// Connects within [`SESSION_BUS_CONNECT_TIMEOUT`], with `method_timeout` bounding each call on
+    /// the connection; `None` without a session bus.
+    pub(crate) async fn connect(&self, method_timeout: Duration) -> Option<zbus::Connection> {
+        let builder = match self {
+            Self::Environment => zbus::connection::Builder::session(),
+            Self::Address(address) => zbus::connection::Builder::address(address.as_str()),
+            Self::None => return None,
+        }
+        .ok()?;
+        tokio::time::timeout(
+            SESSION_BUS_CONNECT_TIMEOUT,
+            builder.method_timeout(method_timeout).build(),
+        )
+        .await
+        .ok()?
+        .ok()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -119,7 +140,7 @@ impl LogindPowerEventSource {
             .await
             .ok()
             .map(Duration::from_micros);
-        let session = self.connect_session().await;
+        let session = self.session.connect(DOWN_PROBE_DURATION_MAX).await;
         let mut events = LogindPowerEvents {
             system,
             signals,
@@ -134,22 +155,6 @@ impl LogindPowerEventSource {
         };
         events.prepare().await;
         Ok(events)
-    }
-
-    async fn connect_session(&self) -> Option<zbus::Connection> {
-        let builder = match &self.session {
-            SessionBus::Environment => zbus::connection::Builder::session(),
-            SessionBus::Address(address) => zbus::connection::Builder::address(address.as_str()),
-            SessionBus::None => return None,
-        }
-        .ok()?;
-        tokio::time::timeout(
-            SESSION_BUS_CONNECT_TIMEOUT,
-            builder.method_timeout(DOWN_PROBE_DURATION_MAX).build(),
-        )
-        .await
-        .ok()?
-        .ok()
     }
 }
 
@@ -440,7 +445,7 @@ async fn read_gnome_idle_sleep() -> IdleSleep {
     idle_sleep_from_settings([(ac_type, ac_timeout), (battery_type, battery_timeout)])
 }
 
-async fn read_gsetting(key: &str) -> Option<String> {
+pub(crate) async fn read_gsetting(key: &str) -> Option<String> {
     let mut command = tokio::process::Command::new("gsettings");
     command
         .args(["get", GNOME_POWER_SCHEMA, key])
@@ -457,25 +462,45 @@ async fn read_gsetting(key: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// The idle suspend from each power source's `gsettings` action and timeout, as `gsettings get`
-/// prints them, such as `'suspend'` and `3600` or `int32 3600`.
+/// What GNOME does once one power source's idle timeout passes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GnomeIdleAction {
+    SleepsAfter(Duration),
+    StaysAwake,
+    Unreadable,
+}
+
+/// What GNOME does after a power source's idle timeout, from its `gsettings` action and timeout
+/// as `gsettings get` prints them, such as `'suspend'` and `3600` or `int32 3600`.
+pub(crate) fn gnome_idle_action(action: Option<&str>, timeout: Option<&str>) -> GnomeIdleAction {
+    let (Some(action), Some(timeout)) = (action, timeout) else {
+        return GnomeIdleAction::Unreadable;
+    };
+    let Some(seconds) = timeout
+        .rsplit(' ')
+        .next()
+        .and_then(|seconds| seconds.parse::<u64>().ok())
+    else {
+        return GnomeIdleAction::Unreadable;
+    };
+    let sleeps = matches!(action.trim_matches('\''), "suspend" | "hibernate");
+    if sleeps && seconds > 0 {
+        GnomeIdleAction::SleepsAfter(Duration::from_secs(seconds))
+    } else {
+        GnomeIdleAction::StaysAwake
+    }
+}
+
+/// The idle suspend from each power source's `gsettings` action and timeout.
 fn idle_sleep_from_settings(sources: [(Option<String>, Option<String>); 2]) -> IdleSleep {
     let mut shortest: Option<Duration> = None;
     for (action, timeout) in sources {
-        let (Some(action), Some(timeout)) = (action, timeout) else {
-            return IdleSleep::Unknown;
-        };
-        let Some(seconds) = timeout
-            .rsplit(' ')
-            .next()
-            .and_then(|seconds| seconds.parse::<u64>().ok())
-        else {
-            return IdleSleep::Unknown;
-        };
-        let sleeps = matches!(action.trim_matches('\''), "suspend" | "hibernate");
-        if sleeps && seconds > 0 {
-            let after = Duration::from_secs(seconds);
-            shortest = Some(shortest.map_or(after, |shortest| shortest.min(after)));
+        match gnome_idle_action(action.as_deref(), timeout.as_deref()) {
+            GnomeIdleAction::Unreadable => return IdleSleep::Unknown,
+            GnomeIdleAction::StaysAwake => {}
+            GnomeIdleAction::SleepsAfter(after) => {
+                shortest = Some(shortest.map_or(after, |shortest| shortest.min(after)));
+            }
         }
     }
     shortest.map_or(IdleSleep::Never, IdleSleep::After)

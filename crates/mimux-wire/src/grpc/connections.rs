@@ -72,27 +72,31 @@ impl TryFrom<pb::LanAccess> for LanStatus {
 
 impl From<ConnectionAuthentication> for pb::GetConnectionAuthenticationResponse {
     fn from(authentication: ConnectionAuthentication) -> Self {
-        let (authenticated, device_id, machine_name, workspace_peers) = match authentication.access
-        {
-            ConnectionAuthenticationAccess::Unauthenticated => (false, None, None, Vec::new()),
-            ConnectionAuthenticationAccess::Authenticated {
-                device,
-                machine,
-                workspace_peers,
-            } => (
-                true,
-                device.map(|device| device.as_str().to_owned()),
-                machine.map(|machine| machine.to_string()),
-                workspace_peers
-                    .into_iter()
-                    .map(|peer| pb::WorkspaceGateway {
-                        machine_name: peer.machine.to_string(),
-                        origin: peer.origin.map(|origin| origin.as_str().to_owned()),
-                        wake: pb::RemoteHostWake::from(peer.wake).into(),
-                    })
-                    .collect(),
-            ),
-        };
+        let (authenticated, device_id, machine_name, workspace_peers, sleep_holds) =
+            match authentication.access {
+                ConnectionAuthenticationAccess::Unauthenticated => {
+                    (false, None, None, Vec::new(), None)
+                }
+                ConnectionAuthenticationAccess::Authenticated {
+                    device,
+                    machine,
+                    workspace_peers,
+                    sleep_holds,
+                } => (
+                    true,
+                    device.map(|device| device.as_str().to_owned()),
+                    machine.map(|machine| machine.to_string()),
+                    workspace_peers
+                        .into_iter()
+                        .map(|peer| pb::WorkspaceGateway {
+                            machine_name: peer.machine.to_string(),
+                            origin: peer.origin.map(|origin| origin.as_str().to_owned()),
+                            wake: pb::RemoteHostWake::from(peer.wake).into(),
+                        })
+                        .collect(),
+                    crate::sleep_hold::encode_sleep_holds(sleep_holds),
+                ),
+            };
         Self {
             authenticated,
             device_id,
@@ -104,6 +108,7 @@ impl From<ConnectionAuthentication> for pb::GetConnectionAuthenticationResponse 
                 commit: build.commit().as_str().to_owned(),
                 committed_at_unix_seconds: build.committed_at().as_second(),
             }),
+            sleep_holds,
         }
     }
 }
@@ -130,6 +135,8 @@ impl TryFrom<pb::GetConnectionAuthenticationResponse> for ConnectionAuthenticati
                     .into_iter()
                     .map(decode_workspace_gateway)
                     .collect::<Result<_, _>>()?,
+                sleep_holds: crate::sleep_hold::decode_sleep_holds(response.sleep_holds)
+                    .map_err(|_| DecodeModelError::InvalidField("authentication.sleep_holds"))?,
             }
         } else if response.device_id.is_some() {
             return Err(DecodeModelError::InvalidField("authentication.device_id"));
@@ -141,6 +148,8 @@ impl TryFrom<pb::GetConnectionAuthenticationResponse> for ConnectionAuthenticati
             return Err(DecodeModelError::InvalidField(
                 "authentication.workspace_peers",
             ));
+        } else if response.sleep_holds.is_some() {
+            return Err(DecodeModelError::InvalidField("authentication.sleep_holds"));
         } else {
             ConnectionAuthenticationAccess::Unauthenticated
         };
@@ -355,6 +364,7 @@ mod tests {
                         ),
                     },
                 ],
+                sleep_holds: mimux_models::sleep_hold::SleepHolds::default(),
             },
             wire_contract: Some("contract".to_owned()),
             upload_size_bytes_max: Some(1024),
@@ -378,6 +388,7 @@ mod tests {
                     device: None,
                     machine: None,
                     workspace_peers: Vec::new(),
+                    sleep_holds: mimux_models::sleep_hold::SleepHolds::default(),
                 },
                 wire_contract: None,
                 upload_size_bytes_max: None,
@@ -431,6 +442,38 @@ mod tests {
             Err(DecodeModelError::InvalidField(
                 "authentication.machine_name"
             ))
+        );
+    }
+
+    #[test]
+    fn authentication_tells_the_serving_machines_sleep_holds_only_to_an_authenticated_caller() {
+        let holds = mimux_models::sleep_hold::SleepHolds {
+            agents_working: None,
+            terminal_in_use_until: Some(jiff::Timestamp::from_second(1_795_000_020).unwrap()),
+        };
+        let authenticated = ConnectionAuthentication {
+            access: ConnectionAuthenticationAccess::Authenticated {
+                device: None,
+                machine: None,
+                workspace_peers: Vec::new(),
+                sleep_holds: holds,
+            },
+            wire_contract: None,
+            upload_size_bytes_max: None,
+            server_build: None,
+        };
+        let response = pb::GetConnectionAuthenticationResponse::from(authenticated.clone());
+        assert_eq!(
+            ConnectionAuthentication::try_from(response.clone()).unwrap(),
+            authenticated
+        );
+        let unauthenticated_with_holds = pb::GetConnectionAuthenticationResponse {
+            authenticated: false,
+            ..response
+        };
+        assert_eq!(
+            ConnectionAuthentication::try_from(unauthenticated_with_holds),
+            Err(DecodeModelError::InvalidField("authentication.sleep_holds"))
         );
     }
 

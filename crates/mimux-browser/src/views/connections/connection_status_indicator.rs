@@ -9,8 +9,8 @@ use mimux_models::connections::ConnectionOrigin;
 use super::{
     authentication_gate::{ConnectionSession, reload_onto_client_of},
     connection_status::{
-        AuthenticationState, ConnectionFacts, ConnectionStatus, ConnectionStatusTone, OtherBoxes,
-        RetryOutcome, reported_unavailable_hosts,
+        AuthenticationState, ConnectionFacts, ConnectionStatus, ConnectionStatusTone, KeptAwakeBox,
+        OtherBoxes, RetryOutcome, kept_awake_boxes, reported_unavailable_hosts,
     },
     connection_status_mark::{
         AppUpdate, ConnectionStatusActions, ConnectionStatusDetails, ConnectionStatusMark,
@@ -54,6 +54,7 @@ pub(crate) fn provide_connection_status() -> impl IntoView {
     let retry = retry_outcome(session, reachability);
     close_after_reconnecting(retry, open);
     let app_update = RwSignal::new(AppUpdate::Idle);
+    let kept_awake = kept_awake(session);
     let actions = status_actions(
         session,
         reachability,
@@ -83,9 +84,23 @@ pub(crate) fn provide_connection_status() -> impl IntoView {
             retry
             error=session.error
             app_update
+            kept_awake
             actions
         />
     }
+}
+
+fn kept_awake(session: ConnectionSession) -> Memo<Vec<KeptAwakeBox>> {
+    let gateway = expect_context::<Gateway>();
+    let available = use_context::<
+        crate::views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext,
+    >();
+    Memo::new(move |_| {
+        let remote_hosts = available.map_or_default(
+            crate::views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext::remote_hosts,
+        );
+        kept_awake_boxes(&gateway.name(), session.sleep_holds.get(), &remote_hosts)
+    })
 }
 
 fn classified_status(

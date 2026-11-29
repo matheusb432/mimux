@@ -95,6 +95,9 @@ message GetConnectionAuthenticationResponse {
   // The commit the server was built from; absent from builds that recorded none, such as
   // development builds, and from servers that predate it.
   optional BuildIdentity server_build = 7;
+  // What holds the serving machine's sleep off; absent while nothing does, for an unauthenticated
+  // caller, and from servers that predate it.
+  HostSleepHolds sleep_holds = 8;
 }
 
 // The commit a build came from, which orders builds from one history.

@@ -226,8 +226,15 @@ pub(crate) struct BridgeOutput {
     /// The recent files the handshake sent, which later updates describe changes from.
     pub(crate) recent_files_sent: RecentFiles,
     pub(crate) output_cadence: Option<TerminalOutputCadence>,
+    /// Records the peer's input as this machine's terminal in use; absent for a session another
+    /// host runs.
+    pub(crate) terminal_use: Option<crate::sleep_hold::TerminalUse>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the bridge starts its workers, follows its peer, and stops its workers in order"
+)]
 pub(crate) async fn bridge(
     socket: StreamSocket,
     mut session: Box<dyn TerminalSession>,
@@ -240,6 +247,7 @@ pub(crate) async fn bridge(
         recent_files,
         mut recent_files_sent,
         output_cadence,
+        terminal_use,
     } = output;
     let working_directory = recent_files.as_ref().map(|_| session.working_directory());
     let visibility_control = session.visibility_control();
@@ -298,6 +306,7 @@ pub(crate) async fn bridge(
                     shown: shown.as_ref(),
                     input: &input,
                     input_last_at: &input_last_at,
+                    terminal_use: terminal_use.as_ref(),
                     control: &control_sender,
                     access_cancellation: &access_cancellation,
                 };
@@ -352,6 +361,7 @@ struct PeerState<'bridge> {
     input: &'bridge TerminalInput,
     /// When the peer last sent input, which the output task's cadence reads.
     input_last_at: &'bridge watch::Sender<Option<tokio::time::Instant>>,
+    terminal_use: Option<&'bridge crate::sleep_hold::TerminalUse>,
     control: &'bridge Sender<TerminalServerFrame>,
     access_cancellation: &'bridge crate::connections::ConnectionCancellation,
 }
@@ -367,6 +377,9 @@ impl PeerState<'_> {
             Ok(TerminalClientFrame::Input(data)) => {
                 self.input_last_at
                     .send_replace(Some(tokio::time::Instant::now()));
+                if let Some(terminal_use) = self.terminal_use {
+                    terminal_use.record_input();
+                }
                 // A full input queue stops peer reads, so QUIC flow control reaches the client.
                 tokio::select! {
                     sent = self.input.send(Vec::from(data.into_bytes())) => {

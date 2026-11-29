@@ -10,7 +10,7 @@ use leptos_i18n::Locale as _;
 use leptos_use_locales::use_locales;
 use mimux_models::{
     RemoteHostShutdownKind, RemoteHostSleepReason, RemoteHostTime, RemoteHostUnavailable,
-    RemoteHostUnavailableCause,
+    RemoteHostUnavailableCause, sleep_hold::SleepHolds,
 };
 use mimux_wire::{
     pb::{ErrorDetail, ErrorReason},
@@ -972,6 +972,47 @@ pub fn host_announced_state(
     }
 }
 
+/// Says in `locale` what keeps `host` awake, a sentence per hold, such as "tower stays awake
+/// while a terminal there is in use, until about 15:02", with its times as `device_time` shows
+/// them; none while nothing holds it.
+#[must_use]
+pub fn host_kept_awake_states(
+    locale: Locale,
+    host: &str,
+    holds: SleepHolds,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
+) -> Vec<String> {
+    let agents = holds.agents_working.map(|working| {
+        td_string!(
+            locale,
+            host_states.kept_awake_agents,
+            host = host,
+            count = working.count().get()
+        )
+    });
+    let terminal = holds.terminal_in_use_until.map(|until| {
+        match device_time(RemoteHostTime::from_unix_millis(until.as_millisecond())) {
+            DeviceTime { date: None, time } => td_string!(
+                locale,
+                host_states.kept_awake_terminal_until,
+                host = host,
+                time = time.as_str()
+            ),
+            DeviceTime {
+                date: Some(date),
+                time,
+            } => td_string!(
+                locale,
+                host_states.kept_awake_terminal_until_date,
+                host = host,
+                date = date.as_str(),
+                time = time.as_str()
+            ),
+        }
+    });
+    agents.into_iter().chain(terminal).collect()
+}
+
 fn went_to_sleep_state(
     locale: Locale,
     host: &str,
@@ -1561,7 +1602,7 @@ pub fn terminal_setup_error_message(locale: Locale, error: &ErrorDetail) -> Stri
 #[cfg(test)]
 mod tests {
     use leptos_i18n::Locale as _;
-    use mimux_models::RemoteHostUnavailableCause;
+    use mimux_models::{RemoteHostUnavailableCause, sleep_hold::SleepHolds};
     use mimux_wire::{
         pb::{ErrorDetail, ErrorReason},
         terminal::TerminalRejection,
@@ -1575,8 +1616,8 @@ mod tests {
         delete_profile_error_message, delete_profile_project_error_message,
         delete_project_error_message, get_command_palette_menu_graph_error_message,
         host_announced_state, host_away_drawer_row_label, host_away_shelf_mark_label,
-        host_away_since, host_away_title, host_last_answered_brief, host_sleep_duration,
-        host_unavailable_brief, host_unavailable_state, host_woke_message,
+        host_away_since, host_away_title, host_kept_awake_states, host_last_answered_brief,
+        host_sleep_duration, host_unavailable_brief, host_unavailable_state, host_woke_message,
         list_files_error_message, list_profiles_error_message, list_projects_error_message,
         move_profile_project_error_message, pause_project_error_message,
         profile_picker_project_count, read_file_error_message, rename_profile_error_message,
@@ -2130,6 +2171,53 @@ mod tests {
             host_sleep_duration(Locale::en, std::time::Duration::from_secs(20)),
             "1 min",
             "a short sleep counts as a minute"
+        );
+    }
+
+    #[test]
+    fn what_keeps_a_host_awake_is_a_sentence_per_hold_in_both_locales() {
+        let holds = SleepHolds {
+            agents_working: std::num::NonZeroUsize::new(2)
+                .map(mimux_models::agents::AgentsWorking::new),
+            terminal_in_use_until: "2026-11-29T15:02:00Z".parse().ok(),
+        };
+        let today = |_| DeviceTime {
+            date: None,
+            time: "15:02".to_owned(),
+        };
+        assert_eq!(
+            host_kept_awake_states(Locale::en, "tower", holds, today),
+            [
+                "tower stays awake while 2 agents work",
+                "tower stays awake while a terminal there is in use, until about 15:02"
+            ]
+        );
+        let one_agent = SleepHolds {
+            agents_working: std::num::NonZeroUsize::new(1)
+                .map(mimux_models::agents::AgentsWorking::new),
+            terminal_in_use_until: None,
+        };
+        assert_eq!(
+            host_kept_awake_states(Locale::pt_BR, "tower", one_agent, today),
+            ["tower fica acordado enquanto 1 agente trabalha"]
+        );
+        let tomorrow = |_| DeviceTime {
+            date: Some("Nov 30".to_owned()),
+            time: "00:20".to_owned(),
+        };
+        let terminal = SleepHolds {
+            agents_working: None,
+            ..holds
+        };
+        assert_eq!(
+            host_kept_awake_states(Locale::pt_BR, "tower", terminal, tomorrow),
+            [
+                "tower fica acordado enquanto um terminal nele está em uso, até cerca de Nov 30 às 00:20"
+            ]
+        );
+        assert_eq!(
+            host_kept_awake_states(Locale::en, "tower", SleepHolds::default(), today),
+            Vec::<String>::new()
         );
     }
 

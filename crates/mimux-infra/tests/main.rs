@@ -3,6 +3,8 @@
 mod agent_threads;
 mod agent_transcripts;
 mod database;
+#[cfg(target_os = "linux")]
+mod desktop_idle_suspend;
 mod directory_listing;
 #[cfg(target_os = "linux")]
 mod logind_power_events;

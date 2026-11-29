@@ -26,6 +26,7 @@ pub mod resource_monitors;
 pub mod rgb_color;
 pub mod server_log;
 pub mod set_field;
+pub mod sleep_hold;
 pub mod system_settings;
 pub mod task_session;
 pub mod task_tracker;

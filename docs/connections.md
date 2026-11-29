@@ -101,6 +101,8 @@ A round status mark sits at the end of the app bar on every screen but Connectio
 
 The installed app runs the version it last received in full from the computer that served it, which it starts when that computer takes more than a second to send the app; when it has none, it waits for that computer. Update that computer, then open the app while it answers so the new version is cached for when it is off.
 
+A computer stays awake while one of its terminals is in use from the app or another computer: input typed into it holds off the computer's idle suspend, GNOME's or hypridle's, until that desktop's own idle-suspend delay has passed since the last input, and leaves its screen blanking and locking alone. On GNOME the computer then suspends as soon as that delay has also passed since the last use of its own keyboard and mouse. A computer whose desktop does not idle-suspend it holds nothing. The status mark's details list each computer a hold keeps awake and why, such as "tower stays awake while a terminal there is in use, until about 15:02" or "gus stays awake while 2 agents work", and `mimux status` says what keeps its own computer awake.
+
 ## Sessions on other hosts
 
 A profile's tabs can attach to sessions running on other machines you reach over SSH, such as another computer in your tailnet. Name this machine and list the other machines' SSH host aliases in Mimux's `config.toml`, then restart the server:

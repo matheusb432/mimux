@@ -11,6 +11,8 @@ mod child_process_log;
 pub mod claude_usage;
 pub mod connections;
 pub mod db;
+#[cfg(target_os = "linux")]
+pub mod desktop_idle_suspend;
 pub mod fs;
 pub mod herdr_core;
 pub mod hermetic;

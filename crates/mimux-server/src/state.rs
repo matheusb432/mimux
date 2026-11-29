@@ -189,6 +189,9 @@ pub struct AppState {
     pub(crate) traffic: crate::traffic::TrafficAccounting,
     /// The workspace store's change sequence, which streams to peers follow.
     pub(crate) workspace: crate::workspace_replication::WorkspaceReplication,
+    /// What holds this machine's sleep off, and the terminal input that holds its idle suspend
+    /// off.
+    pub(crate) sleep_holds: crate::sleep_hold::SleepHoldState,
 }
 
 impl AppState {
@@ -266,6 +269,7 @@ impl AppState {
             agent_transcripts: None,
             traffic: crate::traffic::TrafficAccounting::default(),
             workspace: crate::workspace_replication::WorkspaceReplication::default(),
+            sleep_holds: crate::sleep_hold::SleepHoldState::default(),
         }
     }
 

@@ -220,6 +220,7 @@ async fn a_page_from_another_origin_keeps_a_bearer_credential_only_its_pages_sen
                 device: Some(_),
                 machine: Some(machine),
                 workspace_peers,
+                ..
             } if machine.as_ref() == support::HOST_NAME && workspace_peers.is_empty()
         ),
         "{authentication:?}"

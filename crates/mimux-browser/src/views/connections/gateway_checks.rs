@@ -51,6 +51,7 @@ pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
                     device,
                     machine,
                     workspace_peers,
+                    ..
                 } => BoxAnswer {
                     paired: true,
                     device,

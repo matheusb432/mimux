@@ -27,7 +27,7 @@ use mimux_models::{
     RemoteHostListing, RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown,
     RemoteHostSessions, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostTailnetPing,
     RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause, RemoteHostWake,
-    RemoteHostWakeTargets, SessionName,
+    RemoteHostWakeTargets, SessionName, sleep_hold::SleepHolds,
 };
 use tokio::sync::{Mutex, MutexGuard, Notify, watch};
 use tokio_util::sync::CancellationToken;
@@ -357,6 +357,20 @@ impl RemoteHosts {
                 self.observe_sign_of_life(host, RemoteHostSignOfLife::PowerAnnouncedAwake);
             }
         }
+    }
+
+    /// Records what `host` says holds its sleep off, which clients show beside its sessions.
+    pub(crate) fn record_sleep_holds(&self, host: &RemoteHost, holds: SleepHolds) {
+        self.listings.send_if_modified(|listings| {
+            listings
+                .iter_mut()
+                .find(|state| &state.host == host)
+                .is_some_and(|state| {
+                    let recorded = state.connection.sleep_holds();
+                    state.connection = state.connection.with_sleep_holds(holds);
+                    recorded != holds
+                })
+        });
     }
 
     /// Takes this box's own resume as a sign of life of every host, since what it held about each

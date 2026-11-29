@@ -4,14 +4,16 @@
 use leptos::prelude::*;
 use leptos_i18n::{Locale as _, t_string, td_string};
 use mimux_i18n::{
-    DeviceTime, Locale, host_announced_state, host_last_answered_brief, host_unavailable_brief,
-    host_unavailable_state, use_i18n,
+    DeviceTime, Locale, host_announced_state, host_kept_awake_states, host_last_answered_brief,
+    host_unavailable_brief, host_unavailable_state, use_i18n,
 };
 use mimux_models::{RemoteHostUnavailableCause, connections::build_identity::BuildIdentity};
 use num_traits::ToPrimitive as _;
 
 use super::{
-    connection_status::{AnnouncedDown, ConnectionStatus, ConnectionStatusTone, RetryOutcome},
+    connection_status::{
+        AnnouncedDown, ConnectionStatus, ConnectionStatusTone, KeptAwakeBox, RetryOutcome,
+    },
     version_notice::{VersionMismatch, VersionRemedy},
 };
 use crate::shared::{
@@ -89,6 +91,9 @@ pub(crate) fn ConnectionStatusDetails(
     #[prop(into)]
     error: Signal<Option<String>>,
     #[prop(into)] app_update: Signal<AppUpdate>,
+    /// The boxes that holds keep awake.
+    #[prop(into)]
+    kept_awake: Signal<Vec<KeptAwakeBox>>,
     actions: ConnectionStatusActions,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -140,12 +145,40 @@ pub(crate) fn ConnectionStatusDetails(
                     }}
                     <AppUpdateFailure status app_update />
                     <RetryOutcomeLine retry error />
+                    <KeptAwakeBoxes boxes=kept_awake />
                     <div class="connection-status-actions">
                         <StatusActions status retry app_update actions />
                     </div>
                 </div>
             </DialogModal>
         </DialogRoot>
+    }
+}
+
+/// Says what keeps each of `boxes` awake, apart from the status itself.
+#[component]
+fn KeptAwakeBoxes(boxes: Signal<Vec<KeptAwakeBox>>) -> impl IntoView {
+    let i18n = use_i18n();
+    move || {
+        let locale = i18n.get_locale();
+        let states: Vec<String> = boxes.with(|boxes| {
+            boxes
+                .iter()
+                .flat_map(|kept| {
+                    host_kept_awake_states(locale, &kept.name, kept.holds, device_time(locale))
+                })
+                .collect()
+        });
+        (!states.is_empty()).then(|| {
+            view! {
+                <section class="connection-status-kept-awake">
+                    <strong>{t_string!(i18n, connections.status_kept_awake)}</strong>
+                    <ul>
+                        {states.into_iter().map(|state| view! { <li>{state}</li> }).collect_view()}
+                    </ul>
+                </section>
+            }
+        })
     }
 }
 
