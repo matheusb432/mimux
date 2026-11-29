@@ -3,6 +3,7 @@ pub(crate) mod agent_transcripts;
 pub(crate) mod agents;
 mod apps;
 pub(crate) mod claude_usage;
+pub mod client_events;
 mod client_start;
 mod connections;
 mod desk_presence;

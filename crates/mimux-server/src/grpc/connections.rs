@@ -5,7 +5,9 @@ use mimux_application::{
         ConnectionError,
         exchange_pairing::{self, ExchangePairing},
         issue_pairing::{self, IssuePairing},
+        list_client_events::{self, ListClientEvents},
         list_devices,
+        record_client_events::{self, RecordClientEvents},
     },
     files::get_upload_file_constraints::{self, GetUploadFileConstraints},
 };
@@ -16,10 +18,12 @@ use mimux_infra::connections::{
 use mimux_models::connections::{
     ConnectionAuthentication, ConnectionAuthenticationAccess, ConnectionLabel, ConnectionOrigin,
     PairedDeviceId, PairingCredential, PairingGrant, TailscaleUnavailableReason, WorkspaceGateway,
+    client_event::{ClientEventKind, ClientEventPageSize, ClientEventReport, ClientEventTime},
     client_start::ClientStart,
 };
-use mimux_wire::pb::{
-    self, ErrorDetail, ErrorReason, connection_service_server::ConnectionService,
+use mimux_wire::{
+    client_events::{decode_client_events_page_token, encode_client_events_page_token},
+    pb::{self, ErrorDetail, ErrorReason, connection_service_server::ConnectionService},
 };
 use prost::Message as _;
 use tonic::{Code, Request, Response, Status};
@@ -370,11 +374,7 @@ impl ConnectionService for ConnectionApi {
         &self,
         request: Request<pb::ReportClientStartRequest>,
     ) -> Result<Response<pb::ReportClientStartResponse>, Status> {
-        let device = request
-            .extensions()
-            .get::<ConnectionAccess>()
-            .and_then(|access| access.device.as_ref())
-            .map(|device| device.id.clone());
+        let device = request_device(&request);
         let start = ClientStart::try_from(request.into_inner())
             .map_err(|error| super::invalid_argument(error.field()))?;
         tracing::info!(
@@ -386,6 +386,112 @@ impl ConnectionService for ConnectionApi {
         );
         Ok(Response::new(pb::ReportClientStartResponse {}))
     }
+
+    async fn report_client_events(
+        &self,
+        request: Request<pb::ReportClientEventsRequest>,
+    ) -> Result<Response<pb::ReportClientEventsResponse>, Status> {
+        let device = request_device(&request);
+        let report = ClientEventReport::try_from(request.into_inner()).map_err(|error| {
+            tracing::debug!(field = error.field(), "client event report refused");
+            super::invalid_argument("events")
+        })?;
+        for event in report.events() {
+            if let ClientEventKind::Panic { message } = &event.kind {
+                tracing::warn!(
+                    device = device.as_ref().map(PairedDeviceId::as_str),
+                    occurred_at = %event.occurred_at,
+                    message = message.as_str(),
+                    "client page panicked"
+                );
+            }
+        }
+        let received_at = ClientEventTime::from_unix_millis(now_millis()?);
+        let recorded = record_client_events::execute(
+            RecordClientEvents {
+                device: device.clone(),
+                report,
+                received_at,
+            },
+            &self.security.database,
+        )
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "recording client events failed");
+            unexpected("The client events could not be recorded.")
+        })?;
+        tracing::debug!(
+            device = device.as_ref().map(PairedDeviceId::as_str),
+            recorded,
+            "client events recorded"
+        );
+        Ok(Response::new(pb::ReportClientEventsResponse {}))
+    }
+
+    async fn list_client_events(
+        &self,
+        request: Request<pb::ListClientEventsRequest>,
+    ) -> Result<Response<pb::ListClientEventsResponse>, Status> {
+        let request = request.into_inner();
+        let page_size = match request.page_size {
+            0 => ClientEventPageSize::DEFAULT,
+            size => ClientEventPageSize::try_new(size)
+                .map_err(|_| super::invalid_argument("page_size"))?,
+        };
+        let after = request
+            .page_token
+            .as_deref()
+            .map(decode_client_events_page_token)
+            .transpose()
+            .map_err(|error| super::invalid_argument(error.field()))?;
+        let device = request
+            .device_id
+            .map(PairedDeviceId::parse)
+            .transpose()
+            .map_err(|_| super::invalid_argument("device_id"))?;
+        let page = list_client_events::execute(
+            ListClientEvents {
+                device,
+                since: request.since_unix_ms.map(ClientEventTime::from_unix_millis),
+                page_size,
+                after,
+            },
+            &self.security.database,
+        )
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "listing client events failed");
+            unexpected("The client events could not be read.")
+        })?;
+        Ok(Response::new(pb::ListClientEventsResponse {
+            events: page
+                .events
+                .iter()
+                .map(pb::StoredClientEvent::from)
+                .collect(),
+            next_page_token: page
+                .next
+                .map_or_default(|cursor| encode_client_events_page_token(&cursor)),
+            unreadable: page.unreadable,
+        }))
+    }
+}
+
+/// The paired device whose credential `request` carried.
+fn request_device<T>(request: &Request<T>) -> Option<PairedDeviceId> {
+    request
+        .extensions()
+        .get::<ConnectionAccess>()
+        .and_then(|access| access.device.as_ref())
+        .map(|device| device.id.clone())
+}
+
+fn now_millis() -> Result<i64, Status> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|value| i64::try_from(value.as_millis()).ok())
+        .ok_or_else(|| connection_status(&ConnectionError::Clock))
 }
 
 fn now_seconds() -> Result<i64, Status> {

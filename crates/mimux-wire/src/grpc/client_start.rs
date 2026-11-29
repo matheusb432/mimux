@@ -69,6 +69,30 @@ impl TryFrom<pb::ReportClientStartRequest> for ClientStart {
     }
 }
 
+/// A page start as a client event carries it, with the fields of its own report.
+impl From<ClientStart> for pb::ClientPageStarted {
+    fn from(start: ClientStart) -> Self {
+        let request = pb::ReportClientStartRequest::from(start);
+        Self {
+            navigation: request.navigation,
+            previous_page_end: request.previous_page_end,
+            restart_reason: request.restart_reason,
+        }
+    }
+}
+
+impl TryFrom<pb::ClientPageStarted> for ClientStart {
+    type Error = DecodeModelError;
+
+    fn try_from(started: pb::ClientPageStarted) -> Result<Self, Self::Error> {
+        Self::try_from(pb::ReportClientStartRequest {
+            navigation: started.navigation,
+            previous_page_end: started.previous_page_end,
+            restart_reason: started.restart_reason,
+        })
+    }
+}
+
 fn decode_restart_reason(reason: i32) -> Result<PageRestartReason, DecodeModelError> {
     match pb::ClientPageRestartReason::try_from(reason)
         .map_err(|_| DecodeModelError::UnknownEnum("restart_reason"))?

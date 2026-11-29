@@ -4,6 +4,7 @@ pub mod agents;
 pub mod apps;
 pub mod ask;
 pub mod claude_usage;
+pub mod client_event_fields;
 pub mod desktop_entry;
 pub mod feed_fingerprint;
 pub mod file_preview;
@@ -47,6 +48,8 @@ pub const FILE_DESCRIPTOR_SET: &[u8] = tonic::include_file_descriptor_set!("mimu
 #[cfg(feature = "grpc")]
 pub const WIRE_CONTRACT: &str = include!(concat!(env!("OUT_DIR"), "/wire_contract.rs"));
 
+#[cfg(feature = "grpc")]
+pub use grpc::client_events;
 #[cfg(feature = "grpc")]
 pub use grpc::{
     DecodeModelError, DecodeSyntaxHighlightError, DecodeWorkspaceRecordError, PROFILE_NAME_PATH,

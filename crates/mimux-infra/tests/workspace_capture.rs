@@ -366,11 +366,12 @@ async fn only_shared_settings_and_device_writes_stamp_their_records() {
 
 /// The tables that hold no replicated record: each machine's own state, the replication
 /// bookkeeping, and fixed lookups.
-const UNREPLICATED_TABLES: [&str; 34] = [
+const UNREPLICATED_TABLES: [&str; 35] = [
     "agent_store",
     "agent_sync_peer",
     "agent_thread",
     "agent_thread_review",
+    "client_event",
     "git_diff_file_reviews",
     "git_diff_text_file_reviews",
     "git_diff_texts",

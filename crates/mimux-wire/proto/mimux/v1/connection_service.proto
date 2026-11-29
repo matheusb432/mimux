@@ -21,6 +21,8 @@ service ConnectionService {
   rpc ListPairedDevices(ListPairedDevicesRequest) returns (ListPairedDevicesResponse);
   rpc RevokePairedDevice(RevokePairedDeviceRequest) returns (RevokePairedDeviceResponse);
   rpc ReportClientStart(ReportClientStartRequest) returns (ReportClientStartResponse);
+  rpc ReportClientEvents(ReportClientEventsRequest) returns (ReportClientEventsResponse);
+  rpc ListClientEvents(ListClientEventsRequest) returns (ListClientEventsResponse);
 }
 
 // How a paired browser page started, which the server logs so a page the system ended can be told
@@ -60,6 +62,177 @@ enum ClientPageRestartReason {
   // whichever box answers in place.
   reserved 4, 5, 6;
   reserved "CLIENT_PAGE_RESTART_REASON_COMPUTER_SWITCHED", "CLIENT_PAGE_RESTART_REASON_COMPUTER_FELL_BACK", "CLIENT_PAGE_RESTART_REASON_COMPUTER_FORGOTTEN";
+}
+
+// What happened in a paired browser page since its last report, which the server keeps for a
+// bounded time so connection trouble can be read afterwards. A report repeated after a lost answer
+// records each event once. INVALID_ARGUMENT for no events, more than 128, or an event that does
+// not decode, which a client drops rather than sending again.
+message ReportClientEventsRequest {
+  repeated ClientEvent events = 1;
+}
+
+message ReportClientEventsResponse {}
+
+message ClientEvent {
+  // The browser's random identifier for the event.
+  uint64 key = 1;
+  // By the device's clock.
+  int64 occurred_at_unix_ms = 2;
+  bool page_visible = 3;
+  // The box the event concerns, by its `[remote] name`, when the page knew it.
+  optional string gateway = 4;
+  oneof kind {
+    ClientPageStarted page_started = 10;
+    ClientPageHidden page_hidden = 11;
+    ClientPageShown page_shown = 12;
+    ClientSessionOpened session_opened = 13;
+    ClientSessionOpenFailed session_open_failed = 14;
+    ClientSessionClosed session_closed = 15;
+    ClientSessionUnresponsive session_unresponsive = 16;
+    ClientGatewayMoved gateway_moved = 17;
+    ClientBoxGoingDown box_going_down = 18;
+    ClientServiceWorkerFallback service_worker_fallback = 19;
+    ClientPanic panic = 20;
+    ClientLogged logged = 21;
+  }
+}
+
+message ClientPageStarted {
+  ClientPageNavigation navigation = 1;
+  ClientPreviousPageEnd previous_page_end = 2;
+  optional ClientPageRestartReason restart_reason = 3;
+}
+
+message ClientPageHidden {}
+
+message ClientPageShown {
+  uint64 hidden_for_ms = 1;
+}
+
+message ClientSessionOpened {
+  uint64 bootstrap_ms = 1;
+  uint64 handshake_ms = 2;
+}
+
+message ClientSessionOpenFailed {
+  ClientSessionOpenStage stage = 1;
+  // Whether the open ran out of its time rather than failing.
+  bool timed_out = 2;
+  uint64 after_ms = 3;
+  // At most 256 bytes, as are the other texts of an event.
+  string message = 4;
+}
+
+enum ClientSessionOpenStage {
+  CLIENT_SESSION_OPEN_STAGE_UNSPECIFIED = 0;
+  // The HTTPS request that asks the box for a session.
+  CLIENT_SESSION_OPEN_STAGE_BOOTSTRAP = 1;
+  // The WebTransport connection the box offered becoming ready.
+  CLIENT_SESSION_OPEN_STAGE_HANDSHAKE = 2;
+}
+
+message ClientSessionClosed {
+  uint64 lifetime_ms = 1;
+  oneof close {
+    // Either side closed the session.
+    ClientSessionCleanClose clean = 2;
+    // The connection was lost without a close, in the browser's words.
+    string lost = 3;
+  }
+}
+
+message ClientSessionCleanClose {
+  uint32 code = 1;
+  string reason = 2;
+}
+
+message ClientSessionUnresponsive {
+  uint64 lifetime_ms = 1;
+}
+
+// The app moved to the event's gateway.
+message ClientGatewayMoved {
+  optional string from = 1;
+  ClientGatewayMoveCause cause = 2;
+}
+
+enum ClientGatewayMoveCause {
+  CLIENT_GATEWAY_MOVE_CAUSE_UNSPECIFIED = 0;
+  // The box it called stopped answering or said it goes down.
+  CLIENT_GATEWAY_MOVE_CAUSE_UNREACHABLE = 1;
+  // The user chose another box, or another one answered first as the app started.
+  CLIENT_GATEWAY_MOVE_CAUSE_CHOSEN = 2;
+}
+
+// The event's gateway said it goes down.
+message ClientBoxGoingDown {
+  oneof down {
+    RemoteHostSleepReason sleep = 1;
+    RemoteHostShutdownKind shutdown = 2;
+  }
+}
+
+message ClientServiceWorkerFallback {
+  ClientServiceWorkerFallbackCause cause = 1;
+}
+
+enum ClientServiceWorkerFallbackCause {
+  CLIENT_SERVICE_WORKER_FALLBACK_CAUSE_UNSPECIFIED = 0;
+  CLIENT_SERVICE_WORKER_FALLBACK_CAUSE_TIMED_OUT = 1;
+  CLIENT_SERVICE_WORKER_FALLBACK_CAUSE_UNREACHABLE = 2;
+  CLIENT_SERVICE_WORKER_FALLBACK_CAUSE_REFUSED = 3;
+}
+
+message ClientPanic {
+  string message = 1;
+}
+
+message ClientLogged {
+  ClientLoggedSeverity severity = 1;
+  string message = 2;
+  // How many more times the same message was logged, each within a minute of the last.
+  uint32 repeats = 3;
+}
+
+enum ClientLoggedSeverity {
+  CLIENT_LOGGED_SEVERITY_UNSPECIFIED = 0;
+  CLIENT_LOGGED_SEVERITY_ERROR = 1;
+  CLIENT_LOGGED_SEVERITY_WARNING = 2;
+}
+
+// Pages the events this server keeps, latest to happen first. INVALID_ARGUMENT for a page token
+// this server did not issue or a malformed device ID.
+message ListClientEventsRequest {
+  // At most 500; zero asks for 100.
+  uint32 page_size = 1;
+  // The `next_page_token` of the page before, absent for the newest. It continues the query of
+  // the request that returned it.
+  optional string page_token = 2;
+  // Only this paired device's events.
+  optional string device_id = 3;
+  // Only events that happened at or after this instant.
+  optional int64 since_unix_ms = 4;
+}
+
+message ListClientEventsResponse {
+  repeated StoredClientEvent events = 1;
+  // Empty after the last page.
+  string next_page_token = 2;
+  // Kept events of this page's stretch that this server could not read, such as kinds a newer
+  // server recorded.
+  uint32 unreadable = 3;
+}
+
+message StoredClientEvent {
+  // The server's identifier for the event.
+  int64 id = 5;
+  // Absent for a report no paired device made, such as one over the local socket.
+  optional string device_id = 1;
+  // The device's label while it stays paired.
+  optional string device_label = 2;
+  int64 received_at_unix_ms = 3;
+  ClientEvent event = 4;
 }
 
 message GetConnectionAuthenticationRequest {}

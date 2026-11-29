@@ -8,6 +8,7 @@ use mimux_models::connections::PairingState;
 
 use crate::support;
 
+mod client_events;
 mod connection_heartbeat;
 mod feed_compression;
 mod listeners;

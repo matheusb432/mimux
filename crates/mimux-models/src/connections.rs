@@ -3,6 +3,7 @@ use std::{fmt, num::NonZeroU16, str::FromStr, time::Duration};
 use thiserror::Error;
 
 pub mod build_identity;
+pub mod client_event;
 pub mod client_start;
 
 /// Names the port of the server instance a client reaches when no flag selects one.

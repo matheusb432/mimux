@@ -16,13 +16,14 @@ const SNAPSHOT_WAIT_MAX: Duration = Duration::from_secs(60);
 const SQLITE_COMPANION_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// Each machine keeps its own pairing and push identity, its LAN access, its own active profile,
-/// and its tabs on other machines. A snapshot names its machine's tabs by no machine, as they were
-/// before the database recorded its machine's name, so they become the importing machine's tabs
-/// once its server names them. Agent threads stay, since each names its owner, but the agent
-/// store's identity and its peers' cursors go: a database that starts without them starts another
-/// incarnation, which its peers pull from the start. The replica store goes first, which leaves
-/// its triggers inert while the rest goes, and its records and peers go with it.
-const MACHINE_STATE_CLEAR_STATEMENTS: [&str; 15] = [
+/// the events its browsers reported, and its tabs on other machines. A snapshot names its machine's
+/// tabs by no machine, as they were before the database recorded its machine's name, so they become
+/// the importing machine's tabs once its server names them. Agent threads stay, since each names
+/// its owner, but the agent store's identity and its peers' cursors go: a database that starts
+/// without them starts another incarnation, which its peers pull from the start. The replica store
+/// goes first, which leaves its triggers inert while the rest goes, and its records and peers go
+/// with it.
+const MACHINE_STATE_CLEAR_STATEMENTS: [&str; 16] = [
     "DELETE FROM replica_store",
     "DELETE FROM replica_record",
     "DELETE FROM replica_peer",
@@ -32,6 +33,7 @@ const MACHINE_STATE_CLEAR_STATEMENTS: [&str; 15] = [
     "DELETE FROM paired_device",
     "DELETE FROM push_subscription",
     "DELETE FROM push_vapid_key",
+    "DELETE FROM client_event",
     "UPDATE profile_state SET active_profile_id = NULL",
     "UPDATE project_terminal_tab SET host = NULL \
      WHERE host = (SELECT name FROM local_machine WHERE local_machine_id = 1)",
@@ -88,7 +90,7 @@ const PROFILE_ID_KEEP_STATEMENTS: [&str; 10] = [
 /// workspace replaces the one its peers hold and the records the snapshot lacks reach them as
 /// tombstones, while a device keeps its version and a revocation still on its way from a peer
 /// stands; the store comes last, since its triggers stamp writes once it exists.
-const MACHINE_STATE_COPY_STATEMENTS: [&str; 11] = [
+const MACHINE_STATE_COPY_STATEMENTS: [&str; 12] = [
     "INSERT INTO main.paired_device (device_id, credential_hash, label, origin, created_at) \
      SELECT device_id, credential_hash, label, origin, created_at FROM live.paired_device",
     "INSERT INTO main.pairing_grant \
@@ -99,6 +101,12 @@ const MACHINE_STATE_COPY_STATEMENTS: [&str; 11] = [
      SELECT endpoint, app_origin, p256dh, auth, created_at FROM live.push_subscription",
     "INSERT INTO main.push_vapid_key (push_vapid_key_id, private_key, public_key) \
      SELECT push_vapid_key_id, private_key, public_key FROM live.push_vapid_key",
+    "INSERT INTO main.client_event \
+     (client_event_id, device_id, event_key, occurred_at_unix_ms, received_at_unix_ms, \
+      page_visible, gateway, kind, detail) \
+     SELECT client_event_id, device_id, event_key, occurred_at_unix_ms, received_at_unix_ms, \
+         page_visible, gateway, kind, detail \
+     FROM live.client_event",
     "UPDATE main.profile_state SET active_profile_id = ( \
          SELECT live_state.active_profile_id FROM live.profile_state AS live_state \
          WHERE live_state.profile_state_id = 1 \

@@ -77,6 +77,10 @@ const GIT_MODULE_CONCURRENT_REQUESTS_MAX: usize = 64;
 /// The tasks module's own admission: pwf's MCP servers and change watchers hold long-lived streams.
 const TASKS_MODULE_CONCURRENT_REQUESTS_MAX: usize = 64;
 const MAX_REQUEST_MESSAGE_SIZE: usize = 64 * 1024;
+const _: () = assert!(
+    mimux_wire::client_events::CLIENT_EVENTS_REPORT_BYTES_MAX < MAX_REQUEST_MESSAGE_SIZE,
+    "a full client event report must fit the request limit"
+);
 const MAX_RESPONSE_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 const MAX_FILE_MESSAGE_SIZE: usize = UploadFileBytes::SIZE_BYTES_MAX + 1024 * 1024;
 
@@ -484,6 +488,9 @@ pub(super) fn invalid_argument(field: &'static str) -> Status {
         "app_id" => "app ID is invalid",
         "link" => "app link is invalid",
         "page_token" => "page token is invalid",
+        "page_size" => "page size is invalid",
+        "events" => "client event report is invalid",
+        "device_id" => "device ID is invalid",
         "thread" | "conversation_id" => "agent thread is invalid",
         "monitor_id" => "resource monitor ID is invalid",
         "label" => "resource monitor label is invalid",

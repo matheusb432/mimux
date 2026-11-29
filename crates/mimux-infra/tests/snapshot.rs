@@ -544,6 +544,50 @@ async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
     );
 }
 
+/// Each machine keeps the events its browsers reported: a snapshot leaves them out, and an import
+/// keeps the target's.
+#[tokio::test]
+async fn handoff_keeps_each_machines_client_events() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = migrated_database(&directory.path().join("source"), &["work"], None).await;
+    insert_client_event(&source, 1).await;
+    let snapshot = directory.path().join("snapshot.db");
+    mimux_infra::snapshot::export_database_snapshot(&source, &snapshot)
+        .await
+        .unwrap();
+    assert_eq!(
+        count_on(&snapshot, "SELECT count(*) FROM client_event").await,
+        0
+    );
+
+    let receiver = migrated_database(&directory.path().join("receiver"), &["work"], None).await;
+    insert_client_event(&receiver, 2).await;
+    let staged = directory.path().join("staged.db");
+    mimux_infra::snapshot::stage_database_snapshot(&snapshot, &staged, &receiver)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        count_on(&staged, "SELECT sum(event_key) FROM client_event").await,
+        2,
+        "the target's event alone stays"
+    );
+}
+
+async fn insert_client_event(database: &Path, key: i64) {
+    let pool = mimux_infra::db::build_runtime_pool(database).await.unwrap();
+    sqlx::query(
+        "INSERT INTO client_event \
+         (event_key, occurred_at_unix_ms, received_at_unix_ms, page_visible, kind, detail) \
+         VALUES (?1, 1, 1, 1, 'page_hidden', '{}')",
+    )
+    .bind(key)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+}
+
 async fn shared_ids(database: &Path) -> Vec<(String, String, String)> {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)

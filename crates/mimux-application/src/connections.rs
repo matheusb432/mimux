@@ -5,7 +5,9 @@ pub mod authenticate;
 pub mod exchange_pairing;
 pub mod get_pairing;
 pub mod issue_pairing;
+pub mod list_client_events;
 pub mod list_devices;
+pub mod record_client_events;
 pub mod revoke_device;
 
 pub const PAIRING_LIFETIME_SECONDS: i64 = 900;
