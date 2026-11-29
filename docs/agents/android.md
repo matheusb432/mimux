@@ -22,12 +22,18 @@ Skia has no prebuilt libraries for 32-bit ARM or x86, so the first build of each
 | `just android run <serial>` | Starts the installed app |
 | `just android check <serial>` | [The device check](verification.md#android-app) |
 | `just android lint` | Clippy on the library built for 32-bit ARM, then Android lint with warnings denied |
-| `just android render` | PNGs of every screen in both languages from the software renderer, under `.artifacts/android-render/` |
+| `just android render` | PNGs from the software renderer, under `.artifacts/android-render/`: every home screen state and screen in both languages, and one state in each theme |
 
-## Screens and languages
+## Screens, components, and themes
 
-The screens live in Slint files beside [the app window](../../crates/mimux-android/ui/app.slint), which owns which screen shows and the Back key, and take their colours from [the palette](../../crates/mimux-android/ui/palette.slint).
+- [The app window](../../crates/mimux-android/ui/app.slint) owns which screen shows and the Back key; each screen has a Slint file beside it.
+- [The design tokens](../../crates/mimux-android/ui/theme.slint) hold the web app's five themes, its type scale, spacing and radii, and the `Theme` global that resolves the theme setting against the phone's light or dark setting. The app draws in Inter, which [the fonts directory](../../crates/mimux-android/fonts) bundles with its provenance.
+- [The components](../../crates/mimux-android/ui/components) are domain-free: app bar and icon button, button, state tag, progress bar, notice, icons, and the tones that colour them. Screen-specific parts, such as the computer card and the settings rows, stay in their screen's file.
+- [The home screen's state](../../crates/mimux-android/src/home.rs), `HomeState`, says which computers the phone has, what each is doing, and whether the phone is on their network; `HomeState::show` turns it into the view the home screen draws. The window's `wake-requested` callback names the computer whose Wake or Try again was pressed.
+- [The theme setting's file](../../crates/mimux-android/src/theme.rs) keeps the setting in the app's data directory; [the process root](../../crates/mimux-android/src/android.rs) loads it at start and saves each choice the window's `theme-chosen` callback hands it.
+
 Mark user-visible text with `@tr` and add its translation to the Brazilian Portuguese `.po` file; the build bundles translations into the library without context, and [the screen tests](../../crates/mimux-android/tests/screens.rs) read the screens in both languages.
+The build uses Slint's `material` style, whose `Palette.color-scheme` follows the phone's light or dark setting; the `Theme` global reads it from there.
 Slint's royalty-free licence asks for its `AboutSlint` credit on an About screen reachable from the app's top level; keep it there.
 
 ## Release key

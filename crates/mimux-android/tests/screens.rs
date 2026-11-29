@@ -1,9 +1,14 @@
+use std::{cell::RefCell, rc::Rc};
+
 use i_slint_backend_testing::ElementHandle;
-use mimux_android::{AppWindow, Language, Screen};
+use mimux_android::{AppWindow, Language, Screen, Theme, ThemeName, ThemeSetting};
 use slint::{
     ComponentHandle as _,
+    language::ColorScheme,
     platform::{Key, WindowEvent, WindowEventDispatchResult},
 };
+
+use crate::support::samples::Sample;
 
 fn open_app_window(language: Language) -> anyhow::Result<AppWindow> {
     i_slint_backend_testing::init_no_event_loop();
@@ -40,22 +45,37 @@ fn text_of(window: &AppWindow, element_id: &str) -> Option<String> {
         .map(String::from)
 }
 
+/// The names the window asks to wake, in order.
+fn wake_requests(window: &AppWindow) -> Rc<RefCell<Vec<String>>> {
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let recorded = requests.clone();
+    window.on_wake_requested(move |name| recorded.borrow_mut().push(name.into()));
+    requests
+}
+
 #[test]
-fn about_opens_from_home_and_either_back_returns_there() {
+fn settings_open_from_home_and_about_from_settings_and_either_back_goes_up_a_level() {
     let window = open_app_window(Language::English).unwrap();
     assert_eq!(window.get_screen(), Screen::Home);
 
+    press(&window, "Settings").unwrap();
+    assert_eq!(window.get_screen(), Screen::Settings);
     press(&window, "About").unwrap();
     assert_eq!(window.get_screen(), Screen::About);
     press(&window, "Back").unwrap();
+    assert_eq!(window.get_screen(), Screen::Settings);
+    press(&window, "Back").unwrap();
     assert_eq!(window.get_screen(), Screen::Home);
 
+    press(&window, "Settings").unwrap();
     press(&window, "About").unwrap();
-    assert_eq!(
-        press_back_key(&window).unwrap(),
-        WindowEventDispatchResult::Accepted
-    );
-    assert_eq!(window.get_screen(), Screen::Home);
+    for expected in [Screen::Settings, Screen::Home] {
+        assert_eq!(
+            press_back_key(&window).unwrap(),
+            WindowEventDispatchResult::Accepted
+        );
+        assert_eq!(window.get_screen(), expected);
+    }
 }
 
 #[test]
@@ -73,9 +93,10 @@ fn the_back_key_on_home_is_left_to_android_to_close_the_app() {
 fn the_screens_speak_english_by_default() {
     let window = open_app_window(Language::English).unwrap();
     assert_eq!(
-        text_of(&window, "HomeScreen::empty-state").as_deref(),
-        Some("Nothing here yet.")
+        text_of(&window, "NoComputers::empty-title").as_deref(),
+        Some("No computers on this phone yet")
     );
+    press(&window, "Settings").unwrap();
     press(&window, "About").unwrap();
     assert_eq!(
         text_of(&window, "AboutScreen::description").as_deref(),
@@ -87,14 +108,79 @@ fn the_screens_speak_english_by_default() {
 fn the_screens_speak_brazilian_portuguese_on_a_portuguese_device() {
     let window = open_app_window(Language::BrazilianPortuguese).unwrap();
     assert_eq!(
-        text_of(&window, "HomeScreen::empty-state").as_deref(),
-        Some("Nada por aqui ainda.")
+        text_of(&window, "NoComputers::empty-title").as_deref(),
+        Some("Nenhum computador neste celular ainda")
     );
+    press(&window, "Configurações").unwrap();
     press(&window, "Sobre").unwrap();
     assert_eq!(
         text_of(&window, "AboutScreen::description").as_deref(),
         Some("Um companheiro do Mimux nos seus computadores.")
     );
     press(&window, "Voltar").unwrap();
-    assert_eq!(window.get_screen(), Screen::Home);
+    assert_eq!(window.get_screen(), Screen::Settings);
+}
+
+#[test]
+fn a_computer_asleep_wakes_from_its_button_only_on_the_home_network() {
+    let window = open_app_window(Language::BrazilianPortuguese).unwrap();
+    let requests = wake_requests(&window);
+
+    Sample::OneAsleep.state().unwrap().show(&window);
+    press(&window, "Acordar tower").unwrap();
+    assert_eq!(*requests.borrow(), ["tower"]);
+
+    Sample::OffHomeNetwork.state().unwrap().show(&window);
+    press(&window, "Acordar tower").unwrap();
+    assert_eq!(
+        *requests.borrow(),
+        ["tower"],
+        "a wake off the home network went out"
+    );
+}
+
+#[test]
+fn a_wake_that_failed_is_tried_again_from_its_card() {
+    let window = open_app_window(Language::English).unwrap();
+    let requests = wake_requests(&window);
+
+    Sample::WakeFailed.state().unwrap().show(&window);
+    press(&window, "Try again").unwrap();
+    assert_eq!(*requests.borrow(), ["tower"]);
+}
+
+#[test]
+fn a_theme_chosen_in_settings_shows_at_once_and_is_handed_on_to_keep() {
+    let window = open_app_window(Language::English).unwrap();
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let recorded = chosen.clone();
+    window.on_theme_chosen(move |setting| recorded.borrow_mut().push(setting));
+    let theme = window.global::<Theme>();
+
+    press(&window, "Settings").unwrap();
+    press(&window, "Fjord").unwrap();
+    assert_eq!(theme.get_name(), ThemeName::Fjord);
+    press(&window, "Follow the phone").unwrap();
+    assert_eq!(theme.get_setting(), ThemeSetting::FollowPhone);
+    assert_eq!(
+        *chosen.borrow(),
+        [ThemeSetting::Fjord, ThemeSetting::FollowPhone]
+    );
+}
+
+#[test]
+fn following_the_phone_shows_mimux_when_it_is_dark_and_paper_otherwise() {
+    let window = open_app_window(Language::English).unwrap();
+    let theme = window.global::<Theme>();
+    assert_eq!(theme.get_setting(), ThemeSetting::FollowPhone);
+
+    for (scheme, expected) in [
+        (ColorScheme::Dark, ThemeName::Mimux),
+        (ColorScheme::Light, ThemeName::Paper),
+        // Android 8.1 has no dark setting.
+        (ColorScheme::Unknown, ThemeName::Paper),
+    ] {
+        theme.set_phone_color_scheme(scheme);
+        assert_eq!(theme.get_name(), expected, "{scheme:?}");
+    }
 }

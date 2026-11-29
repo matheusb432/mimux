@@ -1,0 +1,19 @@
+import { Theme } from "../theme.slint";
+
+// What a mark means, which picks its colour from the theme.
+export enum Tone { neutral, accent, success, warning, danger }
+
+export global Tones {
+    public pure function foreground(tone: Tone) -> color {
+        return tone == Tone.accent ? Theme.colors.accent
+            : tone == Tone.success ? Theme.colors.success
+            : tone == Tone.warning ? Theme.colors.warning
+            : tone == Tone.danger ? Theme.colors.danger
+            : Theme.colors.faint;
+    }
+
+    // The web app's 14% tone wash behind outcome text.
+    public pure function wash(tone: Tone) -> color {
+        return foreground(tone).with-alpha(0.14);
+    }
+}

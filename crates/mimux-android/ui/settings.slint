@@ -1,0 +1,240 @@
+import { Theme, ThemeColors, ThemeSetting, Themes, Typography, Spacing, Radii } from "theme.slint";
+import { AppBar } from "components/app_bar.slint";
+import { Icon, IconName } from "components/icon.slint";
+
+// A theme's background with its accent as a dot; following the phone shows Paper beside Mimux.
+component ThemeSwatch inherits Rectangle {
+    in property <ThemeSetting> setting;
+    property <ThemeColors> left: setting == ThemeSetting.follow-phone || setting == ThemeSetting.paper ? Themes.paper
+        : setting == ThemeSetting.clay ? Themes.clay
+        : setting == ThemeSetting.nocturne ? Themes.nocturne
+        : setting == ThemeSetting.fjord ? Themes.fjord
+        : Themes.mimux;
+    property <ThemeColors> right: setting == ThemeSetting.follow-phone ? Themes.mimux : left;
+    width: 28px;
+    height: 28px;
+    border-radius: Radii.lg;
+    border-width: 1px;
+    border-color: Theme.colors.line;
+    clip: true;
+
+    Rectangle {
+        x: 0;
+        width: 50%;
+        background: root.left.bg;
+    }
+    Rectangle {
+        x: parent.width / 2;
+        width: 50%;
+        background: root.right.bg;
+    }
+    Rectangle {
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: root.setting == ThemeSetting.follow-phone ? root.right.accent : root.left.accent;
+    }
+}
+
+// A row in a settings group: what leads it, its label and description, and a trailing icon.
+component Row inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <IconName> trailing-icon: IconName.none;
+    in property <color> trailing-tint: Theme.colors.faint;
+    callback clicked();
+    min-height: 56px;
+    background: touch.pressed ? Theme.colors.surface2 : transparent;
+    accessible-label: label;
+    accessible-description: description;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    HorizontalLayout {
+        padding-left: 4 * Spacing.step;
+        padding-right: 4 * Spacing.step;
+        padding-top: 2.5 * Spacing.step;
+        padding-bottom: 2.5 * Spacing.step;
+        spacing: 3 * Spacing.step;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            @children
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.label;
+                color: Theme.colors.text;
+                font-size: Typography.base;
+                font-weight: Typography.weight-medium;
+                accessible-role: none;
+            }
+            if root.description != "": Text {
+                text: root.description;
+                color: Theme.colors.faint;
+                font-size: Typography.xs;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                name: root.trailing-icon;
+                tint: root.trailing-tint;
+                size: 20px;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// One of the theme setting's choices, checked while chosen.
+component ThemeChoice inherits Row {
+    in property <ThemeSetting> setting;
+    accessible-role: radio-button;
+    accessible-checked: Theme.setting == setting;
+    trailing-icon: Theme.setting == setting ? IconName.check : IconName.none;
+    trailing-tint: Theme.colors.accent;
+    ThemeSwatch {
+        setting: root.setting;
+    }
+}
+
+// A row that opens another screen.
+component LinkRow inherits Row {
+    accessible-role: button;
+    trailing-icon: IconName.chevron-right;
+}
+
+component Group inherits Rectangle {
+    background: Theme.colors.surface;
+    border-radius: Radii.xxl;
+    border-width: 1px;
+    border-color: Theme.colors.line;
+    clip: true;
+    VerticalLayout {
+        @children
+    }
+}
+
+component Hairline inherits Rectangle {
+    height: 1px;
+    background: Theme.colors.line;
+}
+
+component GroupTitle inherits Text {
+    color: Theme.colors.dim;
+    font-size: Typography.sm;
+    font-weight: Typography.weight-semibold;
+}
+
+export component SettingsScreen {
+    callback back-requested();
+    callback about-requested();
+    callback theme-chosen(setting: ThemeSetting);
+
+    function choose(setting: ThemeSetting) {
+        Theme.setting = setting;
+        root.theme-chosen(setting);
+    }
+
+    VerticalLayout {
+        AppBar {
+            title: @tr("Settings");
+            has-back: true;
+            back-label: @tr("Back");
+            back-requested => {
+                root.back-requested();
+            }
+        }
+
+        VerticalLayout {
+            vertical-stretch: 1;
+            alignment: start;
+            padding: Spacing.page-inline;
+            spacing: 2 * Spacing.step;
+            GroupTitle {
+                text: @tr("Theme");
+            }
+
+            Group {
+                ThemeChoice {
+                    label: @tr("Follow the phone");
+                    description: @tr("Paper while the phone is light, Mimux while it is dark");
+                    setting: ThemeSetting.follow-phone;
+                    clicked => {
+                        root.choose(self.setting);
+                    }
+                }
+
+                Hairline { }
+                ThemeChoice {
+                    label: "Mimux";
+                    setting: ThemeSetting.mimux;
+                    clicked => {
+                        root.choose(self.setting);
+                    }
+                }
+
+                Hairline { }
+                ThemeChoice {
+                    label: "Clay";
+                    setting: ThemeSetting.clay;
+                    clicked => {
+                        root.choose(self.setting);
+                    }
+                }
+
+                Hairline { }
+                ThemeChoice {
+                    label: "Paper";
+                    setting: ThemeSetting.paper;
+                    clicked => {
+                        root.choose(self.setting);
+                    }
+                }
+
+                Hairline { }
+                ThemeChoice {
+                    label: "Nocturne";
+                    setting: ThemeSetting.nocturne;
+                    clicked => {
+                        root.choose(self.setting);
+                    }
+                }
+
+                Hairline { }
+                ThemeChoice {
+                    label: "Fjord";
+                    setting: ThemeSetting.fjord;
+                    clicked => {
+                        root.choose(self.setting);
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 2 * Spacing.step;
+            }
+
+            Group {
+                LinkRow {
+                    label: @tr("About");
+                    clicked => {
+                        root.about-requested();
+                    }
+                }
+            }
+        }
+    }
+}

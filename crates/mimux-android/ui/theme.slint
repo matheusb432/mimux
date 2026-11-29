@@ -1,0 +1,109 @@
+// Mimux's design tokens. The colours are the web app's five themes from
+// crates/mimux-browser/src/app/styles/tokens.scss, and the type scale, spacing and radii come from
+// foundation.scss beside it.
+
+import { Palette } from "std-widgets.slint";
+import "../fonts/Inter-Regular.otf";
+import "../fonts/Inter-Medium.otf";
+import "../fonts/Inter-SemiBold.otf";
+import "../fonts/Inter-Bold.otf";
+
+export enum ThemeName { mimux, clay, paper, nocturne, fjord }
+
+// The theme setting: following the phone's light or dark setting, or one theme whatever the phone says.
+export enum ThemeSetting { follow-phone, mimux, clay, paper, nocturne, fjord }
+
+export struct ThemeColors {
+    bg: color,
+    bg2: color,
+    surface: color,
+    surface2: color,
+    icon-button: color,
+    text: color,
+    dim: color,
+    faint: color,
+    line: color,
+    accent: color,
+    warning: color,
+    danger: color,
+    success: color,
+}
+
+export global Themes {
+    out property <ThemeColors> mimux: {
+        bg: #1f2430, bg2: #181c25, surface: #2a303d, surface2: #3a4151, icon-button: #0d1017,
+        text: #f5f2ed, dim: #c0c2c8, faint: #949aa6, line: #3a4151,
+        accent: #f47700, warning: #ffc857, danger: #ff756b, success: #95e6a6,
+    };
+    out property <ThemeColors> clay: {
+        bg: #1a1713, bg2: #13110e, surface: #221e19, surface2: #2b261f, icon-button: #0d0b09,
+        text: #ece5db, dim: #b6ac9f, faint: #8f8476, line: #3a332a,
+        accent: #e6a15c, warning: #efb34c, danger: #ec6f5c, success: #a9b665,
+    };
+    out property <ThemeColors> paper: {
+        bg: #f3eee4, bg2: #e9e1d3, surface: #fbf8f1, surface2: #e7dfd0, icon-button: #fffdf9,
+        text: #2c261d, dim: #665d51, faint: #766b5d, line: #d5cbbb,
+        accent: #96500f, warning: #8f5b0d, danger: #a83d31, success: #3d7a32,
+    };
+    out property <ThemeColors> nocturne: {
+        bg: #1c1620, bg2: #151118, surface: #261d2b, surface2: #33263a, icon-button: #0d090f,
+        text: #efe6ee, dim: #c0b2c0, faint: #927f94, line: #403244,
+        accent: #e29abc, warning: #e6b66a, danger: #f07888, success: #9fd8a4,
+    };
+    out property <ThemeColors> fjord: {
+        bg: #102027, bg2: #0b171d, surface: #172a32, surface2: #213942, icon-button: #060e12,
+        text: #e6f1f2, dim: #a8bcc0, faint: #78949a, line: #29434d,
+        accent: #5ec9c5, warning: #e7b96f, danger: #f17c72, success: #a8d08d,
+    };
+
+    public pure function colors(name: ThemeName) -> ThemeColors {
+        return name == ThemeName.clay ? clay
+            : name == ThemeName.paper ? paper
+            : name == ThemeName.nocturne ? nocturne
+            : name == ThemeName.fjord ? fjord
+            : mimux;
+    }
+}
+
+export global Theme {
+    in-out property <ThemeSetting> setting: ThemeSetting.follow-phone;
+    // Slint's Android backend reports the phone's dark setting; Android 8.1 has none, which reads as unknown.
+    in property <ColorScheme> phone-color-scheme: Palette.color-scheme;
+    out property <ThemeName> name: setting == ThemeSetting.mimux ? ThemeName.mimux
+        : setting == ThemeSetting.clay ? ThemeName.clay
+        : setting == ThemeSetting.paper ? ThemeName.paper
+        : setting == ThemeSetting.nocturne ? ThemeName.nocturne
+        : setting == ThemeSetting.fjord ? ThemeName.fjord
+        : phone-color-scheme == ColorScheme.dark ? ThemeName.mimux
+        : ThemeName.paper;
+    out property <ThemeColors> colors: Themes.colors(name);
+    // The web app's --background-image-application.
+    out property <brush> app-background: @linear-gradient(180deg, colors.surface 0%, colors.bg 30%, colors.bg2 100%);
+}
+
+export global Typography {
+    out property <string> family: "Inter";
+    out property <length> xs: 12px;
+    out property <length> sm: 14px;
+    out property <length> base: 16px;
+    out property <length> lg: 18px;
+    out property <length> xl: 20px;
+    out property <int> weight-normal: 400;
+    out property <int> weight-medium: 500;
+    out property <int> weight-semibold: 600;
+    out property <int> weight-bold: 700;
+    // In ems: multiply by the font size.
+    out property <float> tracking-tight: -0.025;
+}
+
+export global Spacing {
+    out property <length> step: 4px;
+    out property <length> touch-target: 44px;
+    out property <length> page-inline: 16px;
+}
+
+export global Radii {
+    out property <length> lg: 8px;
+    out property <length> xl: 12px;
+    out property <length> xxl: 16px;
+}

@@ -7824,6 +7824,8 @@ dependencies = [
  "png",
  "slint",
  "slint-build",
+ "tempfile",
+ "thiserror 2.0.19",
 ]
 
 [[package]]

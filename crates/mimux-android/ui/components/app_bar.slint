@@ -1,0 +1,79 @@
+import { Theme, Typography, Spacing } from "../theme.slint";
+import { Icon, IconName } from "icon.slint";
+
+// The web app's round icon button.
+export component IconButton inherits Rectangle {
+    in property <IconName> icon;
+    in property <string> label;
+    callback clicked();
+    width: 40px;
+    height: 40px;
+    border-radius: self.width / 2;
+    background: touch.pressed ? Theme.colors.surface2 : Theme.colors.icon-button;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    Icon {
+        name: root.icon;
+        tint: Theme.colors.dim;
+        size: 18px;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The screen's title row over a hairline: a Back button when the screen has one to go back to, the
+// title, and the trailing buttons it is given.
+export component AppBar inherits Rectangle {
+    in property <string> title;
+    in property <bool> has-back;
+    in property <string> back-label;
+    callback back-requested();
+    height: 56px;
+
+    HorizontalLayout {
+        padding-left: root.has-back ? 2 * Spacing.step : Spacing.page-inline;
+        padding-right: 3 * Spacing.step;
+        spacing: 2 * Spacing.step;
+        if root.has-back: VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: IconName.back;
+                label: root.back-label;
+                clicked => {
+                    root.back-requested();
+                }
+            }
+        }
+        Text {
+            text: root.title;
+            color: Theme.colors.text;
+            font-size: Typography.xl;
+            font-weight: Typography.weight-bold;
+            letter-spacing: Typography.xl * Typography.tracking-tight;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 2 * Spacing.step;
+                @children
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - self.height;
+        height: 1px;
+        background: Theme.colors.line;
+    }
+}

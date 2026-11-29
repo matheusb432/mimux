@@ -1,0 +1,37 @@
+import { Typography, Spacing } from "../theme.slint";
+import { Tone, Tones } from "tone.slint";
+
+// A state in a word or two on a wash of its tone, led by a dot in the tone.
+export component StateTag inherits Rectangle {
+    in property <Tone> tone: Tone.neutral;
+    in property <string> text;
+    height: 24px;
+    horizontal-stretch: 0;
+    border-radius: self.height / 2;
+    background: Tones.wash(tone);
+    accessible-role: AccessibleRole.text;
+    accessible-label: text;
+
+    HorizontalLayout {
+        padding-left: 2 * Spacing.step;
+        padding-right: 2.5 * Spacing.step;
+        spacing: 1.5 * Spacing.step;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: Tones.foreground(root.tone);
+            }
+        }
+        Text {
+            text: root.text;
+            color: Tones.foreground(root.tone);
+            font-size: Typography.xs;
+            font-weight: Typography.weight-semibold;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}

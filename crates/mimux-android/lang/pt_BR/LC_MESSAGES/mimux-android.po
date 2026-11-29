@@ -9,11 +9,65 @@ msgstr ""
 msgid "About"
 msgstr "Sobre"
 
-msgid "Nothing here yet."
-msgstr "Nada por aqui ainda."
-
 msgid "Back"
 msgstr "Voltar"
 
 msgid "A companion to Mimux on your computers."
 msgstr "Um companheiro do Mimux nos seus computadores."
+
+msgid "Settings"
+msgstr "Configurações"
+
+msgid "Theme"
+msgstr "Tema"
+
+msgid "Follow the phone"
+msgstr "Seguir o celular"
+
+msgid "Paper while the phone is light, Mimux while it is dark"
+msgstr "Paper quando o celular está claro, Mimux quando está escuro"
+
+msgid "Awake"
+msgstr "Ligado"
+
+msgid "Asleep or off"
+msgstr "Em suspensão ou desligado"
+
+msgid "Waking"
+msgstr "Acordando"
+
+msgid "Didn't wake"
+msgstr "Não acordou"
+
+msgid "Since {}"
+msgstr "Desde {}"
+
+msgid "Woke in {} s"
+msgstr "Acordou em {} s"
+
+msgid "Wake {}"
+msgstr "Acordar {}"
+
+msgid "Waking {}… usually about {} s"
+msgstr "Acordando {}… costuma levar uns {} s"
+
+msgid "No answer after {} min"
+msgstr "Sem resposta após {} min"
+
+msgid "Check that {} is plugged in and its network cable is connected, then try again."
+msgstr "Verifique se {} está na tomada e com o cabo de rede conectado, e tente de novo."
+
+msgid "Try again"
+msgstr "Tentar de novo"
+
+msgid "No computers on this phone yet"
+msgstr "Nenhum computador neste celular ainda"
+
+msgid "Connect this phone by USB to a computer that runs Mimux and install the app from there. The install adds your computers."
+msgstr "Conecte este celular por USB a um computador com o Mimux e instale o app por lá. A instalação adiciona seus computadores."
+
+msgid "Not on the home Wi-Fi"
+msgstr "Fora do Wi-Fi de casa"
+
+msgid "A computer wakes only from its own network. Connect this phone to the home Wi-Fi to wake your computers."
+msgstr "Um computador só acorda pela própria rede. Conecte este celular ao Wi-Fi de casa para acordar seus computadores."

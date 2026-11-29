@@ -8,3 +8,4 @@ mod device;
 mod render;
 mod screens;
 mod support;
+mod theme_file;

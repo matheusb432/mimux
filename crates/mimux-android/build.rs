@@ -5,7 +5,7 @@ fn main() {
     // library leaves out.
     let target_is_android = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "android");
     let configuration = CompilerConfiguration::new()
-        .with_style("material-dark".to_owned())
+        .with_style("material".to_owned())
         .with_bundled_translations("lang")
         .with_default_translation_context(DefaultTranslationContext::None)
         .with_debug_info(!target_is_android);

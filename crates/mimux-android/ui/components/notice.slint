@@ -1,0 +1,61 @@
+import { Theme, Typography, Spacing, Radii } from "../theme.slint";
+import { Icon, IconName } from "icon.slint";
+import { Tone, Tones } from "tone.slint";
+
+export enum NoticeLook { inline, panel }
+
+// The web app's status details: a bar in its tone, a title, a body, and whatever the caller adds
+// beneath, such as an action. A panel sets it on a surface of its own.
+export component Notice inherits Rectangle {
+    in property <Tone> tone: Tone.neutral;
+    in property <IconName> icon: IconName.none;
+    in property <string> title;
+    in property <string> body;
+    in property <NoticeLook> look: NoticeLook.inline;
+    background: look == NoticeLook.panel ? Theme.colors.surface : transparent;
+    border-radius: look == NoticeLook.panel ? Radii.xxl : 0;
+    border-width: look == NoticeLook.panel ? 1px : 0;
+    border-color: Theme.colors.line;
+
+    HorizontalLayout {
+        padding: root.look == NoticeLook.panel ? 3 * Spacing.step : 0;
+        spacing: 3 * Spacing.step;
+        Rectangle {
+            width: 3px;
+            border-radius: 1.5px;
+            background: Tones.foreground(root.tone);
+        }
+
+        VerticalLayout {
+            spacing: 1.5 * Spacing.step;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 2 * Spacing.step;
+                if root.icon != IconName.none: VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        name: root.icon;
+                        tint: Tones.foreground(root.tone);
+                        size: 16px;
+                    }
+                }
+                Text {
+                    text: root.title;
+                    color: Theme.colors.text;
+                    font-size: Typography.sm;
+                    font-weight: Typography.weight-semibold;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
+            }
+
+            if root.body != "": Text {
+                text: root.body;
+                color: Theme.colors.dim;
+                font-size: Typography.sm;
+                wrap: word-wrap;
+            }
+            @children
+        }
+    }
+}

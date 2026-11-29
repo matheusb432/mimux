@@ -1,46 +1,94 @@
 use std::path::PathBuf;
 
-use mimux_android::{AppWindow, Language, Palette, Screen};
-use slint::{ComponentHandle as _, PhysicalSize, Rgb8Pixel};
+use mimux_android::{AppWindow, Language, Screen, Theme, ThemeSetting};
+use slint::{ComponentHandle as _, PhysicalSize};
 
-use crate::support::SoftwareScreen;
+use crate::support::{Frame, SoftwareScreen, samples::Sample};
 
 /// The directory `just android render` names for this test to write its pictures into.
 const RENDER_DIRECTORY_VARIABLE: &str = "MIMUX_ANDROID_RENDER_DIRECTORY";
 
-#[test]
-fn every_screen_draws_in_both_languages_with_the_software_renderer() {
-    // The home phone's screen: 1080 by 1920 pixels at 480 dpi, three to a logical pixel.
-    let software_screen = SoftwareScreen::install(PhysicalSize::new(1080, 1920), 3.0).unwrap();
-    let window = AppWindow::new().unwrap();
-    window.show().unwrap();
-    let background = window.global::<Palette>().get_background();
-    let background = Rgb8Pixel::new(background.red(), background.green(), background.blue());
-    let directory = std::env::var_os(RENDER_DIRECTORY_VARIABLE).map(PathBuf::from);
+const LANGUAGES: [(Language, &str); 2] = [
+    (Language::English, "en"),
+    (Language::BrazilianPortuguese, "pt-BR"),
+];
 
-    for (language, language_name) in [
-        (Language::English, "en"),
-        (Language::BrazilianPortuguese, "pt-BR"),
-    ] {
-        language.select().unwrap();
-        let mut frames = Vec::new();
-        for (screen, screen_name) in [(Screen::Home, "home"), (Screen::About, "about")] {
-            window.set_screen(screen);
-            let frame = software_screen.draw();
-            assert!(
-                frame.percent_of_colour(background, 0..frame.height()) < 99,
-                "the {screen_name} screen in {language_name} draws next to nothing"
-            );
-            if let Some(directory) = &directory {
-                frame
-                    .write_png(&directory.join(format!("{screen_name}-{language_name}.png")))
-                    .unwrap();
-            }
-            frames.push(frame);
-        }
-        assert!(
-            frames[0] != frames[1],
-            "the home and About screens in {language_name} look the same"
-        );
+const THEMES: [(ThemeSetting, &str); 5] = [
+    (ThemeSetting::Mimux, "mimux"),
+    (ThemeSetting::Clay, "clay"),
+    (ThemeSetting::Paper, "paper"),
+    (ThemeSetting::Nocturne, "nocturne"),
+    (ThemeSetting::Fjord, "fjord"),
+];
+
+struct Renderer {
+    screen: SoftwareScreen,
+    window: AppWindow,
+    directory: Option<PathBuf>,
+}
+
+impl Renderer {
+    fn open() -> anyhow::Result<Self> {
+        // The home phone's screen: 1080 by 1920 pixels at 480 dpi, three to a logical pixel.
+        let screen = SoftwareScreen::install(PhysicalSize::new(1080, 1920), 3.0)?;
+        let window = AppWindow::new()?;
+        window.show()?;
+        let directory = std::env::var_os(RENDER_DIRECTORY_VARIABLE).map(PathBuf::from);
+        Ok(Self {
+            screen,
+            window,
+            directory,
+        })
     }
+
+    fn draw(&self, name: &str) -> anyhow::Result<Frame> {
+        let frame = self.screen.draw();
+        if let Some(directory) = &self.directory {
+            frame.write_png(&directory.join(format!("{name}.png")))?;
+        }
+        Ok(frame)
+    }
+}
+
+fn assert_all_differ(frames: &[(String, Frame)]) {
+    for (index, (name, frame)) in frames.iter().enumerate() {
+        for (other_name, other) in &frames[index + 1..] {
+            assert!(frame != other, "{name} and {other_name} look the same");
+        }
+    }
+}
+
+#[test]
+fn every_home_state_and_screen_draws_in_both_languages_and_one_state_in_every_theme() {
+    let renderer = Renderer::open().unwrap();
+    let window = &renderer.window;
+    let mut frames = Vec::new();
+
+    for (language, language_name) in LANGUAGES {
+        language.select().unwrap();
+        window.set_screen(Screen::Home);
+        for sample in Sample::ALL {
+            sample.state().unwrap().show(window);
+            let name = format!("home-{}-{language_name}", sample.slug());
+            frames.push((name.clone(), renderer.draw(&name).unwrap()));
+        }
+        for (screen, screen_name) in [(Screen::Settings, "settings"), (Screen::About, "about")] {
+            window.set_screen(screen);
+            let name = format!("{screen_name}-{language_name}");
+            frames.push((name.clone(), renderer.draw(&name).unwrap()));
+        }
+    }
+
+    assert_all_differ(&frames);
+
+    Language::English.select().unwrap();
+    window.set_screen(Screen::Home);
+    Sample::OneAsleep.state().unwrap().show(window);
+    let mut themes = Vec::new();
+    for (setting, theme_name) in THEMES {
+        window.global::<Theme>().set_setting(setting);
+        let name = format!("theme-{theme_name}-{}", Sample::OneAsleep.slug());
+        themes.push((name.clone(), renderer.draw(&name).unwrap()));
+    }
+    assert_all_differ(&themes);
 }

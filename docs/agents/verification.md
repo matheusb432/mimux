@@ -36,9 +36,9 @@ The module's own crates test their SQL against the same catalog through gtl-infr
 ## Android app
 
 [The Android guide](android.md) owns the app's build; this section owns its checks.
-`just test` covers the screens on Linux: [the screen tests](../../crates/mimux-android/tests/screens.rs) drive them through Slint's testing backend, and [the render test](../../crates/mimux-android/tests/render.rs) draws each screen in both languages with Slint's software renderer, whose pixels differ from what Skia draws on a device.
+`just test` covers the screens on Linux: [the screen tests](../../crates/mimux-android/tests/screens.rs) drive them through Slint's testing backend, and [the render test](../../crates/mimux-android/tests/render.rs) draws every home screen state from [sample values](../../crates/mimux-android/tests/support/samples.rs) and every other screen in both languages, and one state in each theme, with Slint's software renderer, whose pixels differ from what Skia draws on a device.
 UI automation sees the app's window as one opaque view, so checks on a device read the app's log and screenshots.
-`just android check <serial>` runs [the device check](../../crates/mimux-android/tests/device.rs), which restarts the installed app, waits for its first frame in the log, and saves a screenshot of its home screen once the middle of the screen shows the home screen's background.
+`just android check <serial>` runs [the device check](../../crates/mimux-android/tests/device.rs), which restarts the installed app, waits for its first frame in the log, and saves a screenshot of its home screen once the lower middle of the screen shows mostly the background of one of the app's themes, which it names.
 Reach a screen other than home by tapping its button's coordinates in a screenshot with `adb shell input tap`.
 
 - Check on the `api27` emulator first, which runs the phone's Android 8.1; start it through its Harbor service, as Harbor's Android guide and the `android-devices` skill show, and stop it afterwards if you started it.

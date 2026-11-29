@@ -1,3 +1,5 @@
+pub mod samples;
+
 use std::{fs::File, io::BufWriter, ops::Range, path::Path, rc::Rc};
 
 use anyhow::{Context as _, bail};
@@ -62,11 +64,30 @@ impl Frame {
         self.height
     }
 
-    /// The percentage, rounded down, of the pixels in `rows` that are exactly `colour`.
-    pub fn percent_of_colour(&self, colour: Rgb8Pixel, rows: Range<u32>) -> usize {
+    /// The percentage, rounded down, of the pixels in `rows` whose every channel lies between
+    /// those of `one` and `other`, give or take `tolerance`, as a vertical gradient between the
+    /// two draws them.
+    pub fn percent_between(
+        &self,
+        one: Rgb8Pixel,
+        other: Rgb8Pixel,
+        tolerance: u8,
+        rows: Range<u32>,
+    ) -> usize {
+        let within = |value: u8, one: u8, other: u8| {
+            (one.min(other).saturating_sub(tolerance)..=one.max(other).saturating_add(tolerance))
+                .contains(&value)
+        };
         let width = self.width as usize;
         let band = &self.pixels[rows.start as usize * width..rows.end as usize * width];
-        let matching = band.iter().filter(|pixel| **pixel == colour).count();
+        let matching = band
+            .iter()
+            .filter(|pixel| {
+                within(pixel.r, one.r, other.r)
+                    && within(pixel.g, one.g, other.g)
+                    && within(pixel.b, one.b, other.b)
+            })
+            .count();
         matching * 100 / band.len().max(1)
     }
 }

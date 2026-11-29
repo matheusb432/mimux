@@ -1,0 +1,65 @@
+import { Theme, Typography, Spacing, Radii } from "../theme.slint";
+import { Icon, IconName } from "icon.slint";
+
+export enum ButtonVariant { primary, secondary }
+export enum ButtonSize { standard, compact }
+
+// The web app's .ui-button: one action with a label and an optional leading icon.
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <IconName> icon: IconName.none;
+    in property <ButtonVariant> variant: ButtonVariant.primary;
+    in property <ButtonSize> size: ButtonSize.standard;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    property <color> fill: variant == ButtonVariant.primary ? Theme.colors.accent : Theme.colors.bg;
+    property <color> edge: variant == ButtonVariant.primary ? Theme.colors.accent : Theme.colors.line;
+    property <color> ink: variant == ButtonVariant.primary ? Theme.colors.bg2 : Theme.colors.text;
+    property <length> label-size: size == ButtonSize.compact ? Typography.xs : Typography.sm;
+
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    min-height: size == ButtonSize.compact ? 32px : Spacing.touch-target;
+    border-radius: size == ButtonSize.compact ? Radii.lg : Radii.xl;
+    border-width: 1px;
+    border-color: edge;
+    background: touch.pressed ? fill.darker(0.1) : fill;
+    opacity: enabled ? 1 : 0.4;
+
+    HorizontalLayout {
+        padding-left: root.size == ButtonSize.compact ? 3 * Spacing.step : 4 * Spacing.step;
+        padding-right: self.padding-left;
+        spacing: 2 * Spacing.step;
+        alignment: center;
+        if root.icon != IconName.none: VerticalLayout {
+            alignment: center;
+            Icon {
+                name: root.icon;
+                tint: root.ink;
+                size: root.label-size + 4px;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-size: root.label-size;
+            font-weight: Typography.weight-semibold;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}

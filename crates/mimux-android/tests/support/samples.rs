@@ -1,0 +1,83 @@
+//! The home screen's states with invented sample computers, tower and gus.
+
+use std::time::Duration;
+
+use anyhow::Context as _;
+use mimux_android::{
+    Computer, ComputerKind, ComputerName, ComputerState, HomeState, PhoneNetwork, TimeOfDay,
+};
+
+/// One of the home screen's states, as the render check draws it.
+#[derive(Clone, Copy, Debug)]
+pub enum Sample {
+    AllAwake,
+    OneAsleep,
+    Waking,
+    Woke,
+    WakeFailed,
+    OffHomeNetwork,
+    NoComputers,
+}
+
+impl Sample {
+    pub const ALL: [Self; 7] = [
+        Self::AllAwake,
+        Self::OneAsleep,
+        Self::Waking,
+        Self::Woke,
+        Self::WakeFailed,
+        Self::OffHomeNetwork,
+        Self::NoComputers,
+    ];
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::AllAwake => "1-all-awake",
+            Self::OneAsleep => "2-one-asleep",
+            Self::Waking => "3-waking",
+            Self::Woke => "4-woke",
+            Self::WakeFailed => "5-wake-failed",
+            Self::OffHomeNetwork => "6-off-home-network",
+            Self::NoComputers => "7-no-computers",
+        }
+    }
+
+    pub fn state(self) -> anyhow::Result<HomeState> {
+        let asleep = ComputerState::Asleep {
+            since: TimeOfDay::new(18, 5),
+        };
+        let tower = match self {
+            Self::AllAwake | Self::NoComputers => ComputerState::Awake,
+            Self::OneAsleep | Self::OffHomeNetwork => asleep,
+            Self::Waking => ComputerState::Waking {
+                elapsed: Duration::from_secs(12),
+            },
+            Self::Woke => ComputerState::Woke {
+                after: Duration::from_secs(24),
+            },
+            Self::WakeFailed => ComputerState::WakeFailed {
+                waited: Duration::from_secs(180),
+            },
+        };
+        let computers = match self {
+            Self::NoComputers => Vec::new(),
+            _ => vec![
+                computer("tower", ComputerKind::Desktop, tower)?,
+                computer("gus", ComputerKind::Laptop, ComputerState::Awake)?,
+            ],
+        };
+        let network = match self {
+            Self::OffHomeNetwork => PhoneNetwork::Elsewhere,
+            _ => PhoneNetwork::Home,
+        };
+        Ok(HomeState { network, computers })
+    }
+}
+
+fn computer(name: &str, kind: ComputerKind, state: ComputerState) -> anyhow::Result<Computer> {
+    Ok(Computer {
+        name: ComputerName::new(name).context("a sample computer's name is blank")?,
+        kind,
+        state,
+    })
+}

@@ -10,8 +10,8 @@ use std::{
 };
 
 use anyhow::{Context as _, bail};
-use mimux_android::{AppWindow, FIRST_FRAME_LOG_LINE, LOG_TAG, Palette};
-use slint::{ComponentHandle as _, Rgb8Pixel};
+use mimux_android::{AppWindow, FIRST_FRAME_LOG_LINE, LOG_TAG, Theme, ThemeSetting};
+use slint::{Color, ComponentHandle as _, Rgb8Pixel};
 
 use crate::support::Frame;
 
@@ -20,8 +20,17 @@ const ACTIVITY: &str = "android.app.NativeActivity";
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 const HOME_SCREEN_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
-/// The percentage of the screen's middle band that the home screen leaves its background colour.
-const HOME_BACKGROUND_PERCENT_MIN: usize = 90;
+/// The percentage of the screen's lower middle band that the home screen leaves its background.
+const HOME_BACKGROUND_PERCENT_MIN: usize = 75;
+/// How far a device's pixel may stray from the background's colours in each channel.
+const BACKGROUND_TOLERANCE: u8 = 3;
+const THEMES: [(ThemeSetting, &str); 5] = [
+    (ThemeSetting::Mimux, "Mimux"),
+    (ThemeSetting::Clay, "Clay"),
+    (ThemeSetting::Paper, "Paper"),
+    (ThemeSetting::Nocturne, "Nocturne"),
+    (ThemeSetting::Fjord, "Fjord"),
+];
 
 /// The device and app the recipe names, and where it wants the screenshot.
 struct Check {
@@ -84,21 +93,47 @@ fn poll<T>(
     }
 }
 
-fn home_background() -> anyhow::Result<Rgb8Pixel> {
+/// The two colours each theme's background runs between below its top, by the theme's name.
+fn theme_backgrounds() -> anyhow::Result<Vec<(&'static str, Rgb8Pixel, Rgb8Pixel)>> {
     i_slint_backend_testing::init_no_event_loop();
-    let background = AppWindow::new()?.global::<Palette>().get_background();
-    Ok(Rgb8Pixel::new(
-        background.red(),
-        background.green(),
-        background.blue(),
-    ))
+    let window = AppWindow::new()?;
+    let theme = window.global::<Theme>();
+    let pixel = |colour: Color| Rgb8Pixel::new(colour.red(), colour.green(), colour.blue());
+    Ok(THEMES
+        .into_iter()
+        .map(|(setting, name)| {
+            theme.set_setting(setting);
+            let colours = theme.get_colors();
+            (name, pixel(colours.bg), pixel(colours.bg2))
+        })
+        .collect())
+}
+
+/// The theme whose background covers the most of the screen's lower middle band, below the
+/// status bar and above any navigation bar, and how much of it.
+fn closest_theme(
+    frame: &Frame,
+    backgrounds: &[(&'static str, Rgb8Pixel, Rgb8Pixel)],
+) -> (&'static str, usize) {
+    let height = frame.height();
+    backgrounds
+        .iter()
+        .map(|(name, bg, bg2)| {
+            let rows = height * 4 / 10..height * 8 / 10;
+            (
+                *name,
+                frame.percent_between(*bg, *bg2, BACKGROUND_TOLERANCE, rows),
+            )
+        })
+        .max_by_key(|(_, percent)| *percent)
+        .unwrap_or(("no theme", 0))
 }
 
 #[test]
 #[ignore = "needs a device with the app installed; `just android check` runs it"]
 fn the_installed_app_starts_on_its_home_screen() {
     let check = Check::from_environment().unwrap();
-    let background = home_background().unwrap();
+    let backgrounds = theme_backgrounds().unwrap();
     let application_id = check.application_id.as_str();
 
     check
@@ -140,19 +175,19 @@ fn the_installed_app_starts_on_its_home_screen() {
     let mut last_screenshot = None;
     let home = poll(HOME_SCREEN_TIMEOUT, || {
         let frame = check.screenshot()?;
-        let height = frame.height();
-        let percent = frame.percent_of_colour(background, height * 3 / 10..height * 7 / 10);
-        last_screenshot = Some((frame, percent));
+        let (theme, percent) = closest_theme(&frame, &backgrounds);
+        last_screenshot = Some((frame, theme, percent));
         Ok((percent >= HOME_BACKGROUND_PERCENT_MIN).then_some(()))
     })
     .unwrap();
-    let (screenshot, percent) = last_screenshot.unwrap();
+    let (screenshot, theme, percent) = last_screenshot.unwrap();
     screenshot.write_png(&check.screenshot).unwrap();
     assert!(
         home.is_some(),
-        "the middle of the screen is {percent}% the home background, below {HOME_BACKGROUND_PERCENT_MIN}%; see {}",
+        "the screen's lower middle is at most {percent}% a theme's home background, {theme}'s, below {HOME_BACKGROUND_PERCENT_MIN}%; see {}",
         check.screenshot.display()
     );
+    println!("the home screen shows in {theme}, {percent}% of its lower middle the background");
 
     let activities = check.shell(&["dumpsys", "activity", "activities"]).unwrap();
     let resumed = activities

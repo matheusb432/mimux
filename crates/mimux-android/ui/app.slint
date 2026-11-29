@@ -1,21 +1,27 @@
 import { AboutScreen } from "about.slint";
-import { HomeScreen } from "home.slint";
-import { Palette } from "palette.slint";
+import { ComputerKind, ComputerStatus, ComputerView, HomeScreen, HomeView } from "home.slint";
+import { SettingsScreen } from "settings.slint";
+import { Theme, ThemeColors, ThemeName, ThemeSetting, Typography } from "theme.slint";
 
-export { Palette }
+export { ComputerKind, ComputerStatus, ComputerView, HomeView, Theme, ThemeColors, ThemeName, ThemeSetting }
 
 export enum Screen {
     home,
+    settings,
     about,
 }
 
 export component AppWindow inherits Window {
     in-out property <Screen> screen: Screen.home;
+    in property <HomeView> home;
+    callback wake-requested(name: string);
+    callback theme-chosen(setting: ThemeSetting);
 
     title: "Mimux";
     preferred-width: 360px;
     preferred-height: 640px;
-    background: Palette.background;
+    background: Theme.app-background;
+    default-font-family: Typography.family;
     forward-focus: keys;
 
     // The screen that leaves takes the focused element with it, so the key scope takes focus back
@@ -28,7 +34,14 @@ export component AppWindow inherits Window {
     keys := FocusScope {
         // Android finishes the activity when the window leaves Back unhandled, as on the home screen.
         key-pressed(event) => {
-            if (event.text == Key.Back && root.screen != Screen.home) {
+            if (event.text != Key.Back) {
+                return reject;
+            }
+            if (root.screen == Screen.about) {
+                root.show(Screen.settings);
+                return accept;
+            }
+            if (root.screen == Screen.settings) {
                 root.show(Screen.home);
                 return accept;
             }
@@ -41,13 +54,28 @@ export component AppWindow inherits Window {
             padding-left: root.safe-area-insets.left;
             padding-right: root.safe-area-insets.right;
             if root.screen == Screen.home: HomeScreen {
+                view: root.home;
+                settings-requested => {
+                    root.show(Screen.settings);
+                }
+                wake-requested(name) => {
+                    root.wake-requested(name);
+                }
+            }
+            if root.screen == Screen.settings: SettingsScreen {
+                back-requested => {
+                    root.show(Screen.home);
+                }
                 about-requested => {
                     root.show(Screen.about);
+                }
+                theme-chosen(setting) => {
+                    root.theme-chosen(setting);
                 }
             }
             if root.screen == Screen.about: AboutScreen {
                 back-requested => {
-                    root.show(Screen.home);
+                    root.show(Screen.settings);
                 }
             }
         }

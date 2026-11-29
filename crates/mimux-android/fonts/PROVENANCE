@@ -1,0 +1,15 @@
+Inter 4.001 (https://github.com/rsms/inter), the static Regular, Medium, SemiBold and Bold OTFs of
+Ubuntu's fonts-inter 4.1+ds1-3 package, subset to the Latin range the web app's self-hosted Inter
+covers (see crates/mimux-browser/src/app/assets/fonts/PROVENANCE) with:
+
+  python3 -m fontTools.subset /usr/share/fonts/opentype/inter/Inter-<weight>.otf \
+    --unicodes=U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD \
+    --layout-features=kern,liga,calt,ccmp,locl,mark,mkmk --output-file=Inter-<weight>.otf
+
+SHA-256 of the package's files:
+  Inter-Regular.otf  03138f229078cae36ff3f2f10ea0e52cef04c71858935141ab20f361b6339601
+  Inter-Medium.otf   9245aaf53fbb6d96d54d5cd7f447a13fab9ec81efdd09fcee25269cca76c589b
+  Inter-SemiBold.otf 1229a42c560b7f0aa991e011d0398a6127a0a9865c9dda11d8518ed9e6fc749c
+  Inter-Bold.otf     3cca86df4b6f0b2a7b230f64375d80eacd7d8002f6f3673ee8d216a187b55d77
+
+SIL Open Font License 1.1; see LICENSE-INTER.
