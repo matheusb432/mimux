@@ -38,6 +38,9 @@ pub(crate) struct Gateway {
     /// credential's pairing opened, such as app grants, may end.
     credential_generation: RwSignal<u64>,
     boxes: RwSignal<WorkspaceBoxes>,
+    /// The peers each box listed in its last authentication answer, by the box's origin, with
+    /// whether that box can wake each.
+    peers_by_box: RwSignal<Vec<(ConnectionOrigin, Vec<WorkspaceGateway>)>>,
     route: StoredValue<GatewayRoute>,
 }
 
@@ -57,6 +60,7 @@ impl Gateway {
             generation: RwSignal::new(0),
             credential_generation: RwSignal::new(0),
             boxes: RwSignal::new(boxes),
+            peers_by_box: RwSignal::new(Vec::new()),
             route: StoredValue::new(route),
         };
         Ok((gateway, client))
@@ -96,6 +100,11 @@ impl Gateway {
 
     pub(crate) fn boxes_untracked(self) -> WorkspaceBoxes {
         self.boxes.get_untracked()
+    }
+
+    /// The peers each box listed in its last authentication answer, by the box's origin.
+    pub(crate) fn peers_by_box(self) -> Vec<(ConnectionOrigin, Vec<WorkspaceGateway>)> {
+        self.peers_by_box.get()
     }
 
     /// Labels `session` as the app shows it: by its name alone on the box the app calls, and with
@@ -180,8 +189,23 @@ impl Gateway {
         peers: &[WorkspaceGateway],
     ) {
         self.update_boxes(|boxes| boxes.learn_workspace(origin, machine, peers));
+        self.record_peers(origin, peers);
         if self.origin.get_untracked() == *origin {
             self.move_to(origin, GatewayMachine::new(Some(machine.clone())));
+        }
+    }
+
+    fn record_peers(self, origin: &ConnectionOrigin, peers: &[WorkspaceGateway]) {
+        let unchanged = self.peers_by_box.with_untracked(|known| {
+            known
+                .iter()
+                .any(|(known, listed)| known == origin && listed.as_slice() == peers)
+        });
+        if !unchanged {
+            self.peers_by_box.update(|known| {
+                known.retain(|(known, _)| known != origin);
+                known.push((origin.clone(), peers.to_vec()));
+            });
         }
     }
 

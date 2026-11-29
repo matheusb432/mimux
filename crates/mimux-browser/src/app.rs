@@ -172,6 +172,7 @@ fn AuthenticatedAppShell() -> impl IntoView {
     files_route_view::provide_files_route_history();
     provide_terminal_state();
     provide_available_terminal_sessions();
+    crate::views::connections::host_wake::HostWakes::provide();
     crate::views::terminal::host_away_landing::AwaySessionsOpenedOnPurpose::provide();
     crate::views::terminal::host_away_landing::HostAwayRedirects::provide();
     crate::views::apps::api::list_apps::provide_local_apps();

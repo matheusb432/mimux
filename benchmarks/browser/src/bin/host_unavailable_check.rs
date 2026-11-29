@@ -12,21 +12,24 @@
 //! says `notebook` is asleep or off and lists its tabs, and its Check again says `notebook` still
 //! does not answer; opening a tab from the sheet shows the away panel instead of a refusal, whose
 //! Check again says the same. The status mark says `notebook` has been asleep or off since a time
-//! and its details say when it was last reached; Connections says the same of the host. Once
-//! `notebook` answers again its tabs return to their places in the rail, the mark leaves, and the
-//! shown tab attaches in place. A shown tab whose host goes to sleep while the user gives it no
-//! input gives way to the project's session on this box. A tab opened from the sheet that the
-//! server refused from a record of `notebook` asleep after `notebook` answered again attaches on
-//! its own, and so does a tab when one attempt failed while the server otherwise listed
-//! `notebook` as answering; in each the app hears the server hold `notebook` as not answering
-//! before it lists it answering again. A refusal whose outage the app never heard of is left to
-//! the unit tests of `terminals_on_hosts_that_answer` in mimux-browser. With `notebook` up but
-//! its Mimux stopped, and with its `ssh` timing out while Tailscale holds it online, the mark and
-//! the tab say so in place, without tucking the tab away. A session started on `notebook` after
-//! the server saw it go, before the app heard, fails with a message saying why. With `notebook`
-//! asleep and then the server itself silent, the mark says the computers stopped answering, naming
-//! what each was last seen doing, instead of blaming the phone's network. Each runs in English and
-//! in Brazilian Portuguese.
+//! and its details say when it was last reached and offer to wake it; Connections says the same of
+//! the host. The server's networks are a stand-in file that puts it on `notebook`'s home network
+//! over loopback, so the away panel's Wake sends the packet there and says it is waking
+//! `notebook`. Once `notebook` answers again its tabs return to their places in the rail, the mark
+//! leaves, and the shown tab attaches in place. With the file naming another network, Wake in
+//! Connections says this box is not on `notebook`'s home network. A shown tab whose host goes to
+//! sleep while the user gives it no input gives way to the project's session on this box. A tab
+//! opened from the sheet that the server refused from a record of `notebook` asleep after
+//! `notebook` answered again attaches on its own, and so does a tab when one attempt failed while
+//! the server otherwise listed `notebook` as answering; in each the app hears the server hold
+//! `notebook` as not answering before it lists it answering again. A refusal whose outage the app
+//! never heard of is left to the unit tests of `terminals_on_hosts_that_answer` in mimux-browser.
+//! With `notebook` up but its Mimux stopped, and with its `ssh` timing out while Tailscale holds it
+//! online, the mark and the tab say so in place, without tucking the tab away. A session started on
+//! `notebook` after the server saw it go, before the app heard, fails with a message saying why.
+//! With `notebook` asleep and then the server itself silent, the mark says the computers stopped
+//! answering, naming what each was last seen doing, instead of blaming the phone's network. Each
+//! runs in English and in Brazilian Portuguese.
 //!
 //! `just e2e-host-unavailable` builds the debug application and runs it; it writes a screenshot of
 //! each state, and on failure the page's accessibility tree and the server log, under the
@@ -131,6 +134,17 @@ case "$remote" in
 esac
 "#;
 
+/// The server's networks as the stand-in file lists them: loopback, behind a gateway whose card
+/// address is `notebook`'s home gateway, so wake packets stay on this machine.
+const HOME_NETWORK: &str = "lo 127.0.0.1 127.255.255.255 02:00:00:00:00:01\n";
+/// The same network behind another gateway, as away from `notebook`'s home.
+const OTHER_NETWORK: &str = "lo 127.0.0.1 127.255.255.255 02:00:00:00:00:02\n";
+/// The stand-in file of the server's networks, beside the stand-in executables.
+const LOCAL_NETWORKS_FILE: &str = "local-networks";
+/// How long Wake may wait for a button that a reread of the server's networks may have removed
+/// before the click.
+const WAKE_CLICK_WAIT_MAX: Duration = Duration::from_secs(2);
+
 /// Answers `tailscale status --json` with `tailscale-status.json` beside it.
 const TAILSCALE: &str = r#"#!/bin/sh
 [ "$*" = 'status --json' ] || exit 64
@@ -184,6 +198,9 @@ struct Words {
     create_refused: &'static str,
     went_away: &'static str,
     went_away_host: &'static str,
+    wake: &'static str,
+    waking: &'static str,
+    wake_other_network: &'static str,
 }
 
 const ENGLISH: Words = Words {
@@ -202,6 +219,9 @@ const ENGLISH: Words = Words {
     create_refused: "notebook can't be reached over the network, so the session wasn't created.",
     went_away: "Your computers stopped answering",
     went_away_host: "notebook asleep or off since ",
+    wake: "Wake notebook",
+    waking: "Waking notebook… usually about 30 s",
+    wake_other_network: "benchmark-host isn't on notebook's home network, so it can't wake it.",
 };
 
 const BRAZILIAN_PORTUGUESE: Words = Words {
@@ -220,6 +240,9 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     create_refused: "notebook não pode ser alcançado pela rede, então a sessão não foi criada.",
     went_away: "Seus computadores pararam de responder",
     went_away_host: "notebook em suspensão ou desligado desde ",
+    wake: "Acordar notebook",
+    waking: "Acordando notebook… costuma levar uns 30 s",
+    wake_other_network: "benchmark-host não está na rede de casa de notebook, então não consegue acordá-lo.",
 };
 
 async fn run_with_server(artifacts: &Path, words: &Words) -> Result<()> {
@@ -241,11 +264,17 @@ async fn run_with_server(artifacts: &Path, words: &Words) -> Result<()> {
     options
         .projects
         .push(TrackedProjectSeed::new(&notes, "NTS", "notes", "notes"));
-    options.config = Some("hosts = [\"notebook\"]\n".to_owned());
+    options.config = Some(
+        "hosts = [\"notebook\"]\n\
+         wake = { notebook = { mac = \"02:00:00:00:00:aa\", home_gateway_mac = \"02:00:00:00:00:01\" } }\n"
+            .to_owned(),
+    );
     options.stream_network = true;
     options.arguments = vec![
         "--remote-host-timer-divisor".to_owned(),
         SERVER_TIMER_DIVISOR.to_owned(),
+        "--local-networks-file".to_owned(),
+        executables.join(LOCAL_NETWORKS_FILE).display().to_string(),
     ];
     options.log_path = Some(artifacts.join(format!("server{}.log", words.suffix)));
     let server = app::start(options).await?;
@@ -269,6 +298,7 @@ fn write_notebook(executables: &Path) -> Result<()> {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
     }
     report_tailnet(executables, true)?;
+    fs::write(executables.join(LOCAL_NETWORKS_FILE), HOME_NETWORK)?;
     let mut frames = Vec::new();
     for frame in [
         TerminalServerFrame::Hello {
@@ -593,16 +623,7 @@ impl Check<'_> {
             expect_touch_target(&control, what).await?;
         }
         self.screenshot(page, "asleep-away-panel").await?;
-        panel
-            .locator(r#"[data-testid="terminal-host-away-check"]"#)
-            .click(None)
-            .await?;
-        expect(panel.locator(".terminal-host-away-check"))
-            .with_timeout(LISTING_WAIT_MAX)
-            .to_have_text(words.still_away)
-            .await
-            .context("the panel's Check again says notebook still does not answer")?;
-        self.screenshot(page, "asleep-away-panel-checked").await?;
+        self.check_and_wake_from_the_away_panel(page).await?;
 
         self.put_notebook(Notebook::Answering).await?;
         expect(panel.clone())
@@ -636,6 +657,41 @@ impl Check<'_> {
         self.screenshot(page, "woke-rail").await
     }
 
+    /// Checks that the away panel's Check again says `notebook` still does not answer, then wakes
+    /// `notebook` from the panel, which says it is waking `notebook` until it answers.
+    async fn check_and_wake_from_the_away_panel(&self, page: &Page) -> Result<()> {
+        let words = self.words;
+        let panel = page.locator(AWAY_PANEL);
+        panel
+            .locator(r#"[data-testid="terminal-host-away-check"]"#)
+            .click(None)
+            .await?;
+        expect(panel.locator(".terminal-host-away-check"))
+            .with_timeout(LISTING_WAIT_MAX)
+            .to_have_text(words.still_away)
+            .await
+            .context("the panel's Check again says notebook still does not answer")?;
+        self.screenshot(page, "asleep-away-panel-checked").await?;
+        let wake = panel.locator(r#"[data-testid="host-wake"]"#);
+        expect(wake.clone())
+            .to_have_text(words.wake)
+            .await
+            .context("the away panel offers to wake notebook")?;
+        expect_touch_target(&wake, "the panel's Wake").await?;
+        wake.click(None).await?;
+        let status = panel.locator(r#"[data-testid="host-wake-status"]"#);
+        expect(status.clone())
+            .with_timeout(LISTING_WAIT_MAX)
+            .to_have_attribute("data-progress", "waiting")
+            .await
+            .context("the server sent notebook's wake packet")?;
+        expect(status)
+            .to_have_text(words.waking)
+            .await
+            .context("the away panel says it is waking notebook")?;
+        self.screenshot(page, "waking-away-panel").await
+    }
+
     /// Checks on Home what the status mark and its details say of `notebook` asleep, then returns
     /// to the tab, all within the page's life, which keeps the tabs it opened outside the
     /// profile.
@@ -660,6 +716,10 @@ impl Check<'_> {
             .to_contain_text(words.details_last_reached)
             .await
             .context("the status details say when notebook was last reached")?;
+        expect(page.locator(r#".connection-status-details [data-testid="host-wake"]"#))
+            .to_have_text(words.wake)
+            .await
+            .context("the status details offer to wake notebook")?;
         self.screenshot(page, "asleep-status-details").await?;
         page.keyboard().press("Escape", None).await?;
         page.go_back(None).await?;
@@ -804,7 +864,28 @@ impl Check<'_> {
             .context(
                 "Connections dates the sleep without repeating the time as the last contact",
             )?;
+        let wake = page.locator(r#".connection-remote-host [data-testid="host-wake"]"#);
+        expect(wake.clone())
+            .to_have_text(words.wake)
+            .await
+            .context("Connections offers to wake notebook")?;
         self.screenshot(page, "asleep-connections").await?;
+        fs::write(self.executables.join(LOCAL_NETWORKS_FILE), OTHER_NETWORK)?;
+        // The server reads its networks again on its own every few seconds, which can take the
+        // button away before the click; either way Connections says why it cannot wake notebook.
+        let _ = wake
+            .click(Some(
+                playwright_rs::protocol::ClickOptions::builder()
+                    .timeout(WAKE_CLICK_WAIT_MAX.as_secs_f64() * 1_000.0)
+                    .build(),
+            ))
+            .await;
+        expect(page.locator(r#".connection-remote-host [data-testid="host-wake-status"]"#))
+            .with_timeout(LISTING_WAIT_MAX)
+            .to_have_text(words.wake_other_network)
+            .await
+            .context("Connections says this box is not on notebook's home network")?;
+        self.screenshot(page, "wake-refused-connections").await?;
 
         page.goto(&self.server.url(SETTINGS_PATH), None).await?;
         expect(mark.clone())

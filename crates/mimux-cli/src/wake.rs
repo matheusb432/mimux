@@ -1,24 +1,16 @@
 //! `mimux wake <host> [--wait]`: has this machine's server send a configured host's Wake-on-LAN
 //! packet, and with `--wait`, follows the server's listing of the host until it answers.
 
-use std::time::Duration;
-
 use clap::Args;
 use mimux_client::{MimuxClient, RpcError, request, streaming::StreamConnection};
 use mimux_models::{
-    RemoteHost, RemoteHostListing, RemoteHostSessions, connections::ConfiguredServerPort,
+    REMOTE_HOST_WAKE_CHECK_INTERVAL, REMOTE_HOST_WAKE_WAIT_MAX, RemoteHost, RemoteHostSessions,
+    RemoteHostTime, RemoteHostWakeProgress, connections::ConfiguredServerPort,
 };
 use mimux_wire::pb::{self, ErrorReason};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::{error::Error, output::Outcome, rpc};
-
-/// Covers a box starting from power-off, which takes about a minute, as well as one resuming from
-/// sleep, which answers within seconds.
-const WAKE_WAIT_MAX: Duration = Duration::from_mins(3);
-/// How often the wait asks the server to try the hosts again, so the host is listed soon after it
-/// answers rather than at the end of the server's backoff.
-const HOST_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Args)]
 pub(crate) struct Arguments {
@@ -44,29 +36,32 @@ pub(crate) async fn run(
         .await
         .map_err(|status| wake_error(&host, &status))?
         .into_inner();
+    let progress = RemoteHostWakeProgress::Sending.sent(time_now());
     let message = format!("sent a wake packet to {host} on {}", sent.interface);
     if !wait {
         return Ok(Outcome::success(message));
     }
     eprintln!(
         "{message}; waiting up to {} minutes for it to answer",
-        WAKE_WAIT_MAX.as_secs() / 60
+        REMOTE_HOST_WAKE_WAIT_MAX.as_secs() / 60
     );
     rpc::with_stream_connection(&client, port, async |connection| {
-        wait_until_answering(&client, connection, &host).await
+        wait_until_answering(&client, connection, &host, progress).await
     })
     .await?;
     Ok(Outcome::success(format!("{host} answers")))
 }
 
-/// Follows the server's listings until `host` answers, asking the server to try the hosts every
-/// [`HOST_RETRY_INTERVAL`], for up to [`WAKE_WAIT_MAX`].
+/// Follows the server's listings of `host` under the shared wake `progress`, asking the server to
+/// try the hosts every [`REMOTE_HOST_WAKE_CHECK_INTERVAL`], until the host answers or the wait
+/// ends.
 async fn wait_until_answering(
     client: &MimuxClient,
     connection: &StreamConnection,
     host: &RemoteHost,
+    mut progress: RemoteHostWakeProgress,
 ) -> Result<(), Error> {
-    let deadline = Instant::now() + WAKE_WAIT_MAX;
+    let deadline = Instant::now() + REMOTE_HOST_WAKE_WAIT_MAX;
     let opened = tokio::time::timeout_at(
         deadline,
         connection.open(pb::stream_open::Request::RemoteHosts(
@@ -76,9 +71,12 @@ async fn wait_until_answering(
     .await
     .map_err(|_| not_answering(host))?;
     let mut listings = opened.map_err(|error| rpc::stream_error(&error))?;
-    let mut retries =
-        tokio::time::interval_at(Instant::now() + HOST_RETRY_INTERVAL, HOST_RETRY_INTERVAL);
+    let mut retries = tokio::time::interval_at(
+        Instant::now() + REMOTE_HOST_WAKE_CHECK_INTERVAL,
+        REMOTE_HOST_WAKE_CHECK_INTERVAL,
+    );
     retries.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut listed = None::<RemoteHostSessions>;
     loop {
         tokio::select! {
             () = tokio::time::sleep_until(deadline) => return Err(not_answering(host)),
@@ -93,30 +91,43 @@ async fn wait_until_answering(
                 let response = message
                     .map_err(|error| rpc::stream_error(&error))?
                     .ok_or_else(|| Error::Unavailable("the server ended its host listings".to_owned()))?;
-                if answers(&response, host) {
-                    return Ok(());
+                if let Some(host) = listed_host(&response, host) {
+                    listed = Some(host);
                 }
             }
+        }
+        progress = progress
+            .follow(listed.as_ref(), time_now())
+            .unwrap_or(progress);
+        match progress {
+            RemoteHostWakeProgress::Answered => return Ok(()),
+            RemoteHostWakeProgress::TimedOut => return Err(not_answering(host)),
+            _ => {}
         }
     }
 }
 
-/// Whether `response` lists `host` as answering.
-fn answers(response: &pb::WatchRemoteHostsResponse, host: &RemoteHost) -> bool {
+/// `host` as `response` lists it, when it does.
+fn listed_host(
+    response: &pb::WatchRemoteHostsResponse,
+    host: &RemoteHost,
+) -> Option<RemoteHostSessions> {
     response
         .remote_hosts
         .iter()
         .filter_map(|listed| RemoteHostSessions::try_from(listed.clone()).ok())
-        .any(|listed| {
-            &listed.host == host && matches!(listed.listing, RemoteHostListing::Running(_))
-        })
+        .find(|listed| &listed.host == host)
+}
+
+fn time_now() -> RemoteHostTime {
+    RemoteHostTime::from_unix_millis(jiff::Timestamp::now().as_millisecond())
 }
 
 fn not_answering(host: &RemoteHost) -> Error {
     Error::Unavailable(format!(
         "{host} did not answer within {} minutes of its wake packet; check that its Ethernet \
          cable is plugged in and that it wakes on a magic packet",
-        WAKE_WAIT_MAX.as_secs() / 60
+        REMOTE_HOST_WAKE_WAIT_MAX.as_secs() / 60
     ))
 }
 
@@ -199,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wait_ends_once_the_host_is_listed_answering() {
+    fn the_wait_reads_the_hosts_own_listing() {
         let listing = |host: &str, listing| pb::WatchRemoteHostsResponse {
             remote_hosts: vec![pb::RemoteHostSessions {
                 host: host.to_owned(),
@@ -213,17 +224,10 @@ mod tests {
                 pb::RemoteSessionNames::default(),
             ))
         };
-        assert!(answers(&listing("desktop", running()), &host()));
-        assert!(!answers(&listing("server", running()), &host()));
-        assert!(!answers(&listing("desktop", None), &host()));
-        assert!(!answers(
-            &listing(
-                "desktop",
-                Some(pb::remote_host_sessions::Listing::Unreachable(
-                    "asleep".to_owned()
-                ))
-            ),
-            &host()
-        ));
+        assert!(
+            listed_host(&listing("desktop", running()), &host())
+                .is_some_and(|listed| listed.host == host())
+        );
+        assert!(listed_host(&listing("server", running()), &host()).is_none());
     }
 }

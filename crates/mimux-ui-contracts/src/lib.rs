@@ -133,6 +133,8 @@ pub mod test_ids {
     define_test_id!(HOST_SHELF_SESSION, "host-shelf-session");
     define_test_id!(HOST_SHELF_CLOSE_TAB, "host-shelf-close-tab");
     define_test_id!(HOST_SHELF_CHECK_AGAIN, "host-shelf-check-again");
+    define_test_id!(HOST_WAKE, "host-wake");
+    define_test_id!(HOST_WAKE_STATUS, "host-wake-status");
     define_test_id!(TERMINAL_PICKER_NAVIGATION, "terminal-picker-navigation");
     define_test_id!(WORKSPACE_PROJECT_SETTINGS, "workspace-project-settings");
     define_test_id!(WORKSPACE_APP_MODE, "workspace-app-mode");

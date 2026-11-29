@@ -39,7 +39,9 @@ use crate::{
             lucide_icon::LucideIcon,
         },
     },
-    views::projects::api::query::use_list_projects,
+    views::{
+        connections::host_wake_action::HostWakeAction, projects::api::query::use_list_projects,
+    },
 };
 
 /// How long Check again waits for the host to answer before saying it still does not, about as
@@ -376,6 +378,13 @@ pub(in crate::views::terminal) fn HostShelfSheetView(rail: Memo<TerminalRail>) -
                             <HostShelfGroup tab sheet />
                         </For>
                     </section>
+                    <HostWakeAction
+                        host=Signal::derive(move || {
+                            shelf
+                                .with(|shelf| shelf.as_ref().map(|shelf| shelf.host.host().clone()))
+                        })
+                        variant=ButtonVariant::Secondary
+                    />
                     <HostShelfCheckAgain sheet host_name />
                 </div>
             </DialogSheet>

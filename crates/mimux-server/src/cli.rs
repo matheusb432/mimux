@@ -76,6 +76,11 @@ pub struct ServeArgs {
     /// listings and retries in a fraction of their usual time.
     #[arg(long, hide = true, default_value = "1")]
     pub remote_host_timer_divisor: std::num::NonZeroU32,
+    /// Reads this machine's networks from a file in place of the kernel's tables, one per line as
+    /// `interface address broadcast-address gateway-mac`, so browser checks can stand in for the
+    /// home network of a host they wake.
+    #[arg(long, hide = true)]
+    pub local_networks_file: Option<std::path::PathBuf>,
 }
 
 /// Selects a detached-server operation.

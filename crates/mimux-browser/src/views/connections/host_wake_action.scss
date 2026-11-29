@@ -1,0 +1,30 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .host-wake {
+    display: flex;
+    flex-direction: column;
+    align-items: inherit;
+    gap: ui.space(2);
+  }
+
+  .host-wake-status {
+    max-width: 36ch;
+    @include ui.type(sm);
+    color: var(--dim);
+    text-wrap: pretty;
+
+    &:empty {
+      display: none;
+    }
+
+    &[data-progress="answered"] {
+      color: var(--success);
+    }
+
+    &[data-progress="timed-out"],
+    &[data-progress="failed"] {
+      color: var(--warning);
+    }
+  }
+}

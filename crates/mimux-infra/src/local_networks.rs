@@ -4,24 +4,71 @@
 //! neighbour tables under `/proc/self/net`, which describe the network namespace this process runs
 //! in, and the interfaces' addresses; other platforms report them unreadable.
 
-use std::{collections::HashMap, net::Ipv4Addr};
+use std::{collections::HashMap, net::Ipv4Addr, path::PathBuf};
 
+use anyhow::Context as _;
 use mimux_application::ports::{LocalNetworkReader, LocalNetworksError};
 use mimux_models::{LocalNetwork, NetworkInterfaceName, wake_on_lan::MacAddress};
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemLocalNetworks;
+/// Where this box's networks come from.
+#[derive(Clone, Debug, Default)]
+pub enum LocalNetworkSource {
+    /// The kernel's tables and the interfaces' addresses.
+    #[default]
+    System,
+    /// A file that lists them in their place, which browser checks write to stand in for a home
+    /// network: one network per line, as `interface address broadcast-address gateway-mac`, with
+    /// `-` for a gateway whose card address is unresolved.
+    Listed(PathBuf),
+}
 
-impl LocalNetworkReader for SystemLocalNetworks {
+impl LocalNetworkReader for LocalNetworkSource {
     fn read_local_networks(&self) -> Result<Vec<LocalNetwork>, LocalNetworksError> {
-        read().map_err(LocalNetworksError)
+        match self {
+            Self::System => read(),
+            Self::Listed(path) => std::fs::read_to_string(path)
+                .with_context(|| format!("reading the networks listed in {}", path.display()))
+                .and_then(|listed| listed_networks(&listed)),
+        }
+        .map_err(LocalNetworksError)
     }
+}
+
+/// The networks `listed` names, one per non-empty line, in order.
+fn listed_networks(listed: &str) -> anyhow::Result<Vec<LocalNetwork>> {
+    listed
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            let [interface, address, broadcast_address, gateway_mac] = fields[..] else {
+                anyhow::bail!(
+                    "a listed network is `interface address broadcast-address gateway-mac`, not {line:?}"
+                );
+            };
+            Ok(LocalNetwork {
+                interface: NetworkInterfaceName::try_new(interface.to_owned())
+                    .with_context(|| format!("reading the interface of {line:?}"))?,
+                address: address
+                    .parse()
+                    .with_context(|| format!("reading the address of {line:?}"))?,
+                broadcast_address: broadcast_address
+                    .parse()
+                    .with_context(|| format!("reading the broadcast address of {line:?}"))?,
+                gateway_mac: match gateway_mac {
+                    "-" => None,
+                    mac => Some(
+                        mac.parse()
+                            .with_context(|| format!("reading the gateway's card address of {line:?}"))?,
+                    ),
+                },
+            })
+        })
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
 fn read() -> anyhow::Result<Vec<LocalNetwork>> {
-    use anyhow::Context as _;
-
     let routes = std::fs::read_to_string("/proc/self/net/route")
         .context("reading the routing table at /proc/self/net/route")?;
     let neighbours = std::fs::read_to_string("/proc/self/net/arp")
@@ -330,5 +377,38 @@ IP address       HW type     Flags       HW address            Mask     Device
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_listed_network_reads_its_fields_and_a_malformed_line_is_refused() {
+        let networks = listed_networks(
+            "lo 127.0.0.1 127.255.255.255 02:00:00:00:00:01\n\neth0 192.0.2.20 192.0.2.255 -\n",
+        )
+        .unwrap();
+        assert_eq!(
+            networks,
+            [
+                LocalNetwork {
+                    interface: NetworkInterfaceName::try_new("lo".to_owned()).unwrap(),
+                    address: Ipv4Addr::LOCALHOST,
+                    broadcast_address: Ipv4Addr::new(127, 255, 255, 255),
+                    gateway_mac: Some(MacAddress::from_octets([0x02, 0, 0, 0, 0, 0x01])),
+                },
+                LocalNetwork {
+                    interface: NetworkInterfaceName::try_new("eth0".to_owned()).unwrap(),
+                    address: Ipv4Addr::new(192, 0, 2, 20),
+                    broadcast_address: Ipv4Addr::new(192, 0, 2, 255),
+                    gateway_mac: None,
+                },
+            ]
+        );
+        for malformed in [
+            "lo 127.0.0.1 127.255.255.255",
+            "lo 127.0.0.1 127.255.255.255 02:00:00:00:00:01 extra",
+            "lo 127.0.0.1 broadcast 02:00:00:00:00:01",
+            "lo 127.0.0.1 127.255.255.255 router",
+        ] {
+            assert!(listed_networks(malformed).is_err(), "{malformed}");
+        }
     }
 }

@@ -350,6 +350,7 @@ async fn serve(
         crate::remote_hosts::configured_hosts(arguments.hermetic, &local_machine),
         mimux_infra::ssh::SshRemoteHosts::default(),
         crate::remote_hosts::RemoteHostTimerDivisor::new(arguments.remote_host_timer_divisor),
+        arguments.local_networks_file.clone(),
     );
     let claude_accounts = crate::claude_usage::configured_accounts(arguments.hermetic);
     let homes = mimux_infra::agent_processes::AgentHomes::configured(&claude_accounts);

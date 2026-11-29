@@ -5,9 +5,11 @@
 //! logind says the machine is about to sleep, `tower` sends the app a notice on its WebTransport
 //! connection and closes it; the app moves to `gus` well before the checks that confirm an outage
 //! could, and its status mark says `tower went to sleep at <time> (idle), using gus`, since `gus`
-//! itself never heard `tower` announce it. With `gus` stopped first, as a box asleep without
-//! announcing it, no box answers, and the status details say `tower went to sleep at <time>
-//! (idle)`. It runs both cases in English and in Brazilian Portuguese.
+//! itself never heard `tower` announce it. `gus`'s networks are a stand-in file that puts it on
+//! `tower`'s home network over loopback, so the details offer to wake `tower`, and their Wake
+//! sends the packet there and says it is waking `tower`. With `gus` stopped first, as a box asleep
+//! without announcing it, no box answers, and the status details say `tower went to sleep at
+//! <time> (idle)`. It runs both cases in English and in Brazilian Portuguese.
 //!
 //! `just e2e-box-sleep` builds the debug application and runs it; it writes a screenshot of each
 //! state, and on failure the page's accessibility tree, beside the servers' logs, under the
@@ -46,6 +48,9 @@ const LOGIND_PATH: &str = "/org/freedesktop/login1";
 /// the other's Mimux.
 const SSH: &str =
     "#!/bin/sh\necho 'ssh: connect to host port 22: Connection timed out' >&2\nexit 255\n";
+/// `gus`'s networks as the stand-in file lists them: loopback, behind a gateway whose card address
+/// is `tower`'s home gateway, so wake packets stay on this machine.
+const GUS_NETWORKS: &str = "lo 127.0.0.1 127.255.255.255 02:00:00:00:00:01\n";
 /// Fails as a box whose `tailscaled` does not run.
 const TAILSCALE: &str = "#!/bin/sh\necho 'failed to connect to local tailscaled' >&2\nexit 1\n";
 /// Says GNOME suspends after an hour without input, on the charger and on battery.
@@ -94,6 +99,8 @@ struct Words {
     /// What the details say once no box answers, around the time tower went to sleep.
     gone_starts: &'static str,
     gone_ends: &'static str,
+    wake: &'static str,
+    waking: &'static str,
 }
 
 /// Whether `gus` answers when `tower` announces its sleep.
@@ -123,6 +130,8 @@ const ENGLISH: Words = Words {
     moved_details: "so Mimux continues on gus",
     gone_starts: "tower went to sleep at ",
     gone_ends: " (idle). It reconnects once tower",
+    wake: "Wake tower",
+    waking: "Waking tower… usually about 30 s",
 };
 
 const BRAZILIAN_PORTUGUESE: Words = Words {
@@ -133,6 +142,8 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     moved_details: "então o Mimux continua em gus",
     gone_starts: "tower entrou em suspensão às ",
     gone_ends: " por inatividade. Ele reconecta quando tower",
+    wake: "Acordar tower",
+    waking: "Acordando tower… costuma levar uns 30 s",
 };
 
 struct Check<'run> {
@@ -188,11 +199,21 @@ impl Check<'_> {
         let credential = pair_device(&tower).await?;
         let gus_database = directory.path().join("gus.db");
         snapshot_as_peer(&tower, &gus_database, "tower").await?;
+        let gus_networks = directory.path().join("gus-networks");
+        fs::write(&gus_networks, GUS_NETWORKS)?;
         let gus = app::start(ServerOptions {
             machine_name: Some("gus".to_owned()),
-            config: Some("hosts = [\"tower\"]\n".to_owned()),
+            config: Some(
+                "hosts = [\"tower\"]\n\
+                 wake = { tower = { mac = \"02:00:00:00:00:aa\", home_gateway_mac = \"02:00:00:00:00:01\" } }\n"
+                    .to_owned(),
+            ),
             database: Some(gus_database),
             environment: vec![("PATH".to_owned(), path)],
+            arguments: vec![
+                "--local-networks-file".to_owned(),
+                gus_networks.display().to_string(),
+            ],
             log_path: Some(others.log_path(artifacts, "gus", words)),
             ..ServerOptions::default()
         })
@@ -282,7 +303,25 @@ impl Check<'_> {
             .to_contain_text(words.moved_details)
             .await
             .context("the status details say the app continues on gus")?;
+        let wake = page.locator(r#".connection-status-details [data-testid="host-wake"]"#);
+        expect(wake.clone())
+            .with_timeout(WAIT_MAX)
+            .to_have_text(words.wake)
+            .await
+            .context("the status details offer to wake tower once gus lists it not answering")?;
         self.screenshot(page, "moved-status-details").await?;
+        wake.click(None).await?;
+        let status = page.locator(r#".connection-status-details [data-testid="host-wake-status"]"#);
+        expect(status.clone())
+            .with_timeout(WAIT_MAX)
+            .to_have_attribute("data-progress", "waiting")
+            .await
+            .context("gus sent tower's wake packet")?;
+        expect(status)
+            .to_have_text(words.waking)
+            .await
+            .context("the status details say the app is waking tower")?;
+        self.screenshot(page, "moved-waking-details").await?;
         Ok(moved_after)
     }
 

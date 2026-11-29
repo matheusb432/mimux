@@ -597,20 +597,20 @@ fn wake_remote_host_status(error: WakeRemoteHostError) -> Status {
             "this machine cannot tell which network it is on",
             ErrorReason::WakeNetworkUnknown,
         ),
-        WakeRemoteHostError::Refused { refusal, .. } => match refusal {
-            RemoteHostWakeRefusal::Unconfigured => (
-                "this machine's configuration gives the host no wake target",
-                ErrorReason::WakeUnconfigured,
-            ),
-            RemoteHostWakeRefusal::OtherNetwork => (
-                "this machine is not on the host's home network",
-                ErrorReason::WakeOtherNetwork,
-            ),
-            RemoteHostWakeRefusal::NetworkUnknown => (
-                "this machine cannot tell which network it is on",
-                ErrorReason::WakeNetworkUnknown,
-            ),
-        },
+        WakeRemoteHostError::Refused { refusal, .. } => (
+            match refusal {
+                RemoteHostWakeRefusal::Unconfigured => {
+                    "this machine's configuration gives the host no wake target"
+                }
+                RemoteHostWakeRefusal::OtherNetwork => {
+                    "this machine is not on the host's home network"
+                }
+                RemoteHostWakeRefusal::NetworkUnknown => {
+                    "this machine cannot tell which network it is on"
+                }
+            },
+            ErrorReason::from(*refusal),
+        ),
     };
     tracing::info!(
         error = format!("{:#}", anyhow::Error::from(error)),

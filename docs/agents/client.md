@@ -40,6 +40,7 @@ Without a snapshot, Home draws placeholders from [the skeleton primitive](../../
 [Terminal availability](../../crates/mimux-browser/src/views/terminal/available_terminal_sessions.rs) follows remote snapshots while visible and refreshes listings on foreground, unless [the activity stream](../../crates/mimux-browser/src/views/terminal/terminal_activity.rs) hears this machine's sessions, as on tmux; it then refreshes them when the sessions it hears move, including across a reconnect.
 Keep local RPC and remote snapshot generations separate so late reads cannot undo observations or session mutations.
 [SSH host inspection](../../crates/mimux-browser/src/views/connections/remote_ssh_hosts.rs) reuses this owner.
+[The host wakes](../../crates/mimux-browser/src/views/connections/host_wake.rs) own the wakes the app asks for and follow that owner's listings, and [the Wake action](../../crates/mimux-browser/src/views/connections/host_wake_action.rs) is the one control every place that shows an unavailable host mounts.
 
 [The service worker](../../crates/mimux-browser/pwa/sw.js) waits briefly for the server's shell, then falls back to the shell it holds, so a failed or slow launch starts at once and cannot start an older deployment; holding none, it waits for the server.
 It holds the newest shell any box returned, ordered by the build [the server](../../crates/mimux-server/src/http/assets.rs) names on each shell, and starts it in place of a server shell of an older build.

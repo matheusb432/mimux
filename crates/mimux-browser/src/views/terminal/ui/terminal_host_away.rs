@@ -30,7 +30,10 @@ use crate::{
         toast::toast_context::ToastContext,
         ui::button::{Button, ButtonSize, ButtonVariant},
     },
-    views::projects::{active_projects, api::query::use_list_projects},
+    views::{
+        connections::host_wake_action::HostWakeAction,
+        projects::{active_projects, api::query::use_list_projects},
+    },
 };
 
 /// How often the panel rereads the clock, so its "how long ago" stays within a minute.
@@ -219,6 +222,12 @@ pub(in crate::views::terminal) fn TerminalHostAway(
             <p class="terminal-host-away-since">{since}</p>
             <p class="terminal-host-away-reconnects">{reconnects}</p>
             <div class="terminal-host-away-actions">
+                <HostWakeAction host=Signal::derive(move || {
+                    unavailable
+                        .with(|unavailable| {
+                            unavailable.as_ref().map(|unavailable| unavailable.host().clone())
+                        })
+                }) />
                 <HostAwayAlternativeAction session />
                 <HostAwayQuietActions session host trying check close />
             </div>

@@ -17,6 +17,17 @@ use super::RemoteHosts;
 const LOCAL_NETWORKS_READ_INTERVAL: Duration = Duration::from_secs(15);
 
 impl RemoteHosts {
+    /// Reads this box's networks from `source`. Call before [`Self::with_wake_targets`], which
+    /// reads them.
+    #[must_use]
+    pub(crate) fn with_local_networks(
+        mut self,
+        source: mimux_infra::local_networks::LocalNetworkSource,
+    ) -> Self {
+        self.local_networks = source;
+        self
+    }
+
     /// Takes `targets` as what waking each configured host takes, and lists whether this box
     /// can wake each now.
     #[must_use]

@@ -135,7 +135,7 @@ pub(crate) struct RemoteHosts {
     scans: Arc<HashMap<RemoteHost, HostScans>>,
     timer_divisor: RemoteHostTimerDivisor,
     wake_targets: Arc<RemoteHostWakeTargets>,
-    local_networks: mimux_infra::local_networks::SystemLocalNetworks,
+    local_networks: mimux_infra::local_networks::LocalNetworkSource,
     pub(crate) client: SshRemoteHosts,
 }
 
@@ -181,7 +181,7 @@ impl RemoteHosts {
             scans: Arc::new(scans),
             timer_divisor: RemoteHostTimerDivisor::WHOLE,
             wake_targets: Arc::default(),
-            local_networks: mimux_infra::local_networks::SystemLocalNetworks,
+            local_networks: mimux_infra::local_networks::LocalNetworkSource::System,
             client,
         }
     }

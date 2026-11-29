@@ -402,14 +402,14 @@ e2e-task-session:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin task_session_check
 
-# Check, in headless Chromium at phone size against a configured host whose stand-in `ssh` and `tailscale` report it asleep, with its Mimux stopped, or cut off from the network, what the app does of each: where it lands, the rail's mark and sheet for an asleep host, the away panel, the status mark and its details, the tab's reason, Connections, the tabs' return once the host answers, a refused session creation, and the status once the server itself goes silent, in English and Brazilian Portuguese, writing a screenshot of each into `output`.
+# Check, in headless Chromium at phone size against a configured host whose stand-in `ssh` and `tailscale` report it asleep, with its Mimux stopped, or cut off from the network, what the app does of each: where it lands, the rail's mark and sheet for an asleep host, the away panel, the status mark and its details, the tab's reason, Connections, Wake and its progress against a stand-in home network, the tabs' return once the host answers, the refusal to wake from another network, a refused session creation, and the status once the server itself goes silent, in English and Brazilian Portuguese, writing a screenshot of each into `output`.
 [group('quality')]
 e2e-host-unavailable output='.artifacts/host-unavailable-check':
     @just build
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin host_unavailable_check -- "{{ output }}"
 
-# Check, in headless Chromium at phone size, that the app leaves a box that announces its sleep at once and says why, and names the sleep when the other box is asleep too, against two isolated servers, one with a stand-in logind, in English and Brazilian Portuguese, writing screenshots under `output`.
+# Check, in headless Chromium at phone size, that the app leaves a box that announces its sleep at once and says why, offers to wake it from the other box and says it is waking it, and names the sleep when the other box is asleep too, against two isolated servers, one with a stand-in logind, in English and Brazilian Portuguese, writing screenshots under `output`.
 [group('quality')]
 e2e-box-sleep output='.artifacts/box-sleep-check':
     @just build

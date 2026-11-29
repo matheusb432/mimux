@@ -661,6 +661,21 @@
     "drawer_row_other": "{{ host }} em suspensão ou desligado, {{ count }} sessões",
     "session": "{{ name }}, {{ host }} em suspensão ou desligado"
   },
+  "host_wake": {
+    "wake": "Acordar {{ host }}",
+    "sending": "Acordando {{ host }}…",
+    "waiting": "Acordando {{ host }}… costuma levar uns {{ seconds }} s",
+    "waiting_long_one": "Ainda acordando {{ host }}… pode levar até {{ count }} minuto",
+    "waiting_long_other": "Ainda acordando {{ host }}… pode levar até {{ count }} minutos",
+    "answered": "{{ host }} acordou",
+    "timed_out_one": "{{ host }} não respondeu em {{ count }} minuto. Confira se o cabo de rede está conectado e se o Wake-on-LAN está ativado.",
+    "timed_out_other": "{{ host }} não respondeu em {{ count }} minutos. Confira se o cabo de rede está conectado e se o Wake-on-LAN está ativado.",
+    "failed": "Não foi possível pedir a {{ sender }} para acordar {{ host }}. Tente novamente.",
+    "other_network": "{{ sender }} não está na rede de casa de {{ host }}, então não consegue acordá-lo.",
+    "other_network_waker": "{{ sender }} não está na rede de casa de {{ host }}, mas {{ waker }} está: use {{ waker }} em Conexões para acordá-lo.",
+    "network_unknown": "{{ sender }} não sabe em qual rede está, então não consegue acordar {{ host }}.",
+    "unconfigured": "{{ sender }} não tem Wake-on-LAN configurado para {{ host }}."
+  },
   "terminal_palette": {
     "actions": "Ações da paleta de comandos",
     "open": "Abrir paleta de comandos",

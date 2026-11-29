@@ -103,15 +103,16 @@ pub use system_settings::{
 };
 pub use terminal::{
     GatewayMachine, HostSession, LocalNetwork, MachineName, NetworkInterfaceName,
-    NetworkInterfaceNameError, RemoteHost, RemoteHostConnection, RemoteHostConnectionError,
+    NetworkInterfaceNameError, REMOTE_HOST_WAKE_CHECK_INTERVAL, REMOTE_HOST_WAKE_DURATION_USUAL,
+    REMOTE_HOST_WAKE_WAIT_MAX, RemoteHost, RemoteHostConnection, RemoteHostConnectionError,
     RemoteHostError, RemoteHostFailureKind, RemoteHostLanProbe, RemoteHostListing,
     RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown, RemoteHostSessions,
     RemoteHostShutdownKind, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostSleepReason,
     RemoteHostSleepRecord, RemoteHostSleepRecordError, RemoteHostTailnet, RemoteHostTailnetPeer,
     RemoteHostTailnetPing, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
-    RemoteHostWake, RemoteHostWakeRefusal, RemoteHostWakeRoute, RemoteHostWakeTarget,
-    RemoteHostWakeTargets, RemoteHostWakeTargetsError, ScratchSessionBase, ScratchSessionBaseError,
-    SessionName, SessionNameError, terminal_control_byte,
+    RemoteHostWake, RemoteHostWakeProgress, RemoteHostWakeRefusal, RemoteHostWakeRoute,
+    RemoteHostWakeTarget, RemoteHostWakeTargets, RemoteHostWakeTargetsError, ScratchSessionBase,
+    ScratchSessionBaseError, SessionName, SessionNameError, terminal_control_byte,
 };
 pub use terminal_action::{
     TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionCatalog,

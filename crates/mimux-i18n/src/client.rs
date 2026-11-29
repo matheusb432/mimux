@@ -9,8 +9,9 @@ use leptos::prelude::*;
 use leptos_i18n::Locale as _;
 use leptos_use_locales::use_locales;
 use mimux_models::{
-    RemoteHostShutdownKind, RemoteHostSleepReason, RemoteHostTime, RemoteHostUnavailable,
-    RemoteHostUnavailableCause, sleep_hold::SleepHolds,
+    REMOTE_HOST_WAKE_DURATION_USUAL, REMOTE_HOST_WAKE_WAIT_MAX, RemoteHostShutdownKind,
+    RemoteHostSleepReason, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
+    RemoteHostWakeProgress, RemoteHostWakeRefusal, sleep_hold::SleepHolds,
 };
 use mimux_wire::{
     pb::{ErrorDetail, ErrorReason},
@@ -1325,6 +1326,89 @@ pub fn host_away_drawer_row_label(locale: Locale, host: &str, session_count: usi
         host = host,
         count = session_count
     )
+}
+
+/// Labels in `locale` the action that wakes `host`, such as "Wake tower".
+#[must_use]
+pub fn host_wake_label(locale: Locale, host: &str) -> String {
+    td_string!(locale, host_wake.wake, host = host)
+}
+
+/// Says in `locale` how waking `host` goes at `now`, which `sender`, the box asked to send its
+/// wake packet, was asked for, such as "Waking tower… usually about 30 s"; a refusal names
+/// `waker`, another box that can wake `host`, when there is one.
+#[must_use]
+pub fn host_wake_progress_message(
+    locale: Locale,
+    host: &str,
+    sender: &str,
+    waker: Option<&str>,
+    progress: RemoteHostWakeProgress,
+    now: RemoteHostTime,
+) -> String {
+    let minutes = REMOTE_HOST_WAKE_WAIT_MAX.as_secs() / 60;
+    match progress {
+        RemoteHostWakeProgress::Sending => td_string!(locale, host_wake.sending, host = host),
+        RemoteHostWakeProgress::Waiting { .. }
+            if progress
+                .waited(now)
+                .is_some_and(|waited| waited >= REMOTE_HOST_WAKE_DURATION_USUAL) =>
+        {
+            td_string!(locale, host_wake.waiting_long, host = host, count = minutes)
+        }
+        RemoteHostWakeProgress::Waiting { .. } => td_string!(
+            locale,
+            host_wake.waiting,
+            host = host,
+            seconds = REMOTE_HOST_WAKE_DURATION_USUAL.as_secs()
+        ),
+        RemoteHostWakeProgress::Answered => td_string!(locale, host_wake.answered, host = host),
+        RemoteHostWakeProgress::Refused(refusal) => {
+            host_wake_refusal_message(locale, host, sender, waker, refusal)
+        }
+        RemoteHostWakeProgress::Failed => {
+            td_string!(locale, host_wake.failed, host = host, sender = sender)
+        }
+        RemoteHostWakeProgress::TimedOut => {
+            td_string!(locale, host_wake.timed_out, host = host, count = minutes)
+        }
+    }
+}
+
+/// Says in `locale` why `sender` cannot wake `host`, such as "gus isn't on tower's home network,
+/// so it can't wake it.", naming `waker`, another box that answers and can, when there is one.
+#[must_use]
+pub fn host_wake_refusal_message(
+    locale: Locale,
+    host: &str,
+    sender: &str,
+    waker: Option<&str>,
+    refusal: RemoteHostWakeRefusal,
+) -> String {
+    match (refusal, waker) {
+        (RemoteHostWakeRefusal::OtherNetwork, Some(waker)) => td_string!(
+            locale,
+            host_wake.other_network_waker,
+            host = host,
+            sender = sender,
+            waker = waker
+        ),
+        (RemoteHostWakeRefusal::OtherNetwork, None) => td_string!(
+            locale,
+            host_wake.other_network,
+            host = host,
+            sender = sender
+        ),
+        (RemoteHostWakeRefusal::NetworkUnknown, _) => td_string!(
+            locale,
+            host_wake.network_unknown,
+            host = host,
+            sender = sender
+        ),
+        (RemoteHostWakeRefusal::Unconfigured, _) => {
+            td_string!(locale, host_wake.unconfigured, host = host, sender = sender)
+        }
+    }
 }
 
 /// Presents a failed project terminal session creation in `locale`: saying why the host does not

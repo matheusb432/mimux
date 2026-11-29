@@ -56,6 +56,32 @@ impl From<pb::RemoteHostWake> for RemoteHostWake {
     }
 }
 
+/// The reason a refused `WakeRemoteHost` carries.
+impl From<RemoteHostWakeRefusal> for pb::ErrorReason {
+    fn from(refusal: RemoteHostWakeRefusal) -> Self {
+        match refusal {
+            RemoteHostWakeRefusal::Unconfigured => Self::WakeUnconfigured,
+            RemoteHostWakeRefusal::OtherNetwork => Self::WakeOtherNetwork,
+            RemoteHostWakeRefusal::NetworkUnknown => Self::WakeNetworkUnknown,
+        }
+    }
+}
+
+/// The refusal a failed `WakeRemoteHost`'s reason names; any other reason is returned as the
+/// error.
+impl TryFrom<pb::ErrorReason> for RemoteHostWakeRefusal {
+    type Error = pb::ErrorReason;
+
+    fn try_from(reason: pb::ErrorReason) -> Result<Self, Self::Error> {
+        match reason {
+            pb::ErrorReason::WakeUnconfigured => Ok(Self::Unconfigured),
+            pb::ErrorReason::WakeOtherNetwork => Ok(Self::OtherNetwork),
+            pb::ErrorReason::WakeNetworkUnknown => Ok(Self::NetworkUnknown),
+            other => Err(other),
+        }
+    }
+}
+
 impl From<RemoteHostSleepReason> for pb::RemoteHostSleepReason {
     fn from(reason: RemoteHostSleepReason) -> Self {
         match reason {
@@ -361,6 +387,24 @@ mod tests {
         assert_eq!(
             older.wake,
             RemoteHostWake::Refused(RemoteHostWakeRefusal::Unconfigured)
+        );
+    }
+
+    #[test]
+    fn a_wake_refusal_round_trips_through_its_error_reason_and_other_reasons_name_none() {
+        for refusal in [
+            RemoteHostWakeRefusal::Unconfigured,
+            RemoteHostWakeRefusal::OtherNetwork,
+            RemoteHostWakeRefusal::NetworkUnknown,
+        ] {
+            assert_eq!(
+                RemoteHostWakeRefusal::try_from(pb::ErrorReason::from(refusal)),
+                Ok(refusal)
+            );
+        }
+        assert_eq!(
+            RemoteHostWakeRefusal::try_from(pb::ErrorReason::Unexpected),
+            Err(pb::ErrorReason::Unexpected)
         );
     }
 

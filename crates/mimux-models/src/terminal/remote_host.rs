@@ -11,6 +11,7 @@ use crate::sleep_hold::SleepHolds;
 mod power;
 mod unavailability;
 mod wake;
+mod wake_progress;
 
 pub use power::{
     RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown, RemoteHostShutdownKind,
@@ -25,6 +26,10 @@ pub use wake::{
     LocalNetwork, NetworkInterfaceName, NetworkInterfaceNameError, RemoteHostWake,
     RemoteHostWakeRefusal, RemoteHostWakeRoute, RemoteHostWakeTarget, RemoteHostWakeTargets,
     RemoteHostWakeTargetsError,
+};
+pub use wake_progress::{
+    REMOTE_HOST_WAKE_CHECK_INTERVAL, REMOTE_HOST_WAKE_DURATION_USUAL, REMOTE_HOST_WAKE_WAIT_MAX,
+    RemoteHostWakeProgress,
 };
 
 /// A multiplexer session together with the host that runs it; no host means this machine.

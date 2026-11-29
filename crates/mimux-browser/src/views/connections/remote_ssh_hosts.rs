@@ -19,7 +19,7 @@ use crate::{
         },
     },
     views::{
-        agents::agents_feed::AgentsContext,
+        agents::agents_feed::AgentsContext, connections::host_wake_action::HostWakeAction,
         terminal::available_terminal_sessions::AvailableTerminalSessionsContext,
     },
 };
@@ -154,6 +154,12 @@ fn RemoteSshHost(host: Signal<Option<RemoteHostSessions>>) -> impl IntoView {
                         }
                     })
             }}
+            <HostWakeAction
+                host=Signal::derive(move || {
+                    host.with(|host| host.as_ref().map(|host| host.host.clone()))
+                })
+                variant=ButtonVariant::Secondary
+            />
             <div class="connection-actions">
                 <Button
                     variant=ButtonVariant::Secondary

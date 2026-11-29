@@ -14,6 +14,7 @@ use super::{
     connection_status::{
         AnnouncedDown, ConnectionStatus, ConnectionStatusTone, KeptAwakeBox, RetryOutcome,
     },
+    host_wake_action::HostWakeAction,
     version_notice::{VersionMismatch, VersionRemedy},
 };
 use crate::shared::{
@@ -143,6 +144,10 @@ pub(crate) fn ConnectionStatusDetails(
                                 _ => None,
                             })
                     }}
+                    <HostWakeAction
+                        host=Signal::derive(move || status.with(status_wake_host))
+                        variant=ButtonVariant::Secondary
+                    />
                     <AppUpdateFailure status app_update />
                     <RetryOutcomeLine retry error />
                     <KeptAwakeBoxes boxes=kept_awake />
@@ -676,4 +681,16 @@ fn last_seen_states(
         .map(|host| host_unavailable_brief(locale, host, device_time(locale)))
         .chain(gateway_state)
         .collect()
+}
+
+/// The host the details offer to wake: one the box the app calls holds as not answering, or the
+/// box the app moved off.
+fn status_wake_host(status: &ConnectionStatus) -> Option<mimux_models::RemoteHost> {
+    match status {
+        ConnectionStatus::HostUnavailable { first, .. } => Some(first.host().clone()),
+        ConnectionStatus::MovedFrom { off, .. } => {
+            mimux_models::RemoteHost::try_new(off.clone()).ok()
+        }
+        _ => None,
+    }
 }

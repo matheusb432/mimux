@@ -661,6 +661,21 @@
     "drawer_row_other": "{{ host }} asleep or off, {{ count }} sessions",
     "session": "{{ name }}, {{ host }} asleep or off"
   },
+  "host_wake": {
+    "wake": "Wake {{ host }}",
+    "sending": "Waking {{ host }}…",
+    "waiting": "Waking {{ host }}… usually about {{ seconds }} s",
+    "waiting_long_one": "Still waking {{ host }}… it can take up to {{ count }} minute",
+    "waiting_long_other": "Still waking {{ host }}… it can take up to {{ count }} minutes",
+    "answered": "{{ host }} is awake",
+    "timed_out_one": "{{ host }} didn't answer within {{ count }} minute. Check that its network cable is plugged in and that Wake-on-LAN is on.",
+    "timed_out_other": "{{ host }} didn't answer within {{ count }} minutes. Check that its network cable is plugged in and that Wake-on-LAN is on.",
+    "failed": "Couldn't ask {{ sender }} to wake {{ host }}. Try again.",
+    "other_network": "{{ sender }} isn't on {{ host }}'s home network, so it can't wake it.",
+    "other_network_waker": "{{ sender }} isn't on {{ host }}'s home network, but {{ waker }} is: use {{ waker }} in Connections to wake it.",
+    "network_unknown": "{{ sender }} can't tell which network it's on, so it can't wake {{ host }}.",
+    "unconfigured": "{{ sender }} has no Wake-on-LAN setup for {{ host }}."
+  },
   "terminal_palette": {
     "actions": "Command palette actions",
     "open": "Open command palette",
