@@ -1,0 +1,19 @@
+msgid ""
+msgstr ""
+"Language: pt_BR\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "About"
+msgstr "Sobre"
+
+msgid "Nothing here yet."
+msgstr "Nada por aqui ainda."
+
+msgid "Back"
+msgstr "Voltar"
+
+msgid "A companion to Mimux on your computers."
+msgstr "Um companheiro do Mimux nos seus computadores."

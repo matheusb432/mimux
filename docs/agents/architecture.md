@@ -38,6 +38,7 @@
 | Performance workloads and browser measurement support | [Benchmarks](../../benchmarks/src/lib.rs) and [browser benchmarks](../../benchmarks/browser/src/lib.rs) |
 | Native client integration tests against a real server | [GUI tests](../../crates/mimux-gui-tests/tests) |
 | Ghostty screenshot oracle, offscreen fixture rendering, and terminal window benchmarks | [Terminal oracle](../../crates/mimux-terminal-oracle/src/lib.rs) |
+| Mimux's Android app: its Slint screens and their state, and on Android its process root | [Android app](../../crates/mimux-android/src/lib.rs) and [its Gradle project](../../crates/mimux-android/android); [Android](android.md) owns its build |
 | Clawd, the Linux desktop pet that follows the local server's agents and Claude and Codex usage | [Desktop pet](../../crates/mimux-pet/src/main.rs) |
 | Mimux Shell, the GNOME Shell extension that docks, shows, and hides the quake | [Extension](../../gnome-shell/mimux-shell@mimux.github.io/extension.js); [GNOME Shell](gnome-shell.md) owns its contract |
 

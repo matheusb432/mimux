@@ -1,0 +1,5 @@
+.gradle/
+build/
+local.properties
+# cargo-ndk writes the Rust library here for each build.
+app/src/main/jniLibs/

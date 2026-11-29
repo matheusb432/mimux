@@ -1,0 +1,42 @@
+# Android app
+
+[The product page](../android.md) describes what the app does.
+`mimux-android` holds the app: [the library](../../crates/mimux-android/src/lib.rs), [its Slint screens](../../crates/mimux-android/ui/app.slint), [its languages](../../crates/mimux-android/src/language.rs), [its Brazilian Portuguese](../../crates/mimux-android/lang/pt_BR/LC_MESSAGES/mimux-android.po), [the process root on Android](../../crates/mimux-android/src/android.rs), and [the Gradle project](../../crates/mimux-android/android) that packages it.
+[The architecture gate](../../xtask/src/verbs/check_structure.rs) classifies it as a native client.
+
+## What builds where
+
+On Linux the crate builds its screens and their state with no windowing backend, so the gates open no window and need no Android toolchain; `just check` and `just test` cover it on every box.
+[The manifest](../../crates/mimux-android/Cargo.toml) adds Slint's Android backend, which draws with Skia, and the Android logger only when building for Android, which alone compiles the process root.
+The tests reach Slint's testing backend and software renderer through dev-dependencies that every target but Android has.
+
+The Android build lives in [the `android` recipes](../../just/android.justfile), which need Harbor's Android toolchain: the SDK and NDK that `ANDROID_HOME` and `ANDROID_NDK_ROOT` name, and cargo-ndk.
+They build the Rust library with cargo-ndk for each ABI into the Gradle project's `jniLibs`, then run its Gradle wrapper; the recipe sets the environment Skia's and Slint's Android builds read.
+Skia has no prebuilt libraries for 32-bit ARM or x86, so the first build of each ABI in a checkout compiles Skia from source, which takes minutes; later builds reuse it.
+[gradle.properties](../../crates/mimux-android/android/gradle.properties) holds the application ID and the minimum API level, which both Gradle and the recipes read.
+
+| Recipe | Does |
+| -- | -- |
+| `just android build [abi...]` | Release APKs for the given ABIs, every ABI by default, one APK each |
+| `just android install <serial>` | Builds the APK for the device's ABI and installs it with `adb install -r` |
+| `just android run <serial>` | Starts the installed app |
+| `just android check <serial>` | [The device check](verification.md#android-app) |
+| `just android lint` | Clippy on the library built for 32-bit ARM, then Android lint with warnings denied |
+| `just android render` | PNGs of every screen in both languages from the software renderer, under `.artifacts/android-render/` |
+
+## Screens and languages
+
+The screens live in Slint files beside [the app window](../../crates/mimux-android/ui/app.slint), which owns which screen shows and the Back key, and take their colours from [the palette](../../crates/mimux-android/ui/palette.slint).
+Mark user-visible text with `@tr` and add its translation to the Brazilian Portuguese `.po` file; the build bundles translations into the library without context, and [the screen tests](../../crates/mimux-android/tests/screens.rs) read the screens in both languages.
+Slint's royalty-free licence asks for its `AboutSlint` credit on an About screen reachable from the app's top level; keep it there.
+
+## Release key
+
+Gradle signs the release build with the key whose properties file the `mimux.signing` Gradle property names; the recipes pass `MIMUX_ANDROID_SIGNING`, or `~/.config/mimux/android-signing/mimux-release.properties` when it is unset.
+That file holds `storeFile`, relative to the file, `storePassword`, `keyAlias`, and `keyPassword`; the key and its passwords stay out of the repository.
+Android installs an update only when its key matches the installed app's.
+
+## Java
+
+The manifest runs the framework's `NativeActivity`, which loads the library and calls its `android_main`, and declares that the app has no code of its own; Slint's backend loads its own Java helper.
+A Java class, such as a service that calls into Rust, needs Java sources in the Gradle project and `android:hasCode` removed from [the manifest](../../crates/mimux-android/android/app/src/main/AndroidManifest.xml).

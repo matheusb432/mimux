@@ -27,6 +27,7 @@ members = [
     "crates/mimux-gui",
     "crates/mimux-gui-tests",
     "crates/mimux-pet",
+    "crates/mimux-android",
     "crates/mimux-terminal-engine",
     "crates/mimux-terminal-renderer",
     "crates/mimux-terminal-oracle",
@@ -156,7 +157,7 @@ leptos-use-locales = "0.20"
 leptos-use-on-click-outside = "0.20"
 leptos-use-storage = "0.20"
 leptos-use-timeout-fn = "0.20"
-leptos_i18n = { version = "=0.6.2", default-features = false, features = [
+leptos_i18n = { version = "=0.6.4", default-features = false, features = [
     "csr",
     "icu_compiled_data",
     "plurals",

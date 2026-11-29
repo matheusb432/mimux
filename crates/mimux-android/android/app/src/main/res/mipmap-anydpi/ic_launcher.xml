@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The PWA's maskable icon, which fills the launcher's mask: the visible 72dp of the 108dp layer. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/launcher_background" />
+    <foreground>
+        <inset
+            android:drawable="@drawable/launcher_face"
+            android:inset="18dp" />
+    </foreground>
+</adaptive-icon>

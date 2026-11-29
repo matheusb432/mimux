@@ -1,0 +1,50 @@
+import { Button } from "std-widgets.slint";
+import { Palette } from "palette.slint";
+
+export component HomeScreen {
+    callback about-requested();
+
+    VerticalLayout {
+        Rectangle {
+            height: 56px;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 8px;
+                spacing: 8px;
+                Text {
+                    text: "Mimux";
+                    color: Palette.text;
+                    font-size: 20px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: @tr("About");
+                        clicked => {
+                            root.about-requested();
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - self.height;
+                height: 1px;
+                background: Palette.line;
+            }
+        }
+
+        empty-state := Text {
+            text: @tr("Nothing here yet.");
+            color: Palette.faint;
+            font-size: 16px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            vertical-stretch: 1;
+        }
+    }
+}

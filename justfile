@@ -2,6 +2,7 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set windows-shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set positional-arguments
 
+mod android 'just/android.justfile'
 mod infra 'just/infra.justfile'
 mod git 'just/git.justfile'
 mod tasks 'just/tasks.justfile'

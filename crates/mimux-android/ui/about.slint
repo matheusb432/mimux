@@ -1,0 +1,64 @@
+import { AboutSlint, Button } from "std-widgets.slint";
+import { Palette } from "palette.slint";
+
+export component AboutScreen {
+    callback back-requested();
+
+    VerticalLayout {
+        Rectangle {
+            height: 56px;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 16px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: @tr("Back");
+                        clicked => {
+                            root.back-requested();
+                        }
+                    }
+                }
+
+                Text {
+                    text: @tr("About");
+                    color: Palette.text;
+                    font-size: 20px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+            }
+
+            Rectangle {
+                y: parent.height - self.height;
+                height: 1px;
+                background: Palette.line;
+            }
+        }
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            alignment: start;
+            vertical-stretch: 1;
+            Text {
+                text: "Mimux";
+                color: Palette.text;
+                font-size: 24px;
+                font-weight: 600;
+            }
+
+            description := Text {
+                text: @tr("A companion to Mimux on your computers.");
+                color: Palette.dim;
+                font-size: 16px;
+                wrap: word-wrap;
+            }
+
+            // Slint's royalty-free licence asks for this credit in the app's About screen.
+            AboutSlint { }
+        }
+    }
+}

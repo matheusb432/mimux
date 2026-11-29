@@ -33,6 +33,18 @@ The module's own crates test their SQL against the same catalog through gtl-infr
 [mimux-server's tasks module tests](../../crates/mimux-server/tests/tasks_module.rs) cover the local socket and the legacy database import through the isolated server, and [its task tracker tests](../../crates/mimux-server/tests/task_tracker.rs) the in-process tracker.
 `just tasks test-process` builds pwf's release binaries and [the test server](../../crates/pwf-tests/src/bin/pwf-test-server.rs) and runs pwf's process suites: the CLI contracts and user journeys, the Neovim plugin in headless Neovim, and the MCP server over stdio; `just test` leaves them out.
 
+## Android app
+
+[The Android guide](android.md) owns the app's build; this section owns its checks.
+`just test` covers the screens on Linux: [the screen tests](../../crates/mimux-android/tests/screens.rs) drive them through Slint's testing backend, and [the render test](../../crates/mimux-android/tests/render.rs) draws each screen in both languages with Slint's software renderer, whose pixels differ from what Skia draws on a device.
+UI automation sees the app's window as one opaque view, so checks on a device read the app's log and screenshots.
+`just android check <serial>` runs [the device check](../../crates/mimux-android/tests/device.rs), which restarts the installed app, waits for its first frame in the log, and saves a screenshot of its home screen once the middle of the screen shows the home screen's background.
+Reach a screen other than home by tapping its button's coordinates in a screenshot with `adb shell input tap`.
+
+- Check on the `api27` emulator first, which runs the phone's Android 8.1; start it through its Harbor service, as Harbor's Android guide and the `android-devices` skill show, and stop it afterwards if you started it.
+- Check Brazilian Portuguese on the emulator: Android 8.1 has no per-app language, so the app follows the device's. Run `adb root`, then `adb shell setprop persist.sys.locale pt-BR`, `adb shell stop` and `adb shell start`. The emulator keeps its data, and with it this language, across restarts, so set `en-US` back the same way and run `adb unroot` once done.
+- The home phone is in everyday use. Install only Mimux's app there, after `aapt2 dump badging` lists `armeabi-v7a` and a `minSdkVersion` of 27; change none of its settings, do not reboot it, and leave its log buffer as it is, since logging on the phone keeps running. Press Home after a check, so the phone shows its launcher again.
+
 ## MCP server changes
 
 [MCP verification](mcp.md#verification) owns the stdio contracts, the `tools/list` byte gate, and live checks of `mimux mcp`.

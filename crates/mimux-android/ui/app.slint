@@ -1,0 +1,55 @@
+import { AboutScreen } from "about.slint";
+import { HomeScreen } from "home.slint";
+import { Palette } from "palette.slint";
+
+export { Palette }
+
+export enum Screen {
+    home,
+    about,
+}
+
+export component AppWindow inherits Window {
+    in-out property <Screen> screen: Screen.home;
+
+    title: "Mimux";
+    preferred-width: 360px;
+    preferred-height: 640px;
+    background: Palette.background;
+    forward-focus: keys;
+
+    // The screen that leaves takes the focused element with it, so the key scope takes focus back
+    // to keep receiving the Back key.
+    function show(screen: Screen) {
+        root.screen = screen;
+        keys.focus();
+    }
+
+    keys := FocusScope {
+        // Android finishes the activity when the window leaves Back unhandled, as on the home screen.
+        key-pressed(event) => {
+            if (event.text == Key.Back && root.screen != Screen.home) {
+                root.show(Screen.home);
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding-top: root.safe-area-insets.top;
+            padding-bottom: root.safe-area-insets.bottom;
+            padding-left: root.safe-area-insets.left;
+            padding-right: root.safe-area-insets.right;
+            if root.screen == Screen.home: HomeScreen {
+                about-requested => {
+                    root.show(Screen.about);
+                }
+            }
+            if root.screen == Screen.about: AboutScreen {
+                back-requested => {
+                    root.show(Screen.home);
+                }
+            }
+        }
+    }
+}

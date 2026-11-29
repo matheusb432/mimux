@@ -1,0 +1,108 @@
+set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+set working-directory := '..'
+set positional-arguments
+
+gradle_project := 'crates/mimux-android/android'
+# The phone's 32-bit ARM, and the x86 and x86_64 of the api27 and api37 emulators.
+abis_supported := 'armeabi-v7a x86 x86_64'
+signing_properties := env('MIMUX_ANDROID_SIGNING', env('HOME') + '/.config/mimux/android-signing/mimux-release.properties')
+
+_default:
+    @just --list android
+
+# Build the release APKs for the given ABIs, all of them by default, signed with the release key that MIMUX_ANDROID_SIGNING names or ~/.config/mimux/android-signing/mimux-release.properties, into the Gradle project's app/build/outputs/apk/release/.
+[script('bash')]
+build *abis:
+    set -Eeuo pipefail
+    just android _require-toolchain
+    [[ -f {{ quote(signing_properties) }} ]] || { echo "no release key at {{ signing_properties }}; set MIMUX_ANDROID_SIGNING to its properties file" >&2; exit 1; }
+    abis=("$@")
+    ((${#abis[@]})) || abis=({{ abis_supported }})
+    just android _rust-library "${abis[@]}"
+    (IFS=,; {{ gradle_project }}/gradlew -p {{ gradle_project }} --quiet -Pmimux.abis="${abis[*]}" \
+      -Pmimux.signing={{ quote(signing_properties) }} assembleRelease)
+    for abi in "${abis[@]}"; do ls {{ gradle_project }}/app/build/outputs/apk/release/app-"$abi"-release.apk; done
+
+# Build the APK for the device with this adb serial and install it there, replacing an earlier install.
+[script('bash')]
+install serial:
+    set -Eeuo pipefail
+    abi=$(just android _device-abi "$1")
+    just android build "$abi"
+    adb -s "$1" install -r {{ gradle_project }}/app/build/outputs/apk/release/app-"$abi"-release.apk
+
+# Start the installed app on the device with this adb serial.
+run serial:
+    adb -s "$1" shell am start -n "$(just android _application-id)/android.app.NativeActivity"
+
+# Restart the installed app on the device with this adb serial and check that it draws its home screen, saving the screenshot as .artifacts/android/<serial>-home.png.
+check serial:
+    mkdir -p .artifacts/android
+    MIMUX_ANDROID_SERIAL="$1" MIMUX_ANDROID_APPLICATION_ID="$(just android _application-id)" \
+      MIMUX_ANDROID_SCREENSHOT="$PWD/.artifacts/android/$1-home.png" \
+      cargo nextest run --locked -p mimux-android --test integration --run-ignored only device::
+
+# Lint the Android build: Clippy on the library built for the phone's ABI, then Android lint on the Gradle project.
+[script('bash')]
+lint:
+    set -Eeuo pipefail
+    just android _require-toolchain
+    just android _cargo-ndk -t armeabi-v7a -- clippy --locked --release -p mimux-android --lib -- -D warnings
+    abis=({{ abis_supported }})
+    (IFS=,; {{ gradle_project }}/gradlew -p {{ gradle_project }} --quiet -Pmimux.abis="${abis[*]}" lintRelease)
+
+# Draw every screen in both languages with Slint's software renderer on this box, as PNGs in .artifacts/android-render/.
+render:
+    mkdir -p .artifacts/android-render
+    MIMUX_ANDROID_RENDER_DIRECTORY="$PWD/.artifacts/android-render" cargo nextest run --locked -p mimux-android --test integration render::
+
+# Build the library for each ABI into the Gradle project's jniLibs, which holds only these ABIs afterwards.
+[script('bash')]
+_rust-library *abis:
+    set -Eeuo pipefail
+    rm -rf {{ gradle_project }}/app/src/main/jniLibs
+    targets=()
+    for abi in "$@"; do targets+=(-t "$abi"); done
+    # The workspace builds the library as an rlib; Gradle packages it as a shared object.
+    just android _cargo-ndk "${targets[@]}" -o {{ gradle_project }}/app/src/main/jniLibs \
+      -- rustc --locked --release -p mimux-android --lib --crate-type cdylib
+
+# Run cargo-ndk with the environment Slint's Android build needs: cargo-ndk's options, then -- and Cargo's.
+[script('bash')]
+_cargo-ndk *arguments:
+    set -Eeuo pipefail
+    options=()
+    while (($#)) && [[ $1 != -- ]]; do options+=("$1"); shift; done
+    shift
+    platform=$(sed -n 's/^mimux\.minSdk=//p' {{ gradle_project }}/gradle.properties)
+    # Skia publishes no prebuilt libraries for 32-bit ARM or x86, so it builds from source for every ABI.
+    # Slint's backend compiles its Java helper against the SDK's android.jar with these build tools.
+    ANDROID_NDK="$ANDROID_NDK_ROOT" FORCE_SKIA_BUILD=1 \
+      ANDROID_JAR="$ANDROID_HOME/platforms/android-37.0/android.jar" ANDROID_BUILD_TOOLS_VERSION=37.0.0 \
+      cargo ndk --platform "$platform" "${options[@]}" "$@"
+
+_application-id:
+    @sed -n 's/^mimux\.applicationId=//p' {{ gradle_project }}/gradle.properties
+
+# The first ABI the device runs that the app builds for.
+[script('bash')]
+_device-abi serial:
+    set -Eeuo pipefail
+    for abi in $(adb -s "$1" shell getprop ro.product.cpu.abilist | tr -d '\r' | tr , ' '); do
+      if [[ " {{ abis_supported }} " == *" $abi "* ]]; then echo "$abi"; exit 0; fi
+    done
+    echo "device $1 runs none of: {{ abis_supported }}" >&2
+    exit 1
+
+# The Android build needs Harbor's Android toolchain, which only boxes that build Android have.
+[script('bash')]
+_require-toolchain:
+    set -Eeuo pipefail
+    missing=()
+    [[ -n ${ANDROID_HOME-} && -d ${ANDROID_HOME-} ]] || missing+=(ANDROID_HOME)
+    [[ -n ${ANDROID_NDK_ROOT-} && -d ${ANDROID_NDK_ROOT-} ]] || missing+=(ANDROID_NDK_ROOT)
+    command -v cargo-ndk >/dev/null || missing+=(cargo-ndk)
+    if ((${#missing[@]})); then
+      echo "the Android build needs Harbor's Android toolchain; missing: ${missing[*]}" >&2
+      exit 1
+    fi

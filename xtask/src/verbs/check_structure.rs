@@ -321,6 +321,7 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("gtl-tui", Role::Frontend),
     ("gtl-wire", Role::Wire),
     ("mimux", Role::Distribution),
+    ("mimux-android", Role::NativeClient),
     ("mimux-application", Role::Application),
     ("mimux-ast-parser", Role::BackendLibrary),
     ("mimux-benchmarks", Role::TestHarness),
