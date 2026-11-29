@@ -186,7 +186,9 @@ fn asset_cache_control(path: &str) -> HeaderValue {
     }
 }
 
-/// Trunk names build outputs `<name>-<16 hex digits>[_bg].<extension>` from their content.
+/// Trunk names build outputs `<name>-<hash>[_bg].<extension>` from their content, writing the
+/// hash's 64 bits in lowercase hexadecimal without leading zeros; a hash of fewer than 8 digits is
+/// vanishingly rare, so shorter names read as unhashed, as the service worker reads them.
 fn is_content_hashed_build_asset(path: &str) -> bool {
     let Some((stem, extension)) = path.rsplit_once('.') else {
         return false;
@@ -197,7 +199,7 @@ fn is_content_hashed_build_asset(path: &str) -> bool {
     let stem = stem.trim_suffix("_bg");
     stem.rsplit_once('-').is_some_and(|(name, hash)| {
         !name.is_empty()
-            && hash.len() == 16
+            && (8..=16).contains(&hash.len())
             && hash
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
@@ -265,6 +267,7 @@ mod navigation_tests {
             "file-icons/catppuccin-v1.26.0/catalog.tsv",
             "mimux-browser-59ee484213d97513.js",
             "mimux-browser-d207d431649dc376_bg.wasm",
+            "mimux-browser-5cf648175424e02_bg.wasm",
             "generated-43f232114436bc8a.css",
         ] {
             assert_eq!(
@@ -284,7 +287,8 @@ mod navigation_tests {
             "manifest.webmanifest",
             "fonts/maple-mono-regular.woff2",
             "xterm/xterm.js",
-            "mimux-browser-59ee484213d9751.js",
+            "mimux-browser-59ee484.js",
+            "mimux-browser-59ee484213d975130.js",
             "mimux-browser-59EE484213D97513.js",
             "nested/mimux-browser-59ee484213d97513.js",
         ] {
