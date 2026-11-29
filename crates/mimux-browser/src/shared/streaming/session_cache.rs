@@ -34,6 +34,8 @@ pub(super) struct SessionAttempt {
 struct SessionEntry<T> {
     generation: SessionGeneration,
     responses: u64,
+    /// The responses the session had received when the page last returned to the foreground.
+    responses_at_return: Option<u64>,
     value: T,
 }
 
@@ -60,6 +62,7 @@ impl<T> SessionCache<T> {
             SessionEntry {
                 generation,
                 responses: 0,
+                responses_at_return: None,
                 value: create(generation),
             }
         });
@@ -93,6 +96,24 @@ impl<T> SessionCache<T> {
     pub(super) fn retire_unresponsive(&mut self, attempt: SessionAttempt) -> Option<T> {
         self.clear_if(|entry| {
             entry.generation == attempt.generation && entry.responses == attempt.responses
+        })
+    }
+
+    /// Remembers what the open session had received as the page returns to the foreground.
+    pub(super) fn mark_returned(&mut self) {
+        if let Some(entry) = self.entry.as_mut() {
+            entry.responses_at_return = Some(entry.responses);
+        }
+    }
+
+    /// Retires the session `generation` names when nothing on it answered since the page last
+    /// returned, which a session opened since then never is.
+    pub(super) fn retire_silent_since_return(
+        &mut self,
+        generation: SessionGeneration,
+    ) -> Option<T> {
+        self.clear_if(|entry| {
+            entry.generation == generation && entry.responses_at_return == Some(entry.responses)
         })
     }
 
@@ -143,6 +164,35 @@ mod tests {
         assert_eq!(cache.retire_unresponsive(joined), None);
         assert_eq!(cache.retire(first.generation), None);
         assert_eq!(cache.retire_unresponsive(replacement), Some("replacement"));
+    }
+
+    #[test]
+    fn only_a_session_silent_since_the_return_is_retired_for_an_unanswered_probe() {
+        let mut cache = SessionCache::new();
+        let (before, _) = cache.get_or_insert_with(|_| "before");
+        assert_eq!(
+            cache.retire_silent_since_return(before.generation),
+            None,
+            "a session the page never returned to keeps serving"
+        );
+        cache.received(before.generation);
+        cache.mark_returned();
+        cache.received(before.generation);
+        assert_eq!(
+            cache.retire_silent_since_return(before.generation),
+            None,
+            "a session that answered since the return keeps serving"
+        );
+
+        cache.mark_returned();
+        assert_eq!(cache.retire_silent_since_return(before.generation), Some("before"));
+        let (replacement, _) = cache.get_or_insert_with(|_| "replacement");
+        assert_eq!(cache.retire_silent_since_return(before.generation), None);
+        assert_eq!(
+            cache.retire_silent_since_return(replacement.generation),
+            None,
+            "a session opened after the return is not judged by it"
+        );
     }
 
     #[test]

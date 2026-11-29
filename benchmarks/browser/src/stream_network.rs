@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use tokio::{net::UdpSocket, time::Instant};
 
 const QUEUE_BYTES_MAX: usize = 256 * 1024;
+/// Bounds the browser sockets the relay keeps dropping, far above the connections one run abandons.
+const ABANDONED_PEERS_MAX: usize = 64;
 const DATAGRAM_BYTES_MAX: usize = 65536;
 const IPV4_UDP_HEADER_BYTES: usize = 28;
 
@@ -34,6 +36,11 @@ struct State {
     link: StreamLink,
     paused_until: Option<Instant>,
     traffic: StreamTraffic,
+    /// The browser socket whose datagrams the relay forwards and answers.
+    peer: Option<SocketAddr>,
+    /// Browser sockets whose datagrams the relay drops both ways for good, as a phone leaves a
+    /// connection whose state it dropped while suspended, while new connections pass.
+    abandoned_peers: VecDeque<SocketAddr>,
 }
 
 impl State {
@@ -136,7 +143,6 @@ impl StreamNetwork {
         let state = Arc::new(Mutex::new(State::default()));
         let shared = Arc::clone(&state);
         let task = tokio::spawn(async move {
-            let mut peer = None;
             let mut inbound = vec![0; DATAGRAM_BYTES_MAX];
             let mut outbound = vec![0; DATAGRAM_BYTES_MAX];
             let mut upload = Direction::new(42);
@@ -145,14 +151,19 @@ impl StreamNetwork {
                 tokio::select! {
                     received = browser.recv_from(&mut inbound) => {
                         let Ok((length, source)) = received else { break; };
-                        peer = Some(source);
                         let mut state = shared.lock();
+                        if state.abandoned_peers.contains(&source) {
+                            state.traffic.dropped_datagrams += 1;
+                            continue;
+                        }
+                        state.peer = Some(source);
                         upload.enqueue(&inbound[..length], target, &mut state, true);
                     },
                     received = server.recv_from(&mut outbound) => {
                         let Ok((length, _)) = received else { break; };
-                        if let Some(peer) = peer {
-                            download.enqueue(&outbound[..length], peer, &mut shared.lock(), false);
+                        let mut state = shared.lock();
+                        if let Some(peer) = state.peer.filter(|peer| !state.abandoned_peers.contains(peer)) {
+                            download.enqueue(&outbound[..length], peer, &mut state, false);
                         }
                     },
                     () = tokio::time::sleep_until(upload.deadline()), if !upload.queue.is_empty() => upload.send(&server).await,
@@ -165,6 +176,18 @@ impl StreamNetwork {
 
     pub(crate) fn pause(&self, duration: Duration) {
         self.state.lock().paused_until = Some(Instant::now() + duration);
+    }
+
+    /// Drops the current connection's datagrams both ways from now on; the next connection the
+    /// browser opens, from another socket, passes.
+    pub(crate) fn abandon_current_connection(&self) {
+        let mut state = self.state.lock();
+        if let Some(peer) = state.peer.take() {
+            if state.abandoned_peers.len() == ABANDONED_PEERS_MAX {
+                state.abandoned_peers.pop_front();
+            }
+            state.abandoned_peers.push_back(peer);
+        }
     }
 
     pub(crate) fn configure(&self, link: StreamLink) {

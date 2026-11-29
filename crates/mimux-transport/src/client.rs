@@ -57,6 +57,9 @@ pub enum ConnEffect {
     OpenSocket,
     CloseSocket,
     RecoverTransport,
+    /// The stream did not answer its probe after the page returned, so the shared transport is
+    /// retired too when nothing on it answered since then, and the replacement opens on a new one.
+    ResumeProbeUnanswered,
     SendResumeProbe(u64),
     ResumeVerified,
     ReconcileRendererAfterResume,
@@ -253,6 +256,7 @@ impl ConnCore {
         if let Some(probe) = &self.resume_probe {
             if now >= probe.deadline {
                 self.round_trip.record_timeout();
+                self.pending.push_back(ConnEffect::ResumeProbeUnanswered);
                 self.reopen_after_resume(now);
             }
             return;

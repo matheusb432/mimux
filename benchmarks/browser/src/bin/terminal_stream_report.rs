@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 mod fixture;
 
 const DIRECTORY: &str = ".artifacts/benchmarks/terminal-stream";
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const TERMINAL_COUNTS: [usize; 2] = [1, 10];
 const ITERATIONS: usize = 12;
 const METRICS: [Metric<Sample>; 3] = [
@@ -55,15 +55,18 @@ enum Workload {
     ForegroundConnected,
     ForegroundDisconnected,
     ForegroundUnresponsive,
+    /// The connection open before the hide never answers again, while a new one does.
+    ForegroundAbandoned,
 }
 
 impl Workload {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Typing,
         Self::RedrawBurst,
         Self::ForegroundConnected,
         Self::ForegroundDisconnected,
         Self::ForegroundUnresponsive,
+        Self::ForegroundAbandoned,
     ];
 
     const fn label(self) -> &'static str {
@@ -73,6 +76,7 @@ impl Workload {
             Self::ForegroundConnected => "foreground, connected",
             Self::ForegroundDisconnected => "foreground, disconnected",
             Self::ForegroundUnresponsive => "foreground, unresponsive",
+            Self::ForegroundAbandoned => "foreground, abandoned",
         }
     }
 }
@@ -151,7 +155,7 @@ impl LaunchReport for TerminalStreamReport {
             file_prefix: "",
             schema_version: SCHEMA_VERSION,
             workload: format!(
-                "terminal-stream-v3:webtransport:udp-pause-850ms:receive-chunks:{}:{}:414x896:loopback:real-tmux:1,10-terminals:2-background-redraws-50ms:typing:128-screen-burst:foreground-250ms:closed-and-unresponsive:probe-10ms:{ITERATIONS}-samples:{WARMUPS}-warmup",
+                "terminal-stream-v3:webtransport:udp-pause-850ms:receive-chunks:{}:{}:414x896:loopback:real-tmux:1,10-terminals:2-background-redraws-50ms:typing:128-screen-burst:foreground-250ms:closed-unresponsive-and-abandoned:probe-10ms:{ITERATIONS}-samples:{WARMUPS}-warmup",
                 self.browser_version, self.tmux_version
             ),
         }
@@ -370,6 +374,10 @@ async fn prepare_background(
         }
         Workload::ForegroundUnresponsive => {
             server.pause_streams(Duration::from_millis(850))?;
+            "window.mimuxStreamBenchmark.hide()"
+        }
+        Workload::ForegroundAbandoned => {
+            server.abandon_stream_connection()?;
             "window.mimuxStreamBenchmark.hide()"
         }
     };

@@ -83,6 +83,7 @@ pub(crate) fn page_hidden() {
 
 /// Asks the open session's server at once whether it still answers, as when the page returns.
 pub(crate) fn page_shown() {
+    SESSION.with(|slot| slot.borrow_mut().mark_returned());
     heartbeat::page_shown();
 }
 
@@ -231,6 +232,21 @@ impl StreamConnectionAttempt {
             return;
         };
         let retired = SESSION.with(|slot| slot.borrow_mut().retire_unresponsive(attempt));
+        if let Some(retired) = retired {
+            retired.close();
+        }
+    }
+
+    /// Closes this attempt's session when nothing on it answered since the page returned, so a
+    /// stream replacing one that missed its probe opens on a new connection at once.
+    pub(crate) fn recover_if_silent_since_return(&self) {
+        let Some(attempt) = self.attempt else {
+            return;
+        };
+        let retired = SESSION.with(|slot| {
+            slot.borrow_mut()
+                .retire_silent_since_return(attempt.generation)
+        });
         if let Some(retired) = retired {
             retired.close();
         }

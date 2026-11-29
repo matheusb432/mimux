@@ -39,7 +39,7 @@ just bench-terminal-stream
 The runner accepts `--update` and `--launches N`, from 2 to 10 launches with 3 by default. A normal
 run requires a compatible local baseline before it starts measuring and names each field that
 differs when it is not. The workloads cover typing, a redraw burst, and foreground recovery with a
-connected, closed, or unresponsive stream, each with 1 and 10 open terminals in every launch. The compatibility string in the runner source records
+connected, closed, unresponsive, or abandoned stream, each with 1 and 10 open terminals in every launch. The compatibility string in the runner source records
 the exact workload parameters.
 
 Each sample records elapsed and first-output time, output frames and bytes, stream openings,

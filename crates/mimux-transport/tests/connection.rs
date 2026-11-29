@@ -310,6 +310,7 @@ fn acknowledged_foreground_probe_keeps_the_stream_after_short_or_long_background
         let effects = drain_client(&mut client);
         assert_eq!(client.state(), ConnState::Connected);
         assert!(!effects.contains(&ConnEffect::OpenSocket));
+        assert!(!effects.contains(&ConnEffect::ResumeProbeUnanswered));
         assert_eq!(
             effects
                 .iter()
@@ -328,7 +329,17 @@ fn foreground_replacement_deadline_includes_the_probe_wait() {
     client.handle_input(ConnInput::Timeout(
         resumed_at + RESUME_PROBE_TIMEOUT_UNMEASURED_MS,
     ));
-    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    let effects = drain_client(&mut client);
+    let unanswered = effects
+        .iter()
+        .position(|effect| *effect == ConnEffect::ResumeProbeUnanswered);
+    let open = effects
+        .iter()
+        .position(|effect| *effect == ConnEffect::OpenSocket);
+    assert!(
+        unanswered.is_some() && unanswered < open,
+        "the transport is judged before its replacement stream opens: {effects:?}"
+    );
     assert_eq!(active_deadline(&client.poll_effect()), resumed_at + 2_000);
 
     client.handle_input(ConnInput::Timeout(resumed_at + 2_000));

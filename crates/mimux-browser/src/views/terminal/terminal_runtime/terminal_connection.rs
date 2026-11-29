@@ -348,6 +348,11 @@ fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
                     attempt.recover_if_unresponsive();
                 }
             }
+            ConnEffect::ResumeProbeUnanswered => {
+                if let Some(attempt) = connection.stream_connection.borrow().as_ref() {
+                    attempt.recover_if_silent_since_return();
+                }
+            }
             ConnEffect::SendResumeProbe(nonce) => {
                 *connection.resume_input.borrow_mut() = Some(ResumeInput::default());
                 send_frame(connection, &TerminalClientFrame::ResumeProbe(nonce));

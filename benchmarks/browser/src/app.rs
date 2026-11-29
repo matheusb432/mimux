@@ -264,6 +264,16 @@ impl ServerProcess {
         Ok(())
     }
 
+    /// Silences the browser's current stream connection for good while new ones pass, as an
+    /// iPhone leaves a connection whose state it dropped while suspended.
+    pub fn abandon_stream_connection(&self) -> Result<()> {
+        self.stream_network
+            .as_ref()
+            .context("stream network fixture is not enabled")?
+            .abandon_current_connection();
+        Ok(())
+    }
+
     pub async fn client(&self) -> Result<MimuxClient> {
         let credential =
             mimux_infra::connections::read_host_credential(&self.data_home.path().join("mimux"))?;
