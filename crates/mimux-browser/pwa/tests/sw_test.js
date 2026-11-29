@@ -9,6 +9,7 @@ const WORKER_SOURCE = readFileSync(
 const WORKER_ORIGIN = "https://tower.example.ts.net";
 const OTHER_BOX_ORIGIN = "https://gus.example.ts.net";
 const CACHE_NEWEST_SHELL_MESSAGE = "mimux.cache-newest-shell";
+const TAKE_SHELL_FALLBACKS_MESSAGE = "mimux.take-shell-fallbacks";
 const OLDER_BUILD = { commit: "7bdf1ff8", committedAt: 1795000000 };
 const NEWER_BUILD = { commit: "582a071f", committedAt: 1795100000 };
 
@@ -463,4 +464,26 @@ test("an update stops waiting for a box that stops answering, and the next updat
     true,
   ]);
   expect(await (await worker.heldShell()).text()).toBe(shellHtml("tower-next"));
+});
+
+test("a launch the serving box does not answer starts the held client and tells the page once", async () => {
+  let reachable = true;
+  const worker = startWorker((url) =>
+    reachable ? workspace({ tower: { name: "tower" } })(url) : undefined,
+  );
+  await worker.install();
+  reachable = false;
+
+  const launch = worker.startNavigation("/");
+
+  expect(await (await launch.response).text()).toBe(shellHtml("tower"));
+  await nextTurn();
+  const [fallbacks] = await worker.cacheNewestShell(
+    TAKE_SHELL_FALLBACKS_MESSAGE,
+  );
+  expect(fallbacks.map((fallback) => fallback.cause)).toEqual(["unreachable"]);
+  expect(typeof fallbacks[0].at).toBe("number");
+  expect(await worker.cacheNewestShell(TAKE_SHELL_FALLBACKS_MESSAGE)).toEqual([
+    [],
+  ]);
 });

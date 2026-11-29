@@ -17,6 +17,7 @@
 @use "../../shared/ui/eyebrow" as eyebrow;
 @use "../../shared/ui/status_state" as status-state;
 @use "../../shared/toast/toast_context" as toast-context;
+@use "../../shared/panic_notice" as panic-notice;
 @use "../../shared/ui/chevron" as chevron;
 @use "../../shared/ui/file_icon" as file-icon;
 @use "../../shared/ui/accessibility" as accessibility;
@@ -41,6 +42,7 @@
   @include status-state.base;
   @include app-root.tab-bar-styles;
   @include toast-context.base;
+  @include panic-notice.base;
 }
 
 @layer compositions {

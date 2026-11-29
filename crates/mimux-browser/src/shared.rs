@@ -3,6 +3,7 @@
 pub(crate) mod app_badge;
 pub(crate) mod app_shell;
 pub(crate) mod browser_storage;
+pub(crate) mod client_events;
 pub(crate) mod clipboard;
 pub(crate) mod device_time;
 pub(crate) mod error;
@@ -11,6 +12,7 @@ pub(crate) mod file;
 pub(crate) mod foreground;
 pub(crate) mod grpc;
 pub(crate) mod haptic_feedback;
+pub(crate) mod panic_notice;
 pub(crate) mod sequence;
 pub(crate) mod snapshot_store;
 pub(crate) mod text_presentation;

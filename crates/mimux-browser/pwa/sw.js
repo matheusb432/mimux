@@ -229,6 +229,10 @@ function requestedBoxOrigin(data) {
 
 self.addEventListener('message', (event) => {
   const [port] = event.ports;
+  if (event.data === TAKE_SHELL_FALLBACKS_MESSAGE && port) {
+    event.waitUntil(takeShellFallbacks().then((fallbacks) => port.postMessage(fallbacks)));
+    return;
+  }
   const boxOrigin = requestedBoxOrigin(event.data);
   if (!boxOrigin || !port) return;
   const cached = cacheNewestShell(boxOrigin).then(() => true, () => false);
@@ -318,11 +322,39 @@ async function reloadWhenShellChanges(fallbackHtml) {
   }
 }
 
-async function shellFallback() {
+// The page asks for the fallbacks the worker took since the last time it asked, and records them
+// in its client event log; Cache Storage holds them, since the worker's own memory ends with it.
+const TAKE_SHELL_FALLBACKS_MESSAGE = 'mimux.take-shell-fallbacks';
+const SHELL_FALLBACKS_CACHE = 'mimux-client-events';
+const SHELL_FALLBACKS_URL = '/__mimux/shell-fallbacks';
+const SHELL_FALLBACKS_MAX = 32;
+
+async function noteShellFallback(cause) {
+  const cache = await caches.open(SHELL_FALLBACKS_CACHE);
+  const held = await cache.match(SHELL_FALLBACKS_URL);
+  const fallbacks = held ? await held.json().catch(() => []) : [];
+  fallbacks.push({ at: Date.now(), cause });
+  const kept = new Response(JSON.stringify(fallbacks.slice(-SHELL_FALLBACKS_MAX)), {
+    headers: { 'content-type': 'application/json' },
+  });
+  await cache.put(SHELL_FALLBACKS_URL, kept);
+}
+
+async function takeShellFallbacks() {
+  const cache = await caches.open(SHELL_FALLBACKS_CACHE);
+  const held = await cache.match(SHELL_FALLBACKS_URL);
+  if (!held) return [];
+  await cache.delete(SHELL_FALLBACKS_URL);
+  return held.json().catch(() => []);
+}
+
+// `cause` says why the page starts from the held shell: `timed_out`, `unreachable`, or `refused`.
+async function shellFallback(cause) {
   const cached = await caches.match('/index.html');
   if (!cached) return null;
   const fallbackHtml = await cached.clone().text();
-  return { response: cached, background: reloadWhenShellChanges(fallbackHtml) };
+  const noted = noteShellFallback(cause).catch(() => undefined);
+  return { response: cached, background: Promise.all([reloadWhenShellChanges(fallbackHtml), noted]) };
 }
 
 // Resolves to the navigation response and the cache work that must outlive it.
@@ -340,7 +372,7 @@ async function navigateWithOfflineFallback(request) {
   try {
     response = await network;
   } catch (error) {
-    const fallback = await shellFallback();
+    const fallback = await shellFallback(error?.name === 'AbortError' ? 'timed_out' : 'unreachable');
     if (fallback) return fallback;
     throw error;
   } finally {
@@ -355,7 +387,7 @@ async function navigateWithOfflineFallback(request) {
     return { response, background: background.catch(() => undefined) };
   }
   if (response.ok) return { response, background: Promise.resolve() };
-  return (await shellFallback()) || { response, background: Promise.resolve() };
+  return (await shellFallback('refused')) || { response, background: Promise.resolve() };
 }
 
 self.addEventListener('fetch', (event) => {

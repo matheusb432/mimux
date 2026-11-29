@@ -338,6 +338,13 @@ fn the_service_worker_answers_the_page_asking_it_to_cache_the_newest_shell() {
         )),
         "the page and the worker must name the same message"
     );
+    assert!(
+        worker.contains(&format!(
+            "const TAKE_SHELL_FALLBACKS_MESSAGE = '{}';",
+            crate::shared::app_shell::TAKE_SHELL_FALLBACKS_MESSAGE
+        )),
+        "the page and the worker must name the same fallbacks message"
+    );
 }
 
 #[test]

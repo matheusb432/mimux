@@ -9,6 +9,7 @@ use mimux_wire::pb;
 
 use super::{
     authentication_gate::{ConnectionSession, PairingForm},
+    connection_log::ConnectionLog,
     connection_status::AuthenticationState,
     connections_tour,
     pairing_address::{PairingAddress, pairing_addresses},
@@ -178,6 +179,7 @@ pub(crate) fn ConnectionsView(on_back: Callback<()>) -> impl IntoView {
                     <RemoteSshHosts />
                     <ConnectionSettings controls />
                     <PairedBrowsers controls />
+                    <ConnectionLog />
                 </Show>
             </ScreenBody>
         </Screen>

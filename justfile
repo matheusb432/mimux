@@ -424,6 +424,13 @@ e2e-box-sleep output='.artifacts/box-sleep-check':
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin box_sleep_check -- "{{ output }}"
 
+# Check, in headless Chromium at phone size, that the app reports its start and stream session to its server, that a panic shows the reload notice in English and Brazilian Portuguese and reaches the server once the notice reloads the page, and that Connections lists both, writing screenshots under `.artifacts/client-events-check/`.
+[group('quality')]
+e2e-client-events:
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin client_events_check
+
 # Check, in headless Chromium at phone size, that the Details screen's Closed list finds a closed thread older than the newest it lists, reopens it from its row, and says when nothing matches, writing screenshots under `.artifacts/closed-search-check/`.
 [group('quality')]
 e2e-closed-search:

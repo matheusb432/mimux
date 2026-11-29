@@ -166,6 +166,7 @@ struct SessionConnection {
 
 impl SessionConnection {
     fn start(client: MimuxClient, generation: SessionGeneration) -> Self {
+        crate::shared::client_events::note_session_opening(generation, &client.gateway_machine());
         let transport = Rc::new(RefCell::new(None));
         let opening_transport = Rc::clone(&transport);
         let (abort, registration) = futures_util::future::AbortHandle::new_pair();
@@ -178,6 +179,7 @@ impl SessionConnection {
                 registration,
             )
             .await;
+            crate::shared::client_events::record_session_open(generation, &opened);
             match &opened {
                 Ok(Ok(_)) => update_open_backoff(SessionOpenBackoff::record_success),
                 Ok(Err(_)) => update_open_backoff(|backoff| backoff.record_failure(now_ms())),
@@ -233,6 +235,7 @@ impl StreamConnectionAttempt {
         };
         let retired = SESSION.with(|slot| slot.borrow_mut().retire_unresponsive(attempt));
         if let Some(retired) = retired {
+            crate::shared::client_events::record_session_unresponsive(attempt.generation);
             retired.close();
         }
     }
@@ -248,6 +251,7 @@ impl StreamConnectionAttempt {
                 .retire_silent_since_return(attempt.generation)
         });
         if let Some(retired) = retired {
+            crate::shared::client_events::record_session_unresponsive(attempt.generation);
             retired.close();
         }
     }
@@ -343,6 +347,7 @@ async fn open_session(
         .open_stream_connection(mimux_client::request(pb::OpenStreamConnectionRequest {}))
         .await?
         .into_inner();
+    crate::shared::client_events::note_session_bootstrapped(generation);
     crate::shared::wire_contract::report_server_contract(&bootstrap.wire_contract);
     let feed_compression = FeedCompression::offered(&bootstrap);
     let heartbeat_offered = bootstrap.connection_heartbeat;
@@ -367,7 +372,7 @@ async fn open_session(
     *opening_transport.borrow_mut() = Some(transport.clone());
     let closed = transport.closed();
     wasm_bindgen_futures::spawn_local(async move {
-        let _ = JsFuture::from(closed).await;
+        crate::shared::client_events::record_session_end(generation, JsFuture::from(closed).await);
         forget_session(generation);
     });
     JsFuture::from(transport.ready())

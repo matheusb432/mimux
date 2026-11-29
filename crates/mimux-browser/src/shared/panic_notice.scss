@@ -1,0 +1,45 @@
+@use "styles/mixins" as ui;
+
+@mixin base {
+  .panic-notice {
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-panic-notice);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--scrim);
+    padding: max(#{ui.space(4)}, env(safe-area-inset-top)) ui.space(4)
+      max(#{ui.space(4)}, env(safe-area-inset-bottom));
+  }
+
+  .panic-notice-card {
+    display: flex;
+    width: 100%;
+    max-width: 24rem;
+    flex-direction: column;
+    gap: ui.space(3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background-color: var(--surface);
+    padding: ui.space(5);
+    color: var(--text);
+  }
+
+  .panic-notice-title {
+    @include ui.type(lg);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .panic-notice-description {
+    @include ui.type(sm);
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+  }
+
+  .panic-notice-reload {
+    align-self: flex-start;
+    padding-inline: ui.space(4);
+    text-decoration: none;
+  }
+}

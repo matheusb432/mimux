@@ -70,6 +70,8 @@ pub mod test_ids {
     define_test_id!(FILES_ROW, "files-row");
     define_test_id!(FILES_EMPTY_DIRECTORY, "files-empty-directory");
     define_test_id!(CONNECTION_STATUS, "connection-status");
+    define_test_id!(CONNECTION_LOG, "connection-log");
+    define_test_id!(PANIC_NOTICE, "panic-notice");
     define_test_id!(FILES_BREADCRUMB, "files-breadcrumb");
     define_test_id!(FILES_SEARCH_BUTTON, "files-search-button");
     define_test_id!(FILES_SEARCH_INPUT, "files-search-input");

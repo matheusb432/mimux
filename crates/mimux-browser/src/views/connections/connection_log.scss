@@ -1,0 +1,59 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .connection-log-counts {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+    gap: ui.space(2);
+  }
+
+  .connection-log-count {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(0.5);
+    border-radius: var(--radius-lg);
+    background-color: var(--bg2);
+    padding: ui.space(2) ui.space(3);
+
+    dt {
+      @include ui.type(xs);
+      color: var(--dim);
+    }
+
+    dd {
+      @include ui.type(lg);
+      font-weight: var(--font-weight-semibold);
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+  }
+
+  .connection-log-events {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(1.5);
+  }
+
+  .connection-log-event {
+    @include ui.type(sm);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: ui.space(2);
+    color: var(--text);
+  }
+
+  .connection-log-time {
+    font-variant-numeric: tabular-nums;
+    color: var(--dim);
+  }
+
+  .connection-log-box {
+    @include ui.type(xs);
+    color: var(--faint);
+  }
+
+  .connection-log-text {
+    overflow-wrap: anywhere;
+  }
+}

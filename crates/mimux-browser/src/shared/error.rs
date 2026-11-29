@@ -14,6 +14,7 @@ fn error_report_message(
 
 pub(crate) fn log_error(context: impl Into<String>, error: impl Error + Send + Sync + 'static) {
     let message = error_report_message(context, error);
+    crate::shared::client_events::record_error(&message);
 
     #[cfg(target_arch = "wasm32")]
     web_sys::console::error_1(&message.into());

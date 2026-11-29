@@ -77,6 +77,8 @@ pub(crate) fn App() -> impl IntoView {
 /// background, so nothing waits for the network before the first frame.
 #[component]
 fn AppShell() -> impl IntoView {
+    let i18n = use_i18n();
+    Effect::new(move || crate::shared::panic_notice::follow_locale(i18n.get_locale()));
     match gateway_from_browser() {
         Ok((gateway, client)) => view! { <GatewayShell gateway client /> }.into_any(),
         Err(error) => {
@@ -148,6 +150,7 @@ fn GatewayShell(gateway: Gateway, client: MimuxClient) -> impl IntoView {
 fn AuthenticatedAppShell() -> impl IntoView {
     let grpc_client = expect_context::<MimuxClient>();
     crate::views::connections::authentication_gate::report_page_start_once_paired();
+    crate::views::connections::client_event_upload::follow_client_events();
     crate::views::connections::device_credential::adopt_device_credential_once_paired();
     provide_active_profile();
     crate::views::profiles::chosen_profile::follow_chosen_profile();

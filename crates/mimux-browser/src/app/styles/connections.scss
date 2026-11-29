@@ -1,5 +1,6 @@
 @use "../../views/connections/authentication_gate" as authentication-gate;
 @use "../../views/connections/connections_view" as connections-view;
+@use "../../views/connections/connection_log" as connection-log;
 @use "../../views/connections/pairing_code" as pairing-code;
 @use "../../views/connections/workspace_boxes_card" as workspace-boxes-card;
 @use "../../views/connections/connection_status_mark" as connection-status-mark;
@@ -14,6 +15,7 @@
   @include pairing-code.qr-styles;
   @include workspace-boxes-card.styles;
   @include connections-view.setup-styles;
+  @include connection-log.styles;
 }
 
 @layer compositions {

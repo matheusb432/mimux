@@ -6,6 +6,8 @@ use mimux_wire::pb::{self, ErrorDetail, ErrorReason};
 use crate::shared::grpc::{RequestError, report_request_error};
 
 pub(crate) mod authentication_gate;
+pub(crate) mod client_event_upload;
+mod connection_log;
 pub(crate) mod connection_status;
 pub(crate) mod connection_status_indicator;
 pub(crate) mod connection_status_mark;

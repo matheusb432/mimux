@@ -34,6 +34,13 @@ For `just up`, inspect `.run/dev-state/logs/mimux-server.jsonl`; set `MIMUX_LOG=
 Each paired browser page reports how it started, and the server logs a `client page started` event with its device.
 [Page starts](../../crates/mimux-browser/src/views/connections/page_start.rs) own the session-storage marker that separates a page that ended without unloading, as when iOS ends its process, from one the app or the user replaced, with the app's reason.
 
+Each page also keeps [a client event log](../../crates/mimux-browser/src/shared/client_events.rs): its starts, hides, and returns, its stream session opens with their bootstrap and handshake times, failed opens by stage, closes with their code and reason or the browser's words for a lost connection, sessions it gave up as unresponsive, moves to another box with their cause, boxes that said they go down, service-worker fallbacks, logged errors, and panics, each with whether the page was in the foreground and the box it concerns.
+The log stays in browser storage, within [its bound](../../crates/mimux-browser/src/shared/client_events/pending_log.rs), until the box the app calls receives it through `ReportClientEvents`, which [the uploader](../../crates/mimux-browser/src/views/connections/client_event_upload.rs) calls while the device is paired; so each box keeps the events sent while the app called it.
+[Recording](../../crates/mimux-application/src/connections/record_client_events.rs) keeps them once per event key in core's `client_event` table, with [the fields of each kind](../../crates/mimux-wire/src/client_event_fields.rs) as JSON, and prunes them by [the age and count bounds](../../crates/mimux-models/src/connections/client_event.rs) as reports arrive; the table is machine state, left out of replication and portable snapshots.
+`ListClientEvents` reads them for [`mimux monitor clients`](../cli-api.md#resource-monitors), the MCP `monitor` tool's `clients` action, and the connection log in Connections.
+A panic records itself, quoted text left out of its message, and shows [a reload notice](../../crates/mimux-browser/src/shared/panic_notice.rs) built from plain document nodes, since the panic ended the application's rendering; the next page sends the event, and the server also logs a `client page panicked` warning.
+`just e2e-client-events` checks the log, the notice, and the connection log in headless Chromium.
+
 ## Claude and Codex usage
 
 [The usage monitor](../../crates/mimux-server/src/claude_usage.rs) keeps each Claude and Codex account's plan usage in [its ledger](../../crates/mimux-models/src/claude_usage/ledger.rs) and streams it as `WatchUsage`.

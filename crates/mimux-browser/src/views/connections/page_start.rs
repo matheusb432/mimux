@@ -9,8 +9,9 @@ use std::{cell::Cell, fmt, str::FromStr};
 
 use leptos::task::spawn_local;
 use mimux_client::{MimuxClient, request};
-use mimux_models::connections::client_start::{
-    ClientStart, PageNavigation, PageRestartReason, PreviousPageEnd,
+use mimux_models::connections::{
+    client_event::ClientEventKind,
+    client_start::{ClientStart, PageNavigation, PageRestartReason, PreviousPageEnd},
 };
 use mimux_wire::pb;
 use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
@@ -118,7 +119,9 @@ pub(crate) fn record_page_start() {
         .map_or(PageNavigation::Navigate, |kind| {
             parse_page_navigation(&kind)
         });
-    PAGE_START_UNREPORTED.set(Some(decide_client_start(navigation, previous)));
+    let start = decide_client_start(navigation, previous);
+    crate::shared::client_events::record(ClientEventKind::PageStarted(start));
+    PAGE_START_UNREPORTED.set(Some(start));
     write_page_life(PageLife::default());
     follow_page_unload(&window);
 }
