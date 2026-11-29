@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- The app looks for its computers over TCP and wakes them with UDP broadcasts. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Slint's backend runs the Rust library in the framework's NativeActivity, so the app has
          no Java code of its own yet. -->
     <application

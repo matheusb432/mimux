@@ -20,7 +20,7 @@ const ACTIVITY: &str = "android.app.NativeActivity";
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 const HOME_SCREEN_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
-/// The percentage of the screen's lower middle band that the home screen leaves its background.
+/// The percentage of the screen's lower band that the home screen leaves its background.
 const HOME_BACKGROUND_PERCENT_MIN: usize = 75;
 /// How far a device's pixel may stray from the background's colours in each channel.
 const BACKGROUND_TOLERANCE: u8 = 3;
@@ -109,8 +109,8 @@ fn theme_backgrounds() -> anyhow::Result<Vec<(&'static str, Rgb8Pixel, Rgb8Pixel
         .collect())
 }
 
-/// The theme whose background covers the most of the screen's lower middle band, below the
-/// status bar and above any navigation bar, and how much of it.
+/// The theme whose background covers the most of the screen's lower band, below the cards of a
+/// device's few computers and above any navigation bar, and how much of it.
 fn closest_theme(
     frame: &Frame,
     backgrounds: &[(&'static str, Rgb8Pixel, Rgb8Pixel)],
@@ -119,7 +119,7 @@ fn closest_theme(
     backgrounds
         .iter()
         .map(|(name, bg, bg2)| {
-            let rows = height * 4 / 10..height * 8 / 10;
+            let rows = height * 6 / 10..height * 85 / 100;
             (
                 *name,
                 frame.percent_between(*bg, *bg2, BACKGROUND_TOLERANCE, rows),
@@ -184,10 +184,10 @@ fn the_installed_app_starts_on_its_home_screen() {
     screenshot.write_png(&check.screenshot).unwrap();
     assert!(
         home.is_some(),
-        "the screen's lower middle is at most {percent}% a theme's home background, {theme}'s, below {HOME_BACKGROUND_PERCENT_MIN}%; see {}",
+        "the screen's lower band is at most {percent}% a theme's home background, {theme}'s, below {HOME_BACKGROUND_PERCENT_MIN}%; see {}",
         check.screenshot.display()
     );
-    println!("the home screen shows in {theme}, {percent}% of its lower middle the background");
+    println!("the home screen shows in {theme}, {percent}% of its lower band the background");
 
     let activities = check.shell(&["dumpsys", "activity", "activities"]).unwrap();
     let resumed = activities

@@ -5,7 +5,9 @@ use std::{fmt, rc::Rc, time::Duration};
 
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::screens::{AppWindow, ComputerKind, ComputerStatus, ComputerView, HomeView};
+use crate::screens::{
+    AppWindow, ComputerKind, ComputerStatus, ComputerView, HomeView, NetworkStatus,
+};
 
 /// How long a computer usually takes to answer after a wake, which the waking progress fills
 /// towards.
@@ -24,6 +26,8 @@ pub enum PhoneNetwork {
     #[default]
     Home,
     Elsewhere,
+    /// The phone does not let the app read what it needs to tell.
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +40,8 @@ pub struct Computer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ComputerState {
     Awake,
+    /// Not looked for yet, or the phone could not try any of its addresses.
+    Unknown,
     /// Asleep or off; `since` is when it was last seen awake, when the app knows.
     Asleep {
         since: Option<TimeOfDay>,
@@ -95,6 +101,30 @@ impl fmt::Display for TimeOfDay {
 }
 
 impl HomeState {
+    /// Each computer's name and state on one line, for the app's log.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let computers = self
+            .computers
+            .iter()
+            .map(|computer| {
+                let state = match computer.state {
+                    ComputerState::Awake => "awake".to_owned(),
+                    ComputerState::Unknown => "unknown".to_owned(),
+                    ComputerState::Asleep { .. } => "asleep or off".to_owned(),
+                    ComputerState::Waking { .. } => "waking".to_owned(),
+                    ComputerState::Woke { after } => format!("woke after {} s", after.as_secs()),
+                    ComputerState::WakeFailed { waited } => {
+                        format!("no answer after {} s", waited.as_secs())
+                    }
+                };
+                format!("{} {state}", computer.name.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{:?}: {computers}", self.network)
+    }
+
     /// Shows this state on the window's home screen.
     pub fn show(&self, window: &AppWindow) {
         window.set_home(self.view());
@@ -109,7 +139,11 @@ impl HomeState {
             .collect::<Vec<_>>();
         HomeView {
             computers: ModelRc::from(Rc::new(VecModel::from(computers))),
-            on_home_network: can_wake,
+            network: match self.network {
+                PhoneNetwork::Home => NetworkStatus::Home,
+                PhoneNetwork::Elsewhere => NetworkStatus::Elsewhere,
+                PhoneNetwork::Unknown => NetworkStatus::Unknown,
+            },
         }
     }
 }
@@ -125,6 +159,7 @@ impl Computer {
         };
         match self.state {
             ComputerState::Awake => view.status = ComputerStatus::Awake,
+            ComputerState::Unknown => view.status = ComputerStatus::Unknown,
             ComputerState::Asleep { since } => {
                 view.status = ComputerStatus::Asleep;
                 view.asleep_since = since.map_or_default(|time| time.to_string()).into();
@@ -160,7 +195,7 @@ mod tests {
 
     use super::{
         Computer, ComputerKind, ComputerName, ComputerState, ComputerStatus, HomeState,
-        PhoneNetwork, TimeOfDay,
+        NetworkStatus, PhoneNetwork, TimeOfDay,
     };
 
     fn tower(state: ComputerState) -> Computer {
@@ -188,13 +223,17 @@ mod tests {
     #[test]
     fn only_a_phone_on_the_home_network_can_wake() {
         let asleep = ComputerState::Asleep { since: None };
-        for (network, can_wake) in [(PhoneNetwork::Home, true), (PhoneNetwork::Elsewhere, false)] {
+        for (network, status, can_wake) in [
+            (PhoneNetwork::Home, NetworkStatus::Home, true),
+            (PhoneNetwork::Elsewhere, NetworkStatus::Elsewhere, false),
+            (PhoneNetwork::Unknown, NetworkStatus::Unknown, false),
+        ] {
             let view = HomeState {
                 network,
                 computers: vec![tower(asleep)],
             }
             .view();
-            assert_eq!(view.on_home_network, can_wake);
+            assert_eq!(view.network, status);
             assert_eq!(
                 view.computers.iter().next().unwrap().can_wake,
                 can_wake,

@@ -7,6 +7,10 @@ use mimux_android::{
     Computer, ComputerKind, ComputerName, ComputerState, HomeState, PhoneNetwork, TimeOfDay,
 };
 
+/// How many computers, `lab-1` and on, the list that outgrows the screen adds to tower and gus;
+/// the last is asleep.
+pub const MANY_COMPUTERS_MORE: usize = 6;
+
 /// One of the home screen's states, as the render check draws it.
 #[derive(Clone, Copy, Debug)]
 pub enum Sample {
@@ -17,10 +21,13 @@ pub enum Sample {
     WakeFailed,
     OffHomeNetwork,
     NoComputers,
+    ComputerUnknown,
+    NetworkUnknown,
+    ManyComputers,
 }
 
 impl Sample {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::AllAwake,
         Self::OneAsleep,
         Self::Waking,
@@ -28,6 +35,9 @@ impl Sample {
         Self::WakeFailed,
         Self::OffHomeNetwork,
         Self::NoComputers,
+        Self::ComputerUnknown,
+        Self::NetworkUnknown,
+        Self::ManyComputers,
     ];
 
     pub const fn slug(self) -> &'static str {
@@ -39,6 +49,9 @@ impl Sample {
             Self::WakeFailed => "5-wake-failed",
             Self::OffHomeNetwork => "6-off-home-network",
             Self::NoComputers => "7-no-computers",
+            Self::ComputerUnknown => "8-computer-unknown",
+            Self::NetworkUnknown => "9-network-unknown",
+            Self::ManyComputers => "10-many-computers",
         }
     }
 
@@ -48,7 +61,10 @@ impl Sample {
         };
         let tower = match self {
             Self::AllAwake | Self::NoComputers => ComputerState::Awake,
-            Self::OneAsleep | Self::OffHomeNetwork => asleep,
+            Self::OneAsleep | Self::OffHomeNetwork | Self::NetworkUnknown | Self::ManyComputers => {
+                asleep
+            }
+            Self::ComputerUnknown => ComputerState::Unknown,
             Self::Waking => ComputerState::Waking {
                 elapsed: Duration::from_secs(12),
             },
@@ -59,19 +75,38 @@ impl Sample {
                 waited: Duration::from_secs(180),
             },
         };
-        let computers = match self {
+        let mut computers = match self {
             Self::NoComputers => Vec::new(),
             _ => vec![
                 computer("tower", ComputerKind::Desktop, tower)?,
                 computer("gus", ComputerKind::Laptop, ComputerState::Awake)?,
             ],
         };
+        if let Self::ManyComputers = self {
+            computers.extend(lab_computers(asleep)?);
+        }
         let network = match self {
             Self::OffHomeNetwork => PhoneNetwork::Elsewhere,
+            Self::NetworkUnknown => PhoneNetwork::Unknown,
             _ => PhoneNetwork::Home,
         };
         Ok(HomeState { network, computers })
     }
+}
+
+/// The computers `lab-1` and on that the list outgrowing the screen adds, the last in `last_state`
+/// and the others awake.
+fn lab_computers(last_state: ComputerState) -> anyhow::Result<Vec<Computer>> {
+    (1..=MANY_COMPUTERS_MORE)
+        .map(|index| {
+            let state = if index == MANY_COMPUTERS_MORE {
+                last_state
+            } else {
+                ComputerState::Awake
+            };
+            computer(&format!("lab-{index}"), ComputerKind::Desktop, state)
+        })
+        .collect()
 }
 
 fn computer(name: &str, kind: ComputerKind, state: ComputerState) -> anyhow::Result<Computer> {

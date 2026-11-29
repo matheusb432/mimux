@@ -4,7 +4,9 @@
 
 #![cfg(not(target_os = "android"))]
 
+mod computer_list_file;
 mod device;
+mod probe;
 mod render;
 mod screens;
 mod support;

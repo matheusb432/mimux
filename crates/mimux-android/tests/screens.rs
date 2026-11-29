@@ -3,12 +3,12 @@ use std::{cell::RefCell, rc::Rc};
 use i_slint_backend_testing::ElementHandle;
 use mimux_android::{AppWindow, Language, Screen, Theme, ThemeName, ThemeSetting};
 use slint::{
-    ComponentHandle as _,
+    ComponentHandle as _, LogicalPosition, LogicalSize,
     language::ColorScheme,
     platform::{Key, WindowEvent, WindowEventDispatchResult},
 };
 
-use crate::support::samples::Sample;
+use crate::support::samples::{MANY_COMPUTERS_MORE, Sample};
 
 fn open_app_window(language: Language) -> anyhow::Result<AppWindow> {
     i_slint_backend_testing::init_no_event_loop();
@@ -136,6 +136,54 @@ fn a_computer_asleep_wakes_from_its_button_only_on_the_home_network() {
         *requests.borrow(),
         ["tower"],
         "a wake off the home network went out"
+    );
+}
+
+#[test]
+fn a_computer_whose_state_is_unknown_can_be_woken_but_not_where_the_network_is_unknown() {
+    let window = open_app_window(Language::English).unwrap();
+    let requests = wake_requests(&window);
+
+    Sample::ComputerUnknown.state().unwrap().show(&window);
+    press(&window, "Wake tower").unwrap();
+    assert_eq!(*requests.borrow(), ["tower"]);
+
+    Sample::NetworkUnknown.state().unwrap().show(&window);
+    press(&window, "Wake tower").unwrap();
+    assert_eq!(*requests.borrow(), ["tower"]);
+}
+
+#[test]
+fn the_home_screen_scrolls_to_computers_below_its_bottom() {
+    let window = open_app_window(Language::English).unwrap();
+    window.window().set_size(LogicalSize::new(360.0, 640.0));
+    Sample::ManyComputers.state().unwrap().show(&window);
+    let last = format!("Wake lab-{MANY_COMPUTERS_MORE}");
+    let position_of_last = || {
+        ElementHandle::find_by_accessible_label(&window, &last)
+            .next()
+            .map(|wake| (wake.absolute_position().y, wake.size().height))
+    };
+    // Slint creates the cards below the screen as they scroll into view.
+    if let Some((top, _)) = position_of_last() {
+        assert!(
+            top > 640.0,
+            "the last computer starts below the screen, at {top}"
+        );
+    }
+
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(180.0, 400.0),
+            delta_x: 0.0,
+            delta_y: -2000.0,
+        });
+
+    let (top, height) = position_of_last().unwrap();
+    assert!(
+        top + height <= 640.0,
+        "the last computer's Wake scrolled into view, to {top}"
     );
 }
 

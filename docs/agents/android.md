@@ -36,6 +36,16 @@ Mark user-visible text with `@tr` and add its translation to the Brazilian Portu
 The build uses Slint's `material` style, whose `Palette.color-scheme` follows the phone's light or dark setting; the `Theme` global reads it from there.
 Slint's royalty-free licence asks for its `AboutSlint` credit on an About screen reachable from the app's top level; keep it there.
 
+## Waking
+
+[The product page](../android.md#waking) describes the behaviour; these own it:
+
+- [The computer list](../../crates/mimux-android/src/computer_list.rs) parses `computers.toml` into typed computers, reusing the card address and wake target of [the wake decision](../../crates/mimux-models/src/terminal/remote_host/wake.rs), so a writer can copy a host's `[remote]` `wake` entry into it.
+- [The phone's networks](../../crates/mimux-android/src/phone_network.rs) read the kernel's neighbour table and the interfaces' addresses into the `LocalNetwork`s that the wake decision's `RemoteHostWakeTarget::route` takes, as the server's reader does from its routing table.
+- [The probe](../../crates/mimux-android/src/probe.rs) looks for a computer at its addresses within a bound.
+- [The tracker](../../crates/mimux-android/src/tracker.rs) is the functional core: it decides when each look is due, what each answer means, and whether a press of Wake sends a packet, and holds the intervals and the wake's deadline.
+- [The process root](../../crates/mimux-android/src/android.rs) is the shell: it reads the list and the networks again whenever the app comes to the front, runs the looks on their own threads, sends the packets through the shared [wake use case](../../crates/mimux-application/src/wake_on_lan/send_wake_packet.rs) and [UDP sender](../../crates/mimux-wake-on-lan/src/lib.rs), and logs what it read and sent under the `mimux` tag.
+
 ## Release key
 
 Gradle signs the release build with the key whose properties file the `mimux.signing` Gradle property names; the recipes pass `MIMUX_ANDROID_SIGNING`, or `~/.config/mimux/android-signing/mimux-release.properties` when it is unset.

@@ -9,7 +9,10 @@ import { Tone } from "components/tone.slint";
 
 export enum ComputerKind { desktop, laptop }
 
-export enum ComputerStatus { awake, asleep, waking, woke, wake-failed }
+export enum ComputerStatus { awake, asleep, unknown, waking, woke, wake-failed }
+
+// Whether the phone is on its computers' home network, or cannot tell.
+export enum NetworkStatus { home, elsewhere, unknown }
 
 // One computer as its card shows it; the fields after `status` hold the values its status shows.
 export struct ComputerView {
@@ -28,7 +31,7 @@ export struct ComputerView {
 
 export struct HomeView {
     computers: [ComputerView],
-    on-home-network: bool,
+    network: NetworkStatus,
 }
 
 // A computer's card: its kind, name and state, and inside it the action or outcome its state calls for.
@@ -100,13 +103,14 @@ component ComputerCard inherits Rectangle {
                         text: root.status == ComputerStatus.asleep ? @tr("Asleep or off")
                             : root.status == ComputerStatus.waking ? @tr("Waking")
                             : root.status == ComputerStatus.wake-failed ? @tr("Didn't wake")
+                            : root.status == ComputerStatus.unknown ? @tr("Unknown")
                             : @tr("Awake");
                     }
                 }
             }
         }
 
-        if root.status == ComputerStatus.asleep: Button {
+        if root.status == ComputerStatus.asleep || root.status == ComputerStatus.unknown: Button {
             text: @tr("Wake {}", root.computer.name);
             icon: IconName.power;
             enabled: root.computer.can-wake;
@@ -217,22 +221,34 @@ export component HomeScreen {
         if root.view.computers.length == 0: NoComputers {
             vertical-stretch: 1;
         }
-        if root.view.computers.length > 0: VerticalLayout {
+        if root.view.computers.length > 0: list-scroll := Flickable {
             vertical-stretch: 1;
-            alignment: start;
-            padding: Spacing.page-inline;
-            spacing: 3 * Spacing.step;
-            if !root.view.on-home-network: Notice {
-                look: NoticeLook.panel;
-                tone: Tone.warning;
-                icon: IconName.wifi-off;
-                title: @tr("Not on the home Wi-Fi");
-                body: @tr("A computer wakes only from its own network. Connect this phone to the home Wi-Fi to wake your computers.");
-            }
-            for computer in root.view.computers: ComputerCard {
-                computer: computer;
-                wake-requested => {
-                    root.wake-requested(computer.name);
+            content-width: self.width;
+            content-height: max(self.height, list.preferred-height);
+            list := VerticalLayout {
+                width: list-scroll.width;
+                alignment: start;
+                padding: Spacing.page-inline;
+                spacing: 3 * Spacing.step;
+                if root.view.network == NetworkStatus.elsewhere: Notice {
+                    look: NoticeLook.panel;
+                    tone: Tone.warning;
+                    icon: IconName.wifi-off;
+                    title: @tr("Not on the home Wi-Fi");
+                    body: @tr("A computer wakes only from its own network. Connect this phone to the home Wi-Fi to wake your computers.");
+                }
+                if root.view.network == NetworkStatus.unknown: Notice {
+                    look: NoticeLook.panel;
+                    tone: Tone.warning;
+                    icon: IconName.wifi-off;
+                    title: @tr("Can't tell which network this is");
+                    body: @tr("This phone doesn't let the app see the network's router, so the app can't check that a wake would reach your computers.");
+                }
+                for computer in root.view.computers: ComputerCard {
+                    computer: computer;
+                    wake-requested => {
+                        root.wake-requested(computer.name);
+                    }
                 }
             }
         }

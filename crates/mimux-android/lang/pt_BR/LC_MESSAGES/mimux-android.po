@@ -71,3 +71,12 @@ msgstr "Fora do Wi-Fi de casa"
 
 msgid "A computer wakes only from its own network. Connect this phone to the home Wi-Fi to wake your computers."
 msgstr "Um computador só acorda pela própria rede. Conecte este celular ao Wi-Fi de casa para acordar seus computadores."
+
+msgid "Unknown"
+msgstr "Desconhecido"
+
+msgid "Can't tell which network this is"
+msgstr "Não dá para saber que rede é esta"
+
+msgid "This phone doesn't let the app see the network's router, so the app can't check that a wake would reach your computers."
+msgstr "Este celular não deixa o app ver o roteador da rede, então o app não consegue conferir se o pedido para acordar chegaria aos seus computadores."
