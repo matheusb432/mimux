@@ -1501,9 +1501,21 @@ pub fn terminal_rejection_message(
     }
 }
 
-/// Presents a directory-listing RPC error in `locale`.
+/// Presents a directory-listing RPC error in `locale`, with the times a host's state names as
+/// `device_time` shows them.
 #[must_use]
-pub fn list_files_error_message(locale: Locale, error: &ErrorDetail) -> String {
+pub fn list_files_error_message(
+    locale: Locale,
+    error: &ErrorDetail,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
+) -> String {
+    if let Some(state) = refused_host_state(locale, error, device_time) {
+        return td_string!(
+            locale,
+            errors.api.list_files.host_unavailable,
+            state = state.as_str()
+        );
+    }
     match error_reason(error) {
         ErrorReason::DirectoryEntryLimit => {
             td_string!(locale, files.directory_entry_limit).to_owned()
@@ -1542,9 +1554,21 @@ pub fn list_files_error_message(locale: Locale, error: &ErrorDetail) -> String {
     }
 }
 
-/// Presents a file-reading RPC error in `locale`.
+/// Presents a file-reading RPC error in `locale`, with the times a host's state names as
+/// `device_time` shows them.
 #[must_use]
-pub fn read_file_error_message(locale: Locale, error: &ErrorDetail) -> String {
+pub fn read_file_error_message(
+    locale: Locale,
+    error: &ErrorDetail,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
+) -> String {
+    if let Some(state) = refused_host_state(locale, error, device_time) {
+        return td_string!(
+            locale,
+            errors.api.read_file.host_unavailable,
+            state = state.as_str()
+        );
+    }
     match error_reason(error) {
         ErrorReason::InvalidArgument if error.path.is_none() => {
             td_string!(locale, errors.api.read_file.missing_path).to_owned()
@@ -1589,9 +1613,21 @@ pub fn read_file_error_message(locale: Locale, error: &ErrorDetail) -> String {
     }
 }
 
-/// Presents a file-upload RPC error in `locale`.
+/// Presents a file-upload RPC error in `locale`, with the times a host's state names as
+/// `device_time` shows them.
 #[must_use]
-pub fn upload_file_error_message(locale: Locale, error: &ErrorDetail) -> String {
+pub fn upload_file_error_message(
+    locale: Locale,
+    error: &ErrorDetail,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
+) -> String {
+    if let Some(state) = refused_host_state(locale, error, device_time) {
+        return td_string!(
+            locale,
+            errors.api.upload_file.host_unavailable,
+            state = state.as_str()
+        );
+    }
     match error_reason(error) {
         ErrorReason::InvalidArgument if error.path.is_none() => {
             td_string!(locale, errors.api.upload_file.missing_path).to_owned()
@@ -1655,6 +1691,39 @@ pub fn upload_file_error_message(locale: Locale, error: &ErrorDetail) -> String 
         }
         _ => td_string!(locale, errors.api.upload_file.unexpected).to_owned(),
     }
+}
+
+/// Presents a failed terminal session deletion in `locale`: saying why the host does not answer,
+/// with its times as `device_time` shows them, or that it failed.
+#[must_use]
+pub fn delete_terminal_session_error_message(
+    locale: Locale,
+    error: Option<&ErrorDetail>,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
+) -> String {
+    match error.and_then(|error| refused_host_state(locale, error, device_time)) {
+        Some(state) => td_string!(
+            locale,
+            project_sessions.delete_host_unavailable,
+            state = state.as_str()
+        ),
+        None => td_string!(locale, project_sessions.delete_failed).to_owned(),
+    }
+}
+
+/// Why the host `error` refuses work on does not answer, with its times as `device_time` shows
+/// them; `None` for an error that names no such host.
+fn refused_host_state(
+    locale: Locale,
+    error: &ErrorDetail,
+    device_time: impl Fn(RemoteHostTime) -> DeviceTime,
+) -> Option<String> {
+    error
+        .host_unavailable
+        .clone()
+        .filter(|_| error_reason(error) == ErrorReason::HostUnavailable)
+        .and_then(|unavailable| RemoteHostUnavailable::try_from(unavailable).ok())
+        .map(|unavailable| host_unavailable_state(locale, &unavailable, device_time))
 }
 
 fn error_reason(error: &ErrorDetail) -> ErrorReason {
@@ -1739,10 +1808,11 @@ mod tests {
         create_project_error_message, create_project_terminal_session_confirmation,
         create_project_terminal_session_error_message, create_terminal_action_error_message,
         delete_profile_error_message, delete_profile_project_error_message,
-        delete_project_error_message, get_command_palette_menu_graph_error_message,
-        host_announced_state, host_away_drawer_row_label, host_away_shelf_mark_label,
-        host_away_since, host_away_title, host_kept_awake_states, host_last_answered_brief,
-        host_sleep_duration, host_unavailable_brief, host_unavailable_state, host_woke_message,
+        delete_project_error_message, delete_terminal_session_error_message,
+        get_command_palette_menu_graph_error_message, host_announced_state,
+        host_away_drawer_row_label, host_away_shelf_mark_label, host_away_since, host_away_title,
+        host_kept_awake_states, host_last_answered_brief, host_sleep_duration,
+        host_unavailable_brief, host_unavailable_state, host_woke_message,
         list_files_error_message, list_profiles_error_message, list_projects_error_message,
         move_profile_project_error_message, pause_project_error_message,
         profile_picker_project_count, read_file_error_message, rename_profile_error_message,
@@ -2658,11 +2728,11 @@ mod tests {
             ..detail(ErrorReason::NotDirectory)
         };
         assert_eq!(
-            list_files_error_message(Locale::en, &not_directory),
+            list_files_error_message(Locale::en, &not_directory, device_time),
             "This path is not a directory: /srv/work/README.md",
         );
         assert_eq!(
-            list_files_error_message(Locale::pt_BR, &not_directory),
+            list_files_error_message(Locale::pt_BR, &not_directory, device_time),
             "Este caminho não é um diretório: /srv/work/README.md",
         );
 
@@ -2672,11 +2742,11 @@ mod tests {
             ..detail(ErrorReason::FileTooLarge)
         };
         assert_eq!(
-            read_file_error_message(Locale::en, &too_large),
+            read_file_error_message(Locale::en, &too_large, device_time),
             "This file is too large to preview: /srv/work/archive.bin (104857601 bytes)",
         );
         assert_eq!(
-            read_file_error_message(Locale::pt_BR, &too_large),
+            read_file_error_message(Locale::pt_BR, &too_large, device_time),
             "Este arquivo é grande demais para visualizar: /srv/work/archive.bin (104857601 bytes)",
         );
 
@@ -2685,12 +2755,77 @@ mod tests {
             ..detail(ErrorReason::AlreadyExists)
         };
         assert_eq!(
-            upload_file_error_message(Locale::en, &already_exists),
+            upload_file_error_message(Locale::en, &already_exists, device_time),
             "A file already exists at /srv/work/notes.md.",
         );
         assert_eq!(
-            upload_file_error_message(Locale::pt_BR, &already_exists),
+            upload_file_error_message(Locale::pt_BR, &already_exists, device_time),
             "Já existe um arquivo em /srv/work/notes.md.",
+        );
+    }
+
+    #[test]
+    fn work_refused_on_a_host_that_does_not_answer_names_the_hosts_state_in_both_locales() {
+        let asleep = ErrorDetail {
+            host_unavailable: Some(mimux_wire::pb::TerminalHostUnavailable {
+                host: "tower".to_owned(),
+                unavailability: Some(mimux_wire::pb::RemoteHostUnavailability {
+                    cause: mimux_wire::pb::RemoteHostUnavailableCause::AsleepOrOff.into(),
+                    ..Default::default()
+                }),
+                connection: Some(mimux_wire::pb::RemoteHostConnection {
+                    unavailable_since_unix_millis: Some(1_764_000_000_000),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..detail(ErrorReason::HostUnavailable)
+        };
+        let state = "tower has been asleep or off since 20:22";
+        assert_eq!(
+            list_files_error_message(Locale::en, &asleep, device_time),
+            format!("{state}, so the directory wasn't loaded.")
+        );
+        assert_eq!(
+            read_file_error_message(Locale::en, &asleep, device_time),
+            format!("{state}, so the file wasn't loaded.")
+        );
+        assert_eq!(
+            upload_file_error_message(Locale::en, &asleep, device_time),
+            format!("{state}, so the file wasn't uploaded.")
+        );
+        assert_eq!(
+            delete_terminal_session_error_message(Locale::en, Some(&asleep), device_time),
+            format!("{state}, so the session wasn't deleted.")
+        );
+        let estado = "tower está em suspensão ou desligado desde 20:22";
+        assert_eq!(
+            list_files_error_message(Locale::pt_BR, &asleep, device_time),
+            format!("{estado}, então o diretório não foi carregado.")
+        );
+        assert_eq!(
+            read_file_error_message(Locale::pt_BR, &asleep, device_time),
+            format!("{estado}, então o arquivo não foi carregado.")
+        );
+        assert_eq!(
+            upload_file_error_message(Locale::pt_BR, &asleep, device_time),
+            format!("{estado}, então o arquivo não foi enviado.")
+        );
+        assert_eq!(
+            delete_terminal_session_error_message(Locale::pt_BR, Some(&asleep), device_time),
+            format!("{estado}, então a sessão não foi excluída.")
+        );
+        assert_eq!(
+            delete_terminal_session_error_message(
+                Locale::en,
+                Some(&detail(ErrorReason::TerminalUnavailable)),
+                device_time
+            ),
+            "Couldn't delete session."
+        );
+        assert_eq!(
+            delete_terminal_session_error_message(Locale::pt_BR, None, device_time),
+            "Não foi possível excluir a sessão."
         );
     }
 

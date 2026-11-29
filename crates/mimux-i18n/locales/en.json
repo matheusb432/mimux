@@ -959,7 +959,8 @@
         "access_denied": "Permission denied for this path: {{ path }}",
         "filter_unavailable": "The profile's saved file filter is unavailable. Try again.",
         "busy": "The file service is busy. Try again.",
-        "unexpected": "The directory could not be loaded. Try again."
+        "unexpected": "The directory could not be loaded. Try again.",
+        "host_unavailable": "{{ state }}, so the directory wasn't loaded."
       },
       "read_file": {
         "missing_path": "Choose a file to open.",
@@ -969,7 +970,8 @@
         "access_denied": "Permission denied for this file: {{ path }}",
         "too_large": "This file is too large to preview: {{ path }} ({{ size }} bytes)",
         "busy": "The file service is busy. Try again.",
-        "unexpected": "The file could not be loaded. Try again."
+        "unexpected": "The file could not be loaded. Try again.",
+        "host_unavailable": "{{ state }}, so the file wasn't loaded."
       },
       "upload_file": {
         "missing_path": "Choose a destination folder.",
@@ -983,6 +985,7 @@
         "too_large": "The upload exceeds the {{ max_size }}-byte limit.",
         "busy": "The file service is busy. Try again.",
         "unexpected": "The file could not be uploaded. Try again.",
+        "host_unavailable": "{{ state }}, so the file wasn't uploaded.",
         "destination_changed": "The upload folder changed. Select the file again.",
         "session_not_found": "The upload expired. Choose the file again.",
         "sessions_exhausted": "Too many uploads are in progress. Try again later."
@@ -1060,6 +1063,7 @@
     "close_tab": "Close tab",
     "delete": "Delete session",
     "delete_failed": "Couldn't delete session.",
+    "delete_host_unavailable": "{{ state }}, so the session wasn't deleted.",
     "close_failed": "Session deleted, but its open tab couldn't be saved.",
     "other_hosts": "Start on another host",
     "host_checking": "Checking…",

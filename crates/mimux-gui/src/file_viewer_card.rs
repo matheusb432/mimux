@@ -18,12 +18,16 @@ use std::{
 use gtk4::{gdk, glib, pango, prelude::*};
 use libadwaita::prelude::BreakpointBinExt as _;
 use mimux_gui::{
+    desktop_clock::desktop_clock,
     file_viewer::{FileRead, FileViewer, FolderLoad, FolderOpening, ViewerRequest},
     folder_tree::{FolderTree, TreeNote, TreeRow, row_splice},
     key_classes::holds_chord_modifier,
     remote_file_copies::RemoteFileCopies,
-    session_files::{FolderEntry, ResolvedTerminalPath, SessionFiles},
-    window_shell::tabs::NativeTabId,
+    session_files::{FolderEntry, ListFolderError, ResolvedTerminalPath, SessionFiles},
+    window_shell::{
+        status_card::{HostRefusedWork, host_refusal_message},
+        tabs::NativeTabId,
+    },
 };
 use mimux_models::{
     HostSession, file_preview::markdown::MarkdownLink, files::AbsoluteFilePath,
@@ -561,9 +565,15 @@ impl FileViewerCard {
         let pending = self.files.list_folder(&session, load.folder().clone());
         let card = Rc::downgrade(self);
         let task = glib::spawn_future_local(async move {
-            let listing = pending
-                .await
-                .map_err(|error| capitalized(&error.to_string()));
+            let listing = pending.await.map_err(|error| match &error {
+                ListFolderError::HostUnavailable(unavailable) => host_refusal_message(
+                    unavailable,
+                    HostRefusedWork::FolderLoad,
+                    &jiff::Zoned::now(),
+                    desktop_clock(),
+                ),
+                _ => capitalized(&error.to_string()),
+            });
             let Some(card) = card.upgrade() else {
                 return;
             };

@@ -8,6 +8,7 @@ use mimux_models::ProjectPath;
 
 use crate::{
     shared::{
+        device_time::device_time,
         grpc::{RequestError, report_request_error},
         ui::folder_picker::FolderPickerState,
     },
@@ -72,7 +73,7 @@ fn picker_state(
             failure_context,
             locale,
             error,
-            list_files_error_message,
+            |locale, error| list_files_error_message(locale, error, device_time(locale)),
         )),
     }
 }

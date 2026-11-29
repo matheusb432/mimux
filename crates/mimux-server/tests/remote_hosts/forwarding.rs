@@ -207,7 +207,7 @@ async fn project_uploads_reach_a_configured_hosts_mimux_and_return_its_path() {
         (
             "echo 'Connection refused' >&2\nexit 255",
             tonic::Code::Unavailable,
-            "cannot reach notebook: Connection refused",
+            "notebook is not answering",
         ),
     ] {
         std::fs::write(&ssh, format!("#!/bin/sh\n{body}\n")).unwrap();

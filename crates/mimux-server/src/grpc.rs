@@ -49,6 +49,7 @@ pub(crate) mod system_settings;
 mod task_tracker;
 mod terminal_actions;
 mod terminal_sessions;
+mod unavailable_hosts;
 mod usage;
 mod workspace;
 
@@ -416,10 +417,19 @@ pub(super) fn status(code: Code, message: &'static str, detail: impl Into<ErrorD
 
 /// Refuses a request on a configured host the monitor holds as not answering, naming it.
 pub(super) fn host_unavailable_status(unavailable: mimux_models::RemoteHostUnavailable) -> Status {
+    host_unavailable_status_with(unavailable, ErrorDetail::default())
+}
+
+/// Refuses a request as [`host_unavailable_status`] does, with `detail`'s other fields.
+pub(super) fn host_unavailable_status_with(
+    unavailable: mimux_models::RemoteHostUnavailable,
+    detail: ErrorDetail,
+) -> Status {
     let message = format!("{} is not answering", unavailable.host());
     let detail = ErrorDetail {
+        reason: ErrorReason::HostUnavailable.into(),
         host_unavailable: Some(unavailable.into()),
-        ..error_detail(ErrorReason::HostUnavailable)
+        ..detail
     };
     Status::with_details(Code::Unavailable, message, detail.encode_to_vec().into())
 }

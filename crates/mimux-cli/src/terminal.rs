@@ -322,7 +322,7 @@ pub(crate) async fn run(
 }
 
 /// Why `host` does not answer, as `unavailable` says when the serving box classified it.
-fn unavailable_state(
+pub(crate) fn unavailable_state(
     host: &mimux_models::RemoteHost,
     unavailable: Option<&mimux_models::RemoteHostUnavailable>,
 ) -> String {

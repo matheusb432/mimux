@@ -1,7 +1,6 @@
 use leptos::{prelude::*, task::spawn_local};
-use leptos_i18n::t_string;
 use mimux_client::MimuxClient;
-use mimux_i18n::use_i18n;
+use mimux_i18n::{delete_terminal_session_error_message, use_i18n};
 use mimux_models::HostSession;
 
 use super::{
@@ -18,7 +17,10 @@ use super::{
 };
 use crate::{
     app::application_navigation::{TerminalNavigation, use_app_navigation},
-    shared::{error::log_error, toast::toast_context::ToastContext},
+    shared::{
+        device_time::device_time, error::log_error, grpc::RequestError,
+        toast::toast_context::ToastContext,
+    },
     views::{
         profiles::api::query::use_get_active_profile,
         projects::{active_projects, api::query::use_list_projects},
@@ -76,8 +78,15 @@ pub(super) fn use_delete_terminal_session(
         .tabs;
         spawn_local(async move {
             if let Err(cause) = delete_terminal_session(&grpc_client, &name).await {
+                let locale = i18n.get_locale_untracked();
+                let detail = match &cause {
+                    RequestError::Api { detail } => Some(detail.as_ref()),
+                    _ => None,
+                };
+                let message =
+                    delete_terminal_session_error_message(locale, detail, device_time(locale));
                 log_error("deleting terminal session failed", cause);
-                toasts.error(t_string!(i18n, project_sessions.delete_failed).to_owned());
+                toasts.error(message);
                 pending.try_set(false);
                 feedback.try_set(None);
                 available.refetch();

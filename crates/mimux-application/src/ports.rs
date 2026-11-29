@@ -55,7 +55,8 @@ pub use power_events::{PowerEvent, PowerEventSource, PowerEvents, PowerEventsErr
 pub use project_file_visibility::ProjectFileVisibility;
 pub use push_gateway::{PushGateway, PushGatewayError};
 pub use remote_host_client::{
-    RemoteHostClient, RemoteProjectUploadError, RemoteScratchSessionError, RemoteTerminalClient,
+    RemoteHostClient, RemoteHostCommandError, RemoteHostUnreachable, RemoteProjectUploadError,
+    RemoteScratchSessionError, RemoteTerminalClient,
 };
 pub use resource_reader::{ResourceReadError, ResourceReader};
 pub use sleep_inhibitor::{SleepInhibitor, SleepInhibitorError};

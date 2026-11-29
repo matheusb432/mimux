@@ -1,6 +1,6 @@
 use mimux_models::{
-    ProjectId, ProjectPath, RemoteHost, ScratchSessionBase, SessionName, UploadFileBytes,
-    UploadFileName,
+    ProjectId, ProjectPath, RemoteHost, RemoteHostFailureKind, ScratchSessionBase, SessionName,
+    UploadFileBytes, UploadFileName,
     files::AbsoluteFilePath,
     terminal::{TerminalVisibility, dimensions::TerminalDimensions},
 };
@@ -23,7 +23,7 @@ pub trait RemoteHostClient: Clone + Send + Sync + 'static {
         host: &RemoteHost,
         project: &ProjectId,
         session: &SessionName,
-    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    ) -> impl Future<Output = Result<(), RemoteHostCommandError>> + Send;
 
     /// Starts a session outside every project through the host's own Mimux, which places it in
     /// `directory` there or else the home directory there and names it after `base`; returns
@@ -41,7 +41,7 @@ pub trait RemoteHostClient: Clone + Send + Sync + 'static {
         &self,
         host: &RemoteHost,
         session: &SessionName,
-    ) -> impl Future<Output = anyhow::Result<bool>> + Send;
+    ) -> impl Future<Output = Result<bool, RemoteHostCommandError>> + Send;
 
     /// Writes a file into the current upload destination of the host's project with the same ID
     /// through the host's own Mimux, which creates the destination and numbers a taken name
@@ -70,6 +70,24 @@ pub trait RemoteTerminalClient: Clone + Send + Sync + 'static {
         dimensions: TerminalDimensions,
         visibility: TerminalVisibility,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
+}
+
+/// `ssh` reaching no host for a command: how it failed, which tells why the host does not answer,
+/// and why, for the user.
+#[derive(Debug, Error)]
+#[error("{reason}")]
+pub struct RemoteHostUnreachable {
+    pub failure: RemoteHostFailureKind,
+    pub reason: String,
+}
+
+/// Why another host's Mimux did not carry out a command. Each message explains it for the user.
+#[derive(Debug, Error)]
+pub enum RemoteHostCommandError {
+    #[error(transparent)]
+    Unreachable(RemoteHostUnreachable),
+    #[error(transparent)]
+    Failed(anyhow::Error),
 }
 
 /// Why another host's Mimux did not start a session outside every project. Each message explains
@@ -101,7 +119,9 @@ pub enum RemoteProjectUploadError {
     /// The host has no Mimux, or one that predates uploads from standard input.
     #[error("{0}")]
     Unsupported(String),
-    /// Neither the host nor its Mimux server answered in time.
+    #[error(transparent)]
+    Unreachable(RemoteHostUnreachable),
+    /// The host's Mimux server is not running, or the host did not finish the upload in time.
     #[error("{0}")]
     Unavailable(String),
     #[error(transparent)]

@@ -19,6 +19,7 @@ use selection::{UploadSelection, UploadSelectionError};
 use thiserror::Error;
 
 use crate::shared::{
+    device_time::device_time,
     error::log_error,
     foreground::ForegroundContext,
     grpc::{RequestError, report_request_error},
@@ -534,7 +535,7 @@ impl UploadAttemptError {
                 "uploading a browser file failed",
                 locale,
                 &error,
-                upload_file_error_message,
+                |locale, error| upload_file_error_message(locale, error, device_time(locale)),
             ),
         }
     }

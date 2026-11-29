@@ -32,6 +32,7 @@ mod listings;
 mod returning;
 mod sessions;
 mod unavailable;
+mod unavailable_work;
 
 /// Answers `tailscale status --json` with `tailscale-status.json` beside it, and as a box whose
 /// tailscaled does not run without it. It answers `tailscale ping`, which it records in
@@ -56,10 +57,11 @@ if test -f "$status"; then cat "$status"; else echo 'failed to connect to local 
 /// pane in pane scans, which it counts in `sessions.scans`, records sessions created or deleted
 /// through it there, stores uploads it receives in `uploaded` beside it, and answers a terminal
 /// relay with the frames in `relay-frames`, keeping the relay's input in `relay-input-<pid>`. While
-/// `sessions.offline` exists, listings and relays fail as `ssh` does when the host does not answer,
-/// and each relay attempt is counted in `sessions.relay-attempts`. A relay that starts while
-/// `sessions.vanishes` exists fails once `sessions.vanished` appears, with its text, as `ssh`
-/// does when the host stops answering. A
+/// `sessions.offline` exists, listings, relays, creations, deletions, uploads, and forwarded
+/// requests fail as `ssh` does with its text when the host does not answer; each relay attempt is
+/// counted in `sessions.relay-attempts`, and each other attempt but a listing is named in
+/// `sessions.command-attempts`. A relay that starts while `sessions.vanishes` exists fails once
+/// `sessions.vanished` appears, with its text, as `ssh` does when the host stops answering. A
 /// forwarded request is kept in `forwarded-<method>` beside it and answered with
 /// `reply-<method>`. Its activity stream fails as a stopped server's does. Its configuration names
 /// `notebook` the machine `notebook-node`.
@@ -67,13 +69,20 @@ const FAKE_SSH: &str = r#"#!/bin/sh
 if [ "$1" = -G ]; then printf 'user lab-user\nhostname notebook-node\n'; exit 0; fi
 state="$(dirname "$0")/sessions"
 for argument in "$@"; do remote="$argument"; done
+unreached() {
+  if test -f "$state.offline"; then
+    printf '%s\n' "$1" >> "$state.command-attempts"; cat "$state.offline" >&2; exit 255
+  fi
+}
 case "$remote" in
   *"'mimux' 'project' 'upload'"*)
+    unreached upload
     eval "set -- $remote"
     [ "$5 $7" = "- --json" ] || exit 64
     cat > "$(dirname "$0")/uploaded"
     printf '{\n  "path": "/srv/%s/.mimux/uploaded/%s",\n  "size_bytes": 0\n}\n' "$4" "${6#--name=}" ;;
   *"'mimux' 'forward'"*)
+    unreached forward
     eval "set -- $remote"
     cat > "$(dirname "$0")/forwarded-$3"
     cat "$(dirname "$0")/reply-$3" ;;
@@ -89,7 +98,8 @@ case "$remote" in
           (NR > 1 ? "," : ""), $0, NR }
       END { printf "]" }' "$listed" ;;
   *"'mimux' 'terminal' 'activity' 'watch'"*) echo 'mimux: the server is not running' >&2; exit 5 ;;
-  *"'mimux' 'project' 'sessions'"*) eval "set -- $remote"; printf '%s\n' "$5" >> "$state" ;;
+  *"'mimux' 'project' 'sessions'"*)
+    unreached create; eval "set -- $remote"; printf '%s\n' "$5" >> "$state" ;;
   *"'mimux' 'terminal' 'scratch'"*)
     eval "set -- $remote"
     [ "$5" = --dir ] && printf '%s\n' "$6" >> "$state.scratch-directories"
@@ -98,6 +108,7 @@ case "$remote" in
     printf '%s\n' "$name" >> "$state"
     printf '%s\n' "$name" ;;
   *"'mimux' 'terminal' 'delete'"*)
+    unreached delete
     eval "set -- $remote"
     grep -qx "$4" "$state" || exit 6
     grep -vx "$4" "$state" > "$state.next"; mv "$state.next" "$state" ;;

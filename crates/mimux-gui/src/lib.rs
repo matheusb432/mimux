@@ -9,6 +9,7 @@ pub mod catalog_editor_keys;
 mod controller;
 pub mod custom_shaders;
 pub mod desktop;
+pub mod desktop_clock;
 pub mod file_preview;
 pub mod file_viewer;
 pub mod folder_tree;

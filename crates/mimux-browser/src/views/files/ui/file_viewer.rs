@@ -18,6 +18,7 @@ use wasm_bindgen::JsCast as _;
 
 use crate::{
     shared::{
+        device_time::device_time,
         error::log_error,
         file::ObjectUrl,
         grpc::{RequestError, report_request_error},
@@ -834,7 +835,7 @@ fn request_error_view(locale: Locale, error: &RequestError) -> AnyView {
                 "loading a file preview failed",
                 locale,
                 error,
-                read_file_error_message,
+                |locale, error| read_file_error_message(locale, error, device_time(locale)),
             )
             variant=StatusStateVariant::Error
         />

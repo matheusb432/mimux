@@ -21,12 +21,14 @@ use mimux_models::{
 use mimux_wire::{DecodeModelError, pb};
 
 use crate::{
+    desktop_clock::desktop_clock,
     pane_folder::{ShownTerminal, shown_pane_folder},
     server_access::ServerAccess,
     window_shell::{
         ScratchFolder,
         palette::{ProfileProjects, ProfileProjectsUpdate},
         profile_selector::ProfileSummaries,
+        status_card::{HostRefusedWork, host_refusal_message, refused_host},
     },
 };
 
@@ -239,7 +241,17 @@ impl DesktopClient for RpcDesktopClient {
             }))
             .await;
         match deleted {
-            Err(status) if status.code() != tonic::Code::NotFound => Err(status.into()),
+            Err(status) if status.code() != tonic::Code::NotFound => {
+                Err(match refused_host(&RpcError::from_status(&status)) {
+                    Some(unavailable) => anyhow::anyhow!(host_refusal_message(
+                        &unavailable,
+                        HostRefusedWork::SessionDeletion,
+                        &jiff::Zoned::now(),
+                        desktop_clock(),
+                    )),
+                    None => status.into(),
+                })
+            }
             _ => Ok(()),
         }
     }

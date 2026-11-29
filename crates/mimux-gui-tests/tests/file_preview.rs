@@ -219,11 +219,13 @@ async fn paths_in_a_terminal_row_resolve_and_their_folders_list() {
     );
 }
 
-/// The `ssh` of a host whose Mimux keeps each `read-file` request it receives in
-/// `forwarded-read-file` beside it and answers with `reply-read-file`; other commands fail.
+/// The `ssh` of a host whose Mimux lists no panes, so the server holds it as answering, keeps
+/// each `read-file` request it receives in `forwarded-read-file` beside it and answers with
+/// `reply-read-file`; other commands fail.
 const READ_FILE_SSH: &str = r#"#!/bin/sh
 for argument in "$@"; do remote="$argument"; done
 case "$remote" in
+  *"'mimux' 'terminal' 'panes' '--json'"*) printf '[]' ;;
   *"'mimux' 'forward' 'read-file'"*)
     cat > "$(dirname "$0")/forwarded-read-file"
     cat "$(dirname "$0")/reply-read-file" ;;

@@ -86,6 +86,46 @@ pub fn host_unavailable_state(
     }
 }
 
+/// Work that a host which does not answer refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostRefusedWork {
+    FileLoad,
+    FolderLoad,
+    SessionDeletion,
+}
+
+/// What mimux-gui says of `work` refused on `unavailable`'s host: its state, as
+/// [`host_unavailable_state`] words it on `clock` and in `now`'s time zone, and what did not
+/// happen, such as "tower has been asleep or off since 20:22, so the session wasn't deleted".
+#[must_use]
+pub fn host_refusal_message(
+    unavailable: &RemoteHostUnavailable,
+    work: HostRefusedWork,
+    now: &Zoned,
+    clock: DesktopClock,
+) -> String {
+    let undone = match work {
+        HostRefusedWork::FileLoad => "the file wasn't loaded",
+        HostRefusedWork::FolderLoad => "the folder wasn't loaded",
+        HostRefusedWork::SessionDeletion => "the session wasn't deleted",
+    };
+    format!(
+        "{}, so {undone}",
+        host_unavailable_state(unavailable, now, clock)
+    )
+}
+
+/// The host a refused request names as not answering, with why as far as the serving box can
+/// tell; `None` for another failure.
+#[must_use]
+pub fn refused_host(error: &mimux_client::RpcError) -> Option<RemoteHostUnavailable> {
+    error
+        .detail()
+        .filter(|_| error.reason() == Some(mimux_wire::pb::ErrorReason::HostUnavailable))
+        .and_then(|detail| detail.host_unavailable.clone())
+        .and_then(|unavailable| RemoteHostUnavailable::try_from(unavailable).ok())
+}
+
 /// What a host announced as it went down, such as "tower went to sleep at 20:22 (idle)", with
 /// `when` as [`moment`] says it.
 fn announced_state(host: &str, cause: RemoteHostUnavailableCause, when: Option<String>) -> String {
@@ -441,6 +481,48 @@ mod tests {
         modified: false,
         terminal_focused: true,
     };
+
+    #[test]
+    fn work_a_sleeping_host_refused_names_its_state_and_what_did_not_happen() {
+        let now: Zoned = "2026-11-27T23:34:00-03:00[America/Sao_Paulo]"
+            .parse()
+            .unwrap();
+        let asleep = RemoteHostUnavailable::new(
+            mimux_models::RemoteHost::try_new("tower".to_owned()).unwrap(),
+            "Tailscale holds tower as offline".to_owned(),
+            RemoteHostUnavailableCause::AsleepOrOff,
+            mimux_models::RemoteHostConnection::try_new(
+                None,
+                None,
+                Some(mimux_models::RemoteHostTime::from_unix_millis(
+                    "2026-11-27T23:22:00Z"
+                        .parse::<Timestamp>()
+                        .unwrap()
+                        .as_millisecond(),
+                )),
+            )
+            .unwrap(),
+        );
+        for (work, expected) in [
+            (
+                HostRefusedWork::FileLoad,
+                "tower has been asleep or off since 20:22, so the file wasn't loaded",
+            ),
+            (
+                HostRefusedWork::FolderLoad,
+                "tower has been asleep or off since 20:22, so the folder wasn't loaded",
+            ),
+            (
+                HostRefusedWork::SessionDeletion,
+                "tower has been asleep or off since 20:22, so the session wasn't deleted",
+            ),
+        ] {
+            assert_eq!(
+                host_refusal_message(&asleep, work, &now, DesktopClock::TwentyFourHour),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn a_host_that_is_not_answering_is_named_with_when_it_was_last_reached_on_the_desktop_clock() {

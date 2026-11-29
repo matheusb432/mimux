@@ -192,7 +192,7 @@ mod tests {
     use mimux_models::{UploadFileBytes, UploadFileName, files::AbsoluteFilePath};
 
     use super::*;
-    use crate::ports::RemoteProjectUploadError;
+    use crate::ports::{RemoteHostCommandError, RemoteProjectUploadError};
 
     /// A host whose Mimux answers each start with `answer` and records the directory it was asked
     /// for.
@@ -224,10 +224,10 @@ mod tests {
             _: &RemoteHost,
             _: &ProjectId,
             _: &SessionName,
-        ) -> impl Future<Output = anyhow::Result<()>> + Send {
-            std::future::ready(Err(anyhow::anyhow!(
+        ) -> impl Future<Output = Result<(), RemoteHostCommandError>> + Send {
+            std::future::ready(Err(RemoteHostCommandError::Failed(anyhow::anyhow!(
                 "scratch starts create no project session"
-            )))
+            ))))
         }
 
         fn start_scratch_session(
@@ -244,8 +244,10 @@ mod tests {
             &self,
             _: &RemoteHost,
             _: &SessionName,
-        ) -> impl Future<Output = anyhow::Result<bool>> + Send {
-            std::future::ready(Err(anyhow::anyhow!("scratch starts delete no session")))
+        ) -> impl Future<Output = Result<bool, RemoteHostCommandError>> + Send {
+            std::future::ready(Err(RemoteHostCommandError::Failed(anyhow::anyhow!(
+                "scratch starts delete no session"
+            ))))
         }
 
         fn upload_project_file(

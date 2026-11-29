@@ -9,6 +9,7 @@ use mimux_application::{
     terminal::{
         open_remote_terminal::{self, OpenRemoteTerminal, OpenRemoteTerminalError},
         open_terminal::{self, Error, OpenTerminal},
+        remote_host_admission,
     },
 };
 use mimux_models::{RemoteHost, RemoteHostSignOfLife, TerminalMultiplexer, terminal::SessionName};
@@ -304,8 +305,8 @@ async fn handle_remote_terminal_socket(
     } = opening;
     let label = format!("{host}:{session_name}");
     // Decided before the host lock, which a scan of a host that is not answering holds for seconds.
-    if let Err(error) = open_remote_terminal::admit(&host, &state.remote_hosts.snapshot()) {
-        return refuse_remote_terminal(socket, &state, &label, error).await;
+    if let Err(error) = remote_host_admission::admit(&host, &state.remote_hosts.snapshot()) {
+        return refuse_remote_terminal(socket, &state, &label, error.into()).await;
     }
     let started = Instant::now();
     // Held through publication, so this observation cannot replace a newer create or delete's.

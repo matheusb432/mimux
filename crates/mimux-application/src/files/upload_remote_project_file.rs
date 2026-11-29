@@ -1,9 +1,13 @@
 use mimux_models::{
-    ProjectId, RemoteHost, UploadFileBytes, UploadFileName, files::AbsoluteFilePath,
+    ProjectId, RemoteHost, RemoteHostSessions, RemoteHostUnavailable, UploadFileBytes,
+    UploadFileName, files::AbsoluteFilePath,
 };
 use thiserror::Error;
 
-use crate::ports::{RemoteHostClient, RemoteProjectUploadError};
+use crate::{
+    ports::{RemoteHostClient, RemoteProjectUploadError},
+    terminal::remote_host_admission::{self, RemoteHostAdmissionError},
+};
 
 #[derive(Debug)]
 pub struct UploadRemoteProjectFile {
@@ -17,22 +21,34 @@ pub struct UploadRemoteProjectFile {
 pub enum UploadRemoteProjectFileError {
     #[error("{0} is not a configured remote host")]
     UnknownHost(RemoteHost),
+    #[error("{} is not answering", .0.host())]
+    HostUnavailable(Box<RemoteHostUnavailable>),
     #[error(transparent)]
     Remote(#[from] RemoteProjectUploadError),
 }
 
+impl From<RemoteHostAdmissionError> for UploadRemoteProjectFileError {
+    fn from(error: RemoteHostAdmissionError) -> Self {
+        match error {
+            RemoteHostAdmissionError::UnknownHost(host) => Self::UnknownHost(host),
+            RemoteHostAdmissionError::HostUnavailable(unavailable) => {
+                Self::HostUnavailable(unavailable)
+            }
+        }
+    }
+}
+
 /// Writes a file into the current upload destination of a configured host's project with the
 /// same ID, through the host's own Mimux, which resolves the project's destination there.
-/// Returns the file's absolute path on that host.
+/// Returns the file's absolute path on that host. A host the latest listing holds as not answering
+/// is refused before any connection.
 #[cqrsy::command]
 pub async fn execute(
     command: UploadRemoteProjectFile,
-    configured_hosts: &[RemoteHost],
+    remote_hosts: &[RemoteHostSessions],
     client: &impl RemoteHostClient,
 ) -> Result<AbsoluteFilePath, UploadRemoteProjectFileError> {
-    if !configured_hosts.contains(&command.host) {
-        return Err(UploadRemoteProjectFileError::UnknownHost(command.host));
-    }
+    remote_host_admission::admit(&command.host, remote_hosts)?;
     Ok(client
         .upload_project_file(
             &command.host,
@@ -51,7 +67,10 @@ mod tests {
     use mimux_models::{ProjectPath, ScratchSessionBase, SessionName};
 
     use super::*;
-    use crate::{files::upload_remote_project_file, ports::RemoteScratchSessionError};
+    use crate::{
+        files::upload_remote_project_file,
+        ports::{RemoteHostCommandError, RemoteScratchSessionError},
+    };
 
     const STORED_PATH: &str = "/srv/alpha/.mimux/uploaded/diagram (1).png";
 
@@ -89,8 +108,10 @@ mod tests {
             _: &RemoteHost,
             _: &ProjectId,
             _: &SessionName,
-        ) -> impl Future<Output = anyhow::Result<()>> + Send {
-            std::future::ready(Err(anyhow::anyhow!("uploading creates no session")))
+        ) -> impl Future<Output = Result<(), RemoteHostCommandError>> + Send {
+            std::future::ready(Err(RemoteHostCommandError::Failed(anyhow::anyhow!(
+                "uploading creates no session"
+            ))))
         }
 
         fn start_scratch_session(
@@ -108,8 +129,10 @@ mod tests {
             &self,
             _: &RemoteHost,
             _: &SessionName,
-        ) -> impl Future<Output = anyhow::Result<bool>> + Send {
-            std::future::ready(Err(anyhow::anyhow!("uploading deletes no session")))
+        ) -> impl Future<Output = Result<bool, RemoteHostCommandError>> + Send {
+            std::future::ready(Err(RemoteHostCommandError::Failed(anyhow::anyhow!(
+                "uploading deletes no session"
+            ))))
         }
 
         fn upload_project_file(
@@ -137,6 +160,19 @@ mod tests {
         RemoteHost::try_new(name.to_owned()).unwrap()
     }
 
+    /// Configured hosts named `names`, each listed as answering.
+    fn answering(names: &[&str]) -> Vec<RemoteHostSessions> {
+        names
+            .iter()
+            .map(|name| RemoteHostSessions {
+                connection: mimux_models::RemoteHostConnection::default(),
+                host: host(name),
+                listing: mimux_models::RemoteHostListing::Running(Vec::new()),
+                wake: mimux_models::RemoteHostWake::default(),
+            })
+            .collect()
+    }
+
     fn upload(host_name: &str) -> UploadRemoteProjectFile {
         UploadRemoteProjectFile {
             host: host(host_name),
@@ -151,7 +187,7 @@ mod tests {
         let client = Host::default();
         let path = upload_remote_project_file::execute(
             upload("notebook"),
-            &[host("build-box"), host("notebook")],
+            &answering(&["build-box", "notebook"]),
             &client,
         )
         .await
@@ -169,14 +205,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unknown_host_is_rejected_without_contacting_it() {
+    async fn an_unknown_host_or_one_held_as_not_answering_is_refused_without_contacting_it() {
         let client = Host::default();
         let error =
-            upload_remote_project_file::execute(upload("rig"), &[host("notebook")], &client)
+            upload_remote_project_file::execute(upload("rig"), &answering(&["notebook"]), &client)
                 .await
                 .unwrap_err();
         assert!(
             matches!(&error, UploadRemoteProjectFileError::UnknownHost(unknown) if *unknown == host("rig")),
+            "{error:?}"
+        );
+
+        let mut away = answering(&["notebook"]);
+        away[0].listing = mimux_models::RemoteHostListing::Unreachable {
+            cause: mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
+            reason: "Tailscale holds notebook as offline".to_owned(),
+            last_known_sessions: Vec::new(),
+        };
+        let error = upload_remote_project_file::execute(upload("notebook"), &away, &client)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, UploadRemoteProjectFileError::HostUnavailable(unavailable)
+                if unavailable.host() == &host("notebook")),
             "{error:?}"
         );
         assert_eq!(client.received(), Vec::new());
@@ -188,10 +239,13 @@ mod tests {
             refusal: Some("the Mimux on notebook refused the upload: project is paused"),
             ..Host::default()
         };
-        let error =
-            upload_remote_project_file::execute(upload("notebook"), &[host("notebook")], &client)
-                .await
-                .unwrap_err();
+        let error = upload_remote_project_file::execute(
+            upload("notebook"),
+            &answering(&["notebook"]),
+            &client,
+        )
+        .await
+        .unwrap_err();
         assert!(
             matches!(
                 &error,

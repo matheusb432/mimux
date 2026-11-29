@@ -109,7 +109,7 @@ async fn last_answered(fixture: &RemoteFixture) -> i64 {
         .unwrap()
 }
 
-fn scan_count(fixture: &RemoteFixture) -> usize {
+pub(super) fn scan_count(fixture: &RemoteFixture) -> usize {
     std::fs::read_to_string(fixture.sessions.with_extension("scans"))
         .unwrap_or_default()
         .lines()
@@ -117,7 +117,7 @@ fn scan_count(fixture: &RemoteFixture) -> usize {
 }
 
 /// Waits for the server to hold `notebook` as not answering for `expected`, returning the host.
-async fn wait_for_cause(
+pub(super) async fn wait_for_cause(
     fixture: &RemoteFixture,
     expected: pb::RemoteHostUnavailableCause,
 ) -> pb::RemoteHostSessions {
@@ -651,7 +651,7 @@ async fn rejection(fixture: &RemoteFixture, session: &str) -> RemoteHostUnavaila
     unavailable.unwrap()
 }
 
-async fn remote_host(fixture: &RemoteFixture) -> pb::RemoteHostSessions {
+pub(super) async fn remote_host(fixture: &RemoteFixture) -> pb::RemoteHostSessions {
     TerminalSessionServiceClient::new(fixture.channel.clone())
         .list_terminal_sessions(pb::ListTerminalSessionsRequest {})
         .await
@@ -661,7 +661,7 @@ async fn remote_host(fixture: &RemoteFixture) -> pb::RemoteHostSessions {
         .remove(0)
 }
 
-async fn wait_for_unreachable(fixture: &RemoteFixture) {
+pub(super) async fn wait_for_unreachable(fixture: &RemoteFixture) {
     TerminalSessionServiceClient::new(fixture.channel.clone())
         .refresh_remote_hosts(pb::RefreshRemoteHostsRequest {})
         .await

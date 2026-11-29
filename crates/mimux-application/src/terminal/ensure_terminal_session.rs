@@ -75,7 +75,7 @@ pub async fn execute(
                 // listing distinguishes a racing creator (or a lost reply) from a failed creation.
                 sessions = match remote.list_sessions(host).await {
                     Ok(sessions) if sessions.contains(session.name()) => sessions,
-                    _ => return Err(EnsureTerminalSessionError::Remote(error)),
+                    _ => return Err(EnsureTerminalSessionError::Remote(error.into())),
                 };
             } else {
                 sessions.push(session.name().clone());

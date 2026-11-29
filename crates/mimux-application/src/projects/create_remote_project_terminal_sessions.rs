@@ -8,8 +8,9 @@ use super::create_project_terminal_sessions::{
     validate_and_order_selection,
 };
 use crate::{
-    ports::{RemoteHostClient, TerminalClientError, app_db::AppDb},
+    ports::{RemoteHostClient, RemoteHostCommandError, TerminalClientError, app_db::AppDb},
     projects::project_store::ProjectReadStore,
+    terminal::remote_host_admission::{self, RemoteHostAdmissionError},
 };
 
 #[derive(Debug)]
@@ -19,26 +20,21 @@ pub struct CreateRemoteProjectTerminalSessions {
     pub session_names: ProjectTerminalSessionSelection,
 }
 
-/// Refuses, before any connection, creating sessions on a host that is not configured or that the
-/// latest listing holds as unreachable.
-pub fn admit(
-    host: &RemoteHost,
-    remote_hosts: &[RemoteHostSessions],
-) -> Result<(), CreateProjectTerminalSessionsError> {
-    let state = remote_hosts
-        .iter()
-        .find(|state| &state.host == host)
-        .ok_or_else(|| CreateProjectTerminalSessionsError::UnknownHost(host.clone()))?;
-    match state.unavailable() {
-        Some(unavailable) => Err(CreateProjectTerminalSessionsError::HostUnavailable(
-            Box::new(unavailable),
-        )),
-        None => Ok(()),
+impl From<RemoteHostAdmissionError> for CreateProjectTerminalSessionsError {
+    fn from(error: RemoteHostAdmissionError) -> Self {
+        match error {
+            RemoteHostAdmissionError::UnknownHost(host) => Self::UnknownHost(host),
+            RemoteHostAdmissionError::HostUnavailable(unavailable) => {
+                Self::HostUnavailable(unavailable)
+            }
+        }
     }
 }
 
 /// Creates the selected sessions of one active project on a configured host, in session index
-/// order, through the host's own Mimux, which resolves the project's directory there.
+/// order, through the host's own Mimux, which resolves the project's directory there. A host the
+/// latest listing holds as not answering is refused before any connection, and one `ssh` does
+/// not reach fails its creation as [`TerminalClientError::HostUnreachable`].
 ///
 /// The selection is checked against this machine's catalog, so the host needs a project with the
 /// same ID and session grammar.
@@ -49,7 +45,7 @@ pub async fn execute(
     remote_hosts: &[RemoteHostSessions],
     client: &impl RemoteHostClient,
 ) -> Result<(), CreateProjectTerminalSessionsError> {
-    admit(&command.host, remote_hosts)?;
+    remote_host_admission::admit(&command.host, remote_hosts)?;
     let projects = db.projects().list(db).await?;
     if !projects
         .iter()
@@ -78,12 +74,20 @@ pub async fn execute(
                 project_id: command.project_id,
                 session_name,
                 created_session_names,
-                source: ProjectTerminalSessionCreationError::Terminal(
-                    TerminalClientError::Creation(error),
-                ),
+                source: ProjectTerminalSessionCreationError::Terminal(creation_failure(error)),
             });
         }
         created_session_names.push(session_name);
     }
     Ok(())
+}
+
+fn creation_failure(error: RemoteHostCommandError) -> TerminalClientError {
+    match error {
+        RemoteHostCommandError::Unreachable(unreachable) => TerminalClientError::HostUnreachable {
+            failure: unreachable.failure,
+            error: anyhow::Error::new(unreachable),
+        },
+        RemoteHostCommandError::Failed(error) => TerminalClientError::Creation(error),
+    }
 }

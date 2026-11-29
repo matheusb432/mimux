@@ -227,7 +227,8 @@ impl RpcError {
                 | ErrorReason::PhoneCardUnconfigured
                 | ErrorReason::WakeUnconfigured
                 | ErrorReason::WakeOtherNetwork
-                | ErrorReason::WakeNetworkUnknown,
+                | ErrorReason::WakeNetworkUnknown
+                | ErrorReason::HostUnavailable,
             ) => RpcErrorKind::Unavailable,
             Some(_) => RpcErrorKind::Unexpected,
             None => match self.code {

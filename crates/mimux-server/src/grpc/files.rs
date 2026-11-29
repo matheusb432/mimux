@@ -48,8 +48,9 @@ use crate::{
     file_operations::{FileOperationAdmission, FileOperationError},
     grpc::{
         acquire_database_connection, decode_profile_id, error_detail, host_forward,
-        invalid_argument, logged_status, profile_not_found, status,
+        invalid_argument, logged_status, profile_not_found, status, unavailable_hosts,
     },
+    remote_hosts::RemoteHosts,
     state::AppState,
 };
 
@@ -312,20 +313,27 @@ impl FileService for FileApi {
                 return Err(invalid_argument("directory_path"));
             }
             let _permit = permit;
-            let path = upload_remote_project_file::execute(
+            let remote_hosts = &self.state.remote_hosts;
+            let uploaded = upload_remote_project_file::execute(
                 UploadRemoteProjectFile {
                     host: host.clone(),
                     project_id,
                     file_name,
                     file_bytes,
                 },
-                self.state.remote_hosts.configured(),
-                &self.state.remote_hosts.client,
+                &remote_hosts.snapshot(),
+                &remote_hosts.client,
             )
-            .await
-            .map_err(upload_remote_project_file_status)?;
-            self.state
-                .remote_hosts
+            .await;
+            let path = match uploaded {
+                Ok(path) => path,
+                Err(error) => {
+                    return Err(
+                        upload_remote_project_file_status(remote_hosts, &host, error).await,
+                    );
+                }
+            };
+            remote_hosts
                 .observe_sign_of_life(&host, RemoteHostSignOfLife::RemoteOperationSucceeded);
             return Ok(Response::new(UploadProjectFileResponse {
                 path: path.into_inner(),
@@ -941,9 +949,19 @@ fn upload_project_file_status(error: UploadProjectFileError) -> Status {
     }
 }
 
-fn upload_remote_project_file_status(error: UploadRemoteProjectFileError) -> Status {
+async fn upload_remote_project_file_status(
+    remote_hosts: &RemoteHosts,
+    host: &RemoteHost,
+    error: UploadRemoteProjectFileError,
+) -> Status {
     match error {
         UploadRemoteProjectFileError::UnknownHost(_) => invalid_argument("host"),
+        UploadRemoteProjectFileError::HostUnavailable(unavailable) => {
+            unavailable_hosts::refused(remote_hosts, *unavailable)
+        }
+        UploadRemoteProjectFileError::Remote(RemoteProjectUploadError::Unreachable(
+            unreachable,
+        )) => unavailable_hosts::unreachable(remote_hosts, host, unreachable).await,
         UploadRemoteProjectFileError::Remote(RemoteProjectUploadError::NotFound(reason)) => {
             Status::not_found(reason)
         }

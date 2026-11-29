@@ -14,6 +14,7 @@ use super::super::{
 };
 use crate::{
     shared::{
+        device_time::device_time,
         grpc::report_request_error,
         ui::{
             bottom_shelf::BottomShelf,
@@ -169,7 +170,7 @@ fn TerminalFolderLevel(
                 "listing a terminal folder failed",
                 i18n.get_locale(),
                 &error,
-                list_files_error_message,
+                |locale, error| list_files_error_message(locale, error, device_time(locale)),
             ),
             StatusStateVariant::Error,
         ),

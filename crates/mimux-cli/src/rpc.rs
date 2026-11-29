@@ -18,6 +18,9 @@ pub(crate) fn error(status: &tonic::Status) -> Error {
         Some(_) => message.clone(),
         None => status.to_string(),
     };
+    if let Some(state) = host_unavailable_state(&error) {
+        return Error::Unavailable(state);
+    }
     match error.kind() {
         RpcErrorKind::NotFound => Error::NotFound(message),
         RpcErrorKind::InvalidArgument => Error::InvalidInvocation(message),
@@ -33,6 +36,18 @@ pub(crate) fn error(status: &tonic::Status) -> Error {
         RpcErrorKind::Unavailable => Error::Unavailable(described()),
         RpcErrorKind::Unexpected => Error::Unexpected(described()),
     }
+}
+
+/// What a host-unavailable answer says of the host and why its latest attempt failed, such as
+/// `tower has been asleep or off since …: Tailscale holds tower as offline`.
+fn host_unavailable_state(error: &mimux_client::RpcError) -> Option<String> {
+    let unavailable = error
+        .detail()
+        .filter(|_| error.reason() == Some(mimux_wire::pb::ErrorReason::HostUnavailable))
+        .and_then(|detail| detail.host_unavailable.clone())
+        .and_then(|unavailable| mimux_models::RemoteHostUnavailable::try_from(unavailable).ok())?;
+    let state = crate::terminal::unavailable_state(unavailable.host(), Some(&unavailable));
+    Some(format!("{state}: {}", unavailable.reason()))
 }
 
 fn project_update_warnings(error: &mimux_client::RpcError) -> String {
@@ -166,5 +181,34 @@ mod tests {
         ] {
             assert_eq!(error(&status).exit_code(), exit_code, "{status:?}");
         }
+    }
+
+    #[test]
+    fn a_host_unavailable_answer_says_the_hosts_state_and_why_its_attempt_failed() {
+        use mimux_models::{
+            RemoteHost, RemoteHostConnection, RemoteHostUnavailable, RemoteHostUnavailableCause,
+        };
+
+        let unavailable = RemoteHostUnavailable::new(
+            RemoteHost::try_new("tower".to_owned()).unwrap(),
+            "Tailscale holds tower as offline".to_owned(),
+            RemoteHostUnavailableCause::AsleepOrOff,
+            RemoteHostConnection::default(),
+        );
+        let detail = ErrorDetail {
+            reason: ErrorReason::HostUnavailable.into(),
+            host_unavailable: Some(unavailable.into()),
+            ..ErrorDetail::default()
+        };
+        let refused = error(&Status::with_details(
+            Code::Unavailable,
+            "tower is not answering",
+            detail.encode_to_vec().into(),
+        ));
+        assert_eq!(refused.exit_code(), ExitCode::Unavailable);
+        assert_eq!(
+            refused.to_string(),
+            "tower is asleep or off: Tailscale holds tower as offline"
+        );
     }
 }

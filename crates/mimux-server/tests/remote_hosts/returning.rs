@@ -1,8 +1,8 @@
-//! A configured host the server holds as not answering that shows a sign of life: a request its
-//! Mimux answered, or Tailscale reporting its machine back, has the server try it at once and
-//! start its backoff again, instead of waiting out the longest wait between attempts. A host
-//! another request finds answering stays listed as answering while Tailscale holds its machine as
-//! gone.
+//! A configured host the server holds as not answering that shows a sign of life, such as
+//! Tailscale reporting its machine back, or that a refused request asks to try, has the server try
+//! it at once and start its backoff again, instead of waiting out the longest wait between
+//! attempts. A host another request finds answering stays listed as answering while Tailscale
+//! holds its machine as gone.
 
 use std::time::{Duration, Instant};
 
@@ -68,8 +68,9 @@ fn scan_count(fixture: &RemoteFixture) -> usize {
         .count()
 }
 
-/// Reads a file on `notebook` through its Mimux, which answers whether or not its listings do.
-async fn read_notebook_file(fixture: &RemoteFixture) {
+/// Asks to read a file on `notebook` through its Mimux, which the server refuses while it holds
+/// `notebook` as not answering.
+async fn refused_notebook_read(fixture: &RemoteFixture) {
     let tools = fixture.sessions.parent().unwrap();
     let file = pb::ReadFileResponse {
         content_type: "text/plain".to_owned(),
@@ -81,7 +82,7 @@ async fn read_notebook_file(fixture: &RemoteFixture) {
         mimux_wire::host_forward::encode_host_forward_reply(Ok(file.encode_to_vec())),
     )
     .unwrap();
-    pb::file_service_client::FileServiceClient::new(fixture.channel.clone())
+    let refused = pb::file_service_client::FileServiceClient::new(fixture.channel.clone())
         .read_file(pb::ReadFileRequest {
             path: "/srv/notes.txt".to_owned(),
             host: Some("notebook".to_owned()),
@@ -89,7 +90,12 @@ async fn read_notebook_file(fixture: &RemoteFixture) {
             version_known: None,
         })
         .await
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(
+        pb::ErrorDetail::decode(refused.details()).unwrap().reason(),
+        pb::ErrorReason::HostUnavailable,
+        "{refused:?}"
+    );
 }
 
 async fn refresh(fixture: &RemoteFixture) {
@@ -117,7 +123,8 @@ async fn scanned_after(
 }
 
 #[tokio::test]
-async fn a_host_that_answers_a_forwarded_request_is_listed_again_without_waiting_out_its_backoff() {
+async fn a_host_refused_a_forwarded_request_is_tried_and_listed_again_without_waiting_out_its_backoff()
+ {
     let fixture = remote_fixture(&["alpha"]).await;
     fixture.wait_for_listing(&["alpha"]).await;
     let mut hosts = follow_hosts(&fixture).await;
@@ -137,13 +144,13 @@ async fn a_host_that_answers_a_forwarded_request_is_listed_again_without_waiting
 
     // The failed scan holds the next one back by the 15 s backoff.
     std::fs::remove_file(fixture.sessions.with_extension("offline")).unwrap();
-    let answered = Instant::now();
-    read_notebook_file(&fixture).await;
+    let refused = Instant::now();
+    refused_notebook_read(&fixture).await;
     let listed = notebook_where(&mut hosts, Duration::from_secs(8), running).await;
     assert!(
         listed.is_some(),
-        "notebook answered a forwarded request but stayed held as not answering for {:?}",
-        answered.elapsed()
+        "notebook answers, but a refused request left it held as not answering for {:?}",
+        refused.elapsed()
     );
 }
 
@@ -210,7 +217,8 @@ async fn a_machine_tailscale_reports_back_is_tried_at_once_and_again_soon_while_
 }
 
 #[tokio::test]
-async fn a_sign_of_life_soon_after_one_that_brought_no_answer_is_acted_on_once_its_spacing_opens() {
+async fn a_refusal_soon_after_one_whose_attempt_brought_no_answer_is_tried_once_its_spacing_opens()
+{
     let fixture = remote_fixture(&["alpha"]).await;
     fixture.wait_for_listing(&["alpha"]).await;
     let mut hosts = follow_hosts(&fixture).await;
@@ -224,10 +232,10 @@ async fn a_sign_of_life_soon_after_one_that_brought_no_answer_is_acted_on_once_i
         .await
         .unwrap();
 
-    // notebook's Mimux answers a forwarded request while its listings still fail, so the attempt
-    // this sign brings finds it not answering and closes the spacing for 3 s.
+    // The attempt a refused request brings finds notebook not answering and closes the spacing of
+    // requested attempts for 3 s.
     let scans = scan_count(&fixture);
-    read_notebook_file(&fixture).await;
+    refused_notebook_read(&fixture).await;
     scanned_after(&fixture, scans, Duration::from_secs(10))
         .await
         .unwrap();
@@ -236,17 +244,17 @@ async fn a_sign_of_life_soon_after_one_that_brought_no_answer_is_acted_on_once_i
     // Within that spacing notebook answers for real; its next listing is due only at the 15 s
     // backoff.
     std::fs::remove_file(fixture.sessions.with_extension("offline")).unwrap();
-    let signed = Instant::now();
-    read_notebook_file(&fixture).await;
+    let refused = Instant::now();
+    refused_notebook_read(&fixture).await;
     let listed = notebook_where(&mut hosts, Duration::from_secs(8), running).await;
     assert!(
         listed.is_some(),
-        "a sign of life within the spacing waited {:?} without an attempt",
-        signed.elapsed()
+        "a refusal within the spacing waited {:?} without an attempt",
+        refused.elapsed()
     );
     println!(
-        "a sign within the spacing was acted on {:?} after it came",
-        signed.elapsed()
+        "a refusal within the spacing was tried {:?} after it came",
+        refused.elapsed()
     );
 }
 

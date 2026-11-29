@@ -17,9 +17,11 @@ use tokio::{io::AsyncReadExt as _, sync::mpsc};
 
 use super::client::RpcDesktopClient;
 use crate::{
+    desktop_clock::desktop_clock,
     server_access::ServerAccess,
     window_shell::{
         ShellCommand,
+        status_card::{host_unavailable_state, refused_host},
         uploads::{
             FileOutcome, UploadBatch, UploadCancellation, UploadDestination,
             UploadDestinationRequest, UploadReply, UploadRequest, upload_folder,
@@ -243,7 +245,15 @@ async fn upload_file(
         ))
         .await
         .map(|response| response.into_inner().path)
-        .map_err(|status| RpcError::from(status).to_string())
+        .map_err(|status| {
+            let error = RpcError::from(status);
+            refused_host(&error).map_or_else(
+                || error.to_string(),
+                |unavailable| {
+                    host_unavailable_state(&unavailable, &jiff::Zoned::now(), desktop_clock())
+                },
+            )
+        })
 }
 
 /// Reads one byte past the upload limit, so a file that grew past it fails without being read

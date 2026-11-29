@@ -1,7 +1,8 @@
-use mimux_models::{RemoteHost, SessionName};
+use mimux_models::{RemoteHost, RemoteHostSessions, RemoteHostUnavailable, SessionName};
 use thiserror::Error;
 
-use crate::ports::RemoteHostClient;
+use super::remote_host_admission::{self, RemoteHostAdmissionError};
+use crate::ports::{RemoteHostClient, RemoteHostCommandError, RemoteHostUnreachable};
 
 #[derive(Debug)]
 pub struct DeleteRemoteTerminalSession {
@@ -13,31 +14,53 @@ pub struct DeleteRemoteTerminalSession {
 pub enum DeleteRemoteTerminalSessionError {
     #[error("{0} is not a configured remote host")]
     UnknownHost(RemoteHost),
+    #[error("{} is not answering", .0.host())]
+    HostUnavailable(Box<RemoteHostUnavailable>),
     #[error("terminal session not found")]
     NotFound,
+    /// `ssh` did not reach the host the latest listing held as answering.
+    #[error(transparent)]
+    HostUnreachable(RemoteHostUnreachable),
     #[error("deleting terminal session on its host")]
     Remote(#[source] anyhow::Error),
     #[error("closing the deleted terminal's saved tab")]
     Persistence(#[source] sqlx::Error),
 }
 
+impl From<RemoteHostAdmissionError> for DeleteRemoteTerminalSessionError {
+    fn from(error: RemoteHostAdmissionError) -> Self {
+        match error {
+            RemoteHostAdmissionError::UnknownHost(host) => Self::UnknownHost(host),
+            RemoteHostAdmissionError::HostUnavailable(unavailable) => {
+                Self::HostUnavailable(unavailable)
+            }
+        }
+    }
+}
+
 /// Ends a session on a configured host through its own Mimux, then removes its saved project
 /// tab in every profile before replying. A session already gone there with a tab here is still
-/// deletable.
+/// deletable. A host the latest listing holds as not answering is refused before any connection,
+/// keeping its tabs.
 #[cqrsy::command]
 pub async fn execute(
     command: DeleteRemoteTerminalSession,
-    configured_hosts: &[RemoteHost],
+    remote_hosts: &[RemoteHostSessions],
     client: &impl RemoteHostClient,
     database: &sqlx::SqlitePool,
 ) -> Result<(), DeleteRemoteTerminalSessionError> {
-    if !configured_hosts.contains(&command.host) {
-        return Err(DeleteRemoteTerminalSessionError::UnknownHost(command.host));
-    }
+    remote_host_admission::admit(&command.host, remote_hosts)?;
     let deleted = client
         .delete_session(&command.host, &command.session_name)
         .await
-        .map_err(DeleteRemoteTerminalSessionError::Remote)?;
+        .map_err(|error| match error {
+            RemoteHostCommandError::Unreachable(unreachable) => {
+                DeleteRemoteTerminalSessionError::HostUnreachable(unreachable)
+            }
+            RemoteHostCommandError::Failed(error) => {
+                DeleteRemoteTerminalSessionError::Remote(error)
+            }
+        })?;
     let closed =
         sqlx::query("DELETE FROM project_terminal_tab WHERE host = ?1 AND session_name = ?2")
             .bind(command.host.as_ref())

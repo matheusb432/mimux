@@ -1,18 +1,22 @@
-use mimux_application::projects::{
-    create_project::{self, CreateProjectError},
-    create_project_terminal_sessions::{
-        self, CreateProjectTerminalSessionsError, ProjectTerminalSessionCreationError,
+use mimux_application::{
+    ports::TerminalClientError,
+    projects::{
+        create_project::{self, CreateProjectError},
+        create_project_terminal_sessions::{
+            self, CreateProjectTerminalSessionsError, ProjectTerminalSessionCreationError,
+        },
+        create_remote_project_terminal_sessions,
+        delete_project::{self, DeleteProjectError},
+        get_project::{self, GetProjectError},
+        list_projects::{self, ListProjectsError},
+        pause_project::{self, PauseProjectError},
+        project_selection::{ProjectOutcome, ProjectSelection, ProjectStateOutcome},
+        resume_project::{self, ResumeProjectError},
+        set_project_appearance::{self, SetProjectAppearanceError},
+        set_project_management::{self, SetProjectManagementError},
+        update_project::{self, UpdateProjectError},
     },
-    create_remote_project_terminal_sessions,
-    delete_project::{self, DeleteProjectError},
-    get_project::{self, GetProjectError},
-    list_projects::{self, ListProjectsError},
-    pause_project::{self, PauseProjectError},
-    project_selection::{ProjectOutcome, ProjectSelection, ProjectStateOutcome},
-    resume_project::{self, ResumeProjectError},
-    set_project_appearance::{self, SetProjectAppearanceError},
-    set_project_management::{self, SetProjectManagementError},
-    update_project::{self, UpdateProjectError},
+    terminal::remote_host_admission,
 };
 use mimux_models::{
     ProjectChanges, ProjectColor, ProjectIcon, ProjectId, RemoteHost, RemoteHostSignOfLife,
@@ -34,7 +38,11 @@ use mimux_wire::{
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
-    grpc::{error_detail, host_unavailable_status, invalid_argument, logged_status, status},
+    grpc::{
+        error_detail, host_unavailable_status, host_unavailable_status_with, invalid_argument,
+        logged_status, status, unavailable_hosts,
+    },
+    remote_hosts::RemoteHosts,
     state::{AppState, CommittedChange},
 };
 
@@ -278,21 +286,11 @@ impl ProjectService for ProjectApi {
         if let Some(host) = request.host {
             let host = RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?;
             let remote_hosts = &self.state.remote_hosts;
-            let refused = |error| {
-                if matches!(
-                    error,
-                    CreateProjectTerminalSessionsError::HostUnavailable(_)
-                ) {
-                    // Tried even while Tailscale holds it as gone, as a refused tab is.
-                    remote_hosts.request_attempt();
-                }
-                create_project_terminal_sessions_status(error)
-            };
             // Decided before the host lock, which a scan of a silent host holds for seconds.
-            create_remote_project_terminal_sessions::admit(&host, &remote_hosts.snapshot())
-                .map_err(refused)?;
+            remote_host_admission::admit(&host, &remote_hosts.snapshot())
+                .map_err(|error| unavailable_hosts::admission_refused(remote_hosts, error))?;
             let _host_operation = remote_hosts.lock_host_operation(&host).await;
-            create_remote_project_terminal_sessions::execute(
+            let created = create_remote_project_terminal_sessions::execute(
                 create_remote_project_terminal_sessions::CreateRemoteProjectTerminalSessions {
                     project_id,
                     host: host.clone(),
@@ -302,8 +300,10 @@ impl ProjectService for ProjectApi {
                 &remote_hosts.snapshot(),
                 &remote_hosts.client,
             )
-            .await
-            .map_err(refused)?;
+            .await;
+            if let Err(error) = created {
+                return Err(remote_creation_status(remote_hosts, &host, error).await);
+            }
             remote_hosts.record_created(&host, &session_names);
             remote_hosts
                 .observe_sign_of_life(&host, RemoteHostSignOfLife::RemoteOperationSucceeded);
@@ -525,6 +525,55 @@ fn set_project_appearance_status(error: SetProjectAppearanceError) -> Status {
             &error,
             "project appearance could not be set",
         ),
+    }
+}
+
+/// Answers a failed creation on `host`: one refused or not reached there with the host's state,
+/// recording a host `ssh` did not reach, and others as on this machine.
+async fn remote_creation_status(
+    remote_hosts: &RemoteHosts,
+    host: &RemoteHost,
+    error: CreateProjectTerminalSessionsError,
+) -> Status {
+    match error {
+        CreateProjectTerminalSessionsError::HostUnavailable(unavailable) => {
+            unavailable_hosts::refused(remote_hosts, *unavailable)
+        }
+        CreateProjectTerminalSessionsError::Creation {
+            project_id,
+            session_name,
+            created_session_names,
+            source:
+                ProjectTerminalSessionCreationError::Terminal(TerminalClientError::HostUnreachable {
+                    failure,
+                    error,
+                }),
+        } => match unavailable_hosts::record_unreachable(remote_hosts, host, failure, &error).await
+        {
+            Some(unavailable) => host_unavailable_status_with(
+                unavailable,
+                ErrorDetail {
+                    project_id: Some(project_id.into_inner()),
+                    session_name: Some(session_name.into()),
+                    created_session_names: created_session_names
+                        .into_iter()
+                        .map(String::from)
+                        .collect(),
+                    ..ErrorDetail::default()
+                },
+            ),
+            None => create_project_terminal_sessions_status(
+                CreateProjectTerminalSessionsError::Creation {
+                    project_id,
+                    session_name,
+                    created_session_names,
+                    source: ProjectTerminalSessionCreationError::Terminal(
+                        TerminalClientError::HostUnreachable { failure, error },
+                    ),
+                },
+            ),
+        },
+        error => create_project_terminal_sessions_status(error),
     }
 }
 

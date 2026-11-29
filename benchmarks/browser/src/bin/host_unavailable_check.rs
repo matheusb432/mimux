@@ -26,7 +26,8 @@
 //! never heard of is left to the unit tests of `terminals_on_hosts_that_answer` in mimux-browser.
 //! With `notebook` up but its Mimux stopped, and with its `ssh` timing out while Tailscale holds it
 //! online, the mark and the tab say so in place, without tucking the tab away. A session started on
-//! `notebook` after the server saw it go, before the app heard, fails with a message saying why.
+//! `notebook` after the server saw it go, before the app heard, fails with a message saying why,
+//! and so does deleting one of its sessions then.
 //! With `notebook` asleep and then the server itself silent, the mark says the computers stopped
 //! answering, naming what each was last seen doing, instead of blaming the phone's network. Each
 //! runs in English and in Brazilian Portuguese.
@@ -196,6 +197,8 @@ struct Words {
     network_unreachable: &'static str,
     create_session: &'static str,
     create_refused: &'static str,
+    delete_session: &'static str,
+    delete_refused: &'static str,
     went_away: &'static str,
     went_away_host: &'static str,
     wake: &'static str,
@@ -217,6 +220,8 @@ const ENGLISH: Words = Words {
     network_unreachable: "notebook can't be reached over the network",
     create_session: "Create session notebook: work-1",
     create_refused: "notebook can't be reached over the network, so the session wasn't created.",
+    delete_session: "Delete session",
+    delete_refused: "notebook can't be reached over the network, so the session wasn't deleted.",
     went_away: "Your computers stopped answering",
     went_away_host: "notebook asleep or off since ",
     wake: "Wake notebook",
@@ -238,6 +243,8 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     network_unreachable: "notebook não pode ser alcançado pela rede",
     create_session: "Criar sessão notebook: work-1",
     create_refused: "notebook não pode ser alcançado pela rede, então a sessão não foi criada.",
+    delete_session: "Excluir sessão",
+    delete_refused: "notebook não pode ser alcançado pela rede, então a sessão não foi excluída.",
     went_away: "Seus computadores pararam de responder",
     went_away_host: "notebook em suspensão ou desligado desde ",
     wake: "Acordar notebook",
@@ -329,6 +336,35 @@ async fn rail_tab_names(page: &Page) -> Result<Vec<String>> {
         );
     }
     Ok(names)
+}
+
+/// Holds a finger on `target` past the app's long press, without moving or lifting it early.
+async fn press_and_hold(target: &Locator) -> Result<()> {
+    const LONG_PRESS_HELD: Duration = Duration::from_millis(800);
+    target.scroll_into_view_if_needed().await?;
+    let bounds = target
+        .bounding_box()
+        .await?
+        .context("the held control has no layout")?;
+    let pointer = |buttons: i32| {
+        serde_json::json!({
+            "bubbles": true,
+            "cancelable": true,
+            "pointerId": 1,
+            "isPrimary": true,
+            "button": 0,
+            "buttons": buttons,
+            "pointerType": "touch",
+            "clientX": bounds.x + bounds.width / 2.0,
+            "clientY": bounds.y + bounds.height / 2.0,
+        })
+    };
+    target
+        .dispatch_event("pointerdown", Some(pointer(1)))
+        .await?;
+    tokio::time::sleep(LONG_PRESS_HELD).await;
+    target.dispatch_event("pointerup", Some(pointer(0))).await?;
+    Ok(())
 }
 
 /// Checks that `control` is at least as tall as the app's touch target.
@@ -790,8 +826,8 @@ impl Check<'_> {
         self.screenshot(page, "failed-attempt-returned").await
     }
 
-    /// Checks what a refused creation, the tab, and the mark say of `notebook` cut off from the
-    /// network, and what the mark says of it with its Mimux stopped.
+    /// Checks what a refused creation and deletion, the tab, and the mark say of `notebook` cut off
+    /// from the network, and what the mark says of it with its Mimux stopped.
     async fn while_reachable_or_not(&self, page: &Page) -> Result<()> {
         let words = self.words;
         page.locator(".ui-tab-rail-drawer-trigger")
@@ -811,6 +847,20 @@ impl Check<'_> {
             .await
             .context("a session refused on notebook says why")?;
         self.screenshot(page, "create-refused").await?;
+        press_and_hold(&page.locator(r#"[data-tab-name="notebook: work"] button"#)).await?;
+        page.locator(r#"[data-testid="project-session-actions"] [role="menuitem"]"#)
+            .get_by_text(words.delete_session, true)
+            .click(None)
+            .await
+            .context("holding notebook's session offers to delete it")?;
+        expect(page.locator(format!(
+            ".ui-toast-error:has-text({:?})",
+            words.delete_refused
+        )))
+        .to_be_visible()
+        .await
+        .context("a deletion refused on notebook says why")?;
+        self.screenshot(page, "delete-refused").await?;
         tokio::time::sleep(STREAMS_PAUSED.saturating_sub(paused.elapsed()) + SETTLE).await;
 
         page.goto(&self.server.url(NOTEBOOK_TAB_PATH), None).await?;

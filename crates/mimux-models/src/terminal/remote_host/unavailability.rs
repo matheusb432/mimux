@@ -1,5 +1,5 @@
-//! Why a configured host refuses attachments and session creation while this server holds it as
-//! unavailable, and the signals that tell why it does not answer.
+//! Why a configured host refuses work while this server holds it as unavailable, and the signals
+//! that tell why it does not answer.
 
 use super::{
     RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostPowerDown, RemoteHostSessions,
@@ -102,6 +102,20 @@ impl RemoteHostFailureKind {
     #[must_use]
     pub const fn something_answered(self) -> bool {
         self.reading().is_err()
+    }
+
+    /// Whether the attempt failed before `ssh` logged in, so the host ran nothing of it; a
+    /// connection lost midway or an unexplained failure leaves what the host did unknown.
+    #[must_use]
+    pub const fn before_login(self) -> bool {
+        matches!(
+            self,
+            Self::ConnectTimedOut
+                | Self::NoRoute
+                | Self::ConnectionRefused
+                | Self::AuthenticationFailed
+                | Self::ResolveFailed
+        )
     }
 }
 
@@ -311,8 +325,9 @@ impl RemoteHostUnavailableCause {
     }
 }
 
-/// A configured host this server holds as unavailable: attaching or creating sessions there is
-/// refused with this value instead of waiting out a connection attempt.
+/// A configured host this server holds as unavailable: work there, such as attaching, creating or
+/// deleting sessions, forwarded requests, and uploads, is refused with this value instead of
+/// waiting out a connection attempt.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoteHostUnavailable {
     host: RemoteHost,
@@ -617,6 +632,35 @@ mod tests {
             RemoteHostSignOfLife::ThisBoxWoke,
         ] {
             assert!(!sign.acts_at_once(), "{sign:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_failure_to_connect_or_log_in_shows_the_host_ran_nothing() {
+        use RemoteHostFailureKind::{
+            AuthenticationFailed, ConnectTimedOut, ConnectionLost, ConnectionRefused,
+            DurationExceeded, MimuxMissing, MimuxOutdated, MimuxServerStopped, MimuxSilent,
+            NoRoute, Other, ResolveFailed,
+        };
+        for failure in [
+            ConnectTimedOut,
+            NoRoute,
+            ConnectionRefused,
+            AuthenticationFailed,
+            ResolveFailed,
+        ] {
+            assert!(failure.before_login(), "{failure:?}");
+        }
+        for failure in [
+            ConnectionLost,
+            MimuxMissing,
+            MimuxServerStopped,
+            MimuxOutdated,
+            MimuxSilent,
+            DurationExceeded,
+            Other,
+        ] {
+            assert!(!failure.before_login(), "{failure:?}");
         }
     }
 

@@ -7,6 +7,7 @@ use mimux_application::{
         delete_terminal_session::{self, DeleteTerminalSessionError},
         ensure_terminal_session::{self, EnsureTerminalSessionError},
         list_terminal_sessions::{self, ListTerminalSessionsError},
+        remote_host_admission,
         resolve_terminal_path::{self, ResolveTerminalPath, ResolveTerminalPathError},
         start_scratch_terminal_session::{
             self, ScratchSessionMachine, StartScratchTerminalSession,
@@ -34,8 +35,8 @@ use tonic::{Code, Request, Response, Status};
 
 use crate::{
     grpc::{
-        error_detail, files::file_operation_status, host_forward, invalid_argument, logged_status,
-        status,
+        error_detail, files::file_operation_status, host_forward, host_unavailable_status,
+        invalid_argument, logged_status, status, unavailable_hosts,
     },
     state::{AppState, CommittedChange},
 };
@@ -61,37 +62,66 @@ impl TerminalSessionApi {
         session_name: SessionName,
     ) -> Result<Response<DeleteTerminalSessionResponse>, Status> {
         let remote_hosts = &self.state.remote_hosts;
+        // Decided before the host lock, which a scan of a silent host holds for seconds.
+        remote_host_admission::admit(&host, &remote_hosts.snapshot())
+            .map_err(|error| unavailable_hosts::admission_refused(remote_hosts, error))?;
         let _host_operation = remote_hosts.lock_host_operation(&host).await;
-        delete_remote_terminal_session::execute(
+        let deleted = delete_remote_terminal_session::execute(
             delete_remote_terminal_session::DeleteRemoteTerminalSession {
                 host: host.clone(),
                 session_name: session_name.clone(),
             },
-            remote_hosts.configured(),
+            &remote_hosts.snapshot(),
             &remote_hosts.client,
             &self.state.database,
         )
-        .await
-        .map_err(|error| match error {
-            DeleteRemoteTerminalSessionError::UnknownHost(_) => invalid_argument("host"),
-            DeleteRemoteTerminalSessionError::NotFound => {
-                Status::not_found("terminal session not found")
-            }
-            DeleteRemoteTerminalSessionError::Persistence(_) => logged_status(
-                "closing deleted terminal tab failed",
-                &error,
-                Code::Internal,
-                "terminal tab deletion failed",
-                error_detail(ErrorReason::Unexpected),
-            ),
-            DeleteRemoteTerminalSessionError::Remote(_) => logged_status(
-                "deleting remote terminal session failed",
-                &error,
-                Code::Unavailable,
-                "terminal session deletion failed",
-                error_detail(ErrorReason::TerminalUnavailable),
-            ),
-        })?;
+        .await;
+        if let Err(error) = deleted {
+            return Err(match error {
+                DeleteRemoteTerminalSessionError::UnknownHost(_) => invalid_argument("host"),
+                DeleteRemoteTerminalSessionError::HostUnavailable(unavailable) => {
+                    unavailable_hosts::refused(remote_hosts, *unavailable)
+                }
+                DeleteRemoteTerminalSessionError::HostUnreachable(unreachable) => {
+                    let failure = unreachable.failure;
+                    let error = anyhow::Error::new(unreachable);
+                    match unavailable_hosts::record_unreachable(
+                        remote_hosts,
+                        &host,
+                        failure,
+                        &error,
+                    )
+                    .await
+                    {
+                        Some(unavailable) => host_unavailable_status(unavailable),
+                        None => logged_status(
+                            "deleting remote terminal session failed",
+                            &format!("{error:#}"),
+                            Code::Unavailable,
+                            "terminal session deletion failed",
+                            error_detail(ErrorReason::TerminalUnavailable),
+                        ),
+                    }
+                }
+                DeleteRemoteTerminalSessionError::NotFound => {
+                    Status::not_found("terminal session not found")
+                }
+                DeleteRemoteTerminalSessionError::Persistence(_) => logged_status(
+                    "closing deleted terminal tab failed",
+                    &error,
+                    Code::Internal,
+                    "terminal tab deletion failed",
+                    error_detail(ErrorReason::Unexpected),
+                ),
+                DeleteRemoteTerminalSessionError::Remote(_) => logged_status(
+                    "deleting remote terminal session failed",
+                    &error,
+                    Code::Unavailable,
+                    "terminal session deletion failed",
+                    error_detail(ErrorReason::TerminalUnavailable),
+                ),
+            });
+        }
         self.state
             .committed_changes
             .publish(CommittedChange::ProjectTerminalTabs);

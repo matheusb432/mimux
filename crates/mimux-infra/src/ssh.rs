@@ -7,8 +7,8 @@ use std::{process::Stdio, time::Duration};
 
 use anyhow::Context as _;
 use mimux_application::ports::{
-    RemoteHostClient, RemoteProjectUploadError, RemoteScratchSessionError,
-    terminal_activity_client::TerminalPaneInspection,
+    RemoteHostClient, RemoteHostCommandError, RemoteHostUnreachable, RemoteProjectUploadError,
+    RemoteScratchSessionError, terminal_activity_client::TerminalPaneInspection,
 };
 use mimux_models::{
     ProjectId, ProjectPath, RemoteHost, ScratchSessionBase, SessionName, UploadFileBytes,
@@ -104,21 +104,26 @@ impl Ssh {
         host: &RemoteHost,
         project: &ProjectId,
         session: &SessionName,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RemoteHostCommandError> {
         let output = self
             .run_mimux(
                 host,
                 &["project", "sessions", project.as_ref(), session.as_ref()],
             )
-            .await?;
+            .await
+            .map_err(RemoteHostCommandError::Failed)?;
         if output.status.success() {
             return Ok(());
         }
         let stderr = shown_stderr(&output.stderr);
-        match output.status.code() {
-            Some(SSH_FAILURE_EXIT_CODE) => anyhow::bail!("cannot reach {host}: {stderr}"),
-            _ => anyhow::bail!("creating {session} on {host} failed: {stderr}"),
-        }
+        Err(
+            match host_unreachable(host, output.status.code(), &stderr) {
+                Some(unreachable) => RemoteHostCommandError::Unreachable(unreachable),
+                None => RemoteHostCommandError::Failed(anyhow::anyhow!(
+                    "creating {session} on {host} failed: {stderr}"
+                )),
+            },
+        )
     }
 
     /// Starts a session outside every project through the host's own Mimux, which places it in
@@ -166,19 +171,25 @@ impl Ssh {
         &self,
         host: &RemoteHost,
         session: &SessionName,
-    ) -> anyhow::Result<bool> {
+    ) -> Result<bool, RemoteHostCommandError> {
         let output = self
             .run_mimux(host, &["terminal", "delete", session.as_ref()])
-            .await?;
+            .await
+            .map_err(RemoteHostCommandError::Failed)?;
         if output.status.success() {
             return Ok(true);
         }
-        let stderr = shown_stderr(&output.stderr);
-        match output.status.code() {
-            Some(MIMUX_NOT_FOUND_EXIT_CODE) => Ok(false),
-            Some(SSH_FAILURE_EXIT_CODE) => anyhow::bail!("cannot reach {host}: {stderr}"),
-            _ => anyhow::bail!("deleting {session} on {host} failed: {stderr}"),
+        let code = output.status.code();
+        if code == Some(MIMUX_NOT_FOUND_EXIT_CODE) {
+            return Ok(false);
         }
+        let stderr = shown_stderr(&output.stderr);
+        Err(match host_unreachable(host, code, &stderr) {
+            Some(unreachable) => RemoteHostCommandError::Unreachable(unreachable),
+            None => RemoteHostCommandError::Failed(anyhow::anyhow!(
+                "deleting {session} on {host} failed: {stderr}"
+            )),
+        })
     }
 
     /// Writes a file into the current upload destination of the host's project through the
@@ -447,7 +458,7 @@ impl RemoteHostClient for SshRemoteHosts {
         host: &RemoteHost,
         project: &ProjectId,
         session: &SessionName,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), RemoteHostCommandError> {
         self.ssh
             .create_project_session(host, project, session)
             .await
@@ -466,7 +477,7 @@ impl RemoteHostClient for SshRemoteHosts {
         &self,
         host: &RemoteHost,
         session: &SessionName,
-    ) -> anyhow::Result<bool> {
+    ) -> Result<bool, RemoteHostCommandError> {
         self.ssh.delete_session(host, session).await
     }
 
@@ -498,10 +509,10 @@ fn upload_failure(host: &RemoteHost, code: Option<i32>, stderr: &str) -> RemoteP
             explanation.unwrap_or(stderr)
         )
     };
+    if let Some(unreachable) = host_unreachable(host, code, stderr) {
+        return RemoteProjectUploadError::Unreachable(unreachable);
+    }
     match code {
-        Some(SSH_FAILURE_EXIT_CODE) => {
-            RemoteProjectUploadError::Unavailable(format!("cannot reach {host}: {stderr}"))
-        }
         Some(MIMUX_UNAVAILABLE_EXIT_CODE) => RemoteProjectUploadError::Unavailable(format!(
             "the Mimux on {host} is unavailable: {}",
             explanation.unwrap_or(stderr)
@@ -571,7 +582,9 @@ fn scratch_failure(
 /// user.
 #[derive(Debug, thiserror::Error)]
 pub enum HostForwardError {
-    /// Neither the host nor its Mimux server answered.
+    #[error(transparent)]
+    Unreachable(RemoteHostUnreachable),
+    /// The host's Mimux server is not running, or the host did not answer in time.
     #[error("{0}")]
     Unavailable(String),
     /// The host has no Mimux, or one that predates forwarded requests.
@@ -583,10 +596,10 @@ pub enum HostForwardError {
 
 /// Classifies why the host's Mimux did not answer a forwarded request from its exit status.
 fn forward_failure(host: &RemoteHost, code: Option<i32>, stderr: &str) -> HostForwardError {
+    if let Some(unreachable) = host_unreachable(host, code, stderr) {
+        return HostForwardError::Unreachable(unreachable);
+    }
     match code {
-        Some(SSH_FAILURE_EXIT_CODE) => {
-            HostForwardError::Unavailable(format!("cannot reach {host}: {stderr}"))
-        }
         Some(MIMUX_UNAVAILABLE_EXIT_CODE) => HostForwardError::Unavailable(format!(
             "the Mimux on {host} is unavailable: {}",
             stderr.trim_prefix(MIMUX_ERROR_PREFIX)
@@ -604,6 +617,19 @@ fn forward_failure(host: &RemoteHost, code: Option<i32>, stderr: &str) -> HostFo
             "forwarding a request to {host} failed: {stderr}"
         )),
     }
+}
+
+/// `ssh`'s own failure to reach `host`, which it reports by exiting with
+/// [`SSH_FAILURE_EXIT_CODE`] after printing `stderr`; `None` for a failure of the host's Mimux.
+fn host_unreachable(
+    host: &RemoteHost,
+    code: Option<i32>,
+    stderr: &str,
+) -> Option<RemoteHostUnreachable> {
+    (code == Some(SSH_FAILURE_EXIT_CODE)).then(|| RemoteHostUnreachable {
+        failure: failure::failure_kind(code, stderr),
+        reason: format!("cannot reach {host}: {stderr}"),
+    })
 }
 
 /// Single-quotes each word for the remote login shell.
@@ -632,6 +658,8 @@ fn shown_stderr(stderr: &[u8]) -> String {
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod tests {
+    use mimux_models::RemoteHostFailureKind;
+
     use super::*;
     use crate::multiplexer::tests::fixture_executable;
 
@@ -841,14 +869,24 @@ mod tests {
         );
         let (_directory, ssh) = fake_ssh("echo 'terminal session not found' >&2; exit 6");
         assert!(!ssh.delete_session(&host(), &session).await.unwrap());
-        let (_directory, ssh) = fake_ssh("echo 'Connection refused' >&2; exit 255");
-        assert_eq!(
-            ssh.delete_session(&host(), &session)
-                .await
-                .unwrap_err()
-                .to_string(),
-            "cannot reach notebook: Connection refused"
+        let (_directory, ssh) = fake_ssh(
+            "echo 'ssh: connect to host notebook port 22: Connection timed out' >&2; exit 255",
         );
+        let error = ssh.delete_session(&host(), &session).await.unwrap_err();
+        assert!(
+            matches!(&error, RemoteHostCommandError::Unreachable(unreachable)
+                if unreachable.failure == RemoteHostFailureKind::ConnectTimedOut),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "cannot reach notebook: ssh: connect to host notebook port 22: Connection timed out"
+        );
+        let (_directory, ssh) = fake_ssh("echo 'mimux: deleting failed' >&2; exit 1");
+        assert!(matches!(
+            ssh.delete_session(&host(), &session).await.unwrap_err(),
+            RemoteHostCommandError::Failed(_)
+        ));
     }
 
     async fn upload(
@@ -922,9 +960,12 @@ mod tests {
         type Category = fn(&HostForwardError) -> bool;
         let cases: [(&str, Category, &str); 4] = [
             (
-                "echo 'Connection refused' >&2; exit 255",
-                |error| matches!(error, HostForwardError::Unavailable(_)),
-                "cannot reach notebook: Connection refused",
+                "echo 'ssh: connect to host notebook port 22: Connection refused' >&2; exit 255",
+                |error| {
+                    matches!(error, HostForwardError::Unreachable(unreachable)
+                        if unreachable.failure == RemoteHostFailureKind::ConnectionRefused)
+                },
+                "cannot reach notebook: ssh: connect to host notebook port 22: Connection refused",
             ),
             (
                 "echo 'mimux: Mimux server is not running on port 7681' >&2; exit 5",
@@ -959,9 +1000,14 @@ mod tests {
         type Category = fn(&RemoteProjectUploadError) -> bool;
         let cases: [(&str, Category, &str); 10] = [
             (
-                "echo 'Connection refused' >&2; exit 255",
-                |error| matches!(error, RemoteProjectUploadError::Unavailable(_)),
-                "cannot reach notebook: Connection refused",
+                "echo 'ssh: Could not resolve hostname notebook: Name or service not known' >&2; \
+                 exit 255",
+                |error| {
+                    matches!(error, RemoteProjectUploadError::Unreachable(unreachable)
+                        if unreachable.failure == RemoteHostFailureKind::ResolveFailed)
+                },
+                "cannot reach notebook: ssh: Could not resolve hostname notebook: Name or service \
+                 not known",
             ),
             (
                 "echo 'mimux: Mimux server is not running on port 7681' >&2; exit 5",

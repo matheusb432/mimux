@@ -5,10 +5,11 @@ use std::{cell::Cell, rc::Rc};
 
 use gtk4::prelude::*;
 use mimux_gui::{
+    desktop_clock::desktop_clock,
     tab_terminal::{AttachError, AttachmentState},
     window_shell::{
         TabStop,
-        status_card::{DesktopClock, StatusCardAction, host_unavailable_card},
+        status_card::{StatusCardAction, host_unavailable_card},
         tabs::NativeTabId,
     },
 };
@@ -260,20 +261,6 @@ impl SurfaceStatus {
         } else {
             self.motion.close();
         }
-    }
-}
-
-/// The clock GNOME's interface settings choose, where they are installed, else 24 hours.
-fn desktop_clock() -> DesktopClock {
-    const SCHEMA: &str = "org.gnome.desktop.interface";
-    let installed = gtk4::gio::SettingsSchemaSource::default()
-        .and_then(|source| source.lookup(SCHEMA, true))
-        .is_some_and(|schema| schema.has_key("clock-format"));
-    // Creating settings for a schema that is not installed aborts the process.
-    if installed && gtk4::gio::Settings::new(SCHEMA).string("clock-format") == "12h" {
-        DesktopClock::TwelveHour
-    } else {
-        DesktopClock::TwentyFourHour
     }
 }
 

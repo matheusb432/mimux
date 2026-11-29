@@ -5,6 +5,7 @@ use mimux_models::{
 };
 use thiserror::Error;
 
+use super::remote_host_admission::{self, RemoteHostAdmissionError};
 use crate::ports::{RemoteHostClient, RemoteTerminalClient, TerminalClientError, TerminalSession};
 
 pub struct OpenRemoteTerminal {
@@ -40,21 +41,14 @@ pub enum OpenRemoteTerminalError {
     Worker(#[source] tokio::task::JoinError),
 }
 
-/// Refuses, before any connection, an attachment to a host that is not configured or that the
-/// latest listing holds as unreachable; answers with the host's listing otherwise.
-pub fn admit<'a>(
-    host: &RemoteHost,
-    remote_hosts: &'a [RemoteHostSessions],
-) -> Result<&'a RemoteHostListing, OpenRemoteTerminalError> {
-    let state = remote_hosts
-        .iter()
-        .find(|state| &state.host == host)
-        .ok_or_else(|| OpenRemoteTerminalError::UnknownHost(host.clone()))?;
-    match state.unavailable() {
-        Some(unavailable) => Err(OpenRemoteTerminalError::HostUnavailable(Box::new(
-            unavailable,
-        ))),
-        None => Ok(&state.listing),
+impl From<RemoteHostAdmissionError> for OpenRemoteTerminalError {
+    fn from(error: RemoteHostAdmissionError) -> Self {
+        match error {
+            RemoteHostAdmissionError::UnknownHost(host) => Self::UnknownHost(host),
+            RemoteHostAdmissionError::HostUnavailable(unavailable) => {
+                Self::HostUnavailable(unavailable)
+            }
+        }
     }
 }
 
@@ -67,7 +61,7 @@ pub async fn execute(
     client: &impl RemoteHostClient,
     terminals: &impl RemoteTerminalClient,
 ) -> Result<OpenedRemoteTerminal, OpenRemoteTerminalError> {
-    let listing = admit(&command.host, remote_hosts)?;
+    let listing = remote_host_admission::admit(&command.host, remote_hosts)?;
     let observation = if listing.lists_as_ended(&command.session_name) {
         let sessions = client
             .list_sessions(&command.host)
@@ -121,7 +115,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        ports::{RemoteProjectUploadError, RemoteScratchSessionError, TerminalIo},
+        ports::{
+            RemoteHostCommandError, RemoteProjectUploadError, RemoteScratchSessionError, TerminalIo,
+        },
         terminal::open_remote_terminal,
     };
 
@@ -158,8 +154,10 @@ mod tests {
             _: &RemoteHost,
             _: &ProjectId,
             _: &SessionName,
-        ) -> impl Future<Output = anyhow::Result<()>> + Send {
-            std::future::ready(Err(anyhow::anyhow!("attaching creates no session")))
+        ) -> impl Future<Output = Result<(), RemoteHostCommandError>> + Send {
+            std::future::ready(Err(RemoteHostCommandError::Failed(anyhow::anyhow!(
+                "attaching creates no session"
+            ))))
         }
 
         fn start_scratch_session(
@@ -177,8 +175,10 @@ mod tests {
             &self,
             _: &RemoteHost,
             _: &SessionName,
-        ) -> impl Future<Output = anyhow::Result<bool>> + Send {
-            std::future::ready(Err(anyhow::anyhow!("attaching deletes no session")))
+        ) -> impl Future<Output = Result<bool, RemoteHostCommandError>> + Send {
+            std::future::ready(Err(RemoteHostCommandError::Failed(anyhow::anyhow!(
+                "attaching deletes no session"
+            ))))
         }
 
         fn upload_project_file(

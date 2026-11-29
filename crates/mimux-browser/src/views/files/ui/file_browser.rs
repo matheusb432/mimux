@@ -14,6 +14,7 @@ use num_traits::ToPrimitive as _;
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
+        device_time::device_time,
         grpc::report_request_error,
         ui::{
             button::{Button, ButtonSize, ButtonVariant},
@@ -435,8 +436,9 @@ fn FileBrowserRequestError(
     on_action: Callback<()>,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let message =
-        report_request_error(context, i18n.get_locale(), &error, list_files_error_message);
+    let message = report_request_error(context, i18n.get_locale(), &error, |locale, error| {
+        list_files_error_message(locale, error, device_time(locale))
+    });
     let action = Box::new(move || {
         view! {
             <Button variant=ButtonVariant::AccentSubtle size=ButtonSize::Compact on_click=on_action>

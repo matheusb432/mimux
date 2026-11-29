@@ -126,6 +126,13 @@ impl ToolError {
 }
 
 fn rpc_message(error: &RpcError) -> String {
+    if let Some(unavailable) = host_unavailable(error) {
+        return format!(
+            "{}; status shows when {} answers again, then retry",
+            vocabulary::host_unavailable_text(&unavailable),
+            unavailable.host()
+        );
+    }
     let hint = match (error.reason(), error.kind()) {
         (Some(ErrorReason::TerminalCommandNotTyped), _) => {
             "read it with session_read before running the command again"
@@ -152,6 +159,15 @@ const fn kind_hint(kind: RpcErrorKind) -> &'static str {
         RpcErrorKind::Unavailable => "retry, or see `mimux status`",
         RpcErrorKind::Unexpected => "the server log that status names has details",
     }
+}
+
+/// The host a refusal names as not answering, with why as far as the serving box can tell.
+fn host_unavailable(error: &RpcError) -> Option<mimux_models::RemoteHostUnavailable> {
+    error
+        .detail()
+        .filter(|_| error.reason() == Some(ErrorReason::HostUnavailable))
+        .and_then(|detail| detail.host_unavailable.clone())
+        .and_then(|unavailable| mimux_models::RemoteHostUnavailable::try_from(unavailable).ok())
 }
 
 /// What the server said failed, or the failure's status when it said nothing.
@@ -422,6 +438,33 @@ mod tests {
             ),
             "the answer was typed, but the agent's question dialog is still open; read the \
              agent's pane with session_read and finish the dialog with session_send"
+        );
+    }
+
+    #[test]
+    fn a_refusal_on_a_host_that_does_not_answer_says_why_and_to_wait_for_it() {
+        use prost::Message as _;
+
+        let unavailable = mimux_models::RemoteHostUnavailable::new(
+            mimux_models::RemoteHost::try_new("nas".to_owned()).unwrap(),
+            "Tailscale holds nas as offline".to_owned(),
+            mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
+            mimux_models::RemoteHostConnection::default(),
+        );
+        let detail = mimux_wire::pb::ErrorDetail {
+            reason: ErrorReason::HostUnavailable.into(),
+            host_unavailable: Some(unavailable.into()),
+            ..mimux_wire::pb::ErrorDetail::default()
+        };
+        let refused = ToolError::rpc(tonic::Status::with_details(
+            tonic::Code::Unavailable,
+            "nas is not answering",
+            detail.encode_to_vec().into(),
+        ));
+        assert_eq!(
+            refused.to_string(),
+            "nas asleep or off: Tailscale holds nas as offline; status shows when nas answers \
+             again, then retry"
         );
     }
 

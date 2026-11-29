@@ -15,6 +15,7 @@ pub mod open_remote_terminal;
 pub mod open_terminal;
 pub mod quick_read;
 pub mod read_remote_host_wakes;
+pub mod remote_host_admission;
 pub mod resolve_terminal_path;
 pub mod run_terminal_command;
 pub mod send_terminal_input;

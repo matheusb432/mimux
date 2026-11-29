@@ -14,13 +14,15 @@ use std::{
 
 use gtk4::{gdk, gio, glib, pango, prelude::*};
 use mimux_gui::{
+    desktop_clock::desktop_clock,
     file_preview::{
         FilePreview, FilePreviewContent, HighlightedText,
         markdown::{
             MarkdownBlock, MarkdownDocument, MarkdownHeadingLevel, MarkdownInline, MarkdownStyle,
         },
     },
-    session_files::ReadFilePreviewError,
+    session_files::{ReadFileError, ReadFilePreviewError},
+    window_shell::status_card::{HostRefusedWork, host_refusal_message},
 };
 use mimux_models::{
     file_preview::{markdown::MarkdownLink, syntax_tokens::SyntaxTokenClass},
@@ -161,7 +163,18 @@ impl FilePreviewView {
     }
 
     pub(crate) fn show_failure(&self, error: &ReadFilePreviewError) {
-        self.show_status(&capitalized(&error.to_string()));
+        let status = match error {
+            ReadFilePreviewError::Read(ReadFileError::HostUnavailable(unavailable)) => {
+                host_refusal_message(
+                    unavailable,
+                    HostRefusedWork::FileLoad,
+                    &jiff::Zoned::now(),
+                    desktop_clock(),
+                )
+            }
+            _ => capitalized(&error.to_string()),
+        };
+        self.show_status(&status);
     }
 
     /// Shows `preview`, Markdown rendered when it is small enough to render.

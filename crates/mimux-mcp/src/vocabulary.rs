@@ -6,7 +6,8 @@ use std::{
 };
 
 use mimux_models::{
-    RemoteHost, RemoteHostListing, RemoteHostSessions, RemoteHostUnavailableCause, SessionName,
+    RemoteHost, RemoteHostListing, RemoteHostSessions, RemoteHostTime, RemoteHostUnavailable,
+    RemoteHostUnavailableCause, SessionName,
     agents::{AgentActivity, AgentHarness, AgentStatus, AgentTime, AgentTurnsTaken},
     terminal_activity::TerminalPaneId,
 };
@@ -87,46 +88,63 @@ pub(crate) fn host_text(host: &RemoteHostSessions) -> String {
     match &host.listing {
         RemoteHostListing::Running(_) => format!("{} online", host.host),
         RemoteHostListing::Pending => format!("{} pending", host.host),
-        RemoteHostListing::Unreachable { reason, cause, .. } => {
-            let since = host.connection.unavailable_since().map(|since| {
-                time_text(
-                    AgentTime::from_unix_micros(since.unix_millis() * 1_000),
-                    now(),
-                )
-            });
-            let at = since
-                .as_ref()
-                .map_or_default(|since| format!(" at {since}"));
-            let state = match cause {
-                RemoteHostUnavailableCause::NotAnswering => "not answering".to_owned(),
-                RemoteHostUnavailableCause::AsleepOrOff => match &since {
-                    Some(since) => format!("asleep or off since {since}"),
-                    None => "asleep or off".to_owned(),
-                },
-                RemoteHostUnavailableCause::WentToSleep { reason } => match reason {
-                    mimux_models::RemoteHostSleepReason::Idle => {
-                        format!("went to sleep{at} (idle)")
-                    }
-                    mimux_models::RemoteHostSleepReason::LidClosed => {
-                        format!("went to sleep{at} (lid closed)")
-                    }
-                    mimux_models::RemoteHostSleepReason::Requested
-                    | mimux_models::RemoteHostSleepReason::Unknown => format!("went to sleep{at}"),
-                },
-                RemoteHostUnavailableCause::ShutDown {
-                    kind: mimux_models::RemoteHostShutdownKind::Reboot,
-                } => format!("began restarting{at}"),
-                RemoteHostUnavailableCause::ShutDown { .. } => format!("shut down{at}"),
-                RemoteHostUnavailableCause::MimuxNotAnswering => {
-                    "up, Mimux not answering".to_owned()
-                }
-                RemoteHostUnavailableCause::NetworkUnreachable => {
-                    "unreachable over the network".to_owned()
-                }
-            };
-            format!("{} {state}: {}", host.host, reason_text(reason))
-        }
+        RemoteHostListing::Unreachable { reason, cause, .. } => unavailable_text(
+            &host.host,
+            *cause,
+            host.connection.unavailable_since(),
+            reason,
+        ),
     }
+}
+
+/// A host the serving box refused work on, with why it does not answer as far as that box can
+/// tell, and the reason its latest attempt failed.
+pub(crate) fn host_unavailable_text(unavailable: &RemoteHostUnavailable) -> String {
+    unavailable_text(
+        unavailable.host(),
+        unavailable.cause(),
+        unavailable.since(),
+        unavailable.reason(),
+    )
+}
+
+fn unavailable_text(
+    host: &RemoteHost,
+    cause: RemoteHostUnavailableCause,
+    since: Option<RemoteHostTime>,
+    reason: &str,
+) -> String {
+    let since = since.map(|since| {
+        time_text(
+            AgentTime::from_unix_micros(since.unix_millis() * 1_000),
+            now(),
+        )
+    });
+    let at = since
+        .as_ref()
+        .map_or_default(|since| format!(" at {since}"));
+    let state = match cause {
+        RemoteHostUnavailableCause::NotAnswering => "not answering".to_owned(),
+        RemoteHostUnavailableCause::AsleepOrOff => match &since {
+            Some(since) => format!("asleep or off since {since}"),
+            None => "asleep or off".to_owned(),
+        },
+        RemoteHostUnavailableCause::WentToSleep { reason } => match reason {
+            mimux_models::RemoteHostSleepReason::Idle => format!("went to sleep{at} (idle)"),
+            mimux_models::RemoteHostSleepReason::LidClosed => {
+                format!("went to sleep{at} (lid closed)")
+            }
+            mimux_models::RemoteHostSleepReason::Requested
+            | mimux_models::RemoteHostSleepReason::Unknown => format!("went to sleep{at}"),
+        },
+        RemoteHostUnavailableCause::ShutDown {
+            kind: mimux_models::RemoteHostShutdownKind::Reboot,
+        } => format!("began restarting{at}"),
+        RemoteHostUnavailableCause::ShutDown { .. } => format!("shut down{at}"),
+        RemoteHostUnavailableCause::MimuxNotAnswering => "up, Mimux not answering".to_owned(),
+        RemoteHostUnavailableCause::NetworkUnreachable => "unreachable over the network".to_owned(),
+    };
+    format!("{host} {state}: {}", reason_text(reason))
 }
 
 pub(crate) fn parse_host(raw: &str) -> Result<RemoteHost, ToolError> {

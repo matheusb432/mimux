@@ -8,7 +8,7 @@ use std::{future::Future, ops::Range, path::PathBuf};
 
 use mimux_client::{MimuxClient, RpcError, host_request, read_file_request};
 use mimux_models::{
-    HostSession, RemoteHost,
+    HostSession, RemoteHost, RemoteHostUnavailable,
     files::AbsoluteFilePath,
     terminal::{TerminalCell, TerminalPathKind, TerminalRowCells},
 };
@@ -16,7 +16,10 @@ use mimux_wire::pb;
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::{file_preview::FilePreview, remote_file_copies::RemoteFileCopies};
+use crate::{
+    file_preview::FilePreview, remote_file_copies::RemoteFileCopies,
+    window_shell::status_card::refused_host,
+};
 
 /// The server's largest listing page.
 const FOLDER_PAGE_ENTRIES_MAX: u32 = 500;
@@ -82,6 +85,8 @@ pub enum ListFolderError {
     AccessDenied,
     #[error("this session's project turned quick-read off")]
     QuickReadDisabled,
+    #[error("{} isn't answering, so the folder wasn't loaded", .0.host())]
+    HostUnavailable(Box<RemoteHostUnavailable>),
     #[error("listing the folder failed: {0}")]
     Rpc(RpcError),
     #[error("the background runtime stopped before listing the folder")]
@@ -99,6 +104,8 @@ pub enum ReadFileError {
     NotFile,
     #[error("the file is larger than a read can bring")]
     TooLarge,
+    #[error("{} isn't answering, so the file wasn't loaded", .0.host())]
+    HostUnavailable(Box<RemoteHostUnavailable>),
     #[error("reading the file failed: {0}")]
     Rpc(RpcError),
 }
@@ -361,6 +368,9 @@ fn folder_entry(entry: pb::FileEntry) -> Option<FolderEntry> {
 
 impl From<RpcError> for ReadFileError {
     fn from(error: RpcError) -> Self {
+        if let Some(unavailable) = refused_host(&error) {
+            return Self::HostUnavailable(Box::new(unavailable));
+        }
         match error.reason() {
             Some(pb::ErrorReason::NotFound) => Self::NotFound,
             Some(pb::ErrorReason::AccessDenied) => Self::AccessDenied,
@@ -373,6 +383,9 @@ impl From<RpcError> for ReadFileError {
 
 impl From<RpcError> for ListFolderError {
     fn from(error: RpcError) -> Self {
+        if let Some(unavailable) = refused_host(&error) {
+            return Self::HostUnavailable(Box::new(unavailable));
+        }
         match error.reason() {
             Some(pb::ErrorReason::NotFound) => Self::NotFound,
             Some(pb::ErrorReason::AccessDenied) => Self::AccessDenied,

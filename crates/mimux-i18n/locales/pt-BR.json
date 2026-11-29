@@ -959,7 +959,8 @@
         "access_denied": "Sem permissão para acessar este caminho: {{ path }}",
         "filter_unavailable": "O filtro de arquivos salvo do perfil está indisponível. Tente novamente.",
         "busy": "O serviço de arquivos está ocupado. Tente novamente.",
-        "unexpected": "Não foi possível carregar o diretório. Tente novamente."
+        "unexpected": "Não foi possível carregar o diretório. Tente novamente.",
+        "host_unavailable": "{{ state }}, então o diretório não foi carregado."
       },
       "read_file": {
         "missing_path": "Escolha um arquivo para abrir.",
@@ -969,7 +970,8 @@
         "access_denied": "Sem permissão para acessar este arquivo: {{ path }}",
         "too_large": "Este arquivo é grande demais para visualizar: {{ path }} ({{ size }} bytes)",
         "busy": "O serviço de arquivos está ocupado. Tente novamente.",
-        "unexpected": "Não foi possível carregar o arquivo. Tente novamente."
+        "unexpected": "Não foi possível carregar o arquivo. Tente novamente.",
+        "host_unavailable": "{{ state }}, então o arquivo não foi carregado."
       },
       "upload_file": {
         "missing_path": "Escolha uma pasta de destino.",
@@ -983,6 +985,7 @@
         "too_large": "O envio ultrapassa o limite de {{ max_size }} bytes.",
         "busy": "O serviço de arquivos está ocupado. Tente novamente.",
         "unexpected": "Não foi possível enviar o arquivo. Tente novamente.",
+        "host_unavailable": "{{ state }}, então o arquivo não foi enviado.",
         "destination_changed": "A pasta de upload mudou. Selecione o arquivo novamente.",
         "session_not_found": "O envio expirou. Escolha o arquivo novamente.",
         "sessions_exhausted": "Há envios demais em andamento. Tente novamente mais tarde."
@@ -1060,6 +1063,7 @@
     "close_tab": "Fechar aba",
     "delete": "Excluir sessão",
     "delete_failed": "Não foi possível excluir a sessão.",
+    "delete_host_unavailable": "{{ state }}, então a sessão não foi excluída.",
     "close_failed": "Sessão excluída, mas não foi possível salvar o fechamento da aba.",
     "other_hosts": "Iniciar em outro host",
     "host_checking": "Verificando…",
