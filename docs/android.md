@@ -46,6 +46,10 @@ The card then fills a bar towards the half minute a wake usually takes while the
 After three minutes without an answer, it says what to check and offers **Try again**.
 Only Wake and Try again send a packet; [the tracker](../crates/mimux-android/src/tracker.rs) owns the timings.
 
+Measured on the home phone with gus, a laptop suspended to sleep and woken through its wired card: the home screen showed it **Asleep or off** about 16 s after it suspended and **Awake** within 7 s of a press of Wake, and [the relay's page](#wake-relay) showed it asleep 14 s after it suspended and awake 10 s after a click of Wake.
+SSH reached the laptop over the tailnet 19 to 29 s after the press.
+A wake of a computer that was shut down has not been measured.
+
 The phone sends a packet only from the computer's home network, which it recognises as Mimux's server does, by the home router's card address: on the home network, the kernel's table of the phone's neighbours on the network holds the router's card.
 Off it, or with Wi-Fi off, a notice says the phone is not on the home Wi-Fi and the Wake buttons are disabled.
 Android 10 and later keep that table from apps, and give an app the Wi-Fi network's name only with location access, so there the app says it cannot tell which network it is on and sends nothing.
