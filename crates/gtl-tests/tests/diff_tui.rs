@@ -15,6 +15,10 @@ use unicode_width::UnicodeWidthStr as _;
 
 use crate::common;
 
+/// How long the pager may take to show what a step waits for: on a loaded machine that includes
+/// loading a ten-thousand-row diff, and it stays well under the test runner's three-minute limit.
+const SCREEN_WAIT_MAX: Duration = Duration::from_secs(45);
+
 fn pager_command() -> Command {
     let mut command = Command::new(common::cli_binary());
     command
@@ -60,7 +64,7 @@ fn reviews_refreshes_and_restores_the_terminal_through_the_cli() -> Result<()> {
         .env("TERM", "xterm-256color");
     let mut session = expectrl::Session::spawn(command)?;
     let mut parser = vt100::Parser::new(12, 40, 0);
-    session.set_expect_timeout(Some(Duration::from_secs(15)));
+    session.set_expect_timeout(Some(SCREEN_WAIT_MAX));
     session.get_process_mut().set_window_size(40, 12)?;
     wait_screen(&mut session, &mut parser, " OVERVIEW ")?;
     wait_screen(&mut session, &mut parser, "▸ FILES +")?;
@@ -179,7 +183,7 @@ fn searches_pushed_commits_and_restores_the_comparison(settings_path: &Path) -> 
         .env("TERM", "xterm-256color");
     let mut session = expectrl::Session::spawn(command)?;
     let mut parser = vt100::Parser::new(30, 140, 0);
-    session.set_expect_timeout(Some(Duration::from_secs(15)));
+    session.set_expect_timeout(Some(SCREEN_WAIT_MAX));
     session.get_process_mut().set_window_size(140, 30)?;
     wait_screen(&mut session, &mut parser, "Current unpushed work")?;
     session.send("]")?;
@@ -229,7 +233,7 @@ fn remembers_the_layout_across_launches(repo: &Path, settings_path: &Path) -> Re
             .current_dir(repo)
             .env("TERM", "xterm-256color");
         let mut session = expectrl::Session::spawn(command)?;
-        session.set_expect_timeout(Some(Duration::from_secs(15)));
+        session.set_expect_timeout(Some(SCREEN_WAIT_MAX));
         session.get_process_mut().set_window_size(120, 30)?;
         Ok::<_, anyhow::Error>((session, vt100::Parser::new(30, 120, 0)))
     };
@@ -283,7 +287,7 @@ fn rebinds_keys_and_reports_conflicting_bindings(repo: &Path, settings_path: &Pa
             .current_dir(repo)
             .env("TERM", "xterm-256color");
         let mut session = expectrl::Session::spawn(command)?;
-        session.set_expect_timeout(Some(Duration::from_secs(15)));
+        session.set_expect_timeout(Some(SCREEN_WAIT_MAX));
         session.get_process_mut().set_window_size(120, 30)?;
         Ok::<_, anyhow::Error>(session)
     };
@@ -355,7 +359,7 @@ fn browses_projects_and_edits_settings(settings_path: &Path) -> Result<()> {
         .current_dir(outside.path())
         .env("TERM", "xterm-256color");
     let mut session = expectrl::Session::spawn(command)?;
-    session.set_expect_timeout(Some(Duration::from_secs(15)));
+    session.set_expect_timeout(Some(SCREEN_WAIT_MAX));
     session.get_process_mut().set_window_size(100, 30)?;
     let mut parser = vt100::Parser::new(30, 100, 0);
     wait_screen(&mut session, &mut parser, " PENDING ")?;
@@ -443,7 +447,7 @@ fn lists_pending_projects_and_steps_between_them(settings_path: &Path) -> Result
         .current_dir(outside.path())
         .env("TERM", "xterm-256color");
     let mut session = expectrl::Session::spawn(command)?;
-    session.set_expect_timeout(Some(Duration::from_secs(15)));
+    session.set_expect_timeout(Some(SCREEN_WAIT_MAX));
     session.get_process_mut().set_window_size(120, 40)?;
     let mut parser = vt100::Parser::new(40, 120, 0);
     wait_screen(&mut session, &mut parser, " PENDING ")?;
@@ -508,7 +512,7 @@ fn reads_patch_text_without_a_repository(directory: &Path) -> Result<()> {
         .env("TERM", "xterm-256color");
     let mut session = expectrl::Session::spawn(command)?;
     let mut parser = vt100::Parser::new(12, 60, 0);
-    session.set_expect_timeout(Some(Duration::from_secs(15)));
+    session.set_expect_timeout(Some(SCREEN_WAIT_MAX));
     session.get_process_mut().set_window_size(60, 12)?;
     wait_screen(&mut session, &mut parser, "review.diff · 1 file +1 −1")?;
     session.send("p")?;
@@ -563,7 +567,7 @@ fn pages_large_patch_text() -> Result<()> {
         .current_dir(directory)
         .env("TERM", "xterm-256color");
     let mut session = expectrl::Session::spawn(command)?;
-    session.set_expect_timeout(Some(Duration::from_secs(15)));
+    session.set_expect_timeout(Some(SCREEN_WAIT_MAX));
     session.get_process_mut().set_window_size(45, 30)?;
     let mut parser = vt100::Parser::new(30, 45, 0);
     wait_screen(&mut session, &mut parser, "large.txt")?;
@@ -617,7 +621,7 @@ fn pages_long_source_lines() -> Result<()> {
         .arg(patch)
         .current_dir(directory);
     let mut session = expectrl::Session::spawn(command)?;
-    session.set_expect_timeout(Some(Duration::from_secs(15)));
+    session.set_expect_timeout(Some(SCREEN_WAIT_MAX));
     session.get_process_mut().set_window_size(120, 36)?;
     let mut parser = vt100::Parser::new(36, 120, 0);
     wait_screen(&mut session, &mut parser, "wide.txt")?;
@@ -668,7 +672,7 @@ fn pushes_the_newest_shown_commit(settings_path: &Path) -> Result<()> {
         .env("TERM", "xterm-256color");
     let mut session = expectrl::Session::spawn(command)?;
     let mut parser = vt100::Parser::new(20, 45, 0);
-    session.set_expect_timeout(Some(Duration::from_secs(15)));
+    session.set_expect_timeout(Some(SCREEN_WAIT_MAX));
     session.get_process_mut().set_window_size(45, 20)?;
     wait_screen(&mut session, &mut parser, "reviewed.txt")?;
     session.send("p")?;
@@ -791,7 +795,7 @@ fn pushes_several_projects_at_once(settings_path: &Path) -> Result<()> {
         .current_dir(catalogue.path())
         .env("TERM", "xterm-256color");
     let mut session = expectrl::Session::spawn(command)?;
-    session.set_expect_timeout(Some(Duration::from_secs(15)));
+    session.set_expect_timeout(Some(SCREEN_WAIT_MAX));
     session.get_process_mut().set_window_size(120, 40)?;
     let mut parser = vt100::Parser::new(40, 120, 0);
     wait_screen(&mut session, &mut parser, " PENDING ")?;
@@ -1102,7 +1106,7 @@ fn wait_until_screen(
     text: &str,
     shown: impl Fn(&vt100::Screen) -> bool,
 ) -> Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + SCREEN_WAIT_MAX;
     let mut buffer = [0; 8192];
     loop {
         match session.try_read(&mut buffer) {
