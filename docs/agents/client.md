@@ -42,6 +42,7 @@ Without a snapshot, Home draws placeholders from [the skeleton primitive](../../
 Keep local RPC and remote snapshot generations separate so late reads cannot undo observations or session mutations.
 [SSH host inspection](../../crates/mimux-browser/src/views/connections/remote_ssh_hosts.rs) reuses this owner.
 [The host wakes](../../crates/mimux-browser/src/views/connections/host_wake.rs) own the wakes the app asks for and follow that owner's listings, and [the Wake action](../../crates/mimux-browser/src/views/connections/host_wake_action.rs) is the one control every place that shows an unavailable host mounts.
+The gateway keeps the wake relay the box in use names in its authentication answer, saved through [the wake relay](../../crates/mimux-browser/src/views/connections/wake_relay.rs), whose link the status details and Connections mount while the status's decisions offer it.
 [The connection log](../../crates/mimux-browser/src/views/connections/connection_log.rs) at the end of Connections reads, once opened, the last day of this device's [client events](backend.md#diagnostics) from the box in use: its counts of connections opened, lost in use or away, failed, moves, errors, and crashes, and its latest events, with what waits to be sent.
 
 [The service worker](../../crates/mimux-browser/pwa/sw.js) waits briefly for the server's shell, then falls back to the shell it holds, so a failed or slow launch starts at once and cannot start an older deployment; holding none, it waits for the server.

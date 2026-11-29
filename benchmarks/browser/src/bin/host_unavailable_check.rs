@@ -29,11 +29,14 @@
 //! `notebook` after the server saw it go, before the app heard, fails with a message saying why,
 //! and so does deleting one of its sessions then.
 //! With `notebook` asleep and then the server itself silent, the mark says the computers stopped
-//! answering, naming what each was last seen doing, instead of blaming the phone's network. A tab
-//! whose project session runs nowhere starts it without asking: here it attaches; on `notebook`,
-//! whose Mimux has no checkout of `work`, the tab says so; and where `notebook`'s Mimux fails
-//! without saying why, the tab says the session wasn't created and tries again only on Retry; no
-//! dialog asks first. Each runs in English and in Brazilian Portuguese.
+//! answering, naming what each was last seen doing, instead of blaming the phone's network, and its
+//! details and Connections link to the wake relay the server's configuration names, which
+//! Connections leaves out while the server answers. A second server whose configuration names no
+//! wake relay goes silent too, and neither its details nor Connections link to one. A tab whose
+//! project session runs nowhere starts it without asking: here it attaches; on `notebook`, whose
+//! Mimux has no checkout of `work`, the tab says so; and where `notebook`'s Mimux fails without
+//! saying why, the tab says the session wasn't created and tries again only on Retry; no dialog
+//! asks first. Each runs in English and in Brazilian Portuguese.
 //!
 //! `just e2e-host-unavailable` builds the debug application and runs it; it writes a screenshot of
 //! each state, and on failure the page's accessibility tree and the server log, under the
@@ -50,7 +53,7 @@ use std::{
 use anyhow::{Context as _, Result, bail, ensure};
 use mimux_benchmarks::custom_report;
 use mimux_browser_benchmarks::{
-    app::{self, ServerProcess, TrackedProjectSeed},
+    app::{self, ServerOptions, ServerProcess, TrackedProjectSeed},
     browser::{self, Engine},
     terminal,
     tmux_project::TmuxProjectFixture,
@@ -93,6 +96,12 @@ const RAIL: &str = r#"[data-testid="terminal-tabs"] > .ui-tab-rail-scrolling"#;
 const SHELF_MARK: &str = r#"[data-testid="host-shelf-mark"][data-host="notebook"]"#;
 const SHELF_SHEET: &str = r#"[data-testid="host-shelf-sheet"]"#;
 const AWAY_PANEL: &str = r#"[data-testid="terminal-host-away"]"#;
+const STATUS_MARK: &str = r#"[data-testid="connection-status"]"#;
+const STATUS_DETAILS: &str = ".connection-status-details";
+const WORKSPACE_BOXES: &str = r#"[data-testid="workspace-boxes"]"#;
+const WAKE_RELAY_LINK: &str = r#"[data-testid="wake-relay-link"]"#;
+/// The wake relay the first server's configuration names, on a domain that resolves nowhere.
+const WAKE_RELAY: &str = "http://home-phone.invalid:7979/";
 /// The app's `--spacing-touch-target` at the browser's default root font size.
 const TOUCH_TARGET_PX: f64 = 44.0;
 /// The tab's reason must show this soon after it opens, well inside `ssh`'s 10 s connect timeout.
@@ -184,8 +193,10 @@ async fn main() -> Result<()> {
     };
     fs::create_dir_all(&artifacts)?;
 
-    run_with_server(&artifacts, &ENGLISH).await?;
-    run_with_server(&artifacts, &BRAZILIAN_PORTUGUESE).await?;
+    for words in [&ENGLISH, &BRAZILIAN_PORTUGUESE] {
+        run_with_server(&artifacts, words).await?;
+        run_without_wake_relay(&artifacts, words).await?;
+    }
     println!(
         "the app said why notebook was away in each state and attached it once it answered, in {:.1?}",
         started.elapsed()
@@ -224,6 +235,11 @@ struct Words {
     wake: &'static str,
     waking: &'static str,
     wake_other_network: &'static str,
+    wake_relay: &'static str,
+    /// What follows the wake link, before its address.
+    wake_relay_opens: &'static str,
+    /// The details' button that opens Connections.
+    connections: &'static str,
 }
 
 const ENGLISH: Words = Words {
@@ -249,6 +265,9 @@ const ENGLISH: Words = Words {
     wake: "Wake notebook",
     waking: "Waking notebook… usually about 30 s",
     wake_other_network: "benchmark-host isn't on notebook's home network, so it can't wake it.",
+    wake_relay: "Wake through the home phone",
+    wake_relay_opens: "Opens the home phone's wake page at ",
+    connections: "Connections",
 };
 
 const BRAZILIAN_PORTUGUESE: Words = Words {
@@ -274,6 +293,9 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     wake: "Acordar notebook",
     waking: "Acordando notebook… costuma levar uns 30 s",
     wake_other_network: "benchmark-host não está na rede de casa de notebook, então não consegue acordá-lo.",
+    wake_relay: "Acordar pelo celular de casa",
+    wake_relay_opens: "Abre a página de acordar do celular de casa em ",
+    connections: "Conexões",
 };
 
 async fn run_with_server(artifacts: &Path, words: &Words) -> Result<()> {
@@ -295,11 +317,11 @@ async fn run_with_server(artifacts: &Path, words: &Words) -> Result<()> {
     options
         .projects
         .push(TrackedProjectSeed::new(&notes, "NTS", "notes", "notes"));
-    options.config = Some(
+    options.config = Some(format!(
         "hosts = [\"notebook\"]\n\
-         wake = { notebook = { mac = \"02:00:00:00:00:aa\", home_gateway_mac = \"02:00:00:00:00:01\" } }\n"
-            .to_owned(),
-    );
+         wake = {{ notebook = {{ mac = \"02:00:00:00:00:aa\", home_gateway_mac = \"02:00:00:00:00:01\" }} }}\n\
+         wake_relay = \"{WAKE_RELAY}\"\n"
+    ));
     options.stream_network = true;
     options.arguments = vec![
         "--remote-host-timer-divisor".to_owned(),
@@ -996,7 +1018,7 @@ impl Check<'_> {
     /// itself goes silent.
     async fn once_nothing_answers(&self, page: &Page) -> Result<()> {
         let words = self.words;
-        let mark = page.locator(r#"[data-testid="connection-status"]"#);
+        let mark = page.locator(STATUS_MARK);
         self.put_notebook(Notebook::Asleep).await?;
         page.goto(&self.server.url(CONNECTIONS_PATH), None).await?;
         expect(page.locator(".connection-remote-host"))
@@ -1010,6 +1032,10 @@ impl Check<'_> {
             .context(
                 "Connections dates the sleep without repeating the time as the last contact",
             )?;
+        expect(page.locator(WAKE_RELAY_LINK))
+            .to_have_count(0)
+            .await
+            .context("Connections offers no wake relay while this box answers")?;
         let wake = page.locator(r#".connection-remote-host [data-testid="host-wake"]"#);
         expect(wake.clone())
             .to_have_text(words.wake)
@@ -1045,7 +1071,8 @@ impl Check<'_> {
             .context("with no box answering after notebook slept, the mark says they went away")?;
         let label = mark.get_attribute("aria-label").await?.unwrap_or_default();
         ensure!(
-            label.starts_with(&format!("{} · {}", words.went_away, words.went_away_host)),
+            label.starts_with(words.went_away)
+                && label.contains(&format!(" · {}", words.went_away_host)),
             "the status mark says {label:?} once no box answers"
         );
         self.screenshot(page, "went-away-status-mark").await?;
@@ -1053,7 +1080,11 @@ impl Check<'_> {
         expect(page.locator(".connection-status-details .connection-description"))
             .to_contain_text(words.went_away_host)
             .await?;
-        self.screenshot(page, "went-away-status-details").await
+        expect_wake_relay(page, STATUS_DETAILS, words).await?;
+        self.screenshot(page, "went-away-status-details").await?;
+        connections_button(page, words).click(None).await?;
+        expect_wake_relay(page, WORKSPACE_BOXES, words).await?;
+        self.screenshot(page, "went-away-connections").await
     }
 
     /// Goes to settings and waits for the status mark to say `label`.
@@ -1149,48 +1180,136 @@ impl Check<'_> {
 
     /// Freezes the server, which then answers nothing, as a box that went to sleep.
     fn suspend_server(&self) {
-        self.signal_server("-STOP");
+        signal_server(self.server, "-STOP");
     }
 
     fn resume_server(&self) {
-        self.signal_server("-CONT");
-    }
-
-    fn signal_server(&self, signal: &str) {
-        if let Some(pid) = self.server.pid() {
-            let _ = Command::new("kill")
-                .args([signal, &pid.to_string()])
-                .status();
-        }
+        signal_server(self.server, "-CONT");
     }
 
     async fn screenshot(&self, page: &Page, name: &str) -> Result<()> {
-        // Lets drawers and dialogs finish opening, so the picture shows them at rest.
-        tokio::time::sleep(SETTLE).await;
-        page.screenshot_to_file(
-            &self
-                .artifacts
-                .join(format!("{name}{}.png", self.words.suffix)),
-            None,
-        )
-        .await?;
-        Ok(())
+        screenshot(page, self.artifacts, self.words, name).await
     }
 
     async fn keep_failure(&self, page: &Page, failed: bool) {
-        if !failed {
-            return;
-        }
-        let suffix = self.words.suffix;
-        let _ = page
-            .screenshot_to_file(&self.artifacts.join(format!("failure{suffix}.png")), None)
-            .await;
-        if let Ok(tree) = page.aria_snapshot(None).await {
-            let _ = fs::write(
-                self.artifacts
-                    .join(format!("failure{suffix}-accessibility.yaml")),
-                tree,
-            );
-        }
+        keep_failure(page, self.artifacts, self.words, "", failed).await;
+    }
+}
+
+/// Checks, against a server whose configuration names no wake relay, that once it goes silent
+/// neither the status's details nor Connections link to one.
+async fn run_without_wake_relay(artifacts: &Path, words: &Words) -> Result<()> {
+    let server = app::start(ServerOptions {
+        log_path: Some(artifacts.join(format!("server-no-relay{}.log", words.suffix))),
+        ..ServerOptions::default()
+    })
+    .await?;
+    let session = match words.browser_locale {
+        None => browser::open().await?,
+        Some(locale) => browser::open_with(|options| options.locale(locale.to_owned())).await?,
+    };
+    let page = &session.page;
+    let outcome = async {
+        server.authorize(page).await?;
+        page.goto(&server.url(SETTINGS_PATH), None).await?;
+        expect(page.locator("#app"))
+            .to_be_visible()
+            .await
+            .context("the app starts before the server goes silent")?;
+        signal_server(&server, "-STOP");
+        let mark = page.locator(STATUS_MARK);
+        expect(mark.clone())
+            .with_timeout(SILENCE_NOTICED_MAX)
+            .to_have_attribute("data-state", "nothing-answers")
+            .await
+            .context("with the only box silent, the mark says no computer answers")?;
+        mark.click(None).await?;
+        expect(page.locator(STATUS_DETAILS)).to_be_visible().await?;
+        expect(page.locator(WAKE_RELAY_LINK))
+            .to_have_count(0)
+            .await
+            .context("without a configured wake relay, the details offer none")?;
+        screenshot(page, artifacts, words, "no-relay-status-details").await?;
+        connections_button(page, words).click(None).await?;
+        expect(page.locator(WORKSPACE_BOXES))
+            .to_be_visible()
+            .await?;
+        expect(page.locator(WAKE_RELAY_LINK))
+            .to_have_count(0)
+            .await
+            .context("without a configured wake relay, Connections offers none")?;
+        screenshot(page, artifacts, words, "no-relay-connections").await
+    }
+    .await;
+    signal_server(&server, "-CONT");
+    keep_failure(page, artifacts, words, "-no-relay", outcome.is_err()).await;
+    session.close().await?;
+    outcome
+}
+
+/// Checks that the element `scope` selects links to [`WAKE_RELAY`] in a new browsing context,
+/// saying where the link goes.
+async fn expect_wake_relay(page: &Page, scope: &str, words: &Words) -> Result<()> {
+    let link = page.locator(format!("{scope} {WAKE_RELAY_LINK}"));
+    expect(link.clone())
+        .to_have_text(words.wake_relay)
+        .await
+        .with_context(|| format!("{scope} offers to wake through the home phone"))?;
+    expect(link.clone())
+        .to_have_attribute("href", WAKE_RELAY)
+        .await
+        .with_context(|| format!("{scope} links to the configured wake relay"))?;
+    expect(link.clone())
+        .to_have_attribute("target", "_blank")
+        .await?;
+    expect(page.locator(format!("{scope} .wake-relay-opens")))
+        .to_have_text(&format!("{}{WAKE_RELAY}", words.wake_relay_opens))
+        .await
+        .with_context(|| format!("{scope} says where the wake link goes"))?;
+    expect_touch_target(&link, "the wake relay link").await
+}
+
+/// The status details' button that opens Connections in place.
+fn connections_button(page: &Page, words: &Words) -> Locator {
+    page.locator(STATUS_DETAILS).get_by_role(
+        AriaRole::Button,
+        Some(
+            playwright_rs::protocol::GetByRoleOptions::default()
+                .name(words.connections)
+                .exact(true),
+        ),
+    )
+}
+
+fn signal_server(server: &ServerProcess, signal: &str) {
+    if let Some(pid) = server.pid() {
+        let _ = Command::new("kill")
+            .args([signal, &pid.to_string()])
+            .status();
+    }
+}
+
+async fn screenshot(page: &Page, artifacts: &Path, words: &Words, name: &str) -> Result<()> {
+    // Lets drawers and dialogs finish opening, so the picture shows them at rest.
+    tokio::time::sleep(SETTLE).await;
+    page.screenshot_to_file(&artifacts.join(format!("{name}{}.png", words.suffix)), None)
+        .await?;
+    Ok(())
+}
+
+/// Keeps a failed run's screenshot and accessibility tree, named with `run` after "failure".
+async fn keep_failure(page: &Page, artifacts: &Path, words: &Words, run: &str, failed: bool) {
+    if !failed {
+        return;
+    }
+    let suffix = words.suffix;
+    let _ = page
+        .screenshot_to_file(&artifacts.join(format!("failure{run}{suffix}.png")), None)
+        .await;
+    if let Ok(tree) = page.aria_snapshot(None).await {
+        let _ = fs::write(
+            artifacts.join(format!("failure{run}{suffix}-accessibility.yaml")),
+            tree,
+        );
     }
 }

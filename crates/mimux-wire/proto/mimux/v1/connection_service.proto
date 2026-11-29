@@ -274,6 +274,10 @@ message GetConnectionAuthenticationResponse {
   // What holds the serving machine's sleep off; absent while nothing does, for an unauthenticated
   // caller, and from servers that predate it.
   HostSleepHolds sleep_holds = 8;
+  // The page that wakes the workspace's computers while none of them answers, as the serving
+  // machine's `[remote] wake_relay` names it; absent while it names none, for an unauthenticated
+  // caller, and from servers that predate it.
+  optional string wake_relay = 9;
 }
 
 // The commit a build came from, which orders builds from one history.

@@ -5,10 +5,12 @@
 @use "../../views/connections/workspace_boxes_card" as workspace-boxes-card;
 @use "../../views/connections/connection_status_mark" as connection-status-mark;
 @use "../../views/connections/host_wake_action" as host-wake-action;
+@use "../../views/connections/wake_relay" as wake-relay;
 
 @layer components {
   @include connection-status-mark.styles;
   @include host-wake-action.styles;
+  @include wake-relay.styles;
   @include connections-view.styles;
   @include pairing-code.styles;
   @include connections-view.action-styles;

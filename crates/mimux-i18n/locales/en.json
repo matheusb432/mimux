@@ -1563,6 +1563,8 @@
     "status_connected_description": "A computer answers again, and the screen shows its current data.",
     "status_kept_awake": "Kept awake",
     "check_computers": "Check again",
+    "wake_relay": "Wake through the home phone",
+    "wake_relay_opens": "Opens the home phone's wake page at {{address}}",
     "use_computer": "Use this computer",
     "computer_in_use": "In use",
     "computer_answers": "Answers",

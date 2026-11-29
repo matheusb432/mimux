@@ -4,6 +4,7 @@
 //! Waking a configured host over Wake-on-LAN through a real server: a box on the host's home
 //! network sends the magic packet there and lists the host as one it can wake, a box on another
 //! network refuses and sends nothing, and a host without a wake target is refused as unconfigured.
+//! The configured wake relay reaches only the callers the server authenticates.
 
 use std::{
     net::Ipv4Addr, os::unix::fs::PermissionsExt as _, path::Path, process::Stdio, time::Duration,
@@ -113,6 +114,64 @@ fn magic_packet() -> Vec<u8> {
         packet.extend_from_slice(&HOST_MAC);
     }
     packet
+}
+
+/// What the server answers the caller of `channel` about itself and its credential.
+async fn authentication(channel: &support::Channel) -> pb::GetConnectionAuthenticationResponse {
+    pb::connection_service_client::ConnectionServiceClient::new(channel.clone())
+        .get_connection_authentication(pb::GetConnectionAuthenticationRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_configured_wake_relay_reaches_only_callers_the_server_authenticates() {
+    let root = tempfile::tempdir().unwrap();
+    let server = start_server(
+        None,
+        root.path(),
+        support::HOST_NAME,
+        "hosts = [\"tower\"]\nwake_relay = \"http://home-phone:7979\"\n",
+    );
+    let told = authentication(&support::connect(server.port()).await).await;
+    assert!(told.authenticated);
+    assert_eq!(
+        told.wake_relay.as_deref(),
+        Some("http://home-phone:7979/")
+    );
+    let anonymous =
+        tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+    let anonymous = pb::connection_service_client::ConnectionServiceClient::new(anonymous)
+        .get_connection_authentication(pb::GetConnectionAuthenticationRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!anonymous.authenticated);
+    assert_eq!(anonymous.wake_relay, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_malformed_wake_relay_is_ignored_while_the_hosts_stay() {
+    let root = tempfile::tempdir().unwrap();
+    let server = start_server(
+        None,
+        root.path(),
+        support::HOST_NAME,
+        "hosts = [\"tower\"]\nwake_relay = \"home-phone:7979\"\n",
+    );
+    let channel = support::connect(server.port()).await;
+    let told = authentication(&channel).await;
+    assert!(told.authenticated);
+    assert_eq!(told.wake_relay, None);
+    assert_eq!(
+        listed_wake(&channel, "tower").await,
+        pb::RemoteHostWake::Unconfigured
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

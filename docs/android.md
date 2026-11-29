@@ -55,6 +55,7 @@ Android 10 and later keep that table from apps, and give an app the Wi-Fi networ
 The app keeps a wake relay running, so another device on the tailnet, such as an iPhone away from home, can wake a computer through the phone while every computer is asleep.
 The relay is a small web server in the app that listens only on the phone's Tailscale address, at port 7979: with the home phone, `http://100.64.0.12:7979/` or the phone's tailnet name at that port.
 Access to it is by tailnet policy alone; the page has no login.
+The web app links to the page while none of the computers answers, once their configuration names it, as [Waking through the home phone](connections.md#waking-through-the-home-phone) describes.
 
 The page shows a card for each computer in [the phone's computer list](#the-computer-list) with the same states, **Wake** buttons, progress, and wording as the home screen, and refreshes every few seconds while it is open.
 It follows the browser's language, English or Brazilian Portuguese, and its colour scheme, in Paper while the browser prefers light and Mimux while it prefers dark, and it loads nothing from beyond the phone.

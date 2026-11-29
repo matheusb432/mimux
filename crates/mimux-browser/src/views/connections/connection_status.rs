@@ -319,6 +319,22 @@ impl ConnectionStatus {
         )
     }
 
+    /// Whether the status offers the wake relay, which wakes the computers while none answers:
+    /// once no box answers, and through the checks that follow, such as a retry, while the app
+    /// `offered_before`, until a box answers.
+    pub(crate) const fn offers_wake_relay(&self, offered_before: bool) -> bool {
+        match self {
+            Self::NothingAnswers | Self::ComputersWentAway { .. } => true,
+            Self::Reconnecting { .. } => offered_before,
+            Self::Hidden
+            | Self::Connecting { .. }
+            | Self::MovedFrom { .. }
+            | Self::Unpaired
+            | Self::HostUnavailable { .. }
+            | Self::DifferentVersion { .. } => false,
+        }
+    }
+
     /// Whether the user may put the status away until it changes, as news that asks nothing.
     pub(crate) const fn dismissible(&self) -> bool {
         matches!(
@@ -758,6 +774,53 @@ mod tests {
             .as_str(),
             "different-version"
         );
+    }
+
+    #[test]
+    fn the_wake_relay_is_offered_while_no_box_answers_and_through_the_checks_after() {
+        let nothing = ConnectionStatus::classify(facts(
+            AuthenticationState::Disconnected,
+            OtherBoxes::NoneKnown,
+        ));
+        let went_away = ConnectionStatus::ComputersWentAway {
+            gateway: "tower".to_owned(),
+            answered_at: None,
+            announced: None,
+            hosts: Vec::new(),
+        };
+        let rechecking = ConnectionStatus::classify(ConnectionFacts {
+            checking: true,
+            ..facts(AuthenticationState::Disconnected, OtherBoxes::NoneKnown)
+        });
+        assert_eq!(rechecking.as_str(), "reconnecting");
+        for offered_before in [false, true] {
+            assert!(nothing.offers_wake_relay(offered_before));
+            assert!(went_away.offers_wake_relay(offered_before));
+            assert_eq!(
+                rechecking.offers_wake_relay(offered_before),
+                offered_before,
+                "a check after nothing answered keeps the link, and one before does not show it"
+            );
+        }
+        for answered in [
+            ConnectionStatus::classify(facts(AuthenticationState::Paired, OtherBoxes::Unchecked)),
+            ConnectionStatus::MovedFrom {
+                off: "tower".to_owned(),
+                using: "gus".to_owned(),
+                cause: RemoteHostUnavailableCause::AsleepOrOff,
+                since: None,
+            },
+            ConnectionStatus::HostUnavailable {
+                first: unavailable("gus"),
+                others: Vec::new(),
+            },
+            ConnectionStatus::Unpaired,
+            ConnectionStatus::Connecting {
+                gateway: "tower".to_owned(),
+            },
+        ] {
+            assert!(!answered.offers_wake_relay(true), "{answered:?}");
+        }
     }
 
     #[test]

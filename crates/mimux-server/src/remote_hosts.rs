@@ -27,7 +27,8 @@ use mimux_models::{
     RemoteHostListing, RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown,
     RemoteHostSessions, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostTailnetPing,
     RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause, RemoteHostWake,
-    RemoteHostWakeTargets, SessionName, sleep_hold::SleepHolds,
+    RemoteHostWakeTargets, SessionName, connections::wake_relay::WakeRelayAddress,
+    sleep_hold::SleepHolds,
 };
 use tokio::sync::{Mutex, MutexGuard, Notify, watch};
 use tokio_util::sync::CancellationToken;
@@ -135,6 +136,7 @@ pub(crate) struct RemoteHosts {
     scans: Arc<HashMap<RemoteHost, HostScans>>,
     timer_divisor: RemoteHostTimerDivisor,
     wake_targets: Arc<RemoteHostWakeTargets>,
+    wake_relay: Option<WakeRelayAddress>,
     local_networks: mimux_infra::local_networks::LocalNetworkSource,
     pub(crate) client: SshRemoteHosts,
 }
@@ -181,6 +183,7 @@ impl RemoteHosts {
             scans: Arc::new(scans),
             timer_divisor: RemoteHostTimerDivisor::WHOLE,
             wake_targets: Arc::default(),
+            wake_relay: None,
             local_networks: mimux_infra::local_networks::LocalNetworkSource::System,
             client,
         }
@@ -1065,10 +1068,23 @@ pub(crate) fn observation_time() -> RemoteHostTime {
     RemoteHostTime::from_unix_millis(milliseconds)
 }
 
-/// The configured hosts and what waking each takes.
+/// The configured hosts, what waking each takes, and the page that wakes them while none answers.
 pub(crate) struct ConfiguredRemoteHosts {
     pub(crate) hosts: mimux_infra::remote_hosts::RemoteHostsConfig,
     pub(crate) wake_targets: RemoteHostWakeTargets,
+    pub(crate) wake_relay: Option<WakeRelayAddress>,
+}
+
+/// Reads `remote.wake_relay` from the user's configuration, as [`configured_hosts`] reads the
+/// hosts; an unreadable `remote.wake_relay` names no relay and keeps the hosts.
+fn configured_wake_relay(path: &Path) -> Option<WakeRelayAddress> {
+    mimux_infra::remote_hosts::read_wake_relay(path).unwrap_or_else(|error| {
+        tracing::error!(
+            error = format!("{:#}", anyhow::Error::new(error)),
+            "ignoring the configured wake relay"
+        );
+        None
+    })
 }
 
 /// Reads `remote.wake` for `hosts` from the user's configuration, as [`configured_hosts`] reads
@@ -1089,7 +1105,8 @@ fn configured_wake_targets(hermetic: bool, hosts: &[RemoteHost]) -> RemoteHostWa
         })
 }
 
-/// Reads `remote.hosts`, `remote.upstream`, and `remote.wake` from the user's configuration,
+/// Reads `remote.hosts`, `remote.upstream`, `remote.wake`, and `remote.wake_relay` from the user's
+/// configuration,
 /// warning when the hosts list `local_machine`, whose sessions there read as this machine's. A
 /// hermetic server reads only an explicit `MIMUX_CONFIG`, and an unreadable configuration names no
 /// hosts.
@@ -1102,10 +1119,15 @@ pub(crate) fn configured_hosts(
         return ConfiguredRemoteHosts {
             hosts: mimux_infra::remote_hosts::RemoteHostsConfig::default(),
             wake_targets: RemoteHostWakeTargets::default(),
+            wake_relay: None,
         };
     }
-    let hosts = mimux_infra::remote_hosts::config_path(override_path)
-        .and_then(|path| mimux_infra::remote_hosts::read(Path::new(&path)));
+    let path = mimux_infra::remote_hosts::config_path(override_path);
+    let wake_relay = path
+        .as_ref()
+        .ok()
+        .and_then(|path| configured_wake_relay(path));
+    let hosts = path.and_then(|path| mimux_infra::remote_hosts::read(Path::new(&path)));
     let hosts = hosts.unwrap_or_else(|error| {
         tracing::error!(
             error = format!("{:#}", anyhow::Error::new(error)),
@@ -1124,6 +1146,7 @@ pub(crate) fn configured_hosts(
     ConfiguredRemoteHosts {
         hosts,
         wake_targets,
+        wake_relay,
     }
 }
 

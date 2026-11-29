@@ -9,11 +9,11 @@ use mimux_client::{
 };
 use mimux_models::{
     GatewayMachine, MachineName,
-    connections::{ConnectionOrigin, WorkspaceGateway},
+    connections::{ConnectionOrigin, WorkspaceGateway, wake_relay::WakeRelayAddress},
 };
 
 use super::{
-    device_credential,
+    device_credential, wake_relay,
     workspace_boxes::{self, WorkspaceBox, WorkspaceBoxes},
 };
 
@@ -38,10 +38,19 @@ pub(crate) struct Gateway {
     /// credential's pairing opened, such as app grants, may end.
     credential_generation: RwSignal<u64>,
     boxes: RwSignal<WorkspaceBoxes>,
+    answers: RwSignal<LearnedAnswers>,
+    route: StoredValue<GatewayRoute>,
+}
+
+/// What the boxes' authentication answers taught beyond the boxes themselves, kept in one signal
+/// so the gateway stays small enough to pass by value.
+struct LearnedAnswers {
     /// The peers each box listed in its last authentication answer, by the box's origin, with
     /// whether that box can wake each.
-    peers_by_box: RwSignal<Vec<(ConnectionOrigin, Vec<WorkspaceGateway>)>>,
-    route: StoredValue<GatewayRoute>,
+    peers_by_box: Vec<(ConnectionOrigin, Vec<WorkspaceGateway>)>,
+    /// The wake relay the box the app calls named in its last authentication answer, kept from
+    /// an earlier launch until it answers.
+    wake_relay: Option<WakeRelayAddress>,
 }
 
 impl Gateway {
@@ -60,7 +69,10 @@ impl Gateway {
             generation: RwSignal::new(0),
             credential_generation: RwSignal::new(0),
             boxes: RwSignal::new(boxes),
-            peers_by_box: RwSignal::new(Vec::new()),
+            answers: RwSignal::new(LearnedAnswers {
+                peers_by_box: Vec::new(),
+                wake_relay: wake_relay::load_wake_relay(),
+            }),
             route: StoredValue::new(route),
         };
         Ok((gateway, client))
@@ -104,7 +116,11 @@ impl Gateway {
 
     /// The peers each box listed in its last authentication answer, by the box's origin.
     pub(crate) fn peers_by_box(self) -> Vec<(ConnectionOrigin, Vec<WorkspaceGateway>)> {
-        self.peers_by_box.get()
+        self.answers.with(|answers| answers.peers_by_box.clone())
+    }
+
+    pub(crate) fn wake_relay(self) -> Option<WakeRelayAddress> {
+        self.answers.with(|answers| answers.wake_relay.clone())
     }
 
     /// Labels `session` as the app shows it: by its name alone on the box the app calls, and with
@@ -180,31 +196,41 @@ impl Gateway {
             .update(|generation| *generation += 1);
     }
 
-    /// Learns the workspace the box at `origin` serves, and the name of the box the app calls
-    /// when it is that box.
+    /// Learns the workspace the box at `origin` serves, and, when the app calls that box, its
+    /// name and the wake relay it names.
     pub(crate) fn learn_workspace(
         self,
         origin: &ConnectionOrigin,
         machine: &MachineName,
         peers: &[WorkspaceGateway],
+        relay: Option<&WakeRelayAddress>,
     ) {
         self.update_boxes(|boxes| boxes.learn_workspace(origin, machine, peers));
         self.record_peers(origin, peers);
         if self.origin.get_untracked() == *origin {
             self.move_to(origin, GatewayMachine::new(Some(machine.clone())));
+            if self
+                .answers
+                .with_untracked(|answers| answers.wake_relay.as_ref() != relay)
+            {
+                wake_relay::save_wake_relay(relay);
+                self.answers
+                    .update(|answers| answers.wake_relay = relay.cloned());
+            }
         }
     }
 
     fn record_peers(self, origin: &ConnectionOrigin, peers: &[WorkspaceGateway]) {
-        let unchanged = self.peers_by_box.with_untracked(|known| {
-            known
+        let unchanged = self.answers.with_untracked(|answers| {
+            answers
+                .peers_by_box
                 .iter()
                 .any(|(known, listed)| known == origin && listed.as_slice() == peers)
         });
         if !unchanged {
-            self.peers_by_box.update(|known| {
-                known.retain(|(known, _)| known != origin);
-                known.push((origin.clone(), peers.to_vec()));
+            self.answers.update(|answers| {
+                answers.peers_by_box.retain(|(known, _)| known != origin);
+                answers.peers_by_box.push((origin.clone(), peers.to_vec()));
             });
         }
     }

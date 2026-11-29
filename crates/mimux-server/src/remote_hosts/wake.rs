@@ -7,7 +7,10 @@ use mimux_application::terminal::{
     read_remote_host_wakes::{self, RemoteHostWakes},
     wake_remote_host::{self, RemoteHostWakeSent, WakeRemoteHost, WakeRemoteHostError},
 };
-use mimux_models::{RemoteHost, RemoteHostSessions, RemoteHostWake, RemoteHostWakeTargets};
+use mimux_models::{
+    RemoteHost, RemoteHostSessions, RemoteHostWake, RemoteHostWakeTargets,
+    connections::wake_relay::WakeRelayAddress,
+};
 use mimux_wake_on_lan::UdpWakePacketSender;
 
 use super::RemoteHosts;
@@ -35,6 +38,18 @@ impl RemoteHosts {
         self.wake_targets = Arc::new(targets);
         self.record_wakes(&self.read_wakes().wakes);
         self
+    }
+
+    /// Takes `relay` as the page that wakes the hosts while none of them answers, which this box
+    /// tells the clients it authenticates.
+    #[must_use]
+    pub(crate) fn with_wake_relay(mut self, relay: Option<WakeRelayAddress>) -> Self {
+        self.wake_relay = relay;
+        self
+    }
+
+    pub(crate) const fn wake_relay(&self) -> Option<&WakeRelayAddress> {
+        self.wake_relay.as_ref()
     }
 
     /// Whether this box can wake `host`, as its latest listing says.

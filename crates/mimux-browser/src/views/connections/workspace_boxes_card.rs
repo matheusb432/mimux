@@ -7,11 +7,12 @@ use super::{
     authentication_gate::ConnectionSession,
     gateway::Gateway,
     gateway_monitor::GatewayReachabilityStatus,
+    wake_relay::WakeRelayLink,
     workspace_boxes_list::{WorkspaceBoxList, WorkspaceBoxRow},
 };
 
-/// Lists the known boxes, checking every one when it opens and on request, and moves the app to
-/// one the user picks.
+/// Lists the known boxes, checking every one when it opens and on request, moves the app to one
+/// the user picks, and links to the wake relay while none answers.
 #[component]
 pub(super) fn WorkspaceBoxesCard() -> impl IntoView {
     let gateway = expect_context::<Gateway>();
@@ -38,6 +39,8 @@ pub(super) fn WorkspaceBoxesCard() -> impl IntoView {
             version_mismatch=session.version_mismatch
             on_check=Callback::new(move |()| reachability.check_every_box())
             on_use=Callback::new(move |origin| reachability.use_box(origin))
-        />
+        >
+            <WakeRelayLink />
+        </WorkspaceBoxList>
     }
 }

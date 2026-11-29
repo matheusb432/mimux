@@ -15,6 +15,7 @@ use mimux_models::{
         build_identity::{BuildIdentity, BuildOrder},
         client_start::PageRestartReason,
         parse_pairing_url,
+        wake_relay::WakeRelayAddress,
     },
     sleep_hold::SleepHolds,
 };
@@ -511,7 +512,7 @@ fn pairing_callback(
 }
 
 /// Keeps what a check of the box the app calls taught: its upload limit, the credential a setup
-/// link's pairing returned, the box's name, and its workspace's other boxes.
+/// link's pairing returned, the box's name, its workspace's other boxes, and its wake relay.
 fn learn_from_check(
     gateway: Gateway,
     upload_limit: crate::views::files::upload_file::constraints::UploadLimitReport,
@@ -526,7 +527,12 @@ fn learn_from_check(
     if let Ok(check) = result {
         keep_paired_credential(gateway, check.paired_credential.as_ref());
         if let Some(machine) = &check.machine {
-            gateway.learn_workspace(&check.origin, machine, &check.peers);
+            gateway.learn_workspace(
+                &check.origin,
+                machine,
+                &check.peers,
+                check.wake_relay.as_ref(),
+            );
         }
     }
 }
@@ -574,6 +580,7 @@ struct AuthenticationCheck {
     peers: Vec<WorkspaceGateway>,
     /// What holds the answering box's sleep off.
     sleep_holds: SleepHolds,
+    wake_relay: Option<WakeRelayAddress>,
     /// The credential a setup link's pairing returned.
     paired_credential: Option<ConnectionCredential>,
 }
@@ -602,6 +609,7 @@ async fn authenticate(
             machine: None,
             peers: Vec::new(),
             sleep_holds: SleepHolds::default(),
+            wake_relay: None,
             paired_credential: None,
         };
         match access {
@@ -610,11 +618,13 @@ async fn authenticate(
                 machine,
                 workspace_peers,
                 sleep_holds,
+                wake_relay,
             } => {
                 check.device_id = Some(device.ok_or(RequestError::InvalidResponse)?);
                 check.machine = machine;
                 check.peers = workspace_peers;
                 check.sleep_holds = sleep_holds;
+                check.wake_relay = wake_relay;
             }
             ConnectionAuthenticationAccess::Unauthenticated => {
                 let Some(entry) = entry.filter(|entry| entry.setup) else {

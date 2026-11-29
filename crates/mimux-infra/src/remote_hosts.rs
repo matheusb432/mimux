@@ -1,7 +1,7 @@
 //! The other hosts this machine reaches over SSH, listed as `remote.hosts` in the user's
 //! `config.toml`, the one among them whose branches this machine's checkouts track,
-//! `remote.upstream`, what waking each takes, `remote.wake`, and this machine's own name among
-//! them, `remote.name`.
+//! `remote.upstream`, what waking each takes, `remote.wake`, the page that wakes them while none
+//! answers, `remote.wake_relay`, and this machine's own name among them, `remote.name`.
 
 use std::{
     ffi::OsString,
@@ -10,7 +10,8 @@ use std::{
 };
 
 use mimux_models::{
-    MachineName, RemoteHost, RemoteHostWakeTarget, RemoteHostWakeTargets, wake_on_lan::MacAddress,
+    MachineName, RemoteHost, RemoteHostWakeTarget, RemoteHostWakeTargets,
+    connections::wake_relay::WakeRelayAddress, wake_on_lan::MacAddress,
 };
 use thiserror::Error;
 
@@ -32,6 +33,8 @@ pub enum RemoteHostsConfigError {
     InvalidUpstream { path: PathBuf, detail: String },
     #[error("`remote.wake` in `{}` {detail}", path.display())]
     InvalidWake { path: PathBuf, detail: String },
+    #[error("`remote.wake_relay` in `{}` {detail}", path.display())]
+    InvalidWakeRelay { path: PathBuf, detail: String },
     #[error(
         "`ghostty.hosts` in `{}` moved to `remote.hosts`; move the list under a `[remote]` table",
         path.display()
@@ -115,6 +118,18 @@ pub fn read_wake_targets(
     })
 }
 
+/// Reads `remote.wake_relay`, the address of the page that wakes the hosts while none of them
+/// answers; a missing file or key names none.
+pub fn read_wake_relay(path: &Path) -> Result<Option<WakeRelayAddress>, RemoteHostsConfigError> {
+    let Some(document) = read_document(path)? else {
+        return Ok(None);
+    };
+    parse_wake_relay(&document).map_err(|detail| RemoteHostsConfigError::InvalidWakeRelay {
+        path: path.to_owned(),
+        detail,
+    })
+}
+
 fn read_document(path: &Path) -> Result<Option<toml_edit::DocumentMut>, RemoteHostsConfigError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -167,6 +182,23 @@ fn parse_upstream(
         ));
     }
     Ok(Some(upstream))
+}
+
+/// `remote.wake_relay` is a string key inside `[remote]`, so a configuration manager that owns
+/// the table up to the next header can write it.
+fn parse_wake_relay(document: &toml_edit::DocumentMut) -> Result<Option<WakeRelayAddress>, String> {
+    let Some(relay) = document
+        .get("remote")
+        .and_then(|remote| remote.get("wake_relay"))
+    else {
+        return Ok(None);
+    };
+    let relay = relay.as_str().ok_or_else(|| {
+        "must be the wake page's address as a string, such as \"http://phone:7979/\"".to_owned()
+    })?;
+    WakeRelayAddress::parse(relay)
+        .map(Some)
+        .map_err(|error| format!("is `{relay}`, which {error}"))
 }
 
 const WAKE_EXAMPLE: &str =
@@ -396,6 +428,35 @@ mod tests {
             let hosts = parse(&document).unwrap();
             let error = parse_wake_targets(&document, &hosts).unwrap_err();
             assert!(error.contains(detail), "{wake}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_wake_relay_is_one_address_inside_remote_and_rejected_when_malformed() {
+        let relay = |text: &str| {
+            parse_wake_relay(&text.parse().unwrap())
+                .map(|relay| relay.map(|relay| relay.to_string()))
+        };
+        assert_eq!(relay("").unwrap(), None);
+        assert_eq!(relay("[remote]\nhosts = [\"gus\"]\n").unwrap(), None);
+        assert_eq!(
+            relay("[remote]\nname = \"tower\"\nwake_relay = \"http://home-phone:7979\"\n")
+                .unwrap(),
+            Some("http://home-phone:7979/".to_owned())
+        );
+        for (text, detail) in [
+            ("[remote]\nwake_relay = 7979\n", "as a string"),
+            (
+                "[remote]\nwake_relay = \"home-phone:7979\"\n",
+                "is not an `http` or `https` URL",
+            ),
+            (
+                "[remote]\nwake_relay = \"http://user:secret@phone:7979/\"\n",
+                "carries a user name or password",
+            ),
+        ] {
+            let error = relay(text).unwrap_err();
+            assert!(error.contains(detail), "{text}: {error}");
         }
     }
 

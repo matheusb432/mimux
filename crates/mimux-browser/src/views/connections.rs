@@ -30,6 +30,7 @@ mod remote_ssh_hosts;
 mod saved_data_age;
 mod secure_access_setup;
 pub(crate) mod version_notice;
+mod wake_relay;
 pub(crate) mod workspace_boxes;
 mod workspace_boxes_card;
 pub(crate) mod workspace_boxes_list;

@@ -220,6 +220,7 @@ fn serving_box_answer(
             committed_at_unix_seconds: app_build.committed_at_unix_seconds,
         }),
         sleep_holds: None,
+        wake_relay: None,
     }
 }
 
@@ -237,6 +238,7 @@ fn second_box_answer(
         workspace_peers: Vec::new(),
         server_build: Some(second_box_build(app_build)),
         sleep_holds: None,
+        wake_relay: None,
     }
 }
 

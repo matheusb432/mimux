@@ -1,0 +1,21 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .wake-relay {
+    display: flex;
+    flex-direction: column;
+    align-items: inherit;
+    gap: ui.space(2);
+
+    > .ui-button {
+      text-decoration: none;
+    }
+  }
+
+  .wake-relay-opens {
+    max-width: 36ch;
+    @include ui.type(sm);
+    color: var(--dim);
+    overflow-wrap: anywhere;
+  }
+}

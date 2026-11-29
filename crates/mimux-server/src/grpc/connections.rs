@@ -169,6 +169,7 @@ impl ConnectionService for ConnectionApi {
                     })
                     .collect(),
                 sleep_holds: self.sleep_holds.current(),
+                wake_relay: self.remote_hosts.wake_relay().cloned(),
             },
             None => ConnectionAuthenticationAccess::Unauthenticated,
         };

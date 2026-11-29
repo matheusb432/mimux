@@ -5,6 +5,7 @@ use thiserror::Error;
 pub mod build_identity;
 pub mod client_event;
 pub mod client_start;
+pub mod wake_relay;
 
 /// Names the port of the server instance a client reaches when no flag selects one.
 pub const SERVER_PORT_VARIABLE: &str = "MIMUX_PORT";
@@ -333,6 +334,9 @@ pub enum ConnectionAuthenticationAccess {
         workspace_peers: Vec<WorkspaceGateway>,
         /// What holds the serving machine's sleep off; empty from servers that predate it.
         sleep_holds: crate::sleep_hold::SleepHolds,
+        /// The page that wakes the workspace's computers while none of them answers, as the
+        /// serving machine's configuration names it.
+        wake_relay: Option<wake_relay::WakeRelayAddress>,
     },
 }
 

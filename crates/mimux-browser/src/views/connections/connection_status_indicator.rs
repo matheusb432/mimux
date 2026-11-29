@@ -18,6 +18,7 @@ use super::{
     gateway::Gateway,
     gateway_monitor::GatewayReachabilityStatus,
     saved_data_age::follow_saved_data_age,
+    wake_relay::WakeRelayOffer,
 };
 use crate::shared::{
     snapshot_store::SnapshotStore, ui::app_bar::AppBarStatus, unsaved_changes::use_guarded_navigate,
@@ -73,6 +74,7 @@ pub(crate) fn provide_connection_status() -> impl IntoView {
         }
         open.set(true);
     });
+    provide_context(wake_relay_offer(status));
     provide_context(ShownConnectionTone(Signal::derive(move || {
         shown.with(ConnectionStatus::tone)
     })));
@@ -91,6 +93,18 @@ pub(crate) fn provide_connection_status() -> impl IntoView {
             actions
         />
     }
+}
+
+/// Offers the wake relay the app keeps while `status`, shown or not, as on Connections, says no
+/// box answers.
+fn wake_relay_offer(status: Memo<ConnectionStatus>) -> WakeRelayOffer {
+    let gateway = expect_context::<Gateway>();
+    let offered = Memo::new(move |offered_before: Option<&bool>| {
+        status.with(|status| status.offers_wake_relay(offered_before.copied().unwrap_or_default()))
+    });
+    WakeRelayOffer(Signal::derive(move || {
+        offered.get().then(|| gateway.wake_relay()).flatten()
+    }))
 }
 
 fn kept_awake(session: ConnectionSession) -> Memo<Vec<KeptAwakeBox>> {

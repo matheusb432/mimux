@@ -10,6 +10,7 @@ use mimux_models::{
     MachineName,
     connections::{
         ConnectionAuthenticationAccess, ConnectionOrigin, PairedDeviceId, WorkspaceGateway,
+        wake_relay::WakeRelayAddress,
     },
 };
 use mimux_wire::pb::ErrorReason;
@@ -27,6 +28,7 @@ pub(crate) struct BoxAnswer {
     pub(crate) device: Option<PairedDeviceId>,
     pub(crate) machine: Option<MachineName>,
     pub(crate) peers: Vec<WorkspaceGateway>,
+    pub(crate) wake_relay: Option<WakeRelayAddress>,
     /// The box's wire contract, empty from boxes that predate reporting it.
     pub(crate) wire_contract: String,
 }
@@ -51,12 +53,14 @@ pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
                     device,
                     machine,
                     workspace_peers,
+                    wake_relay,
                     ..
                 } => BoxAnswer {
                     paired: true,
                     device,
                     machine,
                     peers: workspace_peers,
+                    wake_relay,
                     wire_contract,
                 },
                 ConnectionAuthenticationAccess::Unauthenticated => BoxAnswer {
@@ -64,6 +68,7 @@ pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
                     device: None,
                     machine: None,
                     peers: Vec::new(),
+                    wake_relay: None,
                     wire_contract,
                 },
             };

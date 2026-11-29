@@ -146,7 +146,7 @@ impl GatewayReachabilityStatus {
         if let Some(answer) = &check.answer
             && let Some(machine) = &answer.machine
         {
-            gateway.learn_workspace(origin, machine, &answer.peers);
+            gateway.learn_workspace(origin, machine, &answer.peers, answer.wake_relay.as_ref());
         }
         if check.probe.answered()
             && self

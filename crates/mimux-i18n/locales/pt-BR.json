@@ -1563,6 +1563,8 @@
     "status_connected_description": "Um computador responde de novo, e a tela mostra os dados atuais.",
     "status_kept_awake": "Mantidos acordados",
     "check_computers": "Verificar de novo",
+    "wake_relay": "Acordar pelo celular de casa",
+    "wake_relay_opens": "Abre a página de acordar do celular de casa em {{address}}",
     "use_computer": "Usar este computador",
     "computer_in_use": "Em uso",
     "computer_answers": "Responde",

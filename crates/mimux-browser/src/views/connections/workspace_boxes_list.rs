@@ -43,6 +43,9 @@ pub(crate) fn WorkspaceBoxList(
     version_mismatch: Signal<Option<VersionMismatch>>,
     on_check: Callback<()>,
     on_use: Callback<ConnectionOrigin>,
+    /// What the list offers below checking the boxes again.
+    #[prop(optional)]
+    children: Option<Children>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let checking = Signal::derive(move || {
@@ -81,6 +84,7 @@ pub(crate) fn WorkspaceBoxList(
                         {t_string!(i18n, connections.check_computers)}
                     </Button>
                 </div>
+                {children.map(|children| children())}
             </div>
         </Card>
     }

@@ -17,6 +17,7 @@ use super::{
     host_wake_action::HostWakeAction,
     saved_data_age::SavedDataAge,
     version_notice::{VersionMismatch, VersionRemedy},
+    wake_relay::WakeRelayLink,
 };
 use crate::shared::{
     device_time::device_time,
@@ -162,6 +163,7 @@ pub(crate) fn ConnectionStatusDetails(
                         host=Signal::derive(move || status.with(status_wake_host))
                         variant=ButtonVariant::Secondary
                     />
+                    <WakeRelayLink />
                     <AppUpdateFailure status app_update />
                     <RetryOutcomeLine retry error />
                     <KeptAwakeBoxes boxes=kept_awake />

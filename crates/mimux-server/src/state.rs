@@ -330,6 +330,7 @@ impl AppState {
         let crate::remote_hosts::ConfiguredRemoteHosts {
             hosts,
             wake_targets,
+            wake_relay,
         } = configured;
         self.remote_hosts = RemoteHosts::new(hosts.hosts, client)
             .with_upstream(hosts.upstream)
@@ -338,7 +339,8 @@ impl AppState {
                 local_networks_file
                     .map_or_default(mimux_infra::local_networks::LocalNetworkSource::Listed),
             )
-            .with_wake_targets(wake_targets);
+            .with_wake_targets(wake_targets)
+            .with_wake_relay(wake_relay);
         self
     }
 

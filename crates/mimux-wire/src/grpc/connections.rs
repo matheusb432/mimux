@@ -5,6 +5,7 @@ use mimux_models::{
         ConnectionOrigin, HttpsConnectionOrigin, LanAccessIssue, LanStatus, PairedDeviceId,
         PairingCredential, PairingGrant, PairingState, TailscaleAccess, TailscaleUnavailable,
         TailscaleUnavailableReason, WorkspaceGateway, build_identity::BuildIdentity,
+        wake_relay::WakeRelayAddress,
     },
 };
 
@@ -72,16 +73,17 @@ impl TryFrom<pb::LanAccess> for LanStatus {
 
 impl From<ConnectionAuthentication> for pb::GetConnectionAuthenticationResponse {
     fn from(authentication: ConnectionAuthentication) -> Self {
-        let (authenticated, device_id, machine_name, workspace_peers, sleep_holds) =
+        let (authenticated, device_id, machine_name, workspace_peers, sleep_holds, wake_relay) =
             match authentication.access {
                 ConnectionAuthenticationAccess::Unauthenticated => {
-                    (false, None, None, Vec::new(), None)
+                    (false, None, None, Vec::new(), None, None)
                 }
                 ConnectionAuthenticationAccess::Authenticated {
                     device,
                     machine,
                     workspace_peers,
                     sleep_holds,
+                    wake_relay,
                 } => (
                     true,
                     device.map(|device| device.as_str().to_owned()),
@@ -95,6 +97,7 @@ impl From<ConnectionAuthentication> for pb::GetConnectionAuthenticationResponse 
                         })
                         .collect(),
                     crate::sleep_hold::encode_sleep_holds(sleep_holds),
+                    wake_relay.map(|relay| relay.as_str().to_owned()),
                 ),
             };
         Self {
@@ -109,11 +112,13 @@ impl From<ConnectionAuthentication> for pb::GetConnectionAuthenticationResponse 
                 committed_at_unix_seconds: build.committed_at().as_second(),
             }),
             sleep_holds,
+            wake_relay,
         }
     }
 }
 
-/// A server names no device, machine, or workspace peer to a caller it has not authenticated.
+/// A server names no device, machine, workspace peer, or wake relay to a caller it has not
+/// authenticated.
 impl TryFrom<pb::GetConnectionAuthenticationResponse> for ConnectionAuthentication {
     type Error = DecodeModelError;
 
@@ -137,6 +142,12 @@ impl TryFrom<pb::GetConnectionAuthenticationResponse> for ConnectionAuthenticati
                     .collect::<Result<_, _>>()?,
                 sleep_holds: crate::sleep_hold::decode_sleep_holds(response.sleep_holds)
                     .map_err(|_| DecodeModelError::InvalidField("authentication.sleep_holds"))?,
+                wake_relay: response
+                    .wake_relay
+                    .as_deref()
+                    .map(WakeRelayAddress::parse)
+                    .transpose()
+                    .map_err(|_| DecodeModelError::InvalidField("authentication.wake_relay"))?,
             }
         } else if response.device_id.is_some() {
             return Err(DecodeModelError::InvalidField("authentication.device_id"));
@@ -150,6 +161,8 @@ impl TryFrom<pb::GetConnectionAuthenticationResponse> for ConnectionAuthenticati
             ));
         } else if response.sleep_holds.is_some() {
             return Err(DecodeModelError::InvalidField("authentication.sleep_holds"));
+        } else if response.wake_relay.is_some() {
+            return Err(DecodeModelError::InvalidField("authentication.wake_relay"));
         } else {
             ConnectionAuthenticationAccess::Unauthenticated
         };
@@ -365,6 +378,7 @@ mod tests {
                     },
                 ],
                 sleep_holds: mimux_models::sleep_hold::SleepHolds::default(),
+                wake_relay: Some(WakeRelayAddress::parse("http://home-phone:7979/").unwrap()),
             },
             wire_contract: Some("contract".to_owned()),
             upload_size_bytes_max: Some(1024),
@@ -389,6 +403,7 @@ mod tests {
                     machine: None,
                     workspace_peers: Vec::new(),
                     sleep_holds: mimux_models::sleep_hold::SleepHolds::default(),
+                    wake_relay: None,
                 },
                 wire_contract: None,
                 upload_size_bytes_max: None,
@@ -446,6 +461,37 @@ mod tests {
     }
 
     #[test]
+    fn authentication_names_a_wake_relay_a_link_can_open_only_to_an_authenticated_caller() {
+        let authenticated = pb::GetConnectionAuthenticationResponse {
+            authenticated: true,
+            wake_relay: Some("http://home-phone:7979/".to_owned()),
+            ..pb::GetConnectionAuthenticationResponse::default()
+        };
+        assert!(matches!(
+            ConnectionAuthentication::try_from(authenticated.clone()).unwrap().access,
+            ConnectionAuthenticationAccess::Authenticated {
+                wake_relay: Some(relay),
+                ..
+            } if relay.as_str() == "http://home-phone:7979/"
+        ));
+        for response in [
+            pb::GetConnectionAuthenticationResponse {
+                wake_relay: Some("http://user:secret@home-phone:7979/".to_owned()),
+                ..authenticated.clone()
+            },
+            pb::GetConnectionAuthenticationResponse {
+                authenticated: false,
+                ..authenticated
+            },
+        ] {
+            assert_eq!(
+                ConnectionAuthentication::try_from(response),
+                Err(DecodeModelError::InvalidField("authentication.wake_relay"))
+            );
+        }
+    }
+
+    #[test]
     fn authentication_tells_the_serving_machines_sleep_holds_only_to_an_authenticated_caller() {
         let holds = mimux_models::sleep_hold::SleepHolds {
             agents_working: None,
@@ -457,6 +503,7 @@ mod tests {
                 machine: None,
                 workspace_peers: Vec::new(),
                 sleep_holds: holds,
+                wake_relay: None,
             },
             wire_contract: None,
             upload_size_bytes_max: None,
