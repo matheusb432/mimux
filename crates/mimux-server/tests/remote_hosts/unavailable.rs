@@ -27,6 +27,9 @@ const REFUSAL_WAIT_MAX: Duration = Duration::from_secs(3);
 /// Shortens the waits of the server under test, so its Tailscale polls, its listings of a host
 /// nobody follows, and its local network probes come within a test's patience.
 const TIMERS: support::RemoteHostTimerDivisor = support::RemoteHostTimerDivisor(30);
+/// Shortens the server's waits less than [`TIMERS`], so a check that `ssh` stays skipped ends well
+/// before the skip's 12 s cap, even when a loaded machine starts the check seconds late.
+const SKIPPING_TIMERS: support::RemoteHostTimerDivisor = support::RemoteHostTimerDivisor(10);
 
 /// A private address that nothing on a test machine's network answers, as a machine asleep at
 /// home leaves the address Tailscale last reached it at directly.
@@ -143,7 +146,7 @@ async fn wait_for_cause(
 
 #[tokio::test]
 async fn a_machine_tailscale_holds_as_gone_is_asleep_since_then_and_tried_only_when_asked() {
-    let fixture = remote_fixture_with_connection(&["alpha"], false, TIMERS).await;
+    let fixture = remote_fixture_with_connection(&["alpha"], false, SKIPPING_TIMERS).await;
     fixture.wait_for_listing(&["alpha"]).await;
     let answered = remote_host(&fixture)
         .await
@@ -172,7 +175,7 @@ async fn a_machine_tailscale_holds_as_gone_is_asleep_since_then_and_tried_only_w
     let scans = scan_count(&fixture);
     // Several polls and listings of a host nobody follows pass in this wait, shorter than the
     // longest skip, and each session list asks for a listing.
-    let quiet_until = Instant::now() + TIMERS.divide(Duration::from_secs(60));
+    let quiet_until = Instant::now() + SKIPPING_TIMERS.divide(Duration::from_secs(60));
     while Instant::now() < quiet_until {
         remote_host(&fixture).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -204,7 +207,7 @@ async fn a_machine_tailscale_holds_as_gone_is_asleep_since_then_and_tried_only_w
 
     // A report that stays gone holds off ssh no longer than the longest wait between attempts.
     let scans = scan_count(&fixture);
-    let retried = tokio::time::timeout(TIMERS.divide(Duration::from_mins(2)) * 3, async {
+    let retried = tokio::time::timeout(SKIPPING_TIMERS.divide(Duration::from_mins(2)) * 3, async {
         while scan_count(&fixture) == scans {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -454,10 +457,6 @@ fn answer_pings(fixture: &RemoteFixture, answers: bool) {
     let answer = if answers { "pong" } else { "silent" };
     std::fs::write(fixture.sessions.with_file_name("tailscale-ping"), answer).unwrap();
 }
-
-/// Shortens the server's waits less than [`TIMERS`], so a check that `ssh` stays skipped on the
-/// pings' word ends well before the skip's 12 s cap.
-const SKIPPING_TIMERS: support::RemoteHostTimerDivisor = support::RemoteHostTimerDivisor(10);
 
 #[tokio::test]
 async fn a_machine_tailscale_lists_online_that_answers_no_ping_is_asleep_since_its_last_handshake()
