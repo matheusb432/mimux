@@ -29,6 +29,7 @@ fn server() -> (Endpoint<Server>, pb::OpenStreamConnectionResponse) {
         certificate_hashes,
         feed_compression: false,
         wire_contract: mimux_wire::WIRE_CONTRACT.to_owned(),
+        connection_heartbeat: false,
     };
     (endpoint, bootstrap)
 }

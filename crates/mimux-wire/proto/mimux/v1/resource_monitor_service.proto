@@ -352,6 +352,7 @@ enum TrafficStreamKind {
   // Its opening request was missing, unreadable, or unknown.
   TRAFFIC_STREAM_KIND_UNOPENED = 14;
   TRAFFIC_STREAM_KIND_PHONE_CARD = 15;
+  TRAFFIC_STREAM_KIND_CONNECTION_HEARTBEAT = 16;
 }
 
 message CallTraffic {

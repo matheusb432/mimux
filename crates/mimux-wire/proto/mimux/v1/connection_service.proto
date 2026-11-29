@@ -75,6 +75,9 @@ message OpenStreamConnectionResponse {
   // The server's WIRE_CONTRACT fingerprint, so a resumed page learns of a server update from the
   // session it reopens; empty from servers that predate it.
   string wire_contract = 4;
+  // The server echoes the heartbeats of a stream opened with `StreamOpen.connection_heartbeat`;
+  // servers that predate it leave it unset.
+  bool connection_heartbeat = 5;
 }
 
 message GetConnectionAuthenticationResponse {

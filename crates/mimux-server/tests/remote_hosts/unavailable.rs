@@ -391,6 +391,55 @@ async fn a_relay_the_host_does_not_answer_is_refused_and_lists_the_host_as_unrea
     assert_eq!(host.last_known_session_names, ["alpha-3"]);
 }
 
+#[tokio::test]
+async fn a_tab_whose_relay_loses_its_host_ends_and_is_refused_at_once_without_another_relay() {
+    let fixture = remote_fixture(&["alpha"]).await;
+    fixture.wait_for_listing(&["alpha"]).await;
+    std::fs::write(fixture.sessions.with_extension("vanishes"), "").unwrap();
+    let mut terminal = fixture.attach("alpha").await;
+
+    std::fs::write(
+        fixture.sessions.with_extension("offline"),
+        "ssh: connect to host notebook port 22: Connection timed out\n",
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.sessions.with_extension("vanished"),
+        "Timeout, server notebook not responding.\n",
+    )
+    .unwrap();
+    let frames = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut frames = Vec::new();
+        while let Some(Ok(frame)) = terminal.next().await {
+            frames.push(decode_terminal_server_frame(frame).unwrap());
+        }
+        frames
+    })
+    .await;
+    assert!(
+        frames
+            .as_ref()
+            .is_ok_and(|frames| !frames.contains(&TerminalServerFrame::Ended)),
+        "the stream of a host the relay lost ends without saying its session ended: {frames:?}"
+    );
+
+    let started = Instant::now();
+    let unavailable = rejection(&fixture, "alpha").await;
+    assert!(
+        started.elapsed() < REFUSAL_WAIT_MAX,
+        "the refusal took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        unavailable.reason().contains("not responding"),
+        "{unavailable:?}"
+    );
+    assert!(
+        !fixture.sessions.with_extension("relay-attempts").exists(),
+        "the server tried another relay to a host its relay had lost"
+    );
+}
+
 /// The `tailscale ping` commands the server ran, each with its arguments.
 fn pings(fixture: &RemoteFixture) -> Vec<String> {
     std::fs::read_to_string(fixture.sessions.with_file_name("tailscale-pings"))

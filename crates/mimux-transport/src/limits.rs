@@ -15,6 +15,13 @@ pub const RESUME_PROBE_TIMEOUT_MAX_MS: u64 = 1_000;
 pub const RESUME_PROBE_TIMEOUT_UNMEASURED_MS: u64 = 750;
 /// Round trips a probe may take before its stream is presumed dead.
 pub const RESUME_PROBE_ROUND_TRIPS: u64 = 3;
+/// How often a visible page asks the server to echo a heartbeat on the shared connection.
+pub const CONNECTION_HEARTBEAT_INTERVAL_MS: u64 = 5_000;
+/// How long an echo may take while the page stays visible before the connection counts as lost.
+///
+/// Well below the 30 s QUIC idle timeout phones and Chromium negotiate, and long enough for an echo
+/// queued behind heavy terminal output on a slow link.
+pub const CONNECTION_HEARTBEAT_TIMEOUT_MS: u64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconnectAttempt {

@@ -34,6 +34,7 @@ use self::{
 use crate::shared::foreground::now_ms;
 mod bindings;
 pub(crate) mod going_down;
+mod heartbeat;
 pub(crate) mod held_feed;
 pub(crate) mod reconnect_backoff;
 mod session_cache;
@@ -73,6 +74,16 @@ fn update_open_backoff(update: impl FnOnce(&mut SessionOpenBackoff)) {
 /// network comes back.
 pub(crate) fn retry_session_soon() {
     update_open_backoff(SessionOpenBackoff::retry_now);
+}
+
+/// Stops the open session's heartbeat while the page is hidden, when its timers stop or slow down.
+pub(crate) fn page_hidden() {
+    heartbeat::page_hidden();
+}
+
+/// Asks the open session's server at once whether it still answers, as when the page returns.
+pub(crate) fn page_shown() {
+    heartbeat::page_shown();
 }
 
 /// Whether a stream session to the computer is open, whose loss [`session_closed`] reports.
@@ -318,6 +329,7 @@ async fn open_session(
         .into_inner();
     crate::shared::wire_contract::report_server_contract(&bootstrap.wire_contract);
     let feed_compression = FeedCompression::offered(&bootstrap);
+    let heartbeat_offered = bootstrap.connection_heartbeat;
     let hashes = js_sys::Array::new();
     for bytes in bootstrap.certificate_hashes {
         let hash = js_sys::Object::new();
@@ -350,12 +362,16 @@ async fn open_session(
         gateway.clone(),
     ));
     mark_session_open(generation);
-    Ok(StreamSession {
+    let session = StreamSession {
         generation,
         transport,
         gateway,
         feed_compression,
-    })
+    };
+    if heartbeat_offered {
+        wasm_bindgen_futures::spawn_local(heartbeat::follow(session.clone()));
+    }
+    Ok(session)
 }
 
 #[derive(Clone)]
@@ -418,24 +434,35 @@ impl BrowserStream {
         } else {
             FeedCompression::Off
         };
-        let stream = bounded(
-            async {
-                JsFuture::from(session.transport.create_bidirectional_stream())
-                    .await
-                    .map_err(network_error)?
-                    .dyn_into::<WebTransportBidirectionalStream>()
-                    .map_err(network_error)
-            },
-            STREAM_CONNECTION_OPEN_TIMEOUT_MS,
-        )
-        .await;
-        let stream = match stream {
+        let stream = match create_stream(&session).await {
             Ok(stream) => stream,
             Err(error) => {
                 connection.recover_if_unresponsive();
                 return Err(error);
             }
         };
+        Ok((
+            Self::start(&session, &stream, request, compression)?,
+            compression,
+        ))
+    }
+
+    /// Opens a stream on `session` itself, outside any subscription's attempt.
+    async fn open_on(
+        session: &StreamSession,
+        request: pb::stream_open::Request,
+    ) -> Result<Self, Status> {
+        let stream = create_stream(session).await?;
+        Self::start(session, &stream, request, FeedCompression::Off)
+    }
+
+    /// Starts `stream`'s writer and sends its opening request.
+    fn start(
+        session: &StreamSession,
+        stream: &WebTransportBidirectionalStream,
+        request: pb::stream_open::Request,
+        compression: FeedCompression,
+    ) -> Result<Self, Status> {
         let reader = stream
             .readable()
             .get_reader()
@@ -467,7 +494,7 @@ impl BrowserStream {
             writer_abort,
             buffer: BytesMut::new(),
             session_generation: session.generation,
-            gateway: session.gateway,
+            gateway: session.gateway.clone(),
         };
         stream.sender.send(
             &pb::StreamOpen {
@@ -476,7 +503,7 @@ impl BrowserStream {
             }
             .encode_to_vec(),
         )?;
-        Ok((stream, compression))
+        Ok(stream)
     }
 
     /// The box whose own sessions the stream names with no host.
@@ -623,6 +650,21 @@ impl<T: prost::Message + Default> Updates<T> {
             .and_then(FeedUpdate::decode)
             .map(Some)
     }
+}
+
+/// Creates a stream on `session`, bounded since a connection that stopped answering never does.
+async fn create_stream(session: &StreamSession) -> Result<WebTransportBidirectionalStream, Status> {
+    bounded(
+        async {
+            JsFuture::from(session.transport.create_bidirectional_stream())
+                .await
+                .map_err(network_error)?
+                .dyn_into::<WebTransportBidirectionalStream>()
+                .map_err(network_error)
+        },
+        STREAM_CONNECTION_OPEN_TIMEOUT_MS,
+    )
+    .await
 }
 
 fn invalid_update(_: DecodeFeedFrameError) -> Status {

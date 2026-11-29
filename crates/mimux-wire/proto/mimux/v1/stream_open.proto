@@ -41,7 +41,19 @@ message StreamOpen {
     WatchGitBranchesRequest git_branches = 13;
     WatchTaskChangesStreamRequest task_changes = 14;
     WatchPhoneCardRequest phone_card = 16;
+    ConnectionHeartbeatRequest connection_heartbeat = 17;
   }
+}
+
+// Opens the stream on which the server echoes each `ConnectionHeartbeat` the client sends, so the
+// client tells a connection that stopped answering from an idle one. Clients send it only toward a
+// server whose `OpenStreamConnectionResponse.connection_heartbeat` offers it.
+message ConnectionHeartbeatRequest {}
+
+// One heartbeat on a `connection_heartbeat` stream: the client sends it and the server sends it back
+// unchanged.
+message ConnectionHeartbeat {
+  uint64 nonce = 1;
 }
 
 // One update of a feed stream whose `StreamOpen.feed_compression` asked for compression.

@@ -432,6 +432,7 @@ impl From<TrafficStreamKind> for pb::TrafficStreamKind {
             TrafficStreamKind::GitBranches => Self::GitBranches,
             TrafficStreamKind::TaskChanges => Self::TaskChanges,
             TrafficStreamKind::Pairing => Self::Pairing,
+            TrafficStreamKind::ConnectionHeartbeat => Self::ConnectionHeartbeat,
             TrafficStreamKind::Unopened => Self::Unopened,
         }
     }

@@ -55,7 +55,8 @@ const MIMUX_FORWARD_REPLY_BYTES_MAX: u64 = 128 * 1024 * 1024;
 const UNSHARED_CONNECTION_OPTIONS: [&str; 2] = ["-o", "ControlPath=none"];
 /// Detects a vanished host within about 90 seconds instead of TCP's much longer timeout, while an
 /// idle connection on a metered link sends a probe only every 30 seconds. A connection shared
-/// through `ControlMaster` uses the options of the client that started it.
+/// through `ControlMaster` uses the options of the client that started it. Terminal relays use
+/// shorter ones of their own.
 const SERVER_ALIVE_OPTIONS: [&str; 4] = [
     "-o",
     "ServerAliveInterval=30",

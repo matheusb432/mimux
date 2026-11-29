@@ -177,6 +177,75 @@ async fn a_paused_box_is_silent_on_every_path_until_it_resumes() {
 /// timeout of the `ssh` that relays a terminal.
 const REFUSAL_WAIT_MAX: Duration = Duration::from_secs(3);
 
+/// Bounds how long a tab on a box that went silent stays attached: its relay's `ssh` gives up
+/// about 15 s after the box last answered, where other connections allow about 90 s.
+const RELAY_SILENCE_WAIT_MAX: Duration = Duration::from_secs(30);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tab_on_a_box_that_goes_silent_ends_within_its_relay_bound_and_is_refused_after() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_tab_on_a_box_that_goes_silent_ends_within_its_relay_bound_and_is_refused_after",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    write_executable(&notebook.login_directory().join("mimux"), BOX_MIMUX);
+    crate::remote_hosts::write_relay_frames(notebook.login_directory());
+    let watcher_root = tempfile::tempdir().unwrap();
+    let watcher = start_watcher(
+        &lab,
+        watcher_root.path(),
+        support::RemoteHostTimerDivisor::WHOLE,
+    );
+    let watcher_channel = support::connect(watcher.port()).await;
+    wait_for_listing(&watcher_channel, |listing| {
+        matches!(listing, Listing::Running(running) if running.session_names == ["alpha"])
+    })
+    .await;
+    let mut terminal = open_attachment(watcher.port()).await;
+    let hello = timeout(LISTING_WAIT_MAX, terminal.next()).await.unwrap();
+    assert!(
+        matches!(
+            hello.map(|frame| decode_terminal_server_frame(frame.unwrap()).unwrap()),
+            Some(TerminalServerFrame::Hello { .. })
+        ),
+        "an awake box's session attaches"
+    );
+
+    notebook.pause();
+    let paused_at = Instant::now();
+    let ended = timeout(RELAY_SILENCE_WAIT_MAX, async {
+        while let Some(Ok(frame)) = terminal.next().await {
+            assert_ne!(
+                decode_terminal_server_frame(frame).unwrap(),
+                TerminalServerFrame::Ended,
+                "the session of a box that went silent did not end"
+            );
+        }
+    })
+    .await;
+    assert!(
+        ended.is_ok(),
+        "a tab on a silent box stayed attached for {RELAY_SILENCE_WAIT_MAX:?}"
+    );
+    println!(
+        "a tab on a box that went silent ended after {:?}",
+        paused_at.elapsed()
+    );
+    let started = Instant::now();
+    let refused = attach(watcher.port()).await;
+    assert!(
+        host_unavailable(&refused).is_some(),
+        "attaching after the relay lost its box answered {refused:?}"
+    );
+    assert!(
+        started.elapsed() < REFUSAL_WAIT_MAX,
+        "attaching after the relay lost its box was refused after {:?}",
+        started.elapsed()
+    );
+    notebook.resume();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sleeping_box_refuses_its_tabs_and_sessions_at_once_until_it_answers_again() {
     let Some(mut lab) = NetworkLab::enter(
@@ -1265,7 +1334,18 @@ fn host_unavailable(frame: &TerminalServerFrame) -> Option<&RemoteHostUnavailabl
 
 /// Attaches notebook's `alpha` through the watching server and returns the first frame it sends.
 async fn attach(watcher_port: u16) -> TerminalServerFrame {
-    let mut terminal = support::streaming::TerminalClientStream::new(
+    let mut terminal = open_attachment(watcher_port).await;
+    let frame = timeout(LISTING_WAIT_MAX, terminal.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    decode_terminal_server_frame(frame).unwrap()
+}
+
+/// Opens a stream that attaches notebook's `alpha` through the watching server.
+async fn open_attachment(watcher_port: u16) -> support::streaming::TerminalClientStream {
+    support::streaming::TerminalClientStream::new(
         support::open_stream(
             watcher_port,
             pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
@@ -1280,13 +1360,7 @@ async fn attach(watcher_port: u16) -> TerminalServerFrame {
             })),
         )
         .await,
-    );
-    let frame = timeout(LISTING_WAIT_MAX, terminal.next())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    decode_terminal_server_frame(frame).unwrap()
+    )
 }
 
 /// Runs §true§ on §host§ through the lab's §ssh§, which gives up connecting after a second.

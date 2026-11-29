@@ -1,6 +1,7 @@
 //! Sans-I/O client connection state machine.
 
 pub mod client;
+pub mod heartbeat;
 pub mod limits;
 pub mod pause;
 pub mod round_trip;

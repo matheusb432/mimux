@@ -57,7 +57,9 @@ if test -f "$status"; then cat "$status"; else echo 'failed to connect to local 
 /// through it there, stores uploads it receives in `uploaded` beside it, and answers a terminal
 /// relay with the frames in `relay-frames`, keeping the relay's input in `relay-input-<pid>`. While
 /// `sessions.offline` exists, listings and relays fail as `ssh` does when the host does not answer,
-/// and each relay attempt is counted in `sessions.relay-attempts`. A
+/// and each relay attempt is counted in `sessions.relay-attempts`. A relay that starts while
+/// `sessions.vanishes` exists fails once `sessions.vanished` appears, with its text, as `ssh`
+/// does when the host stops answering. A
 /// forwarded request is kept in `forwarded-<method>` beside it and answered with
 /// `reply-<method>`. Its activity stream fails as a stopped server's does. Its configuration names
 /// `notebook` the machine `notebook-node`.
@@ -103,10 +105,15 @@ case "$remote" in
     if test -f "$state.offline"; then
       printf 'relay\n' >> "$state.relay-attempts"; cat "$state.offline" >&2; exit 255
     fi
-    # A background command reads /dev/null unless given another descriptor of the input.
+    # A background command reads /dev/null unless given another descriptor of the input; it leaves
+    # the error output, which ends when `ssh` exits.
     exec 3<&0
-    cat <&3 > "$(dirname "$0")/relay-input-$$" &
-    exec tail -c +1 -f "$(dirname "$0")/relay-frames" ;;
+    cat <&3 > "$(dirname "$0")/relay-input-$$" 2> /dev/null &
+    test -f "$state.vanishes" || exec tail -c +1 -f "$(dirname "$0")/relay-frames"
+    tail -c +1 -f "$(dirname "$0")/relay-frames" &
+    frames=$!
+    while ! test -f "$state.vanished"; do sleep 0.05; done
+    kill "$frames"; cat "$state.vanished" >&2; exit 255 ;;
   *) printf 'unexpected ssh command: %s\n' "$remote" >&2; exit 64 ;;
 esac
 "#;

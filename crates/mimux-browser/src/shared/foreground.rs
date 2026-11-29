@@ -94,6 +94,7 @@ impl ForegroundContext {
         if !self.is_visible_untracked() {
             return;
         }
+        crate::shared::streaming::page_hidden();
         self.state.update(|state| state.visible = false);
         self.notify(ForegroundEvent::Hidden);
     }
@@ -123,6 +124,7 @@ impl ForegroundContext {
 
     fn start_generation(&self) {
         crate::shared::streaming::retry_session_soon();
+        crate::shared::streaming::page_shown();
         self.state.update(|state| {
             state.visible = true;
             state.generation.0 = state.generation.0.wrapping_add(1);

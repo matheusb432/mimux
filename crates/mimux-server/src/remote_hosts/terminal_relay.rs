@@ -14,8 +14,8 @@ use mimux_application::ports::{
     TerminalSession, TerminalVisibilityControl,
 };
 use mimux_infra::ssh::{
-    SshRemoteHosts, SshTerminalRelay, SshTerminalRelayEnd, SshTerminalRelayEndKind,
-    SshTerminalRelayInput, SshTerminalRelayOutput,
+    SshTerminalRelay, SshTerminalRelayEnd, SshTerminalRelayEndKind, SshTerminalRelayInput,
+    SshTerminalRelayOutput,
 };
 use mimux_models::{
     HostSession, RemoteHost, RemoteHostFailureKind, SessionName,
@@ -34,6 +34,8 @@ use mimux_wire::{
 use prost::Message as _;
 use tokio::sync::watch;
 
+use super::RemoteHosts;
+
 /// Bounds how long the host may take to connect and open its terminal: `ssh`'s own connection
 /// timeout, then the host's Mimux attaching the session.
 const HELLO_WAIT_MAX: Duration = Duration::from_secs(25);
@@ -42,15 +44,20 @@ const HELLO_WAIT_MAX: Duration = Duration::from_secs(25);
 const OUTPUT_QUEUE_DEPTH: usize = 16;
 const INPUT_QUEUE_DEPTH: usize = 32;
 
-/// Opens configured hosts' terminals through their own Mimux.
+/// Opens configured hosts' terminals through their own Mimux, and records a host whose relay lost
+/// it as not answering.
 #[derive(Clone)]
 pub(crate) struct RelayedTerminals {
-    hosts: SshRemoteHosts,
+    hosts: RemoteHosts,
+    runtime: tokio::runtime::Handle,
 }
 
 impl RelayedTerminals {
-    pub(crate) const fn new(hosts: SshRemoteHosts) -> Self {
-        Self { hosts }
+    pub(crate) fn new(hosts: RemoteHosts) -> Self {
+        Self {
+            hosts,
+            runtime: tokio::runtime::Handle::current(),
+        }
     }
 }
 
@@ -64,12 +71,17 @@ impl RemoteTerminalClient for RelayedTerminals {
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         let (process, input, output) = self
             .hosts
+            .client
             .relay_terminal(host)
             .map_err(TerminalClientError::Open)?;
-        open(
-            host, session, dimensions, visibility, process, input, output,
-        )
-        .map(|session| Box::new(session) as Box<dyn TerminalSession>)
+        let relay = RelayProcess {
+            host: host.clone(),
+            process: Arc::new(Mutex::new(Some(process))),
+            hosts: self.hosts.clone(),
+            runtime: self.runtime.clone(),
+        };
+        open(session, dimensions, visibility, relay, input, output)
+            .map(|session| Box::new(session) as Box<dyn TerminalSession>)
     }
 }
 
@@ -91,6 +103,12 @@ enum RelayOpenFailure {
 }
 
 impl RelayOpenFailure {
+    /// Why a relay that ended before its host's hello did not open, or that it closed when it
+    /// had already shut down.
+    fn ended(end: Option<SshTerminalRelayEnd>) -> Self {
+        end.map_or_else(|| Self::Failed("the relay closed".to_owned()), Self::from)
+    }
+
     fn explained(self, detail: &impl std::fmt::Display) -> Self {
         match self {
             Self::HostUnreachable { failure, reason } => Self::HostUnreachable {
@@ -116,18 +134,74 @@ impl From<SshTerminalRelayEnd> for RelayOpenFailure {
     }
 }
 
+/// The `ssh` that runs one relay, shared with the relay's reader so a relay that loses its host
+/// while bridged records why.
+#[derive(Clone)]
+struct RelayProcess {
+    host: RemoteHost,
+    /// Taken once the relay shuts down.
+    process: Arc<Mutex<Option<SshTerminalRelay>>>,
+    hosts: RemoteHosts,
+    runtime: tokio::runtime::Handle,
+}
+
+impl RelayProcess {
+    /// Why the relay's output ended, or `None` once it shut down.
+    fn end(&self) -> Option<SshTerminalRelayEnd> {
+        self.process
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .map(SshTerminalRelay::end)
+    }
+
+    fn shutdown(&self) {
+        let process = self
+            .process
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(process) = process {
+            process.shutdown();
+        }
+    }
+
+    /// Records the host as not answering when `ssh` gave up on it while the relay was bridged,
+    /// because it left the keep-alives unanswered, before the bridge learns of the loss, so the
+    /// client's reattachment is refused at once from the listing instead of waiting out another
+    /// connection attempt. A connection that broke otherwise may come back at once, so its client
+    /// reattaches as before.
+    fn record_loss(&self) {
+        let Some(end) = self.end() else {
+            return;
+        };
+        if !end.host_stopped_answering() {
+            return;
+        }
+        let failure = end.failure();
+        let error = anyhow::anyhow!(end.into_reason());
+        tracing::info!(host = %self.host, %error, "a terminal relay lost its host");
+        self.runtime.block_on(async {
+            let _operation = self.hosts.lock_host_operation(&self.host).await;
+            self.hosts
+                .record_unreachable(&self.host, failure, &error)
+                .await;
+        });
+    }
+}
+
 /// Sends the hello and waits for the host's own hello, so a failed connection opens no terminal:
 /// a host that did not answer is reported as unreachable, and other failures as a failed open,
 /// which its client retries.
 fn open(
-    host: &RemoteHost,
     session: &SessionName,
     dimensions: TerminalDimensions,
     visibility: TerminalVisibility,
-    mut process: SshTerminalRelay,
+    relay: RelayProcess,
     input: SshTerminalRelayInput,
     output: SshTerminalRelayOutput,
 ) -> Result<RelayedTerminal, TerminalClientError> {
+    let host = relay.host.clone();
     let input = Arc::new(Mutex::new(input));
     let hello = encode_terminal_hello(&TerminalHello {
         held_recent_files: None,
@@ -140,8 +214,8 @@ fn open(
     let (handshakes, handshake) = mpsc::sync_channel(1);
     let (data, received) = mpsc::sync_channel(OUTPUT_QUEUE_DEPTH);
     let (attached, attached_updates) = watch::channel(AttachedTerminal::Session);
-    let failed = |process: SshTerminalRelay, failure: RelayOpenFailure| {
-        process.shutdown();
+    let failed = |relay: &RelayProcess, failure: RelayOpenFailure| {
+        relay.shutdown();
         let attempt = format!("opening {session} on {host}");
         let error = match failure {
             RelayOpenFailure::HostUnreachable { failure, reason } => {
@@ -158,29 +232,30 @@ fn open(
         };
         Err(error)
     };
+    let reader_relay = relay.clone();
     if let Err(error) = std::thread::Builder::new()
         .name(format!("relay-{host}"))
-        .spawn(move || pump_output(output, &handshakes, &data, &attached))
+        .spawn(move || pump_output(output, &handshakes, &data, &attached, &reader_relay))
     {
         return failed(
-            process,
+            &relay,
             RelayOpenFailure::Failed(format!("starting its reader failed: {error}")),
         );
     }
     if let Err(error) = write_frame(&input, &hello) {
-        let failure = RelayOpenFailure::from(process.end()).explained(&error);
-        return failed(process, failure);
+        let failure = RelayOpenFailure::ended(relay.end()).explained(&error);
+        return failed(&relay, failure);
     }
     match handshake.recv_timeout(HELLO_WAIT_MAX) {
         Ok(Ok(())) => {}
         Ok(Err(rejection)) => {
-            return failed(process, RelayOpenFailure::Failed(describe(&rejection)));
+            return failed(&relay, RelayOpenFailure::Failed(describe(&rejection)));
         }
         // `ssh` gives up connecting well within the wait, so a relay still silent then reached the
         // host, whose Mimux sent nothing.
         Err(mpsc::RecvTimeoutError::Timeout) => {
             return failed(
-                process,
+                &relay,
                 RelayOpenFailure::HostUnreachable {
                     failure: RemoteHostFailureKind::MimuxSilent,
                     reason: format!("its Mimux sent no answer within {HELLO_WAIT_MAX:?}"),
@@ -188,8 +263,8 @@ fn open(
             );
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => {
-            let failure = RelayOpenFailure::from(process.end());
-            return failed(process, failure);
+            let failure = RelayOpenFailure::ended(relay.end());
+            return failed(&relay, failure);
         }
     }
     let (sender, inputs) = tokio::sync::mpsc::channel(INPUT_QUEUE_DEPTH);
@@ -199,12 +274,12 @@ fn open(
         .spawn(move || pump_input(inputs, &pumped))
     {
         return failed(
-            process,
+            &relay,
             RelayOpenFailure::Failed(format!("starting its writer failed: {error}")),
         );
     }
     Ok(RelayedTerminal {
-        process: Some(process),
+        relay,
         input,
         io: Some(TerminalIo::new(
             Box::new(RelayedOutputReader {
@@ -236,21 +311,30 @@ fn describe(rejection: &TerminalRejection) -> String {
 
 /// Reads the host's frames until the relay ends: its hello or rejection to `handshakes`, then
 /// output and its end to `data`, and the terminal it shows to `attached`. Ending without
-/// [`RelayedOutput::Ended`] means the relay was lost.
+/// [`RelayedOutput::Ended`] means the relay was lost; once greeted, `relay` records why first.
 fn pump_output(
     mut output: SshTerminalRelayOutput,
     handshakes: &mpsc::SyncSender<Result<(), TerminalRejection>>,
     data: &mpsc::SyncSender<RelayedOutput>,
     attached: &watch::Sender<AttachedTerminal>,
+    relay: &RelayProcess,
 ) {
     let mut decoder = TerminalServerFrameDecoder::default();
     let mut greeted = false;
     loop {
         let frame = match output.read_frame(FRAME_BYTES_MAX) {
             Ok(Some(frame)) => frame,
-            Ok(None) => return,
+            Ok(None) => {
+                if greeted {
+                    relay.record_loss();
+                }
+                return;
+            }
             Err(error) => {
                 tracing::debug!(error = %error, "reading a terminal relay failed");
+                if greeted {
+                    relay.record_loss();
+                }
                 return;
             }
         };
@@ -351,7 +435,7 @@ impl Read for RelayedOutputReader {
 }
 
 struct RelayedTerminal {
-    process: Option<SshTerminalRelay>,
+    relay: RelayProcess,
     input: Arc<Mutex<SshTerminalRelayInput>>,
     io: Option<TerminalIo>,
     attached: watch::Receiver<AttachedTerminal>,
@@ -383,10 +467,8 @@ impl TerminalSession for RelayedTerminal {
         Ok(write_frame(&self.input, &frame)?)
     }
 
-    fn shutdown(mut self: Box<Self>) {
-        if let Some(process) = self.process.take() {
-            process.shutdown();
-        }
+    fn shutdown(self: Box<Self>) {
+        self.relay.shutdown();
     }
 }
 

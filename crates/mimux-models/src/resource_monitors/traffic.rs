@@ -74,12 +74,14 @@ pub enum TrafficStreamKind {
     GitBranches,
     TaskChanges,
     Pairing,
+    /// The stream on which a client's heartbeats are echoed.
+    ConnectionHeartbeat,
     /// A stream whose opening request was missing, unreadable, or unknown.
     Unopened,
 }
 
 impl TrafficStreamKind {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Terminal,
         Self::Activity,
         Self::ProfileTabs,
@@ -94,6 +96,7 @@ impl TrafficStreamKind {
         Self::GitBranches,
         Self::TaskChanges,
         Self::Pairing,
+        Self::ConnectionHeartbeat,
         Self::Unopened,
     ];
 
@@ -114,6 +117,7 @@ impl TrafficStreamKind {
             Self::GitBranches => "git_branches",
             Self::TaskChanges => "task_changes",
             Self::Pairing => "pairing",
+            Self::ConnectionHeartbeat => "connection_heartbeat",
             Self::Unopened => "unopened",
         }
     }

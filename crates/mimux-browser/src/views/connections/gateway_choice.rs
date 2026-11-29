@@ -14,9 +14,10 @@ pub(crate) const BOX_CHECK_TIMEOUT_MS: u32 = 4_000;
 pub(crate) const LAUNCH_FIRST_BOX_GRACE_MS: u32 = 2_000;
 /// The interval between checks of the box the app calls while it answers and the page is visible.
 const CHECK_INTERVAL_MS: Millis = 5_000;
-/// The interval while a stream session to the box is open. Its closing ends the wait and reports a
-/// loss sooner than checks would, so this only bounds the wait.
-const CHECK_INTERVAL_STREAMING_MS: Millis = 300_000;
+/// The interval while a stream session to the box is open. The session's heartbeat closes it within
+/// seconds of the box going silent, which ends the wait, so this bounds only what the session
+/// cannot tell, such as a box whose server predates heartbeats.
+const CHECK_INTERVAL_STREAMING_MS: Millis = 30_000;
 /// The delay before rechecking a box whose last check failed.
 const RECHECK_DELAY_MS: Millis = 2_000;
 const OUTAGE_RECHECK_DELAY_MAX_MS: Millis = 30_000;
@@ -214,7 +215,7 @@ impl GatewayReachability {
         self.failed_checks == 0
     }
 
-    /// Checks an answering box periodically, and rarely while `streaming` to it, a doubtful
+    /// Checks an answering box periodically, less often while `streaming` to it, a doubtful
     /// one soon, and an unreachable one with a bounded backoff.
     pub(crate) fn next_check_delay(&self, streaming: bool) -> Millis {
         if self.failed_checks == 0 {

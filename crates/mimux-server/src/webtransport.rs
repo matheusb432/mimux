@@ -32,6 +32,7 @@ mod agents;
 mod app_items;
 mod catalog_changes;
 mod claude_usage;
+mod heartbeat;
 mod held_updates;
 mod modules;
 mod phone_card;
@@ -162,10 +163,11 @@ const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
 ///
 /// A phone whose screen turns off stops answering keep-alives; a connection that outlives a short
 /// screen-off resumes without a new handshake or terminal redraws. QUIC uses the smaller of both
-/// peers' values: Chromium advertises 30 seconds, or 300 under its longer-timeout feature, and
-/// Safari keeps Network.framework's undocumented default. Terminal streams of a vanished peer,
-/// and their multiplexer clients, end this long after its last packet; a hidden page detaches
-/// its terminal streams sooner if its scripts still run.
+/// peers' values: Chromium advertises 30 seconds, or 300 under its longer-timeout feature, and an
+/// iPhone's connections end about 30 seconds after its last packet. Terminal streams of a vanished
+/// peer, and their multiplexer clients, end this long after its last packet; a visible page's
+/// connection heartbeat replaces a connection that stopped answering sooner, and a hidden page
+/// detaches its terminal streams sooner if its scripts still run.
 const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 const CONNECTIONS_OPEN_MAX: usize = 64;
@@ -272,6 +274,7 @@ impl TransportRuntime {
             certificate_hashes,
             feed_compression: true,
             wire_contract: mimux_wire::WIRE_CONTRACT.to_owned(),
+            connection_heartbeat: true,
         })
     }
 
@@ -621,6 +624,7 @@ async fn dispatch(
             )
             .await;
         }
+        Some(pb::stream_open::Request::ConnectionHeartbeat(_)) => heartbeat::echo(socket).await,
         _ => {}
     }
 }
@@ -683,6 +687,7 @@ fn stream_kind(request: Option<&pb::stream_open::Request>) -> TrafficStreamKind 
         Some(Request::GitBranches(_)) => TrafficStreamKind::GitBranches,
         Some(Request::TaskChanges(_)) => TrafficStreamKind::TaskChanges,
         Some(Request::Pairing(_)) => TrafficStreamKind::Pairing,
+        Some(Request::ConnectionHeartbeat(_)) => TrafficStreamKind::ConnectionHeartbeat,
         None => TrafficStreamKind::Unopened,
     }
 }

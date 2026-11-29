@@ -13,11 +13,17 @@ use mimux_models::{RemoteHost, RemoteHostFailureKind};
 
 use super::{
     CONNECT_TIMEOUT_SECONDS_ATTACH, MIMUX_ERROR_PREFIX, MIMUX_INVALID_INVOCATION_EXIT_CODE,
-    MIMUX_UNAVAILABLE_EXIT_CODE, SERVER_ALIVE_OPTIONS, SHELL_COMMAND_NOT_FOUND_EXIT_CODE,
-    SSH_FAILURE_EXIT_CODE, Ssh, UNSHARED_CONNECTION_OPTIONS, failure::failure_kind, remote_command,
-    shown_stderr,
+    MIMUX_UNAVAILABLE_EXIT_CODE, SHELL_COMMAND_NOT_FOUND_EXIT_CODE, SSH_FAILURE_EXIT_CODE, Ssh,
+    UNSHARED_CONNECTION_OPTIONS, failure::failure_kind, remote_command, shown_stderr,
 };
 
+/// Ends a relay about 15 seconds after its host stops answering, where other connections allow
+/// about 90, so a tab on a box that went to sleep stops looking connected; `ssh` probes only after
+/// 5 seconds without anything from the host, and the relay's connection is its own.
+const RELAY_SERVER_ALIVE_OPTIONS: [&str; 4] =
+    ["-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3"];
+/// What `ssh` says when the host left its keep-alives unanswered, as OpenSSH words it.
+const SERVER_ALIVE_TIMEOUT_TEXT: &str = "not responding";
 const STDERR_BYTES_KEPT_MAX: usize = 4096;
 /// Bounds how long an ended relay waits for `ssh` to exit and explain why.
 const EXIT_WAIT_MAX: Duration = Duration::from_secs(2);
@@ -48,6 +54,7 @@ pub struct SshTerminalRelayEnd {
     kind: SshTerminalRelayEndKind,
     failure: RemoteHostFailureKind,
     reason: String,
+    stopped_answering: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,6 +77,13 @@ impl SshTerminalRelayEnd {
     #[must_use]
     pub const fn failure(&self) -> RemoteHostFailureKind {
         self.failure
+    }
+
+    /// Whether `ssh` gave up because the host stopped answering its keep-alives, as a box that
+    /// went to sleep or lost its network does, rather than because the connection broke.
+    #[must_use]
+    pub const fn host_stopped_answering(&self) -> bool {
+        self.stopped_answering
     }
 
     /// The explanation for the user.
@@ -103,7 +117,7 @@ impl Ssh {
             .args(UNSHARED_CONNECTION_OPTIONS)
             .args(["-o", "BatchMode=yes", "-o"])
             .arg(format!("ConnectTimeout={CONNECT_TIMEOUT_SECONDS_ATTACH}"))
-            .args(SERVER_ALIVE_OPTIONS)
+            .args(RELAY_SERVER_ALIVE_OPTIONS)
             .arg("--")
             .arg(host.as_ref())
             .arg(remote_command(&["mimux", "terminal", "relay"]))
@@ -199,6 +213,7 @@ impl SshTerminalRelay {
                 kind: SshTerminalRelayEndKind::Closed,
                 failure: RemoteHostFailureKind::Other,
                 reason: format!("{host} closed the terminal relay"),
+                stopped_answering: false,
             };
         };
         let stderr = self
@@ -217,6 +232,7 @@ impl SshTerminalRelay {
                 return SshTerminalRelayEnd {
                     kind: SshTerminalRelayEndKind::HostUnreachable,
                     failure,
+                    stopped_answering: stderr.contains(SERVER_ALIVE_TIMEOUT_TEXT),
                     reason: format!("cannot reach {host}: {stderr}"),
                 };
             }
@@ -236,6 +252,7 @@ impl SshTerminalRelay {
             kind: SshTerminalRelayEndKind::HostEnded,
             failure,
             reason,
+            stopped_answering: false,
         }
     }
 
@@ -257,7 +274,8 @@ mod tests {
     }
 
     #[test]
-    fn frames_pass_both_ways_on_an_unshared_connection_to_the_hosts_relay() {
+    fn frames_pass_both_ways_on_an_unshared_connection_to_the_hosts_relay_that_ends_soon_once_silent()
+     {
         let (directory, executable) = fixture_executable(
             "ssh",
             "printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/arguments\"\nexec cat",
@@ -274,6 +292,11 @@ mod tests {
         let arguments: Vec<_> = arguments.lines().collect();
         assert!(arguments.contains(&"ControlPath=none"), "{arguments:?}");
         assert!(arguments.contains(&"BatchMode=yes"), "{arguments:?}");
+        assert!(
+            arguments.contains(&"ServerAliveInterval=5")
+                && arguments.contains(&"ServerAliveCountMax=3"),
+            "{arguments:?}"
+        );
         assert_eq!(
             arguments[arguments.len() - 2..],
             ["notebook", "'mimux' 'terminal' 'relay'"]
@@ -304,6 +327,12 @@ mod tests {
                 "cannot reach notebook: ssh: connect to host notebook port 22: No route to host",
             ),
             (
+                "echo 'Timeout, server notebook not responding.' >&2; exit 255",
+                SshTerminalRelayEndKind::HostUnreachable,
+                RemoteHostFailureKind::ConnectionLost,
+                "cannot reach notebook: Timeout, server notebook not responding.",
+            ),
+            (
                 "echo 'sh: mimux: not found' >&2; exit 127",
                 SshTerminalRelayEndKind::HostEnded,
                 RemoteHostFailureKind::MimuxMissing,
@@ -330,6 +359,11 @@ mod tests {
             assert_eq!(end.kind(), kind, "{end:?}");
             assert_eq!(end.failure(), failure, "{end:?}");
             assert!(end.reason().contains(expected), "{end:?}");
+            assert_eq!(
+                end.host_stopped_answering(),
+                expected.contains("not responding"),
+                "only keep-alives left unanswered say the host stopped answering: {end:?}"
+            );
             relay.shutdown();
         }
     }

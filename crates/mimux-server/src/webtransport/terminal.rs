@@ -320,7 +320,7 @@ async fn handle_remote_terminal_socket(
         },
         &state.remote_hosts.snapshot(),
         &state.remote_hosts.client,
-        &crate::remote_hosts::RelayedTerminals::new(state.remote_hosts.client.clone()),
+        &crate::remote_hosts::RelayedTerminals::new(state.remote_hosts.clone()),
     )
     .await
     {
