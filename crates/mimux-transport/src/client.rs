@@ -46,6 +46,17 @@ pub enum ConnInput {
     Timeout(Millis),
 }
 
+/// Where input typed now goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputRoute {
+    /// The stream takes it now.
+    Send,
+    /// The stream is opening or reconnecting, or must first answer its probe, so the input waits.
+    Hold,
+    /// No stream will take it.
+    Discard,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionDeadline {
     At(Millis),
@@ -110,6 +121,17 @@ impl ConnCore {
     #[must_use]
     pub fn state(&self) -> ConnState {
         self.state
+    }
+
+    #[must_use]
+    pub fn input_route(&self) -> InputRoute {
+        match self.state {
+            ConnState::Connected if self.resume_probe.is_none() => InputRoute::Send,
+            ConnState::Connected | ConnState::Connecting | ConnState::Reconnecting { .. } => {
+                InputRoute::Hold
+            }
+            ConnState::New | ConnState::Paused | ConnState::Failed => InputRoute::Discard,
+        }
     }
 
     #[must_use]

@@ -430,6 +430,13 @@ e2e-terminal-scroll:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin terminal_scroll_check
 
+# Check, in headless Chromium at phone size, that keys typed while a terminal reconnects reach its session once each: as the page returns to a closed, late, or abandoned stream connection, and while the tab reconnects after a loss.
+[group('quality')]
+e2e-terminal-input:
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin terminal_input_check
+
 # Check the different-version notice in headless Chromium at phone size against a client and server built with a fixed build identity, writing screenshots under `.artifacts/version-notice-check/`.
 [group('quality')]
 e2e-version-notice:

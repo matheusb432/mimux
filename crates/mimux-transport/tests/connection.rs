@@ -2,7 +2,10 @@
 
 use mimux_transport::{
     Millis,
-    client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, ResumeStrategy},
+    client::{
+        ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, InputRoute, ResumeStrategy,
+    },
+    held_input::{HeldInput, HeldInputRelease, HoldOutcome},
     limits::{
         BACKOFF_MAX_MS, CONNECTION_READY_TIMEOUT_MS, RESUME_PROBE_TIMEOUT_UNMEASURED_MS,
         ReconnectAttempt,
@@ -609,4 +612,129 @@ fn foreground_return_reopens_a_paused_session() {
 
     assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
     assert_eq!(client.state(), ConnState::Connecting);
+}
+
+/// Routes input as the browser's terminal driver does: onto the current stream, or held while the
+/// stream cannot take it and released once it attaches or answers its probe.
+struct Typing {
+    client: ConnCore,
+    held: HeldInput,
+    probe: Option<u64>,
+    /// What each stream the client opened received, in order.
+    streams: Vec<Vec<u8>>,
+}
+
+impl Typing {
+    fn new() -> Self {
+        Self {
+            client: ConnCore::new(0, ResumeStrategy::Probe),
+            held: HeldInput::default(),
+            probe: None,
+            streams: Vec::new(),
+        }
+    }
+
+    fn input(&mut self, input: ConnInput, now: Millis) {
+        self.client.handle_input(input);
+        loop {
+            match self.client.poll_effect() {
+                ConnEffect::OpenSocket => self.streams.push(Vec::new()),
+                ConnEffect::SendResumeProbe(nonce) => self.probe = Some(nonce),
+                ConnEffect::ResumeVerified => self.release(now),
+                ConnEffect::StateChanged(ConnState::Failed) => self.held.discard(),
+                ConnEffect::Deadline(_) => return,
+                _ => {}
+            }
+        }
+    }
+
+    fn handshake(&mut self, now: Millis) {
+        self.input(ConnInput::HandshakeAccepted, now);
+        self.release(now);
+    }
+
+    fn type_keys(&mut self, keys: &str, now: Millis) {
+        let route = self.client.input_route();
+        assert_ne!(
+            route,
+            InputRoute::Discard,
+            "{keys} was typed with no stream to take it"
+        );
+        if route == InputRoute::Send {
+            self.streams
+                .last_mut()
+                .unwrap()
+                .extend_from_slice(keys.as_bytes());
+        } else {
+            assert_eq!(self.held.hold(keys.as_bytes(), now), HoldOutcome::Held);
+        }
+    }
+
+    fn release(&mut self, now: Millis) {
+        if let HeldInputRelease::Send(bytes) = self.held.release(now) {
+            self.streams.last_mut().unwrap().extend(bytes);
+        }
+    }
+
+    fn deadline(&mut self) -> Millis {
+        active_deadline(&self.client.poll_effect())
+    }
+}
+
+#[test]
+fn keys_typed_across_a_reconnect_and_two_returns_reach_exactly_one_stream_once_in_order() {
+    let mut typing = Typing::new();
+    typing.input(ConnInput::Connect(0), 0);
+    typing.type_keys("a", 1);
+    typing.handshake(2);
+    typing.type_keys("b", 3);
+
+    typing.input(ConnInput::SocketClosed(10), 10);
+    typing.type_keys("c", 11);
+    let retry_at = typing.deadline();
+    typing.input(ConnInput::Timeout(retry_at), retry_at);
+    typing.type_keys("d", retry_at + 1);
+    typing.handshake(retry_at + 2);
+
+    let resumed_at = retry_at + 60_000;
+    typing.input(ConnInput::VisibilityResumed(resumed_at), resumed_at);
+    typing.type_keys("e", resumed_at + 1);
+    let nonce = typing.probe.take().unwrap();
+    typing.input(
+        ConnInput::ResumeProbeAcknowledged {
+            nonce,
+            now: resumed_at + 2,
+        },
+        resumed_at + 2,
+    );
+    typing.type_keys("f", resumed_at + 3);
+
+    let returned_at = resumed_at + 60_000;
+    typing.input(ConnInput::VisibilityResumed(returned_at), returned_at);
+    typing.type_keys("g", returned_at + 1);
+    let unanswered_at = typing.deadline();
+    typing.input(ConnInput::Timeout(unanswered_at), unanswered_at);
+    typing.type_keys("h", unanswered_at + 1);
+    typing.handshake(unanswered_at + 2);
+    typing.type_keys("i", unanswered_at + 3);
+
+    assert_eq!(
+        typing.streams,
+        [b"ab".to_vec(), b"cdef".to_vec(), b"ghi".to_vec()]
+    );
+}
+
+#[test]
+fn input_with_no_stream_to_take_it_is_discarded() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
+    assert_eq!(client.input_route(), InputRoute::Discard);
+    client.handle_input(ConnInput::Rejected);
+    assert_eq!(client.state(), ConnState::Failed);
+    assert_eq!(client.input_route(), InputRoute::Discard);
+
+    let mut hidden = ConnCore::new(0, ResumeStrategy::Probe);
+    hidden.handle_input(ConnInput::DemandChanged(StreamDemand::Released, 0));
+    hidden.handle_input(ConnInput::Connect(0));
+    assert_eq!(hidden.state(), ConnState::Paused);
+    assert_eq!(hidden.input_route(), InputRoute::Discard);
 }

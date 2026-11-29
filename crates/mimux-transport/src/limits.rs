@@ -15,6 +15,11 @@ pub const RESUME_PROBE_TIMEOUT_MAX_MS: u64 = 1_000;
 pub const RESUME_PROBE_TIMEOUT_UNMEASURED_MS: u64 = 750;
 /// Round trips a probe may take before its stream is presumed dead.
 pub const RESUME_PROBE_ROUND_TRIPS: u64 = 3;
+/// Bounds the input a terminal holds while its stream cannot take it: a terminal input frame.
+pub const HELD_INPUT_BYTES_MAX: usize = 64 * 1024;
+/// How long held input may wait for its stream, on the wall clock from the first key held, before
+/// it is dropped rather than sent to what may by then be another prompt.
+pub const HELD_INPUT_AGE_MAX_MS: u64 = 10_000;
 /// How often a visible page asks the server to echo a heartbeat on the shared connection.
 pub const CONNECTION_HEARTBEAT_INTERVAL_MS: u64 = 5_000;
 /// How long an echo may take while the page stays visible before the connection counts as lost.

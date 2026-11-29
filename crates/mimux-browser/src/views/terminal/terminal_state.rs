@@ -11,6 +11,7 @@ use mimux_models::{
 use mimux_transport::{
     Millis,
     client::ConnState,
+    held_input::HeldInputNotice,
     limits::{RECONNECT_ATTEMPTS_MAX, ReconnectAttempt},
 };
 use mimux_wire::terminal::{
@@ -209,6 +210,19 @@ pub(in crate::views::terminal) fn terminal_failure_message(
         ),
         TerminalFailure::Rejected(error) => terminal_rejection_message(locale, error, device_time),
     }
+}
+
+/// Tells why input typed while the terminal could not take it stopped being kept.
+#[must_use]
+pub(in crate::views::terminal) fn held_input_notice_message(
+    locale: Locale,
+    notice: HeldInputNotice,
+) -> String {
+    match notice {
+        HeldInputNotice::Paused => td_string!(locale, terminal_status.input_paused),
+        HeldInputNotice::Dropped => td_string!(locale, terminal_status.input_dropped),
+    }
+    .to_owned()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

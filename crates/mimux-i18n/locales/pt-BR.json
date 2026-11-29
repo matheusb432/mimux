@@ -580,6 +580,8 @@
     "connecting": "Conectando",
     "connected": "Conectado",
     "reconnecting": "Reconectando {{ attempt }}/{{ attempts_max }}",
+    "input_paused": "Digitação pausada até o terminal reconectar",
+    "input_dropped": "As teclas digitadas durante a reconexão não foram enviadas, pois esperaram demais",
     "failed": "Falhou",
     "host_unavailable": "Computador sem resposta",
     "ready": "Pronto"

@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod heartbeat;
+pub mod held_input;
 pub mod limits;
 pub mod pause;
 pub mod round_trip;

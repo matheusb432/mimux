@@ -77,7 +77,7 @@ Activity streams reopen on resume through their `ResumeStrategy`, and saved-tab 
 The application coordinates visibility, persisted page return, and online events; background terminal retry timers and saved-tab retries pause until the page returns.
 On `pagehide` the page closes its stream session, so the server ends its streams at once instead of after the QUIC idle timeout; a page the back-forward cache restores opens a new one.
 Foreground return restarts exhausted transient retries while preserving server rejections and direct-shell reconnect policy.
-The browser retains bounded input during the probe, or while a paused session reattaches, and releases it after acknowledgement or the new stream's handshake.
+The browser holds input typed while a session's stream connects, reconnects, or answers its probe, bounded by size and by age on the wall clock as [held input](../../../crates/mimux-transport/src/held_input.rs) decides, and sends it once after the acknowledgement or the new stream's handshake; past either bound it refuses later keys until then and says so in a toast instead of failing the tab.
 A fresh multiplexer stream resets the renderer through its write queue, so output queued from the previous stream cannot reach the replacement; keep generation checks so obsolete runtimes cannot update it.
 
 ## Renderer sizing and repaint

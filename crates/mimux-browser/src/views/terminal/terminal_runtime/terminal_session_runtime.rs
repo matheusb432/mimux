@@ -8,6 +8,8 @@ use futures_util::future::{join_all, select};
 use gloo_timers::future::TimeoutFuture;
 use js_sys::Uint8Array;
 use leptos::prelude::*;
+use leptos_i18n::I18nContext;
+use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{HostSession, terminal::AttachedTerminal};
 use mimux_transport::client::{ConnState, ResumeStrategy};
 use mimux_wire::{
@@ -38,7 +40,7 @@ use super::{
         terminal_session_state::TerminalSessionState,
         terminal_state::{
             MountedTerminalCapabilities, SessionGeneration, TerminalFailure, TerminalSessions,
-            TerminalSessionsContext, TerminalWheelGesture,
+            TerminalSessionsContext, TerminalWheelGesture, held_input_notice_message,
         },
     },
     terminal_connection::{
@@ -53,6 +55,7 @@ use crate::{
         error::opaque_diagnostic,
         foreground::ForegroundContext,
         keyboard_viewport::{SoftwareKeyboardContext, SoftwareKeyboardShowing},
+        toast::toast_context::ToastContext,
         wire_contract::use_wire_contract_check,
     },
     views::settings::network_saving_preference::NetworkSavingPreference,
@@ -104,8 +107,12 @@ fn terminal_dimensions(
     TerminalDimensions::try_new(u32::from(columns), u32::from(rows))
 }
 
+/// The connection holds input typed while it connects or reconnects and sends it once attached.
 fn accepts_terminal_input(state: ConnState) -> bool {
-    matches!(state, ConnState::Connecting | ConnState::Connected)
+    matches!(
+        state,
+        ConnState::Connecting | ConnState::Connected | ConnState::Reconnecting { .. }
+    )
 }
 
 fn input_accepted_untracked(
@@ -218,6 +225,8 @@ pub(in crate::views::terminal) struct TerminalRuntimeRegistration {
     on_ended: Rc<dyn Fn()>,
     on_missing: Rc<dyn Fn(HostSession)>,
     request_wire_contract_check: Rc<dyn Fn()>,
+    toasts: ToastContext,
+    i18n: I18nContext<Locale>,
 }
 
 fn record_terminal_rejection(
@@ -363,6 +372,8 @@ impl TerminalRuntimeRegistration {
             on_ended,
             on_missing,
             request_wire_contract_check: use_wire_contract_check(),
+            toasts: expect_context(),
+            i18n: use_i18n(),
         }
     }
 }
@@ -390,6 +401,8 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         on_ended,
         on_missing,
         request_wire_contract_check,
+        toasts,
+        i18n,
     } = registration;
     let terminal_sessions = terminal_sessions_ctx.sessions;
     // Keyboard toggles would otherwise resize the program, which redraws its whole screen.
@@ -589,6 +602,12 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                 &state_session_name,
                 generation,
             );
+        }),
+        on_held_input_notice: Box::new(move |notice| {
+            toasts.warning(held_input_notice_message(
+                i18n.get_locale_untracked(),
+                notice,
+            ));
         }),
     });
 
@@ -820,14 +839,18 @@ pub(in crate::views::terminal) fn mount_terminal_session(
 
 #[cfg(test)]
 mod tests {
-    use mimux_transport::client::ConnState;
+    use mimux_transport::{client::ConnState, limits::ReconnectAttempt};
 
     use super::accepts_terminal_input;
 
     #[test]
-    fn terminal_input_can_pipeline_during_the_application_handshake() {
+    fn terminal_input_is_taken_while_connecting_or_reconnecting() {
         assert!(accepts_terminal_input(ConnState::Connecting));
         assert!(accepts_terminal_input(ConnState::Connected));
+        assert!(accepts_terminal_input(ConnState::Reconnecting {
+            attempt: ReconnectAttempt::Second,
+        }));
+        assert!(!accepts_terminal_input(ConnState::Paused));
         assert!(!accepts_terminal_input(ConnState::Failed));
     }
 }

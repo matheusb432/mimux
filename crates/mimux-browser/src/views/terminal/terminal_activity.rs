@@ -245,6 +245,8 @@ fn open_activity_connection(
             ));
         }),
         resume_eligibility: Box::new(|| true),
+        // The activity stream sends no terminal input to hold.
+        on_held_input_notice: Box::new(|_| {}),
         on_state: Box::new(move |state| {
             if state != ConnState::Connected {
                 available_sessions.follow_sessions_from_activity(false);

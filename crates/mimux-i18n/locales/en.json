@@ -580,6 +580,8 @@
     "connecting": "Connecting",
     "connected": "Connected",
     "reconnecting": "Reconnecting {{ attempt }}/{{ attempts_max }}",
+    "input_paused": "Typing paused until the terminal reconnects",
+    "input_dropped": "Keys typed while reconnecting weren't sent, since they waited too long",
     "failed": "Failed",
     "host_unavailable": "Host not answering",
     "ready": "Ready"

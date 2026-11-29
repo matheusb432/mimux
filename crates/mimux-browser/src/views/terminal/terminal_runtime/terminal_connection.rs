@@ -14,7 +14,10 @@ use bytes::Bytes;
 use mimux_client::MimuxClient;
 use mimux_transport::{
     Millis,
-    client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, ResumeStrategy},
+    client::{
+        ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, InputRoute, ResumeStrategy,
+    },
+    held_input::{HeldInput, HeldInputNotice, HeldInputRelease, HoldOutcome},
     pause::{StreamDemand, StreamVisibility},
 };
 use mimux_wire::{
@@ -50,6 +53,8 @@ pub type TerminalResumeHandler = Box<dyn Fn(&TerminalConnectionHandle)>;
 pub type TerminalResumeEligibility = Box<dyn Fn() -> bool>;
 /// Observes connection-state changes.
 pub type ConnectionStateHandler = Box<dyn Fn(ConnState)>;
+/// Tells the user that input typed while the stream could not take it stopped being kept.
+pub type HeldInputNoticeHandler = Box<dyn Fn(HeldInputNotice)>;
 
 /// Terminal-specific behavior supplied to the connection driver.
 struct TerminalConnectionHandlers {
@@ -61,6 +66,7 @@ struct TerminalConnectionHandlers {
     on_resume: TerminalResumeHandler,
     resume_eligibility: TerminalResumeEligibility,
     on_state: ConnectionStateHandler,
+    on_held_input_notice: HeldInputNoticeHandler,
 }
 
 struct TerminalConnectionInner {
@@ -75,8 +81,8 @@ struct TerminalConnectionInner {
     visibility: Cell<StreamVisibility>,
     release_timer: Cell<Option<i32>>,
     browser_resume_pending: Cell<bool>,
-    resume_input: RefCell<Option<ResumeInput>>,
-    state_reported: Cell<ConnState>,
+    /// Input typed while the stream cannot take it, until it attaches or answers its probe.
+    held_input: RefCell<HeldInput>,
     /// Set during shutdown so late browser events cannot reconnect.
     suspended: Cell<bool>,
     handlers: TerminalConnectionHandlers,
@@ -85,25 +91,6 @@ struct TerminalConnectionInner {
     release_callback: RefCell<Option<TickClosure>>,
     foreground: ForegroundContext,
     foreground_subscription: RefCell<Option<ForegroundSubscription>>,
-}
-
-/// Input remains unsent until the foreground probe or replacement handshake succeeds, or until a
-/// paused session's fresh stream completes its handshake.
-#[derive(Default)]
-struct ResumeInput(Vec<u8>);
-
-impl ResumeInput {
-    fn append(&mut self, bytes: &[u8]) -> bool {
-        if self.0.len().saturating_add(bytes.len()) > TERMINAL_DATA_BYTES_MAX {
-            return false;
-        }
-        self.0.extend_from_slice(bytes);
-        true
-    }
-
-    fn into_data(self) -> Option<TerminalData> {
-        TerminalData::try_new(self.0).ok()
-    }
 }
 
 /// Lets hooks send control frames without owning the stream.
@@ -126,7 +113,7 @@ impl TerminalConnectionHandle {
             .core
             .borrow_mut()
             .handle_input(ConnInput::HandshakeAccepted);
-        flush_resume_input(&self.connection);
+        release_held_input(&self.connection);
     }
 
     pub fn acknowledge_resume_probe(&self, nonce: u64) {
@@ -184,6 +171,7 @@ pub struct TerminalConnectionConfig {
     pub on_resume: TerminalResumeHandler,
     pub resume_eligibility: TerminalResumeEligibility,
     pub on_state: ConnectionStateHandler,
+    pub on_held_input_notice: HeldInputNoticeHandler,
 }
 
 fn start_connection_attempt(
@@ -215,6 +203,7 @@ impl TerminalConnection {
             on_resume,
             resume_eligibility,
             on_state,
+            on_held_input_notice,
         } = config;
 
         let visibility_since = wall_clock_ms();
@@ -246,8 +235,7 @@ impl TerminalConnection {
             visibility: Cell::new(visibility),
             release_timer: Cell::new(None),
             browser_resume_pending: Cell::new(!foreground.is_visible_untracked()),
-            resume_input: RefCell::new(None),
-            state_reported: Cell::new(ConnState::New),
+            held_input: RefCell::new(HeldInput::default()),
             suspended: Cell::new(false),
             handlers: TerminalConnectionHandlers {
                 client,
@@ -258,6 +246,7 @@ impl TerminalConnection {
                 on_resume,
                 resume_eligibility,
                 on_state,
+                on_held_input_notice,
             },
             timeout_callback: RefCell::new(None),
             renderer_resume_callback: RefCell::new(None),
@@ -354,20 +343,15 @@ fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
                 }
             }
             ConnEffect::SendResumeProbe(nonce) => {
-                *connection.resume_input.borrow_mut() = Some(ResumeInput::default());
                 send_frame(connection, &TerminalClientFrame::ResumeProbe(nonce));
             }
-            ConnEffect::ResumeVerified => flush_resume_input(connection),
+            ConnEffect::ResumeVerified => release_held_input(connection),
             ConnEffect::ReconcileRendererAfterResume => {
                 schedule_renderer_resume(connection);
             }
             ConnEffect::StateChanged(state) => {
-                let previous = connection.state_reported.replace(state);
                 if state == ConnState::Failed {
-                    connection.resume_input.borrow_mut().take();
-                } else if previous == ConnState::Paused && state == ConnState::Connecting {
-                    // Typing right after showing a paused session must reach its fresh stream.
-                    *connection.resume_input.borrow_mut() = Some(ResumeInput::default());
+                    connection.held_input.borrow_mut().discard();
                 }
                 (connection.handlers.on_state)(state);
             }
@@ -531,32 +515,49 @@ fn detach_and_close(connection: &TerminalConnectionInner) {
     }
 }
 
+/// Sends input on the stream when it takes input, and holds it while the stream opens,
+/// reconnects, or answers its probe.
 fn send_input(connection: &Rc<TerminalConnectionInner>, bytes: &[u8]) {
     if bytes.is_empty() {
         return;
     }
-    let buffered = connection
-        .resume_input
-        .borrow_mut()
-        .as_mut()
-        .map(|input| input.append(bytes));
-    if let Some(accepted) = buffered {
-        if !accepted {
-            connection
-                .core
-                .borrow_mut()
-                .handle_input(ConnInput::Rejected);
-            close_stream(connection);
-            apply_pending_effects(connection);
-        }
-        return;
+    let route = connection.core.borrow().input_route();
+    match route {
+        InputRoute::Send => send_input_frames(connection, bytes),
+        InputRoute::Hold => hold_input(connection, bytes),
+        InputRoute::Discard => {}
     }
+}
+
+/// Queues `bytes` on the stream; what a stream that stopped taking frames did not queue is held
+/// for its replacement, so no key goes out twice or is lost.
+fn send_input_frames(connection: &Rc<TerminalConnectionInner>, bytes: &[u8]) {
+    let mut queued = 0;
     for payload in input_payloads(bytes) {
         let Ok(data) = payload else {
             close_stream(connection);
             return;
         };
-        send_frame(connection, &TerminalClientFrame::Input(data));
+        let length = data.len();
+        if !queue_frame(connection, &TerminalClientFrame::Input(data)) {
+            hold_input(connection, &bytes[queued..]);
+            close_stream(connection);
+            return;
+        }
+        queued += length;
+    }
+}
+
+fn hold_input(connection: &TerminalConnectionInner, bytes: &[u8]) {
+    let outcome = connection
+        .held_input
+        .borrow_mut()
+        .hold(bytes, wall_clock_ms());
+    if let HoldOutcome::Refused {
+        notice: Some(notice),
+    } = outcome
+    {
+        (connection.handlers.on_held_input_notice)(notice);
     }
 }
 
@@ -568,16 +569,31 @@ fn input_payloads(bytes: &[u8]) -> impl Iterator<Item = Result<TerminalData, Ter
         .map(|chunk| TerminalData::try_new(chunk.to_vec()))
 }
 
-fn flush_resume_input(connection: &Rc<TerminalConnectionInner>) {
-    let input = connection.resume_input.borrow_mut().take();
-    if let Some(data) = input.and_then(ResumeInput::into_data) {
-        send_frame(connection, &TerminalClientFrame::Input(data));
+/// Sends what was held once the stream takes input again.
+fn release_held_input(connection: &Rc<TerminalConnectionInner>) {
+    let release = connection.held_input.borrow_mut().release(wall_clock_ms());
+    match release {
+        HeldInputRelease::Send(bytes) => send_input_frames(connection, &bytes),
+        HeldInputRelease::Dropped => {
+            (connection.handlers.on_held_input_notice)(HeldInputNotice::Dropped);
+        }
+        HeldInputRelease::Nothing => {}
     }
 }
 
 fn send_frame(connection: &Rc<TerminalConnectionInner>, frame: &TerminalClientFrame) {
     let encoded = encode_terminal_client_frame(frame);
     send_encoded_frame(connection, &encoded);
+}
+
+/// Queues `frame` on the current stream, saying whether it did.
+fn queue_frame(connection: &TerminalConnectionInner, frame: &TerminalClientFrame) -> bool {
+    let encoded = encode_terminal_client_frame(frame);
+    connection
+        .stream
+        .borrow()
+        .as_ref()
+        .is_some_and(|stream| stream.send(&encoded).is_ok())
 }
 
 fn send_encoded_frame(connection: &Rc<TerminalConnectionInner>, encoded: &[u8]) {
@@ -769,16 +785,6 @@ fn jitter_seed() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn resume_input_preserves_order_and_rejects_overflow_without_truncating() {
-        let mut input = ResumeInput::default();
-        assert!(input.append(b"first"));
-        assert!(input.append(b"second"));
-        assert!(!input.append(&vec![b'x'; TERMINAL_DATA_BYTES_MAX]));
-        assert_eq!(input.into_data().unwrap().as_bytes(), b"firstsecond");
-        assert!(ResumeInput::default().into_data().is_none());
-    }
 
     #[test]
     fn input_beyond_one_frame_splits_into_ordered_payloads() {

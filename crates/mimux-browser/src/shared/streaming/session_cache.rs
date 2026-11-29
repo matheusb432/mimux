@@ -185,7 +185,10 @@ mod tests {
         );
 
         cache.mark_returned();
-        assert_eq!(cache.retire_silent_since_return(before.generation), Some("before"));
+        assert_eq!(
+            cache.retire_silent_since_return(before.generation),
+            Some("before")
+        );
         let (replacement, _) = cache.get_or_insert_with(|_| "replacement");
         assert_eq!(cache.retire_silent_since_return(before.generation), None);
         assert_eq!(
