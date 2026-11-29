@@ -1,5 +1,5 @@
 //! `mimux monitor`: server-owned recordings of multiplexer, session, mimux, and system resource
-//! usage.
+//! usage, and the events paired browsers report.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,6 +22,8 @@ use crate::{
     output::{ExitCode, Outcome},
     rpc,
 };
+
+mod clients;
 
 const SCHEMA_VERSION: u8 = 2;
 const WAIT_POLL_MIN: Duration = Duration::from_secs(2);
@@ -88,6 +90,19 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Print what paired browsers reported about their pages, stream connections, and failures,
+    /// by device with each one's tally, earliest first.
+    Clients {
+        /// How far back, such as 90m, 24h, or 14d: 1 minute to the 30 days the server keeps.
+        #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = clients::parse_since)]
+        since: Duration,
+        /// Only this paired device's events, by the ID `mimux devices list` prints.
+        #[arg(long, value_name = "DEVICE_ID", value_parser = clients::parse_device)]
+        device: Option<mimux_models::connections::PairedDeviceId>,
+        /// Emit a versioned JSON report.
+        #[arg(long)]
+        json: bool,
+    },
     /// Sample usage now, measuring CPU over about a second.
     Snapshot {
         /// How many sessions to show by CPU and by memory, 1 to 32. Defaults to 8.
@@ -128,6 +143,11 @@ pub(crate) async fn run(
             Outcome::mutation("Stopped", id.to_string(), json)
         }
         Command::Wait { id, json } => wait(port, &id, json).await,
+        Command::Clients {
+            since,
+            device,
+            json,
+        } => clients::run(port, since, device, json).await,
         Command::Snapshot { top, json } => snapshot(port, top, json).await,
     }
 }

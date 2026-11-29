@@ -322,11 +322,13 @@ Recordings live in the server's state files rather than its database, and the PW
 | `StopResourceMonitor` | `monitor stop ID` | Ends a running recording as stopped; its samples stay readable. |
 | `GetResourceMonitor` | `monitor wait ID` | Polls until the recording ends and prints it. |
 | `GetResourceSnapshot` | `monitor snapshot [--top N]` | Samples now, measuring CPU over about a second, with each client's traffic since the server started, without recording. |
+| `ListClientEvents` | `monitor clients [--since DURATION] [--device ID]` | Reads what paired browsers reported in that stretch, 24 hours unless `--since` says otherwise, by device with each one's tally, earliest first. |
 
-Durations read as `30s`, `90m`, `2h`, or `1h30m` in whole seconds; [the CLI owner](../crates/mimux-cli/src/monitor.rs) owns the defaults.
+Durations read as `30s`, `90m`, `2h`, or `1h30m` in whole seconds, and `clients` also takes days such as `14d`; [the CLI owner](../crates/mimux-cli/src/monitor.rs) owns the defaults.
+Client events live in the server's database, and Connections shows a device its own; [Backend](agents/backend.md#diagnostics) owns what they hold and how long they stay.
 `wait` exits 0 when the recording finished and 3 when it was stopped or interrupted, rides out a server restart, and fails as unavailable once the recording runs well past its deadline, naming the server's last failure when the server could not answer.
 Agents run it as a background process and read the report once it returns.
-`--json` returns a versioned report, `schema_version: 2`, holding `monitor`, `monitors`, `report`, or `snapshot` records with RFC 3339 times, while `stop --json` returns the acknowledged `id`.
+`--json` returns a versioned report, `schema_version: 2`, holding `monitor`, `monitors`, `report`, or `snapshot` records, or for `clients` `devices` with each one's `tally` and `events`, whose `fields` hold [the kind's own fields](../crates/mimux-wire/src/client_event_fields.rs), with RFC 3339 times, while `stop --json` returns the acknowledged `id`.
 
 ```sh
 mimux monitor start --for 2h --every 30s --label tmux-audit

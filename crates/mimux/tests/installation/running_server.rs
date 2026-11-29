@@ -1,5 +1,5 @@
-//! Commands that report on or control a running server: configured apps, resource monitors, and
-//! connections.
+//! Commands that report on or control a running server: configured apps, resource monitors, the
+//! events browsers report, and connections.
 
 use super::*;
 
@@ -147,5 +147,60 @@ fn connection_commands_control_the_running_server_without_restarting_it() -> Tes
     assert!(disabled.status.success());
     assert!(server.child.try_wait()?.is_none());
     assert_eq!(server.child.id(), pid);
+    Ok(())
+}
+
+#[test]
+fn monitor_clients_lists_what_browsers_reported_by_device_with_a_tally() -> TestResult {
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let empty = fixture.api_json(server.port, &["monitor", "clients", "--json"])?;
+    assert_eq!(empty["schema_version"], 2);
+    assert_eq!(empty["devices"], serde_json::json!([]));
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis();
+    let (lost_at, hidden_at, long_ago) = (now - 60_000, now - 30_000, now - 3 * 3_600_000);
+    fixture.execute_sql(&format!(
+        "INSERT INTO client_event \
+         (event_key, occurred_at_unix_ms, received_at_unix_ms, page_visible, gateway, kind, detail) \
+         VALUES \
+         (1, {lost_at}, {now}, 1, 'tower', 'session_closed', \
+          '{{\"lifetime_ms\":95000,\"close\":\"lost\",\"message\":\"Connection lost.\"}}'), \
+         (2, {hidden_at}, {now}, 0, NULL, 'page_hidden', '{{}}'), \
+         (3, {long_ago}, {now}, 0, NULL, 'page_hidden', '{{}}'), \
+         (4, {hidden_at}, {now}, 0, NULL, 'stream_stalled', '{{}}')"
+    ))?;
+
+    let report = fixture.api_json(
+        server.port,
+        &["monitor", "clients", "--since", "1h", "--json"],
+    )?;
+    assert_eq!(report["unreadable"], 1, "{report}");
+    let device = &report["devices"][0];
+    assert!(device.get("device_id").is_none(), "{report}");
+    assert_eq!(device["tally"]["events"], 2);
+    assert_eq!(device["tally"]["sessions_lost_visible"], 1);
+    assert_eq!(device["events"][0]["kind"], "session_closed");
+    assert_eq!(device["events"][0]["gateway"], "tower");
+    assert_eq!(
+        device["events"][0]["fields"],
+        serde_json::json!({"lifetime_ms": 95_000, "close": "lost", "message": "Connection lost."})
+    );
+    assert_eq!(device["events"][1]["kind"], "page_hidden");
+
+    let listed = fixture.api_command(server.port, &["monitor", "clients"])?;
+    let text = String::from_utf8(listed.stdout)?;
+    assert!(
+        text.contains("\ndevice: unpaired local client\ntally: events=3 "),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            " session_closed gateway=tower lifetime=1m35s lost message=\"Connection lost.\"\n"
+        ),
+        "{text}"
+    );
     Ok(())
 }

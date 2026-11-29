@@ -1,5 +1,6 @@
 //! Native gRPC and browser gRPC-Web clients for Mimux services.
 
+pub mod client_events;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "grpc-web")))]
 mod deadline;
 #[cfg(all(target_os = "linux", feature = "desktop-bus"))]

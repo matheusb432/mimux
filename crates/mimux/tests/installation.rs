@@ -250,6 +250,24 @@ impl Fixture {
             })?)
     }
 
+    fn execute_sql(&self, statement: &str) -> TestResult {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let mut connection = sqlx::SqliteConnection::connect_with(
+                    &SqliteConnectOptions::new()
+                        .filename(self.database_path())
+                        .create_if_missing(false),
+                )
+                .await?;
+                sqlx::raw_sql(sqlx::AssertSqlSafe(statement.to_owned()))
+                    .execute(&mut connection)
+                    .await
+            })?;
+        Ok(())
+    }
+
     fn write_executable(&self, name: &str, body: &str) -> std::io::Result<()> {
         write_executable(&self.bin_directory.join(name), body)
     }

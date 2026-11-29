@@ -73,6 +73,7 @@
 - `monitor` fronts the resource monitors, whose contract [Backend](backend.md#resource-monitors) owns, through one `action`: start, list, report, stop, or snapshot.
   Each field applies to the actions its doc names, and a call that gives another action's field is refused.
   A start answers with the recording's line and the `mimux --port PORT monitor wait ID` command; agents wait on a long recording by running it as a background process, then call `report`.
+  `clients` reads the [client events](backend.md#diagnostics) of [the window it names](../../crates/mimux-mcp/src/monitor.rs) and answers with each device's tally and latest events as [the event text](../../crates/mimux-models/src/connections/client_event/text.rs) renders them; `mimux monitor clients` reads other stretches.
   Report and snapshot answer with the text the server renders, and an unknown monitor or a refused stop points to `action=list`.
 - `transcripts` fronts the transcript RPCs, whose contract [Agent transcripts](terminal/transcripts.md) owns: `query` searches, `id` shows one session, and neither lists.
   A field of another mode is refused, an unknown session points to listing, and a non-empty backlog shows as an `index:` header.

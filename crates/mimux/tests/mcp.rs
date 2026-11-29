@@ -324,7 +324,7 @@ fn dispatches_wait_for_the_agent_to_report_or_show_why_it_did_not() -> TestResul
 const SAMPLE_WAIT_MAX: Duration = Duration::from_secs(15);
 
 #[test]
-fn monitors_snapshot_record_report_and_stop_through_a_real_server() -> TestResult {
+fn monitors_snapshot_record_report_stop_and_read_clients_through_a_real_server() -> TestResult {
     let fixture = Fixture::new()?;
     // The stand-in tmux names this test's process as the tmux server and a sleep as session
     // work's only pane, as the server's own tests do.
@@ -406,6 +406,12 @@ fn monitors_snapshot_record_report_and_stop_through_a_real_server() -> TestResul
     assert!(
         stray.is_error && stray.text == "top applies only to report and snapshot",
         "{stray:?}"
+    );
+    let clients = mcp.ok("monitor", &json!({"action": "clients"}))?;
+    assert!(
+        clients.starts_with("since: ")
+            && clients.ends_with("\nno paired browser reported events since then\n"),
+        "{clients}"
     );
     Ok(())
 }

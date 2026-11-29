@@ -1,11 +1,17 @@
 //! Records what this box's multiplexer, sessions, mimux, and system use through the server's
-//! resource monitors; reports and snapshots are the text the server renders.
+//! resource monitors; reports and snapshots are the text the server renders. It also reads what
+//! paired browsers reported about their connections.
 
 use std::{fmt::Write as _, time::Duration};
 
-use mimux_client::{MimuxClient, RpcError, RpcErrorKind, request};
+use mimux_client::{
+    MimuxClient, RpcError, RpcErrorKind, client_events::ClientEventListing, request,
+};
 use mimux_models::{
-    connections::ConfiguredServerPort,
+    connections::{
+        ConfiguredServerPort,
+        client_event::{ClientEventTime, text::listing_text},
+    },
     resource_monitors::{
         ResourceMonitor, ResourceMonitorId, ResourceMonitorLabel, ResourceMonitorSchedule,
         report::ReportTopCount,
@@ -18,6 +24,11 @@ use serde::Deserialize;
 use crate::{ToolError, connection::Server};
 
 const MINUTES_DEFAULT: u32 = 60;
+/// How far back a clients answer reaches, which holds the stretch a decision about the phone's
+/// connections reads.
+const CLIENTS_WINDOW: Duration = Duration::from_hours(14 * 24);
+/// Bounds the events a clients answer shows per device; its tally counts them all.
+const CLIENT_EVENTS_SHOWN_PER_DEVICE: usize = 40;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -35,7 +46,8 @@ pub(crate) struct Parameters {
     top: Option<u32>,
 }
 
-/// start a recording; list, report on, or stop them; snapshot samples now.
+/// start, list, report on, or stop recordings; snapshot samples now; clients reads 14 days of
+/// browser reports.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum MonitorAction {
@@ -44,6 +56,7 @@ enum MonitorAction {
     Report,
     Stop,
     Snapshot,
+    Clients,
 }
 
 impl MonitorAction {
@@ -54,6 +67,7 @@ impl MonitorAction {
             Self::Report => "report",
             Self::Stop => "stop",
             Self::Snapshot => "snapshot",
+            Self::Clients => "clients",
         }
     }
 }
@@ -74,6 +88,7 @@ enum Request {
     Snapshot {
         top: Option<ReportTopCount>,
     },
+    Clients,
 }
 
 impl TryFrom<Parameters> for Request {
@@ -108,6 +123,7 @@ impl TryFrom<Parameters> for Request {
             MonitorAction::Snapshot => Self::Snapshot {
                 top: parse_top(parameters.top)?,
             },
+            MonitorAction::Clients => Self::Clients,
         })
     }
 }
@@ -222,7 +238,41 @@ pub(crate) async fn execute(server: &Server, parameters: Parameters) -> Result<S
             .map_err(monitor_error)?
             .into_inner()
             .text),
+        Request::Clients => {
+            let since = client_event_now().saturating_sub(CLIENTS_WINDOW);
+            let listing = client
+                .list_client_events_since(since, None)
+                .await
+                .map_err(ToolError::rpc)?;
+            Ok(render_clients(since, &listing))
+        }
     }
+}
+
+fn client_event_now() -> ClientEventTime {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        });
+    ClientEventTime::from_unix_millis(millis)
+}
+
+/// A `since:` header, then each device's tally and latest events.
+fn render_clients(since: ClientEventTime, listing: &ClientEventListing) -> String {
+    let mut text = format!("since: {since}\n");
+    if listing.unreadable > 0 {
+        let _ = writeln!(text, "unreadable: {}", listing.unreadable);
+    }
+    if listing.events.is_empty() {
+        text.push_str("no paired browser reported events since then\n");
+        return text;
+    }
+    text.push_str(&listing_text(
+        &listing.events,
+        Some(CLIENT_EVENTS_SHOWN_PER_DEVICE),
+    ));
+    text
 }
 
 async fn get(client: &MimuxClient, id: &ResourceMonitorId) -> Result<ResourceMonitor, ToolError> {
@@ -333,6 +383,86 @@ mod tests {
             ReportTopCount::MAX,
             ReportTopCount::DEFAULT.get()
         )));
+    }
+
+    #[test]
+    fn clients_read_the_window_the_action_doc_names_and_take_no_fields() {
+        let schema = serde_json::to_value(schemars::schema_for!(MonitorAction)).unwrap();
+        let action_doc = schema["description"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            action_doc.contains(&format!(
+                "clients reads {} days of browser reports",
+                CLIENTS_WINDOW.as_secs() / 86_400
+            )),
+            "{action_doc}"
+        );
+        assert!(
+            CLIENTS_WINDOW <= mimux_models::connections::client_event::CLIENT_EVENT_RETENTION,
+            "the server keeps the window"
+        );
+        assert_eq!(
+            Request::try_from(parameters(MonitorAction::Clients)).ok(),
+            Some(Request::Clients)
+        );
+        assert_eq!(
+            refusal(Parameters {
+                minutes: Some(90),
+                ..parameters(MonitorAction::Clients)
+            }),
+            "minutes applies only to start"
+        );
+    }
+
+    #[test]
+    fn clients_answer_with_each_devices_tally_and_latest_events() {
+        use mimux_models::connections::client_event::{
+            ClientEvent, ClientEventKey, ClientEventKind, PageVisibility, StoredClientEvent,
+            StoredClientEventId,
+        };
+
+        let since = ClientEventTime::from_unix_millis(1_794_150_000_000);
+        let events = (0..=i64::try_from(CLIENT_EVENTS_SHOWN_PER_DEVICE).unwrap())
+            .map(|index| StoredClientEvent {
+                id: StoredClientEventId::new(index),
+                device: None,
+                received_at: since,
+                event: ClientEvent {
+                    key: ClientEventKey::new(index.unsigned_abs()),
+                    occurred_at: ClientEventTime::from_unix_millis(
+                        since.unix_millis() + index * 1_000,
+                    ),
+                    page: PageVisibility::Hidden,
+                    gateway: None,
+                    kind: ClientEventKind::PageHidden,
+                },
+            })
+            .collect();
+        let text = render_clients(
+            since,
+            &ClientEventListing {
+                events,
+                unreadable: 1,
+            },
+        );
+
+        assert!(
+            text.starts_with(
+                "since: 2026-11-08T15:00:00.000Z\nunreadable: 1\ndevice: unpaired local client\n\
+                 tally: events=41 visible=0ms\nearlier: 1 events\n\
+                 2026-11-08T15:00:01.000Z page_hidden hidden\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 5 + CLIENT_EVENTS_SHOWN_PER_DEVICE);
+        assert_eq!(
+            render_clients(since, &ClientEventListing::default()),
+            "since: 2026-11-08T15:00:00.000Z\nno paired browser reported events since then\n"
+        );
     }
 
     fn parameters(action: MonitorAction) -> Parameters {

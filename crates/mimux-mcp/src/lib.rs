@@ -341,7 +341,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Record or snapshot resource usage of this box's multiplexer, sessions, mimux, and system."
+        description = "Record or snapshot this box's resource usage, or read browser connection reports."
     )]
     async fn monitor(
         &self,

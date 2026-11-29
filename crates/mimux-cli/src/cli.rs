@@ -27,7 +27,8 @@ pub enum Command {
     Ghostty(crate::ghostty::GhosttyArgs),
     /// Manage terminal sessions, actions, layouts, and controls.
     Terminal(crate::terminal::TerminalArgs),
-    /// Record and report this machine's tmux, session, mimux, and system resource usage.
+    /// Record and report this machine's tmux, session, mimux, and system resource usage, and read
+    /// what paired browsers reported about their connections.
     Monitor(crate::monitor::Arguments),
     /// Prepare Mimux, start it when needed, and open Connections.
     Connect(ConnectArgs),
