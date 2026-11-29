@@ -36,7 +36,9 @@
 //! project session runs nowhere starts it without asking: here it attaches; on `notebook`, whose
 //! Mimux has no checkout of `work`, the tab says so; and where `notebook`'s Mimux fails without
 //! saying why, the tab says the session wasn't created and tries again only on Retry; no dialog
-//! asks first. Each runs in English and in Brazilian Portuguese.
+//! asks first. A tab `notebook` refused while its Mimux was stopped tries again on its own once
+//! `notebook` answers without the tab's session, and says why the session it then starts there
+//! did not start. Each runs in English and in Brazilian Portuguese.
 //!
 //! `just e2e-host-unavailable` builds the debug application and runs it; it writes a screenshot of
 //! each state, and on failure the page's accessibility tree and the server log, under the
@@ -125,7 +127,8 @@ const SERVER_TIMER_DIVISOR: &str = "10";
 /// does not answer; while `notebook-stopped` does, as the host's Mimux does when its server is
 /// not running. Once `notebook-relay-fails-once` exists, the next relay fails as `ssh` does when
 /// the host refuses the connection, which the server tells from a host asleep or off whatever it
-/// last heard of the machine, and removes it.
+/// last heard of the machine, and removes it. While `notebook-lost-work` exists, it runs `notes`
+/// alone, as after `work` ended there.
 const NOTEBOOK_SSH: &str = r#"#!/bin/sh
 directory="$(dirname "$0")"
 if [ "$1" = -G ]; then printf 'hostname notebook-node\n'; exit 0; fi
@@ -137,6 +140,14 @@ fi
 if test -f "$directory/notebook-stopped"; then
   echo 'mimux: the server is not running' >&2
   exit 5
+fi
+if test -f "$directory/notebook-lost-work"; then
+  case "$remote" in
+    *"'terminal' 'list' '--json'"*) printf '["notes"]'; exit 0 ;;
+    *"'terminal' 'panes' '--json'"*)
+      printf '[{"session_name":"notes","panes":[{"pane_id":"%%2","active":true,"foreground_command":"zsh","title":null}]}]'
+      exit 0 ;;
+  esac
 fi
 case "$remote" in
   *"'terminal' 'list' '--json'"*) printf '["work","notes"]' ;;
@@ -489,6 +500,7 @@ impl Check<'_> {
         self.once_refused_from_a_stale_record(page).await?;
         self.after_one_failed_attempt(page).await?;
         self.while_reachable_or_not(page).await?;
+        self.once_back_without_the_tabs_session(page).await?;
         self.opening_missing_sessions(page).await?;
         self.once_nothing_answers(page).await
     }
@@ -941,6 +953,35 @@ impl Check<'_> {
         self.put_notebook(Notebook::MimuxStopped).await?;
         self.expect_mark(page, words.mimux_stopped, "mimux-status-mark")
             .await
+    }
+
+    /// Checks that `notebook`'s tab, which `notebook` refused while its Mimux was stopped, tries
+    /// again on its own once `notebook` answers without the tab's session, which ended there
+    /// meanwhile: it then starts the session, which `notebook` cannot start without a checkout
+    /// of `work`, and says so instead of the refusal.
+    async fn once_back_without_the_tabs_session(&self, page: &Page) -> Result<()> {
+        let words = self.words;
+        let failure = page.locator(".terminal-connection-error");
+        page.goto(&self.server.url(NOTEBOOK_TAB_PATH), None).await?;
+        expect(failure.clone())
+            .with_timeout(LISTING_WAIT_MAX)
+            .to_contain_text(words.mimux_stopped)
+            .await
+            .context("the tab says notebook's Mimux isn't answering")?;
+        let lost_work = self.executables.join("notebook-lost-work");
+        fs::write(&lost_work, "")?;
+        self.put_notebook(Notebook::Answering).await?;
+        expect(failure)
+            .with_timeout(LISTING_WAIT_MAX)
+            .to_have_text(words.no_checkout)
+            .await
+            .context(
+                "once notebook answers without work, the tab tries again on its own and says why \
+                 work could not start there",
+            )?;
+        self.screenshot(page, "returned-without-session").await?;
+        fs::remove_file(lost_work)?;
+        Ok(())
     }
 
     /// Opens a tab of a project session that runs nowhere, here and on `notebook`, and checks that

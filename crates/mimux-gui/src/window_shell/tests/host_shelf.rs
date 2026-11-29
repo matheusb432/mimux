@@ -1,5 +1,6 @@
 //! Tabs on a host that is asleep or off: leaving the tab row for the host's shelf, the tab keys
-//! that count only the tabs shown, where the window shows instead, and what the card offers.
+//! that count only the tabs shown, where the window shows instead, and what the card offers and
+//! asks of the server.
 
 use mimux_application::ghostty::{
     move_desktop_tabs::MoveDesktopTabs,
@@ -485,5 +486,24 @@ fn an_unavailable_tabs_card_offers_wake_or_says_why_this_computer_cannot_wake_it
         quake.shell.host_wake_offer(&host("tower")),
         None,
         "a window whose desktop wakes no host offers no Wake"
+    );
+}
+
+#[test]
+fn retrying_a_tab_on_another_host_has_the_server_try_the_hosts_and_one_here_does_not() {
+    let mut window = window_showing(&four_tabs());
+    while window.events.try_recv().is_ok() {}
+    let alpha = window.session("alpha");
+    window.shell.retry(alpha);
+    assert_eq!(
+        window.events.try_recv().ok(),
+        None,
+        "a tab on this machine needs no host tried"
+    );
+    let cove = window.session("cove");
+    window.shell.retry(cove);
+    assert_eq!(
+        window.events.try_recv().ok(),
+        Some(ShellEvent::TryRemoteHosts)
     );
 }

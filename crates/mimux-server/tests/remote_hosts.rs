@@ -57,10 +57,10 @@ if test -f "$status"; then cat "$status"; else echo 'failed to connect to local 
 /// pane in pane scans, which it counts in `sessions.scans`, records sessions created or deleted
 /// through it there, stores uploads it receives in `uploaded` beside it, and answers a terminal
 /// relay with the frames in `relay-frames`, keeping the relay's input in `relay-input-<pid>`. While
-/// `sessions.offline` exists, listings, relays, creations, deletions, uploads, and forwarded
-/// requests fail as `ssh` does with its text when the host does not answer; each relay attempt is
-/// counted in `sessions.relay-attempts`, and each other attempt but a listing is named in
-/// `sessions.command-attempts`. A relay that starts while `sessions.vanishes` exists fails once
+/// `sessions.offline` exists, listings, relays, creations, scratch starts, deletions, uploads, and
+/// forwarded requests fail as `ssh` does with its text when the host does not answer; each relay
+/// attempt is counted in `sessions.relay-attempts`, and each other attempt but a listing is named
+/// in `sessions.command-attempts`. A relay that starts while `sessions.vanishes` exists fails once
 /// `sessions.vanished` appears, with its text, as `ssh` does when the host stops answering. A
 /// forwarded request is kept in `forwarded-<method>` beside it and answered with
 /// `reply-<method>`. Its activity stream fails as a stopped server's does. Its configuration names
@@ -101,6 +101,7 @@ case "$remote" in
   *"'mimux' 'project' 'sessions'"*)
     unreached create; eval "set -- $remote"; printf '%s\n' "$5" >> "$state" ;;
   *"'mimux' 'terminal' 'scratch'"*)
+    unreached scratch
     eval "set -- $remote"
     [ "$5" = --dir ] && printf '%s\n' "$6" >> "$state.scratch-directories"
     name="$4"
@@ -137,14 +138,20 @@ struct RemoteFixture {
     profile_id: i64,
 }
 
+/// Starts the server, reaching logind on `system_bus` when given.
 fn spawn_server(
     port: u16,
     cwd: &Path,
     executables: &Path,
     timers: support::RemoteHostTimerDivisor,
+    system_bus: Option<&str>,
 ) -> Child {
     support::migrate_data_home(&cwd.join("xdg-data"));
-    support::server_command(cwd, &[executables])
+    let mut command = support::server_command(cwd, &[executables]);
+    if let Some(system_bus) = system_bus {
+        command.env("DBUS_SYSTEM_BUS_ADDRESS", system_bus);
+    }
+    command
         .args([
             "--port",
             &port.to_string(),
@@ -187,6 +194,18 @@ async fn remote_fixture_with_tailnet(
     timers: support::RemoteHostTimerDivisor,
     tailnet_status: Option<&str>,
 ) -> RemoteFixture {
+    remote_fixture_on_system_bus(running, offline, timers, tailnet_status, None).await
+}
+
+/// The fixture [`remote_fixture_with_tailnet`] builds, whose server reaches logind on
+/// `system_bus` when given.
+async fn remote_fixture_on_system_bus(
+    running: &[&str],
+    offline: Option<&str>,
+    timers: support::RemoteHostTimerDivisor,
+    tailnet_status: Option<&str>,
+    system_bus: Option<&str>,
+) -> RemoteFixture {
     let cwd = tempfile::tempdir().unwrap();
     let executables = cwd.path().join("bin");
     std::fs::create_dir(&executables).unwrap();
@@ -222,8 +241,9 @@ async fn remote_fixture_with_tailnet(
     let project_directory = cwd.path().join("alpha");
     std::fs::create_dir(&project_directory).unwrap();
 
-    let server =
-        support::spawn_on_free_port(|port| spawn_server(port, cwd.path(), &executables, timers));
+    let server = support::spawn_on_free_port(|port| {
+        spawn_server(port, cwd.path(), &executables, timers, system_bus)
+    });
     let channel = support::connect(server.port()).await;
     ProjectServiceClient::new(channel.clone())
         .create_project(support::create_project_request(&support::new_project(

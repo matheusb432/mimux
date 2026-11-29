@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use mimux_models::{
-    ProjectId, ProjectPath, RemoteHost, RemoteHostListing, RemoteHostSessions, ScratchSessionBase,
-    SessionName, TerminalShellLifecycle, find_project_session_owner,
+    ProjectId, ProjectPath, RemoteHost, RemoteHostListing, RemoteHostSessions,
+    RemoteHostUnavailable, ScratchSessionBase, SessionName, TerminalShellLifecycle,
+    find_project_session_owner,
 };
 use thiserror::Error;
 
@@ -14,7 +15,9 @@ use crate::{
     projects::project_store::ProjectReadStore as _,
     terminal::{
         NewSessionDirectoryError, SESSION_CREATION_ATTEMPTS_MAX, SessionCreationError,
-        create_first_free_session, live_session_names, scratch_session_directory,
+        create_first_free_session, live_session_names,
+        remote_host_admission::{self, RemoteHostAdmissionError},
+        scratch_session_directory,
     },
 };
 
@@ -47,6 +50,8 @@ pub struct StartedScratchTerminalSession {
 pub enum StartScratchTerminalSessionError {
     #[error("{0} is not a configured remote host")]
     UnknownHost(RemoteHost),
+    #[error("{} is not answering", .0.host())]
+    HostUnavailable(Box<RemoteHostUnavailable>),
     #[error("named session creation requires a multiplexer lifecycle")]
     UnsupportedLifecycle,
     #[error("the directory {0} does not exist")]
@@ -78,7 +83,8 @@ pub enum StartScratchTerminalSessionError {
 
 /// Starts a session outside every project, on this machine or through a configured host's own
 /// Mimux, in the directory the command names there or else the home directory there, under the
-/// first name of `base` that no running session or active project holds. Saved tabs are
+/// first name of `base` that no running session or active project holds. A host the latest of
+/// `remote_hosts` holds as not answering is refused without contacting it. Saved tabs are
 /// unaffected.
 #[cqrsy::command]
 pub async fn execute(
@@ -87,14 +93,14 @@ pub async fn execute(
     lifecycle: &TerminalShellLifecycle,
     terminal: Arc<dyn TerminalClient>,
     file_system: &impl FileSystemProbe,
-    configured_hosts: &[RemoteHost],
+    remote_hosts: &[RemoteHostSessions],
     remote: &impl RemoteHostClient,
 ) -> Result<StartedScratchTerminalSession, StartScratchTerminalSessionError> {
     let StartScratchTerminalSession { base, machine } = command;
     let directory = match machine {
         ScratchSessionMachine::Local { directory } => directory,
         ScratchSessionMachine::Remote { host, directory } => {
-            return start_remote(base, host, directory, configured_hosts, remote).await;
+            return start_remote(base, host, directory, remote_hosts, remote).await;
         }
     };
     if matches!(lifecycle, TerminalShellLifecycle::Shell) {
@@ -136,12 +142,10 @@ async fn start_remote(
     base: ScratchSessionBase,
     host: RemoteHost,
     directory: Option<ProjectPath>,
-    configured_hosts: &[RemoteHost],
+    remote_hosts: &[RemoteHostSessions],
     remote: &impl RemoteHostClient,
 ) -> Result<StartedScratchTerminalSession, StartScratchTerminalSessionError> {
-    if !configured_hosts.contains(&host) {
-        return Err(StartScratchTerminalSessionError::UnknownHost(host));
-    }
+    remote_host_admission::admit(&host, remote_hosts)?;
     let session_name = remote
         .start_scratch_session(&host, &base, directory.as_ref())
         .await
@@ -162,6 +166,17 @@ async fn start_remote(
         session_name,
         observation,
     })
+}
+
+impl From<RemoteHostAdmissionError> for StartScratchTerminalSessionError {
+    fn from(error: RemoteHostAdmissionError) -> Self {
+        match error {
+            RemoteHostAdmissionError::UnknownHost(host) => Self::UnknownHost(host),
+            RemoteHostAdmissionError::HostUnavailable(unavailable) => {
+                Self::HostUnavailable(unavailable)
+            }
+        }
+    }
 }
 
 impl From<SessionCreationError> for StartScratchTerminalSessionError {
@@ -276,6 +291,20 @@ mod tests {
         RemoteHost::try_new("notebook".to_owned()).unwrap()
     }
 
+    /// `notebook` as the latest listing holds it.
+    fn listed(listing: RemoteHostListing) -> [RemoteHostSessions; 1] {
+        [RemoteHostSessions {
+            connection: mimux_models::RemoteHostConnection::default(),
+            host: notebook(),
+            listing,
+            wake: mimux_models::RemoteHostWake::default(),
+        }]
+    }
+
+    fn answering() -> [RemoteHostSessions; 1] {
+        listed(RemoteHostListing::Running(Vec::new()))
+    }
+
     fn work_directory() -> ProjectPath {
         ProjectPath::try_new("/srv/work".into()).unwrap()
     }
@@ -287,7 +316,7 @@ mod tests {
             base(),
             notebook(),
             Some(work_directory()),
-            &[notebook()],
+            &answering(),
             &host,
         )
         .await
@@ -298,7 +327,7 @@ mod tests {
             base(),
             notebook(),
             None,
-            &[notebook()],
+            &answering(),
             &Host::new(|| Ok(session("quake-3"))),
         )
         .await
@@ -318,7 +347,7 @@ mod tests {
             base(),
             notebook(),
             Some(work_directory()),
-            &[notebook()],
+            &answering(),
             &host,
         )
         .await
@@ -331,7 +360,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unconfigured_host_is_refused_without_contacting_it() {
+    async fn an_unconfigured_host_or_one_held_as_not_answering_is_refused_without_contacting_it() {
         let host = Host::new(|| Ok(session("quake")));
         let error = start_remote(base(), notebook(), Some(work_directory()), &[], &host)
             .await
@@ -340,6 +369,22 @@ mod tests {
             error,
             StartScratchTerminalSessionError::UnknownHost(_)
         ));
+        let asleep = listed(RemoteHostListing::Unreachable {
+            cause: mimux_models::RemoteHostUnavailableCause::AsleepOrOff,
+            reason: "Tailscale holds notebook as offline".to_owned(),
+            last_known_sessions: Vec::new(),
+        });
+        let error = start_remote(base(), notebook(), None, &asleep, &host)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                StartScratchTerminalSessionError::HostUnavailable(unavailable)
+                    if unavailable.host() == &notebook()
+            ),
+            "{error:?}"
+        );
         assert!(host.directories.lock().unwrap().is_empty());
     }
 }

@@ -5,9 +5,10 @@
 //! that every path to it goes silent, then answers again once it resumes, that a server watching
 //! it refuses its tabs and sessions at once while it sleeps, and that the watching server tells a
 //! sleeping box, from its local network probe and from Tailscale, apart from one whose Mimux
-//! stopped, without listing it over `ssh` while Tailscale holds the box as gone, and that a box
-//! Tailscale keeps listing online reads as asleep, dated from this box's last handshake with it,
-//! once it answers no ping, and is listed again once it answers one. A box that wakes
+//! stopped, without listing it over `ssh` while Tailscale holds the box as gone, even after the
+//! watching server restarted while the box slept, and that a box Tailscale keeps listing online
+//! reads as asleep, dated from this box's last handshake with it, once it answers no ping, and is
+//! listed again once it answers one. A box that wakes
 //! after the watching server backed off to its longest wait is listed again, and its tabs
 //! admitted, within its shortest wait of answering, and the watching server logs its going and its
 //! return once each. A box whose logind says it goes to sleep tells the watching server through
@@ -498,6 +499,71 @@ async fn a_box_tailscale_keeps_listing_online_reads_as_asleep_since_its_last_han
     assert!(
         resumed.elapsed() < skip_max,
         "a box that answered its ping was listed {:?} after it woke",
+        resumed.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watcher_restarted_while_a_box_sleeps_probes_it_at_home_and_lists_it_once_it_wakes() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_watcher_restarted_while_a_box_sleeps_probes_it_at_home_and_lists_it_once_it_wakes",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    write_executable(&notebook.login_directory().join("mimux"), BOX_MIMUX);
+    let watcher_root = tempfile::tempdir().unwrap();
+    let executables = watcher_root.path().join("bin");
+    let tailnet = TailnetReport {
+        status: executables.join("tailscale-status.json"),
+        lan_address: notebook.address(),
+    };
+    tailnet.report(true, "0001-01-01T00:00:00Z");
+    let mut watcher = start_watcher(&lab, watcher_root.path(), SKIPPING_WATCHER_TIMERS);
+    let watcher_channel = support::connect(watcher.port()).await;
+    wait_for_listing(&watcher_channel, |listing| {
+        matches!(listing, Listing::Running(running) if running.session_names == ["alpha"])
+    })
+    .await;
+    let kept = watcher_root
+        .path()
+        .join("xdg-state/mimux/remote-host-home-addresses.json");
+    let saved = timeout(LISTING_WAIT_MAX, async {
+        while !std::fs::read_to_string(&kept)
+            .is_ok_and(|saved| saved.contains(&notebook.address().to_string()))
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(
+        saved.is_ok(),
+        "the watcher kept no home address of notebook"
+    );
+    watcher.stop();
+
+    // The box sleeps while the watching server is down, and Tailscale holds it as gone when the
+    // server starts again, so only the address it kept says where the box is at home.
+    notebook.pause();
+    tailnet.report(false, &jiff::Timestamp::now().to_string());
+    let watcher = start_watcher(&lab, watcher_root.path(), SKIPPING_WATCHER_TIMERS);
+    let watcher_channel = support::connect(watcher.port()).await;
+    wait_for_cause(
+        &watcher_channel,
+        pb::RemoteHostUnavailableCause::AsleepOrOff,
+    )
+    .await;
+
+    notebook.resume();
+    let resumed = Instant::now();
+    wait_for_listing(&watcher_channel, |listing| {
+        matches!(listing, Listing::Running(running) if running.session_names == ["alpha"])
+    })
+    .await;
+    assert!(
+        resumed.elapsed() < Duration::from_secs(12),
+        "a box that answered at home was listed {:?} after it woke, as if the watcher had \
+         forgotten where it is",
         resumed.elapsed()
     );
 }
@@ -1445,7 +1511,10 @@ fn start_watcher_with_ssh_options(
 ) -> support::ServerProcess {
     let executables = root.join("bin");
     std::fs::create_dir_all(&executables).unwrap();
-    std::os::unix::fs::symlink("/usr/bin/true", executables.join("tmux")).unwrap();
+    // A watcher started again in the same root finds the link made the first time.
+    if !executables.join("tmux").exists() {
+        std::os::unix::fs::symlink("/usr/bin/true", executables.join("tmux")).unwrap();
+    }
     write_executable(&executables.join("tailscale"), WATCHER_TAILSCALE);
     write_executable(
         &executables.join("ssh"),

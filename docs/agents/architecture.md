@@ -89,6 +89,7 @@ Native lifecycle adapters register current-user services; CLI process/listener h
 
 [Remote hosts](../../crates/mimux-server/src/remote_hosts.rs) owns discovery, retries, and last-known listings; clients consume snapshots and request refreshes.
 [Its wake module](../../crates/mimux-server/src/remote_hosts/wake.rs) keeps on those listings whether this box can wake each host, and sends the wake; the hidden `--local-networks-file` argument has it read this box's networks from [a listed file](../../crates/mimux-infra/src/local_networks.rs) instead of the kernel, as browser checks do to stand in for a home network.
+[The home address file](../../crates/mimux-infra/src/remote_host_home_addresses.rs) keeps, in the server's state directory, the local address Tailscale last gave for each host, which [the Tailscale poller](../../crates/mimux-server/src/remote_hosts/tailnet.rs) probes after a restart.
 [Host admission](../../crates/mimux-application/src/terminal/remote_host_admission.rs) decides, from those listings, whether work may start on a host, and [the server's answers](../../crates/mimux-server/src/grpc/unavailable_hosts.rs) for work refused there or that `ssh` did not carry record the failure and request an attempt.
 [App items](../../crates/mimux-server/src/app_items.rs) owns feed retries, icons, and project matching under [the apps contract](apps.md#items-feeds).
 [Resource monitors](../../crates/mimux-server/src/resource_monitors.rs) own the recording tasks under [the resource monitor contract](backend.md#resource-monitors).

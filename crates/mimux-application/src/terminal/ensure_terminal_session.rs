@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use mimux_models::{
     HostSession, ProjectId, ProjectPath, RemoteHost, RemoteHostListing, RemoteHostSessions,
-    SessionName, TerminalShellLifecycle, find_project_session_owner,
+    RemoteHostUnavailable, SessionName, TerminalShellLifecycle, find_project_session_owner,
 };
 use thiserror::Error;
 
@@ -12,7 +12,10 @@ use crate::{
         TerminalClientError, app_db::AppDb,
     },
     projects::project_store::ProjectReadStore as _,
-    terminal::{DirectoryPresenceError, present_directory},
+    terminal::{
+        DirectoryPresenceError, present_directory,
+        remote_host_admission::{self, RemoteHostAdmissionError},
+    },
 };
 
 #[derive(Debug, Error)]
@@ -21,6 +24,8 @@ pub enum EnsureTerminalSessionError {
     SessionNotManaged(SessionName),
     #[error("{0} is not a configured remote host")]
     UnknownHost(RemoteHost),
+    #[error("{} is not answering", .0.host())]
+    HostUnavailable(Box<RemoteHostUnavailable>),
     #[error("named session creation requires a multiplexer lifecycle")]
     UnsupportedLifecycle,
     /// The machine that would start the session has no checkout of its project at the catalog's
@@ -55,7 +60,8 @@ pub enum EnsureTerminalSessionError {
 ///
 /// Ownership and the working directory come from the server's project catalog, and the directory
 /// must exist on the machine that starts the session. Existing sessions and concurrent creation
-/// satisfy the request, so a lost reply can be retried. A remote result carries the confirmed
+/// satisfy the request, so a lost reply can be retried. A host the latest of `remote_hosts` holds
+/// as not answering is refused without contacting it, and a remote result carries the confirmed
 /// listing for the server to publish immediately.
 #[cqrsy::command]
 pub async fn execute(
@@ -64,13 +70,11 @@ pub async fn execute(
     lifecycle: &TerminalShellLifecycle,
     terminal: Arc<dyn TerminalClient>,
     file_system: &impl FileSystemProbe,
-    configured_hosts: &[RemoteHost],
+    remote_hosts: &[RemoteHostSessions],
     remote: &impl RemoteHostClient,
 ) -> Result<Option<RemoteHostSessions>, EnsureTerminalSessionError> {
     if let Some(host) = session.host() {
-        if !configured_hosts.contains(host) {
-            return Err(EnsureTerminalSessionError::UnknownHost(host.clone()));
-        }
+        remote_host_admission::admit(host, remote_hosts)?;
     } else if matches!(lifecycle, TerminalShellLifecycle::Shell) {
         return Err(EnsureTerminalSessionError::UnsupportedLifecycle);
     }
@@ -146,5 +150,16 @@ pub async fn execute(
     {
         Ok(()) | Err(TerminalClientError::AlreadyExists { .. }) => Ok(None),
         Err(error) => Err(EnsureTerminalSessionError::Terminal(error)),
+    }
+}
+
+impl From<RemoteHostAdmissionError> for EnsureTerminalSessionError {
+    fn from(error: RemoteHostAdmissionError) -> Self {
+        match error {
+            RemoteHostAdmissionError::UnknownHost(host) => Self::UnknownHost(host),
+            RemoteHostAdmissionError::HostUnavailable(unavailable) => {
+                Self::HostUnavailable(unavailable)
+            }
+        }
     }
 }

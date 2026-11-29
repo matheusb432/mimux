@@ -61,6 +61,10 @@ const LISTING_DELAY_MAX: Duration = Duration::from_mins(2);
 const REQUESTED_LISTING_SPACING_MIN: Duration = Duration::from_secs(3);
 /// Spaces the rescans that observed title changes request, since a program may animate its title.
 const TITLE_SCAN_SPACING_MIN: Duration = Duration::from_secs(1);
+/// How long after this box resumes from sleep a host that does not answer is tried again within
+/// the requested spacing instead of its backoff, since this box's own network, and Tailscale's,
+/// may still be coming up.
+const RESUMED_RETRY_WINDOW: Duration = Duration::from_secs(30);
 
 /// Divides the waits between attempts at configured hosts: their periodic listings, the backoff
 /// of their retries, and the spacing of requested attempts. Servers keep them whole unless a test
@@ -138,6 +142,10 @@ pub(crate) struct RemoteHosts {
     wake_targets: Arc<RemoteHostWakeTargets>,
     wake_relay: Option<WakeRelayAddress>,
     local_networks: mimux_infra::local_networks::LocalNetworkSource,
+    /// When this box last resumed from sleep, since this server started.
+    resumed_at: watch::Sender<Option<Instant>>,
+    /// Where the hosts' home addresses are kept between runs.
+    home_address_file: Option<mimux_infra::remote_host_home_addresses::RemoteHostHomeAddressFile>,
     pub(crate) client: SshRemoteHosts,
 }
 
@@ -185,6 +193,8 @@ impl RemoteHosts {
             wake_targets: Arc::default(),
             wake_relay: None,
             local_networks: mimux_infra::local_networks::LocalNetworkSource::System,
+            resumed_at: watch::Sender::new(None),
+            home_address_file: None,
             client,
         }
     }
@@ -277,7 +287,7 @@ impl RemoteHosts {
     ) -> Option<RemoteHostUnavailable> {
         let scans = self.scans.get(host)?;
         let tailnet = *scans.tailnet.borrow();
-        let probes = self.probe_silence(scans, failure, tailnet).await;
+        let probes = self.probe_silence(host, scans, failure, tailnet).await;
         self.store_unreachable(
             host,
             error.root_cause().to_string(),
@@ -377,8 +387,11 @@ impl RemoteHosts {
     }
 
     /// Takes this box's own resume as a sign of life of every host, since what it held about each
-    /// may be stale, and forgets each host's latest probes, which would read as recent.
+    /// may be stale, forgets each host's latest probes, which would read as recent, and has a host
+    /// that does not answer soon after tried again within seconds, as this box's own network may
+    /// not have been up yet.
     pub(crate) fn observe_resumed(&self) {
+        self.resumed_at.send_replace(Some(Instant::now()));
         for host in self.configured.iter() {
             if let Some(scans) = self.scans.get(host) {
                 scans.tailnet_pings.forget();
@@ -522,11 +535,12 @@ impl RemoteHosts {
     }
 
     /// Scans `host` often while something wants it, at a low rate otherwise, and soon after each
-    /// request or sign of life, which also starts the backoff again; a sign that comes while its
-    /// spacing is closed brings its scan once the spacing opens. While Tailscale holds its machine
-    /// as gone and it did not answer its last contact, it is not scanned unless an attempt was
-    /// asked for or a sign of life came, the machine answers on the local network, or the skip has
-    /// lasted as long as the longest wait between attempts at a failing host.
+    /// request or sign of life, which also starts the backoff again, or after a failure soon after
+    /// this box resumed; a sign that comes while its spacing is closed brings its scan once the
+    /// spacing opens. While Tailscale holds its machine as gone and it did not answer its last
+    /// contact, it is not scanned unless an attempt was asked for or a sign of life came, the
+    /// machine answers on the local network, or the skip has lasted as long as the longest wait
+    /// between attempts at a failing host.
     async fn watch_host(&self, host: RemoteHost) {
         let Some(scans) = self.scans.get(&host) else {
             return;
@@ -596,7 +610,8 @@ impl RemoteHosts {
                     backoff,
                     followed,
                     timers.divide(UNFOLLOWED_LISTING_INTERVAL),
-                );
+                )
+                .min(self.resumed_wait_max(running, started));
                 break tokio::select! {
                     () = tokio::time::sleep(wait.saturating_sub(started.elapsed())) => None,
                     Ok(()) = requests.changed() => {
@@ -629,6 +644,16 @@ impl RemoteHosts {
         }
     }
 
+    /// The longest wait after an attempt at a host, started at `attempted`, that `running` says it
+    /// answered or not, as [`ResumedRetries`] bounds it after this box resumed.
+    fn resumed_wait_max(&self, running: bool, attempted: Instant) -> Duration {
+        ResumedRetries {
+            window: self.timer_divisor.divide(RESUMED_RETRY_WINDOW),
+            spacing: self.timer_divisor.divide(REQUESTED_LISTING_SPACING_MIN),
+        }
+        .wait_max(running, *self.resumed_at.borrow(), attempted)
+    }
+
     /// Lists `host`'s panes, sharing them with its followers, and its sessions from them, or
     /// classifies why it did not answer from what Tailscale said once it failed; true when it
     /// answered.
@@ -654,7 +679,7 @@ impl RemoteHosts {
         let failure = failed.kind();
         // A scan that waited out a connect timeout began before the latest Tailscale poll.
         let tailnet = *scans.tailnet.borrow();
-        let probes = self.probe_silence(scans, failure, tailnet).await;
+        let probes = self.probe_silence(host, scans, failure, tailnet).await;
         let _host_operation = self.lock_host_operation(host).await;
         self.store_unreachable(host, failed.to_string(), Some(failure), tailnet, probes);
         false
@@ -667,7 +692,7 @@ impl RemoteHosts {
     async fn skip_scan(&self, host: &RemoteHost, scans: &HostScans, gone: HostGone) -> bool {
         let tailnet = gone.tailnet;
         let held_by_ping = !gone.announced && tailnet.tailnet.peer_online();
-        let (lan, tailnet_ping) = tokio::join!(self.probe_lan(scans, tailnet), async {
+        let (lan, tailnet_ping) = tokio::join!(self.probe_lan(host, scans, tailnet), async {
             if held_by_ping {
                 self.ping_tailnet(scans, tailnet).await
             } else {
@@ -699,6 +724,7 @@ impl RemoteHosts {
     /// online and the failure was silent, side by side.
     async fn probe_silence(
         &self,
+        host: &RemoteHost,
         scans: &HostScans,
         failure: RemoteHostFailureKind,
         tailnet: HostTailnet,
@@ -706,7 +732,7 @@ impl RemoteHosts {
         let (lan, tailnet_ping) = tokio::join!(
             async {
                 if probes_lan(Some(failure), tailnet) {
-                    self.probe_lan(scans, tailnet).await
+                    self.probe_lan(host, scans, tailnet).await
                 } else {
                     None
                 }
@@ -737,13 +763,14 @@ impl RemoteHosts {
     }
 
     /// Probes the host's machine at the local address Tailscale gave, within the probes' spacing;
-    /// `None` without one.
+    /// `None` without one to probe.
     async fn probe_lan(
         &self,
+        host: &RemoteHost,
         scans: &HostScans,
         tailnet: HostTailnet,
     ) -> Option<RemoteHostLanProbe> {
-        let address = tailnet.lan_address?;
+        let address = lan_probe_address(tailnet, self.wake_of(host))?;
         Some(
             scans
                 .lan_probes
@@ -938,6 +965,16 @@ impl ListingTransition {
     }
 }
 
+/// The local address to probe a host's machine at, as Tailscale gave it, unless `wake` shows this
+/// box is on another network than the host's home network, where that address may be another
+/// machine's; without a home network to tell, the address is probed.
+fn lan_probe_address(tailnet: HostTailnet, wake: RemoteHostWake) -> Option<std::net::Ipv4Addr> {
+    if wake.is_away_from_home_network() {
+        return None;
+    }
+    tailnet.lan_address()
+}
+
 /// Whether a failure leaves the question a local network probe answers: whether the machine is up.
 fn probes_lan(failure: Option<RemoteHostFailureKind>, tailnet: HostTailnet) -> bool {
     tailnet.tailnet.peer_offline() || failure.is_some_and(RemoteHostFailureKind::silent)
@@ -1045,6 +1082,33 @@ fn listing_wait(backoff: Duration, followed: bool, unfollowed_interval: Duration
         backoff
     } else {
         backoff.max(unfollowed_interval)
+    }
+}
+
+/// How soon a host that did not answer is tried again after this box resumed from sleep.
+#[derive(Clone, Copy, Debug)]
+struct ResumedRetries {
+    /// How long after the resume an attempt that failed is retried soon.
+    window: Duration,
+    /// The longest wait after such a failure.
+    spacing: Duration,
+}
+
+impl ResumedRetries {
+    /// The longest wait after an attempt that started at `attempted`: the spacing for one that
+    /// found the host not answering within the window after this box resumed at `resumed_at`, and
+    /// no bound otherwise. An attempt already under way as this box resumed counts, since it failed
+    /// once the box was back. One resume so brings at most the window over the spacing of such
+    /// attempts at a host.
+    fn wait_max(self, running: bool, resumed_at: Option<Instant>, attempted: Instant) -> Duration {
+        let soon_after_resume = resumed_at.is_some_and(|resumed_at| {
+            attempted.saturating_duration_since(resumed_at) < self.window
+        });
+        if !running && soon_after_resume {
+            self.spacing
+        } else {
+            Duration::MAX
+        }
     }
 }
 
@@ -1230,12 +1294,81 @@ mod tests {
     }
 
     #[test]
+    fn a_home_address_is_probed_unless_this_box_is_on_another_network_than_the_hosts_home() {
+        use mimux_models::RemoteHostWakeRefusal::{NetworkUnknown, OtherNetwork, Unconfigured};
+        let home = std::net::Ipv4Addr::new(192, 168, 1, 20);
+        let offline = HostTailnet {
+            tailnet: mimux_models::RemoteHostTailnet::Peer(
+                mimux_models::RemoteHostTailnetPeer::Offline { last_seen: None },
+            ),
+            home_address: Some(home),
+            ping_address: None,
+        };
+        for wake in [
+            RemoteHostWake::Ready,
+            RemoteHostWake::Refused(Unconfigured),
+            RemoteHostWake::Refused(NetworkUnknown),
+        ] {
+            assert_eq!(lan_probe_address(offline, wake), Some(home), "{wake:?}");
+        }
+        assert_eq!(
+            lan_probe_address(offline, RemoteHostWake::Refused(OtherNetwork)),
+            None,
+            "another network's machine may answer at the host's home address"
+        );
+        assert_eq!(
+            lan_probe_address(
+                HostTailnet {
+                    tailnet: mimux_models::RemoteHostTailnet::Unknown,
+                    ..offline
+                },
+                RemoteHostWake::Ready
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_host_that_fails_soon_after_this_box_resumes_is_tried_again_within_the_spacing() {
+        let retries = ResumedRetries {
+            window: RESUMED_RETRY_WINDOW,
+            spacing: REQUESTED_LISTING_SPACING_MIN,
+        };
+        let resumed = Instant::now();
+        let seconds = Duration::from_secs;
+        assert_eq!(
+            retries.wait_max(false, Some(resumed), resumed + seconds(5)),
+            REQUESTED_LISTING_SPACING_MIN
+        );
+        assert_eq!(
+            retries.wait_max(
+                false,
+                Some(resumed),
+                resumed.checked_sub(seconds(1)).unwrap()
+            ),
+            REQUESTED_LISTING_SPACING_MIN,
+            "an attempt under way as the box resumed failed once it was back"
+        );
+        assert_eq!(
+            retries.wait_max(false, Some(resumed), resumed + RESUMED_RETRY_WINDOW),
+            Duration::MAX,
+            "past the window the backoff holds again"
+        );
+        assert_eq!(
+            retries.wait_max(true, Some(resumed), resumed),
+            Duration::MAX,
+            "a host that answered keeps its interval"
+        );
+        assert_eq!(retries.wait_max(false, None, resumed), Duration::MAX);
+    }
+
+    #[test]
     fn ssh_is_skipped_only_while_tailscale_holds_the_machine_gone_up_to_the_backoff_ceiling() {
         let offline = HostTailnet {
             tailnet: mimux_models::RemoteHostTailnet::Peer(
                 mimux_models::RemoteHostTailnetPeer::Offline { last_seen: None },
             ),
-            lan_address: None,
+            home_address: None,
             ping_address: None,
         };
         let online = HostTailnet {
@@ -1244,7 +1377,7 @@ mod tests {
                     last_handshake: None,
                 },
             ),
-            lan_address: None,
+            home_address: None,
             ping_address: Some(std::net::IpAddr::from([100, 64, 0, 9])),
         };
         let minute = Duration::from_mins(1);
@@ -1332,7 +1465,7 @@ mod tests {
                     last_handshake: None,
                 },
             ),
-            lan_address: None,
+            home_address: None,
             ping_address: Some(std::net::IpAddr::from([100, 64, 0, 9])),
         };
         let pinged = |tailnet_ping| HostGone {
@@ -1391,7 +1524,7 @@ mod tests {
         };
         let tailnet = |state| HostTailnet {
             tailnet: mimux_models::RemoteHostTailnet::Peer(state),
-            lan_address: None,
+            home_address: None,
             ping_address: None,
         };
         let online = tailnet(mimux_models::RemoteHostTailnetPeer::Online {

@@ -1,7 +1,8 @@
 //! Deleting a session on a configured host, requests forwarded to it, uploads to it, and session
-//! creation there: each is refused at once while the server holds the host as not answering,
-//! naming the host and why, and has the server try the host; one whose `ssh` does not reach a host
-//! the server held as answering names the host the same way and marks it as not answering.
+//! creation there, of a project's session, one outside every project, or one ensured: each is
+//! refused at once while the server holds the host as not answering, naming the host and why, and
+//! has the server try the host; one whose `ssh` does not reach a host the server held as answering
+//! names the host the same way and marks it as not answering.
 
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,8 @@ const REQUESTED_ATTEMPT_WAIT_MAX: Duration = Duration::from_secs(10);
 enum Work {
     Deletion,
     Creation,
+    ScratchStart,
+    Ensure,
     ForwardedRead,
     Upload,
 }
@@ -48,6 +51,21 @@ impl Work {
                 .create_project_terminal_sessions(pb::CreateProjectTerminalSessionsRequest {
                     project_id: "ALP".to_owned(),
                     session_names: vec!["alpha-1".to_owned()],
+                    host,
+                })
+                .await
+                .map(drop),
+            Self::ScratchStart => TerminalSessionServiceClient::new(channel)
+                .start_scratch_terminal_session(pb::StartScratchTerminalSessionRequest {
+                    name_base: "quake".to_owned(),
+                    directory: None,
+                    host,
+                })
+                .await
+                .map(drop),
+            Self::Ensure => TerminalSessionServiceClient::new(channel)
+                .ensure_terminal_session(pb::EnsureTerminalSessionRequest {
+                    session_name: "alpha".to_owned(),
                     host,
                 })
                 .await
@@ -77,7 +95,8 @@ impl Work {
     const fn command(self) -> &'static str {
         match self {
             Self::Deletion => "delete",
-            Self::Creation => "create",
+            Self::Creation | Self::Ensure => "create",
+            Self::ScratchStart => "scratch",
             Self::ForwardedRead => "forward",
             Self::Upload => "upload",
         }
@@ -140,7 +159,13 @@ async fn work_on_a_host_held_as_asleep_is_refused_at_once_naming_it_and_has_the_
     .await;
     wait_for_cause(&fixture, pb::RemoteHostUnavailableCause::AsleepOrOff).await;
 
-    for work in [Work::Deletion, Work::ForwardedRead, Work::Upload] {
+    for work in [
+        Work::Deletion,
+        Work::ScratchStart,
+        Work::Ensure,
+        Work::ForwardedRead,
+        Work::Upload,
+    ] {
         let scans = scan_count(&fixture);
         let started = Instant::now();
         let refused = work.ask(&fixture).await.unwrap_err();

@@ -177,6 +177,13 @@ impl RemoteHostWakeTarget {
 }
 
 impl RemoteHostWake {
+    /// Whether this box's networks show it is on another network than the host's home network,
+    /// whose addresses there may be other machines' here.
+    #[must_use]
+    pub const fn is_away_from_home_network(self) -> bool {
+        matches!(self, Self::Refused(RemoteHostWakeRefusal::OtherNetwork))
+    }
+
     /// Whether a host with `target`, or with none, can be woken from `networks`.
     #[must_use]
     pub fn from_networks(target: Option<&RemoteHostWakeTarget>, networks: &[LocalNetwork]) -> Self {

@@ -245,6 +245,24 @@ async fn compose_agent_transcripts(
     .ok()
 }
 
+/// Follows the configured hosts over `ssh`, keeping their home addresses in `state_directory`.
+fn compose_remote_hosts(
+    state: AppState,
+    arguments: &ServeArgs,
+    local_machine: &mimux_models::MachineName,
+    state_directory: &crate::paths::StateDirectory,
+) -> AppState {
+    state.with_remote_hosts(
+        crate::remote_hosts::configured_hosts(arguments.hermetic, local_machine),
+        mimux_infra::ssh::SshRemoteHosts::default(),
+        crate::remote_hosts::RemoteHostTimerDivisor::new(arguments.remote_host_timer_divisor),
+        arguments.local_networks_file.clone(),
+        mimux_infra::remote_host_home_addresses::RemoteHostHomeAddressFile::new(
+            state_directory.remote_host_home_addresses(),
+        ),
+    )
+}
+
 /// Fronts the local apps and publishes the phone card, which keeps its key, from `home`.
 fn compose_home(state: AppState, hermetic: bool, home: PathBuf) -> AppState {
     let publisher = crate::phone_card::compose_publisher(hermetic, &home);
@@ -345,13 +363,8 @@ async fn serve(
         terminal,
         active_lifecycle,
         upload_staging,
-    )
-    .with_remote_hosts(
-        crate::remote_hosts::configured_hosts(arguments.hermetic, &local_machine),
-        mimux_infra::ssh::SshRemoteHosts::default(),
-        crate::remote_hosts::RemoteHostTimerDivisor::new(arguments.remote_host_timer_divisor),
-        arguments.local_networks_file.clone(),
     );
+    let state = compose_remote_hosts(state, &arguments, &local_machine, state_directory);
     let claude_accounts = crate::claude_usage::configured_accounts(arguments.hermetic);
     let homes = mimux_infra::agent_processes::AgentHomes::configured(&claude_accounts);
     let detector = crate::agents::configured_turn_question_detector(arguments.hermetic, &home);

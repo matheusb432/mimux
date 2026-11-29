@@ -1,16 +1,20 @@
 //! A configured host the server holds as not answering that shows a sign of life, such as
 //! Tailscale reporting its machine back, or that a refused request asks to try, has the server try
 //! it at once and start its backoff again, instead of waiting out the longest wait between
-//! attempts. A host another request finds answering stays listed as answering while Tailscale
-//! holds its machine as gone.
+//! attempts. A host the attempt a refused request asks for finds answering stays listed as
+//! answering while Tailscale holds its machine as gone. A host that does not answer as this box
+//! resumes from sleep, before its network is up, is tried again within seconds rather than at its
+//! backoff.
 
 use std::time::{Duration, Instant};
 
 use mimux_wire::pb::{self, terminal_session_service_client::TerminalSessionServiceClient};
 use prost::Message as _;
 
-use super::{RemoteFixture, remote_fixture, remote_fixture_with_tailnet};
-use crate::support;
+use super::{
+    RemoteFixture, remote_fixture, remote_fixture_on_system_bus, remote_fixture_with_tailnet,
+};
+use crate::support::{self, fake_logind::FakeLogind};
 
 /// Follows the server's host listings as a client does, which keeps `notebook` scanned without
 /// asking for listings as session lists do.
@@ -259,8 +263,7 @@ async fn a_refusal_soon_after_one_whose_attempt_brought_no_answer_is_tried_once_
 }
 
 #[tokio::test]
-async fn a_host_another_request_finds_answering_is_tried_rather_than_held_gone_on_tailscales_word()
-{
+async fn a_host_a_refused_request_has_tried_and_found_answering_stays_listed_despite_tailscale() {
     // A thirtieth of the real waits: listings every 0.5 s backing off to 4 s, which also bounds how
     // long Tailscale's word holds off `ssh`, and Tailscale read every 2 s while hosts answer.
     let timers = support::RemoteHostTimerDivisor(30);
@@ -284,16 +287,21 @@ async fn a_host_another_request_finds_answering_is_tried_rather_than_held_gone_o
     .await
     .unwrap();
 
-    // notebook answers again while Tailscale still holds its machine as gone, and a session
-    // ensured there lists it answering.
+    // notebook answers again while Tailscale still holds its machine as gone; a session ensured
+    // there is refused, and the attempt the refusal asks for lists notebook answering.
     std::fs::remove_file(fixture.sessions.with_extension("offline")).unwrap();
-    TerminalSessionServiceClient::new(fixture.channel.clone())
+    let refused = TerminalSessionServiceClient::new(fixture.channel.clone())
         .ensure_terminal_session(pb::EnsureTerminalSessionRequest {
             session_name: "alpha".to_owned(),
             host: Some("notebook".to_owned()),
         })
         .await
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(
+        pb::ErrorDetail::decode(refused.details()).unwrap().reason(),
+        pb::ErrorReason::HostUnavailable,
+        "{refused:?}"
+    );
     notebook_where(&mut hosts, Duration::from_secs(2), running)
         .await
         .unwrap();
@@ -301,5 +309,51 @@ async fn a_host_another_request_finds_answering_is_tried_rather_than_held_gone_o
     assert!(
         relisted_gone.is_none(),
         "notebook answered but was listed gone again on Tailscale's word: {relisted_gone:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_that_fails_as_this_box_resumes_is_tried_again_within_seconds_not_at_its_backoff() {
+    let bus = tempfile::tempdir().unwrap();
+    let mut logind = FakeLogind::start(&bus.path().join("system-bus")).await;
+    let fixture = remote_fixture_on_system_bus(
+        &["alpha"],
+        None,
+        support::RemoteHostTimerDivisor::WHOLE,
+        None,
+        Some(logind.address()),
+    )
+    .await;
+    fixture.wait_for_listing(&["alpha"]).await;
+    let held = logind.delay_inhibitor().await;
+    logind.prepare_for_sleep(true).await;
+    held.released().await;
+
+    // This box's network is not up yet as it resumes.
+    std::fs::write(
+        fixture.sessions.with_extension("offline"),
+        "ssh: connect to host notebook port 22: Network is unreachable\n",
+    )
+    .unwrap();
+    logind.prepare_for_sleep(false).await;
+    // The server takes its inhibitor again only once it is back up.
+    let _held_again = logind.delay_inhibitor().await;
+    let mut hosts = follow_hosts(&fixture).await;
+    refresh(&fixture).await;
+    assert!(
+        notebook_where(&mut hosts, Duration::from_secs(10), unreachable)
+            .await
+            .is_some(),
+        "the server never tried notebook while its network was down"
+    );
+
+    // A failure that does not come so soon after a resume waits out the 15 s backoff.
+    std::fs::remove_file(fixture.sessions.with_extension("offline")).unwrap();
+    let network_up = Instant::now();
+    let listed = notebook_where(&mut hosts, Duration::from_secs(8), running).await;
+    assert!(
+        listed.is_some(),
+        "notebook answers, but the box that resumed held it as not answering for {:?}",
+        network_up.elapsed()
     );
 }

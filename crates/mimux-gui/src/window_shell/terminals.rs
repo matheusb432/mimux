@@ -264,8 +264,17 @@ impl WindowShell {
         }
     }
 
-    /// Reattaches tab `id`'s disconnected terminal without waiting for its backoff.
+    /// Reattaches tab `id`'s disconnected terminal without waiting for its backoff, and for a tab
+    /// on another host has the server try the hosts now, as the phone's Check again does, rather
+    /// than when its own backoff comes round.
     pub fn retry(&self, id: NativeTabId) {
+        if self
+            .tabs
+            .session(id)
+            .is_some_and(|tab| tab.session().host().is_some())
+        {
+            self.send(ShellEvent::TryRemoteHosts);
+        }
         if let Some(terminal) = self.terminal(id) {
             terminal.retry_now();
         }

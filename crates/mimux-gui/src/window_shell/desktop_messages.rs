@@ -172,6 +172,8 @@ pub enum ShellEvent {
     Kill(HostSession),
     /// The window's own session list opened, so its sessions should be current.
     RefreshSessions,
+    /// The user retried a tab on another host, so the server should try the hosts now.
+    TryRemoteHosts,
     /// The user asked to wake a configured host; [`ShellCommand::HostWakes`] says how it goes.
     WakeHost(RemoteHost),
     SelectProfile(RequestedProfile),

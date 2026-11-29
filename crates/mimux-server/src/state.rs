@@ -318,7 +318,8 @@ impl AppState {
 
     /// Lists and attaches the sessions of the configured SSH hosts through `client`, waiting
     /// between attempts at them as `timer_divisor` shortens, and wakes those with a wake target,
-    /// reading this box's networks from `local_networks_file` when given, else from the kernel.
+    /// reading this box's networks from `local_networks_file` when given, else from the kernel, and
+    /// keeps their home addresses in `home_address_file` between runs.
     #[must_use]
     pub(crate) fn with_remote_hosts(
         mut self,
@@ -326,6 +327,7 @@ impl AppState {
         client: mimux_infra::ssh::SshRemoteHosts,
         timer_divisor: crate::remote_hosts::RemoteHostTimerDivisor,
         local_networks_file: Option<PathBuf>,
+        home_address_file: mimux_infra::remote_host_home_addresses::RemoteHostHomeAddressFile,
     ) -> Self {
         let crate::remote_hosts::ConfiguredRemoteHosts {
             hosts,
@@ -340,7 +342,8 @@ impl AppState {
                     .map_or_default(mimux_infra::local_networks::LocalNetworkSource::Listed),
             )
             .with_wake_targets(wake_targets)
-            .with_wake_relay(wake_relay);
+            .with_wake_relay(wake_relay)
+            .with_home_addresses(home_address_file);
         self
     }
 

@@ -39,6 +39,7 @@ use crate::{
         host_unavailable_status, invalid_argument, logged_status, project_checkout_missing_status,
         status, unavailable_hosts,
     },
+    remote_hosts::RemoteHosts,
     state::{AppState, CommittedChange},
 };
 
@@ -184,8 +185,14 @@ impl TerminalSessionService for TerminalSessionApi {
             mimux_wire::decode_host_session(request.host, request.session_name, "session_name")
                 .map_err(|error| invalid_argument(error.field()))?;
         let host = session.host().cloned();
+        let remote_hosts = &self.state.remote_hosts;
+        if let Some(host) = &host {
+            // Decided before the host lock, which a scan of a silent host holds for seconds.
+            remote_host_admission::admit(host, &remote_hosts.snapshot())
+                .map_err(|error| unavailable_hosts::admission_refused(remote_hosts, error))?;
+        }
         let _host_operation = match &host {
-            Some(host) => self.state.remote_hosts.lock_host_operation(host).await,
+            Some(host) => remote_hosts.lock_host_operation(host).await,
             None => None,
         };
         let observation = ensure_terminal_session::execute(
@@ -194,11 +201,13 @@ impl TerminalSessionService for TerminalSessionApi {
             &self.state.active_terminal_shell_lifecycle,
             self.state.terminal.clone(),
             &self.state.file_system,
-            self.state.remote_hosts.configured(),
-            &self.state.remote_hosts.client,
+            &remote_hosts.snapshot(),
+            &remote_hosts.client,
         )
         .await
-        .map_err(|error| ensure_terminal_session_status(error, &self.state.local_machine))?;
+        .map_err(|error| {
+            ensure_terminal_session_status(remote_hosts, error, &self.state.local_machine)
+        })?;
         if let Some(observation) = observation {
             self.state.remote_hosts.record_observation(observation);
         }
@@ -231,9 +240,15 @@ impl TerminalSessionService for TerminalSessionApi {
                 directory,
             },
         };
+        let remote_hosts = &self.state.remote_hosts;
+        if let ScratchSessionMachine::Remote { host, .. } = &machine {
+            // Decided before the host lock, which a scan of a silent host holds for seconds.
+            remote_host_admission::admit(host, &remote_hosts.snapshot())
+                .map_err(|error| unavailable_hosts::admission_refused(remote_hosts, error))?;
+        }
         let _host_operation = match &machine {
             ScratchSessionMachine::Remote { host, .. } => {
-                self.state.remote_hosts.lock_host_operation(host).await
+                remote_hosts.lock_host_operation(host).await
             }
             ScratchSessionMachine::Local { .. } => None,
         };
@@ -247,11 +262,11 @@ impl TerminalSessionService for TerminalSessionApi {
             &self.state.active_terminal_shell_lifecycle,
             self.state.terminal.clone(),
             &self.state.file_system,
-            self.state.remote_hosts.configured(),
-            &self.state.remote_hosts.client,
+            &remote_hosts.snapshot(),
+            &remote_hosts.client,
         )
         .await
-        .map_err(start_scratch_terminal_session_status)?;
+        .map_err(|error| start_scratch_terminal_session_status(remote_hosts, error))?;
         match started.observation {
             Some(observation) => self.state.remote_hosts.record_observation(observation),
             None if remote.is_some() => self.state.remote_hosts.request_listing(),
@@ -480,6 +495,7 @@ impl TerminalSessionService for TerminalSessionApi {
 }
 
 fn ensure_terminal_session_status(
+    remote_hosts: &RemoteHosts,
     error: EnsureTerminalSessionError,
     local_machine: &mimux_models::MachineName,
 ) -> Status {
@@ -497,6 +513,9 @@ fn ensure_terminal_session_status(
             Status::not_found("no active project owns the session")
         }
         EnsureTerminalSessionError::UnknownHost(_) => invalid_argument("host"),
+        EnsureTerminalSessionError::HostUnavailable(unavailable) => {
+            unavailable_hosts::refused(remote_hosts, *unavailable)
+        }
         EnsureTerminalSessionError::UnsupportedLifecycle => {
             Status::failed_precondition("named session creation requires a multiplexer lifecycle")
         }
@@ -517,9 +536,15 @@ fn ensure_terminal_session_status(
     }
 }
 
-fn start_scratch_terminal_session_status(error: StartScratchTerminalSessionError) -> Status {
+fn start_scratch_terminal_session_status(
+    remote_hosts: &RemoteHosts,
+    error: StartScratchTerminalSessionError,
+) -> Status {
     match error {
         StartScratchTerminalSessionError::UnknownHost(_) => invalid_argument("host"),
+        StartScratchTerminalSessionError::HostUnavailable(unavailable) => {
+            unavailable_hosts::refused(remote_hosts, *unavailable)
+        }
         StartScratchTerminalSessionError::UnsupportedLifecycle => {
             Status::failed_precondition("named session creation requires a multiplexer lifecycle")
         }

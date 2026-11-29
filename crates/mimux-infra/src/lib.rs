@@ -27,6 +27,7 @@ pub mod multiplexer;
 mod process_stat;
 pub mod pty;
 pub mod pushward;
+pub mod remote_host_home_addresses;
 pub mod remote_hosts;
 pub mod resource_monitors;
 mod retry_after;

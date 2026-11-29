@@ -81,7 +81,8 @@ impl LogDirectory {
     }
 }
 
-/// Identifies the directory that holds the server's logs and resource monitor recordings.
+/// Identifies the directory that holds the server's logs, resource monitor recordings, and what it
+/// keeps of each configured host between runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateDirectory(PathBuf);
 
@@ -108,6 +109,12 @@ impl StateDirectory {
     #[must_use]
     pub fn agent_transcripts(&self) -> PathBuf {
         self.0.join("agent-transcripts.sqlite")
+    }
+
+    /// The file of each configured host's address on its home network, as Tailscale last gave it.
+    #[must_use]
+    pub fn remote_host_home_addresses(&self) -> PathBuf {
+        self.0.join("remote-host-home-addresses.json")
     }
 }
 
