@@ -125,6 +125,7 @@ pub(super) enum RowAction {
     PickUploads,
     ShowHosts,
     RetryHost,
+    WakeHost(RemoteHost),
     /// The tab behind the palette takes no files, for this reason.
     UploadRefused(String),
     /// Opens the card that creates a profile or project.

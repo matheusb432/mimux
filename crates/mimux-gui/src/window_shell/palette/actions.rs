@@ -59,6 +59,7 @@ impl Palette {
                 self.notice = Some(Notice::Hint("Retrying host connections…".to_owned()));
                 Some(PaletteEffect::Refresh)
             }
+            RowAction::WakeHost(host) => Some(PaletteEffect::WakeHost(host)),
             RowAction::UploadRefused(reason) => {
                 self.notice = Some(Notice::Failure(reason));
                 None

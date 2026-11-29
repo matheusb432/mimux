@@ -133,6 +133,7 @@ impl Fixture {
             settings: self.settings,
             appearance: self.appearance,
             upload: self.upload.clone(),
+            host_wake_offers: Vec::new(),
         }
     }
 

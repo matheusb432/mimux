@@ -173,6 +173,7 @@ impl WindowShell {
                 &self.drop_plan(self.tabs.shown_in_row(), None),
                 self.catalog.as_ref(),
             ),
+            host_wake_offers: self.host_wake_offers(),
         }
     }
 
@@ -202,6 +203,7 @@ impl WindowShell {
             Some(PaletteEffect::EditCatalog(target)) => {
                 self.open_catalog_editor(target);
             }
+            Some(PaletteEffect::WakeHost(host)) => self.wake_host(host),
         }
     }
 }

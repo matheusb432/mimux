@@ -136,6 +136,7 @@ impl ContentArea {
             }
             tab.status
                 .offer_project_here(surface.project_here.as_deref());
+            tab.status.offer_wake(surface.wake.as_ref());
         }
         for (id, tab) in tabs.iter() {
             tab.status.set_shown(view.page == Page::Terminal(*id));

@@ -142,6 +142,8 @@ pub(super) enum PaletteEffect {
     PickUploads,
     /// Opens the card that edits or creates a profile or project in the palette's place.
     EditCatalog(CatalogEditorTarget),
+    /// Asks the desktop to wake a configured host.
+    WakeHost(RemoteHost),
 }
 
 /// Whether the window has a Settings tab to offer, and whether it is open.
@@ -187,6 +189,8 @@ pub(super) struct PaletteContext<'a> {
     pub settings: SettingsOffer,
     pub appearance: AppearanceOffer,
     pub upload: UploadOffer,
+    /// What the window offers for waking each configured host it offers anything for.
+    pub host_wake_offers: Vec<(RemoteHost, super::host_wake::HostWakeOffer)>,
 }
 
 pub(super) struct TabContext<'a> {
@@ -428,6 +432,7 @@ impl Palette {
                     for row in host_rows(
                         catalog,
                         context.remote_agents,
+                        &context.host_wake_offers,
                         &self.query,
                         false,
                         &self.diagnostics_expanded,
@@ -454,6 +459,7 @@ impl Palette {
                     let mut rows = host_rows(
                         catalog,
                         context.remote_agents,
+                        &context.host_wake_offers,
                         &self.filter,
                         true,
                         &self.diagnostics_expanded,

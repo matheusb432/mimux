@@ -28,12 +28,14 @@ pub(crate) enum TabAction {
     Retry,
     /// Shows the project of a tab whose host is away on this machine.
     OpenProjectHere,
+    /// Wakes the host of a tab that does not answer.
+    WakeHost,
     /// Lists the tabs tucked away for an away host, which the action's string target names.
     ShowHostTabs,
 }
 
 impl TabAction {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::New,
         Self::TogglePalette,
         Self::EditProjects,
@@ -44,6 +46,7 @@ impl TabAction {
         Self::Reopen,
         Self::Retry,
         Self::OpenProjectHere,
+        Self::WakeHost,
         Self::ShowHostTabs,
     ];
 
@@ -60,6 +63,7 @@ impl TabAction {
             Self::Reopen => "win.reopen-tab",
             Self::Retry => "win.retry-tab",
             Self::OpenProjectHere => "win.open-project-here",
+            Self::WakeHost => "win.wake-tab-host",
             Self::ShowHostTabs => "win.show-host-tabs",
         }
     }
@@ -71,9 +75,12 @@ impl TabAction {
 
     pub(crate) fn parameter_type(self) -> Option<&'static glib::VariantTy> {
         match self {
-            Self::Select | Self::Close | Self::Reopen | Self::Retry | Self::OpenProjectHere => {
-                Some(glib::VariantTy::UINT64)
-            }
+            Self::Select
+            | Self::Close
+            | Self::Reopen
+            | Self::Retry
+            | Self::OpenProjectHere
+            | Self::WakeHost => Some(glib::VariantTy::UINT64),
             Self::ShowHostTabs => Some(glib::VariantTy::STRING),
             Self::New
             | Self::TogglePalette

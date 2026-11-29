@@ -370,10 +370,11 @@ impl QuakeTask {
             ShellEvent::Kill(session) => self.kill(&session, renderer).await,
             ShellEvent::RefreshSessions => self.refresh_sessions(renderer).await,
             ShellEvent::SelectProfile(profile) => self.select_profile(profile).await,
-            // The quake shows no profile selector or task picker and is not summoned; the run loop
-            // answers the rest.
+            // The quake shows no profile selector, task picker, or Wake and is not summoned; the
+            // run loop answers the rest.
             ShellEvent::SummarizeProfiles
             | ShellEvent::Summon(_)
+            | ShellEvent::WakeHost(_)
             | ShellEvent::Agent(_)
             | ShellEvent::MoveTabs(_)
             | ShellEvent::Palette(_)

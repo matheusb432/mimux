@@ -28,6 +28,7 @@ pub mod catalog_editor;
 mod desktop_messages;
 pub mod host_monogram;
 pub mod host_shelf;
+pub mod host_wake;
 pub mod local_shell;
 pub mod lost_server;
 pub mod palette;
@@ -134,6 +135,8 @@ pub struct WindowShell {
     viewed_reported: Option<HostSession>,
     status: DesktopStatus,
     catalog: Option<TerminalCatalog>,
+    /// The wakes of hosts the window asked for, as the desktop task last published them.
+    host_wakes: Vec<host_wake::HostWake>,
     profile_summaries: ProfileSummaries,
     server_reach: ServerReach,
     sessions_outside_projects: Vec<HostSession>,
@@ -189,6 +192,7 @@ impl WindowShell {
                 viewed_reported: None,
                 status: DesktopStatus::default(),
                 catalog: None,
+                host_wakes: Vec::new(),
                 profile_summaries: ProfileSummaries::default(),
                 server_reach: ServerReach::Reached,
                 sessions_outside_projects: Vec::new(),
@@ -242,6 +246,7 @@ impl WindowShell {
                 self.follow_away_hosts(away_before.as_deref());
             }
             ShellCommand::CatalogRead => self.catalog_read(),
+            ShellCommand::HostWakes(wakes) => self.observe_host_wakes(wakes),
             ShellCommand::Palette(reply) => {
                 let effect = self.palette.reply(reply);
                 self.apply_palette_effect(effect);

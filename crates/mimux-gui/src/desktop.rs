@@ -12,6 +12,7 @@ pub mod appearance;
 pub(crate) mod catalog_editor;
 pub(crate) mod catalog_refresh;
 pub mod client;
+pub(crate) mod host_wakes;
 pub(crate) mod renderer;
 pub mod requests;
 pub(crate) mod server_updates;
@@ -33,6 +34,7 @@ use mimux_application::ghostty::{
     move_desktop_tabs::{self, MoveDesktopTabs},
     open_available_desktop_session::{self, OpenedAvailableSession},
     open_desktop_session::{self, OpenDesktopSession},
+    ports::DesktopClient as _,
     refresh_desktop_catalog,
     select_desktop_profile::{self, SelectDesktopProfile},
 };
@@ -57,6 +59,7 @@ use self::{
     },
     catalog_refresh::CatalogRefresh,
     client::RpcDesktopClient,
+    host_wakes::DesktopHostWakes,
     renderer::ShellRenderer,
     requests::{DesktopRequest, DesktopRequests, PickerAction},
     server_updates::{AgentsInterest, HeldCatalog, Interests, ServerUpdate},
@@ -111,6 +114,7 @@ pub struct DesktopTask {
     /// When the first reading of the catalog began.
     catalog_read_at: Instant,
     catalog_refresh: CatalogRefresh,
+    host_wakes: DesktopHostWakes,
 }
 
 impl DesktopTask {
@@ -172,6 +176,7 @@ impl DesktopTask {
             appearance: None,
             catalog_read_at,
             catalog_refresh: CatalogRefresh::default(),
+            host_wakes: DesktopHostWakes::default(),
         })
     }
 
@@ -234,6 +239,7 @@ impl DesktopTask {
             task_sessions,
             shared_appearance: self.watch_shared_appearance().await?,
             preview_liveness: preview_liveness_timer(),
+            wake_checks: host_wakes::wake_check_timer(),
         };
         let shared = self.read_shared_appearance().await;
         self.report(shared);
@@ -243,6 +249,8 @@ impl DesktopTask {
             ))
             .await;
         loop {
+            self.host_wakes
+                .follow(&self.desktop.catalog().remote_hosts, host_wakes::wake_now());
             self.publish(&mut published, window.palette_reply.take(), &renderer)
                 .await;
             if let Some(reply) = window.catalog_editor_reply.take() {
@@ -257,6 +265,7 @@ impl DesktopTask {
                 Input::PreviewLiveness => {
                     self.end_preview_without_processes().await.unwrap_or(Ok(()))
                 }
+                Input::WakeCheck => self.check_woken_hosts(&renderer).await,
                 Input::Server(update) => self.follow(update, &renderer).await,
                 Input::CatalogRefresh => {
                     self.follow_catalog(&renderer).await;
@@ -334,6 +343,10 @@ impl DesktopTask {
             ShellEvent::StartScratch { host, folder, .. } => {
                 self.start_shell_for_quake(host.as_ref(), &folder, renderer)
                     .await
+            }
+            ShellEvent::WakeHost(host) => {
+                self.wake_host(host, renderer).await;
+                Ok(())
             }
             // The session window starts sessions in projects through its palette, a window that
             // keeps its own sessions lists them, and only the Ask window is summoned.
@@ -448,8 +461,10 @@ impl DesktopTask {
         }
     }
 
-    /// The next input; the preview liveness timer runs only while the desktop is `previewing`.
+    /// The next input; the preview liveness timer runs only while the desktop is `previewing`, and
+    /// the wake checks only while a wake waits for its host.
     async fn next_input(&mut self, sources: &mut InputSources, previewing: bool) -> Input {
+        let waking = self.host_wakes.waiting();
         tokio::select! {
             event = sources.events.recv() => Input::Window(event),
             Some(update) = sources.follower.next() => Input::Server(update),
@@ -459,7 +474,39 @@ impl DesktopTask {
             request = next_editor_request(&mut self.appearance) => Input::Editor(request),
             () = sources.shared_appearance.changed() => Input::SharedAppearanceChanged,
             _ = sources.preview_liveness.tick(), if previewing => Input::PreviewLiveness,
+            _ = sources.wake_checks.tick(), if waking => Input::WakeCheck,
         }
+    }
+
+    /// Asks the server to send `host`'s wake packet for the window, which hears how it goes from
+    /// the published wakes.
+    async fn wake_host(&mut self, host: RemoteHost, renderer: &ShellRenderer) {
+        if !self.host_wakes.start(&host) {
+            return;
+        }
+        renderer
+            .notify(ShellCommand::HostWakes(self.host_wakes.wakes().clone()))
+            .await;
+        let answer = self.client.wake_remote_host(&host).await;
+        if let Err(error) = &answer {
+            tracing::info!(
+                host = %host,
+                error = format!("{error:#}"),
+                "the server did not send a wake packet"
+            );
+        }
+        self.host_wakes
+            .answered(&host, &answer, host_wakes::wake_now());
+    }
+
+    /// Asks the server to try the hosts again while a wake waits, so a host that woke is listed
+    /// within seconds, and has the window say again how long the wake has taken.
+    async fn check_woken_hosts(&mut self, renderer: &ShellRenderer) -> anyhow::Result<()> {
+        let refreshed = self.client.refresh_remote_hosts().await;
+        renderer
+            .notify(ShellCommand::HostWakes(self.host_wakes.wakes().clone()))
+            .await;
+        refreshed
     }
 
     /// Tells the window about a changed status or catalog and then delivers the palette's
@@ -478,6 +525,10 @@ impl DesktopTask {
         published
             .catalog
             .notify(renderer, self.desktop.catalog(), ShellCommand::Catalog)
+            .await;
+        published
+            .host_wakes
+            .notify(renderer, self.host_wakes.wakes(), ShellCommand::HostWakes)
             .await;
         // After the catalog, so the palette lists what its request changed.
         if let Some(reply) = reply {
@@ -893,6 +944,7 @@ impl DesktopTask {
 struct Published {
     status: PublishedOnce<DesktopStatus>,
     catalog: PublishedOnce<TerminalCatalog>,
+    host_wakes: PublishedOnce<Vec<crate::window_shell::host_wake::HostWake>>,
     state: Option<State>,
 }
 
@@ -917,6 +969,8 @@ enum Input {
     Editor(Option<AppearanceRequest>),
     SharedAppearanceChanged,
     PreviewLiveness,
+    /// A wake waits for its host, so the server should try the hosts again.
+    WakeCheck,
     TaskSession(StartedTaskSession),
 }
 
@@ -928,6 +982,7 @@ struct InputSources {
     task_sessions: mpsc::Receiver<StartedTaskSession>,
     shared_appearance: SharedAppearanceWatch,
     preview_liveness: tokio::time::Interval,
+    wake_checks: tokio::time::Interval,
 }
 
 impl InputSources {

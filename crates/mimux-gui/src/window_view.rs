@@ -16,6 +16,7 @@ use mimux_gui::{
         catalog_editor::CatalogEditorView,
         host_monogram::HostMonograms,
         host_shelf::HostShelf,
+        host_wake::HostWakeOffer,
         lost_server::LostServerView,
         palette::PaletteView,
         profile_selector::ProfileSelectorRow,
@@ -27,7 +28,7 @@ use mimux_gui::{
         uploads::{DropCardView, UploadStatusView},
     },
 };
-use mimux_models::{HostSession, ProfileId};
+use mimux_models::{HostSession, ProfileId, RemoteHost};
 use mimux_wire::usage_display::UsageDisplayChoices;
 use tokio::sync::watch;
 
@@ -53,6 +54,32 @@ pub(crate) struct SurfaceView {
     pub(crate) attachment: Option<watch::Receiver<AttachmentState>>,
     /// What the card of a tab whose host is away offers beside Retry, as its button says it.
     pub(crate) project_here: Option<String>,
+    /// What the card of a tab whose host does not answer offers for waking it.
+    pub(crate) wake: Option<SurfaceWake>,
+}
+
+/// The card's Wake: its button, while the window offers it, and what it says beside it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SurfaceWake {
+    /// The button's label, such as "Wake tower", while the card offers one.
+    pub(crate) button: Option<String>,
+    /// Whether a wake runs, which the button waits on.
+    pub(crate) waking: bool,
+    pub(crate) status: Option<String>,
+}
+
+impl SurfaceWake {
+    fn new(host: &RemoteHost, offer: &HostWakeOffer) -> Self {
+        let button = match offer {
+            HostWakeOffer::Wake { .. } | HostWakeOffer::Waking(_) => Some(format!("Wake {host}")),
+            HostWakeOffer::Refused(_) => None,
+        };
+        Self {
+            button,
+            waking: matches!(offer, HostWakeOffer::Waking(_)),
+            status: offer.status().map(str::to_owned),
+        }
+    }
 }
 
 pub(crate) struct WindowView {
@@ -170,6 +197,9 @@ impl WindowView {
                 project_here: shell
                     .project_here_offer(id)
                     .map(|offer| offer.label(&machine)),
+                wake: shell
+                    .tab_host_wake_offer(id)
+                    .map(|(host, offer)| SurfaceWake::new(&host, &offer)),
             })
             .collect();
         let page = match shell.tabs().shown_in_row() {

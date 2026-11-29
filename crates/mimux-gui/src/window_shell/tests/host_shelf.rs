@@ -13,7 +13,10 @@ use mimux_models::{
 use super::*;
 use crate::{
     test_fixtures::{host, remote},
-    window_shell::palette::{PalettePage, RowKey},
+    window_shell::{
+        host_wake::{HostWake, HostWakeOffer},
+        palette::{PalettePage, RowKey},
+    },
 };
 
 const ASLEEP: RemoteHostUnavailableCause = RemoteHostUnavailableCause::AsleepOrOff;
@@ -374,4 +377,113 @@ fn the_offer_shows_the_projects_tab_on_this_machine_when_the_window_has_one() {
     window.shell.open_project_here(away);
 
     assert_eq!(window.row(), ["alpha", "*cove"]);
+}
+
+/// The catalog while `tower` is asleep, which this computer's Mimux lists as `wake`.
+fn asleep_with(wake: mimux_models::RemoteHostWake) -> TerminalCatalog {
+    let mut catalog = catalog(Some(ASLEEP), false);
+    catalog.remote_hosts[0].wake = wake;
+    catalog
+}
+
+/// The verb and detail of `tower`'s row on the shown palette's Hosts page.
+fn tower_row(window: &Window) -> (String, String) {
+    let view = window.shell.palette_view().unwrap();
+    let row = view
+        .rows
+        .iter()
+        .find(|row| row.key == RowKey::Host(host("tower")))
+        .unwrap();
+    (row.verb.clone(), row.detail.text.clone())
+}
+
+#[test]
+fn the_hosts_page_wakes_a_host_this_computer_can_wake_and_says_how_the_wake_goes() {
+    let mut window = window_showing(&four_tabs());
+    window.shell.handle(ShellCommand::Catalog(asleep_with(
+        mimux_models::RemoteHostWake::Ready,
+    )));
+    while window.events.try_recv().is_ok() {}
+    window.shell.show_host_tabs(host("tower"));
+    assert_eq!(window.events.try_recv().ok(), Some(ShellEvent::NewTab));
+    window.render(RenderRequest::CreatePickerTab);
+    assert_eq!(tower_row(&window).0, "Wake");
+
+    window.shell.palette_command(PaletteCommand::First);
+    window.shell.palette_command(PaletteCommand::Activate);
+    assert_eq!(
+        window.events.try_recv().ok(),
+        Some(ShellEvent::WakeHost(host("tower")))
+    );
+
+    window.shell.handle(ShellCommand::HostWakes(vec![HostWake {
+        host: host("tower"),
+        progress: mimux_models::RemoteHostWakeProgress::Waiting {
+            sent_at: mimux_models::RemoteHostTime::from_unix_millis(
+                jiff::Timestamp::now().as_millisecond(),
+            ),
+        },
+    }]));
+    let (verb, detail) = tower_row(&window);
+    assert_eq!(verb, "Waking…");
+    assert!(
+        detail.ends_with(" · Waking tower… usually about 30 s"),
+        "{detail}"
+    );
+    window.shell.palette_command(PaletteCommand::Activate);
+    assert_eq!(
+        window.events.try_recv().ok(),
+        None,
+        "a wake under way is not asked for again"
+    );
+}
+
+#[test]
+fn an_unavailable_tabs_card_offers_wake_or_says_why_this_computer_cannot_wake_its_host() {
+    let mut window = window_showing(&four_tabs());
+    let cove = window.session("cove");
+    assert_eq!(
+        window.shell.tab_host_wake_offer(cove),
+        None,
+        "tower answers"
+    );
+
+    window.shell.handle(ShellCommand::Catalog(asleep_with(
+        mimux_models::RemoteHostWake::Ready,
+    )));
+    assert_eq!(
+        window.shell.tab_host_wake_offer(cove),
+        Some((host("tower"), HostWakeOffer::Wake { last: None }))
+    );
+    while window.events.try_recv().is_ok() {}
+    window.shell.wake_tab_host(cove);
+    assert_eq!(
+        window.events.try_recv().ok(),
+        Some(ShellEvent::WakeHost(host("tower")))
+    );
+
+    window.shell.handle(ShellCommand::Catalog(asleep_with(
+        mimux_models::RemoteHostWake::Refused(mimux_models::RemoteHostWakeRefusal::OtherNetwork),
+    )));
+    assert_eq!(
+        window.shell.tab_host_wake_offer(cove),
+        Some((
+            host("tower"),
+            HostWakeOffer::Refused(
+                "This computer isn't on tower's home network, so it can't wake it.".to_owned()
+            )
+        ))
+    );
+    window.shell.wake_tab_host(cove);
+    assert_eq!(window.events.try_recv().ok(), None);
+
+    let mut quake = super::window(None, WindowCapabilities::QUAKE);
+    quake.shell.handle(ShellCommand::Catalog(asleep_with(
+        mimux_models::RemoteHostWake::Ready,
+    )));
+    assert_eq!(
+        quake.shell.host_wake_offer(&host("tower")),
+        None,
+        "a window whose desktop wakes no host offers no Wake"
+    );
 }

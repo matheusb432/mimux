@@ -9,7 +9,9 @@ use mimux_models::{
 };
 
 use super::{
-    super::{host_shelf::away_hosts, status_card::host_unavailable_status},
+    super::{
+        host_shelf::away_hosts, host_wake::HostWakeOffer, status_card::host_unavailable_status,
+    },
     Highlighted, HostChip, PaletteContext, PaletteRow, PaletteSection, RowAction, RowIcon, RowKey,
     session_rows::{command_row, command_title},
 };
@@ -35,6 +37,7 @@ pub(super) fn hosts_row(
 pub(super) fn host_rows(
     catalog: &TerminalCatalog,
     remote_agents: &[RemoteHostAgents],
+    wake_offers: &[(RemoteHost, HostWakeOffer)],
     query: &str,
     show_all: bool,
     expanded: &HashSet<RemoteHost>,
@@ -57,7 +60,20 @@ pub(super) fn host_rows(
             let agents = remote_agents
                 .iter()
                 .find(|agents| agents.host == state.host);
-            let detail = host_detail(state, agents, expanded.contains(&state.host));
+            let wake = wake_offers
+                .iter()
+                .find(|(host, _)| *host == state.host)
+                .map(|(_, offer)| offer);
+            let detail = host_detail(state, agents, wake, expanded.contains(&state.host));
+            let (verb, action) = match wake {
+                Some(HostWakeOffer::Wake { .. }) => {
+                    ("Wake", RowAction::WakeHost(state.host.clone()))
+                }
+                Some(HostWakeOffer::Waking(_)) => {
+                    ("Waking…", RowAction::WakeHost(state.host.clone()))
+                }
+                Some(HostWakeOffer::Refused(_)) | None => ("Retry", RowAction::RetryHost),
+            };
             Some(PaletteRow {
                 key: RowKey::Host(state.host.clone()),
                 section: PaletteSection::Hosts,
@@ -69,10 +85,10 @@ pub(super) fn host_rows(
                 program: None,
                 detail: Highlighted::plain(detail),
                 host: None,
-                verb: "Retry".to_owned(),
+                verb: verb.to_owned(),
                 dimmed: false,
                 tab: None,
-                action: RowAction::RetryHost,
+                action,
                 project: None,
                 killable: false,
                 offer_hosts: Vec::new(),
@@ -139,6 +155,7 @@ pub(super) fn away_tab_rows(
 fn host_detail(
     state: &RemoteHostSessions,
     agents: Option<&RemoteHostAgents>,
+    wake: Option<&HostWakeOffer>,
     expanded: bool,
 ) -> String {
     let status = match (&state.listing, state.unavailable()) {
@@ -167,6 +184,10 @@ fn host_detail(
         );
         format!("{status} · {last_reached}")
     };
+    if let Some(wake) = wake.and_then(HostWakeOffer::status) {
+        detail.push_str(" · ");
+        detail.push_str(wake);
+    }
     if !expanded {
         return detail;
     }

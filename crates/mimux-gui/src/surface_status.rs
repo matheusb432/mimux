@@ -13,7 +13,9 @@ use mimux_gui::{
     },
 };
 
-use crate::{motion::Motion, sentence::capitalized, tab_actions::TabAction};
+use crate::{
+    motion::Motion, sentence::capitalized, tab_actions::TabAction, window_view::SurfaceWake,
+};
 
 #[derive(Clone)]
 pub(crate) struct SurfaceStatus {
@@ -26,8 +28,14 @@ pub(crate) struct SurfaceStatus {
     action: gtk4::Button,
     /// Offers the tab's project on this machine while the tab's host is away.
     project_here: gtk4::Button,
+    /// Wakes the tab's host while the card names a host this computer can wake.
+    wake: gtk4::Button,
+    /// How waking the tab's host goes, or why this computer cannot wake it.
+    wake_status: gtk4::Label,
     /// Whether the card names a host that is away.
     host_away: Rc<Cell<bool>>,
+    /// Whether the card names a host that does not answer, whose Wake it may offer.
+    host_unavailable: Rc<Cell<bool>>,
     /// Whether the terminal needs the card.
     active: Rc<Cell<bool>>,
     /// Whether its tab is the shown one.
@@ -58,11 +66,26 @@ impl SurfaceStatus {
             .css_classes(["pill", "flat", "surface-status-other"])
             .visible(false)
             .build();
+        let wake = gtk4::Button::builder()
+            .halign(gtk4::Align::Center)
+            .action_name(TabAction::WakeHost.detailed())
+            .action_target(&id.get().to_variant())
+            .css_classes(["pill"])
+            .visible(false)
+            .build();
+        let wake_status = gtk4::Label::builder()
+            .wrap(true)
+            .justify(gtk4::Justification::Center)
+            .max_width_chars(48)
+            .css_classes(["surface-status-detail"])
+            .visible(false)
+            .build();
         let actions = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(8)
             .halign(gtk4::Align::Center)
             .build();
+        actions.append(&wake);
         actions.append(&action);
         actions.append(&project_here);
         let card = gtk4::Box::builder()
@@ -78,6 +101,7 @@ impl SurfaceStatus {
         card.append(&title);
         card.append(&detail);
         card.append(&actions);
+        card.append(&wake_status);
         let scrim = gtk4::Box::builder().css_classes(["surface-status"]).build();
         let motion = Motion::rising_within(&scrim, &card);
         scrim.append(motion.widget());
@@ -89,7 +113,10 @@ impl SurfaceStatus {
             detail,
             action,
             project_here,
+            wake,
+            wake_status,
             host_away: Rc::default(),
+            host_unavailable: Rc::default(),
             active: Rc::default(),
             shown: Rc::default(),
             server_lost: Rc::default(),
@@ -111,7 +138,9 @@ impl SurfaceStatus {
                         host_unavailable_card(unavailable, &jiff::Zoned::now(), desktop_clock());
                     self.show(&title, Some(&detail), Some(StatusCardAction::Retry));
                     self.host_away.set(unavailable.cause().is_away());
+                    self.host_unavailable.set(true);
                     self.update_project_here();
+                    self.update_wake();
                     return;
                 }
                 self.show(
@@ -163,7 +192,9 @@ impl SurfaceStatus {
         }
         self.action.set_visible(action.is_some());
         self.host_away.set(false);
+        self.host_unavailable.set(false);
         self.update_project_here();
+        self.update_wake();
         self.active.set(true);
         self.update_visibility();
     }
@@ -189,6 +220,26 @@ impl SurfaceStatus {
                     .label()
                     .is_some_and(|label| !label.is_empty()),
         );
+    }
+
+    /// Offers to wake the tab's host as `wake` says, while the card names a host that does not
+    /// answer; nothing without one.
+    pub(crate) fn offer_wake(&self, wake: Option<&SurfaceWake>) {
+        let wake = wake.cloned().unwrap_or_default();
+        self.wake
+            .set_label(wake.button.as_deref().unwrap_or_default());
+        self.wake.set_sensitive(!wake.waking);
+        self.wake_status
+            .set_label(wake.status.as_deref().unwrap_or_default());
+        self.update_wake();
+    }
+
+    fn update_wake(&self) {
+        let unavailable = self.host_unavailable.get();
+        let labeled = self.wake.label().is_some_and(|label| !label.is_empty());
+        self.wake.set_visible(unavailable && labeled);
+        self.wake_status
+            .set_visible(unavailable && !self.wake_status.label().is_empty());
     }
 
     /// Only the shown tab's card covers the window's one terminal surface.

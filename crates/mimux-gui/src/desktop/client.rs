@@ -3,11 +3,12 @@
 use std::time::Duration;
 
 use anyhow::Context as _;
-use mimux_application::ghostty::ports::DesktopClient;
+use mimux_application::ghostty::ports::{DesktopClient, DesktopWakeError};
 use mimux_client::{MimuxClient, RpcError, host_request, request, streaming::StreamConnection};
 use mimux_models::{
     HostSession, Profile, ProfileId, Project, ProjectId, ProjectPath, RemoteHost,
-    ScratchSessionBase, SessionName, TerminalShellLifecycle, TerminalTabTitleMode,
+    RemoteHostWakeRefusal, ScratchSessionBase, SessionName, TerminalShellLifecycle,
+    TerminalTabTitleMode,
     profiles::update::{ObservedChange, ProfileUpdate},
     task_session::TaskSessionOptions,
     task_tracker::{
@@ -115,6 +116,27 @@ impl DesktopClient for RpcDesktopClient {
             .refresh_remote_hosts(request(pb::RefreshRemoteHostsRequest {}))
             .await?;
         Ok(())
+    }
+
+    async fn wake_remote_host(&self, host: &RemoteHost) -> Result<(), DesktopWakeError> {
+        let Err(status) = self
+            .client
+            .terminal_sessions()
+            .wake_remote_host(request(pb::WakeRemoteHostRequest {
+                host: host.to_string(),
+            }))
+            .await
+        else {
+            return Ok(());
+        };
+        let error = RpcError::from_status(&status);
+        match error
+            .reason()
+            .and_then(|reason| RemoteHostWakeRefusal::try_from(reason).ok())
+        {
+            Some(refusal) => Err(DesktopWakeError::Refused(refusal)),
+            None => Err(DesktopWakeError::Failed(anyhow::Error::from(error))),
+        }
     }
 
     async fn ensure_session(&self, session: &HostSession) -> anyhow::Result<()> {

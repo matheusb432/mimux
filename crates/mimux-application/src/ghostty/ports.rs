@@ -2,7 +2,8 @@ use std::path::Path;
 
 use mimux_models::{
     HostSession, Profile, ProfileId, Project, ProjectAppearance, ProjectId, ProjectName,
-    SessionName, TerminalShellLifecycle, ghostty::Appearance, terminal_catalog::TerminalCatalog,
+    RemoteHost, RemoteHostWakeRefusal, SessionName, TerminalShellLifecycle, ghostty::Appearance,
+    terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::ghostty::SavedSettings;
 
@@ -10,6 +11,11 @@ use mimux_wire::ghostty::SavedSettings;
 pub trait DesktopClient: Send + Sync + 'static {
     fn reconnect(&mut self) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn refresh_remote_hosts(&self) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Asks the server to send `host`'s Wake-on-LAN packet on the host's home network.
+    fn wake_remote_host(
+        &self,
+        host: &RemoteHost,
+    ) -> impl Future<Output = Result<(), DesktopWakeError>> + Send;
     fn ensure_session(
         &self,
         session: &HostSession,
@@ -69,6 +75,15 @@ pub trait DesktopClient: Send + Sync + 'static {
         projects: &[ProjectId],
         projects_observed: &[ProjectId],
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+}
+
+/// Why the server did not send a host's wake packet.
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopWakeError {
+    #[error("the server refused to send the wake packet: {0}")]
+    Refused(RemoteHostWakeRefusal),
+    #[error(transparent)]
+    Failed(#[from] anyhow::Error),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

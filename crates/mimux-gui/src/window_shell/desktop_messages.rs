@@ -77,6 +77,8 @@ pub enum ShellCommand {
     /// The desktop read its catalog again after the server named a change of profiles or projects,
     /// also one the catalog leaves out.
     CatalogRead,
+    /// The wakes of hosts the window asked for, as they go.
+    HostWakes(Vec<super::host_wake::HostWake>),
     /// The desktop finished a palette request.
     Palette(PaletteReply),
     /// The sessions outside every project running on this machine and configured hosts, which a
@@ -170,6 +172,8 @@ pub enum ShellEvent {
     Kill(HostSession),
     /// The window's own session list opened, so its sessions should be current.
     RefreshSessions,
+    /// The user asked to wake a configured host; [`ShellCommand::HostWakes`] says how it goes.
+    WakeHost(RemoteHost),
     SelectProfile(RequestedProfile),
     /// The profile selector opened; a [`ShellCommand::ProfileSummaries`] answers, unless the
     /// window keeps its own sessions.

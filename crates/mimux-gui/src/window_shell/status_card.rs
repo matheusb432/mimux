@@ -4,8 +4,9 @@
 use jiff::{Timestamp, Zoned};
 use mimux_application::ghostty::ports::NativeTabProject;
 use mimux_models::{
-    HostSession, ProjectId, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
-    terminal_catalog::TerminalCatalog,
+    HostSession, ProjectId, REMOTE_HOST_WAKE_DURATION_USUAL, REMOTE_HOST_WAKE_WAIT_MAX, RemoteHost,
+    RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause, RemoteHostWakeProgress,
+    RemoteHostWakeRefusal, terminal_catalog::TerminalCatalog,
 };
 
 use super::{TabStop, WindowShell, host_shelf::away_hosts, tabs::NativeTabId};
@@ -143,6 +144,62 @@ pub fn host_unavailable_status(cause: RemoteHostUnavailableCause, elapsed: Optio
         RemoteHostUnavailableCause::ShutDown {
             kind: RemoteHostShutdownKind::PowerOff | RemoteHostShutdownKind::Unknown,
         } => format!("Shut down{ago}"),
+    }
+}
+
+/// How waking `host` goes at `now`, for the Hosts page and a tab's card, such as "Waking tower…
+/// usually about 30 s".
+#[must_use]
+pub fn host_wake_status(
+    host: &RemoteHost,
+    progress: RemoteHostWakeProgress,
+    now: RemoteHostTime,
+) -> String {
+    let minutes = REMOTE_HOST_WAKE_WAIT_MAX.as_secs() / 60;
+    let minutes = if minutes == 1 {
+        "1 minute".to_owned()
+    } else {
+        format!("{minutes} minutes")
+    };
+    match progress {
+        RemoteHostWakeProgress::Sending => format!("Waking {host}…"),
+        RemoteHostWakeProgress::Waiting { .. }
+            if progress
+                .waited(now)
+                .is_some_and(|waited| waited >= REMOTE_HOST_WAKE_DURATION_USUAL) =>
+        {
+            format!("Still waking {host}… it can take up to {minutes}")
+        }
+        RemoteHostWakeProgress::Waiting { .. } => format!(
+            "Waking {host}… usually about {} s",
+            REMOTE_HOST_WAKE_DURATION_USUAL.as_secs()
+        ),
+        RemoteHostWakeProgress::Answered => format!("{host} is awake"),
+        RemoteHostWakeProgress::Refused(refusal) => host_wake_refusal_status(host, refusal),
+        RemoteHostWakeProgress::Failed => {
+            format!("Couldn't ask this computer's Mimux to wake {host}. Try again.")
+        }
+        RemoteHostWakeProgress::TimedOut => format!(
+            "{host} didn't answer within {minutes}. Check that its network cable is plugged in \
+             and that Wake-on-LAN is on."
+        ),
+    }
+}
+
+/// Why this computer's Mimux cannot wake `host`, such as "This computer isn't on tower's home
+/// network, so it can't wake it.".
+#[must_use]
+pub fn host_wake_refusal_status(host: &RemoteHost, refusal: RemoteHostWakeRefusal) -> String {
+    match refusal {
+        RemoteHostWakeRefusal::OtherNetwork => {
+            format!("This computer isn't on {host}'s home network, so it can't wake it.")
+        }
+        RemoteHostWakeRefusal::NetworkUnknown => {
+            format!("This computer can't tell which network it's on, so it can't wake {host}.")
+        }
+        RemoteHostWakeRefusal::Unconfigured => {
+            format!("This computer has no Wake-on-LAN setup for {host}.")
+        }
     }
 }
 

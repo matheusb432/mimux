@@ -60,6 +60,13 @@ impl DesktopClient for Client {
         ready(Ok(()))
     }
 
+    fn wake_remote_host(
+        &self,
+        _host: &RemoteHost,
+    ) -> impl Future<Output = Result<(), super::ports::DesktopWakeError>> + Send {
+        ready(Ok(()))
+    }
+
     fn reconnect(&mut self) -> impl Future<Output = anyhow::Result<()>> + Send {
         ready(Ok(()))
     }

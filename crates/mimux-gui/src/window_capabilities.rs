@@ -50,6 +50,9 @@ pub struct WindowCapabilities {
     /// The needs-you strip by the tab row, its sheet of agents and apps' items to answer, and the
     /// jump to the agent that waited longest.
     pub agents_inbox: bool,
+    /// Wake on the Hosts page and on the card of a tab whose host does not answer, which the
+    /// window's desktop task runs.
+    pub host_wakes: bool,
 }
 
 impl WindowCapabilities {
@@ -66,6 +69,7 @@ impl WindowCapabilities {
         session_list: false,
         local_shell: false,
         agents_inbox: false,
+        host_wakes: true,
     };
 
     /// The quake window, which keeps its own sessions.
@@ -81,6 +85,7 @@ impl WindowCapabilities {
         session_list: true,
         local_shell: true,
         agents_inbox: true,
+        host_wakes: false,
     };
 
     /// The Ask window, which shows one conversation at a time.
@@ -96,6 +101,7 @@ impl WindowCapabilities {
         session_list: false,
         local_shell: false,
         agents_inbox: false,
+        host_wakes: false,
     };
 
     /// The side panels the window offers.

@@ -259,6 +259,7 @@ impl AskTask {
             | ShellEvent::OpenProjectSession { .. }
             | ShellEvent::Kill(_)
             | ShellEvent::RefreshSessions
+            | ShellEvent::WakeHost(_)
             | ShellEvent::SelectProfile(_)
             | ShellEvent::SummarizeProfiles
             | ShellEvent::Palette(_)

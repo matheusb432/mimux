@@ -248,7 +248,7 @@ impl ServerConnection {
 
 /// Whether `event` is a request whose outcome replaces the previous request's failure, which a
 /// task that keeps its own sessions names in its status. A terminal that stopped is no request,
-/// and uploads report in their own status.
+/// and uploads and wakes report in their own status.
 const fn replaces_failure(event: &ShellEvent) -> bool {
     match event {
         ShellEvent::Closed { reason, .. } => matches!(reason, NativeTabCloseReason::User),
@@ -264,6 +264,7 @@ const fn replaces_failure(event: &ShellEvent) -> bool {
         | ShellEvent::Summon(_) => true,
         ShellEvent::Viewed(_)
         | ShellEvent::Upload(_)
+        | ShellEvent::WakeHost(_)
         | ShellEvent::WindowClosing
         | ShellEvent::SummarizeProfiles
         | ShellEvent::Agent(_)

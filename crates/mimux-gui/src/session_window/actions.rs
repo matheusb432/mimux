@@ -149,12 +149,14 @@ fn apply_tab_action(shell: &mut WindowShell, action: TabAction, tab: Option<Nati
         (TabAction::Reopen, Some(id)) => shell.reopen(id),
         (TabAction::Retry, Some(id)) => shell.retry(id),
         (TabAction::OpenProjectHere, Some(id)) => shell.open_project_here(id),
+        (TabAction::WakeHost, Some(id)) => shell.wake_tab_host(id),
         (
             TabAction::Select
             | TabAction::Close
             | TabAction::Reopen
             | TabAction::Retry
-            | TabAction::OpenProjectHere,
+            | TabAction::OpenProjectHere
+            | TabAction::WakeHost,
             None,
         )
         | (TabAction::ShowHostTabs, _) => return false,
