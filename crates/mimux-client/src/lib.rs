@@ -572,26 +572,38 @@ impl MimuxClient {
         ))
     }
 
-    /// Connects to another computer's gRPC-Web endpoint with the device credential it issued
-    /// this page, which requests and uploads send as `Authorization: Bearer`.
+    /// Connects to a gRPC-Web endpoint with `credential` alone, which requests send as
+    /// `Authorization: Bearer`; they send and take no cookies, so the endpoint's answer is about
+    /// the credential.
     #[must_use]
-    pub fn connect_grpc_web_with_bearer(
+    pub fn connect_grpc_web_with_bearer_alone(
         endpoint: String,
         credential: &mimux_models::connections::ConnectionCredential,
     ) -> Self {
-        Self::connect_gateway(gateway_route::GatewayRoute::new(
-            gateway_route::GatewayDestination::new(endpoint, Some(credential), None),
-        ))
+        Self::connect_route(
+            gateway_route::GatewayRoute::new(gateway_route::GatewayDestination::new(
+                endpoint,
+                Some(credential),
+                None,
+            )),
+            tonic_web_wasm_client::options::Credentials::Omit,
+        )
     }
 
     /// Calls wherever `route` leads as each call starts, sending the page's cookies there too.
     #[must_use]
     pub fn connect_gateway(route: gateway_route::GatewayRoute) -> Self {
+        Self::connect_route(route, tonic_web_wasm_client::options::Credentials::Include)
+    }
+
+    fn connect_route(
+        route: gateway_route::GatewayRoute,
+        cookies: tonic_web_wasm_client::options::Credentials,
+    ) -> Self {
         Self::new(
             deadline::Deadlines::new(
                 route.clone(),
-                tonic_web_wasm_client::options::FetchOptions::new()
-                    .credentials(tonic_web_wasm_client::options::Credentials::Include),
+                tonic_web_wasm_client::options::FetchOptions::new().credentials(cookies),
             ),
             route,
         )

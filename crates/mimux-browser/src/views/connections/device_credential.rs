@@ -469,7 +469,7 @@ fn bearer_client(
 ) -> Result<MimuxClient, DeviceCredentialError> {
     #[cfg(target_arch = "wasm32")]
     {
-        Ok(MimuxClient::connect_grpc_web_with_bearer(
+        Ok(MimuxClient::connect_grpc_web_with_bearer_alone(
             origin.as_str().to_owned(),
             credential,
         ))
