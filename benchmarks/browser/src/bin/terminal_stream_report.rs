@@ -155,7 +155,7 @@ impl LaunchReport for TerminalStreamReport {
             file_prefix: "",
             schema_version: SCHEMA_VERSION,
             workload: format!(
-                "terminal-stream-v3:webtransport:udp-pause-850ms:receive-chunks:{}:{}:414x896:loopback:real-tmux:1,10-terminals:2-background-redraws-50ms:typing:128-screen-burst:foreground-250ms:closed-unresponsive-and-abandoned:probe-10ms:{ITERATIONS}-samples:{WARMUPS}-warmup",
+                "terminal-stream-v4:webtransport:udp-pause-850ms:output-frames:{}:{}:414x896:loopback:real-tmux:1,10-terminals:2-background-redraws-50ms:typing:128-screen-burst:foreground-250ms:closed-unresponsive-and-abandoned:probe-10ms:{ITERATIONS}-samples:{WARMUPS}-warmup",
                 self.browser_version, self.tmux_version
             ),
         }
@@ -221,7 +221,8 @@ fn check_baseline_samples(report: &Report) -> Result<()> {
                         .filter(|sample| sample.launch == launch
                             && sample.terminals == terminals
                             && sample.workload == workload
-                            && sample.observation.elapsed_ms >= 0.0)
+                            && sample.observation.elapsed_ms >= 0.0
+                            && sample.observation.output_frames > 0)
                         .count()
                         == ITERATIONS,
                     "terminal stream baseline has invalid samples"
@@ -344,9 +345,14 @@ async fn measure_session(
                 }
             );
             // Playwright has no xterm input, page lifecycle, or in-page timing bindings.
-            let observation = host.evaluate("(host, args) => window.mimuxStreamBenchmark.measure(host, args.command, args.resume)", Some(serde_json::json!({ "command": command, "resume": resume }))).await?;
+            let observation: Observation = host.evaluate("(host, args) => window.mimuxStreamBenchmark.measure(host, args.command, args.resume)", Some(serde_json::json!({ "command": command, "resume": resume }))).await?;
             let after = metrics(&cdp).await?;
             terminal::expect_output_contains(page, &format!("ready {sequence:05}")).await?;
+            ensure!(
+                observation.output_frames > 0,
+                "the page observed no output frame of {}'s response {sequence:05}",
+                workload.label()
+            );
             if iteration >= WARMUPS {
                 samples.push(Sample {
                     launch,

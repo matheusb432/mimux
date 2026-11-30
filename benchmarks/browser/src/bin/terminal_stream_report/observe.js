@@ -19,8 +19,8 @@
         writer.write = (chunk) => {
           if (first) {
             first = false;
-            // Length prefix, StreamPacket.data, then StreamOpen.terminal = true.
-            terminal = chunk.length === 8 && chunk[4] === 10 && chunk[6] === 8 && chunk[7] === 1;
+            // The frame's 32-bit length, then StreamOpen.terminal: field 5, length delimited.
+            terminal = chunk[4] === 42;
             if (terminal && measurement) measurement.socket_openings++;
           }
           return write(chunk);
@@ -31,15 +31,10 @@
       stream.readable.getReader = (...args) => {
         const reader = getReader(...args);
         const read = reader.read.bind(reader);
+        const frames = { pending: new Uint8Array(), greeted: false };
         reader.read = async () => {
           const result = await read();
-          if (terminal && measurement && !result.done) {
-            const elapsed = performance.now() - measurement.started;
-            measurement.first_output_ms ??= elapsed;
-            measurement.last_output_ms = elapsed;
-            measurement.output_frames++;
-            measurement.output_bytes += result.value.byteLength;
-          }
+          if (terminal && !result.done) observeFrames(frames, result.value);
           return result;
         };
         return reader;
@@ -47,6 +42,33 @@
       return stream;
     }
   };
+
+  // Counts the output frames that `received` completes after the stream's first, the server hello.
+  function observeFrames(frames, received) {
+    const bytes = new Uint8Array(frames.pending.length + received.length);
+    bytes.set(frames.pending);
+    bytes.set(received, frames.pending.length);
+    const view = new DataView(bytes.buffer);
+    let start = 0;
+    while (bytes.length - start >= 4) {
+      const end = start + 4 + view.getUint32(start);
+      if (end > bytes.length) break;
+      // TerminalServerFrame.output is field 2 and deflated field 9, both length delimited. After
+      // the hello, deflated frames hold output but for rare control frames, so they count without
+      // being inflated.
+      const tag = bytes[start + 4];
+      if (measurement && frames.greeted && (tag === 18 || tag === 74)) {
+        const elapsed = performance.now() - measurement.started;
+        measurement.first_output_ms ??= elapsed;
+        measurement.last_output_ms = elapsed;
+        measurement.output_frames++;
+        measurement.output_bytes += end - start - 4;
+      }
+      frames.greeted = true;
+      start = end;
+    }
+    frames.pending = bytes.slice(start);
+  }
 
   function hide() {
     Object.defineProperty(document, "hidden", { configurable: true, value: true });

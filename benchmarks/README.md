@@ -44,9 +44,12 @@ the exact workload parameters.
 
 Each sample records elapsed and first-output time, output frames and bytes, stream openings,
 renderer replacements, the largest frame gap, browser task, script, style, and layout time, and the
-JS heap. Reports live at `.artifacts/benchmarks/terminal-stream/current.json` and `baseline.json`
-together with the served executable hash; both are machine-specific and ignored by Git. Set
-`MIMUX_SERVER_EXE` to compare a preserved release server with its embedded client.
+JS heap. Output frames and bytes count every open terminal's output as received, still compressed,
+without each stream's opening hello; a rare compressed control frame counts too. A sample without
+any output frame fails the run. Reports live at
+`.artifacts/benchmarks/terminal-stream/current.json` and `baseline.json` together with the served
+executable hash; both are machine-specific and ignored by Git. Set `MIMUX_SERVER_EXE` to compare a
+preserved release server with its embedded client.
 
 ## Browser measurement
 
