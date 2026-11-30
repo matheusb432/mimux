@@ -21,8 +21,13 @@ pub(super) struct DisplayFacts {
 }
 
 impl DisplayFacts {
+    pub(super) fn cell(&self) -> Option<[u32; 2]> {
+        self.cell
+    }
+
     /// Takes the replies to [`ASK_DISPLAY`] out of `input`, recording the facts they report, and
-    /// returns the rest.
+    /// the viewer's in-band size reports, which [the attachment](super::size_reports) sends
+    /// instead, and returns the rest.
     ///
     /// herdr-core answers the same queries from its programs itself, so these replies only ever
     /// answer the attachment.
@@ -41,7 +46,7 @@ impl DisplayFacts {
     }
 
     /// Records the reply `input` starts with and returns its length; none when it starts with
-    /// none of the replies the attachment asks for.
+    /// neither a reply the attachment asks for nor a size report.
     fn take_reply(&mut self, input: &[u8]) -> Option<usize> {
         if let Some(body) = input.strip_prefix(b"\x1b]")
             && let [b'1', which @ (b'0' | b'1' | b'2'), b';', ..] = body
@@ -65,6 +70,8 @@ impl DisplayFacts {
                 let (height, width) = size.split_once(';')?;
                 self.cell = Some([width.parse().ok()?, height.parse().ok()?]);
             }
+            ([b'4', b'8', b';', size @ ..], b't')
+                if size.split(|byte| *byte == b';').count() == 4 && !size.contains(&b'?') => {}
             ([b'?', attributes @ ..], b'c') if !attributes.contains(&b'?') => {}
             _ => return None,
         }
@@ -126,9 +133,18 @@ mod tests {
     }
 
     #[test]
+    fn the_viewers_size_reports_leave_the_input() {
+        let mut facts = DisplayFacts::default();
+
+        assert_eq!(facts.take_replies(b"a\x1b[48;19;62;558;342tb"), b"ab");
+        assert_eq!(facts, DisplayFacts::default());
+    }
+
+    #[test]
     fn keys_and_other_sequences_pass_through() {
         let mut facts = DisplayFacts::default();
-        let input: &[u8] = b"\x1b[A\x1b[1;5C\x1b[>0;10;1c\x1b]11;rgb:ff/00/00\x1b[200~x";
+        let input: &[u8] =
+            b"\x1b[A\x1b[1;5C\x1b[>0;10;1c\x1b[8;19;62t\x1b[48;5u\x1b]11;rgb:ff/00/00\x1b[200~x";
 
         assert_eq!(facts.take_replies(input), input);
         assert_eq!(facts, DisplayFacts::default());

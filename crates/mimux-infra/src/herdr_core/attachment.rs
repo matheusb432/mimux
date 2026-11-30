@@ -18,6 +18,9 @@
 //! The attachment asks the viewer's terminal for its colors and cell size, and passes them to
 //! herdr-core, which answers its programs' queries with them.
 //!
+//! The attachment watches the size of the terminal it shows, and [reports](size_reports) it to a
+//! program that asked for in-band size reports.
+//!
 //! Ctrl+Q quits the coding agent in the foreground of the terminal the attachment shows, as the
 //! tmux binding does: the attachment types the agent's quit keys in Ctrl+Q's place, and passes
 //! Ctrl+Q to any other program.
@@ -52,6 +55,7 @@ use tokio::sync::{mpsc, watch};
 use self::{
     display::{ASK_DISPLAY, DisplayFacts},
     link::{CallError, CoreLink, LinkStreams, ResultHook, StreamEnd},
+    size_reports::{SizeReportMode, SizeWatch, size_report},
 };
 use super::{
     HerdrCore,
@@ -65,6 +69,7 @@ use crate::multiplexer::{
 
 mod display;
 mod link;
+mod size_reports;
 
 /// Scrollback lines a flip asks herdr-core to paint before the screen, as many as the user's tmux
 /// keeps; herdr-core keeps fewer.
@@ -220,6 +225,10 @@ struct StreamState {
     /// Whether the viewer takes no output, so no channel is open until it does.
     withheld: bool,
     display: DisplayFacts,
+    /// Follows the size of the terminal the attachment shows or attaches.
+    size_watch: Option<SizeWatch>,
+    /// Whether `channel`'s program asked for size reports.
+    size_report_mode: SizeReportMode,
     /// Flips back from a companion whose program ended, which run off the link's reader.
     returns: Vec<JoinHandle<()>>,
 }
@@ -325,6 +334,8 @@ impl Shared {
             .terminals
             .terminal(attached)
             .ok_or_else(|| CallError::Refused(format!("the session keeps no {attached:?}")))?;
+        // Watched before the attach, so no change of size goes unseen.
+        self.watch_size(terminal)?;
         let (dimensions, visibility, display) = {
             let stream = self.stream();
             (stream.dimensions, stream.visibility, stream.display.clone())
@@ -366,6 +377,32 @@ impl Shared {
         Ok(())
     }
 
+    /// Follows the size of `terminal` instead of the terminal followed before.
+    fn watch_size(&self, terminal: &HerdrTerminalName) -> Result<(), CallError> {
+        let me = self.me.clone();
+        // Runs before the reader reads the subscription's first events.
+        let on_result: ResultHook = Box::new(move |result: &Value| {
+            let Some(shared) = me.upgrade() else {
+                return;
+            };
+            let watch = SizeWatch::from_subscription(result);
+            if watch.is_none() {
+                tracing::warn!("herdr-core answered a size subscription with no snapshot");
+            }
+            let replaced = std::mem::replace(&mut shared.stream().size_watch, watch);
+            if let Some(replaced) = replaced {
+                let _ = shared.link.send(replaced.channel(), FrameKind::Close, &[]);
+            }
+        });
+        self.link
+            .call(
+                "events.subscribe",
+                &json!({ "terminal": terminal.as_str() }),
+                Some(on_result),
+            )
+            .map(|_| ())
+    }
+
     /// Streams the attach channel `result` names, which shows `attached`, from here on.
     fn attached(&self, attached: AttachedTerminal, result: &Value, takes_automatic_input: bool) {
         let channel = FrameChannel::from_reply(result);
@@ -376,6 +413,7 @@ impl Shared {
                 return;
             }
             stream.attached = attached;
+            stream.size_report_mode = SizeReportMode::default();
             stream.automatic_input = takes_automatic_input && result["automatic_input"] == true;
         }
         self.shown
@@ -393,6 +431,47 @@ impl Shared {
             tracing::debug!(
                 error = format!("{error:#}"),
                 "herdr-core resize did not reach the core"
+            );
+        }
+    }
+
+    /// Reads `bytes` when `channel` carries the watched terminal's events, and returns whether
+    /// its size changed.
+    fn receive_size_events(&self, channel: FrameChannel, bytes: &[u8]) -> Option<bool> {
+        self.stream()
+            .size_watch
+            .as_mut()
+            .filter(|watch| watch.channel() == channel)
+            .map(|watch| watch.receive(bytes))
+    }
+
+    /// Reports the terminal's size to its program, when the program asked for reports.
+    fn report_size(&self) {
+        let (channel, kind, report) = {
+            let stream = self.stream();
+            let (Some(channel), Some(size)) = (
+                stream.channel,
+                stream.size_watch.as_ref().and_then(SizeWatch::size),
+            ) else {
+                return;
+            };
+            if !stream.size_report_mode.is_enabled() {
+                return;
+            }
+            let kind = if stream.automatic_input {
+                FrameKind::AutomaticInput
+            } else if stream.visibility == TerminalVisibility::Shown {
+                FrameKind::Data
+            } else {
+                // As typing, the report would claim the size for a hidden viewer.
+                return;
+            };
+            (channel, kind, size_report(size, stream.display.cell()))
+        };
+        if let Err(error) = self.link.send(channel, kind, &report) {
+            tracing::debug!(
+                error = format!("{error:#}"),
+                "herdr-core size report did not reach the core"
             );
         }
     }
@@ -465,13 +544,23 @@ impl Shared {
 
 impl LinkStreams for Shared {
     fn data(&self, channel: FrameChannel, bytes: Vec<u8>) {
-        let (relay, flip) = {
-            let stream = self.stream();
+        if let Some(resized) = self.receive_size_events(channel, &bytes) {
+            if resized {
+                self.report_size();
+            }
+            return;
+        }
+        let (relay, flip, reports_size) = {
+            let mut stream = self.stream();
             if stream.channel != Some(channel) {
                 return;
             }
-            (stream.relay.clone(), stream.flip)
+            let reports_size = stream.size_report_mode.observe(&bytes);
+            (stream.relay.clone(), stream.flip, reports_size)
         };
+        if reports_size {
+            self.report_size();
+        }
         if let Some(relay) = relay {
             let _ = relay.send(Relayed::Output { flip, bytes });
         }
@@ -480,6 +569,9 @@ impl LinkStreams for Shared {
     fn closed(&self, channel: FrameChannel, end: StreamEnd) {
         let (attached, flip) = {
             let mut stream = self.stream();
+            stream
+                .size_watch
+                .take_if(|watch| watch.channel() == channel);
             if stream.channel != Some(channel) {
                 return;
             }
@@ -719,6 +811,8 @@ impl HerdrCoreAttachment {
                 visibility: request.visibility,
                 withheld: false,
                 display: DisplayFacts::default(),
+                size_watch: None,
+                size_report_mode: SizeReportMode::default(),
                 returns: Vec::new(),
             }),
         });

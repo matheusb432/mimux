@@ -17,7 +17,7 @@ pub(super) struct FrameChannel(u32);
 impl FrameChannel {
     pub(super) const CONTROL: Self = Self(0);
 
-    /// The channel a `terminal.attach` reply names; none when the reply names none.
+    /// The channel a `terminal.attach` or `events.subscribe` reply names; none when it names none.
     pub(super) fn from_reply(result: &serde_json::Value) -> Option<Self> {
         let channel = u32::try_from(result["channel"].as_u64()?).ok()?;
         (channel != 0).then_some(Self(channel))

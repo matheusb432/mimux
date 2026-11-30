@@ -613,6 +613,68 @@ fn a_hidden_attachment_takes_the_size_from_no_one_until_shown() {
     shown.close();
 }
 
+#[test]
+fn a_program_that_asks_for_size_reports_takes_the_terminals_size_whichever_viewer_set_it() {
+    let Some(core) = PrivateHerdrCore::new() else {
+        eprintln!("skipping herdr-core size reports: hc is not installed");
+        return;
+    };
+    let (_fixture, executable) = core.executable();
+    let client = MultiplexerAdapter::direct(core.driver(executable));
+    let work = name("work");
+    client.create(&work, &core.project()).unwrap();
+    let dimensions = |columns, rows| TerminalDimensions::try_new(columns, rows).unwrap();
+    let last_line = || {
+        let text = terminal_text(executable, "work");
+        text.trim_end()
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let takes = |size: &str| {
+        let report = format!("^[48;{size};0;0");
+        eventually(|| last_line() == report, &format!("the report of {size}"));
+    };
+    let attachment = Attachment::open(&client, &work);
+    attachment.wait_for("$ ");
+
+    // Prints each report on a line of its own.
+    attachment.type_text("stty -icanon -echo; printf '\\033[?2048h'; tr 't\\033' '\\n^'\r");
+    takes("24;80");
+    attachment.session.resize(dimensions(62, 19)).unwrap();
+    takes("19;62");
+    let other = Attachment::open_sized(
+        &client,
+        &work,
+        dimensions(100, 30),
+        TerminalVisibility::Shown,
+    );
+    takes("30;100");
+    other.close();
+    takes("19;62");
+
+    // A viewer's terminal that sends reports too names its own size, which may not be the
+    // terminal's.
+    attachment.type_text("\x1b[48;5;6;0;0tviewert");
+    eventually(
+        || last_line() == "viewer",
+        "typing past the viewer's report",
+    );
+
+    let attached_terminal = attachment.session.attached_terminal().unwrap();
+    attachment.type_text("\x1bw");
+    eventually(
+        || *attached_terminal.borrow() == mimux_models::terminal::AttachedTerminal::SCRATCH,
+        "the flip to the scratch",
+    );
+    attachment.session.resize(dimensions(70, 20)).unwrap();
+    attachment.type_text("\x1bw");
+    takes("20;70");
+    assert!(!terminal_text(executable, "scratch-work").contains("48;20;70"));
+    attachment.close();
+}
+
 /// Types `line` into the terminal and presses Enter.
 fn send_line(executable: &str, terminal: &SessionName, line: &str) {
     let status = std::process::Command::new(executable)
