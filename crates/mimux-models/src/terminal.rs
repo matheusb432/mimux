@@ -48,8 +48,8 @@ pub use remote_host::{
     RemoteHostShutdownKind, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostSleepReason,
     RemoteHostSleepRecord, RemoteHostSleepRecordError, RemoteHostTailnet, RemoteHostTailnetPeer,
     RemoteHostTailnetPing, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
-    RemoteHostWake, RemoteHostWakeProgress, RemoteHostWakeRefusal, RemoteHostWakeRoute,
-    RemoteHostWakeTarget, RemoteHostWakeTargets, RemoteHostWakeTargetsError,
+    RemoteHostWake, RemoteHostWakeProgress, RemoteHostWakeRefusal, RemoteHostWakeTarget,
+    RemoteHostWakeTargets, RemoteHostWakeTargetsError,
 };
 pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError};
 pub use scratch_toggle_key::ScratchToggleInput;

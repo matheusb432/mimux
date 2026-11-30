@@ -8474,6 +8474,7 @@ dependencies = [
  "anyhow",
  "mimux-application",
  "mimux-models",
+ "nix 0.31.3",
 ]
 
 [[package]]
@@ -8776,6 +8777,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases 0.2.2",
  "libc",
+ "memoffset 0.9.1",
 ]
 
 [[package]]

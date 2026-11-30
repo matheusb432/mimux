@@ -3,9 +3,13 @@ use thiserror::Error;
 
 /// Sends wake packets over the network.
 pub trait WakePacketSender: Send + Sync {
-    /// Sends one copy of `packet` along `route`.
-    fn send(&self, packet: &MagicPacket, route: WakePacketRoute)
-    -> Result<(), WakePacketSendError>;
+    /// Sends one copy of `packet` along `route`: from its local address to its destination, and on
+    /// its interface where the adapter can choose one.
+    fn send(
+        &self,
+        packet: &MagicPacket,
+        route: &WakePacketRoute,
+    ) -> Result<(), WakePacketSendError>;
 }
 
 #[derive(Debug, Error)]

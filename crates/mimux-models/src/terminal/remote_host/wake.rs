@@ -143,28 +143,22 @@ impl Default for RemoteHostWake {
     }
 }
 
-/// The network a host's wake packet leaves on, and the route it takes there.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RemoteHostWakeRoute {
-    pub interface: NetworkInterfaceName,
-    pub packet: WakePacketRoute,
-}
-
 impl RemoteHostWakeTarget {
     /// The first of `networks` whose default gateway is the host's home gateway, from the
     /// interface's address to its subnet's broadcast address.
     pub fn route(
         &self,
         networks: &[LocalNetwork],
-    ) -> Result<RemoteHostWakeRoute, RemoteHostWakeRefusal> {
+    ) -> Result<WakePacketRoute, RemoteHostWakeRefusal> {
         if let Some(home) = networks
             .iter()
             .find(|network| network.gateway_mac == Some(self.home_gateway_mac))
         {
-            return Ok(RemoteHostWakeRoute {
-                interface: home.interface.clone(),
-                packet: WakePacketRoute::to_broadcast(home.address, home.broadcast_address),
-            });
+            return Ok(WakePacketRoute::to_broadcast(
+                home.interface.clone(),
+                home.address,
+                home.broadcast_address,
+            ));
         }
         Err(
             if networks.iter().any(|network| network.gateway_mac.is_some()) {
@@ -233,10 +227,10 @@ mod tests {
 
         let route = target().route(&networks).unwrap();
 
-        assert_eq!(route.interface.as_str(), "eth0");
         assert_eq!(
-            route.packet,
+            route,
             WakePacketRoute::to_broadcast(
+                NetworkInterfaceName::try_new("eth0".to_owned()).unwrap(),
                 Ipv4Addr::new(192, 0, 2, 20),
                 Ipv4Addr::new(192, 0, 2, 255)
             )

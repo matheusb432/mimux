@@ -8,7 +8,7 @@ use crate::ports::{WakePacketSendError, WakePacketSender};
 /// UDP gives no delivery receipt, so a few copies cover a dropped one.
 pub const WAKE_PACKET_COPIES: usize = 3;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SendWakePacket {
     pub mac: MacAddress,
     pub route: WakePacketRoute,
@@ -19,9 +19,10 @@ pub fn execute(
     command: SendWakePacket,
     sender: &impl WakePacketSender,
 ) -> Result<(), WakePacketSendError> {
-    let packet = MagicPacket::from_mac(command.mac);
+    let SendWakePacket { mac, route } = command;
+    let packet = MagicPacket::from_mac(mac);
     for _ in 0..WAKE_PACKET_COPIES {
-        sender.send(&packet, command.route)?;
+        sender.send(&packet, &route)?;
     }
     Ok(())
 }
@@ -31,7 +32,10 @@ pub fn execute(
 mod tests {
     use std::{net::Ipv4Addr, sync::Mutex};
 
-    use mimux_models::wake_on_lan::{MacAddress, MagicPacket, WakePacketRoute};
+    use mimux_models::{
+        NetworkInterfaceName,
+        wake_on_lan::{MacAddress, MagicPacket, WakePacketRoute},
+    };
 
     use super::{SendWakePacket, WAKE_PACKET_COPIES};
     use crate::{
@@ -58,13 +62,13 @@ mod tests {
         fn send(
             &self,
             packet: &MagicPacket,
-            route: WakePacketRoute,
+            route: &WakePacketRoute,
         ) -> Result<(), WakePacketSendError> {
             let mut sent = self.sent.lock().unwrap();
             if sent.len() >= self.fails_from {
                 return Err(WakePacketSendError(anyhow::anyhow!("network is down")));
             }
-            sent.push((packet.clone(), route));
+            sent.push((packet.clone(), route.clone()));
             Ok(())
         }
     }
@@ -73,6 +77,7 @@ mod tests {
         SendWakePacket {
             mac: MacAddress::from_octets([0x02, 0, 0, 0, 0, 0x01]),
             route: WakePacketRoute::to_broadcast(
+                NetworkInterfaceName::try_new("eth0".to_owned()).unwrap(),
                 Ipv4Addr::new(192, 168, 1, 20),
                 Ipv4Addr::new(192, 168, 1, 255),
             ),

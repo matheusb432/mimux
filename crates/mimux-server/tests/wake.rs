@@ -3,15 +3,27 @@
 
 //! Waking a configured host over Wake-on-LAN through a real server: a box on the host's home
 //! network sends the magic packet there and lists the host as one it can wake, a box on another
-//! network refuses and sends nothing, and a host without a wake target is refused as unconfigured.
+//! network refuses and sends nothing, a box with two cards there sends on the one it names, and a
+//! host without a wake target is refused as unconfigured.
 //! The configured wake relay reaches only the callers the server authenticates.
 
 use std::{
-    net::Ipv4Addr, os::unix::fs::PermissionsExt as _, path::Path, process::Stdio, time::Duration,
+    net::{Ipv4Addr, SocketAddrV4},
+    os::{
+        fd::{AsRawFd as _, OwnedFd},
+        unix::fs::PermissionsExt as _,
+    },
+    path::Path,
+    process::Stdio,
+    time::{Duration, Instant},
 };
 
 use mimux_wire::pb::{
     self, ErrorDetail, ErrorReason, terminal_session_service_client::TerminalSessionServiceClient,
+};
+use nix::sys::{
+    socket::{AddressFamily, LinkAddr, SockFlag, SockProtocol, SockType},
+    time::{TimeVal, TimeValLike as _},
 };
 use prost::Message as _;
 use tokio::{net::UdpSocket, time::timeout};
@@ -259,4 +271,103 @@ async fn a_box_on_the_hosts_home_network_sends_its_wake_packet_there_and_one_els
             .is_err(),
         "a box on another network sent the wake packet"
     );
+}
+
+/// Frames to the wake packet's port as they reach the hub, with the hub's device each arrived on.
+struct HubCapture(OwnedFd);
+
+/// A UDP datagram in an Ethernet frame without IPv4 options: where its headers end.
+const ETHERNET_HEADER_BYTES: usize = 14;
+const UDP_PAYLOAD_OFFSET: usize = ETHERNET_HEADER_BYTES + 20 + 8;
+
+impl HubCapture {
+    fn start() -> Self {
+        let socket = nix::sys::socket::socket(
+            AddressFamily::Packet,
+            SockType::Raw,
+            SockFlag::SOCK_CLOEXEC,
+            SockProtocol::EthAll,
+        )
+        .unwrap();
+        nix::sys::socket::setsockopt(
+            &socket,
+            nix::sys::socket::sockopt::ReceiveTimeout,
+            &TimeVal::milliseconds(100),
+        )
+        .unwrap();
+        Self(socket)
+    }
+
+    /// The hub's device and the Ethernet source of the next frame that carries `payload` into the
+    /// hub, within a bounded time.
+    fn next_carrying(&self, payload: &[u8]) -> Option<(String, String)> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut frame = [0; 2048];
+        while Instant::now() < deadline {
+            let Ok((length, Some(link))) =
+                nix::sys::socket::recvfrom::<LinkAddr>(self.0.as_raw_fd(), &mut frame)
+            else {
+                continue;
+            };
+            if frame[..length].get(UDP_PAYLOAD_OFFSET..) != Some(payload) {
+                continue;
+            }
+            let device = nix::net::if_::if_indextoname(link.ifindex().try_into().unwrap())
+                .unwrap()
+                .into_string()
+                .unwrap();
+            let source = frame[6..12]
+                .iter()
+                .map(|octet| format!("{octet:02x}"))
+                .collect::<Vec<_>>()
+                .join(":");
+            return Some((device, source));
+        }
+        None
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_packet_leaves_on_the_named_card_when_broadcasts_prefer_the_other() {
+    let Some(mut lab) = NetworkLab::enter(
+        "wake::a_wake_packet_leaves_on_the_named_card_when_broadcasts_prefer_the_other",
+    ) else {
+        return;
+    };
+    let lab_box = lab.add_box("laptop");
+    let second_card = lab_box.add_second_card();
+    let capture = HubCapture::start();
+
+    let unpinned = b"a broadcast from the first card's address";
+    let broadcast = SocketAddrV4::new(lab_box.broadcast_address(), 9);
+    lab_box.run(|| {
+        let socket = std::net::UdpSocket::bind((lab_box.address(), 0)).unwrap();
+        socket.set_broadcast(true).unwrap();
+        socket.send_to(unpinned, broadcast).unwrap();
+    });
+    let (device, _) = capture.next_carrying(unpinned).unwrap();
+    assert_eq!(
+        device,
+        second_card.hub_device_name(),
+        "the kernel sends broadcasts from the first card's address on the second card"
+    );
+
+    let root = tempfile::tempdir().unwrap();
+    let server = start_server(
+        Some(&lab_box),
+        root.path(),
+        "laptop",
+        &wake_line(lab_box.hub_hardware_address()),
+    );
+    let _forward = lab_box.forward_to_loopback(server.port());
+    let channel = support::connect_at(lab_box.socket_address(server.port())).await;
+
+    let interface = wake(&channel, "tower").await.unwrap();
+
+    assert_eq!(interface, lab_box.device_name());
+    for copy in 0..WAKE_PACKET_COPIES {
+        let (device, source) = capture.next_carrying(&magic_packet()).unwrap();
+        assert_eq!(device, lab_box.hub_device_name(), "copy {copy}");
+        assert_eq!(source, lab_box.hardware_address(), "copy {copy}");
+    }
 }

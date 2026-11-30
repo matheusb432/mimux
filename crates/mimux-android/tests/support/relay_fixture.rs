@@ -83,9 +83,9 @@ impl WakePacketSender for StandIns {
     fn send(
         &self,
         packet: &MagicPacket,
-        route: WakePacketRoute,
+        route: &WakePacketRoute,
     ) -> Result<(), WakePacketSendError> {
-        lock(&self.0.sent).push((packet.clone(), route));
+        lock(&self.0.sent).push((packet.clone(), route.clone()));
         Ok(())
     }
 }

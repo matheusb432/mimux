@@ -100,8 +100,8 @@ web-push-native = { workspace = true }
 brotli-decompressor = "6.2.0"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-# The network lab's tests enter namespaces and bind the lab's system files in place.
-nix = { version = "0.31.3", features = ["mount", "sched", "user"] }
+# The network lab's tests enter namespaces, bind the lab's system files in place, and capture frames.
+nix = { version = "0.31.3", features = ["mount", "net", "sched", "socket", "user"] }
 zbus = { workspace = true }
 
 [lints]

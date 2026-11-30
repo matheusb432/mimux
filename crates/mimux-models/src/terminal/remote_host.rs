@@ -24,8 +24,7 @@ pub use unavailability::{
 };
 pub use wake::{
     LocalNetwork, NetworkInterfaceName, NetworkInterfaceNameError, RemoteHostWake,
-    RemoteHostWakeRefusal, RemoteHostWakeRoute, RemoteHostWakeTarget, RemoteHostWakeTargets,
-    RemoteHostWakeTargetsError,
+    RemoteHostWakeRefusal, RemoteHostWakeTarget, RemoteHostWakeTargets, RemoteHostWakeTargetsError,
 };
 pub use wake_progress::{
     REMOTE_HOST_WAKE_CHECK_INTERVAL, REMOTE_HOST_WAKE_DURATION_USUAL, REMOTE_HOST_WAKE_WAIT_MAX,

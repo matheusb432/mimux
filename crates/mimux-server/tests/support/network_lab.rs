@@ -11,6 +11,9 @@
 //! keep running. Neighbour entries are permanent, so no address lookup fails while a box sleeps,
 //! as none does for a Tailscale peer.
 //!
+//! [`LabBox::add_second_card`] links a box to the hub twice on one subnet, as a laptop on both
+//! cable and Wi-Fi.
+//!
 //! Each box runs OpenSSH's `sshd` on port 22, and [`NetworkLab::ssh_directory`] holds an `ssh`
 //! that reaches the boxes with the lab's key and no user configuration, so a server configured with
 //! a box as a host reaches it over real `ssh`. Inside the lab, `/etc/passwd`, `/etc/group`,
@@ -311,7 +314,7 @@ impl NetworkLab {
             &["-batch", "-"],
             Some(&format!(
                 "link set lo up\n\
-                 addr add {box_address}/30 dev {device}\n\
+                 addr add {box_address}/24 dev {device}\n\
                  link set {device} up\n\
                  neigh replace {hub_address} lladdr {hub_hardware} dev {device} nud permanent\n\
                  route add default via {hub_address}\n",
@@ -325,7 +328,7 @@ impl NetworkLab {
             &self.tools.ip,
             &["-batch", "-"],
             Some(&format!(
-                "addr add {hub_address}/30 dev {device}\n\
+                "addr add {hub_address}/24 dev {device}\n\
                  link set {device} up\n\
                  neigh replace {box_address} lladdr {box_hardware} dev {device} nud permanent\n",
                 box_address = link.box_address,
@@ -346,6 +349,7 @@ impl NetworkLab {
             link,
             namespace,
             hub: Namespace::hub()?,
+            ip: self.tools.ip.clone(),
             tc: self.tools.tc.clone(),
             login_directory,
             sshd,
@@ -487,6 +491,19 @@ impl BoxLink {
     }
 }
 
+/// A box's second card, linked to the hub beside its first.
+pub struct SecondCard {
+    hub_device: String,
+    box_device: String,
+}
+
+impl SecondCard {
+    /// The name of the hub's end of this card's link.
+    pub fn hub_device_name(&self) -> &str {
+        &self.hub_device
+    }
+}
+
 /// When a box's link went silent.
 #[derive(Clone, Copy, Debug)]
 pub struct Pause {
@@ -512,6 +529,7 @@ pub struct LabBox {
     link: BoxLink,
     namespace: Namespace,
     hub: Namespace,
+    ip: PathBuf,
     tc: PathBuf,
     login_directory: PathBuf,
     sshd: Child,
@@ -537,6 +555,79 @@ impl LabBox {
     /// The name of this box's end of its link, its interface toward the hub.
     pub fn device_name(&self) -> &str {
         &self.link.box_device
+    }
+
+    /// Links a second card of this box to the hub, on the subnet of its first and with the same
+    /// default gateway at a higher metric, as Wi-Fi beside a cable on one home network, and has the
+    /// kernel prefer it for the subnet's broadcast address, as it prefers the card that joined the
+    /// network first. [`Self::pause`] leaves the second card's link alone.
+    pub fn add_second_card(&self) -> SecondCard {
+        self.try_add_second_card()
+            .with_context(|| format!("adding a second card to {}", self.name))
+            .unwrap()
+    }
+
+    fn try_add_second_card(&self) -> anyhow::Result<SecondCard> {
+        let card = SecondCard {
+            hub_device: format!("{}second", self.link.hub_device),
+            box_device: format!("{}second", self.link.box_device),
+        };
+        self.namespace.command(
+            &self.ip,
+            &[
+                "link",
+                "add",
+                &card.box_device,
+                "type",
+                "veth",
+                "peer",
+                "name",
+                &card.hub_device,
+                "netns",
+                &std::process::id().to_string(),
+            ],
+            None,
+        )?;
+        self.hub
+            .command(&self.ip, &["link", "set", &card.hub_device, "up"], None)?;
+        let [first, second, third, _] = self.link.box_address.octets();
+        self.namespace.command(
+            &self.ip,
+            &["-batch", "-"],
+            Some(&format!(
+                "addr add {second_address}/24 dev {second_device}\n\
+                 link set {second_device} up\n\
+                 neigh replace {hub_address} lladdr {hub_hardware} dev {second_device} nud permanent\n\
+                 route add default via {hub_address} dev {second_device} metric 600\n\
+                 route del table local broadcast {broadcast} dev {first_device}\n\
+                 route append table local broadcast {broadcast} dev {first_device} proto kernel \
+                 scope link src {first_address}\n",
+                second_address = Ipv4Addr::new(first, second, third, 3),
+                second_device = card.box_device,
+                hub_address = self.link.hub_address,
+                hub_hardware = self.link.hub_hardware_address,
+                broadcast = self.broadcast_address(),
+                first_device = self.link.box_device,
+                first_address = self.link.box_address,
+            )),
+        )?;
+        Ok(card)
+    }
+
+    /// The broadcast address of this box's subnet.
+    pub fn broadcast_address(&self) -> Ipv4Addr {
+        let [first, second, third, _] = self.link.box_address.octets();
+        Ipv4Addr::new(first, second, third, 255)
+    }
+
+    /// The card address of this box's end of its link.
+    pub fn hardware_address(&self) -> &str {
+        &self.link.box_hardware_address
+    }
+
+    /// The name of the hub's end of this box's link.
+    pub fn hub_device_name(&self) -> &str {
+        &self.link.hub_device
     }
 
     /// Where other boxes and the test reach `port` on this box.

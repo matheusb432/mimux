@@ -13,7 +13,10 @@ use std::{
 use anyhow::Context as _;
 use mimux_android::{RelayStatus, WAKE_REQUESTS_MAX};
 use mimux_application::wake_on_lan::send_wake_packet::WAKE_PACKET_COPIES;
-use mimux_models::wake_on_lan::{MagicPacket, WakePacketRoute};
+use mimux_models::{
+    NetworkInterfaceName,
+    wake_on_lan::{MagicPacket, WakePacketRoute},
+};
 
 use crate::support::relay_fixture::{
     ADDRESS_CHECK_INTERVAL, CAFE_GATEWAY, HOME_GATEWAY, RelayFixture, settle,
@@ -171,6 +174,7 @@ fn a_wake_from_the_pages_origin_sends_one_burst_and_shows_the_computer_waking() 
         assert_eq!(
             route,
             WakePacketRoute::to_broadcast(
+                NetworkInterfaceName::try_new("wlan0".to_owned()).unwrap(),
                 Ipv4Addr::new(192, 168, 1, 20),
                 Ipv4Addr::new(192, 168, 1, 255)
             )

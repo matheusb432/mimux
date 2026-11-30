@@ -110,9 +110,9 @@ pub use terminal::{
     RemoteHostShutdownKind, RemoteHostSignOfLife, RemoteHostSignals, RemoteHostSleepReason,
     RemoteHostSleepRecord, RemoteHostSleepRecordError, RemoteHostTailnet, RemoteHostTailnetPeer,
     RemoteHostTailnetPing, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
-    RemoteHostWake, RemoteHostWakeProgress, RemoteHostWakeRefusal, RemoteHostWakeRoute,
-    RemoteHostWakeTarget, RemoteHostWakeTargets, RemoteHostWakeTargetsError, ScratchSessionBase,
-    ScratchSessionBaseError, SessionName, SessionNameError, terminal_control_byte,
+    RemoteHostWake, RemoteHostWakeProgress, RemoteHostWakeRefusal, RemoteHostWakeTarget,
+    RemoteHostWakeTargets, RemoteHostWakeTargetsError, ScratchSessionBase, ScratchSessionBaseError,
+    SessionName, SessionNameError, terminal_control_byte,
 };
 pub use terminal_action::{
     TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionCatalog,

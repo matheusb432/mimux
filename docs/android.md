@@ -41,7 +41,7 @@ Push a list with `adb push computers.toml /sdcard/Android/data/com.mimux.android
 The app looks for each computer when it comes to the front and every quarter minute while it shows the home screen: it opens a TCP connection to the SSH port at each of the computer's addresses at once, for a few seconds.
 A computer that accepts or refuses is awake; one that never answers, or whose local address does not answer, is asleep or off; when the phone could try none of its addresses, as offline, it is unknown.
 
-Wake sends the computer's wake packet from the phone's own address on the Wi-Fi network to that network's broadcast address, as `mimux wake` does, so Tailscale's VPN on the phone does not carry it.
+Wake sends the computer's wake packet out of the phone's Wi-Fi interface, from its address there to that network's broadcast address, as `mimux wake` does, so Tailscale's VPN on the phone does not carry it.
 The card then fills a bar towards the half minute a wake usually takes while the app looks for the computer every few seconds, and shows how long the wake took once it answers.
 After three minutes without an answer, it says what to check and offers **Try again**.
 Only Wake and Try again send a packet; [the tracker](../crates/mimux-android/src/tracker.rs) owns the timings.

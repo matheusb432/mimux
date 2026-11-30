@@ -77,15 +77,14 @@ pub fn execute(
             host: host.clone(),
             refusal,
         })?;
+    let interface = route.interface.clone();
     send_wake_packet::execute(
         SendWakePacket {
             mac: target.mac,
-            route: route.packet,
+            route,
         },
         sender,
     )
     .map_err(WakeRemoteHostError::Send)?;
-    Ok(RemoteHostWakeSent {
-        interface: route.interface,
-    })
+    Ok(RemoteHostWakeSent { interface })
 }

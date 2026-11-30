@@ -8,7 +8,10 @@ use std::{
 };
 
 use mimux_application::ports::WakePacketSender as _;
-use mimux_models::wake_on_lan::{MacAddress, MagicPacket, WakePacketRoute};
+use mimux_models::{
+    NetworkInterfaceName,
+    wake_on_lan::{MacAddress, MagicPacket, WakePacketRoute},
+};
 use mimux_wake_on_lan::UdpWakePacketSender;
 
 fn listener() -> (UdpSocket, SocketAddrV4) {
@@ -20,6 +23,10 @@ fn listener() -> (UdpSocket, SocketAddrV4) {
     (listener, address)
 }
 
+fn interface(name: &str) -> NetworkInterfaceName {
+    NetworkInterfaceName::try_new(name.to_owned()).unwrap()
+}
+
 #[test]
 fn a_packet_leaves_from_the_routes_local_address_for_its_destination() {
     let (listener, address) = listener();
@@ -28,7 +35,8 @@ fn a_packet_leaves_from_the_routes_local_address_for_its_destination() {
     UdpWakePacketSender
         .send(
             &packet,
-            WakePacketRoute {
+            &WakePacketRoute {
+                interface: interface("lo"),
                 local_address: Ipv4Addr::LOCALHOST,
                 destination: address,
             },
@@ -49,7 +57,8 @@ fn a_local_address_this_box_does_not_hold_fails_naming_it() {
     let error = UdpWakePacketSender
         .send(
             &packet,
-            WakePacketRoute {
+            &WakePacketRoute {
+                interface: interface("lo"),
                 local_address: Ipv4Addr::new(192, 0, 2, 1),
                 destination: address,
             },
@@ -61,4 +70,25 @@ fn a_local_address_this_box_does_not_hold_fails_naming_it() {
         error.contains("opening a UDP socket at 192.0.2.1"),
         "{error}"
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn an_interface_this_box_does_not_have_fails_naming_it() {
+    let (_listener, address) = listener();
+    let packet = MagicPacket::from_mac(MacAddress::from_octets([0x02, 0, 0, 0, 0, 0x01]));
+
+    let error = UdpWakePacketSender
+        .send(
+            &packet,
+            &WakePacketRoute {
+                interface: interface("absent0"),
+                local_address: Ipv4Addr::LOCALHOST,
+                destination: address,
+            },
+        )
+        .unwrap_err();
+
+    let error = format!("{:#}", anyhow::Error::from(error));
+    assert!(error.contains("finding the interface absent0"), "{error}");
 }

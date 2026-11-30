@@ -86,9 +86,8 @@ impl ComputerTracker {
     /// Takes the phone's networks, or `None` when the phone would not tell.
     pub fn read_networks(&mut self, networks: Option<&[LocalNetwork]>) {
         for computer in &mut self.computers {
-            computer.route = networks
-                .and_then(|networks| computer.listed.wake.route(networks).ok())
-                .map(|route| route.packet);
+            computer.route =
+                networks.and_then(|networks| computer.listed.wake.route(networks).ok());
         }
         self.network = match networks {
             None => PhoneNetwork::Unknown,
@@ -199,7 +198,7 @@ impl ComputerTracker {
         ) {
             return WakeDecision::Ignored;
         }
-        let Some(route) = computer.route else {
+        let Some(route) = computer.route.clone() else {
             return WakeDecision::Refused;
         };
         computer.state = ComputerState::Waking {
@@ -404,6 +403,7 @@ addresses = ["notebook"]
         assert_eq!(
             packet.route,
             WakePacketRoute::to_broadcast(
+                NetworkInterfaceName::try_new("wlan0".to_owned()).unwrap(),
                 Ipv4Addr::new(192, 168, 1, 20),
                 Ipv4Addr::new(192, 168, 1, 255)
             )

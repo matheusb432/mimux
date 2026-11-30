@@ -17,5 +17,8 @@ anyhow = { workspace = true }
 mimux-application = { workspace = true }
 mimux-models = { workspace = true }
 
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+nix = { version = "0.31.3", features = ["net", "socket", "uio"] }
+
 [lints]
 workspace = true

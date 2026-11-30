@@ -9,6 +9,8 @@ use std::{
 
 use thiserror::Error;
 
+use crate::NetworkInterfaceName;
+
 /// The port wake packets go to, the discard service's, which nothing on the target answers.
 pub const WAKE_PACKET_PORT: u16 = 9;
 
@@ -99,19 +101,26 @@ impl MagicPacket {
     }
 }
 
-/// Where a box sends a wake packet: from one of its own IPv4 addresses to a broadcast address of
-/// that address's network, which carries it to every card there.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Where a box sends a wake packet: out of one of its interfaces, from an IPv4 address that
+/// interface holds, to a broadcast address of that address's network, which carries it to every
+/// card there.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WakePacketRoute {
+    pub interface: NetworkInterfaceName,
     pub local_address: Ipv4Addr,
     pub destination: SocketAddrV4,
 }
 
 impl WakePacketRoute {
-    /// From `local_address` to `broadcast_address` at [`WAKE_PACKET_PORT`].
+    /// Out of `interface`, from `local_address` to `broadcast_address` at [`WAKE_PACKET_PORT`].
     #[must_use]
-    pub const fn to_broadcast(local_address: Ipv4Addr, broadcast_address: Ipv4Addr) -> Self {
+    pub const fn to_broadcast(
+        interface: NetworkInterfaceName,
+        local_address: Ipv4Addr,
+        broadcast_address: Ipv4Addr,
+    ) -> Self {
         Self {
+            interface,
             local_address,
             destination: SocketAddrV4::new(broadcast_address, WAKE_PACKET_PORT),
         }
