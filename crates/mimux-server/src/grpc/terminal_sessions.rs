@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use mimux_application::{
     ports::RemoteScratchSessionError,
     terminal::{
@@ -68,6 +70,7 @@ impl TerminalSessionApi {
         remote_host_admission::admit(&host, &remote_hosts.snapshot())
             .map_err(|error| unavailable_hosts::admission_refused(remote_hosts, error))?;
         let _host_operation = remote_hosts.lock_host_operation(&host).await;
+        let contact_started_at = Instant::now();
         let deleted = delete_remote_terminal_session::execute(
             delete_remote_terminal_session::DeleteRemoteTerminalSession {
                 host: host.clone(),
@@ -90,6 +93,7 @@ impl TerminalSessionApi {
                     match unavailable_hosts::record_unreachable(
                         remote_hosts,
                         &host,
+                        contact_started_at,
                         failure,
                         &error,
                     )
@@ -195,6 +199,7 @@ impl TerminalSessionService for TerminalSessionApi {
             Some(host) => remote_hosts.lock_host_operation(host).await,
             None => None,
         };
+        let contact_started_at = Instant::now();
         let observation = ensure_terminal_session::execute(
             session,
             &self.state.db,
@@ -209,7 +214,9 @@ impl TerminalSessionService for TerminalSessionApi {
             ensure_terminal_session_status(remote_hosts, error, &self.state.local_machine)
         })?;
         if let Some(observation) = observation {
-            self.state.remote_hosts.record_observation(observation);
+            self.state
+                .remote_hosts
+                .record_observation(observation, contact_started_at);
         }
         if let Some(host) = &host {
             self.state
@@ -256,6 +263,7 @@ impl TerminalSessionService for TerminalSessionApi {
             ScratchSessionMachine::Remote { host, .. } => Some(host.clone()),
             ScratchSessionMachine::Local { .. } => None,
         };
+        let contact_started_at = Instant::now();
         let started = start_scratch_terminal_session::execute(
             StartScratchTerminalSession { base, machine },
             &self.state.db,
@@ -268,7 +276,10 @@ impl TerminalSessionService for TerminalSessionApi {
         .await
         .map_err(|error| start_scratch_terminal_session_status(remote_hosts, error))?;
         match started.observation {
-            Some(observation) => self.state.remote_hosts.record_observation(observation),
+            Some(observation) => self
+                .state
+                .remote_hosts
+                .record_observation(observation, contact_started_at),
             None if remote.is_some() => self.state.remote_hosts.request_listing(),
             None => {}
         }

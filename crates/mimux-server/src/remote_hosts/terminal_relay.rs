@@ -5,7 +5,7 @@
 use std::{
     io::Read,
     sync::{Arc, Mutex, PoisonError, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bytes::Bytes;
@@ -69,6 +69,7 @@ impl RemoteTerminalClient for RelayedTerminals {
         dimensions: TerminalDimensions,
         visibility: TerminalVisibility,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
+        let started_at = Instant::now();
         let (process, input, output) = self
             .hosts
             .client
@@ -77,6 +78,7 @@ impl RemoteTerminalClient for RelayedTerminals {
         let relay = RelayProcess {
             host: host.clone(),
             process: Arc::new(Mutex::new(Some(process))),
+            started_at,
             hosts: self.hosts.clone(),
             runtime: self.runtime.clone(),
         };
@@ -141,6 +143,7 @@ struct RelayProcess {
     host: RemoteHost,
     /// Taken once the relay shuts down.
     process: Arc<Mutex<Option<SshTerminalRelay>>>,
+    started_at: Instant,
     hosts: RemoteHosts,
     runtime: tokio::runtime::Handle,
 }
@@ -184,7 +187,7 @@ impl RelayProcess {
         self.runtime.block_on(async {
             let _operation = self.hosts.lock_host_operation(&self.host).await;
             self.hosts
-                .record_unreachable(&self.host, failure, &error)
+                .record_unreachable(&self.host, self.started_at, failure, &error)
                 .await;
         });
     }

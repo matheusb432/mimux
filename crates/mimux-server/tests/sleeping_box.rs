@@ -15,7 +15,9 @@
 //! replication, which lists it as gone to sleep for the reason it gave at once, holds it without
 //! `ssh` attempts while it sleeps, and admits its tabs within seconds of the box announcing it
 //! woke; the box's own clients get a notice before their connection closes, and logind waits for
-//! the box no longer than the bound on its announcement. A box that wakes while the watching
+//! the box no longer than the bound on its announcement. Until it suspends, the box stays listed as
+//! gone to sleep whatever it answers, and one that stayed awake is listed again once its answers
+//! count. A box that wakes while the watching
 //! server waits out a retry of its records pulls the watching server's records, which has the
 //! watching server try it at once.
 
@@ -48,13 +50,33 @@ use crate::support::{
 
 /// Answers as the sleeping box's Mimux does over `ssh`: it lists one session, relays it with the
 /// frames in `relay-frames` beside it, and its activity stream fails as a stopped server's does.
-/// While `stopped` exists beside it, every command fails as one whose server does not run.
+/// While `stopped` exists beside it, every command fails as one whose server does not run. A
+/// listing that finds `listing-held` there makes `listing-waits` and waits until it is gone, then
+/// fails as `stopped` has it when it held that word; a relay that finds `relay-held` waits the same
+/// way, making `relay-waits`, then ends as `ssh` does when the host refuses its key. Each waits 20
+/// s at most.
 const BOX_MIMUX: &str = r#"#!/bin/sh
 if test -f "$(dirname "$0")/stopped"; then echo 'mimux: the server is not running' >&2; exit 5; fi
+directory=$(dirname "$0")
+wait_while_held() {
+  : > "$directory/$1-waits"
+  waits=0
+  while test -f "$directory/$1-held" && [ "$waits" -lt 400 ]; do sleep 0.05; waits=$((waits + 1)); done
+}
 case "$*" in
-  "terminal relay") cat "$(dirname "$0")/relay-frames"; cat > /dev/null ;;
+  "terminal relay")
+    if test -f "$directory/relay-held"; then
+      wait_while_held relay
+      echo 'notebook: Permission denied (publickey).' >&2; exit 255
+    fi
+    cat "$(dirname "$0")/relay-frames"; cat > /dev/null ;;
   "terminal list --json") printf '["alpha"]' ;;
   "terminal panes --json")
+    if test -f "$directory/listing-held"; then
+      answer=$(cat "$directory/listing-held")
+      wait_while_held listing
+      if [ "$answer" = stopped ]; then echo 'mimux: the server is not running' >&2; exit 5; fi
+    fi
     printf '[{"session_name":"alpha","panes":[{"pane_id":"%%1","active":true,"foreground_command":"zsh","title":null}]}]' ;;
   "terminal activity watch"*) echo 'mimux: the server is not running' >&2; exit 5 ;;
   "workspace watch") exec bash "$(dirname "$0")/watch-relay.bash" ;;
@@ -782,6 +804,343 @@ async fn a_box_that_announces_sleep_is_listed_asleep_at_once_left_untried_and_ba
         "the watching server's log under {}",
         watcher_root.path().display()
     );
+}
+
+/// Halves the watching server's waits, so it takes an answer as saying nothing of a box's return
+/// for 5 s after the box announced it goes down.
+const GOING_DOWN_WATCHER_TIMERS: support::RemoteHostTimerDivisor =
+    support::RemoteHostTimerDivisor(2);
+/// How long the watching server takes an answer as saying nothing of the box's return, halved.
+const GOING_DOWN_IGNORED_DURATION: Duration = Duration::from_secs(5);
+/// How long a box that announced its sleep goes on answering, longer than any attempt that a
+/// request or an answer brings within the watching server's halved spacing.
+const STILL_ANSWERING: Duration = Duration::from_millis(2_500);
+/// How soon after answers count again a box that answers must be listed.
+const LISTED_ONCE_COUNTED_MAX: Duration = Duration::from_secs(3);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_that_announced_its_sleep_stays_listed_asleep_while_it_still_answers() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_box_that_announced_its_sleep_stays_listed_asleep_while_it_still_answers",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    let mut announcing = AnnouncingBox::start(&notebook, &[]).await;
+    let notebook_https = notebook.socket_address(announcing.server.port());
+    let machine_held = announcing.logind.delay_inhibitor().await;
+    let watcher_root = tempfile::tempdir().unwrap();
+    let (watcher, watcher_channel, mut hosts) =
+        watch_announcing_box(&lab, watcher_root.path(), &announcing).await;
+    go_to_sleep(notebook_https, &announcing.logind, machine_held, &mut hosts).await;
+
+    // A phone's terminal on notebook ends with the announcement and reopens, and its user retries.
+    refuse_tab_for_sleep(watcher.port()).await;
+    refresh(&watcher_channel).await;
+    stay_asleep(&watcher_channel, STILL_ANSWERING).await;
+    notebook.pause();
+    stay_asleep(&watcher_channel, GOING_DOWN_IGNORED_DURATION).await;
+
+    notebook.resume();
+    announcing.logind.prepare_for_sleep(false).await;
+    let machine_held_again = announcing.logind.delay_inhibitor().await;
+    notebook_where(&mut hosts, |host| {
+        matches!(host.listing, Some(Listing::Running(_)))
+    })
+    .await;
+    wait_until_replicating(&watcher_channel, "notebook").await;
+    go_to_sleep(
+        notebook_https,
+        &announcing.logind,
+        machine_held_again,
+        &mut hosts,
+    )
+    .await;
+    refuse_tab_for_sleep(watcher.port()).await;
+    stay_asleep(&watcher_channel, STILL_ANSWERING).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_that_announced_its_sleep_stays_listed_asleep_while_its_machine_answers_at_home() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_box_that_announced_its_sleep_stays_listed_asleep_while_its_machine_answers_at_home",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    let mut announcing = AnnouncingBox::start(&notebook, &[]).await;
+    let machine_held = announcing.logind.delay_inhibitor().await;
+    let watcher_root = tempfile::tempdir().unwrap();
+    TailnetReport {
+        status: watcher_root.path().join("bin/tailscale-status.json"),
+        lan_address: notebook.address(),
+    }
+    .report(true, "0001-01-01T00:00:00Z");
+    let (_watcher, watcher_channel, mut hosts) =
+        watch_announcing_box(&lab, watcher_root.path(), &announcing).await;
+    go_to_sleep(
+        notebook.socket_address(announcing.server.port()),
+        &announcing.logind,
+        machine_held,
+        &mut hosts,
+    )
+    .await;
+
+    // Each of these session lists asks for a listing, which probes the machine at home.
+    stay_asleep(&watcher_channel, STILL_ANSWERING).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scan_under_way_as_a_box_announces_its_sleep_keeps_it_listed_asleep() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_scan_under_way_as_a_box_announces_its_sleep_keeps_it_listed_asleep",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    let mut announcing = AnnouncingBox::start(&notebook, &[]).await;
+    let notebook_https = notebook.socket_address(announcing.server.port());
+    let watcher_root = tempfile::tempdir().unwrap();
+    let (_watcher, watcher_channel, mut hosts) =
+        watch_announcing_box(&lab, watcher_root.path(), &announcing).await;
+
+    for answer in ["running", "stopped"] {
+        wait_until_replicating(&watcher_channel, "notebook").await;
+        let machine_held = announcing.logind.delay_inhibitor().await;
+        let held = HeldCommand::hold(notebook.login_directory(), "listing", answer);
+        refresh(&watcher_channel).await;
+        held.wait_until_it_waits().await;
+        go_to_sleep(notebook_https, &announcing.logind, machine_held, &mut hosts).await;
+        held.release();
+        stay_asleep(&watcher_channel, STILL_ANSWERING).await;
+
+        announcing.logind.prepare_for_sleep(false).await;
+        notebook_where(&mut hosts, |host| {
+            matches!(host.listing, Some(Listing::Running(_)))
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tab_opening_as_a_box_announces_its_sleep_that_fails_long_after_keeps_it_listed_asleep() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_tab_opening_as_a_box_announces_its_sleep_that_fails_long_after_keeps_it_listed_asleep",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    let mut announcing = AnnouncingBox::start(&notebook, &[]).await;
+    let machine_held = announcing.logind.delay_inhibitor().await;
+    let watcher_root = tempfile::tempdir().unwrap();
+    let (watcher, watcher_channel, mut hosts) =
+        watch_announcing_box(&lab, watcher_root.path(), &announcing).await;
+    let held = HeldCommand::hold(notebook.login_directory(), "relay", "");
+    let watcher_port = watcher.port();
+    let opening = tokio::spawn(async move { attach(watcher_port).await });
+    held.wait_until_it_waits().await;
+    go_to_sleep(
+        notebook.socket_address(announcing.server.port()),
+        &announcing.logind,
+        machine_held,
+        &mut hosts,
+    )
+    .await;
+    stay_asleep(
+        &watcher_channel,
+        GOING_DOWN_IGNORED_DURATION + Duration::from_secs(1),
+    )
+    .await;
+
+    held.release();
+    let frame = opening.await.unwrap();
+    assert!(
+        refused_for_sleep(&frame),
+        "a tab that began opening before notebook announced its sleep ended with {frame:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_that_announced_its_sleep_but_stayed_awake_is_listed_once_its_answers_count() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_box_that_announced_its_sleep_but_stayed_awake_is_listed_once_its_answers_count",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    let mut announcing = AnnouncingBox::start(&notebook, &[]).await;
+    let machine_held = announcing.logind.delay_inhibitor().await;
+    let watcher_root = tempfile::tempdir().unwrap();
+    let (watcher, _watcher_channel, mut hosts) =
+        watch_announcing_box(&lab, watcher_root.path(), &announcing).await;
+    go_to_sleep(
+        notebook.socket_address(announcing.server.port()),
+        &announcing.logind,
+        machine_held,
+        &mut hosts,
+    )
+    .await;
+    let asleep = Instant::now();
+
+    refuse_tab_for_sleep(watcher.port()).await;
+    notebook_where(&mut hosts, |host| {
+        matches!(host.listing, Some(Listing::Running(_)))
+    })
+    .await;
+    let listed_after = asleep.elapsed();
+    println!(
+        "notebook announced its sleep, stayed awake, and was listed answering after {listed_after:?}"
+    );
+    assert!(
+        listed_after < GOING_DOWN_IGNORED_DURATION + LISTED_ONCE_COUNTED_MAX,
+        "the attempt a refused tab asked for listed notebook {listed_after:?} after it announced \
+         its sleep"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_whose_wake_announcement_is_lost_is_listed_within_seconds_of_a_tab_opening() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_box_whose_wake_announcement_is_lost_is_listed_within_seconds_of_a_tab_opening",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    let mut announcing = AnnouncingBox::start(&notebook, &[]).await;
+    let machine_held = announcing.logind.delay_inhibitor().await;
+    let watcher_root = tempfile::tempdir().unwrap();
+    let (watcher, watcher_channel, mut hosts) =
+        watch_announcing_box(&lab, watcher_root.path(), &announcing).await;
+    go_to_sleep(
+        notebook.socket_address(announcing.server.port()),
+        &announcing.logind,
+        machine_held,
+        &mut hosts,
+    )
+    .await;
+    notebook.pause();
+    stay_asleep(&watcher_channel, GOING_DOWN_IGNORED_DURATION * 2).await;
+
+    notebook.resume();
+    let woke = Instant::now();
+    attach_until_admitted(watcher.port()).await;
+    let admitted_after = woke.elapsed();
+    println!("notebook woke without announcing it; its tab was admitted after {admitted_after:?}");
+    assert!(
+        admitted_after < LISTED_ONCE_COUNTED_MAX,
+        "a tab on a box whose wake announcement was lost was admitted after {admitted_after:?}"
+    );
+}
+
+/// Starts a server that watches and replicates `announcing`, whose `ssh` gives up connecting after
+/// 2 s, and follows its hosts once it lists notebook.
+async fn watch_announcing_box(
+    lab: &NetworkLab,
+    watcher_root: &Path,
+    announcing: &AnnouncingBox,
+) -> (
+    support::ServerProcess,
+    support::Channel,
+    support::streaming::ClientStream,
+) {
+    join_notebook(watcher_root, announcing.root.path()).await;
+    let watcher = start_watcher_with_ssh_options(
+        lab,
+        watcher_root,
+        GOING_DOWN_WATCHER_TIMERS,
+        &QUICK_GIVING_UP_SSH_OPTIONS,
+    );
+    let channel = support::connect(watcher.port()).await;
+    let mut hosts = support::open_stream(
+        watcher.port(),
+        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {
+            held_fingerprint: None,
+        }),
+    )
+    .await;
+    notebook_where(&mut hosts, |host| {
+        matches!(host.listing, Some(Listing::Running(_)))
+    })
+    .await;
+    wait_until_replicating(&channel, "notebook").await;
+    (watcher, channel, hosts)
+}
+
+/// Opens a tab on notebook, which the watching server must refuse because notebook went to sleep.
+async fn refuse_tab_for_sleep(watcher_port: u16) {
+    let frame = attach(watcher_port).await;
+    assert!(
+        refused_for_sleep(&frame),
+        "attaching on a box that announced its sleep answered {frame:?}"
+    );
+}
+
+/// Whether `frame` refuses a tab on notebook because it announced its sleep.
+fn refused_for_sleep(frame: &TerminalServerFrame) -> bool {
+    host_unavailable(frame).is_some_and(|unavailable| {
+        matches!(
+            unavailable.cause(),
+            mimux_models::RemoteHostUnavailableCause::WentToSleep { .. }
+        )
+    })
+}
+
+/// A command of notebook's Mimux that waits, once the watching server runs it, until released.
+struct HeldCommand {
+    held: std::path::PathBuf,
+    waits: std::path::PathBuf,
+}
+
+impl HeldCommand {
+    /// Has the next `command` that reaches `login_directory`'s Mimux wait, then end as `answer`
+    /// says.
+    fn hold(login_directory: &Path, command: &str, answer: &str) -> Self {
+        let held = login_directory.join(format!("{command}-held"));
+        std::fs::write(&held, answer).unwrap();
+        let waits = login_directory.join(format!("{command}-waits"));
+        Self { held, waits }
+    }
+
+    async fn wait_until_it_waits(&self) {
+        let waiting = timeout(LISTING_WAIT_MAX, async {
+            while !self.waits.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(
+            waiting.is_ok(),
+            "the watching server never ran the command to hold at {}",
+            self.held.display()
+        );
+    }
+
+    fn release(self) {
+        std::fs::remove_file(&self.held).unwrap();
+        std::fs::remove_file(&self.waits).unwrap();
+    }
+}
+
+/// Lists the watching server's sessions every so often for `duration`, each list asking it to list
+/// the hosts again and showing notebook as gone to sleep.
+async fn stay_asleep(channel: &support::Channel, duration: Duration) {
+    let mut sessions = TerminalSessionServiceClient::new(channel.clone());
+    let started = Instant::now();
+    while started.elapsed() < duration {
+        let listed = sessions
+            .list_terminal_sessions(pb::ListTerminalSessionsRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .remote_hosts;
+        let notebook = listed.iter().find(|host| host.host == "notebook").unwrap();
+        assert!(
+            cause_is(notebook, pb::RemoteHostUnavailableCause::WentToSleep),
+            "{:?} after notebook announced its sleep it is listed as {notebook:?}",
+            started.elapsed()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// Has the watching server's `ssh` give up connecting after 2 s rather than 10 s, so its

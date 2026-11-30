@@ -69,22 +69,37 @@ pub(super) struct HostLanProbes {
 }
 
 impl HostLanProbes {
-    /// The probe of `address` within `spacing`, probing again once it has passed.
-    pub(super) async fn probe(&self, address: Ipv4Addr, spacing: Duration) -> RemoteHostLanProbe {
-        if let Some(probe) = self.recent(address, spacing) {
+    /// The probe of `address` started within `spacing` and not before `earliest`, probing again
+    /// otherwise.
+    pub(super) async fn probe(
+        &self,
+        address: Ipv4Addr,
+        spacing: Duration,
+        earliest: Option<Instant>,
+    ) -> RemoteHostLanProbe {
+        if let Some(probe) = self.recent(address, spacing, earliest) {
             return probe;
         }
+        let at = Instant::now();
         let probe = LanProbe::SSH.probe(address).await;
-        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((Instant::now(), address, probe));
+        self.keep(at, address, probe);
         probe
     }
 
-    /// The latest probe of `address`, while it is within `spacing`.
-    fn recent(&self, address: Ipv4Addr, spacing: Duration) -> Option<RemoteHostLanProbe> {
+    fn keep(&self, at: Instant, address: Ipv4Addr, probe: RemoteHostLanProbe) {
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some((at, address, probe));
+    }
+
+    /// The latest probe of `address`, while it started within `spacing` and not before `earliest`.
+    fn recent(
+        &self,
+        address: Ipv4Addr,
+        spacing: Duration,
+        earliest: Option<Instant>,
+    ) -> Option<RemoteHostLanProbe> {
         let latest = *self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         latest
-            .filter(|(at, probed, _)| at.elapsed() < spacing && address == *probed)
+            .filter(|(at, probed, _)| is_recent(*at, spacing, earliest) && address == *probed)
             .map(|(_, _, probe)| probe)
     }
 
@@ -93,6 +108,11 @@ impl HostLanProbes {
     pub(super) fn forget(&self) {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
+}
+
+/// Whether what started at `at` is within `spacing` and did not start before `earliest`.
+fn is_recent(at: Instant, spacing: Duration, earliest: Option<Instant>) -> bool {
+    at.elapsed() < spacing && earliest.is_none_or(|earliest| at >= earliest)
 }
 
 /// A host's latest Tailscale ping, which the watcher and a failed tab share within its spacing,
@@ -147,16 +167,17 @@ impl PingOutcome {
 }
 
 impl HostTailnetPings {
-    /// The ping of `address` started within `spacing`, pinging again once it has passed; `None`
-    /// when the ping could not run.
+    /// The ping of `address` started within `spacing` and not before `earliest`, pinging again
+    /// otherwise; `None` when the ping could not run.
     pub(super) async fn ping(
         &self,
         address: IpAddr,
         spacing: Duration,
+        earliest: Option<Instant>,
     ) -> Option<RemoteHostTailnetPing> {
         let _in_flight = self.in_flight.lock().await;
         let kept = self.kept(address);
-        if let Some(kept) = kept.filter(|kept| kept.at.elapsed() < spacing) {
+        if let Some(kept) = kept.filter(|kept| is_recent(kept.at, spacing, earliest)) {
             return kept.reading;
         }
         let at = Instant::now();
@@ -485,6 +506,26 @@ mod tests {
                 ping_address: Some(TAILNET_ADDRESS),
             }),
         }
+    }
+
+    #[test]
+    fn a_probe_started_before_the_earliest_that_counts_is_not_reused_however_late_it_ended() {
+        let probes = HostLanProbes::default();
+        let spacing = Duration::from_mins(1);
+        let started_at = Instant::now();
+        let earliest = started_at + Duration::from_nanos(1);
+        // A probe under way as its host announced its sleep ends after the announcement forgot it.
+        probes.forget();
+        probes.keep(started_at, HOME_ADDRESS, RemoteHostLanProbe::Answered);
+        assert_eq!(probes.recent(HOME_ADDRESS, spacing, Some(earliest)), None);
+        assert_eq!(
+            probes.recent(HOME_ADDRESS, spacing, Some(started_at)),
+            Some(RemoteHostLanProbe::Answered)
+        );
+        assert_eq!(
+            probes.recent(HOME_ADDRESS, spacing, None),
+            Some(RemoteHostLanProbe::Answered)
+        );
     }
 
     #[test]

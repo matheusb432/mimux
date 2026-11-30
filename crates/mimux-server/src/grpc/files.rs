@@ -1,6 +1,6 @@
 mod upload_sessions;
 
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, time::Instant};
 
 use mimux_application::{
     files::{
@@ -314,6 +314,7 @@ impl FileService for FileApi {
             }
             let _permit = permit;
             let remote_hosts = &self.state.remote_hosts;
+            let contact_started_at = Instant::now();
             let uploaded = upload_remote_project_file::execute(
                 UploadRemoteProjectFile {
                     host: host.clone(),
@@ -328,9 +329,13 @@ impl FileService for FileApi {
             let path = match uploaded {
                 Ok(path) => path,
                 Err(error) => {
-                    return Err(
-                        upload_remote_project_file_status(remote_hosts, &host, error).await,
-                    );
+                    return Err(upload_remote_project_file_status(
+                        remote_hosts,
+                        &host,
+                        contact_started_at,
+                        error,
+                    )
+                    .await);
                 }
             };
             remote_hosts
@@ -952,6 +957,7 @@ fn upload_project_file_status(error: UploadProjectFileError) -> Status {
 async fn upload_remote_project_file_status(
     remote_hosts: &RemoteHosts,
     host: &RemoteHost,
+    contact_started_at: Instant,
     error: UploadRemoteProjectFileError,
 ) -> Status {
     match error {
@@ -961,7 +967,10 @@ async fn upload_remote_project_file_status(
         }
         UploadRemoteProjectFileError::Remote(RemoteProjectUploadError::Unreachable(
             unreachable,
-        )) => unavailable_hosts::unreachable(remote_hosts, host, unreachable).await,
+        )) => {
+            unavailable_hosts::unreachable(remote_hosts, host, contact_started_at, unreachable)
+                .await
+        }
         UploadRemoteProjectFileError::Remote(RemoteProjectUploadError::NotFound(reason)) => {
             Status::not_found(reason)
         }

@@ -9,8 +9,11 @@
 //! no reply while this box's own link to the tailnet worked, and
 //! the host did not answer its last contact, it is scanned only when someone asks to try it, it
 //! shows a sign of life, its machine answers on the local network or a later ping, or the skip has
-//! lasted the longest wait between attempts, and a host that does not answer is classified from
-//! Tailscale, a Tailscale ping, a local network probe, and how its `ssh` failed.
+//! lasted the longest wait between attempts. A host that announced it goes down is held the same
+//! way, and for a few seconds after its announcement it is not tried at all and what contact
+//! started by then finds is ignored, since its machine answers until it suspends. A host that does
+//! not answer is classified from Tailscale, a Tailscale ping, a local network probe, and how its
+//! `ssh` failed.
 
 use std::{
     collections::HashMap,
@@ -61,14 +64,18 @@ const LISTING_DELAY_MAX: Duration = Duration::from_mins(2);
 const REQUESTED_LISTING_SPACING_MIN: Duration = Duration::from_secs(3);
 /// Spaces the rescans that observed title changes request, since a program may animate its title.
 const TITLE_SCAN_SPACING_MIN: Duration = Duration::from_secs(1);
+/// How long after a host announced it goes down its answers say nothing of its return: logind holds
+/// a sleep for what delays it, up to 5 s unless configured longer, and the machine answers until it
+/// suspends.
+const ANNOUNCED_DOWN_IGNORED_DURATION: Duration = Duration::from_secs(10);
 /// How long after this box resumes from sleep a host that does not answer is tried again within
 /// the requested spacing instead of its backoff, since this box's own network, and Tailscale's,
 /// may still be coming up.
 const RESUMED_RETRY_WINDOW: Duration = Duration::from_secs(30);
 
 /// Divides the waits between attempts at configured hosts: their periodic listings, the backoff
-/// of their retries, and the spacing of requested attempts. Servers keep them whole unless a test
-/// shortens them.
+/// of their retries, the spacing of requested attempts, and how long the answers of a host that
+/// announced it goes down are ignored. Servers keep them whole unless a test shortens them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RemoteHostTimerDivisor(NonZeroU32);
 
@@ -101,11 +108,85 @@ struct HostScans {
     announced: watch::Sender<Option<AnnouncedDown>>,
 }
 
+impl HostScans {
+    /// Until when what contact with the host finds says nothing of its return, however it ends,
+    /// while what the host announced holds it.
+    fn contact_ignored_until(&self) -> Option<Instant> {
+        let announced = *self.announced.borrow();
+        announced.map(|announced| announced.contact_ignored_until)
+    }
+
+    /// Whether what contact that started at `contact_started_at` found says nothing of the host,
+    /// which then was still going down, or had not announced it yet.
+    fn ignores_contact(&self, contact_started_at: Instant) -> bool {
+        self.contact_ignored_until()
+            .is_some_and(|until| contact_started_at < until)
+    }
+
+    /// Resolves once contact with the host is heard, at once unless it announced it goes down just
+    /// now.
+    async fn wait_until_contact_is_heard(&self) {
+        let mut announced = self.announced.subscribe();
+        while let Some(until) = self.contact_ignored_until()
+            && Instant::now() < until
+        {
+            tokio::time::timeout_at(until.into(), announced.changed())
+                .await
+                .ok();
+        }
+    }
+
+    /// Hears contact with the host that starts from now on, whatever it announced.
+    fn stop_ignoring_contact(&self) {
+        let now = Instant::now();
+        self.announced.send_modify(|announced| {
+            *announced = announced.map(|announced| AnnouncedDown {
+                contact_ignored_until: announced.contact_ignored_until.min(now),
+                ..announced
+            });
+        });
+    }
+
+    /// Has a listing to store take `effect` on what the host announced; false, changing nothing,
+    /// for what contact ignored since the announcement found.
+    fn take_effect(&self, effect: AnnouncementEffect) -> bool {
+        match effect {
+            AnnouncementEffect::Announces(announced) => {
+                self.announced.send_replace(Some(announced));
+            }
+            AnnouncementEffect::Keeps { contact_started_at }
+            | AnnouncementEffect::Ends { contact_started_at }
+                if self.ignores_contact(contact_started_at) =>
+            {
+                return false;
+            }
+            AnnouncementEffect::Keeps { .. } => {}
+            AnnouncementEffect::Ends { .. } => {
+                self.announced.send_replace(None);
+            }
+        }
+        true
+    }
+}
+
 /// A host's announcement that it goes down, dated when this server received it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct AnnouncedDown {
     down: RemoteHostPowerDown,
     at: RemoteHostTime,
+    /// Until when contact that starts shows the host still going down rather than back.
+    contact_ignored_until: Instant,
+}
+
+/// What storing a listing does to what its host announced about going down.
+#[derive(Clone, Copy, Debug)]
+enum AnnouncementEffect {
+    /// The listing is the announcement itself.
+    Announces(AnnouncedDown),
+    /// Contact found the host still away.
+    Keeps { contact_started_at: Instant },
+    /// Contact found that the host answered since.
+    Ends { contact_started_at: Instant },
 }
 
 /// Requests to list the hosts again soon; an attempt someone asked for, such as the user's retry,
@@ -271,30 +352,45 @@ impl RemoteHosts {
         })
     }
 
-    pub(crate) fn record_observation(&self, observation: RemoteHostSessions) {
-        self.store_listing(&observation.host, observation.listing, None);
+    /// Records what contact other than a scan, started at `contact_started_at`, observed.
+    pub(crate) fn record_observation(
+        &self,
+        observation: RemoteHostSessions,
+        contact_started_at: Instant,
+    ) {
+        self.store_listing(
+            &observation.host,
+            observation.listing,
+            AnnouncementEffect::Ends { contact_started_at },
+            None,
+        );
     }
 
-    /// Records that `host` did not answer an attempt other than a scan, which failed as `failure`,
-    /// as a failed scan would, probing the local network and pinging as it does, keeping the root
-    /// cause of `error` as the host's reason without the contexts that name the attempt, and
-    /// returns the refusal the updated listing gives; `None` for a host that is not configured.
+    /// Records that `host` did not answer an attempt other than a scan, started at
+    /// `contact_started_at`, which failed as `failure`, as a failed scan would, probing the local
+    /// network and pinging as it does, keeping the root cause of `error` as the host's reason
+    /// without the contexts that name the attempt, and returns the refusal the updated listing
+    /// gives; `None` for a host that is not configured.
     pub(crate) async fn record_unreachable(
         &self,
         host: &RemoteHost,
+        contact_started_at: Instant,
         failure: RemoteHostFailureKind,
         error: &anyhow::Error,
     ) -> Option<RemoteHostUnavailable> {
         let scans = self.scans.get(host)?;
-        let tailnet = *scans.tailnet.borrow();
-        let probes = self.probe_silence(host, scans, failure, tailnet).await;
-        self.store_unreachable(
-            host,
-            error.root_cause().to_string(),
-            Some(failure),
-            tailnet,
-            probes,
-        );
+        if !scans.ignores_contact(contact_started_at) {
+            let tailnet = *scans.tailnet.borrow();
+            let probes = self.probe_silence(host, scans, failure, tailnet).await;
+            self.store_unreachable(
+                host,
+                contact_started_at,
+                error.root_cause().to_string(),
+                Some(failure),
+                tailnet,
+                probes,
+            );
+        }
         self.listings
             .borrow()
             .iter()
@@ -337,9 +433,9 @@ impl RemoteHosts {
     }
 
     /// Records what `host` announced about its power, dated now: going down holds it as not
-    /// answering at once, for the announced cause, without trying it until a sign of life or the
-    /// longest wait between attempts, and starts a sleep record; waking ends the record and is a
-    /// sign of life acted on at once.
+    /// answering at once, for the announced cause, whatever contact started while it goes down
+    /// finds, then without trying it until a sign of life or the longest wait between attempts,
+    /// and starts a sleep record; waking ends the record and is a sign of life acted on at once.
     pub(crate) fn record_power_change(&self, host: &RemoteHost, kind: RemoteHostPowerChangeKind) {
         let Some(scans) = self.scans.get(host) else {
             return;
@@ -350,18 +446,24 @@ impl RemoteHosts {
         };
         match kind {
             RemoteHostPowerChangeKind::Down(down) => {
-                scans.announced.send_replace(Some(AnnouncedDown {
+                let announced = AnnouncedDown {
                     down,
                     at: change.at,
-                }));
+                    contact_ignored_until: Instant::now()
+                        + self.timer_divisor.divide(ANNOUNCED_DOWN_IGNORED_DURATION),
+                };
                 let listing = RemoteHostListing::Unreachable {
                     reason: announced_reason(host, down),
                     cause: down.cause(),
                     last_known_sessions: self.sessions_last_known(host),
                 };
-                self.store_listing_with(host, listing, |connection, _| {
+                let effect = AnnouncementEffect::Announces(announced);
+                self.store_listing_with(host, listing, effect, |connection, _| {
                     connection.observe_power_change(change);
                 });
+                // Their answers date from before the announcement.
+                scans.tailnet_pings.forget();
+                scans.lan_probes.forget();
             }
             RemoteHostPowerChangeKind::Woke => {
                 scans.announced.send_replace(None);
@@ -387,15 +489,17 @@ impl RemoteHosts {
     }
 
     /// Takes this box's own resume as a sign of life of every host, since what it held about each
-    /// may be stale, forgets each host's latest probes, which would read as recent, and has a host
-    /// that does not answer soon after tried again within seconds, as this box's own network may
-    /// not have been up yet.
+    /// may be stale, forgets each host's latest probes, which would read as recent, hears again
+    /// a host that went down before this box slept, and has a host that does not
+    /// answer soon after tried again within seconds, as this box's own network may not have
+    /// been up yet.
     pub(crate) fn observe_resumed(&self) {
         self.resumed_at.send_replace(Some(Instant::now()));
         for host in self.configured.iter() {
             if let Some(scans) = self.scans.get(host) {
                 scans.tailnet_pings.forget();
                 scans.lan_probes.forget();
+                scans.stop_ignoring_contact();
             }
             self.observe_sign_of_life(host, RemoteHostSignOfLife::ThisBoxWoke);
         }
@@ -456,7 +560,7 @@ impl RemoteHosts {
     }
 
     /// Tries every host again soon, whatever its wait, even one Tailscale holds as gone, as the
-    /// user's retry does.
+    /// user's retry does, or once contact with it is heard again after it announced it goes down.
     pub(crate) fn request_attempt(&self) {
         self.requests.send_modify(|requests| {
             requests.attempts = requests.attempts.wrapping_add(1);
@@ -540,7 +644,8 @@ impl RemoteHosts {
     /// spacing opens. While Tailscale holds its machine as gone and it did not answer its last
     /// contact, it is not scanned unless an attempt was asked for or a sign of life came, the
     /// machine answers on the local network, or the skip has lasted as long as the longest wait
-    /// between attempts at a failing host.
+    /// between attempts at a failing host. A scan due while the host goes down as it announced
+    /// waits until contact with it is heard.
     async fn watch_host(&self, host: RemoteHost) {
         let Some(scans) = self.scans.get(&host) else {
             return;
@@ -562,6 +667,7 @@ impl RemoteHosts {
         let skip_duration_max = timers.divide(LISTING_DELAY_MAX);
         let mut skipping_since: Option<Instant> = None;
         loop {
+            scans.wait_until_contact_is_heard().await;
             let started = Instant::now();
             if signs_of_life.has_changed().unwrap_or(false) {
                 hold_sign_of_life(&host, &mut signs_of_life, &mut sign_spacing);
@@ -656,17 +762,22 @@ impl RemoteHosts {
 
     /// Lists `host`'s panes, sharing them with its followers, and its sessions from them, or
     /// classifies why it did not answer from what Tailscale said once it failed; true when it
-    /// answered.
+    /// answered and is heard.
     async fn scan_host(&self, host: &RemoteHost, scans: &HostScans) -> bool {
+        let contact_started_at;
         let failed = {
             let _host_operation = self.lock_host_operation(host).await;
+            contact_started_at = Instant::now();
             match self.client.scan_panes(host).await {
                 Ok(panes) => {
                     let sessions = listed_sessions(&panes);
                     scans.panes.send_replace(Some(panes.into()));
-                    scans.announced.send_replace(None);
-                    self.store_listing(host, RemoteHostListing::Running(sessions), None);
-                    return true;
+                    return self.store_listing(
+                        host,
+                        RemoteHostListing::Running(sessions),
+                        AnnouncementEffect::Ends { contact_started_at },
+                        None,
+                    );
                 }
                 Err(error) => error,
             }
@@ -676,12 +787,22 @@ impl RemoteHosts {
             error = %failed,
             "listing remote tmux panes failed"
         );
+        if scans.ignores_contact(contact_started_at) {
+            return false;
+        }
         let failure = failed.kind();
         // A scan that waited out a connect timeout began before the latest Tailscale poll.
         let tailnet = *scans.tailnet.borrow();
         let probes = self.probe_silence(host, scans, failure, tailnet).await;
         let _host_operation = self.lock_host_operation(host).await;
-        self.store_unreachable(host, failed.to_string(), Some(failure), tailnet, probes);
+        self.store_unreachable(
+            host,
+            contact_started_at,
+            failed.to_string(),
+            Some(failure),
+            tailnet,
+            probes,
+        );
         false
     }
 
@@ -690,6 +811,7 @@ impl RemoteHosts {
     /// again once the last one is older than its spacing tells less than that; true when it did
     /// hold it.
     async fn skip_scan(&self, host: &RemoteHost, scans: &HostScans, gone: HostGone) -> bool {
+        let contact_started_at = Instant::now();
         let tailnet = gone.tailnet;
         let held_by_ping = !gone.announced && tailnet.tailnet.peer_online();
         let (lan, tailnet_ping) = tokio::join!(self.probe_lan(host, scans, tailnet), async {
@@ -711,6 +833,7 @@ impl RemoteHosts {
         };
         self.store_unreachable(
             host,
+            contact_started_at,
             reason,
             None,
             tailnet,
@@ -758,7 +881,11 @@ impl RemoteHosts {
         let address = tailnet.ping_address?;
         scans
             .tailnet_pings
-            .ping(address, self.timer_divisor.divide(TAILNET_PING_SPACING_MIN))
+            .ping(
+                address,
+                self.timer_divisor.divide(TAILNET_PING_SPACING_MIN),
+                scans.contact_ignored_until(),
+            )
             .await
     }
 
@@ -774,7 +901,11 @@ impl RemoteHosts {
         Some(
             scans
                 .lan_probes
-                .probe(address, self.timer_divisor.divide(LAN_PROBE_SPACING_MIN))
+                .probe(
+                    address,
+                    self.timer_divisor.divide(LAN_PROBE_SPACING_MIN),
+                    scans.contact_ignored_until(),
+                )
                 .await,
         )
     }
@@ -782,11 +913,13 @@ impl RemoteHosts {
     /// Stores why `host` did not answer, keeping the sessions it last listed for display and
     /// dating the outage from its announcement, else from Tailscale's last sight of it while its
     /// evidence holds the machine as gone. A cause other than the announced one shows the machine
-    /// answered since, which ends the announcement, and an answer at the host's address or on the
-    /// local network outdates the latest ping.
+    /// answered since, which ends the announcement unless it ignores contact started at
+    /// `contact_started_at`, and an answer at the host's address or on the local network outdates
+    /// the latest ping.
     fn store_unreachable(
         &self,
         host: &RemoteHost,
+        contact_started_at: Instant,
         reason: String,
         failure: Option<RemoteHostFailureKind>,
         tailnet: HostTailnet,
@@ -808,11 +941,11 @@ impl RemoteHosts {
         };
         let cause = RemoteHostUnavailableCause::classify(signals);
         let announced = announced.filter(|announced| announced.down.cause() == cause);
-        if announced.is_none()
-            && let Some(scans) = scans
-        {
-            scans.announced.send_replace(None);
-        }
+        let effect = if announced.is_some() {
+            AnnouncementEffect::Keeps { contact_started_at }
+        } else {
+            AnnouncementEffect::Ends { contact_started_at }
+        };
         let listing = RemoteHostListing::Unreachable {
             reason,
             cause,
@@ -821,18 +954,20 @@ impl RemoteHosts {
         let gone_since = announced
             .map(|announced| announced.at)
             .or(signals.tailnet_gone_since());
-        self.store_listing(host, listing, gone_since);
+        self.store_listing(host, listing, effect, gone_since);
     }
 
+    /// Stores what contact with `host` showed as [`Self::store_listing_with`] does.
     fn store_listing(
         &self,
         host: &RemoteHost,
         listing: RemoteHostListing,
+        effect: AnnouncementEffect,
         gone_since: Option<RemoteHostTime>,
-    ) {
+    ) -> bool {
         let answered = matches!(listing, RemoteHostListing::Running(_));
         let unreachable = matches!(listing, RemoteHostListing::Unreachable { .. });
-        self.store_listing_with(host, listing, |connection, observed_at| {
+        self.store_listing_with(host, listing, effect, |connection, observed_at| {
             if answered {
                 connection.observe_success(observed_at);
             } else if unreachable {
@@ -840,29 +975,34 @@ impl RemoteHosts {
                 // Another clock's time, which may run ahead of this server's.
                 connection.observe_unavailable_since(gone_since.map(|gone| gone.min(observed_at)));
             }
-        });
+        })
     }
 
-    /// Stores `listing` for `host`, updating its contact history as `observe` does at the
-    /// observation time.
+    /// Stores `listing` for `host`, with `effect` on what the host announced, updating its contact
+    /// history as `observe` does at the observation time; false when what the host announced has
+    /// `effect` ignored, which leaves its listing as it is.
     fn store_listing_with(
         &self,
         host: &RemoteHost,
         listing: RemoteHostListing,
+        effect: AnnouncementEffect,
         observe: impl FnOnce(&mut RemoteHostConnection, RemoteHostTime),
-    ) {
+    ) -> bool {
         let observed_at = observation_time();
+        let answered = matches!(listing, RemoteHostListing::Running(_));
         let mut transition = None;
-        if matches!(listing, RemoteHostListing::Running(_))
-            && let Some(scans) = self.scans.get(host)
-        {
-            scans.announced.send_replace(None);
-            scans.tailnet_pings.forget();
-        }
+        let mut stored = false;
+        let scans = self.scans.get(host);
         self.listings.send_if_modified(|listings| {
             let Some(state) = listings.iter_mut().find(|state| &state.host == host) else {
                 return false;
             };
+            // Under the listings' lock, so an announcement never comes between this and the
+            // listing it decides.
+            stored = scans.is_none_or(|scans| scans.take_effect(effect));
+            if !stored {
+                return false;
+            }
             let connection_previous = state.connection;
             observe(&mut state.connection, observed_at);
             // A refreshed `last_answered` is kept for the next publication without starting one.
@@ -881,6 +1021,13 @@ impl RemoteHosts {
         if let Some(transition) = transition {
             transition.log(host);
         }
+        if stored
+            && answered
+            && let Some(scans) = scans
+        {
+            scans.tailnet_pings.forget();
+        }
+        stored
     }
 }
 
@@ -1249,6 +1396,117 @@ mod tests {
             displayed: true,
             title: String::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn contact_with_a_host_that_announced_its_sleep_counts_once_this_box_resumed() {
+        let notebook = RemoteHost::try_new("notebook".to_owned()).unwrap();
+        let hosts = RemoteHosts::new(vec![notebook.clone()], SshRemoteHosts::default());
+        let answer = || RemoteHostSessions {
+            host: notebook.clone(),
+            listing: RemoteHostListing::Running(Vec::new()),
+            connection: RemoteHostConnection::default(),
+            wake: RemoteHostWake::default(),
+        };
+        let refused = anyhow::anyhow!("Connection refused");
+        let refusal_cause = async || {
+            hosts
+                .record_unreachable(
+                    &notebook,
+                    Instant::now(),
+                    RemoteHostFailureKind::ConnectionRefused,
+                    &refused,
+                )
+                .await
+                .unwrap()
+                .cause()
+        };
+        let sleep = RemoteHostPowerDown::Sleep(mimux_models::RemoteHostSleepReason::LidClosed);
+        let announce_sleep =
+            || hosts.record_power_change(&notebook, RemoteHostPowerChangeKind::Down(sleep));
+
+        announce_sleep();
+        hosts.record_observation(answer(), Instant::now());
+        assert!(
+            hosts.holds_unavailable(&notebook),
+            "a session that opened as the host went down lists it as answering"
+        );
+        assert_eq!(refusal_cause().await, sleep.cause());
+
+        hosts.observe_resumed();
+        assert_eq!(
+            refusal_cause().await,
+            RemoteHostUnavailableCause::NotAnswering,
+            "a refusal after this box resumed shows the host woke"
+        );
+
+        announce_sleep();
+        hosts.observe_resumed();
+        hosts.record_observation(answer(), Instant::now());
+        assert!(!hosts.holds_unavailable(&notebook));
+
+        announce_sleep();
+        hosts.record_power_change(&notebook, RemoteHostPowerChangeKind::Woke);
+        hosts.record_observation(answer(), Instant::now());
+        assert!(
+            !hosts.holds_unavailable(&notebook),
+            "a host that announced it woke counts as answering at once"
+        );
+    }
+
+    #[tokio::test]
+    async fn contact_started_before_a_host_is_heard_again_says_nothing_however_late_it_ends() {
+        let notebook = RemoteHost::try_new("notebook".to_owned()).unwrap();
+        let hosts = RemoteHosts::new(vec![notebook.clone()], SshRemoteHosts::default())
+            .with_timer_divisor(RemoteHostTimerDivisor::new(NonZeroU32::MAX));
+        let observe_answer = |contact_started_at| {
+            hosts.record_observation(
+                RemoteHostSessions {
+                    host: notebook.clone(),
+                    listing: RemoteHostListing::Running(Vec::new()),
+                    connection: RemoteHostConnection::default(),
+                    wake: RemoteHostWake::default(),
+                },
+                contact_started_at,
+            );
+        };
+        let silent = anyhow::anyhow!("its Mimux sent no answer");
+        let cause_after_silent_mimux = async |contact_started_at| {
+            hosts
+                .record_unreachable(
+                    &notebook,
+                    contact_started_at,
+                    RemoteHostFailureKind::MimuxSilent,
+                    &silent,
+                )
+                .await
+                .unwrap()
+                .cause()
+        };
+        let sleep = RemoteHostPowerDown::Sleep(mimux_models::RemoteHostSleepReason::LidClosed);
+
+        let started_before_announcement = Instant::now();
+        hosts.record_power_change(&notebook, RemoteHostPowerChangeKind::Down(sleep));
+        hosts.scans[&notebook].wait_until_contact_is_heard().await;
+        // This box's own resume hears no contact that started before the announcement either.
+        hosts.observe_resumed();
+        assert_eq!(
+            cause_after_silent_mimux(started_before_announcement).await,
+            sleep.cause(),
+            "a relay admitted before the announcement names a silent Mimux"
+        );
+        observe_answer(started_before_announcement);
+        assert!(
+            hosts.holds_unavailable(&notebook),
+            "a session opened before the announcement lists the host as answering"
+        );
+
+        assert_eq!(
+            cause_after_silent_mimux(Instant::now()).await,
+            RemoteHostUnavailableCause::MimuxNotAnswering
+        );
+        observe_answer(Instant::now());
+        assert!(!hosts.holds_unavailable(&notebook));
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use mimux_application::{
     ports::TerminalClientError,
     projects::{
@@ -291,6 +293,7 @@ impl ProjectService for ProjectApi {
             remote_host_admission::admit(&host, &remote_hosts.snapshot())
                 .map_err(|error| unavailable_hosts::admission_refused(remote_hosts, error))?;
             let _host_operation = remote_hosts.lock_host_operation(&host).await;
+            let contact_started_at = Instant::now();
             let created = create_remote_project_terminal_sessions::execute(
                 create_remote_project_terminal_sessions::CreateRemoteProjectTerminalSessions {
                     project_id,
@@ -303,7 +306,9 @@ impl ProjectService for ProjectApi {
             )
             .await;
             if let Err(error) = created {
-                return Err(remote_creation_status(remote_hosts, &host, error).await);
+                return Err(
+                    remote_creation_status(remote_hosts, &host, contact_started_at, error).await,
+                );
             }
             remote_hosts.record_created(&host, &session_names);
             remote_hosts
@@ -540,6 +545,7 @@ fn set_project_appearance_status(error: SetProjectAppearanceError) -> Status {
 async fn remote_creation_status(
     remote_hosts: &RemoteHosts,
     host: &RemoteHost,
+    contact_started_at: Instant,
     error: CreateProjectTerminalSessionsError,
 ) -> Status {
     match error {
@@ -555,7 +561,14 @@ async fn remote_creation_status(
                     failure,
                     error,
                 }),
-        } => match unavailable_hosts::record_unreachable(remote_hosts, host, failure, &error).await
+        } => match unavailable_hosts::record_unreachable(
+            remote_hosts,
+            host,
+            contact_started_at,
+            failure,
+            &error,
+        )
+        .await
         {
             Some(unavailable) => host_unavailable_status_with(
                 unavailable,

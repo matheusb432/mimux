@@ -327,7 +327,7 @@ async fn handle_remote_terminal_socket(
     {
         Ok(opened) => {
             if let Some(observation) = opened.observation {
-                state.remote_hosts.record_observation(observation);
+                state.remote_hosts.record_observation(observation, locked);
             }
             state
                 .remote_hosts
@@ -341,7 +341,7 @@ async fn handle_remote_terminal_socket(
             tracing::warn!(session = %label, error = format!("{error:#}"), "remote terminal host is not answering");
             Err(state
                 .remote_hosts
-                .record_unreachable(&host, failure, &error)
+                .record_unreachable(&host, locked, failure, &error)
                 .await
                 .map_or(
                     OpenRemoteTerminalError::Terminal(TerminalClientError::HostUnreachable {

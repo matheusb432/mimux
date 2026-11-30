@@ -1,5 +1,7 @@
 //! Answers requests for a configured host's files and sessions through that host's own Mimux.
 
+use std::time::Instant;
+
 use mimux_application::terminal::remote_host_admission;
 use mimux_infra::ssh::HostForwardError;
 use mimux_models::{RemoteHost, RemoteHostSignOfLife};
@@ -27,6 +29,7 @@ pub(super) async fn forward<Response: prost::Message + Default>(
     let remote_hosts = &state.remote_hosts;
     remote_host_admission::admit(host, &remote_hosts.snapshot())
         .map_err(|error| unavailable_hosts::admission_refused(remote_hosts, error))?;
+    let contact_started_at = Instant::now();
     let reply = match remote_hosts
         .client
         .forward_request(host, method.as_str(), &request.encode_to_vec())
@@ -34,7 +37,13 @@ pub(super) async fn forward<Response: prost::Message + Default>(
     {
         Ok(reply) => reply,
         Err(HostForwardError::Unreachable(unreachable)) => {
-            return Err(unavailable_hosts::unreachable(remote_hosts, host, unreachable).await);
+            return Err(unavailable_hosts::unreachable(
+                remote_hosts,
+                host,
+                contact_started_at,
+                unreachable,
+            )
+            .await);
         }
         Err(HostForwardError::Unavailable(reason)) => return Err(Status::unavailable(reason)),
         Err(HostForwardError::Unsupported(reason)) => {
