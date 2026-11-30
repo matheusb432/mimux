@@ -312,8 +312,13 @@ async fn measure_session(
     step.phase("opening terminals");
     for index in (0..terminals).rev() {
         step.count(terminals - 1 - index, terminals);
-        page.locator(handles::terminal_tab(&format!("stream-{index:02}")))
+        let name = format!("stream-{index:02}");
+        page.locator(handles::terminal_tab(&name))
             .click(None)
+            .await?;
+        // The terminal in view before the click shows the same output and takes no more input.
+        expect(page.locator(handles::active_terminal_host(&name)))
+            .to_be_visible()
             .await?;
         terminal::expect_output_contains(page, "fixture ready").await?;
     }

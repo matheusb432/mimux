@@ -273,8 +273,8 @@ async fn measure(step: &mut Step<'_>, projects: usize, output: bool) -> Result<S
         } else {
             from
         };
-        expect(page.locator(handles::TERM_HOST))
-            .to_have_attribute("data-terminal-session", to)
+        expect(page.locator(handles::active_terminal_host(to)))
+            .to_be_visible()
             .await?;
     }
     let sample = Sample {

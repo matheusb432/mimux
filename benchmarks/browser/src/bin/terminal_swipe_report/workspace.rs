@@ -1,4 +1,4 @@
-use playwright_rs::{expect_page, protocol::AriaRole};
+use playwright_rs::expect_page;
 
 use super::*;
 
@@ -86,9 +86,7 @@ pub(super) async fn measure(
     for index in 0..SWIPES {
         step.count(index, SWIPES);
         let name = if first_active { "swipe-00" } else { "swipe-01" };
-        let host = page.locator(format!(
-            "[data-context-name='{name}'] .workspace-swipe-content"
-        ));
+        let host = page.locator(handles::workspace_swipe_content(name));
         host.evaluate::<(), ()>(OBSERVE_SWIPE, None).await?;
         let cpu_start = tree.cpu_time_ns()?;
         swipe(
@@ -108,17 +106,15 @@ pub(super) async fn measure(
             first_active.toggle();
         }
         let name = if first_active { "swipe-00" } else { "swipe-01" };
-        expect(
-            page.locator(handles::terminal_tab(name))
-                .get_by_role(AriaRole::Button, None),
-        )
-        .to_have_attribute("aria-pressed", "true")
-        .await?;
+        expect(page.locator(handles::terminal_tab(name)))
+            .to_have_attribute("data-active", "true")
+            .await?;
         expect_page(page)
-            .to_have_url(&server.url(&format!(
-                "/workspaces/projects/{}/1/{section_name}",
-                PROJECT_IDS[usize::from(!first_active)].to_ascii_lowercase()
-            )))
+            .to_have_url_regex(&format!(
+                "/workspaces/projects/{}/({}:)?1/{section_name}$",
+                PROJECT_IDS[usize::from(!first_active)].to_ascii_lowercase(),
+                app::MACHINE_NAME
+            ))
             .await?;
     }
     session.close().await?;
