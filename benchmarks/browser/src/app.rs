@@ -287,54 +287,65 @@ impl ServerProcess {
     pub async fn authorize(&self, page: &playwright_rs::protocol::Page) -> Result<()> {
         let cookie = self
             .browser_cookie
-            .get_or_try_init(|| {
-                Box::pin(async {
-                    let grant = self
-                        .client()
-                        .await?
-                        .connections()
-                        .issue_pairing_credential(request(
-                            mimux_wire::pb::IssuePairingCredentialRequest {
-                                origin: self.origin(),
-                            },
-                        ))
-                        .await?
-                        .into_inner();
-                    let mut exchange = request(mimux_wire::pb::PairDeviceRequest {
-                        credential: grant.credential,
-                        label: "Benchmark browser".to_owned(),
-                        credential_in_response: false,
-                    });
-                    exchange
-                        .metadata_mut()
-                        .insert("origin", self.origin().parse()?);
-                    let paired = MimuxClient::connect(self.origin())
-                        .await?
-                        .connections()
-                        .pair_device(exchange)
-                        .await?;
-                    let cookie = paired
-                        .metadata()
-                        .get("set-cookie")
-                        .context("pairing returned no cookie")?
-                        .to_str()?
-                        .split(';')
-                        .next()
-                        .context("empty pairing cookie")?;
-                    let (name, value) = cookie.split_once('=').context("invalid pairing cookie")?;
-                    Ok::<_, anyhow::Error>(
-                        playwright_rs::protocol::Cookie::new(name, value)
-                            .domain("127.0.0.1")
-                            .http_only(true)
-                            .same_site("Strict"),
-                    )
-                })
-            })
+            .get_or_try_init(|| Box::pin(self.pair_browser()))
             .await?;
         page.context()?
             .add_cookies(std::slice::from_ref(cookie))
             .await?;
         Ok(())
+    }
+
+    /// Pairs `page`'s browser on its own, unlike `authorize`, whose browsers share one pairing,
+    /// which the first app to store a device credential revokes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the server refuses the pairing or the cookie cannot be set.
+    pub async fn authorize_anew(&self, page: &playwright_rs::protocol::Page) -> Result<()> {
+        let cookie = self.pair_browser().await?;
+        page.context()?
+            .add_cookies(std::slice::from_ref(&cookie))
+            .await?;
+        Ok(())
+    }
+
+    /// Pairs a browser and returns the cookie that names its pairing.
+    async fn pair_browser(&self) -> Result<playwright_rs::protocol::Cookie> {
+        let grant = self
+            .client()
+            .await?
+            .connections()
+            .issue_pairing_credential(request(mimux_wire::pb::IssuePairingCredentialRequest {
+                origin: self.origin(),
+            }))
+            .await?
+            .into_inner();
+        let mut exchange = request(mimux_wire::pb::PairDeviceRequest {
+            credential: grant.credential,
+            label: "Benchmark browser".to_owned(),
+            credential_in_response: false,
+        });
+        exchange
+            .metadata_mut()
+            .insert("origin", self.origin().parse()?);
+        let paired = MimuxClient::connect(self.origin())
+            .await?
+            .connections()
+            .pair_device(exchange)
+            .await?;
+        let cookie = paired
+            .metadata()
+            .get("set-cookie")
+            .context("pairing returned no cookie")?
+            .to_str()?
+            .split(';')
+            .next()
+            .context("empty pairing cookie")?;
+        let (name, value) = cookie.split_once('=').context("invalid pairing cookie")?;
+        Ok(playwright_rs::protocol::Cookie::new(name, value)
+            .domain("127.0.0.1")
+            .http_only(true)
+            .same_site("Strict"))
     }
 
     /// The server's isolated data home.
