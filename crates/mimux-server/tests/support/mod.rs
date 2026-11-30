@@ -488,6 +488,25 @@ pub async fn stream_connection(port: u16) -> streaming::StreamConnection {
         .unwrap()
 }
 
+/// The length-prefixed frames `input` carries, as an observing box sends them to `mimux workspace
+/// watch`, until it closes.
+pub fn received_frames(
+    mut input: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+) -> tokio::sync::mpsc::Receiver<Vec<u8>> {
+    use tokio::io::AsyncReadExt as _;
+
+    let (frames, received) = tokio::sync::mpsc::channel(4);
+    tokio::spawn(async move {
+        while let Ok(length) = input.read_u32().await {
+            let mut frame = vec![0; usize::try_from(length).unwrap()];
+            if input.read_exact(&mut frame).await.is_err() || frames.send(frame).await.is_err() {
+                return;
+            }
+        }
+    });
+    received
+}
+
 pub async fn open_stream(
     port: u16,
     request: mimux_wire::pb::stream_open::Request,

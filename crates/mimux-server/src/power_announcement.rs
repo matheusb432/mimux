@@ -4,47 +4,64 @@
 //! The network goes down in the same moment the machine decides to sleep, so what goes out has to
 //! leave first and is best effort: the `power` presence list starts on the streams the peers
 //! already hold open, then each client gets a notice and its connection closes, both from memory,
-//! and the machine is let go once every stream handed the list on and every client was closed,
-//! or after a bound well inside logind's delay limit, whatever failed. Peers that miss the
-//! announcement infer the outage as before.
+//! and the machine is let go once every peer acknowledged the list or its stream ended and every
+//! client was closed, or after a bound well inside logind's delay limit, whatever failed. A peer
+//! whose older build acknowledges nothing counts once the list left this server whole. Peers that
+//! miss the announcement infer the outage as before.
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, future::Future, sync::Arc, time::Duration};
 
 use mimux_application::ports::{PowerEvent, PowerEventSource, PowerEvents};
-use mimux_models::{RemoteHostPowerChangeKind, RemoteHostPowerDown};
+use mimux_models::{MachineName, RemoteHostPowerChangeKind, RemoteHostPowerDown};
+use mimux_replica_models::PresenceList;
 use mimux_wire::host_power::{HostPowerAnnouncement, StreamConnectionNotice, power_presence};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    retry_delay::RetryDelay, state::AppState, webtransport::TransportRuntime,
-    workspace_replication::PresenceRevision,
+    retry_delay::RetryDelay,
+    state::AppState,
+    webtransport::{ClientNotices, TransportRuntime},
+    workspace_replication::{PeersTold, PresenceParting},
 };
 
 /// Bounds the work logind waits for before the machine goes down, from logind's signal on, which
 /// includes learning why the machine goes down.
 const GOING_DOWN_DURATION_MAX: Duration = Duration::from_millis(1_500);
+/// What the log says once this machine is let go.
+const GOES_DOWN_ALL_TOLD: &str =
+    "this machine goes down; the other boxes and its clients were told";
+const GOES_DOWN_CLIENTS_TOLD: &str =
+    "this machine goes down; its clients were told, and no other box shares its workspace";
+const GOES_DOWN_SOME_UNTOLD: &str =
+    "this machine goes down; not every other box and client is known to have been told";
 /// Retries reaching logind after it was lost or could not be reached.
 const REOPEN_DELAY_MIN: Duration = Duration::from_secs(1);
 const REOPEN_DELAY_MAX: Duration = Duration::from_mins(5);
 
 /// What announcing a power change does, apart from deciding its order and bounds.
 pub(crate) trait PowerAnnouncer: Send + Sync + 'static {
-    /// Publishes `announcement` as this box's `power` presence list, returning its revision, or
-    /// `None` when it could not.
-    fn publish(&self, announcement: HostPowerAnnouncement) -> Option<PresenceRevision>;
+    /// Publishes `announcement` as this box's `power` presence list, the last one the streams to
+    /// the peers send, or returns `None` when it could not.
+    fn part(&self, announcement: HostPowerAnnouncement) -> Option<PresenceParting>;
 
-    /// Resolves once every stream to a peer handed on `revision`.
-    fn peers_handed(&self, revision: PresenceRevision) -> impl Future<Output = ()> + Send;
+    /// Tells every client this box goes down and closes its connection, counting each in the
+    /// notices returned; the connections that stream to peers close by about `deadline`.
+    fn close_clients(
+        &self,
+        notice: StreamConnectionNotice,
+        deadline: Instant,
+    ) -> Arc<ClientNotices>;
 
-    /// Tells every client this box goes down and closes its connection.
-    fn close_clients(&self, notice: StreamConnectionNotice);
+    /// The peers this box joined, or `None` before they were read.
+    fn joined_peers(&self) -> Option<BTreeSet<MachineName>>;
 
-    /// Resolves once no client connection is open.
+    /// Resolves once no connection is open.
     fn clients_closed(&self) -> impl Future<Output = ()> + Send;
 
-    /// Takes this box back up: clients connect again and the waits on every peer start again.
-    fn back_up(&self);
+    /// Publishes `announcement` as this box's `power` presence list and takes the box back up:
+    /// clients connect again and the waits on every peer start again.
+    fn back_up(&self, announcement: HostPowerAnnouncement);
 }
 
 /// The longest the work before going down takes: [`GOING_DOWN_DURATION_MAX`], or half the time
@@ -167,12 +184,11 @@ async fn announce<Hold>(
 
 /// Announces this machine woke and takes the box back up.
 fn wake(announcer: &impl PowerAnnouncer) -> Announced {
-    announcer.publish(HostPowerAnnouncement {
+    announcer.back_up(HostPowerAnnouncement {
         kind: RemoteHostPowerChangeKind::Woke,
         sent_at_unix_millis: crate::workspace_replication::now_unix_millis(),
     });
-    announcer.back_up();
-    tracing::info!("this machine is back up, as the other boxes were told");
+    tracing::info!("this machine is back up, which the other boxes hear as they follow it again");
     Announced::Up
 }
 
@@ -187,30 +203,50 @@ async fn go_down<Hold>(
     cancellation: &CancellationToken,
 ) {
     let sent_at_unix_millis = crate::workspace_replication::now_unix_millis();
-    let revision = announcer.publish(HostPowerAnnouncement {
+    let mut parting = announcer.part(HostPowerAnnouncement {
         kind: RemoteHostPowerChangeKind::Down(down),
         sent_at_unix_millis,
     });
-    announcer.close_clients(StreamConnectionNotice::GoingDown {
-        down,
-        sent_at_unix_millis,
-    });
+    let notices = announcer.close_clients(
+        StreamConnectionNotice::GoingDown {
+            down,
+            sent_at_unix_millis,
+        },
+        deadline,
+    );
     let finished = tokio::select! {
         () = cancellation.cancelled() => false,
         finished = tokio::time::timeout_at(deadline, async {
-            let peers_handed = async {
-                if let Some(revision) = revision {
-                    announcer.peers_handed(revision).await;
+            let peers_settled = async {
+                if let Some(parting) = &mut parting {
+                    parting.settled().await;
                 }
             };
-            tokio::join!(peers_handed, announcer.clients_closed());
+            tokio::join!(peers_settled, announcer.clients_closed());
         }) => finished.is_ok(),
     };
+    let joined = announcer.joined_peers();
+    let peers = parting.as_ref().map_or_else(PeersTold::default, |parting| {
+        parting.peers_told(joined.as_ref().unwrap_or(&BTreeSet::new()))
+    });
+    let all_known = finished && parting.is_some() && joined.is_some() && notices.missed() == 0;
     tracing::info!(
         ?down,
         elapsed_ms = u64::try_from(signaled_at.elapsed().as_millis()).unwrap_or(u64::MAX),
         finished,
-        "this machine goes down; the other boxes and its clients were told"
+        peers_told = peers.acknowledged,
+        peers_unconfirmed = peers.unconfirmed,
+        peers_silent = peers.silent,
+        peers_gone = peers.gone,
+        peers_absent = peers.absent,
+        clients_told = notices.acknowledged(),
+        clients_missed = notices.missed(),
+        "{}",
+        match all_known && peers.all() {
+            true if peers.acknowledged > 0 => GOES_DOWN_ALL_TOLD,
+            true => GOES_DOWN_CLIENTS_TOLD,
+            false => GOES_DOWN_SOME_UNTOLD,
+        }
     );
     drop(hold);
 }
@@ -222,36 +258,45 @@ pub(crate) struct ServerPowerAnnouncer {
 }
 
 impl PowerAnnouncer for ServerPowerAnnouncer {
-    fn publish(&self, announcement: HostPowerAnnouncement) -> Option<PresenceRevision> {
-        match power_presence(announcement) {
-            Ok(list) => Some(self.state.workspace.presence().publish(list)),
-            Err(error) => {
-                tracing::warn!(
-                    error = format!("{:#}", anyhow::Error::from(error)),
-                    "this machine's power announcement fits no presence list"
-                );
-                None
-            }
-        }
+    fn part(&self, announcement: HostPowerAnnouncement) -> Option<PresenceParting> {
+        power_list(announcement).map(|list| self.state.workspace.presence().publish_parting(list))
     }
 
-    async fn peers_handed(&self, revision: PresenceRevision) {
-        self.state.workspace.presence().delivered(revision).await;
+    fn close_clients(
+        &self,
+        notice: StreamConnectionNotice,
+        deadline: Instant,
+    ) -> Arc<ClientNotices> {
+        self.transport.announce_going_down(notice, deadline)
     }
 
-    fn close_clients(&self, notice: StreamConnectionNotice) {
-        self.transport.announce_going_down(notice);
+    fn joined_peers(&self) -> Option<BTreeSet<MachineName>> {
+        self.state.workspace.joined()
     }
 
     async fn clients_closed(&self) {
         self.transport.connections_closed().await;
     }
 
-    fn back_up(&self) {
+    fn back_up(&self, announcement: HostPowerAnnouncement) {
+        if let Some(list) = power_list(announcement) {
+            self.state.workspace.presence().publish_return(list);
+        }
         self.transport.announce_up();
         self.state.remote_hosts.observe_resumed();
         self.state.workspace.request_sync();
     }
+}
+
+fn power_list(announcement: HostPowerAnnouncement) -> Option<PresenceList> {
+    power_presence(announcement)
+        .inspect_err(|error| {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "this machine's power announcement fits no presence list"
+            );
+        })
+        .ok()
 }
 
 #[cfg(test)]
@@ -263,6 +308,7 @@ mod tests {
     use tokio::sync::{mpsc, watch};
 
     use super::*;
+    use crate::workspace_replication::{PresenceConfirmation, PresenceDelivery, ReplicaPresence};
 
     const IDLE: RemoteHostPowerDown = RemoteHostPowerDown::Sleep(RemoteHostSleepReason::Idle);
 
@@ -274,21 +320,39 @@ mod tests {
         Released,
     }
 
-    /// Records each step; peers hand the list on, and clients close, once the test says so.
+    /// Records each step; its one peer confirms the list, and clients close, once the test says so.
     #[derive(Clone)]
     struct FakeAnnouncer {
         steps: Arc<Mutex<Vec<(Step, Instant)>>>,
-        peers_handed: watch::Sender<bool>,
+        presence: Arc<ReplicaPresence>,
+        peer: Arc<Mutex<Option<PresenceDelivery>>>,
         clients_closed: watch::Sender<bool>,
     }
 
     impl FakeAnnouncer {
         fn new() -> Self {
+            let presence = ReplicaPresence::default();
+            let peer = presence.deliver(PresenceConfirmation::AcknowledgedBy(
+                MachineName::try_new("gus".to_owned()).unwrap(),
+            ));
             Self {
                 steps: Arc::default(),
-                peers_handed: watch::Sender::new(false),
+                presence: Arc::new(presence),
+                peer: Arc::new(Mutex::new(Some(peer))),
                 clients_closed: watch::Sender::new(false),
             }
+        }
+
+        fn peer_confirms(&self) {
+            let revision = self.presence.local().borrow().revision;
+            let mut peer = self.peer.lock().unwrap();
+            let peer = peer.as_mut().unwrap();
+            peer.hand(revision);
+            peer.confirm(revision);
+        }
+
+        fn peer_leaves(&self) {
+            *self.peer.lock().unwrap() = None;
         }
 
         fn record(&self, step: Step) {
@@ -315,22 +379,23 @@ mod tests {
     }
 
     impl PowerAnnouncer for FakeAnnouncer {
-        fn publish(&self, announcement: HostPowerAnnouncement) -> Option<PresenceRevision> {
+        fn part(&self, announcement: HostPowerAnnouncement) -> Option<PresenceParting> {
             self.record(Step::Published(announcement.kind));
-            Some(PresenceRevision::default())
+            power_list(announcement).map(|list| self.presence.publish_parting(list))
         }
 
-        async fn peers_handed(&self, _revision: PresenceRevision) {
-            let _ = self
-                .peers_handed
-                .subscribe()
-                .wait_for(|handed| *handed)
-                .await;
-        }
-
-        fn close_clients(&self, notice: StreamConnectionNotice) {
+        fn close_clients(
+            &self,
+            notice: StreamConnectionNotice,
+            _deadline: Instant,
+        ) -> Arc<ClientNotices> {
             let StreamConnectionNotice::GoingDown { down, .. } = notice;
             self.record(Step::ClientsClosed(down));
+            Arc::default()
+        }
+
+        fn joined_peers(&self) -> Option<BTreeSet<MachineName>> {
+            Some(BTreeSet::new())
         }
 
         async fn clients_closed(&self) {
@@ -341,7 +406,8 @@ mod tests {
                 .await;
         }
 
-        fn back_up(&self) {
+        fn back_up(&self, announcement: HostPowerAnnouncement) {
+            self.record(Step::Published(announcement.kind));
             self.record(Step::BackUp);
         }
     }
@@ -461,7 +527,7 @@ mod tests {
             "the machine is held until the peers have the list and the clients are closed"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
-        following.announcer.peers_handed.send_replace(true);
+        following.announcer.peer_confirms();
         following.settle().await;
         assert!(following.announcer.released_after(start).is_none());
         following.announcer.clients_closed.send_replace(true);
@@ -524,7 +590,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn losing_logind_while_down_announces_the_wake_once_logind_is_reached_again() {
         let following = Following::start();
-        following.announcer.peers_handed.send_replace(true);
+        following.announcer.peer_leaves();
         following.announcer.clients_closed.send_replace(true);
         following.go_down(None);
         following.settle().await;

@@ -7,6 +7,8 @@ use crate::pb;
 
 /// Asks for the records after `<incarnation>:<sync_rev>`, or from [`CURSOR_FROM_START`].
 pub const WORKSPACE_WATCH_CURSOR_VARIABLE: &str = "MIMUX_WORKSPACE_WATCH_CURSOR";
+/// Names the observing box's machine when it acknowledges the presence lists it takes.
+pub const WORKSPACE_WATCH_ACKNOWLEDGES_AS_VARIABLE: &str = "MIMUX_WORKSPACE_WATCH_ACKNOWLEDGES_AS";
 /// The cursor variable's value before a box's first pull.
 pub const CURSOR_FROM_START: &str = "start";
 /// What `mimux workspace watch` writes to standard error when its server closes the stream
@@ -27,6 +29,8 @@ pub fn cursor_value(cursor: Option<ReplicaCursor>) -> String {
 pub fn watch_request(variable: impl Fn(&str) -> Option<String>) -> pb::WatchWorkspaceRequest {
     pb::WatchWorkspaceRequest {
         cursor: variable(WORKSPACE_WATCH_CURSOR_VARIABLE).and_then(|value| parse_cursor(&value)),
+        acknowledging_machine: variable(WORKSPACE_WATCH_ACKNOWLEDGES_AS_VARIABLE)
+            .filter(|machine| !machine.is_empty()),
     }
 }
 
@@ -68,5 +72,20 @@ mod tests {
         assert_eq!(request("7").cursor, None);
         assert_eq!(watch_request(|_| None).cursor, None);
         assert_eq!(cursor_value(None), CURSOR_FROM_START);
+    }
+
+    #[test]
+    fn only_an_observer_that_names_its_machine_acknowledges_presence() {
+        let acknowledging = |value: Option<&str>| {
+            watch_request(|name| {
+                (name == WORKSPACE_WATCH_ACKNOWLEDGES_AS_VARIABLE)
+                    .then(|| value.map(str::to_owned))
+                    .flatten()
+            })
+            .acknowledging_machine
+        };
+        assert_eq!(acknowledging(Some("tower")).as_deref(), Some("tower"));
+        assert_eq!(acknowledging(Some("")), None);
+        assert_eq!(acknowledging(None), None);
     }
 }

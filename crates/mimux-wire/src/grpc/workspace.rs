@@ -100,6 +100,7 @@ impl From<&PresenceList> for pb::WorkspacePresence {
                 .iter()
                 .map(|entry| entry.as_bytes().to_vec())
                 .collect(),
+            acknowledgement: None,
         }
     }
 }
@@ -121,12 +122,19 @@ impl TryFrom<pb::WorkspacePresence> for PresenceList {
     }
 }
 
-/// The response that carries a module's presence list.
+/// The response that carries a module's presence list, asking the peer for `acknowledgement` once
+/// it took the list.
 #[must_use]
-pub fn presence_response(presence: &PresenceList) -> pb::WatchWorkspaceResponse {
+pub fn presence_response(
+    presence: &PresenceList,
+    acknowledgement: Option<u64>,
+) -> pb::WatchWorkspaceResponse {
     pb::WatchWorkspaceResponse {
         response: Some(pb::watch_workspace_response::Response::Presence(
-            presence.into(),
+            pb::WorkspacePresence {
+                acknowledgement,
+                ..presence.into()
+            },
         )),
     }
 }
@@ -1144,9 +1152,18 @@ mod tests {
         let presence = PresenceList::try_new(module, vec![entry]).unwrap();
         let encoded = pb::WorkspacePresence::from(&presence);
         assert_eq!(
-            presence_response(&presence).response,
+            presence_response(&presence, None).response,
             Some(pb::watch_workspace_response::Response::Presence(
                 encoded.clone()
+            ))
+        );
+        assert_eq!(
+            presence_response(&presence, Some(7)).response,
+            Some(pb::watch_workspace_response::Response::Presence(
+                pb::WorkspacePresence {
+                    acknowledgement: Some(7),
+                    ..encoded.clone()
+                }
             ))
         );
         assert_eq!(PresenceList::try_from(encoded.clone()).unwrap(), presence);

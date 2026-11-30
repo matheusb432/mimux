@@ -1,13 +1,13 @@
 //! Another box's workspace records, pulled through its own Mimux.
 
-use std::process::Stdio;
+use std::{process::Stdio, time::Duration};
 
 use anyhow::Context as _;
-use mimux_models::RemoteHost;
+use mimux_models::{MachineName, RemoteHost};
 use mimux_replica_models::ReplicaCursor;
 use tokio::{
-    io::BufReader,
-    process::{Child, ChildStderr, ChildStdout},
+    io::{AsyncWriteExt as _, BufReader},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout},
 };
 
 use super::{
@@ -21,11 +21,16 @@ use super::{
 /// Names the records the host's `mimux workspace watch` asks its server for; matches the
 /// variable it reads.
 const WORKSPACE_WATCH_CURSOR_VARIABLE: &str = "MIMUX_WORKSPACE_WATCH_CURSOR";
+/// Names this machine to the host's `mimux workspace watch` when it acknowledges the presence lists
+/// it takes; matches the variable it reads.
+const WORKSPACE_WATCH_ACKNOWLEDGES_AS_VARIABLE: &str = "MIMUX_WORKSPACE_WATCH_ACKNOWLEDGES_AS";
 /// What the host's `mimux workspace watch` writes when its server predates the stream; matches
 /// the message it writes.
 const SERVER_PREDATES_MESSAGE: &str = "the server predates workspace replication";
 /// Bounds one frame, matching the stream frame bound of the host's Mimux.
 const WORKSPACE_FRAME_BYTES_MAX: usize = 1024 * 1024;
+/// Bounds handing one acknowledgement to `ssh`, which takes it at once unless the host is silent.
+const ACKNOWLEDGEMENT_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Why a host's record stream ended.
 #[derive(Debug, thiserror::Error)]
@@ -42,11 +47,33 @@ pub enum WorkspaceWatchEnd {
 pub struct SshWorkspaceObserver {
     host: RemoteHost,
     child: Child,
+    input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     errors: Option<ChildStderr>,
 }
 
 impl SshWorkspaceObserver {
+    /// Sends the host one `WorkspacePresenceAcknowledgement` frame; once the host's stream ended,
+    /// it goes nowhere and the next frame says why. A failure may leave part of the frame sent, so
+    /// the watch must end.
+    pub async fn acknowledge_presence(&mut self, frame: &[u8]) -> anyhow::Result<()> {
+        let Some(input) = &mut self.input else {
+            return Ok(());
+        };
+        let mut framed = u32::try_from(frame.len())?.to_be_bytes().to_vec();
+        framed.extend_from_slice(frame);
+        let sent = tokio::time::timeout(ACKNOWLEDGEMENT_SEND_TIMEOUT, async {
+            input.write_all(&framed).await?;
+            input.flush().await
+        })
+        .await
+        .with_context(|| format!("ssh to {} took no acknowledgement in time", self.host))?;
+        if let Err(error) = sent {
+            tracing::debug!(host = %self.host, %error, "acknowledging presence failed");
+        }
+        Ok(())
+    }
+
     /// The next frame. Fails with `ssh`'s explanation once the host's Mimux stops.
     pub async fn next_frame(&mut self) -> Result<Vec<u8>, WorkspaceWatchEnd> {
         match read_frame(&mut self.output, WORKSPACE_FRAME_BYTES_MAX, "workspace").await {
@@ -64,6 +91,7 @@ impl SshWorkspaceObserver {
 
     async fn exit_reason(&mut self) -> WorkspaceWatchEnd {
         let host = &self.host;
+        drop(self.input.take());
         let EndedStream { status, stderr } =
             ended_stream(&mut self.child, self.errors.take()).await;
         match status {
@@ -111,13 +139,18 @@ impl Ssh {
         &self,
         host: &RemoteHost,
         cursor: Option<ReplicaCursor>,
+        acknowledges_as: Option<&MachineName>,
     ) -> anyhow::Result<SshWorkspaceObserver> {
         let cursor = cursor.map_or_else(
             || "start".to_owned(),
             |cursor| format!("{}:{}", cursor.incarnation.get(), cursor.sync_rev.get()),
         );
         let assignment = format!("{WORKSPACE_WATCH_CURSOR_VARIABLE}={cursor}");
-        let remote = ["env", assignment.as_str(), "mimux", "workspace", "watch"];
+        let acknowledges_as = acknowledges_as
+            .map(|machine| format!("{WORKSPACE_WATCH_ACKNOWLEDGES_AS_VARIABLE}={machine}"));
+        let mut remote = vec!["env", assignment.as_str()];
+        remote.extend(acknowledges_as.as_deref());
+        remote.extend(["mimux", "workspace", "watch"]);
         let mut command = tokio::process::Command::new(self.executable);
         command
             .arg("-T")
@@ -135,11 +168,13 @@ impl Ssh {
         let mut child = command
             .spawn()
             .with_context(|| format!("running {} for {host}", self.executable))?;
+        let input = child.stdin.take().context("ssh has no input pipe")?;
         let output = child.stdout.take().context("ssh has no output pipe")?;
         let errors = child.stderr.take();
         Ok(SshWorkspaceObserver {
             host: host.clone(),
             child,
+            input: Some(input),
             output: BufReader::new(output),
             errors,
         })
@@ -175,13 +210,16 @@ impl SshRemoteHosts {
         Err(watch_end(host, output.status.code(), &stderr))
     }
 
-    /// Pulls `host`'s workspace records after `cursor` through its own Mimux.
+    /// Pulls `host`'s workspace records after `cursor` through its own Mimux, as the machine that
+    /// acknowledges the presence lists it takes, for which `host` waits before it goes down, or as
+    /// one that acknowledges none.
     pub fn watch_workspace(
         &self,
         host: &RemoteHost,
         cursor: Option<ReplicaCursor>,
+        acknowledges_as: Option<&MachineName>,
     ) -> anyhow::Result<SshWorkspaceObserver> {
-        self.ssh.watch_workspace(host, cursor)
+        self.ssh.watch_workspace(host, cursor, acknowledges_as)
     }
 }
 

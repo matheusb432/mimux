@@ -7810,6 +7810,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "zbus",
  "zstd",
 ]
 

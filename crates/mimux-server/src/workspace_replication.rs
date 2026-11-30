@@ -4,7 +4,7 @@
 //! what changed so open clients refresh in place.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     sync::{
         Arc, Mutex, PoisonError,
@@ -23,7 +23,7 @@ use mimux_infra::{
     workspace::store::SqliteWorkspaceStore,
 };
 use mimux_models::{
-    MachineName, RemoteHost, RemoteHostSignOfLife,
+    MachineName, RemoteHost, RemoteHostPowerChangeKind, RemoteHostSignOfLife,
     connections::{HttpsConnectionOrigin, TailscaleAccess},
     workspace::WorkspaceRecordKind,
 };
@@ -40,7 +40,10 @@ use mimux_replica_models::{
 };
 use mimux_wire::pb;
 use prost::Message as _;
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::{
+    sync::{Notify, broadcast, watch},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 mod joining;
@@ -48,8 +51,8 @@ mod presence;
 
 pub(crate) use joining::JoinError;
 pub(crate) use presence::{
-    LocalPresence, PresenceDelivery, PresenceLists, PresenceRevision, ReplicaPresence,
-    presence_changes,
+    LocalPresence, PeersTold, PresenceConfirmation, PresenceDelivery, PresenceLists,
+    PresenceParting, PresenceRevision, ReplicaPresence, presence_changes,
 };
 
 use crate::{
@@ -71,6 +74,11 @@ const PARKED_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const ANNOUNCED_ORIGIN_CHECK_INTERVAL: Duration = Duration::from_mins(10);
 /// Bounds reading this box's Tailscale origin, which runs the CLI.
 const ANNOUNCED_ORIGIN_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the stream of a host that announced it goes down may stay open here: longer than the
+/// host waits for this box's acknowledgement, since ending the stream sooner could lose that. The
+/// host can suspend before the end of its stream leaves it, and `ssh` would take a minute and more
+/// to notice.
+const DOWN_STREAM_DURATION_MAX: Duration = Duration::from_secs(2);
 const RETRY_DELAY_MIN: Duration = Duration::from_secs(2);
 const RETRY_DELAY_MAX: Duration = Duration::from_mins(2);
 
@@ -82,6 +90,8 @@ type Observers = HashMap<MachineName, (CancellationToken, tokio::task::JoinHandl
 
 struct Inner {
     committed: watch::Sender<ReplicaSyncRevision>,
+    /// Every peer this box joined, configured host or not, as last read.
+    joined: Mutex<Option<BTreeSet<MachineName>>>,
     /// How this box replicates each peer it observes now.
     peers: Mutex<BTreeMap<MachineName, ReplicaPeerState>>,
     /// Wakes the observers' owner when a join or leave changes the peers.
@@ -103,6 +113,7 @@ impl Default for WorkspaceReplication {
     fn default() -> Self {
         Self(Arc::new(Inner {
             committed: watch::Sender::new(ReplicaSyncRevision::default()),
+            joined: Mutex::new(None),
             peers: Mutex::new(BTreeMap::new()),
             peers_changed: Notify::new(),
             syncs: watch::Sender::new(()),
@@ -237,6 +248,15 @@ impl WorkspaceReplication {
         } else {
             tracing::debug!("reading the announced Tailscale origin timed out");
         }
+    }
+
+    /// Every peer this box joined, or `None` before they were read.
+    pub(crate) fn joined(&self) -> Option<BTreeSet<MachineName>> {
+        self.0
+            .joined
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Reads the joined peers again now, as a join or a leave asks.
@@ -436,6 +456,8 @@ impl WorkspaceReplication {
                 return Vec::new();
             }
         };
+        *self.0.joined.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(peers.iter().map(|peer| peer.machine.clone()).collect());
         peers
             .into_iter()
             .filter_map(|peer| {
@@ -534,7 +556,12 @@ impl WorkspaceReplication {
             },
             Err(error) => return PeerEnd::Failed(error),
         };
-        let mut observer = match state.remote_hosts.client.watch_workspace(host, cursor) {
+        let watched =
+            state
+                .remote_hosts
+                .client
+                .watch_workspace(host, cursor, Some(&state.local_machine));
+        let mut observer = match watched {
             Ok(observer) => observer,
             Err(error) => return PeerEnd::Failed(error),
         };
@@ -604,13 +631,30 @@ impl WorkspaceReplication {
         delays: &mut RetryDelay,
     ) -> PeerEnd {
         let stop = follow.stop;
+        let mut ends_by = None;
         loop {
-            let response = match interruptible(next_response(observer), stop, syncs).await {
+            let next = next_response_by(observer, ends_by);
+            let response = match interruptible(next, stop, syncs).await {
                 Ok(response) => response,
                 Err(end) => return end,
             };
+            let acknowledgement = asked_acknowledgement(&response);
+            match announced_power(&response) {
+                Some(RemoteHostPowerChangeKind::Down(_)) => {
+                    ends_by = Some(Instant::now() + DOWN_STREAM_DURATION_MAX);
+                }
+                Some(RemoteHostPowerChangeKind::Woke) => ends_by = None,
+                None => {}
+            }
             if let Some(end) = self.take(follow, announcement, response, delays).await {
                 return end;
+            }
+            if let Some(acknowledgement) = acknowledgement
+                && let Err(error) = observer
+                    .acknowledge_presence(&acknowledgement.encode_to_vec())
+                    .await
+            {
+                return PeerEnd::Failed(error);
             }
         }
     }
@@ -629,10 +673,10 @@ impl WorkspaceReplication {
                     .ok()
                     .map(|sent_at| sent_at.to_string());
                 match kind {
-                    mimux_models::RemoteHostPowerChangeKind::Down(down) => {
+                    RemoteHostPowerChangeKind::Down(down) => {
                         tracing::info!(%host, ?down, sent_at, "remote host announced it goes down");
                     }
-                    mimux_models::RemoteHostPowerChangeKind::Woke => {
+                    RemoteHostPowerChangeKind::Woke => {
                         tracing::info!(%host, sent_at, "remote host announced it woke");
                     }
                 }
@@ -768,6 +812,55 @@ async fn interruptible<T>(
         () = stop.cancelled() => Err(PeerEnd::Stopped),
         Ok(()) = syncs.changed() => Err(PeerEnd::Resync),
         result = future => result,
+    }
+}
+
+/// What `response` announces about its host's power, when it is the host's `power` list.
+fn announced_power(
+    response: &pb::watch_workspace_response::Response,
+) -> Option<RemoteHostPowerChangeKind> {
+    let pb::watch_workspace_response::Response::Presence(presence) = response else {
+        return None;
+    };
+    let list = PresenceList::try_from(presence.clone()).ok()?;
+    if !mimux_wire::host_power::is_power_presence(&list) {
+        return None;
+    }
+    let announcement = mimux_wire::host_power::decode_power_presence(&list).ok()??;
+    Some(announcement.kind)
+}
+
+/// The next response, unless the stream of a host that goes down did not end by `ends_by`.
+async fn next_response_by(
+    observer: &mut SshWorkspaceObserver,
+    ends_by: Option<Instant>,
+) -> Result<pb::watch_workspace_response::Response, PeerEnd> {
+    let Some(ends_by) = ends_by else {
+        return next_response(observer).await;
+    };
+    tokio::time::timeout_at(ends_by, next_response(observer))
+        .await
+        .unwrap_or_else(|_elapsed| {
+            Err(PeerEnd::Failed(anyhow::anyhow!(
+                "the host went down with its stream open"
+            )))
+        })
+}
+
+/// The acknowledgement `response` asks for once this box took it.
+const fn asked_acknowledgement(
+    response: &pb::watch_workspace_response::Response,
+) -> Option<pb::WorkspacePresenceAcknowledgement> {
+    match response {
+        pb::watch_workspace_response::Response::Presence(pb::WorkspacePresence {
+            acknowledgement: Some(acknowledgement),
+            ..
+        }) => Some(pb::WorkspacePresenceAcknowledgement {
+            acknowledgement: *acknowledgement,
+        }),
+        pb::watch_workspace_response::Response::Presence(_)
+        | pb::watch_workspace_response::Response::Announcement(_)
+        | pb::watch_workspace_response::Response::Records(_) => None,
     }
 }
 

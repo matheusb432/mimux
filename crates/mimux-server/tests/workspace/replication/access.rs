@@ -180,7 +180,7 @@ async fn a_paired_device_cannot_read_the_record_stream() {
     .unwrap();
     let mut records = connection
         .open(pb::stream_open::Request::Workspace(
-            pb::WatchWorkspaceRequest { cursor: None },
+            pb::WatchWorkspaceRequest::default(),
         ))
         .await
         .unwrap();

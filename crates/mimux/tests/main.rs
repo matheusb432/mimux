@@ -7,3 +7,4 @@ mod agents;
 mod installation;
 mod mcp;
 mod support;
+mod workspace_watch;

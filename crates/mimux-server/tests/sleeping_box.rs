@@ -691,11 +691,13 @@ async fn a_box_that_wakes_is_noticed_and_its_tabs_admitted_within_seconds_not_at
 }
 
 /// Hands each `mimux workspace watch` that reaches notebook over `ssh` to the relay inside it, as
-/// notebook's own `mimux` reaches its server, sending the cursor its environment names first.
+/// notebook's own `mimux` reaches its server, sending the cursor its environment names first and
+/// the machine that acknowledges presence.
 const WATCH_RELAY: &str = r#"
 root=$(dirname "$0")
 exec 3<>"/dev/tcp/127.0.0.1/$(cat "$root/watch-relay-port")"
-printf '%s\n' "$MIMUX_WORKSPACE_WATCH_CURSOR" >&3
+printf '%s %s\n' "$MIMUX_WORKSPACE_WATCH_CURSOR" "$MIMUX_WORKSPACE_WATCH_ACKNOWLEDGES_AS" >&3
+cat <&0 >&3 &
 exec cat <&3
 "#;
 
@@ -1151,8 +1153,8 @@ const QUICK_GIVING_UP_SSH_OPTIONS: [&str; 2] = ["-o", "ConnectTimeout=2"];
 /// the watching server waits out by then.
 const LONG_SLEEP_WAKE_ADMISSION_MAX: Duration = Duration::from_secs(3);
 /// Answers as `ssh` on notebook does for the peer it pulls records from: a `mimux workspace watch`
-/// goes to the relay at the address in `peer-relay-address` beside it, sending the cursor first,
-/// and every other command finds the peer silent.
+/// goes to the relay at the address in `peer-relay-address` beside it, sending the cursor first, as
+/// a box that predates presence acknowledgements, and every other command finds the peer silent.
 const PEER_SSH: &str = r#"#!/bin/bash
 case "$*" in
   *"'mimux' 'workspace' 'watch'") ;;
@@ -1521,27 +1523,38 @@ fn serve_workspace_watches(lab_box: &LabBox, server_port: u16) -> support::netwo
 }
 
 async fn relay_workspace_watch(connection: tokio::net::TcpStream, server_port: u16) {
-    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+    use futures_util::SinkExt as _;
+    use mimux_wire::workspace::watch_environment;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
     let (input, mut output) = connection.into_split();
     let mut input = tokio::io::BufReader::new(input);
-    let mut cursor = String::new();
-    if input.read_line(&mut cursor).await.is_err() {
+    let mut variables = String::new();
+    if input.read_line(&mut variables).await.is_err() {
         return;
     }
-    let request = mimux_wire::workspace::watch_environment::watch_request(|name| {
-        (name == mimux_wire::workspace::watch_environment::WORKSPACE_WATCH_CURSOR_VARIABLE)
-            .then(|| cursor.trim().to_owned())
+    let (cursor, acknowledges) = variables.trim().split_once(' ').unwrap_or((&variables, ""));
+    let request = watch_environment::watch_request(|name| match name {
+        watch_environment::WORKSPACE_WATCH_CURSOR_VARIABLE => Some(cursor.trim().to_owned()),
+        watch_environment::WORKSPACE_WATCH_ACKNOWLEDGES_AS_VARIABLE => {
+            Some(acknowledges.to_owned())
+        }
+        _ => None,
     });
     let connection = support::stream_connection(server_port).await;
     let mut stream = connection
         .open(pb::stream_open::Request::Workspace(request))
         .await
         .unwrap();
-    let mut closed = [0; 1];
+    let mut acknowledgements = support::received_frames(input);
     loop {
         tokio::select! {
-            _ = input.read(&mut closed) => return,
+            acknowledgement = acknowledgements.recv() => {
+                let Some(acknowledgement) = acknowledgement else { return };
+                if stream.send(acknowledgement.into()).await.is_err() {
+                    return;
+                }
+            }
             response = stream.message::<pb::WatchWorkspaceResponse>() => {
                 let Ok(Some(response)) = response else { return };
                 let frame = response.encode_to_vec();

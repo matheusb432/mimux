@@ -225,11 +225,44 @@ impl Fixture {
         Ok(())
     }
 
+    /// Starts mimux-server following the logind on the bus at `system_bus`.
+    pub fn start_server_on_system_bus(&self, system_bus: &str) -> TestResult<RunningServer> {
+        Self::spawn(
+            self.server_command()
+                .env("DBUS_SYSTEM_BUS_ADDRESS", system_bus),
+        )
+    }
+
+    /// An `ssh` that runs its remote command here, as it would run logged in to this fixture's box
+    /// whose server listens on `port`.
+    pub fn ssh_login(&self, port: u16) -> TestResult<String> {
+        let environment = self.command("").get_envs().fold(
+            format!("'MIMUX_PORT={port}'"),
+            |environment, (name, value)| {
+                let value = value.unwrap_or_default().display();
+                format!("{environment} '{}={value}'", name.display())
+            },
+        );
+        let mimux = self.path("bin/mimux");
+        if !mimux.exists() {
+            std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_mimux"), &mimux)?;
+        }
+        Ok(format!(
+            "for argument; do remote=$argument; done\nexec env -i {environment} sh -c \"$remote\"\n"
+        ))
+    }
+
+    fn server_command(&self) -> Command {
+        self.command(env!("CARGO_BIN_EXE_mimux-server"))
+    }
+
     fn spawn_server(&self, arguments: &[&str]) -> TestResult<RunningServer> {
-        let child = self
-            .command(env!("CARGO_BIN_EXE_mimux-server"))
+        Self::spawn(self.server_command().args(arguments))
+    }
+
+    fn spawn(command: &mut Command) -> TestResult<RunningServer> {
+        let child = command
             .args(["--port", "0"])
-            .args(arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

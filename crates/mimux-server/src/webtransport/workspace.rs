@@ -1,41 +1,103 @@
 //! Streams this box's records of every module to a peer that pulls them: an announcement, the
 //! records changed after the peer's cursor, then each change as it commits, with each module's
-//! presence list whenever it changes.
+//! presence list whenever it changes. As this box goes down, the stream ends once the peer
+//! confirmed the list that says so.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
-use futures_util::stream;
+use futures_util::{SinkExt as _, StreamExt as _};
 use mimux_infra::app_db::SqliteAppDb;
 use mimux_replica_application::{
     get_replica_store::{self, GetReplicaStore},
     list_replica_records::{self, ListReplicaRecords},
 };
 use mimux_replica_models::{
-    REPLICA_FORMAT, ReplicaAnnouncement, ReplicaCursor, ReplicaSyncRevision,
+    MachineName, REPLICA_FORMAT, RecordPage, ReplicaAnnouncement, ReplicaCursor,
+    ReplicaSyncRevision,
 };
 use mimux_wire::pb;
+use prost::Message as _;
 use tokio::sync::watch;
 use tonic::Status;
 
-use super::Updates;
+use super::{FeedFrameEncoder, StreamSocket, StreamWriter, end_updates, send_update};
 use crate::{
     connections::ConnectionAccess,
     state::AppState,
     workspace_replication::{
-        LocalPresence, PresenceDelivery, PresenceLists, PresenceRevision, presence_changes,
-        record_kinds,
+        LocalPresence, PresenceConfirmation, PresenceDelivery, PresenceLists, PresenceRevision,
+        presence_changes, record_kinds,
     },
 };
+
+/// Bounds the wait for a peer's transport to take the end of its stream.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Streams the records to a peer's `mimux workspace watch`, which sends this machine's host
 /// credential; a paired device's credential reads nothing, since the records hold every
 /// device's credential hash. A peer watching shows the boxes reach each other, so this box's
 /// observers that wait out a retry delay try their peers at once.
-pub(super) async fn watch(
+pub(super) async fn serve(
+    mut socket: StreamSocket,
+    mut feed: FeedFrameEncoder,
     state: &AppState,
     access: &ConnectionAccess,
     request: pb::WatchWorkspaceRequest,
-) -> Result<Updates<pb::WatchWorkspaceResponse>, Status> {
+) {
+    let mut watch = match watch(state, access, request).await {
+        Ok(watch) => watch,
+        Err(error) => return end_updates(socket, Err(error)).await,
+    };
+    loop {
+        tokio::select! {
+            frame = socket.reader.next() => {
+                let Some(Ok(frame)) = frame else { return };
+                if !watch.take_acknowledgement(&frame) {
+                    return;
+                }
+            }
+            next = watch.next() => match next {
+                Next::Response(response) => {
+                    match send_update(&mut socket.writer, &mut feed, &response).await {
+                        Ok(true) => {}
+                        Ok(false) => return,
+                        Err(error) => return end_updates(socket, Err(error)).await,
+                    }
+                }
+                Next::Failed(error) => return end_updates(socket, Err(error)).await,
+                Next::Parted(revision) => {
+                    if !watch.presence_delivery.is_acknowledged()
+                        && drained(&mut socket.writer).await
+                    {
+                        watch.presence_delivery.confirm(revision);
+                    }
+                    return end_updates(socket, Ok(())).await;
+                }
+                Next::Stopped => return end_updates(socket, Ok(())).await,
+            },
+        }
+    }
+}
+
+/// Ends the stream, returning whether the peer's transport took all of it, which the peer can read
+/// even once its connection closed.
+async fn drained(writer: &mut StreamWriter) -> bool {
+    tokio::time::timeout(DRAIN_TIMEOUT, async {
+        writer.close().await.is_ok()
+            && matches!(
+                writer.get_mut().stream_mut().stopped().await,
+                wtransport::error::StreamWriteError::Closed
+            )
+    })
+    .await
+    .unwrap_or(false)
+}
+
+async fn watch(
+    state: &AppState,
+    access: &ConnectionAccess,
+    request: pb::WatchWorkspaceRequest,
+) -> Result<RecordsWatch, Status> {
     if access.device.is_some() {
         return Err(Status::permission_denied(
             "workspace records answer only this computer's own credential",
@@ -52,13 +114,19 @@ pub(super) async fn watch(
     };
     state.workspace.observe(identity.sync_rev);
     state.workspace.end_retry_delays();
-    let watch = RecordsWatch {
+    let confirmation = request
+        .acknowledging_machine
+        .and_then(|machine| MachineName::try_new(machine).ok())
+        .map_or(
+            PresenceConfirmation::Drained,
+            PresenceConfirmation::AcknowledgedBy,
+        );
+    Ok(RecordsWatch {
         db: state.db.clone(),
         committed: state.workspace.committed(),
         presence: state.workspace.presence().local(),
         presence_sent: PresenceLists::new(),
-        presence_delivery: state.workspace.presence().deliver(),
-        presence_handing: None,
+        presence_delivery: state.workspace.presence().deliver(confirmation),
         sent_through: ReplicaCursor::resume_after(
             request.cursor.map(ReplicaCursor::from),
             &announcement,
@@ -74,11 +142,7 @@ pub(super) async fn watch(
                 },
             )),
         }]),
-    };
-    Ok(Box::pin(stream::unfold(watch, |mut watch| async move {
-        let response = watch.next().await?;
-        Some((response, watch))
-    })))
+    })
 }
 
 fn unavailable(error: &anyhow::Error) -> Status {
@@ -96,72 +160,129 @@ struct RecordsWatch {
     presence: watch::Receiver<LocalPresence>,
     /// The presence lists the peer holds from this stream.
     presence_sent: PresenceLists,
-    /// Reports the revision of this box's lists this stream handed on.
+    /// Reports the revision of this box's lists the peer confirmed.
     presence_delivery: PresenceDelivery,
-    /// The revision whose lists wait in `pending`, handed on once the last of them is.
-    presence_handing: Option<PresenceRevision>,
     /// The peer holds every record through this revision once it applied what was sent.
     sent_through: ReplicaSyncRevision,
     /// Responses ready to send, at most one page's and one list per module.
     pending: VecDeque<pb::WatchWorkspaceResponse>,
 }
 
+/// What a stream does next.
+enum Next {
+    Response(pb::WatchWorkspaceResponse),
+    Failed(Status),
+    /// This box goes down, and nothing more is sent than the lists of this revision, which a peer
+    /// that acknowledges them acknowledged.
+    Parted(PresenceRevision),
+    /// The server stopped publishing.
+    Stopped,
+}
+
 impl RecordsWatch {
-    /// The next response: what is ready, else the presence lists that changed, else the records
-    /// committed past what was sent, a page at a time; it waits for a commit or a presence change
-    /// while nothing is newer, and ends on a failed read.
-    async fn next(&mut self) -> Option<Result<pb::WatchWorkspaceResponse, Status>> {
+    /// What is ready, else the presence lists that changed, else the records committed past what
+    /// was sent, a page at a time; it waits for a commit or a presence change while nothing is
+    /// newer, and a presence change passes a page still being read.
+    async fn next(&mut self) -> Next {
         loop {
-            if let Some(response) = self.pop_pending() {
-                return Some(Ok(response));
+            if let Some(response) = self.pending.pop_front() {
+                return Next::Response(response);
             }
             let presence = self.presence.borrow_and_update().clone();
-            let presence_lists = presence_changes(&self.presence_sent, &presence.lists);
-            self.presence_sent = presence.lists;
-            if presence_lists.is_empty() {
-                self.presence_delivery.handed(presence.revision);
-            } else {
-                self.pending
-                    .extend(presence_lists.iter().map(mimux_wire::presence_response));
-                self.presence_handing = Some(presence.revision);
+            if self.prepare_presence(&presence) {
                 continue;
             }
+            if let Some(parting) = presence.parting {
+                return self.part(parting).await;
+            }
             let committed = *self.committed.borrow_and_update();
-            if committed <= self.sent_through {
-                tokio::select! {
-                    committed = self.committed.changed() => committed.ok()?,
-                    presence = self.presence.changed() => presence.ok()?,
+            match self.newer_page(committed).await {
+                Ok(Some(page)) => {
+                    self.sent_through = page.through();
+                    self.pending
+                        .extend(mimux_wire::workspace_records_responses(&page, committed));
                 }
-            } else if let Err(error) = self.read_page(committed).await {
-                return Some(Err(unavailable(&error)));
+                Ok(None) => {}
+                Err(end) => return end,
             }
         }
     }
 
-    /// The next ready response, reporting this box's lists handed on with the last of them.
-    fn pop_pending(&mut self) -> Option<pb::WatchWorkspaceResponse> {
-        let response = self.pending.pop_front()?;
-        if self.pending.is_empty()
-            && let Some(revision) = self.presence_handing.take()
-        {
-            self.presence_delivery.handed(revision);
+    /// Waits for a peer that acknowledges to acknowledge the lists of `parting`.
+    async fn part(&self, parting: PresenceRevision) -> Next {
+        if self.presence_delivery.is_acknowledged() {
+            self.presence_delivery.confirmed(parting).await;
         }
-        Some(response)
+        Next::Parted(parting)
     }
 
-    async fn read_page(&mut self, through: ReplicaSyncRevision) -> anyhow::Result<()> {
-        let page = list_replica_records::execute(
-            ListReplicaRecords {
-                after: self.sent_through,
-                through,
-            },
-            &self.db,
-            &record_kinds(&self.db)?,
-        )
-        .await?;
-        self.sent_through = page.through();
-        self.pending
-            .extend(mimux_wire::workspace_records_responses(&page, through));
-        Ok(())
+    /// The next page of records through `committed` past what was sent, or `None` once there may be
+    /// something newer to send first.
+    async fn newer_page(
+        &mut self,
+        committed: ReplicaSyncRevision,
+    ) -> Result<Option<RecordPage>, Next> {
+        if committed <= self.sent_through {
+            let published = tokio::select! {
+                committed = self.committed.changed() => committed,
+                presence = self.presence.changed() => presence,
+            };
+            return published.map(|()| None).map_err(|_| Next::Stopped);
+        }
+        tokio::select! {
+            Ok(()) = self.presence.changed() => Ok(None),
+            page = read_page(&self.db, self.sent_through, committed) => {
+                page.map(Some).map_err(|error| Next::Failed(unavailable(&error)))
+            }
+        }
     }
+
+    /// Readies the lists that changed, asking a peer that acknowledges them to with the last of
+    /// them, and returns whether any did.
+    fn prepare_presence(&mut self, presence: &LocalPresence) -> bool {
+        let mut lists = presence_changes(&self.presence_sent, &presence.lists);
+        self.presence_sent.clone_from(&presence.lists);
+        self.presence_delivery.hand(presence.revision);
+        let last = lists.pop();
+        self.pending.extend(
+            lists
+                .iter()
+                .map(|list| mimux_wire::presence_response(list, None)),
+        );
+        let acknowledgement = self
+            .presence_delivery
+            .is_acknowledged()
+            .then(|| presence.revision.get());
+        self.pending.extend(
+            last.iter()
+                .map(|list| mimux_wire::presence_response(list, acknowledgement)),
+        );
+        last.is_some()
+    }
+
+    /// Takes the peer's acknowledgement in `frame`; returns whether it is one this stream expects.
+    fn take_acknowledgement(&self, frame: &[u8]) -> bool {
+        let acknowledges = self.presence_delivery.is_acknowledged();
+        match pb::WorkspacePresenceAcknowledgement::decode(frame) {
+            Ok(pb::WorkspacePresenceAcknowledgement { acknowledgement }) if acknowledges => {
+                self.presence_delivery
+                    .confirm(PresenceRevision::new(acknowledgement));
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+async fn read_page(
+    db: &SqliteAppDb,
+    after: ReplicaSyncRevision,
+    through: ReplicaSyncRevision,
+) -> anyhow::Result<RecordPage> {
+    list_replica_records::execute(
+        ListReplicaRecords { after, through },
+        db,
+        &record_kinds(db)?,
+    )
+    .await
 }

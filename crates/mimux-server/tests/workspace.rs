@@ -10,6 +10,8 @@ use mimux_wire::pb;
 
 use crate::support;
 
+#[cfg(target_os = "linux")]
+mod power_announcement;
 mod replication;
 mod stream;
 

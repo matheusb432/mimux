@@ -155,7 +155,7 @@ async fn pulled_records(
         let mut observer = state
             .remote_hosts
             .client
-            .watch_workspace(host, None)
+            .watch_workspace(host, None, None)
             .map_err(JoinError::Unexpected)?;
         let announcement = match next_response(&mut observer).await? {
             pb::watch_workspace_response::Response::Announcement(announcement) => {

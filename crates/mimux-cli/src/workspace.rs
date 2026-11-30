@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use clap::{Args, Subcommand};
+use futures_util::StreamExt as _;
 use mimux_client::{request, workspace_join_request};
 use mimux_models::connections::ConfiguredServerPort;
 use mimux_wire::{pb, workspace::watch_environment};
@@ -15,6 +16,9 @@ use crate::{
     rpc,
     stdio_frames::{self, ForwardEnd},
 };
+
+/// Bounds one presence acknowledgement a peer sends, with room for fields a newer one adds.
+const ACKNOWLEDGEMENT_BYTES_MAX: usize = 256;
 
 #[derive(Debug, Args)]
 pub struct Arguments {
@@ -404,7 +408,16 @@ async fn watch(port: ConfiguredServerPort) -> Result<Outcome, Error> {
             ))
             .await
             .map_err(|error| rpc::stream_error(&error))?;
-        let (answered, failure) = match stdio_frames::forward_until_input_closes(stream).await {
+        let acknowledgements =
+            stdio_frames::input_frames(ACKNOWLEDGEMENT_BYTES_MAX, "a presence acknowledgement");
+        let (outgoing, incoming) = stream.split();
+        let exchanged = stdio_frames::exchange_until_input_closes(
+            acknowledgements,
+            tokio::io::stdout(),
+            incoming,
+            outgoing,
+        );
+        let (answered, failure) = match exchanged.await? {
             ForwardEnd::ReaderLeft => return Ok(Outcome::silent()),
             ForwardEnd::StreamEnded { answered, failure } => (answered, failure),
         };

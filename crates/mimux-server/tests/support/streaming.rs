@@ -33,6 +33,31 @@ impl StreamConnection {
         bootstrap: pb::OpenStreamConnectionResponse,
         origin: &str,
     ) -> Result<Self, Status> {
+        Self::connect_with(
+            bootstrap,
+            origin,
+            wtransport::config::QuicTransportConfig::default(),
+        )
+        .await
+    }
+
+    /// Connects as a client that lets the server have no more than `bytes` unread on each stream,
+    /// so a client that stops reading holds the rest back on the server.
+    pub async fn connect_holding_back(
+        bootstrap: pb::OpenStreamConnectionResponse,
+        origin: &str,
+        bytes: u32,
+    ) -> Result<Self, Status> {
+        let mut transport = wtransport::config::QuicTransportConfig::default();
+        transport.stream_receive_window(wtransport::quinn::VarInt::from_u32(bytes));
+        Self::connect_with(bootstrap, origin, transport).await
+    }
+
+    async fn connect_with(
+        bootstrap: pb::OpenStreamConnectionResponse,
+        origin: &str,
+        transport: wtransport::config::QuicTransportConfig,
+    ) -> Result<Self, Status> {
         let hashes = bootstrap
             .certificate_hashes
             .into_iter()
@@ -43,10 +68,13 @@ impl StreamConnection {
                 Ok(wtransport::tls::Sha256Digest::new(bytes))
             })
             .collect::<Result<Vec<_>, Status>>()?;
-        let configuration = wtransport::ClientConfig::builder()
+        let mut configuration = wtransport::ClientConfig::builder()
             .with_bind_default()
             .with_server_certificate_hashes(hashes)
             .build();
+        configuration
+            .quic_config_mut()
+            .transport_config(Arc::new(transport));
         let endpoint = wtransport::Endpoint::client(configuration).map_err(unavailable)?;
         let options = wtransport::endpoint::ConnectOptions::builder(&bootstrap.url)
             .add_header("origin", origin)

@@ -1,6 +1,15 @@
 //! Authenticated WebTransport sessions and feature stream dispatch.
 
-use std::{collections::HashMap, fmt, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    fmt,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use held_updates::answer_held;
@@ -59,6 +68,9 @@ const GOING_DOWN_CLOSE_CODE: wtransport::VarInt = wtransport::VarInt::from_u32(2
 /// Bounds the notice that this box is going down, from opening its stream until the client
 /// acknowledged it, before the connection closes anyway.
 const GOING_DOWN_NOTICE_DURATION_MAX: Duration = Duration::from_millis(500);
+/// How long past the deadline for going down a connection keeps a stream to a peer that has not
+/// confirmed, so the peer counts as silent, not gone, when the machine is let go.
+const PEER_STREAMS_CLOSE_GRACE: Duration = Duration::from_millis(100);
 
 /// Ends a stream after a protocol violation, discarding frames the peer has not received.
 pub(crate) fn reset_stream(writer: &mut StreamWriter) {
@@ -122,7 +134,7 @@ impl SessionRefusal {
 enum ConnectionEnd {
     AccessEnded,
     /// This box is going to sleep or shutting down, as the notice tells the client.
-    GoingDown(StreamConnectionNotice),
+    GoingDown(GoingDown),
     /// The peer closed or lost it, it went idle past its timeout, or the server stopped.
     Closed(ConnectionError),
 }
@@ -137,6 +149,43 @@ impl fmt::Display for ConnectionEnd {
     }
 }
 
+/// What each connection does as this box goes down.
+#[derive(Clone)]
+struct GoingDown {
+    notice: StreamConnectionNotice,
+    /// How long a connection may stay open for its streams to peers.
+    peer_streams_until: tokio::time::Instant,
+    notices: Arc<ClientNotices>,
+}
+
+/// How many clients' transport acknowledged the notice that this box goes down, which says nothing
+/// of the client reading it, and how many were closed without; a connection that streams to a peer
+/// is none.
+#[derive(Debug, Default)]
+pub(crate) struct ClientNotices {
+    acknowledged: AtomicUsize,
+    missed: AtomicUsize,
+}
+
+impl ClientNotices {
+    pub(crate) fn acknowledged(&self) -> usize {
+        self.acknowledged.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn missed(&self) -> usize {
+        self.missed.load(Ordering::Relaxed)
+    }
+
+    fn count(&self, acknowledged: bool) {
+        let counter = if acknowledged {
+            &self.acknowledged
+        } else {
+            &self.missed
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 struct Certificates {
     current: Identity,
     next: Identity,
@@ -147,8 +196,8 @@ pub(crate) struct TransportRuntime {
     address: SocketAddr,
     certificates: Mutex<Certificates>,
     tickets: Mutex<HashMap<String, Ticket>>,
-    /// The notice each connection sends before it closes while this box goes down.
-    going_down: watch::Sender<Option<StreamConnectionNotice>>,
+    /// What each connection does before it closes while this box goes down.
+    going_down: watch::Sender<Option<GoingDown>>,
     /// How many accepted connections are open.
     connections_open: watch::Sender<usize>,
 }
@@ -209,10 +258,22 @@ impl TransportRuntime {
         }))
     }
 
-    /// Tells every client this box is going down, as `notice` says, and closes its connection;
-    /// clients that connect until [`Self::announce_up`] are told and closed at once.
-    pub(crate) fn announce_going_down(&self, notice: StreamConnectionNotice) {
-        self.going_down.send_replace(Some(notice));
+    /// Tells every client this box is going down, as `notice` says, and closes its connection,
+    /// counting each in the notices returned; clients that connect until [`Self::announce_up`] are
+    /// told and closed at once. A connection that streams to a peer stays open until the peer
+    /// confirmed what the stream sends last, or shortly past `deadline`.
+    pub(crate) fn announce_going_down(
+        &self,
+        notice: StreamConnectionNotice,
+        deadline: tokio::time::Instant,
+    ) -> Arc<ClientNotices> {
+        let notices = Arc::new(ClientNotices::default());
+        self.going_down.send_replace(Some(GoingDown {
+            notice,
+            peer_streams_until: deadline + PEER_STREAMS_CLOSE_GRACE,
+            notices: Arc::clone(&notices),
+        }));
+        notices
     }
 
     /// Serves clients again once this box is back up.
@@ -390,7 +451,8 @@ impl TransportRuntime {
                 return;
             }
         };
-        let open = OpenConnection::count(&self.connections_open);
+        let open = OpenCount::count(&self.connections_open);
+        let peer_streams = Arc::new(watch::Sender::new(0_usize));
         let mut going_down = self.going_down.subscribe();
         let (client, _tracked) = state.traffic.track_connection(
             TrafficClient::identify(
@@ -413,8 +475,8 @@ impl TransportRuntime {
         let mut streams_opened: u64 = 0;
         let mut streams = tokio::task::JoinSet::new();
         let end = loop {
-            if let Some(notice) = *going_down.borrow_and_update() {
-                break ConnectionEnd::GoingDown(notice);
+            if let Some(going_down) = going_down.borrow_and_update().clone() {
+                break ConnectionEnd::GoingDown(going_down);
             }
             tokio::select! {
                 () = ticket.access.cancellation.cancelled() => break ConnectionEnd::AccessEnded,
@@ -441,7 +503,8 @@ impl TransportRuntime {
                     let access = ticket.access.clone();
                     let traffic = StreamTraffic { client: client.clone(), counters };
                     let stream_span = tracing::info_span!(parent: &connection_span, "webtransport_stream", kind = tracing::field::Empty);
-                    streams.spawn(dispatch(socket, state, security, access, traffic).instrument(stream_span));
+                    let peer_streams = Arc::clone(&peer_streams);
+                    streams.spawn(dispatch(socket, state, security, access, traffic, peer_streams).instrument(stream_span));
                 }
             }
         };
@@ -453,17 +516,37 @@ impl TransportRuntime {
             rtt_ms = u64::try_from(connection.rtt().as_millis()).unwrap_or(u64::MAX),
             "WebTransport connection ended"
         );
-        close_connection(&connection, &end).await;
+        close_connection(&connection, &end, &peer_streams).await;
         drop(open);
         drain_workers(&mut streams).await;
     }
 }
 
-/// Closes `connection` as `end` asks: after a notice when this box goes down.
-async fn close_connection(connection: &wtransport::Connection, end: &ConnectionEnd) {
+/// Closes `connection` as `end` asks: after a notice, and once its `peer_streams` ended, when this
+/// box goes down.
+async fn close_connection(
+    connection: &wtransport::Connection,
+    end: &ConnectionEnd,
+    peer_streams: &watch::Sender<usize>,
+) {
     match end {
-        ConnectionEnd::GoingDown(notice) => {
-            send_going_down_notice(connection, *notice).await;
+        ConnectionEnd::GoingDown(going_down) => {
+            let mut peer_streams = peer_streams.subscribe();
+            let to_client = *peer_streams.borrow() == 0;
+            let notify = async {
+                let acknowledged = send_going_down_notice(connection, going_down.notice).await;
+                if to_client {
+                    going_down.notices.count(acknowledged);
+                }
+            };
+            let peers_settled = async {
+                let _ = tokio::time::timeout_at(
+                    going_down.peer_streams_until,
+                    peer_streams.wait_for(|open| *open == 0),
+                )
+                .await;
+            };
+            tokio::join!(notify, peers_settled);
             connection.close(GOING_DOWN_CLOSE_CODE, b"this box is going down");
         }
         ConnectionEnd::AccessEnded | ConnectionEnd::Closed(_) => {
@@ -472,29 +555,29 @@ async fn close_connection(connection: &wtransport::Connection, end: &ConnectionE
     }
 }
 
-/// Counts an accepted connection as open until it drops.
-struct OpenConnection<'open>(&'open watch::Sender<usize>);
+/// Counts an accepted connection, or a stream to a peer on one, as open until it drops.
+struct OpenCount<'open>(&'open watch::Sender<usize>);
 
-impl<'open> OpenConnection<'open> {
+impl<'open> OpenCount<'open> {
     fn count(open: &'open watch::Sender<usize>) -> Self {
         open.send_modify(|open| *open += 1);
         Self(open)
     }
 }
 
-impl Drop for OpenConnection<'_> {
+impl Drop for OpenCount<'_> {
     fn drop(&mut self) {
         self.0.send_modify(|open| *open = open.saturating_sub(1));
     }
 }
 
 /// Sends `notice` on a stream of its own and waits for the client to acknowledge it, within
-/// [`GOING_DOWN_NOTICE_DURATION_MAX`]; Chromium reports a connection's close code as a lost
-/// connection, so the notice is what tells the app why.
+/// [`GOING_DOWN_NOTICE_DURATION_MAX`], returning whether it did; Chromium reports a connection's
+/// close code as a lost connection, so the notice is what tells the app why.
 async fn send_going_down_notice(
     connection: &wtransport::Connection,
     notice: StreamConnectionNotice,
-) {
+) -> bool {
     let sent = tokio::time::timeout(GOING_DOWN_NOTICE_DURATION_MAX, async {
         let mut stream = connection.open_uni().await?.await?;
         stream
@@ -507,7 +590,7 @@ async fn send_going_down_notice(
         anyhow::Ok(())
     })
     .await;
-    match sent {
+    match &sent {
         Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::debug!(
             error = format!("{error:#}"),
@@ -515,6 +598,7 @@ async fn send_going_down_notice(
         ),
         Err(_) => tracing::debug!("a client did not acknowledge that this box goes down in time"),
     }
+    matches!(sent, Ok(Ok(())))
 }
 
 /// The client a stream belongs to and what it exchanged, counted under the kind it opens as.
@@ -529,6 +613,7 @@ async fn dispatch(
     security: ConnectionSecurity,
     access: ConnectionAccess,
     traffic: StreamTraffic,
+    peer_streams: Arc<watch::Sender<usize>>,
 ) {
     let (request, compression) = read_stream_open(&mut socket).await;
     let feed = FeedFrameEncoder::new(compression);
@@ -603,12 +688,8 @@ async fn dispatch(
             forward_updates(socket, feed, Ok(phone_card::watch(&state.phone_card))).await;
         }
         Some(pb::stream_open::Request::Workspace(request)) => {
-            forward_updates(
-                socket,
-                feed,
-                workspace::watch(&state, &access, request).await,
-            )
-            .await;
+            let _open = OpenCount::count(&peer_streams);
+            workspace::serve(socket, feed, &state, &access, request).await;
         }
         Some(pb::stream_open::Request::GitBranches(_)) => {
             forward_updates(socket, feed, modules::git_branches(&state)).await;
@@ -705,22 +786,10 @@ async fn forward_updates<T: prost::Message>(
             tokio::select! {
                 _ = socket.reader.next() => return,
                 update = updates.next() => match update {
-                    Some(Ok(update)) => {
-                        let frame = match feed.encode(&update) {
-                            Ok(frame) => frame,
-                            Err(error) => break Err(Status::internal(error.to_string())),
-                        };
-                        match tokio::time::timeout(FEED_SEND_TIMEOUT, socket.writer.send(frame)).await {
-                            Ok(Ok(())) => {}
-                            Ok(Err(error)) => {
-                                tracing::info!(%error, "sending a feed update failed");
-                                return;
-                            }
-                            Err(_elapsed) => {
-                                tracing::info!(timeout_s = FEED_SEND_TIMEOUT.as_secs(), "feed stream ended: the client took no update in time");
-                                return;
-                            }
-                        }
+                    Some(Ok(update)) => match send_update(&mut socket.writer, &mut feed, &update).await {
+                        Ok(true) => {}
+                        Ok(false) => return,
+                        Err(error) => break Err(error),
                     },
                     Some(Err(error)) => break Err(error),
                     None => break Ok(()),
@@ -728,6 +797,36 @@ async fn forward_updates<T: prost::Message>(
             }
         },
     };
+    end_updates(socket, result).await;
+}
+
+/// Sends `update`, returning whether the client took it; fails when it could not be encoded.
+async fn send_update<T: prost::Message>(
+    writer: &mut StreamWriter,
+    feed: &mut FeedFrameEncoder,
+    update: &T,
+) -> Result<bool, Status> {
+    let frame = feed
+        .encode(update)
+        .map_err(|error| Status::internal(error.to_string()))?;
+    match tokio::time::timeout(FEED_SEND_TIMEOUT, writer.send(frame)).await {
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(error)) => {
+            tracing::info!(%error, "sending a feed update failed");
+            Ok(false)
+        }
+        Err(_elapsed) => {
+            tracing::info!(
+                timeout_s = FEED_SEND_TIMEOUT.as_secs(),
+                "feed stream ended: the client took no update in time"
+            );
+            Ok(false)
+        }
+    }
+}
+
+/// Ends a feed stream normally, or abnormally once its updates failed.
+async fn end_updates(mut socket: StreamSocket, result: Result<(), Status>) {
     match result {
         Ok(()) => {
             let _ = tokio::time::timeout(Duration::from_secs(5), socket.writer.close()).await;

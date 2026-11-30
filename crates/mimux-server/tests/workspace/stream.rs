@@ -11,7 +11,7 @@ async fn a_stream_announces_the_store_sends_its_records_and_follows_each_change(
     let server = spawn_hermetic(root.path());
     let mut stream = support::open_stream(
         server.port(),
-        pb::stream_open::Request::Workspace(pb::WatchWorkspaceRequest { cursor: None }),
+        pb::stream_open::Request::Workspace(pb::WatchWorkspaceRequest::default()),
     )
     .await;
 
@@ -52,6 +52,7 @@ async fn a_stream_announces_the_store_sends_its_records_and_follows_each_change(
                 incarnation: announcement.incarnation.get(),
                 sync_rev: changed.sync_rev().get(),
             }),
+            ..pb::WatchWorkspaceRequest::default()
         }),
     )
     .await;

@@ -69,6 +69,7 @@ async fn a_peers_presence_lists_show_while_its_stream_lasts() {
         vec![pb::WorkspacePresence {
             module: "tasks".to_owned(),
             entries: vec![b"MUX-0489".to_vec(), b"MUX-0492".to_vec()],
+            acknowledgement: None,
         }],
     );
     tower.sync().await;
@@ -90,4 +91,38 @@ async fn a_peers_presence_lists_show_while_its_stream_lasts() {
         .scalar("SELECT count(*) FROM replica_record WHERE kind NOT GLOB 'core.*'")
         .await;
     assert_eq!(stored, 0, "presence is never stored");
+}
+
+#[tokio::test]
+async fn the_stream_of_a_peer_that_announced_it_goes_down_ends_though_the_peer_leaves_it_open() {
+    let relay = Relay::start().await;
+    let (tower, _gus) = peers(&relay).await;
+    let down =
+        mimux_wire::host_power::power_presence(mimux_wire::host_power::HostPowerAnnouncement {
+            kind: mimux_models::RemoteHostPowerChangeKind::Down(
+                mimux_models::RemoteHostPowerDown::Sleep(mimux_models::RemoteHostSleepReason::Idle),
+            ),
+            sent_at_unix_millis: 0,
+        })
+        .unwrap();
+    relay.add_presence("gus", vec![(&down).into()]);
+    tower.sync().await;
+    let announced = gus_seen_by(&tower, |peer| !peer.presence.is_empty()).await;
+    assert_eq!(announced.presence.len(), 1, "{announced:?}");
+
+    let ended = gus_seen_by(&tower, |peer| {
+        matches!(
+            peer.state,
+            Some(pb::workspace_peer_replication::State::Unreachable(_))
+        )
+    })
+    .await;
+    assert!(
+        ended.presence.is_empty()
+            && matches!(
+                ended.state,
+                Some(pb::workspace_peer_replication::State::Unreachable(_))
+            ),
+        "{ended:?}"
+    );
 }

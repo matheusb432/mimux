@@ -9,6 +9,10 @@ package mimux.v1;
 // through `mimux workspace watch` on that box.
 message WatchWorkspaceRequest {
   optional WorkspaceCursor cursor = 1;
+  // The name of the peer's machine, when the peer sends a `WorkspacePresenceAcknowledgement` back
+  // for each presence list that asks for one. A peer that leaves it out predates
+  // acknowledgements, and sends nothing after this request.
+  optional string acknowledging_machine = 2;
 }
 
 message WorkspaceCursor {
@@ -42,6 +46,14 @@ message WorkspaceAnnouncement {
 message WorkspacePresence {
   string module = 1;
   repeated bytes entries = 2;
+  // What a peer that acknowledges presence sends back once it took this list and the ones before
+  // it, on the last list of each change.
+  optional uint64 acknowledgement = 3;
+}
+
+// A peer's word that it took the presence lists up to the one that asked for `acknowledgement`.
+message WorkspacePresenceAcknowledgement {
+  uint64 acknowledgement = 1;
 }
 
 // Records in change order, and the revision a cursor reaches once it holds them. `more` is set

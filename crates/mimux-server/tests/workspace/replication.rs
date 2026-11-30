@@ -10,9 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use futures_util::SinkExt as _;
 use mimux_wire::pb;
 use prost::Message as _;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
 use super::{STREAM_WAIT_MAX, support};
 
@@ -43,13 +44,14 @@ case "$remote" in
 esac
 "#;
 
-/// Sends the host `ssh` dialed and the remote command to the relay, then copies its frames out.
+/// Sends the host `ssh` dialed and the remote command to the relay, then copies frames both ways.
 const RELAY_SCRIPT: &str = r#"
 root=$(dirname "$0")
 for argument in "$@"; do remote="$argument"; done
 host="${@: -2:1}"
 exec 3<>"/dev/tcp/127.0.0.1/$(cat "$root/relay-port")"
 printf '%s\n%s\n' "$host" "$remote" >&3
+cat <&0 >&3 &
 exec cat <&3
 "#;
 
@@ -172,10 +174,15 @@ async fn relay(
         .open(pb::stream_open::Request::Workspace(request))
         .await
         .unwrap();
-    let mut closed = [0; 1];
+    let mut acknowledgements = support::received_frames(input);
     loop {
         tokio::select! {
-            _ = input.read(&mut closed) => break,
+            acknowledgement = acknowledgements.recv() => {
+                let Some(acknowledgement) = acknowledgement else { break };
+                if stream.send(acknowledgement.into()).await.is_err() {
+                    break;
+                }
+            }
             response = stream.message::<pb::WatchWorkspaceResponse>() => {
                 let Ok(Some(mut response)) = response else { break };
                 let mut responses = Vec::new();
