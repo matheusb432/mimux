@@ -139,7 +139,10 @@ struct TallyRecord {
     open_timeouts: u32,
     sessions_lost_visible: u32,
     sessions_lost_hidden: u32,
+    /// Both of the next two.
     sessions_unresponsive: u32,
+    sessions_unresponsive_visible: u32,
+    sessions_unresponsive_hidden: u32,
     gateway_moves: u32,
     service_worker_fallbacks: u32,
     panics: u32,
@@ -159,7 +162,11 @@ impl From<&ClientEventTally> for TallyRecord {
             open_timeouts: tally.open_timeouts,
             sessions_lost_visible: tally.sessions_lost_visible,
             sessions_lost_hidden: tally.sessions_lost_hidden,
-            sessions_unresponsive: tally.sessions_unresponsive,
+            sessions_unresponsive: tally
+                .sessions_unresponsive_visible
+                .saturating_add(tally.sessions_unresponsive_hidden),
+            sessions_unresponsive_visible: tally.sessions_unresponsive_visible,
+            sessions_unresponsive_hidden: tally.sessions_unresponsive_hidden,
             gateway_moves: tally.gateway_moves,
             service_worker_fallbacks: tally.service_worker_fallbacks,
             panics: tally.panics,

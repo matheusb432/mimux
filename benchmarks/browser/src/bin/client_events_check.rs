@@ -1,7 +1,9 @@
 //! Checks the client event log in a headless browser at phone size against an isolated server: the
 //! page reports its start and its stream session to the server; a panic shows the reload notice
 //! instead of a frozen page, in English and Brazilian Portuguese; the panic reaches the server once
-//! the notice's link reloads the page; and Connections lists what the server kept.
+//! the notice's link reloads the page; Connections lists what the server kept; and a session lost
+//! while the page was hidden is recorded as hidden whichever of the loss and the return the page
+//! hears first.
 //!
 //! `just e2e-client-events` builds the client and server and runs it in Chromium, writing
 //! screenshots under `.artifacts/client-events-check/`.
@@ -19,7 +21,7 @@ use mimux_browser_benchmarks::{
     browser::{self, Session},
 };
 use mimux_models::connections::client_event::{
-    ClientEventKind, ClientEventTime, StoredClientEvent,
+    ClientEventKind, ClientEventTime, PageVisibility, SessionClose, StoredClientEvent,
 };
 use playwright_rs::{
     expect,
@@ -62,6 +64,14 @@ async fn main() -> Result<()> {
     let portuguese = open_session(&server, "pt-BR").await?;
     let outcome = portuguese_journey(&server, &portuguese.page, &artifacts).await;
     finish(portuguese, outcome, &artifacts.join("failure-pt.png")).await?;
+    let server = app::start(ServerOptions {
+        log_path: Some(artifacts.join("server-losses.log")),
+        ..ServerOptions::default()
+    })
+    .await?;
+    let losses = open_session(&server, "en-US").await?;
+    let outcome = loss_journey(&server, &losses.page).await;
+    finish(losses, outcome, &artifacts.join("failure-losses.png")).await?;
     println!(
         "the client event log reached the server and the panic notice showed; screenshots in {}",
         artifacts.display()
@@ -202,5 +212,89 @@ async fn portuguese_journey(server: &ServerProcess, page: &Page, artifacts: &Pat
     .await?;
     page.screenshot_to_file(&artifacts.join("panic-notice-pt.png"), None)
         .await?;
+    Ok(())
+}
+
+/// Loses the page's open session through `script`, which runs with the loss check's controls as
+/// `check`, and returns whether the page recorded the loss as visible or hidden.
+async fn lose_session(
+    server: &ServerProcess,
+    page: &Page,
+    message: &str,
+    script: &str,
+) -> Result<PageVisibility> {
+    page.evaluate_expression(&format!(
+        "(async () => {{ const check = window.mimuxLossCheck; {script} }})()"
+    ))
+    .await?;
+    let lost = kept_event(server, message, |stored| {
+        matches!(
+            &stored.event.kind,
+            ClientEventKind::SessionClosed { close: SessionClose::Lost { message: kept }, .. }
+                if kept.as_str() == message
+        )
+    })
+    .await?;
+    kept_event(server, "session that replaced the lost one", |stored| {
+        matches!(stored.event.kind, ClientEventKind::SessionOpened { .. })
+            && stored.event.occurred_at > lost.event.occurred_at
+    })
+    .await?;
+    Ok(lost.event.page)
+}
+
+async fn loss_journey(server: &ServerProcess, page: &Page) -> Result<()> {
+    page.add_init_script(include_str!("client_events_check/lose_session.js"))
+        .await?;
+    page.goto(&server.url("/"), None).await?;
+    kept_event(server, "session open naming its box", |stored| {
+        matches!(stored.event.kind, ClientEventKind::SessionOpened { .. })
+            && stored
+                .event
+                .gateway
+                .as_ref()
+                .is_some_and(|gateway| gateway.to_string() == app::MACHINE_NAME)
+    })
+    .await?;
+    let hide = "check.setHidden(true); check.announce(); await check.settle(100); \
+                check.setHidden(false);";
+    // iOS shows the page and settles the dead transport before it tells the page of its return.
+    let before = lose_session(
+        server,
+        page,
+        "loss before the return",
+        &format!(
+            "{hide} check.lose('loss before the return'); await check.settle(100); \
+             check.announce();"
+        ),
+    )
+    .await?;
+    let after = lose_session(
+        server,
+        page,
+        "loss after the return",
+        &format!(
+            "{hide} check.announce(); await check.settle(50); \
+             check.lose('loss after the return');"
+        ),
+    )
+    .await?;
+    let in_use = lose_session(
+        server,
+        page,
+        "loss in use",
+        "await check.settle(2000); check.lose('loss in use');",
+    )
+    .await?;
+    ensure!(
+        (before, after, in_use)
+            == (
+                PageVisibility::Hidden,
+                PageVisibility::Hidden,
+                PageVisibility::Visible
+            ),
+        "losses found before and after a return, then in use, were recorded as {before:?}, \
+         {after:?}, and {in_use:?}"
+    );
     Ok(())
 }

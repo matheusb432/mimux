@@ -64,7 +64,8 @@ pub fn tally_text(tally: &ClientEventTally) -> String {
         ("open_timed_out", tally.open_timeouts),
         ("lost_visible", tally.sessions_lost_visible),
         ("lost_hidden", tally.sessions_lost_hidden),
-        ("unresponsive", tally.sessions_unresponsive),
+        ("unresponsive_visible", tally.sessions_unresponsive_visible),
+        ("unresponsive_hidden", tally.sessions_unresponsive_hidden),
         ("moves", tally.gateway_moves),
         ("sw_fallbacks", tally.service_worker_fallbacks),
         ("panics", tally.panics),
@@ -268,12 +269,15 @@ mod tests {
             events: 4,
             sessions_opened: 2,
             sessions_lost_visible: 1,
+            sessions_unresponsive_visible: 2,
+            sessions_unresponsive_hidden: 3,
             visible: Duration::from_secs(4_000),
             ..ClientEventTally::default()
         };
         assert_eq!(
             tally_text(&tally),
-            "events=4 visible=1h6m opened=2 lost_visible=1"
+            "events=4 visible=1h6m opened=2 lost_visible=1 unresponsive_visible=2 \
+             unresponsive_hidden=3"
         );
     }
 

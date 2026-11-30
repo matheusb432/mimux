@@ -22,6 +22,11 @@ pub const CLIENT_EVENTS_PER_REPORT_MAX: usize = 128;
 pub const CLIENT_EVENT_RETENTION: Duration = Duration::from_hours(30 * 24);
 /// Bounds the events the server keeps; the earliest to arrive go first.
 pub const CLIENT_EVENTS_STORED_MAX: u32 = 50_000;
+/// A session lost, or given up on, this soon before or after the page told its return was dropped
+/// while the page was hidden: a page that runs again hears of its dead connections around then, in
+/// either order. A second leaves a page busy returning time to hear, and is short against the time
+/// a returned page stays in use.
+pub const RETURN_LOSS_WINDOW: Duration = Duration::from_secs(1);
 const CLIENT_EVENT_TEXT_BYTES_MAX: usize = 256;
 const CLIENT_EVENTS_PAGE_SIZE_MAX: u32 = 500;
 const CLIENT_EVENTS_PAGE_SIZE_DEFAULT: u32 = 100;
@@ -315,6 +320,20 @@ impl ClientEventKind {
             Self::Logged { .. } => "logged",
         }
     }
+
+    /// How long the session lived that this tells was lost or given up on, which a page that
+    /// returns hears after it happened.
+    #[must_use]
+    pub const fn dropped_session_lifetime(&self) -> Option<Duration> {
+        match self {
+            Self::SessionClosed {
+                lifetime,
+                close: SessionClose::Lost { .. },
+            }
+            | Self::SessionUnresponsive { lifetime } => Some(*lifetime),
+            _ => None,
+        }
+    }
 }
 
 /// One thing that happened in a browser page of the app.
@@ -322,6 +341,9 @@ impl ClientEventKind {
 pub struct ClientEvent {
     pub key: ClientEventKey,
     pub occurred_at: ClientEventTime,
+    /// For a session lost or given up on, where the page was when it was dropped, which a page
+    /// that returns hears later. Pages that did not tell the two apart recorded such a drop as
+    /// visible, so count drops through [`summary::ClientEventTally`].
     pub page: PageVisibility,
     /// The box the event concerns, by its machine name, when the page knew it: the box a session
     /// reached, or the one the app called.

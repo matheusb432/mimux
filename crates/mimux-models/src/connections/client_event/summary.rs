@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use super::{
-    ClientEvent, ClientEventKind, ClientEventTime, LoggedSeverity, PageVisibility, ReportingDevice,
-    SessionClose, SessionOpenStage, StoredClientEvent,
+    ClientEvent, ClientEventKind, ClientEventTime, LoggedSeverity, PageVisibility,
+    RETURN_LOSS_WINDOW, ReportingDevice, SessionClose, SessionOpenStage, StoredClientEvent,
 };
 
 /// What a stretch of one device's events holds.
@@ -17,10 +17,14 @@ pub struct ClientEventTally {
     pub open_failures_at_handshake: u32,
     /// The open failures that ran out of time rather than failing.
     pub open_timeouts: u32,
-    /// Sessions lost without a close while the page was in the foreground.
+    /// Sessions lost without a close while the page was in the foreground. As for those it gave up
+    /// on, one recorded as visible within [`RETURN_LOSS_WINDOW`] of the page's return counts as
+    /// hidden.
     pub sessions_lost_visible: u32,
     pub sessions_lost_hidden: u32,
-    pub sessions_unresponsive: u32,
+    /// Sessions the page gave up on while in the foreground.
+    pub sessions_unresponsive_visible: u32,
+    pub sessions_unresponsive_hidden: u32,
     pub gateway_moves: u32,
     pub service_worker_fallbacks: u32,
     pub panics: u32,
@@ -39,10 +43,11 @@ impl ClientEventTally {
         events.sort_by_key(|event| event.occurred_at);
         let mut tally = Self::default();
         let mut visible = VisibleSpans::default();
-        for event in events {
+        for (index, event) in events.iter().enumerate() {
+            let page = page_when_happened(&events, index);
             tally.events = tally.events.saturating_add(1);
-            visible.follow(event);
-            tally.count(&event.kind, event.page);
+            visible.follow(event, page);
+            tally.count(&event.kind, page);
         }
         tally.visible = visible.total();
         tally
@@ -71,7 +76,10 @@ impl ClientEventTally {
                 PageVisibility::Visible => add(&mut self.sessions_lost_visible, 1),
                 PageVisibility::Hidden => add(&mut self.sessions_lost_hidden, 1),
             },
-            ClientEventKind::SessionUnresponsive { .. } => add(&mut self.sessions_unresponsive, 1),
+            ClientEventKind::SessionUnresponsive { .. } => match page {
+                PageVisibility::Visible => add(&mut self.sessions_unresponsive_visible, 1),
+                PageVisibility::Hidden => add(&mut self.sessions_unresponsive_hidden, 1),
+            },
             ClientEventKind::GatewayMoved { .. } => add(&mut self.gateway_moves, 1),
             ClientEventKind::ServiceWorkerFallback { .. } => {
                 add(&mut self.service_worker_fallbacks, 1);
@@ -97,6 +105,46 @@ impl ClientEventTally {
     }
 }
 
+/// Where the page was as `events[index]`, of events earliest first, happened: as recorded, save for
+/// a session recorded as dropped in the foreground that the page's return found.
+fn page_when_happened(events: &[&ClientEvent], index: usize) -> PageVisibility {
+    let event = events[index];
+    let Some(lifetime) = event.kind.dropped_session_lifetime() else {
+        return event.page;
+    };
+    let moves_page = |other: &&&ClientEvent| {
+        matches!(
+            other.kind,
+            ClientEventKind::PageStarted(_)
+                | ClientEventKind::PageHidden
+                | ClientEventKind::PageShown { .. }
+        )
+    };
+    let returned = |other: &&ClientEvent| matches!(other.kind, ClientEventKind::PageShown { .. });
+    let since = |later: &ClientEvent, earlier: &ClientEvent| {
+        later
+            .occurred_at
+            .saturating_duration_since(earlier.occurred_at)
+    };
+    let returned_before = events[..index]
+        .iter()
+        .rev()
+        .take_while(|other| since(event, other) < RETURN_LOSS_WINDOW)
+        .find(moves_page)
+        // A session that opened after the return was dropped in use.
+        .is_some_and(|other| returned(other) && since(event, other) <= lifetime);
+    let returned_after = events[index + 1..]
+        .iter()
+        .take_while(|other| since(other, event) < RETURN_LOSS_WINDOW)
+        .find(moves_page)
+        .is_some_and(returned);
+    if returned_before || returned_after {
+        PageVisibility::Hidden
+    } else {
+        event.page
+    }
+}
+
 /// The stretches a page spent in the foreground, from its starts, hides, and returns.
 #[derive(Default)]
 struct VisibleSpans {
@@ -112,7 +160,7 @@ impl VisibleSpans {
         }
     }
 
-    fn follow(&mut self, event: &ClientEvent) {
+    fn follow(&mut self, event: &ClientEvent, page: PageVisibility) {
         match event.kind {
             ClientEventKind::PageHidden => self.close_at(Some(event.occurred_at)),
             // The page before ended at its last event, however long ago that was.
@@ -120,7 +168,7 @@ impl VisibleSpans {
             _ => {}
         }
         if self.since.is_none()
-            && event.page == PageVisibility::Visible
+            && page == PageVisibility::Visible
             && !matches!(event.kind, ClientEventKind::PageHidden)
         {
             self.since = Some(event.occurred_at);
@@ -232,6 +280,159 @@ mod tests {
         assert_eq!(tally.events, 6);
         assert_eq!(tally.page_starts, 2);
         assert_eq!(tally.sessions_lost_visible, 1);
+    }
+
+    fn at_millis(millis: i64, kind: ClientEventKind) -> ClientEvent {
+        ClientEvent {
+            occurred_at: ClientEventTime::from_unix_millis(millis),
+            ..at(millis, PageVisibility::Visible, kind)
+        }
+    }
+
+    fn hidden(millis: i64) -> ClientEvent {
+        ClientEvent {
+            page: PageVisibility::Hidden,
+            ..at_millis(millis, ClientEventKind::PageHidden)
+        }
+    }
+
+    fn shown() -> ClientEventKind {
+        ClientEventKind::PageShown {
+            hidden_for: Duration::from_secs(20),
+        }
+    }
+
+    fn lost_after(lifetime: Duration) -> ClientEventKind {
+        ClientEventKind::SessionClosed {
+            lifetime,
+            close: SessionClose::Lost {
+                message: ClientEventText::default(),
+            },
+        }
+    }
+
+    /// How many sessions `events` count as dropped in use and hidden, with each drop a loss and
+    /// then a session given up on, which count alike.
+    fn drops(events: &[ClientEvent]) -> (u32, u32) {
+        let lost = ClientEventTally::from_events(events.iter().rev());
+        let given_up = events
+            .iter()
+            .map(|event| match event.kind.dropped_session_lifetime() {
+                Some(lifetime) => ClientEvent {
+                    kind: ClientEventKind::SessionUnresponsive { lifetime },
+                    ..event.clone()
+                },
+                None => event.clone(),
+            })
+            .collect::<Vec<_>>();
+        let given_up = ClientEventTally::from_events(&given_up);
+        assert_eq!(
+            (
+                given_up.sessions_unresponsive_visible,
+                given_up.sessions_unresponsive_hidden
+            ),
+            (lost.sessions_lost_visible, lost.sessions_lost_hidden),
+            "sessions given up on count as lost ones do"
+        );
+        (lost.sessions_lost_visible, lost.sessions_lost_hidden)
+    }
+
+    #[test]
+    fn a_session_recorded_as_dropped_in_use_around_a_return_counts_as_hidden() {
+        let long = || lost_after(Duration::from_secs(60));
+        assert_eq!(
+            drops(&[
+                hidden(0),
+                at_millis(20_000, long()),
+                at_millis(20_300, shown()),
+            ]),
+            (0, 1),
+            "found before the page told its return"
+        );
+        assert_eq!(
+            drops(&[
+                hidden(0),
+                at_millis(20_000, shown()),
+                at_millis(20_500, long()),
+            ]),
+            (0, 1),
+            "found just after"
+        );
+        assert_eq!(
+            drops(&[
+                hidden(0),
+                at_millis(20_000, shown()),
+                at_millis(20_000, long()),
+            ]),
+            (0, 1),
+            "found in the same millisecond"
+        );
+    }
+
+    #[test]
+    fn a_session_dropped_in_use_counts_as_visible_near_hides_and_returns() {
+        let long = || lost_after(Duration::from_secs(60));
+        assert_eq!(
+            drops(&[
+                hidden(0),
+                at_millis(20_000, shown()),
+                at_millis(22_000, long()),
+            ]),
+            (1, 0),
+            "long after the return"
+        );
+        assert_eq!(
+            drops(&[
+                hidden(0),
+                at_millis(20_000, shown()),
+                at_millis(20_800, lost_after(Duration::from_millis(400))),
+            ]),
+            (1, 0),
+            "of a session that opened after the return"
+        );
+        assert_eq!(
+            drops(&[
+                at_millis(20_000, long()),
+                hidden(20_100),
+                at_millis(20_400, shown()),
+            ]),
+            (1, 0),
+            "before the page left"
+        );
+        assert_eq!(
+            drops(&[
+                hidden(0),
+                at_millis(50_000, long()),
+                hidden(70_000),
+                at_millis(120_000, shown()),
+            ]),
+            (1, 0),
+            "when the box kept the page's hides but another box its returns"
+        );
+        assert_eq!(
+            drops(&[
+                hidden(0),
+                at_millis(20_000, shown()),
+                at_millis(20_400, started()),
+                at_millis(20_500, long()),
+            ]),
+            (1, 0),
+            "in a page that started after the return"
+        );
+    }
+
+    #[test]
+    fn time_in_the_foreground_starts_at_the_return_rather_than_at_the_loss_it_found() {
+        let events = [
+            hidden(0),
+            at_millis(20_000, lost_after(Duration::from_secs(60))),
+            at_millis(20_300, shown()),
+            hidden(21_300),
+        ];
+        assert_eq!(
+            ClientEventTally::from_events(&events).visible,
+            Duration::from_secs(1)
+        );
     }
 
     #[test]

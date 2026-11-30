@@ -20,9 +20,10 @@ use mimux_wire::pb;
 use tonic::{Code, Status};
 use wasm_bindgen::JsValue;
 
-use self::pending_log::PendingLog;
+use self::{page_presence::PagePresence, pending_log::PendingLog};
 use crate::shared::streaming::SessionGeneration;
 
+mod page_presence;
 pub(crate) mod panic_message;
 pub(crate) mod pending_log;
 
@@ -51,6 +52,7 @@ thread_local! {
     static LOG: RefCell<Option<PendingLog>> = const { RefCell::new(None) };
     static GATEWAY: RefCell<Option<MachineName>> = const { RefCell::new(None) };
     static OPENING: RefCell<Option<SessionOpening>> = const { RefCell::new(None) };
+    static PRESENCE: Cell<PagePresence> = const { Cell::new(PagePresence::NeverHidden) };
     static OPEN: RefCell<VecDeque<OpenSession>> = const { RefCell::new(VecDeque::new()) };
     static WATCHERS: RefCell<Vec<futures_channel::mpsc::Sender<()>>> = const { RefCell::new(Vec::new()) };
     static FLUSH_REQUESTED: Cell<bool> = const { Cell::new(false) };
@@ -79,10 +81,14 @@ pub(crate) fn record(kind: ClientEventKind) {
 
 /// Records `kind` about `gateway`, such as the box a session reached.
 pub(crate) fn record_concerning(gateway: Option<MachineName>, kind: ClientEventKind) {
+    let now = monotonic_now();
+    let document = page_visibility();
+    let presence = PRESENCE.get().after(&kind, document, now);
+    PRESENCE.set(presence);
     let event = ClientEvent {
         key: random_key(),
         occurred_at: unix_now(),
-        page: page_visibility(),
+        page: presence.when_happened(&kind, document, now),
         gateway,
         kind,
     };
