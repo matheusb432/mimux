@@ -38,6 +38,9 @@ const DEVICE_CREDENTIAL_STORAGE_KEY: BrowserStorageKey<StoredCredential> =
 const LEGACY_CREDENTIALS_STORAGE_KEY: BrowserStorageKey<LegacyCredentials> =
     BrowserStorageKey::new("mimux.computer.credentials");
 const LEGACY_CREDENTIALS_MAX: usize = 8;
+/// Takes the device credential's room in storage to learn whether it could be kept there.
+const PROBE_STORAGE_KEY: BrowserStorageKey<StoredCredential> =
+    BrowserStorageKey::new("mimux.device.credential.probe");
 
 struct StoredCredential(ConnectionCredential);
 
@@ -140,6 +143,18 @@ pub(crate) fn store_device_credential(
         .map_err(|error| DeviceCredentialError::Storage(opaque_diagnostic(&error)))?;
     let _ = LEGACY_CREDENTIALS_STORAGE_KEY.remove(&storage);
     Ok(())
+}
+
+/// Fails when the browser would not keep a device credential, as with blocked or full storage.
+fn probe_storage() -> Result<(), DeviceCredentialError> {
+    let storage = local_storage().ok_or(DeviceCredentialError::StorageUnavailable)?;
+    PROBE_STORAGE_KEY
+        .write(
+            &storage,
+            &StoredCredential(ConnectionCredential::from_bytes([0; 32])),
+        )
+        .and_then(|()| PROBE_STORAGE_KEY.remove(&storage))
+        .map_err(|error| DeviceCredentialError::Storage(opaque_diagnostic(&error)))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -424,6 +439,7 @@ struct PreparedPairing {
 async fn prepare_pairing(
     gateway: Gateway,
 ) -> Result<Option<PreparedPairing>, DeviceCredentialError> {
+    probe_storage()?;
     let page = &gateway.page();
     for (_, credential) in legacy_credentials() {
         let client = bearer_client(page, &credential)?;
