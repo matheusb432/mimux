@@ -585,6 +585,8 @@
     "ready": "Ready"
   },
   "terminal_errors": {
+    "connection_lost": "Lost the connection to {{ gateway }}",
+    "terminal_closed": "The terminal closed",
     "retry_exhausted": "Lost the connection to {{ gateway }} after {{ attempts_max }} tries",
     "connection_failed": "Connection failed",
     "session_not_found": "No multiplexer session exists with name {{ session_name }}.",

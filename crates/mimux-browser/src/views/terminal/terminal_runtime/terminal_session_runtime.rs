@@ -11,7 +11,10 @@ use leptos::prelude::*;
 use leptos_i18n::I18nContext;
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{HostSession, terminal::AttachedTerminal};
-use mimux_transport::client::{ConnState, ResumeStrategy};
+use mimux_transport::{
+    client::{ConnState, ResumeStrategy},
+    limits::RECONNECT_ATTEMPTS_MAX,
+};
 use mimux_wire::{
     pb,
     terminal::{
@@ -251,6 +254,12 @@ fn update_session_connection(
     generation: SessionGeneration,
     state: ConnState,
 ) {
+    let tries_spent = sessions.find(session_name).is_some_and(|session| {
+        matches!(
+            session.connection,
+            ConnState::Reconnecting { attempt } if attempt.number() == RECONNECT_ATTEMPTS_MAX
+        )
+    });
     if !sessions.set_connection(session_name, generation, state)
         || state != ConnState::Failed
         || sessions
@@ -259,7 +268,12 @@ fn update_session_connection(
     {
         return;
     }
-    sessions.set_failure(session_name, generation, TerminalFailure::RetryExhausted);
+    let failure = if tries_spent {
+        TerminalFailure::RetryExhausted
+    } else {
+        TerminalFailure::ConnectionLost
+    };
+    sessions.set_failure(session_name, generation, failure);
 }
 
 fn handle_connection_state(
@@ -829,9 +843,46 @@ pub(in crate::views::terminal) fn mount_terminal_session(
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::{HostSession, SessionName};
     use mimux_transport::{client::ConnState, limits::ReconnectAttempt};
 
-    use super::accepts_terminal_input;
+    use super::{
+        TerminalFailure, TerminalSessions, accepts_terminal_input, update_session_connection,
+    };
+
+    #[test]
+    fn a_lost_connection_counts_tries_only_once_all_were_made() {
+        let name = HostSession::local(SessionName::try_new("work".to_owned()).unwrap());
+        for (before, failure) in [
+            (ConnState::Connecting, TerminalFailure::ConnectionLost),
+            (ConnState::Connected, TerminalFailure::ConnectionLost),
+            (
+                ConnState::Reconnecting {
+                    attempt: ReconnectAttempt::Fourth,
+                },
+                TerminalFailure::ConnectionLost,
+            ),
+            (
+                ConnState::Reconnecting {
+                    attempt: ReconnectAttempt::Fifth,
+                },
+                TerminalFailure::RetryExhausted,
+            ),
+        ] {
+            let mut sessions = TerminalSessions::default();
+            sessions.open(name.clone()).unwrap();
+            let generation = sessions.find(&name).unwrap().generation;
+
+            update_session_connection(&mut sessions, &name, generation, before);
+            update_session_connection(&mut sessions, &name, generation, ConnState::Failed);
+
+            assert_eq!(
+                sessions.find(&name).unwrap().failure,
+                Some(failure),
+                "{before:?}"
+            );
+        }
+    }
 
     #[test]
     fn terminal_input_is_taken_while_connecting_or_reconnecting() {

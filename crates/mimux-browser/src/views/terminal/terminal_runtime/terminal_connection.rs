@@ -32,7 +32,10 @@ use wasm_bindgen::{JsCast, prelude::Closure};
 
 use crate::shared::{
     foreground::{ForegroundContext, ForegroundEvent, ForegroundSubscription, now_ms},
-    streaming::{BrowserStream, StreamConnectionAttempt, StreamSender, stream_connection},
+    streaming::{
+        BrowserStream, StreamConnectionAttempt, StreamSender, stream_connection,
+        stream_hold::held_streams_released,
+    },
 };
 
 type TickClosure = Closure<dyn FnMut()>;
@@ -363,9 +366,43 @@ fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
     }
 }
 
-/// Cancels the previous reader before opening its replacement.
+/// Cancels the previous reader before opening its replacement, once streams may open.
 fn open_stream(connection: &Rc<TerminalConnectionInner>) {
     detach_and_close(connection);
+    match held_streams_released() {
+        Some(released) => open_stream_once_released(connection, released),
+        None => start_stream(connection),
+    }
+}
+
+fn open_stream_once_released(
+    connection: &Rc<TerminalConnectionInner>,
+    released: impl Future<Output = ()> + 'static,
+) {
+    connection
+        .core
+        .borrow_mut()
+        .handle_input(ConnInput::OpeningHeld);
+    let generation = connection.generation.get();
+    let weak = Rc::downgrade(connection);
+    let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+    *connection.stream_abort.borrow_mut() = Some(abort);
+    wasm_bindgen_futures::spawn_local(async move {
+        let released = futures_util::future::Abortable::new(released, registration).await;
+        if released.is_ok()
+            && let Some(connection) = current_connection(&weak, generation)
+        {
+            connection
+                .core
+                .borrow_mut()
+                .handle_input(ConnInput::OpeningReleased(now_ms()));
+            start_stream(&connection);
+            apply_pending_effects(&connection);
+        }
+    });
+}
+
+fn start_stream(connection: &Rc<TerminalConnectionInner>) {
     let generation = connection.generation.get();
     let weak = Rc::downgrade(connection);
     let attempt = stream_connection(connection.handlers.client.clone());

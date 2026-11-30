@@ -38,6 +38,7 @@ mod heartbeat;
 pub(crate) mod held_feed;
 pub(crate) mod reconnect_backoff;
 mod session_cache;
+pub(crate) mod stream_hold;
 pub(crate) mod visible_feed;
 
 type SessionFuture = Shared<LocalBoxFuture<'static, Result<StreamSession, Status>>>;
@@ -618,6 +619,9 @@ impl<T: prost::Message + Default> Updates<T> {
         request: pb::stream_open::Request,
         timeout_ms: u64,
     ) -> Result<Self, Status> {
+        if let Some(released) = stream_hold::held_streams_released() {
+            released.await;
+        }
         let connection = stream_connection(client);
         let result = bounded(
             async {

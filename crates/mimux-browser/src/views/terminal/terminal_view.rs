@@ -353,7 +353,7 @@ fn handle_ended_session(
         return EndedSessionOutcome::Stale;
     }
     if session.profile_id.is_some() {
-        sessions.set_failure(session_name, generation, TerminalFailure::RetryExhausted);
+        sessions.set_failure(session_name, generation, TerminalFailure::TerminalClosed);
         return EndedSessionOutcome::Retained;
     }
     EndedSessionOutcome::Closed(sessions.close_sessions(std::slice::from_ref(session_name)))

@@ -9,6 +9,11 @@
 
 use std::{fmt, str::FromStr};
 
+use futures_util::{
+    FutureExt as _,
+    future::{Either, LocalBoxFuture, Shared, select},
+};
+use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use mimux_client::{MimuxClient, request};
 use mimux_models::connections::{
@@ -24,6 +29,7 @@ use crate::shared::{
     browser_storage::{BrowserStorageKey, local_storage},
     error::{log_error, opaque_diagnostic},
     grpc::RequestError,
+    streaming::stream_hold::{StreamHold, hold_streams},
 };
 
 const DEVICE_CREDENTIAL_STORAGE_KEY: BrowserStorageKey<StoredCredential> =
@@ -142,38 +148,282 @@ pub(crate) enum DeviceCredentialError {
     StorageUnavailable,
     #[error("storing the device credential failed")]
     Storage(#[source] anyhow::Error),
+    #[error("the page's box handed out no device credential in time")]
+    TimedOut,
     #[error(transparent)]
     Request(#[from] RequestError),
 }
 
+/// Bounds how long streams wait, from the app's start, for its pairing check and then for the app
+/// to obtain its device credential.
+const STREAM_HOLD_TIMEOUT_MS: u32 = 10_000;
+
+/// What the app does about its device credential now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CredentialAdoption {
+    /// Nothing shows yet whether the app obtains a credential, and streams could ride on the
+    /// pairing of the page's cookie, so they wait.
+    Wait,
+    /// Streams open with what the app sends now.
+    AdmitStreams,
+    /// The app obtains a credential, and streams held until now open once it did.
+    Adopt,
+}
+
+/// The box the app calls, by what could admit the app there.
+#[derive(Clone, Copy, Debug)]
+enum CalledBox {
+    /// Admits the app by its cookie, also when it rejects an older credential the app sends it.
+    Page,
+    /// Admits the app only by the older credential the app sends it.
+    OtherWithCredential,
+    /// Does not admit the app, which may move to the page's box.
+    OtherWithoutCredential,
+}
+
+impl CalledBox {
+    fn read(gateway: Gateway) -> Self {
+        let origin = gateway.origin();
+        if origin == gateway.page() {
+            Self::Page
+        } else if credential_for(&origin).is_some() {
+            Self::OtherWithCredential
+        } else {
+            Self::OtherWithoutCredential
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AdoptionFacts {
+    state: AuthenticationState,
+    keeps_credential: bool,
+    calls: CalledBox,
+    /// Streams waited for as long as they may, so they ride on the cookie's pairing, which the app
+    /// leaves alone until its next start.
+    hold_expired: bool,
+}
+
+impl AdoptionFacts {
+    fn read(gateway: Gateway, state: AuthenticationState, hold_expired: bool) -> Self {
+        Self {
+            state,
+            keeps_credential: device_credential().is_some(),
+            calls: CalledBox::read(gateway),
+            hold_expired,
+        }
+    }
+}
+
+impl CredentialAdoption {
+    fn decide(facts: AdoptionFacts) -> Self {
+        if facts.keeps_credential || facts.hold_expired {
+            return Self::AdmitStreams;
+        }
+        match facts.state {
+            AuthenticationState::Paired => Self::Adopt,
+            AuthenticationState::Unpaired => Self::AdmitStreams,
+            AuthenticationState::Checking | AuthenticationState::Disconnected => {
+                match facts.calls {
+                    CalledBox::Page | CalledBox::OtherWithoutCredential => Self::Wait,
+                    CalledBox::OtherWithCredential => Self::AdmitStreams,
+                }
+            }
+        }
+    }
+}
+
+/// Keeps streams from opening until it is dropped, for at most the hold's timeout.
+struct BoundedHold {
+    _hold: StreamHold,
+    expired: Shared<LocalBoxFuture<'static, ()>>,
+}
+
+impl BoundedHold {
+    fn new(expired: impl Future<Output = ()> + 'static) -> Self {
+        Self {
+            _hold: hold_streams(),
+            expired: expired.boxed_local().shared(),
+        }
+    }
+}
+
 /// Once the app is paired and keeps no device credential, obtains one the page's box accepts,
-/// so every box of the workspace recognizes the app.
+/// so every box of the workspace recognizes the app. Streams that could ride on the pairing of the
+/// page's cookie open only then, since obtaining the credential may revoke that pairing, which
+/// would end them; once they waited for too long, they open and the app starts no pairing until
+/// its next start.
 pub(crate) fn adopt_device_credential_once_paired() {
     let session = expect_context::<ConnectionSession>();
     let gateway = expect_context::<Gateway>();
     let started = StoredValue::new(false);
+    let hold_expired = RwSignal::new(false);
+    let hold = StoredValue::new_local(hold_streams_at_start(gateway));
+    follow_expiry(hold, hold_expired);
     Effect::new(move || {
-        if session.state.get() != AuthenticationState::Paired
-            || started.get_value()
-            || device_credential().is_some()
-        {
+        if started.get_value() {
             return;
         }
-        started.set_value(true);
-        spawn_local(async move {
-            if let Err(error) = adopt_device_credential(gateway).await {
-                log_error("obtaining this app's device credential failed", error);
+        let adoption = CredentialAdoption::decide(AdoptionFacts::read(
+            gateway,
+            session.state.get(),
+            hold_expired.get(),
+        ));
+        match adoption {
+            CredentialAdoption::Wait => {}
+            CredentialAdoption::AdmitStreams => drop(take_hold(hold)),
+            CredentialAdoption::Adopt => {
+                started.set_value(true);
+                spawn_local(adopt_and_report(gateway, take_hold(hold)));
             }
-        });
+        }
     });
 }
 
+type HoldSlot = StoredValue<Option<BoundedHold>, LocalStorage>;
+
+/// Holds streams that wait while the pairing check runs.
+fn hold_streams_at_start(gateway: Gateway) -> Option<BoundedHold> {
+    let facts = untrack(|| AdoptionFacts::read(gateway, AuthenticationState::Checking, false));
+    (CredentialAdoption::decide(facts) == CredentialAdoption::Wait)
+        .then(|| BoundedHold::new(TimeoutFuture::new(STREAM_HOLD_TIMEOUT_MS)))
+}
+
+/// Marks the hold expired once its time passed, unless streams were admitted or an adoption took
+/// the hold meanwhile.
+fn follow_expiry(hold: HoldSlot, hold_expired: RwSignal<bool>) {
+    let Some(expired) = hold.with_value(|hold| hold.as_ref().map(|hold| hold.expired.clone()))
+    else {
+        return;
+    };
+    spawn_local(async move {
+        expired.await;
+        if hold.try_with_value(Option::is_some) == Some(true) {
+            hold_expired.try_set(true);
+        }
+    });
+}
+
+async fn adopt_and_report(gateway: Gateway, hold: Option<BoundedHold>) {
+    if let Err(error) = adopt_device_credential(gateway, hold).await {
+        log_error("obtaining this app's device credential failed", error);
+    }
+}
+
+fn take_hold(hold: HoldSlot) -> Option<BoundedHold> {
+    hold.try_update_value(Option::take).flatten()
+}
+
+/// Obtains the app's device credential, lets the streams `hold` holds open under it, and revokes
+/// the pairing the cookie named when no open stream may ride on it. Calls carry the credential
+/// before that revocation, which ends what the cookie's pairing opened, so app frames and previews
+/// reopen under the new pairing instead of expiring.
+async fn adopt_device_credential(
+    gateway: Gateway,
+    hold: Option<BoundedHold>,
+) -> Result<(), DeviceCredentialError> {
+    let preparing = Box::pin(prepare_pairing(gateway));
+    let prepared = match &hold {
+        Some(hold) => before_expiry(preparing, hold.expired.clone()).await,
+        None => preparing.await,
+    };
+    let Some(prepared) = prepared? else {
+        return Ok(());
+    };
+    let PreparedPairing {
+        client,
+        cookie_device,
+        label,
+        code,
+    } = prepared;
+    let cookie_pairing = pair_to_the_end(
+        Box::pin(pair_device::execute_unattended(&client, code, label)),
+        hold,
+        |credential| {
+            store_device_credential(credential)?;
+            gateway.refresh_credential();
+            Ok(())
+        },
+        || gateway.is_page_box(),
+    )
+    .await?;
+    match cookie_pairing {
+        CookiePairing::MayCarryStreams => Ok(()),
+        CookiePairing::Replaced => {
+            client
+                .connections()
+                .revoke_paired_device(request(pb::RevokePairedDeviceRequest {
+                    device_id: cookie_device.as_str().to_owned(),
+                }))
+                .await
+                .map_err(RequestError::from)?;
+            Ok(())
+        }
+    }
+}
+
+/// Abandons `preparing` once the streams that wait for it waited for too long.
+async fn before_expiry<T>(
+    preparing: impl Future<Output = Result<T, DeviceCredentialError>>,
+    expired: impl Future<Output = ()>,
+) -> Result<T, DeviceCredentialError> {
+    futures_util::pin_mut!(preparing, expired);
+    match select(preparing, expired).await {
+        Either::Left((prepared, _)) => prepared,
+        Either::Right(_) => Err(DeviceCredentialError::TimedOut),
+    }
+}
+
+/// The pairing the page's cookie named, once the app keeps another.
+#[derive(Debug, Eq, PartialEq)]
+enum CookiePairing {
+    /// No open stream rides on it.
+    Replaced,
+    /// Streams to the page's box opened before the app kept its own credential.
+    MayCarryStreams,
+}
+
+/// Keeps the credential `pairing` returns, however late, since the box pairs the app even when
+/// the app stops waiting; streams `hold` holds open at its expiry meanwhile.
+async fn pair_to_the_end<T, E: Into<DeviceCredentialError>>(
+    pairing: impl Future<Output = Result<T, E>> + Unpin,
+    hold: Option<BoundedHold>,
+    keep: impl FnOnce(&T) -> Result<(), DeviceCredentialError>,
+    calls_page_box: impl FnOnce() -> bool,
+) -> Result<CookiePairing, DeviceCredentialError> {
+    let (paired, hold) = match hold {
+        None => (pairing.await, None),
+        Some(hold) => match select(pairing, hold.expired.clone()).await {
+            Either::Left((paired, _)) => (paired, Some(hold)),
+            Either::Right(((), pairing)) => {
+                drop(hold);
+                (pairing.await, None)
+            }
+        },
+    };
+    keep(&paired.map_err(Into::into)?)?;
+    Ok(if hold.is_some() || !calls_page_box() {
+        CookiePairing::Replaced
+    } else {
+        CookiePairing::MayCarryStreams
+    })
+}
+
+/// What pairing the page's box again takes.
+struct PreparedPairing {
+    /// Calls the page's box with its cookie.
+    client: MimuxClient,
+    cookie_device: PairedDeviceId,
+    label: ConnectionLabel,
+    code: PairingCredential,
+}
+
 /// Adopts a credential a computer issued this app earlier when the page's box accepts it, as
-/// once both joined one workspace it does, and otherwise pairs the page's box again through its
-/// cookie for a credential and revokes the pairing that cookie named. Calls carry the adopted
-/// credential before that revocation, which ends what the cookie's pairing opened, so app frames
-/// and previews reopen under the new pairing instead of expiring.
-async fn adopt_device_credential(gateway: Gateway) -> Result<(), DeviceCredentialError> {
+/// once both joined one workspace it does, and otherwise prepares to pair the page's box again
+/// through its cookie.
+async fn prepare_pairing(
+    gateway: Gateway,
+) -> Result<Option<PreparedPairing>, DeviceCredentialError> {
     let page = &gateway.page();
     for (_, credential) in legacy_credentials() {
         let client = bearer_client(page, &credential)?;
@@ -184,7 +434,7 @@ async fn adopt_device_credential(gateway: Gateway) -> Result<(), DeviceCredentia
         {
             store_device_credential(&credential)?;
             gateway.refresh_credential();
-            return Ok(());
+            return Ok(None);
         }
     }
     let client = super::gateway::Gateway::client_for(page).map_err(|_| RequestError::Transport)?;
@@ -194,21 +444,16 @@ async fn adopt_device_credential(gateway: Gateway) -> Result<(), DeviceCredentia
         .filter(|answer| answer.paired)
         .and_then(|answer| answer.device)
     else {
-        return Ok(());
+        return Ok(None);
     };
     let label = device_label(&client, &cookie_device).await?;
     let code = issue_pairing_code(&client, page).await?;
-    let credential = pair_device::execute_for_credential(&client, code, label).await?;
-    store_device_credential(&credential)?;
-    gateway.refresh_credential();
-    client
-        .connections()
-        .revoke_paired_device(request(pb::RevokePairedDeviceRequest {
-            device_id: cookie_device.as_str().to_owned(),
-        }))
-        .await
-        .map_err(RequestError::from)?;
-    Ok(())
+    Ok(Some(PreparedPairing {
+        client,
+        cookie_device,
+        label,
+        code,
+    }))
 }
 
 #[cfg_attr(
@@ -300,6 +545,121 @@ mod tests {
                 Some("1".repeat(64))
             );
         }
+    }
+
+    #[test]
+    fn streams_wait_only_while_a_cookie_about_to_be_replaced_could_carry_them() {
+        use CredentialAdoption::{AdmitStreams, Adopt, Wait};
+        let facts = AdoptionFacts {
+            state: AuthenticationState::Checking,
+            keeps_credential: false,
+            calls: CalledBox::Page,
+            hold_expired: false,
+        };
+        let decide = |facts: AdoptionFacts| {
+            [
+                AuthenticationState::Checking,
+                AuthenticationState::Disconnected,
+                AuthenticationState::Paired,
+                AuthenticationState::Unpaired,
+            ]
+            .map(|state| CredentialAdoption::decide(AdoptionFacts { state, ..facts }))
+        };
+        assert_eq!(decide(facts), [Wait, Wait, Adopt, AdmitStreams]);
+        assert_eq!(
+            decide(AdoptionFacts {
+                calls: CalledBox::OtherWithoutCredential,
+                ..facts
+            }),
+            [Wait, Wait, Adopt, AdmitStreams],
+            "the app may move to the page's box"
+        );
+        assert_eq!(
+            decide(AdoptionFacts {
+                calls: CalledBox::OtherWithCredential,
+                ..facts
+            }),
+            [AdmitStreams, AdmitStreams, Adopt, AdmitStreams],
+            "no other box admits the app by the cookie"
+        );
+        assert_eq!(
+            decide(AdoptionFacts {
+                keeps_credential: true,
+                ..facts
+            }),
+            [AdmitStreams; 4]
+        );
+        assert_eq!(
+            decide(AdoptionFacts {
+                hold_expired: true,
+                ..facts
+            }),
+            [AdmitStreams; 4],
+            "streams that waited too long keep the cookie's pairing"
+        );
+    }
+
+    #[test]
+    fn preparing_to_pair_ends_with_the_hold() {
+        use std::future::{pending, ready};
+
+        let timed_out = before_expiry(pending::<Result<(), _>>(), ready(())).now_or_never();
+        assert!(matches!(
+            timed_out,
+            Some(Err(DeviceCredentialError::TimedOut))
+        ));
+        let prepared = before_expiry(ready(Ok(7)), ready(())).now_or_never();
+        assert!(matches!(prepared, Some(Ok(7))));
+    }
+
+    #[test]
+    fn a_pairing_that_ends_after_the_hold_is_kept_and_leaves_the_cookies_pairing() {
+        use crate::shared::streaming::stream_hold::held_streams_released;
+
+        let (finish, pairing) = futures_channel::oneshot::channel::<u32>();
+        let pairing = pairing.map(|paired| paired.map_err(|_| RequestError::Transport));
+        let hold = BoundedHold::new(std::future::ready(()));
+        let kept = std::cell::Cell::new(None);
+        let mut ended = Box::pin(pair_to_the_end(
+            pairing,
+            Some(hold),
+            |credential| {
+                kept.set(Some(*credential));
+                Ok(())
+            },
+            || true,
+        ));
+
+        assert!((&mut ended).now_or_never().is_none());
+        assert!(
+            held_streams_released().is_none(),
+            "streams open at the limit"
+        );
+        finish.send(7).unwrap();
+        assert!(matches!(
+            ended.now_or_never(),
+            Some(Ok(CookiePairing::MayCarryStreams))
+        ));
+        assert_eq!(kept.get(), Some(7));
+    }
+
+    #[test]
+    fn the_cookies_pairing_is_replaced_only_while_no_stream_rides_on_it() {
+        let end = |hold, calls_page_box| {
+            pair_to_the_end(
+                std::future::ready(Ok::<_, RequestError>(7)),
+                hold,
+                |_| Ok(()),
+                || calls_page_box,
+            )
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+        };
+        let held = || Some(BoundedHold::new(std::future::pending()));
+        assert_eq!(end(held(), true), CookiePairing::Replaced);
+        assert_eq!(end(None, false), CookiePairing::Replaced);
+        assert_eq!(end(None, true), CookiePairing::MayCarryStreams);
     }
 
     #[test]

@@ -238,7 +238,9 @@ fn subscribe_pairing(
         };
         spawn_local(async move {
             let _ = Abortable::new(
-                watch_pairing(client, credential, expires_at, progress, on_paired),
+                Box::pin(watch_pairing(
+                    client, credential, expires_at, progress, on_paired,
+                )),
                 registration,
             )
             .await;

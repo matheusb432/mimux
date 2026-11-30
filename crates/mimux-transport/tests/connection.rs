@@ -86,6 +86,30 @@ fn maximum_millis_remains_an_active_connection_ready_deadline() {
 }
 
 #[test]
+fn a_held_opening_waits_without_a_deadline_until_it_is_released() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
+    client.handle_input(ConnInput::Connect(0));
+    client.handle_input(ConnInput::AutomaticReconnectChanged(false));
+    client.handle_input(ConnInput::OpeningHeld);
+    let _ = drain_client(&mut client);
+
+    client.handle_input(ConnInput::Timeout(10 * CONNECTION_READY_TIMEOUT_MS));
+    assert_eq!(client.state(), ConnState::Connecting);
+    assert_eq!(
+        client.poll_effect(),
+        ConnEffect::Deadline(ConnectionDeadline::Inactive)
+    );
+
+    client.handle_input(ConnInput::OpeningReleased(50_000));
+    assert_eq!(
+        active_deadline(&client.poll_effect()),
+        50_000 + CONNECTION_READY_TIMEOUT_MS
+    );
+    client.handle_input(ConnInput::Timeout(50_000 + CONNECTION_READY_TIMEOUT_MS));
+    assert_eq!(client.state(), ConnState::Failed);
+}
+
+#[test]
 fn unanswered_handshakes_advance_through_bounded_reconnect_cycle() {
     let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
 

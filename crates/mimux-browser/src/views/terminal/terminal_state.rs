@@ -64,7 +64,13 @@ pub(in crate::views::terminal) struct MountedTerminalCapabilities {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::views::terminal) enum TerminalFailure {
+    /// The stream ended and, with no automatic reconnect, was not tried again.
+    ConnectionLost,
+    /// Every automatic reconnect attempt failed.
     RetryExhausted,
+    /// The terminal's output ended, as when its session ends or its client detaches, and its tab
+    /// stays.
+    TerminalClosed,
     Rejected(TerminalRejection),
     /// The server did not create the tab's missing project session, for a reason other than its
     /// host not answering, which reads as the host's refusal.
@@ -106,7 +112,9 @@ impl TerminalFailure {
     pub const fn tone(&self) -> TerminalFailureTone {
         match self {
             Self::Rejected(TerminalRejection::HostUnavailable(_)) => TerminalFailureTone::Warning,
-            Self::RetryExhausted
+            Self::ConnectionLost
+            | Self::RetryExhausted
+            | Self::TerminalClosed
             | Self::CreationFailed(_)
             | Self::Rejected(
                 TerminalRejection::SessionNotFound { .. }
@@ -187,6 +195,12 @@ pub(in crate::views::terminal) fn terminal_failure_message(
     device_time: impl Fn(RemoteHostTime) -> DeviceTime,
 ) -> String {
     match failure {
+        TerminalFailure::ConnectionLost => {
+            td_string!(locale, terminal_errors.connection_lost, gateway = gateway)
+        }
+        TerminalFailure::TerminalClosed => {
+            td_string!(locale, terminal_errors.terminal_closed).to_owned()
+        }
         TerminalFailure::RetryExhausted => td_string!(
             locale,
             terminal_errors.retry_exhausted,
@@ -1696,6 +1710,22 @@ mod tests {
             ),
             "A conexão com gus caiu após 5 tentativas",
         );
+        for (failure, english, portuguese) in [
+            (
+                TerminalFailure::ConnectionLost,
+                "Lost the connection to gus",
+                "A conexão com gus caiu",
+            ),
+            (
+                TerminalFailure::TerminalClosed,
+                "The terminal closed",
+                "O terminal fechou",
+            ),
+        ] {
+            let message = |locale| terminal_failure_message(locale, &failure, "gus", device_time);
+            assert_eq!(message(Locale::en), english);
+            assert_eq!(message(Locale::pt_BR), portuguese);
+        }
         assert_eq!(
             terminal_open_error_message(
                 Locale::en,

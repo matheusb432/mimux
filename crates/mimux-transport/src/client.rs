@@ -38,7 +38,14 @@ pub enum ConnInput {
     Retry(Millis),
     HandshakeAccepted,
     SocketClosed(Millis),
-    ResumeProbeAcknowledged { nonce: u64, now: Millis },
+    /// The requested stream waits for its driver to let it open, so its deadline has not begun.
+    OpeningHeld,
+    /// The held stream starts to open.
+    OpeningReleased(Millis),
+    ResumeProbeAcknowledged {
+        nonce: u64,
+        now: Millis,
+    },
     AutomaticReconnectChanged(bool),
     DemandChanged(StreamDemand, Millis),
     Rejected,
@@ -172,6 +179,11 @@ impl ConnCore {
                 } else {
                     self.schedule_reconnect(now);
                 }
+            }
+            ConnInput::OpeningHeld => self.connection_ready_deadline = None,
+            ConnInput::OpeningReleased(now) => {
+                self.connection_ready_deadline =
+                    Some(now.saturating_add(CONNECTION_READY_TIMEOUT_MS));
             }
             ConnInput::ResumeProbeAcknowledged { nonce, now } => {
                 if let Some(probe) = self.resume_probe.take_if(|probe| probe.nonce == nonce) {

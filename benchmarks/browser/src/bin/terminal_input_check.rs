@@ -3,23 +3,28 @@
 //! receives, behind the UDP relay that pauses or abandons the stream connection: typed as the page
 //! returns to a connection that closed while it was hidden, while the tab reconnects after a loss,
 //! as the page returns to a connection that answers late, and as it returns to one that never
-//! answers again.
+//! answers again. Its first terminal opens while the app swaps its pairing cookie for a device
+//! credential of its own, after another app's terminal opened on the cookie alone while its pairing
+//! check failed.
 //!
 //! `just e2e-terminal-input` builds the debug application and runs it; a failure leaves a
 //! screenshot and the server log under `.artifacts/terminal-input-check/`.
 
 use std::{
     fs,
+    path::Path,
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use mimux_benchmarks::custom_report;
 use mimux_browser_benchmarks::{
     app::{self, ProfileFileFilterSeed, ServerOptions, ServerProcess, TrackedProjectSeed},
     browser::{self, Engine},
     handles, terminal,
 };
+use mimux_client::{MimuxClient, request};
+use mimux_wire::pb;
 use playwright_rs::protocol::{FilterOptions, Page};
 
 const SESSION: &str = "input";
@@ -32,7 +37,17 @@ const RECONNECT_PAUSE: Duration = Duration::from_secs(3);
 /// How long the relay holds every datagram as the page returns, longer than a return waits for
 /// its connection to answer.
 const LATE_ANSWER_PAUSE: Duration = Duration::from_millis(850);
-/// Bounds the wait for the app to keep a device credential of its own.
+/// The app's pairing checks.
+const PAIRING_CHECK: &str = "**/mimux.v1.ConnectionService/GetConnectionAuthentication";
+const PAIRING_CHECK_PATH: &str = "/mimux.v1.ConnectionService/GetConnectionAuthentication";
+/// Bounds the wait for the app to check its pairing again by itself.
+const CHECK_AGAIN_WAIT: Duration = Duration::from_secs(60);
+/// How long the pairing is watched once a check passed, longer than a swap takes.
+const REVOCATION_WATCH: Duration = Duration::from_secs(2);
+/// Bounds how long a terminal may stay connecting while the pairing check fails, past the app's
+/// own bound on holding it.
+const HOLD_WAIT: Duration = Duration::from_secs(15);
+/// Bounds the wait for the app to swap its pairing cookie for a device credential of its own.
 const CREDENTIAL_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug)]
@@ -72,6 +87,11 @@ async fn main() -> Result<()> {
     let mut options = server_options(workspace.path())?;
     options.log_path = Some(artifacts.join("server.log"));
     let server = app::start(options).await?;
+    let outcome = run_while_the_pairing_check_fails(&server, &artifacts).await;
+    if outcome.is_err() {
+        drop(server);
+        return outcome;
+    }
     let session = browser::open().await?;
     session
         .page
@@ -97,8 +117,78 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// Opens a terminal in an app that holds only its pairing cookie while its pairing check fails.
+async fn run_while_the_pairing_check_fails(server: &ServerProcess, artifacts: &Path) -> Result<()> {
+    // Routes see the page's requests only while no service worker forwards them.
+    let session = browser::open_with(|options| options.service_workers("block".to_owned())).await?;
+    server.authorize(&session.page).await?;
+    let outcome = open_terminal_while_the_pairing_check_fails(&session.page, server).await;
+    if outcome.is_err() {
+        let _ = session
+            .page
+            .screenshot_to_file(&artifacts.join("failure-pairing-check.png"), None)
+            .await;
+    }
+    let closed = session.close().await;
+    outcome?;
+    closed?;
+    Ok(())
+}
+
+/// Every pairing check fails until the terminal attached through the cookie alone; the checks
+/// then pass, and the app leaves the cookie's pairing, which carries the terminal, alone.
+async fn open_terminal_while_the_pairing_check_fails(
+    page: &Page,
+    server: &ServerProcess,
+) -> Result<()> {
+    let client = server.client().await?;
+    let cookie_devices = paired_devices(&client).await?;
+    ensure!(
+        !cookie_devices.is_empty(),
+        "the app's cookie names no paired device"
+    );
+    page.route(
+        PAIRING_CHECK,
+        |route| async move { route.abort(None).await },
+    )
+    .await?;
+    page.goto(&server.url(&format!("/terminal?term={SESSION}")), None)
+        .await?;
+    let connecting = page.locator(".terminal-connection-progress");
+    playwright_rs::expect(connecting.clone())
+        .with_timeout(HOLD_WAIT)
+        .to_be_visible()
+        .await?;
+    playwright_rs::expect(connecting)
+        .with_timeout(HOLD_WAIT)
+        .to_be_hidden()
+        .await?;
+    type_keys(page, "cookie only").await?;
+    terminal::expect_output_contains(page, "cookie only").await?;
+
+    let (passed, mut checks) = tokio::sync::watch::channel(false);
+    page.on_response(move |response| {
+        if response.url().ends_with(PAIRING_CHECK_PATH) {
+            passed.send_replace(true);
+        }
+        std::future::ready(Ok(()))
+    })
+    .await?;
+    page.unroute(PAIRING_CHECK).await?;
+    tokio::time::timeout(CHECK_AGAIN_WAIT, checks.wait_for(|passed| *passed))
+        .await
+        .context("the app did not check its pairing again")??;
+    tokio::time::sleep(REVOCATION_WATCH).await;
+    ensure!(
+        paired_devices(&client).await? == cookie_devices,
+        "the app replaced the pairing its open streams ride on"
+    );
+    type_keys(page, "still attached").await?;
+    terminal::expect_output_contains(page, "still attached").await
+}
+
 /// One project whose session echoes what it receives, behind the stream relay.
-fn server_options(workspace: &std::path::Path) -> Result<ServerOptions> {
+fn server_options(workspace: &Path) -> Result<ServerOptions> {
     let project = workspace.join(SESSION);
     fs::create_dir(&project)?;
     let mut options = ServerOptions::tracked_profile(
@@ -111,14 +201,7 @@ fn server_options(workspace: &std::path::Path) -> Result<ServerOptions> {
 }
 
 async fn run(page: &Page, server: &ServerProcess) -> Result<()> {
-    keep_device_credential(page, server).await?;
-    page.goto(&server.url(&format!("/terminal?term={SESSION}")), None)
-        .await?;
-    playwright_rs::expect(page.locator(handles::TERM_HOST))
-        .to_be_visible()
-        .await?;
-    type_keys(page, "attached").await?;
-    terminal::expect_output_contains(page, "attached").await?;
+    open_first_terminal(page, server).await?;
     for (index, interruption) in Interruption::ALL.into_iter().enumerate() {
         let keys = format!("typed{index}keys");
         interrupt(page, server, interruption, &keys).await?;
@@ -129,25 +212,50 @@ async fn run(page: &Page, server: &ServerProcess) -> Result<()> {
     Ok(())
 }
 
-/// Waits for the app to keep a device credential of its own. An app that starts with only its
-/// pairing cookie pairs again for one and revokes the cookie's pairing, which ends the streams it
-/// opened meanwhile, so a terminal opened at once could fail before its server's hello.
-async fn keep_device_credential(page: &Page, server: &ServerProcess) -> Result<()> {
-    page.goto(&server.url("/"), None).await?;
+/// Opens the app's first terminal while it holds only its pairing cookie, which it swaps for a
+/// device credential of its own, revoking the cookie's pairing and ending what opened under it.
+/// The relay holds the stream's datagrams until that revocation, so no terminal could get its
+/// server's hello under the revoked pairing.
+async fn open_first_terminal(page: &Page, server: &ServerProcess) -> Result<()> {
+    let client = server.client().await?;
+    let cookie_devices = paired_devices(&client).await?;
+    ensure!(
+        !cookie_devices.is_empty(),
+        "the app's cookie names no paired device"
+    );
+    server.pause_streams(CREDENTIAL_WAIT)?;
+    page.goto(&server.url(&format!("/terminal?term={SESSION}")), None)
+        .await?;
     let deadline = Instant::now() + CREDENTIAL_WAIT;
-    while !page
-        .evaluate::<(), bool>(
-            "() => localStorage.getItem('mimux.device.credential') !== null",
-            None,
-        )
+    while paired_devices(&client)
         .await?
+        .iter()
+        .any(|device| cookie_devices.contains(device))
     {
-        if Instant::now() >= deadline {
-            bail!("the app kept no device credential within {CREDENTIAL_WAIT:?}");
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        ensure!(
+            Instant::now() < deadline,
+            "the app did not revoke its cookie's pairing within {CREDENTIAL_WAIT:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    Ok(())
+    server.pause_streams(Duration::ZERO)?;
+    playwright_rs::expect(page.locator(handles::TERM_HOST))
+        .to_be_visible()
+        .await?;
+    type_keys(page, "attached").await?;
+    terminal::expect_output_contains(page, "attached").await
+}
+
+async fn paired_devices(client: &MimuxClient) -> Result<Vec<String>> {
+    Ok(client
+        .connections()
+        .list_paired_devices(request(pb::ListPairedDevicesRequest {}))
+        .await?
+        .into_inner()
+        .devices
+        .into_iter()
+        .map(|device| device.device_id)
+        .collect())
 }
 
 /// Interrupts the stream as `interruption` says and types `keys` while it cannot take them.
