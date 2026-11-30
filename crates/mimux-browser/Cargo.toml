@@ -58,7 +58,7 @@ pulldown-cmark = { workspace = true, features = ["html"] }
 [dependencies.web-sys]
 workspace = true
 features = [
-  "Blob", "BlobPropertyBag", "File", "FileList", "HtmlImageElement", "HtmlInputElement", "Url",
+  "AbortController", "AbortSignal", "Blob", "BlobPropertyBag", "File", "FileList", "HtmlImageElement", "HtmlInputElement", "Url",
   "HtmlAudioElement", "HtmlMediaElement", "HtmlIFrameElement", "MessageEvent",
   "Window", "Location", "History", "Document", "HtmlElement", "CssStyleDeclaration",
   "UrlSearchParams", "Element", "NodeList", "DomRect", "Performance",

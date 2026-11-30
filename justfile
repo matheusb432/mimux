@@ -445,6 +445,13 @@ e2e-terminal-scroll:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin terminal_scroll_check
 
+# Check, in headless Chromium at phone size, how an app that holds only its pairing cookie obtains a device credential of its own: when several windows open together, when only the cookie answers for a credential another computer issued, and when the browser keeps no storage, writing failures and server logs under `.artifacts/device-credential-check/`.
+[group('quality')]
+e2e-device-credential:
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin device_credential_check
+
 # Check, in headless Chromium at phone size, that keys typed while a terminal reconnects reach its session once each: as the page returns to a closed, late, or abandoned stream connection, and while the tab reconnects after a loss.
 [group('quality')]
 e2e-terminal-input:
