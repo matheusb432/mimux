@@ -28,7 +28,7 @@ An answer names the state it answers, so an agent that moved on reports that ins
 
 Threads to review follow, most recent first: an agent whose turn finished or stopped with no subagent left running, and a thread whose agent no longer runs, which says why it ended: its session ended, its pane closed, its shell returned, or its process is gone.
 A row whose agent finished its turn by asking questions in its final message, which the server [detects when turned on](../agents/terminal/agents.md), lists them in an amber box below its lines in both row modes, each tagged Confirm, Choose with its options, or Answer, with the whole question in its tooltip, until the agent moves on or the thread closes; only the session answers them.
-A thread that has not taken a turn, such as a session started without a prompt, has nothing to review and shows in no zone until its first turn starts.
+A thread that has not taken a turn, such as a session started without a prompt, has nothing to review and shows in no active zone until its first turn starts or you reopen it; left idle for the settle period, it moves to Closed.
 A thread closes by itself when cleared, when its agent exits after finishing its turn, or when it ends without having taken a turn, while an exit mid-turn or after a stopped or failed turn, a crash, or a lost process leaves it to review.
 A row to review closes with its quiet ✓ or Close in its right-click menu, and a failed agent's menu offers Close too; the row moves to Closed immediately while this machine's server saves the review, including when the thread's host is offline.
 Close and Reopen wait for that save before accepting another review of the same thread; a failure restores the row's confirmed state and says why.

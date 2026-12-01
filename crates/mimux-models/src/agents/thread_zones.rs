@@ -3,7 +3,7 @@
 //!
 //! Live agents decide where a thread sits while the history trails them; a listing stands in for a
 //! thread only when no live agent runs it. A thread shows in one zone at most, and one that has not
-//! taken a turn shows in none while it idles.
+//! taken a turn shows in no active zone while it idles, until its owner reopens it.
 
 use std::collections::HashSet;
 
@@ -205,6 +205,14 @@ impl<'a> ThreadZones<'a> {
         }
         for agent in overview.unprompted {
             shown.insert(&agent.status.thread);
+            if let Some(at) = closed_by(agent) {
+                zones.closed.push(ClosedThread {
+                    thread: ZonedThread::Live(agent),
+                    at,
+                });
+            } else if is_reopened(agent, history, reviews) {
+                zones.to_review.push(ZonedThread::Live(agent));
+            }
         }
         for agent in overview.done {
             shown.insert(&agent.status.thread);
@@ -328,6 +336,26 @@ fn closed_at(
         AgentThreadReviewState::Closed { .. }
         | AgentThreadReviewState::Open
         | AgentThreadReviewState::AwaitingReview => None,
+    }
+}
+
+/// Whether the owner reopened the live `agent`'s thread, which took no turn: this client's review
+/// says so, else the history awaits its review, as only a reopen has a thread without a turn await
+/// review.
+fn is_reopened(
+    agent: HostedAgent<'_>,
+    history: Option<&AgentThreadHistory>,
+    reviews: &LocalReviews,
+) -> bool {
+    match reviews.get(&agent.status.thread) {
+        Some(LocalReview::Reopened) => true,
+        Some(LocalReview::Closed { .. }) => false,
+        None => history.is_some_and(|history| {
+            history.unclosed.iter().any(|listing| {
+                listing.thread.key == agent.status.thread
+                    && listing.state == AgentThreadReviewState::AwaitingReview
+            })
+        }),
     }
 }
 
@@ -486,6 +514,74 @@ mod tests {
         };
         let zones = ThreadZones::new(&snapshot, Some(&history), &LocalReviews::default());
         assert_eq!(names(&zones.to_review), ["unprompted"]);
+    }
+
+    #[test]
+    fn a_reopened_thread_that_never_took_a_turn_waits_for_review() {
+        let mut unprompted = status("unprompted", AgentActivity::Done(None), 5);
+        unprompted.turn_started_at = None;
+        let mut confirmed = unprompted.clone();
+        confirmed.thread.conversation =
+            AgentConversationId::try_new("confirmed".to_owned()).unwrap();
+        confirmed.session = SessionName::try_new("confirmed".to_owned()).unwrap();
+        let mut ended = listing(
+            "ended",
+            "fixture-local",
+            AgentThreadReviewState::AwaitingReview,
+        );
+        ended.thread.turn_started_at = None;
+        let history = AgentThreadHistory {
+            unclosed: vec![
+                listing("unprompted", "fixture-local", AgentThreadReviewState::Open),
+                listing(
+                    "confirmed",
+                    "fixture-local",
+                    AgentThreadReviewState::AwaitingReview,
+                ),
+                ended,
+            ],
+            ..history()
+        };
+        let snapshot = AgentsSnapshot {
+            local: AgentStatuses::try_new(vec![unprompted.clone(), confirmed]).unwrap(),
+            ..AgentsSnapshot::default()
+        };
+        let mut reviews = LocalReviews::default();
+        reviews.record(unprompted.thread.clone(), LocalReview::Reopened);
+        let zones = ThreadZones::new(&snapshot, Some(&history), &reviews);
+        let mut to_review = names(&zones.to_review);
+        to_review.sort();
+        assert_eq!(to_review, ["confirmed", "ended", "unprompted"]);
+    }
+
+    #[test]
+    fn closing_a_reopened_thread_that_never_took_a_turn_moves_it_to_closed() {
+        let mut unprompted = status("unprompted", AgentActivity::Done(None), 5);
+        unprompted.turn_started_at = None;
+        let history = AgentThreadHistory {
+            unclosed: vec![listing(
+                "unprompted",
+                "fixture-local",
+                AgentThreadReviewState::AwaitingReview,
+            )],
+            ..history()
+        };
+        let snapshot = AgentsSnapshot {
+            local: AgentStatuses::try_new(vec![unprompted.clone()]).unwrap(),
+            ..AgentsSnapshot::default()
+        };
+        let mut reviews = LocalReviews::default();
+        reviews.record(
+            unprompted.thread.clone(),
+            LocalReview::Closed {
+                revision: unprompted.activity_revision,
+                at: at(30),
+            },
+        );
+        let zones = ThreadZones::new(&snapshot, Some(&history), &reviews);
+        assert_eq!(zones.counts(), AgentThreadCounts::default());
+        assert_eq!(zones.closed.len(), 1);
+        assert_eq!(zones.closed[0].at, at(30));
     }
 
     #[test]

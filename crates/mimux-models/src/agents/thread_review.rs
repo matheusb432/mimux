@@ -93,9 +93,10 @@ impl AgentThreadReview {
 /// Whether a thread still runs, awaits its owner's review, or counts as closed.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AgentThreadReviewState {
-    /// Working, waiting, or delegating, or idle without having taken a turn.
+    /// Working, waiting, or delegating, or idle without having taken a turn or been reopened.
     Open,
-    /// Done, failed, or ended after taking a turn, and neither closed nor settled.
+    /// Done, failed, or ended after taking a turn or once reopened, and neither closed nor
+    /// settled.
     AwaitingReview,
     Closed {
         at: AgentTime,
@@ -115,7 +116,10 @@ impl AgentThread {
         }
         match self.settled_at(review) {
             Some(at) if at <= now => AgentThreadReviewState::Closed { at },
-            _ if self.is_idle() && self.turns_taken() == AgentTurnsTaken::AtLeastOne => {
+            _ if self.is_idle()
+                && (self.turns_taken() == AgentTurnsTaken::AtLeastOne
+                    || self.is_reopened(review)) =>
+            {
                 AgentThreadReviewState::AwaitingReview
             }
             _ => AgentThreadReviewState::Open,
@@ -141,12 +145,16 @@ impl AgentThread {
         }
     }
 
-    fn settled_at(&self, review: Option<&AgentThreadReview>) -> Option<AgentTime> {
-        let reopened = matches!(
+    /// Whether `review` reopened a version covering the thread's.
+    fn is_reopened(&self, review: Option<&AgentThreadReview>) -> bool {
+        matches!(
             review.map(|review| review.decision),
             Some(AgentThreadReviewDecision::Reopened(version)) if version >= self.version
-        );
-        (self.is_idle() && !reopened).then(|| {
+        )
+    }
+
+    fn settled_at(&self, review: Option<&AgentThreadReview>) -> Option<AgentTime> {
+        (self.is_idle() && !self.is_reopened(review)).then(|| {
             self.last_activity_at()
                 .saturating_add(AGENT_THREAD_SETTLE_AFTER)
         })
@@ -219,6 +227,37 @@ mod tests {
         assert_eq!(
             answered.review_state(None, at(2)),
             AgentThreadReviewState::AwaitingReview
+        );
+    }
+
+    #[test]
+    fn reopening_an_idle_thread_that_took_no_turn_returns_it_to_review() {
+        let tower = host("tower");
+        let mut unprompted = thread("tower", version(0, 3), 1);
+        unprompted.activity = AgentActivity::Done(None);
+        unprompted.turn_started_at = None;
+        unprompted.ended = Some(AgentThreadEnd {
+            at: at(1),
+            reason: AgentThreadEndReason::PaneClosed,
+        });
+        let reopened = review(
+            None,
+            &tower,
+            AgentThreadReviewDecision::Reopened(version(0, 3)),
+        );
+        assert_eq!(
+            unprompted.review_state(Some(&reopened), at(30 * DAY_MICROS)),
+            AgentThreadReviewState::AwaitingReview
+        );
+
+        let outdated = review(
+            None,
+            &tower,
+            AgentThreadReviewDecision::Reopened(version(0, 2)),
+        );
+        assert_eq!(
+            unprompted.review_state(Some(&outdated), at(2)),
+            AgentThreadReviewState::Open
         );
     }
 
