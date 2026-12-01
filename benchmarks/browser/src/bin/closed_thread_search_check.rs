@@ -1,7 +1,7 @@
 //! Checks, in headless Chromium at phone size, that the Details screen's Closed list finds a
 //! closed thread older than the newest it lists: an isolated server holds more closed threads than
 //! the list shows, the oldest titled apart from the rest, which the check saves through the agent
-//! thread store before the page opens.
+//! thread store into the database the server starts from.
 //!
 //! The check opens the Closed list, which shows the newest threads, types words of the oldest
 //! one's title into its search, which finds it alone, reopens it from its row, which moves it to
@@ -13,7 +13,10 @@
 use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context as _, Result, bail};
-use mimux_application::agents::save_agent_threads::{self, SaveAgentThreads};
+use mimux_application::agents::{
+    open_agent_store::{self, OpenAgentStore},
+    save_agent_threads::{self, SaveAgentThreads},
+};
 use mimux_benchmarks::custom_report;
 use mimux_browser_benchmarks::{
     app::{self, MACHINE_NAME, ServerOptions, ServerProcess},
@@ -26,7 +29,7 @@ use mimux_models::{
         AGENT_THREADS_CLOSED_SHOWN, AgentActivity, AgentActivityRevision, AgentConversationId,
         AgentHarness, AgentHostName, AgentOwnerEpoch, AgentSubagents, AgentTaskIds, AgentText,
         AgentThread, AgentThreadEnd, AgentThreadEndReason, AgentThreadKey, AgentThreadVersion,
-        AgentTime, AgentWorkingDirectory,
+        AgentTime, AgentTurnEnding, AgentWorkingDirectory,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -56,12 +59,15 @@ async fn main() -> Result<()> {
         fs::remove_dir_all(&artifacts)?;
     }
     fs::create_dir_all(&artifacts)?;
+    let directory = tempfile::tempdir()?;
+    let database = directory.path().join("closed-threads.db");
+    save_closed_threads(&database).await?;
     let server = app::start(ServerOptions {
         log_path: Some(artifacts.join("server.log")),
+        database: Some(database),
         ..ServerOptions::default()
     })
     .await?;
-    save_closed_threads(&server).await?;
     let session = browser::open().await?;
     server.authorize(&session.page).await?;
     let outcome = run(&server, &session.page, &artifacts).await;
@@ -85,17 +91,31 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-/// Saves more ended threads than the Closed list shows, each idle long enough to count as closed,
-/// the oldest titled [`OLDEST_TITLE`].
-async fn save_closed_threads(server: &ServerProcess) -> Result<()> {
-    let pool =
-        mimux_infra::db::build_runtime_pool(&mimux_infra::db::database_path_in(server.data_home()))
-            .await?;
+/// Migrates a database at `path` whose agent store names the server's host, as the server
+/// keeps it, and saves there more ended threads than the Closed list shows, each idle long enough
+/// to count as closed, the oldest titled [`OLDEST_TITLE`].
+async fn save_closed_threads(path: &Path) -> Result<()> {
+    let migration = mimux_infra::db::build_migration_pool(path).await?;
+    mimux_infra::db::migrate_database(path, &migration).await?;
+    migration.close().await;
+    let pool = mimux_infra::db::build_runtime_pool(path).await?;
+    let db = SqliteAppDb::new(pool.clone());
+    let host = AgentHostName::try_new(MACHINE_NAME.to_owned())?;
     let now = AgentTime::from_unix_micros(i64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_micros(),
     )?);
+    open_agent_store::execute(
+        OpenAgentStore {
+            host: host.clone(),
+            fresh_incarnation: mimux_infra::agent_threads::random_incarnation()?,
+            now,
+        },
+        &db,
+    )
+    .await
+    .context("opening the agent store as the server's host")?;
     let threads = (0..=AGENT_THREADS_CLOSED_SHOWN + 2)
         .map(|index| {
             let (session, title) = if index == 0 {
@@ -110,15 +130,9 @@ async fn save_closed_threads(server: &ServerProcess) -> Result<()> {
             ended_thread(&session, &title, now.unix_micros() - days_ago * DAY_MICROS)
         })
         .collect::<Result<_>>()?;
-    save_agent_threads::execute(
-        SaveAgentThreads {
-            host: AgentHostName::try_new(MACHINE_NAME.to_owned())?,
-            threads,
-        },
-        &SqliteAppDb::new(pool.clone()),
-    )
-    .await
-    .context("saving the closed threads")?;
+    save_agent_threads::execute(SaveAgentThreads { host, threads }, &db)
+        .await
+        .context("saving the closed threads")?;
     pool.close().await;
     Ok(())
 }
@@ -142,9 +156,9 @@ fn ended_thread(session: &str, title: &str, ended_at: i64) -> Result<AgentThread
         claude_home: None,
         title: Some(AgentText::try_new(title.to_owned())?),
         tasks: AgentTaskIds::default(),
-        activity: AgentActivity::Done(None),
+        activity: AgentActivity::Done(Some(AgentTurnEnding::Answered)),
         typed_answer: None,
-        turn_started_at: None,
+        turn_started_at: Some(at),
         activity_changed_at: at,
         reported_at: at,
         context: None,
