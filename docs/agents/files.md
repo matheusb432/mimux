@@ -18,7 +18,7 @@ Use this map for browsing, search, previews, and uploads, then follow the releva
 | Project destinations and collision handling | [Upload directory](../../crates/mimux-models/src/project/upload_directory.rs), [project upload](../../crates/mimux-application/src/files/upload_project_file.rs), and [storage](../../crates/mimux-infra/src/fs/project_upload.rs) |
 | Uploads into another host's project | [Remote project upload](../../crates/mimux-application/src/files/upload_remote_project_file.rs), [its port](../../crates/mimux-application/src/ports/remote_host_client.rs), and [the SSH forwarder](../../crates/mimux-infra/src/ssh.rs) |
 | Reads and terminal-session listings on another host | [The server's relay](../../crates/mimux-server/src/grpc/host_forward.rs), [its reply contract](../../crates/mimux-wire/src/host_forward.rs), [the SSH forwarder](../../crates/mimux-infra/src/ssh.rs), and [the host's `mimux forward`](../../crates/mimux-cli/src/forward.rs) |
-| Upload selection and confirmation | [Upload flow](../../crates/mimux-browser/src/views/files/upload_file.rs) and [terminal entry point](../../crates/mimux-browser/src/views/terminal/ui/terminal_quick_upload.rs) |
+| Upload selection and confirmation | [Picker](../../crates/mimux-browser/src/shared/ui/file_picker.rs), [upload flow](../../crates/mimux-browser/src/views/files/upload_file.rs), [batch decisions](../../crates/mimux-browser/src/views/files/upload_file/batch.rs), and [terminal entry point](../../crates/mimux-browser/src/views/terminal/ui/terminal_quick_upload.rs) |
 | Native drops and picks | [Drop decisions and feedback](../../crates/mimux-gui/src/window_shell/uploads.rs) and [their uploads](../../crates/mimux-gui/src/desktop/uploads.rs) |
 | Pasted path escaping | [Shell-escaped paths](../../crates/mimux-models/src/terminal/pasted_path.rs), shared by the browser and mimux-gui |
 | Browser upload transport and progress | [Streamed upload](../../crates/mimux-client/src/streamed_upload.rs), [its tonic-web contract test](../../crates/mimux-client/tests/streamed_upload.rs), [the resumable upload steps and retries](../../crates/mimux-client/src/resumable_upload.rs), and [the browser's upload driver](../../crates/mimux-browser/src/views/files/upload_file/api.rs) |
@@ -84,17 +84,22 @@ The project uploads route bypasses Git filtering within that destination.
 
 ## Resumable browser uploads
 
-The browser sends the selected file as [resumable upload session](../../crates/mimux-wire/proto/mimux/v1/file_service.proto) chunks, each a `Blob` slice behind a client-encoded gRPC-Web prefix so its bytes never enter WebAssembly memory, and the confirmation dialog shows progress across chunks.
+The browser's picker takes several files in one pick and sets no type filter, so iOS keeps offering its photo library, camera, and Files.
+Every picked file must pass the upload constraints, or the pick selects nothing and its toast names the offending file when the pick held several; one dialog confirms the pick and, for several files, lists each with its size, their total, and the destination.
+The browser sends the files one after another, each as [resumable upload session](../../crates/mimux-wire/proto/mimux/v1/file_service.proto) chunks, each chunk a `Blob` slice behind a client-encoded gRPC-Web prefix so its bytes never enter WebAssembly memory, and the dialog shows the bytes sent across the whole pick and which file is uploading.
+The browser's names can repeat within a pick: a project destination keeps them and numbers each repeat as it commits, while for another folder the browser numbers the repeats before the dialog lists them, as the server would; such a folder still refuses a name it held before the pick, as it does for one file.
 A session checks its destination when created and again on commit, which keeps the ordinary upload's naming, overwrite, confirmation, and numbering rules.
 A chunk is written only where the staged bytes end and every append returns the staged length, so a chunk retried after a lost response is never written twice.
 After a lost connection the browser waits with backoff, cut short when the page returns to the foreground, asks the server how much it staged, and continues from there; [the shared steps](../../crates/mimux-client/src/resumable_upload.rs) own retry limits and which failures retry.
-Its Retry action continues the same session, and closing the dialog deletes it.
+Files uploaded before a failure stay uploaded, and the dialog names the file that failed; its Retry action continues that file's session and then the files after it, and closing the dialog deletes that session and leaves the listing refreshed for the files that uploaded, while the quick upload then shows the paths of those files to copy.
 A server whose Mimux predates sessions receives the file in one request, whose [timeout](../../crates/mimux-client/src/lib.rs) grows with its size.
 Sessions live in the server process and [stage their bytes](../../crates/mimux-infra/src/fs/upload_staging.rs) under its data root, which it empties on start; [the session table](../../crates/mimux-application/src/files/upload_sessions.rs) owns the per-device and server-wide bounds and the idle lifetime, sweeping expired sessions on each session request.
 Commit moves the durably written staged file into place by hard link, or by copy onto another filesystem, and keeps it when the destination refuses it.
 Sessions only target this machine; uploads into another host's project keep forwarding whole files.
 Upload constraint retries and failure completions must leave a disposed view untouched.
-The terminal's quick upload confirms with either Upload, which shows the uploaded path to copy, or Upload and paste path, which pastes it shell-escaped into the active terminal and focuses it.
+Files' toast names one uploaded file or counts several.
+The terminal's quick upload confirms with either Upload, which lists the uploaded paths to copy, or Upload and paste, which pastes them into the active terminal and focuses it; one path copies as it is and pastes shell-escaped, and several copy and paste shell-escaped and separated by spaces.
+`just e2e-upload-batch` checks picks of several files in headless WebKit and Chromium at the iPhone 11's size; [its runner](../../benchmarks/browser/src/bin/upload_batch_check.rs) describes what it covers.
 
 ## Preview zoom
 

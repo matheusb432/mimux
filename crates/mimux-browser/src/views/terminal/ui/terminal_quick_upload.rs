@@ -13,7 +13,7 @@ use crate::{
             ui::copy_path::report_path_copy,
             upload_file::{
                 UploadDestination, UploadFileAction, UploadFileControl, UploadTestIds,
-                constraints::use_upload_file_constraints,
+                UploadedPaths, constraints::use_upload_file_constraints,
             },
         },
         projects::api::query::use_list_projects,
@@ -63,16 +63,16 @@ pub(in crate::views::terminal) fn TerminalQuickUpload() -> impl IntoView {
     });
     let toasts = expect_context::<ToastContext>();
     let i18n = use_i18n();
-    let on_copy = Callback::new(move |path: String| {
-        let copy = clipboard::copy_text(&path);
+    let on_copy = Callback::new(move |paths: UploadedPaths| {
+        let copy = clipboard::copy_text(&copied_paths_text(&paths));
         spawn_local(async move {
             report_path_copy(copy.await, toasts, i18n.get_locale_untracked());
         });
     });
-    let on_paste = Callback::new(move |path: String| {
-        let path = shell_escaped_path(&path);
+    let on_paste = Callback::new(move |paths: UploadedPaths| {
+        let text = pasted_paths_text(&paths);
         let pasted = sessions
-            .try_with_active_capabilities_untracked(|capabilities| (capabilities.paste)(&path));
+            .try_with_active_capabilities_untracked(|capabilities| (capabilities.paste)(&text));
         if !pasted {
             toasts.warning(t_string!(i18n, terminal_clipboard.not_ready_for_paste));
         }
@@ -87,5 +87,46 @@ pub(in crate::views::terminal) fn TerminalQuickUpload() -> impl IntoView {
             on_copy
             on_paste
         />
+    }
+}
+
+/// One path copies as it is; several copy shell-escaped and space-separated, ready for a command
+/// line.
+fn copied_paths_text(paths: &UploadedPaths) -> String {
+    paths
+        .single()
+        .map_or_else(|| pasted_paths_text(paths), str::to_owned)
+}
+
+fn pasted_paths_text(paths: &UploadedPaths) -> String {
+    paths
+        .iter()
+        .map(shell_escaped_path)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_uploaded_path_copies_raw_and_pastes_shell_escaped() {
+        let paths = UploadedPaths::new(Vec::new(), "/up/my photo.png".to_owned());
+
+        assert_eq!(copied_paths_text(&paths), "/up/my photo.png");
+        assert_eq!(pasted_paths_text(&paths), "/up/my\\ photo.png");
+    }
+
+    #[test]
+    fn several_uploaded_paths_copy_and_paste_shell_escaped_and_space_separated() {
+        let paths = UploadedPaths::new(
+            vec!["/up/my photo.png".to_owned(), "/up/a.png".to_owned()],
+            "/up/a-1.png".to_owned(),
+        );
+
+        let expected = "/up/my\\ photo.png /up/a.png /up/a-1.png";
+        assert_eq!(copied_paths_text(&paths), expected);
+        assert_eq!(pasted_paths_text(&paths), expected);
     }
 }

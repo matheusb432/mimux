@@ -29,6 +29,15 @@ impl UploadSelection {
         })
     }
 
+    /// The same file under its name numbered as the server numbers a repeat, such as
+    /// `IMG (1).JPG`.
+    pub(super) fn numbered(&self, number: u16) -> Result<Self, UploadFileNameError> {
+        Ok(Self {
+            file_name: UploadFileName::try_new(self.file_name.numbered(number))?,
+            size_bytes: self.size_bytes,
+        })
+    }
+
     pub(super) fn file_name(&self) -> &str {
         self.file_name.as_str()
     }

@@ -1,7 +1,13 @@
 mod api;
+mod batch;
 pub(crate) mod constraints;
 mod selection;
 
+pub(crate) use batch::UploadedPaths;
+use batch::{
+    PickedFile, UploadBatch, UploadBatchRejection, UploadBatchRun, UploadBatchStep,
+    UploadFileRejection,
+};
 use constraints::UploadFileConstraintsResource;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_fetch::QueryClient;
@@ -15,7 +21,7 @@ use mimux_models::{ProjectId, RemoteHost, UploadDirectoryPath, UploadFileNameErr
 use mimux_ui_contracts::test_ids;
 use mimux_wire::pb::ErrorReason;
 use num_traits::ToPrimitive as _;
-use selection::{UploadSelection, UploadSelectionError};
+use selection::UploadSelectionError;
 use thiserror::Error;
 
 use crate::shared::{
@@ -28,7 +34,7 @@ use crate::shared::{
         dialog::{
             ConfirmationDialog, ConfirmationDialogContent, DialogActions, use_dialog_control,
         },
-        file_picker::{FilePicker, FilePickerControl},
+        file_picker::{FilePick, FilePicker, FilePickerControl},
         file_size::format_file_size,
         icon_button::{IconButton, IconButtonVariant},
         lucide_icon::LucideIcon,
@@ -36,18 +42,11 @@ use crate::shared::{
     },
 };
 
-#[derive(Clone)]
-struct UploadDraft {
-    directory: UploadDestination,
-    browser_file: web_sys::File,
-    selection: UploadSelection,
-}
-
-/// What a successful upload does with the uploaded path.
+/// What a successful upload does with the uploaded paths.
 #[derive(Clone, Copy)]
 enum UploadCompletion {
     Report,
-    Paste(Callback<String>),
+    Paste(Callback<UploadedPaths>),
 }
 
 #[derive(Clone)]
@@ -65,7 +64,8 @@ impl UploadStage {
 
 #[derive(Clone)]
 struct UploadFlow {
-    draft: UploadDraft,
+    directory: UploadDestination,
+    run: UploadBatchRun<web_sys::File>,
     stage: UploadStage,
 }
 
@@ -75,8 +75,8 @@ pub(crate) fn UploadFileAction(
     constraints: UploadFileConstraintsResource,
     control: UploadFileControl,
     #[prop(optional)] test_ids: UploadTestIds,
-    #[prop(optional)] on_copy: Option<Callback<String>>,
-    #[prop(optional)] on_paste: Option<Callback<String>>,
+    #[prop(optional)] on_copy: Option<Callback<UploadedPaths>>,
+    #[prop(optional)] on_paste: Option<Callback<UploadedPaths>>,
 ) -> impl IntoView {
     view! {
         <ConfirmationDialog>
@@ -91,12 +91,12 @@ fn UploadFileActionContent(
     constraints: UploadFileConstraintsResource,
     control: UploadFileControl,
     test_ids: UploadTestIds,
-    on_copy: Option<Callback<String>>,
-    on_paste: Option<Callback<String>>,
+    on_copy: Option<Callback<UploadedPaths>>,
+    on_paste: Option<Callback<UploadedPaths>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let dialog = use_dialog_control();
-    let uploaded_path = RwSignal::new(None::<String>);
+    let uploaded_paths = RwSignal::new(None::<UploadedPaths>);
     let picker = FilePickerControl::new();
     let destination_snapshot = RwSignal::new(None::<UploadDestination>);
     let flow = RwSignal::new(None::<UploadFlow>);
@@ -128,7 +128,7 @@ fn UploadFileActionContent(
         if flow.get_untracked().is_some() {
             return;
         }
-        uploaded_path.set(None);
+        uploaded_paths.set(None);
         destination_snapshot.set(Some(directory));
 
         match constraints.get_untracked() {
@@ -172,7 +172,7 @@ fn UploadFileActionContent(
         });
     }
 
-    let choose_file = Callback::new(move |browser_file: web_sys::File| {
+    let choose_files = Callback::new(move |pick: FilePick| {
         let Some(directory) = destination_snapshot.get_untracked() else {
             return;
         };
@@ -180,28 +180,26 @@ fn UploadFileActionContent(
             toasts.error(t_string!(i18n, files.upload_constraints_failed).to_owned());
             return;
         };
-        let Some(size_bytes) = exact_browser_file_size(browser_file.size()) else {
-            toasts.error(t_string!(i18n, files.upload_read_failed).to_owned());
-            return;
+        let picked = pick.map(|browser_file| PickedFile {
+            name: browser_file.name(),
+            size_bytes: exact_browser_file_size(browser_file.size()),
+            file: browser_file,
+        });
+        let batch = match UploadBatch::validate(picked, &constraints) {
+            Ok(batch) if directory.numbers_repeated_names() => batch,
+            Ok(batch) => batch.number_repeated_names(),
+            Err(rejection) => {
+                toasts.error(upload_batch_rejection_message(
+                    i18n.get_locale_untracked(),
+                    &rejection,
+                ));
+                return;
+            }
         };
-        let selection =
-            match UploadSelection::validate(browser_file.name(), size_bytes, &constraints) {
-                Ok(selection) => selection,
-                Err(error) => {
-                    toasts.error(upload_selection_error_message(
-                        i18n.get_locale_untracked(),
-                        &error,
-                    ));
-                    return;
-                }
-            };
 
         flow.set(Some(UploadFlow {
-            draft: UploadDraft {
-                directory,
-                browser_file,
-                selection,
-            },
+            directory,
+            run: UploadBatchRun::new(batch),
             stage: UploadStage::Confirming,
         }));
         dialog.open_from_trigger(control.trigger_test_id.to_owned());
@@ -214,9 +212,19 @@ fn UploadFileActionContent(
         {
             return;
         }
+        let uploaded = flow
+            .get_untracked()
+            .and_then(|current| current.run.uploaded_paths());
         release_session();
         flow.set(None);
-        dialog.close();
+        if on_copy.is_some()
+            && let Some(paths) = uploaded
+        {
+            uploaded_paths.set(Some(paths));
+            dialog.open_from_trigger(control.trigger_test_id.to_owned());
+        } else {
+            dialog.close();
+        }
     });
 
     let submit = Callback::new(move |completion: UploadCompletion| {
@@ -226,89 +234,121 @@ fn UploadFileActionContent(
         if current.stage.is_uploading() {
             return;
         }
-        let draft = current.draft.clone();
+        let directory = current.directory.clone();
+        let mut run = current.run.clone();
         current.stage = UploadStage::Uploading;
         flow.set(Some(current));
         upload_reconnecting.set(false);
-        let resume = upload_session.get_value();
+        let mut resume = upload_session.get_value();
         if resume.is_none() {
-            upload_percent.set(0);
+            upload_percent.set(run.progress_scale().progress(0).percent());
         }
         let locale = i18n.get_locale_untracked();
         let grpc_client = grpc_client.clone();
         let foreground = foreground.clone();
+        let single_file_name = run
+            .batch()
+            .single()
+            .map(|item| item.selection().file_name().to_owned());
 
         spawn_local(async move {
-            let target = api::UploadTarget {
-                grpc_client: &grpc_client,
-                destination: &draft.directory,
-                file_name: draft.selection.file_name(),
-                file: &draft.browser_file,
-                size_bytes: draft.selection.size_bytes(),
-            };
-            let result = api::upload_file(
-                &target,
-                &foreground,
-                resume,
-                api::UploadObserver {
-                    on_progress: move |progress: UploadProgress| {
-                        upload_percent.try_set(progress.percent());
-                    },
-                    on_reconnecting: move |reconnecting| {
-                        upload_reconnecting.try_set(reconnecting);
-                    },
-                    on_session: move |session| {
-                        upload_session.try_set_value(session);
-                    },
-                },
-            )
-            .await;
-
-            if flow.is_disposed() {
-                return;
-            }
-            match result {
-                Ok(path) => {
-                    crate::views::files::read_file::invalidate_file(
-                        query_client,
-                        &crate::views::files::read_file::FileLocation {
-                            host: draft.directory.host().cloned(),
-                            path: path.clone(),
+            // Each pass uploads the current file and either moves to the next or returns.
+            loop {
+                let progress_scale = run.progress_scale();
+                let result = {
+                    let item = run.current();
+                    let target = api::UploadTarget {
+                        grpc_client: &grpc_client,
+                        destination: &directory,
+                        file_name: item.selection().file_name(),
+                        file: item.file(),
+                        size_bytes: item.selection().size_bytes(),
+                    };
+                    api::upload_file(
+                        &target,
+                        &foreground,
+                        resume.take(),
+                        api::UploadObserver {
+                            on_progress: move |progress: UploadProgress| {
+                                upload_percent.try_set(
+                                    progress_scale.progress(progress.sent_bytes()).percent(),
+                                );
+                            },
+                            on_reconnecting: move |reconnecting| {
+                                upload_reconnecting.try_set(reconnecting);
+                            },
+                            on_session: move |session| {
+                                upload_session.try_set_value(session);
+                            },
                         },
-                    );
-                    flow.set(None);
-                    completed.0.run(());
-                    if let UploadCompletion::Paste(paste) = completion {
-                        dialog.close();
-                        paste.run(path);
-                    } else if on_copy.is_some() {
-                        uploaded_path.set(Some(path));
-                    } else {
-                        dialog.close();
-                        toasts.success(td_string!(
-                            locale,
-                            files.upload_success,
-                            file_name = draft.selection.file_name()
-                        ));
-                    }
+                    )
+                    .await
+                };
+
+                if flow.is_disposed() {
+                    return;
                 }
-                Err(error) => {
-                    if error.requires_constraint_refresh()
-                        && let Err(refresh_error) = constraints::retry_upload_file_constraints(
+                let error = match result {
+                    Ok(path) => {
+                        crate::views::files::read_file::invalidate_file(
                             query_client,
-                            grpc_client.clone(),
-                        )
-                        .await
-                    {
-                        log_error("refreshing file-upload constraints failed", refresh_error);
-                    }
-                    let message = error.message(locale);
-                    flow.try_update(|flow| {
-                        if let Some(flow) = flow {
-                            flow.stage = UploadStage::Failed(message);
+                            &crate::views::files::read_file::FileLocation {
+                                host: directory.host().cloned(),
+                                path: path.clone(),
+                            },
+                        );
+                        match run.record_uploaded(path) {
+                            UploadBatchStep::Continue(next) => {
+                                run = next;
+                                flow.try_update(|flow| {
+                                    if let Some(flow) = flow {
+                                        flow.run = run.clone();
+                                    }
+                                });
+                                continue;
+                            }
+                            UploadBatchStep::Finished(paths) => {
+                                flow.set(None);
+                                completed.0.run(());
+                                if let UploadCompletion::Paste(paste) = completion {
+                                    dialog.close();
+                                    paste.run(paths);
+                                } else if on_copy.is_some() {
+                                    uploaded_paths.set(Some(paths));
+                                } else {
+                                    dialog.close();
+                                    toasts.success(upload_success_message(
+                                        locale,
+                                        single_file_name.as_deref(),
+                                        paths.count(),
+                                    ));
+                                }
+                                return;
+                            }
                         }
-                    });
+                    }
+                    Err(error) => error,
+                };
+                if error.requires_constraint_refresh()
+                    && let Err(refresh_error) = constraints::retry_upload_file_constraints(
+                        query_client,
+                        grpc_client.clone(),
+                    )
+                    .await
+                {
+                    log_error("refreshing file-upload constraints failed", refresh_error);
                 }
+                if run.uploaded_count() > 0 {
+                    completed.0.run(());
+                }
+                let message = error.message(locale);
+                flow.try_update(|flow| {
+                    if let Some(flow) = flow {
+                        flow.run = run.clone();
+                        flow.stage = UploadStage::Failed(message);
+                    }
+                });
+                return;
             }
         });
     });
@@ -325,39 +365,63 @@ fn UploadFileActionContent(
     let constraints_loading = Signal::derive(move || constraints.get().is_none());
     let close_copy_path_dialog = Callback::new(move |()| {
         dialog.close();
-        uploaded_path.set(None);
+        uploaded_paths.set(None);
     });
 
     view! {
         {move || {
-            uploaded_path
+            uploaded_paths
                 .get()
-                .map(|path| {
-                    let copied_path = StoredValue::new(path);
+                .map(|paths| {
+                    let several = paths.single().is_none();
+                    let copied_paths = StoredValue::new(paths);
+                    let (description, copy_label) = if several {
+                        (t_string!(i18n, files.uploaded_paths), t_string!(i18n, files.copy_paths))
+                    } else {
+                        (t_string!(i18n, files.uploaded_path), t_string!(i18n, files.copy_path))
+                    };
                     view! {
                         <ConfirmationDialogContent
                             close_label=t_string!(i18n, common.close)
                             on_close=close_copy_path_dialog
                             title=t_string!(i18n, files.upload_complete)
-                            description=t_string!(i18n, files.uploaded_path)
+                            description=description
                         >
-                            <p class="files-upload-complete-name">
-                                {copied_path
-                                    .with_value(|path| {
-                                        path.rsplit('/').next().unwrap_or(path).to_owned()
+                            <ul class="files-upload-complete-list">
+                                {copied_paths
+                                    .with_value(|paths| {
+                                        paths
+                                            .iter()
+                                            .map(|path| {
+                                                let name = path
+                                                    .rsplit('/')
+                                                    .next()
+                                                    .unwrap_or(path)
+                                                    .to_owned();
+                                                let path = path.to_owned();
+                                                view! {
+                                                    <li class="files-upload-complete-item">
+                                                        <p class="files-upload-complete-name">{name}</p>
+                                                        <p
+                                                            class="files-upload-complete-path"
+                                                            data-testid="quick-upload-result"
+                                                        >
+                                                            {path}
+                                                        </p>
+                                                    </li>
+                                                }
+                                            })
+                                            .collect_view()
                                     })}
-                            </p>
-                            <p class="files-upload-complete-path" data-testid="quick-upload-result">
-                                {copied_path.get_value()}
-                            </p>
+                            </ul>
                             <DialogActions slot:actions>
                                 <IconButton
-                                    aria_label=t_string!(i18n, files.copy_path)
+                                    aria_label=copy_label
                                     on_click=Callback::new(move |()| {
                                         let Some(copy) = on_copy else {
                                             return;
                                         };
-                                        copy.run(copied_path.get_value());
+                                        copy.run(copied_paths.get_value());
                                         dialog.close();
                                     })
                                 >
@@ -372,12 +436,15 @@ fn UploadFileActionContent(
             control=picker
             disabled=constraints_loading
             test_id=test_ids.input
-            on_file=choose_file
+            on_files=choose_files
         />
         {move || {
             flow.get()
                 .map(|current| {
-                    let draft = current.draft;
+                    let run = current.run;
+                    let several = run.batch().single().is_none();
+                    let file_count = run.batch().file_count();
+                    let current_ordinal = run.current_ordinal();
                     let uploading = current.stage.is_uploading();
                     let failed_message = match current.stage {
                         UploadStage::Failed(message) => Some(message),
@@ -390,41 +457,79 @@ fn UploadFileActionContent(
                     } else {
                         t_string!(i18n, files.upload_confirm).to_owned()
                     };
-                    let file_name = StoredValue::new(draft.selection.file_name().to_owned());
-                    let file_size = StoredValue::new(
-                        format_file_size(draft.selection.size_bytes()),
+                    let (title, description, paste_label) = if several {
+                        (
+                            t_string!(i18n, files.upload_batch_title, count = file_count),
+                            t_string!(i18n, files.upload_batch_description).to_owned(),
+                            t_string!(i18n, files.upload_and_paste_paths).to_owned(),
+                        )
+                    } else {
+                        (
+                            t_string!(i18n, files.upload_title).to_owned(),
+                            t_string!(i18n, files.upload_description).to_owned(),
+                            t_string!(i18n, files.upload_and_paste_path).to_owned(),
+                        )
+                    };
+                    let failed_file = (several && failed_message.is_some())
+                        .then(|| {
+                            t_string!(
+                                i18n,
+                                files.upload_batch_failed_file,
+                                file_name = run.current().selection().file_name(),
+                                position = current_ordinal,
+                                count = file_count
+                            )
+                        });
+                    let position_label = several
+                        .then(|| {
+                            t_string!(
+                                i18n,
+                                files.upload_batch_position,
+                                position = current_ordinal,
+                                count = file_count
+                            )
+                        });
+                    let files_summary = StoredValue::new(
+                        if several {
+                            UploadFilesSummary::Several {
+                                rows: run
+                                    .batch()
+                                    .items()
+                                    .iter()
+                                    .map(|item| UploadBatchRow {
+                                        file_name: item.selection().file_name().to_owned(),
+                                        size: format_file_size(item.selection().size_bytes()),
+                                    })
+                                    .collect(),
+                                size_total: format_file_size(run.batch().size_bytes_total()),
+                            }
+                        } else {
+                            let item = run.current();
+                            UploadFilesSummary::Single {
+                                file_name: item.selection().file_name().to_owned(),
+                                size: format_file_size(item.selection().size_bytes()),
+                            }
+                        },
                     );
+                    let failed_file = StoredValue::new(failed_file);
+                    let position_label = StoredValue::new(position_label);
                     let directory = StoredValue::new(
-                        draft.directory.described(i18n.get_locale_untracked()),
+                        current.directory.described(i18n.get_locale_untracked()),
                     );
                     let failed_message = StoredValue::new(failed_message);
                     let primary_label = StoredValue::new(primary_label);
+                    let paste_label = StoredValue::new(paste_label);
 
                     view! {
                         <ConfirmationDialogContent
                             close_label=t_string!(i18n, common.close)
                             close_disabled=uploading
                             on_close=cancel
-                            title=t_string!(i18n, files.upload_title)
-                            description=t_string!(i18n, files.upload_description)
+                            title=title
+                            description=description
                         >
                             <dl class="files-upload-details">
-                                <div class="files-upload-detail">
-                                    <dt class="files-upload-detail-label">
-                                        {t_string!(i18n, files.upload_file_name)}
-                                    </dt>
-                                    <dd class="files-upload-detail-name">
-                                        {file_name.get_value()}
-                                    </dd>
-                                </div>
-                                <div class="files-upload-detail">
-                                    <dt class="files-upload-detail-label">
-                                        {t_string!(i18n, files.upload_size)}
-                                    </dt>
-                                    <dd class="files-upload-detail-size">
-                                        {file_size.get_value()}
-                                    </dd>
-                                </div>
+                                <UploadFilesDetails summary=files_summary.get_value() />
                                 <div class="files-upload-detail">
                                     <dt class="files-upload-detail-label">
                                         {t_string!(i18n, files.upload_destination)}
@@ -445,6 +550,11 @@ fn UploadFileActionContent(
                                                 percent=upload_percent
                                                 label=t_string!(i18n, files.uploading)
                                             />
+                                            {position_label
+                                                .get_value()
+                                                .map(|label| {
+                                                    view! { <p class="files-upload-position">{label}</p> }
+                                                })}
                                             <p class="files-upload-status" role="status">
                                                 {move || {
                                                     upload_reconnecting
@@ -459,13 +569,20 @@ fn UploadFileActionContent(
                                 .get_value()
                                 .map(|message| {
                                     view! {
-                                        <p
+                                        <div
                                             data-testid=test_ids.error
                                             role="alert"
                                             class="files-upload-error"
                                         >
-                                            {message}
-                                        </p>
+                                            {failed_file
+                                                .get_value()
+                                                .map(|failed_file| {
+                                                    view! {
+                                                        <p class="files-upload-error-file">{failed_file}</p>
+                                                    }
+                                                })}
+                                            <p>{message}</p>
+                                        </div>
                                     }
                                 })}
                             <DialogActions slot:actions>
@@ -473,7 +590,7 @@ fn UploadFileActionContent(
                                     .map(|paste| {
                                         view! {
                                             <IconButton
-                                                aria_label=t_string!(i18n, files.upload_and_paste_path)
+                                                aria_label=paste_label.get_value()
                                                 disabled=uploading
                                                 on_click=Callback::new(move |()| {
                                                     submit.run(UploadCompletion::Paste(paste));
@@ -499,6 +616,82 @@ fn UploadFileActionContent(
                     }
                 })
         }}
+    }
+}
+
+/// The picked files as the confirmation dialog lists them.
+#[derive(Clone)]
+enum UploadFilesSummary {
+    Single {
+        file_name: String,
+        size: String,
+    },
+    Several {
+        rows: Vec<UploadBatchRow>,
+        size_total: String,
+    },
+}
+
+#[derive(Clone)]
+struct UploadBatchRow {
+    file_name: String,
+    size: String,
+}
+
+#[component]
+fn UploadFilesDetails(summary: UploadFilesSummary) -> impl IntoView {
+    let i18n = use_i18n();
+    match summary {
+        UploadFilesSummary::Single { file_name, size } => view! {
+            <div class="files-upload-detail">
+                <dt class="files-upload-detail-label">{t_string!(i18n, files.upload_file_name)}</dt>
+                <dd class="files-upload-detail-name">{file_name}</dd>
+            </div>
+            <div class="files-upload-detail">
+                <dt class="files-upload-detail-label">{t_string!(i18n, files.upload_size)}</dt>
+                <dd class="files-upload-detail-size">{size}</dd>
+            </div>
+        }
+        .into_any(),
+        UploadFilesSummary::Several { rows, size_total } => view! {
+            <div class="files-upload-detail">
+                <dt class="files-upload-detail-label">{t_string!(i18n, files.upload_files)}</dt>
+                <dd>
+                    <ul class="files-upload-batch" data-testid="upload-batch-files">
+                        {rows
+                            .into_iter()
+                            .map(|row| {
+                                view! {
+                                    <li class="files-upload-batch-item">
+                                        <span class="files-upload-batch-name">{row.file_name}</span>
+                                        <span class="files-upload-batch-size">{row.size}</span>
+                                    </li>
+                                }
+                            })
+                            .collect_view()}
+                    </ul>
+                </dd>
+            </div>
+            <div class="files-upload-detail">
+                <dt class="files-upload-detail-label">
+                    {t_string!(i18n, files.upload_total_size)}
+                </dt>
+                <dd class="files-upload-detail-size">{size_total}</dd>
+            </div>
+        }
+        .into_any(),
+    }
+}
+
+fn upload_success_message(
+    locale: Locale,
+    single_file_name: Option<&str>,
+    file_count: usize,
+) -> String {
+    if let Some(file_name) = single_file_name {
+        td_string!(locale, files.upload_success, file_name = file_name)
+    } else {
+        td_string!(locale, files.upload_batch_success, count = file_count)
     }
 }
 
@@ -541,6 +734,30 @@ impl UploadAttemptError {
     }
 }
 
+fn upload_batch_rejection_message(locale: Locale, rejection: &UploadBatchRejection) -> String {
+    match rejection {
+        UploadBatchRejection::Single(reason) => upload_file_rejection_message(locale, reason),
+        UploadBatchRejection::Several { file_name, reason } => {
+            let reason = upload_file_rejection_message(locale, reason);
+            td_string!(
+                locale,
+                files.upload_batch_rejected,
+                file_name = file_name.as_str(),
+                reason = reason.as_str()
+            )
+        }
+    }
+}
+
+fn upload_file_rejection_message(locale: Locale, reason: &UploadFileRejection) -> String {
+    match reason {
+        UploadFileRejection::SizeUnreadable => {
+            td_string!(locale, files.upload_read_failed).to_owned()
+        }
+        UploadFileRejection::Selection(error) => upload_selection_error_message(locale, error),
+    }
+}
+
 fn upload_selection_error_message(locale: Locale, error: &UploadSelectionError) -> String {
     match error {
         UploadSelectionError::FileName(UploadFileNameError::Invalid { .. }) => {
@@ -569,7 +786,32 @@ fn exact_browser_file_size(size: f64) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::exact_browser_file_size;
+    use mimux_models::{ProjectId, UploadDirectoryPath};
+
+    use super::{UploadDestination, exact_browser_file_size};
+
+    #[test]
+    fn only_project_destinations_number_names_they_already_hold() {
+        let path = || UploadDirectoryPath::try_new("/work/uploads".into()).unwrap();
+        let project_id = || ProjectId::try_new("WRK".to_owned()).unwrap();
+
+        assert!(!UploadDestination::Directory(path()).numbers_repeated_names());
+        assert!(
+            UploadDestination::Project {
+                project_id: project_id(),
+                path: path(),
+            }
+            .numbers_repeated_names()
+        );
+        assert!(
+            UploadDestination::RemoteProject {
+                host: "gus".parse().unwrap(),
+                project_id: project_id(),
+                project_name: "work".to_owned(),
+            }
+            .numbers_repeated_names()
+        );
+    }
 
     #[test]
     fn browser_file_size_accepts_only_exact_nonnegative_javascript_integers() {
@@ -600,6 +842,12 @@ pub(crate) enum UploadDestination {
 }
 
 impl UploadDestination {
+    /// Whether the server numbers a name the destination already holds; an ordinary folder
+    /// refuses it instead.
+    const fn numbers_repeated_names(&self) -> bool {
+        !matches!(self, Self::Directory(_))
+    }
+
     /// The host that stores the file, absent for this machine.
     fn host(&self) -> Option<&RemoteHost> {
         match self {

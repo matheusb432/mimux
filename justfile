@@ -410,6 +410,13 @@ e2e-task-session:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin task_session_check
 
+# Check, in headless WebKit and Chromium at the iPhone 11's size, the upload of several files picked at once: Files confirms them in one dialog and stores each, numbering a second file of the same name, a pick holding a file over the limit selects nothing and names that file, and, in Chromium, the terminal's quick upload lists every stored path, writing screenshots under `.artifacts/upload-batch-check/`.
+[group('quality')]
+e2e-upload-batch:
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- webkit chromium
+    @for browser in webkit chromium; do MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER="$browser" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin upload_batch_check || exit 1; done
+
 # Check, in headless Chromium at phone size against a configured host whose stand-in `ssh` and `tailscale` report it asleep, with its Mimux stopped, or cut off from the network, what the app does of each: where it lands, the rail's mark and sheet for an asleep host, the away panel, the status mark and its details, the tab's reason, Connections, Wake and its progress against a stand-in home network, the tabs' return once the host answers, the refusal to wake from another network, a refused session creation, a tab whose missing session starts without asking or says why it did not, a refused tab whose host returns without its session, and the status once the server itself goes silent, with its link to a configured wake relay or without one, in English and Brazilian Portuguese, writing a screenshot of each into `output`.
 [group('quality')]
 e2e-host-unavailable output='.artifacts/host-unavailable-check':

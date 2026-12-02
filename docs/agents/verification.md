@@ -61,7 +61,7 @@ Inspect focus, layout, routing, and renderer lifecycle in the running client whe
 Use `just up` for an isolated served client and `just build-client --release` for a release artifact.
 `just up`'s hermetic server has no terminal adapter, so it serves no project workspace; check workspace behavior against a non-hermetic debug server whose `HOME` and `XDG_*` directories are temporary, whose `TMUX_TMPDIR` points a private tmux at a temporary directory, with stub `systemd-run`, `systemctl` and `tailscale` first on `PATH` and an explicit `MIMUX_CONFIG`.
 
-Desktop Chromium checks do not establish physical-phone or installed iOS PWA behavior.
+Desktop Chromium checks do not establish physical-phone or installed iOS PWA behavior; the owner's phone is an iPhone 11 on iOS 27.
 Verify those on the device when the change depends on them.
 
 ## Native platforms
@@ -112,7 +112,7 @@ Compare terminals within one report to limit run-to-run variance; llvmpipe measu
 It is a [GPU-heavy check](#gpu-heavy-checks): run it when the question is how a change runs on the box's GPU, after changing how mimux-gui's terminal reads output, starts its window, redraws while idle, as for its cursor's blink, turns a key into a frame, or draws a frame with or without a custom shader.
 There a frame is a compositor paint that showed damage the window committed, so frame rates stop at the virtual monitor's refresh, which [the recipe](../../just/oracle.justfile) sets, where Xvfb's Damage notifications count every redraw; a key goes through GNOME Shell's virtual keyboard and waits for the compositor's next frame, as real input does, and its latency ends at the window's next commit, before the compositor paints it.
 In both modes the CPU time is the terminal's process alone, without the compositor's or the GPU's work.
-[Browser benchmark support](../../benchmarks/browser/src/lib.rs) owns isolated server and browser processes for performance measurements, [the Heron check](apps.md#verification), [the tool companions check](terminal/verification.md#verification), and [the task session check](client.md#git-and-tasks-modules).
+[Browser benchmark support](../../benchmarks/browser/src/lib.rs) owns isolated server and browser processes for performance measurements, [the Heron check](apps.md#verification), [the tool companions check](terminal/verification.md#verification), [the task session check](client.md#git-and-tasks-modules), and [the upload batch check](files.md#resumable-browser-uploads).
 [Renderer metrics](../../benchmarks/browser/src/browser/metrics.rs) owns CPU and memory collection for the [terminal](../../benchmarks/browser/src/bin/terminal_browser_report.rs) and [file preview](../../benchmarks/browser/src/bin/file_preview_report.rs) reports.
 [The upload resume report](../../benchmarks/browser/src/bin/upload_resume_report.rs) sends a synthetic file through the browser's upload dialog behind a pacing proxy that drops connections mid-upload, with `just bench-upload-resume`.
 Playwright remains a benchmark dependency; install its matching browsers with `just install-browsers` before running those workloads.
