@@ -15,7 +15,7 @@ use std::{
 use mimux_infra::{
     lan_probe::LanProbe,
     remote_host_home_addresses::RemoteHostHomeAddressFile,
-    tailnet_peers::{TailnetPingReply, TailscaleTailnet},
+    tailnet_peers::{TailnetPeerPath, TailnetPingReply, TailscaleTailnet},
 };
 use mimux_models::{
     RemoteHost, RemoteHostLanProbe, RemoteHostListing, RemoteHostSignOfLife, RemoteHostTailnet,
@@ -39,8 +39,8 @@ pub(super) const TAILNET_PING_SPACING_MIN: Duration = Duration::from_secs(30);
 const TAILNET_PING_WAIT: Duration = Duration::from_secs(3);
 
 /// What the latest Tailscale poll said about one host, the machine's address on its home network,
-/// which [`polled_tailnet`] keeps until Tailscale lists the machine online without a direct path
-/// there, and the Tailscale address to ping it at while Tailscale lists it online.
+/// which [`polled_tailnet`] keeps until Tailscale reaches the online machine directly elsewhere,
+/// and the Tailscale address to ping it at while Tailscale lists it online.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct HostTailnet {
     pub(super) tailnet: RemoteHostTailnet,
@@ -52,8 +52,8 @@ pub(super) struct HostTailnet {
 
 impl HostTailnet {
     /// The local address to probe the machine at: its home address while Tailscale reports the
-    /// machine, online through a direct path there or offline; without Tailscale's word on the
-    /// machine, it may have left that address.
+    /// machine, online or offline; without Tailscale's word on the machine, it may have left that
+    /// address.
     pub(super) const fn lan_address(&self) -> Option<Ipv4Addr> {
         match self.tailnet {
             RemoteHostTailnet::Peer(_) => self.home_address,
@@ -367,7 +367,7 @@ impl RemoteHosts {
                     .and_then(|name| status.peer_for(name))
                     .map(|peer| PolledPeer {
                         state: peer.state(),
-                        lan_address: peer.lan_address(),
+                        path: peer.path(),
                         ping_address: peer.ping_address(),
                     }),
             });
@@ -440,15 +440,14 @@ struct TailnetPoll {
 #[derive(Clone, Copy, Debug)]
 struct PolledPeer {
     state: RemoteHostTailnetPeer,
-    /// The local address Tailscale's current path to the machine goes through directly.
-    lan_address: Option<Ipv4Addr>,
+    path: TailnetPeerPath,
     ping_address: Option<IpAddr>,
 }
 
 /// What a host's state becomes after `poll`, or a failed poll: a host once found on the tailnet
-/// reads as cut off while this box is off it. The home address is the one an online machine's
-/// direct path goes through, none for an online machine without one, which is away from it, and
-/// otherwise the last one. Only an online machine is pinged.
+/// reads as cut off while this box is off it. The home address is the private address an online
+/// machine's direct path goes through, none for one reached directly across the internet, which is
+/// away from it, and otherwise the last one. Only an online machine is pinged.
 fn polled_tailnet(
     previous: HostTailnet,
     poll: Option<TailnetPoll>,
@@ -469,7 +468,11 @@ fn polled_tailnet(
         }) => match peer.state {
             RemoteHostTailnetPeer::Online { .. } => (
                 RemoteHostTailnet::Peer(peer.state),
-                peer.lan_address,
+                match peer.path {
+                    TailnetPeerPath::PrivateIpv4(address) => Some(address),
+                    TailnetPeerPath::PublicIpv4 => None,
+                    TailnetPeerPath::Undetermined => previous.home_address,
+                },
                 peer.ping_address,
             ),
             RemoteHostTailnetPeer::Offline { .. } => (
@@ -497,12 +500,12 @@ mod tests {
         last_handshake: None,
     };
 
-    const fn poll(state: RemoteHostTailnetPeer, lan_address: Option<Ipv4Addr>) -> TailnetPoll {
+    const fn poll(state: RemoteHostTailnetPeer, path: TailnetPeerPath) -> TailnetPoll {
         TailnetPoll {
             this_box_online: true,
             peer: Some(PolledPeer {
                 state,
-                lan_address,
+                path,
                 ping_address: Some(TAILNET_ADDRESS),
             }),
         }
@@ -529,24 +532,54 @@ mod tests {
     }
 
     #[test]
-    fn a_home_address_is_probed_only_while_tailscale_reports_the_machine_and_kept_until_it_moves() {
+    fn a_home_address_is_probed_only_while_tailscale_reports_the_machine_and_kept_until_it_is_reached_elsewhere()
+     {
         let offline = RemoteHostTailnetPeer::Offline { last_seen: None };
         let at_home = polled_tailnet(
             HostTailnet::default(),
-            Some(poll(ONLINE, Some(HOME_ADDRESS))),
+            Some(poll(ONLINE, TailnetPeerPath::PrivateIpv4(HOME_ADDRESS))),
             false,
         );
         assert_eq!(at_home.lan_address(), Some(HOME_ADDRESS));
         assert_eq!(
-            polled_tailnet(at_home, Some(poll(offline, None)), true).lan_address(),
+            polled_tailnet(
+                at_home,
+                Some(poll(offline, TailnetPeerPath::Undetermined)),
+                true
+            )
+            .lan_address(),
             Some(HOME_ADDRESS),
             "a machine Tailscale holds as gone is probed where it was last reached"
         );
-        let moved = polled_tailnet(at_home, Some(poll(ONLINE, None)), true);
+        let relayed = polled_tailnet(
+            at_home,
+            Some(poll(ONLINE, TailnetPeerPath::Undetermined)),
+            true,
+        );
         assert_eq!(
-            (moved.lan_address(), moved.home_address),
+            relayed.lan_address(),
+            Some(HOME_ADDRESS),
+            "an online machine reached through a relay or over IPv6, as one going to sleep at home \
+             is, keeps its home address"
+        );
+        let moved = polled_tailnet(
+            relayed,
+            Some(poll(
+                ONLINE,
+                TailnetPeerPath::PrivateIpv4(Ipv4Addr::new(10, 9, 8, 7)),
+            )),
+            true,
+        );
+        assert_eq!(moved.lan_address(), Some(Ipv4Addr::new(10, 9, 8, 7)));
+        let away = polled_tailnet(
+            at_home,
+            Some(poll(ONLINE, TailnetPeerPath::PublicIpv4)),
+            true,
+        );
+        assert_eq!(
+            (away.lan_address(), away.home_address),
             (None, None),
-            "an online machine without a direct local path is away from that address"
+            "an online machine reached directly across the internet is away from its home address"
         );
         let unlisted = Some(TailnetPoll {
             this_box_online: true,
@@ -564,7 +597,12 @@ mod tests {
             let silent = polled_tailnet(at_home, unread, true);
             assert_eq!(silent.lan_address(), None, "{what} is not probed");
             assert_eq!(
-                polled_tailnet(silent, Some(poll(offline, None)), true).lan_address(),
+                polled_tailnet(
+                    silent,
+                    Some(poll(offline, TailnetPeerPath::Undetermined)),
+                    true
+                )
+                .lan_address(),
                 Some(HOME_ADDRESS),
                 "{what} keeps the home address for when Tailscale holds the machine as gone"
             );
@@ -578,7 +616,12 @@ mod tests {
             ..HostTailnet::default()
         };
         assert_eq!(
-            polled_tailnet(restarted, Some(poll(offline, None)), false).lan_address(),
+            polled_tailnet(
+                restarted,
+                Some(poll(offline, TailnetPeerPath::Undetermined)),
+                false
+            )
+            .lan_address(),
             Some(HOME_ADDRESS),
             "a server that kept the address probes it once Tailscale holds the machine as gone"
         );
@@ -617,11 +660,20 @@ mod tests {
 
     #[test]
     fn only_a_machine_tailscale_lists_online_is_pinged() {
-        let online = polled_tailnet(HostTailnet::default(), Some(poll(ONLINE, None)), false);
+        let online = polled_tailnet(
+            HostTailnet::default(),
+            Some(poll(ONLINE, TailnetPeerPath::Undetermined)),
+            false,
+        );
         assert_eq!(online.ping_address, Some(TAILNET_ADDRESS));
         let offline = RemoteHostTailnetPeer::Offline { last_seen: None };
         assert_eq!(
-            polled_tailnet(online, Some(poll(offline, None)), true).ping_address,
+            polled_tailnet(
+                online,
+                Some(poll(offline, TailnetPeerPath::Undetermined)),
+                true
+            )
+            .ping_address,
             None,
             "Tailscale's word that the machine is gone needs no ping"
         );

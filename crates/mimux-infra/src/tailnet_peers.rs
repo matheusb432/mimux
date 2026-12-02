@@ -198,7 +198,21 @@ pub struct TailnetPeer {
     online: bool,
     last_seen: Option<RemoteHostTime>,
     last_handshake: Option<RemoteHostTime>,
-    lan_address: Option<Ipv4Addr>,
+    path: TailnetPeerPath,
+}
+
+/// How this box's Tailscale reaches a machine now, as far as it tells which network the machine is
+/// on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TailnetPeerPath {
+    /// Directly at the machine's address on a private IPv4 network this box reaches it on.
+    PrivateIpv4(Ipv4Addr),
+    /// Directly at a public IPv4 address, across the internet.
+    PublicIpv4,
+    /// Through a relay, such as in the seconds before Tailscale lists a machine that went to sleep
+    /// offline, or directly at an IPv6 address, which a machine on this box's network may have
+    /// too; neither tells which network the machine is on.
+    Undetermined,
 }
 
 #[derive(Deserialize)]
@@ -301,7 +315,10 @@ impl TailnetPeer {
                 .collect(),
             last_seen: peer.last_seen.as_deref().and_then(parse_last_seen),
             last_handshake: peer.last_handshake.as_deref().and_then(parse_last_seen),
-            lan_address: peer.cur_addr.as_deref().and_then(lan_address),
+            path: peer
+                .cur_addr
+                .as_deref()
+                .map_or(TailnetPeerPath::Undetermined, path_through),
             host_name: peer.host_name,
             dns_name: peer.dns_name,
             online: peer.online,
@@ -325,11 +342,9 @@ impl TailnetPeer {
         }
     }
 
-    /// The machine's address on a private network this box reaches it through directly, as
-    /// Tailscale's current path to it shows.
     #[must_use]
-    pub const fn lan_address(&self) -> Option<Ipv4Addr> {
-        self.lan_address
+    pub const fn path(&self) -> TailnetPeerPath {
+        self.path
     }
 
     /// The machine's Tailscale address to ping: its first IPv4 one, else its first.
@@ -356,10 +371,14 @@ fn warning_spares_link(warning: &str) -> bool {
         .any(|prefix| warning.starts_with(prefix))
 }
 
-fn lan_address(current_address: &str) -> Option<Ipv4Addr> {
-    match current_address.parse::<SocketAddr>().ok()? {
-        SocketAddr::V4(address) if address.ip().is_private() => Some(*address.ip()),
-        SocketAddr::V4(_) | SocketAddr::V6(_) => None,
+/// The path Tailscale's current address for a machine shows, which is empty while it relays.
+fn path_through(current_address: &str) -> TailnetPeerPath {
+    match current_address.parse::<SocketAddr>() {
+        Ok(SocketAddr::V4(address)) if address.ip().is_private() => {
+            TailnetPeerPath::PrivateIpv4(*address.ip())
+        }
+        Ok(SocketAddr::V4(_)) => TailnetPeerPath::PublicIpv4,
+        Ok(SocketAddr::V6(_)) | Err(_) => TailnetPeerPath::Undetermined,
     }
 }
 
@@ -397,6 +416,13 @@ mod tests {
       "TailscaleIPs": null,
       "Online": true,
       "CurAddr": "203.0.113.9:41641"
+    },
+    "nodekey:dd": {
+      "HostName": "tablet",
+      "DNSName": "tablet.example-tailnet.ts.net.",
+      "TailscaleIPs": ["100.64.0.9"],
+      "Online": true,
+      "CurAddr": "[2001:db8::9]:41641"
     }
   }
 }"#;
@@ -426,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_reads_as_offline_since_its_last_sight_with_a_private_direct_address_kept() {
+    fn a_peer_reads_as_offline_since_its_last_sight_and_its_path_by_the_network_it_crosses() {
         let status = TailnetStatus::parse(STATUS.as_bytes()).unwrap();
         let build = status.peer_for("build-box").unwrap();
         assert_eq!(
@@ -435,7 +461,11 @@ mod tests {
                 last_seen: Some(RemoteHostTime::from_unix_millis(1_767_323_045_500)),
             }
         );
-        assert_eq!(build.lan_address(), None);
+        assert_eq!(
+            build.path(),
+            TailnetPeerPath::Undetermined,
+            "a machine reached through a relay, or not at all, may be on any network"
+        );
         let notebook = status.peer_for("notebook").unwrap();
         assert_eq!(
             notebook.state(),
@@ -443,11 +473,19 @@ mod tests {
                 last_handshake: None
             }
         );
-        assert_eq!(notebook.lan_address(), Some(Ipv4Addr::new(10, 20, 30, 40)));
         assert_eq!(
-            status.peer_for("phone").unwrap().lan_address(),
-            None,
+            notebook.path(),
+            TailnetPeerPath::PrivateIpv4(Ipv4Addr::new(10, 20, 30, 40))
+        );
+        assert_eq!(
+            status.peer_for("phone").unwrap().path(),
+            TailnetPeerPath::PublicIpv4,
             "a public address is no local network"
+        );
+        assert_eq!(
+            status.peer_for("tablet").unwrap().path(),
+            TailnetPeerPath::Undetermined,
+            "an IPv6 address may be on this box's network or another"
         );
         let never_seen = TailnetStatus::parse(
             br#"{"BackendState": "Running", "Peer": {"k": {"HostName": "x", "LastSeen": "0001-01-01T00:00:00Z"}}}"#,
