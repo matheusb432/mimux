@@ -1,6 +1,7 @@
 use pwf_models::task::{TaskStatus, TaskTimestamp};
 use pwf_wire::{
     confirmation::ActivateTaskConfirmation,
+    project::ProjectStatusFilter,
     set_field::SetField,
     task::{ActivateTask, ActivateTaskOutcome, TaskMutationResult, TaskMutationSummary},
 };
@@ -36,8 +37,13 @@ pub async fn execute(
     project_store: &impl ProjectStore,
     confirmation_client: &mut dyn ConfirmationClient<Confirmation = ActivateTaskConfirmation>,
 ) -> Result<TaskMutationResult<ActivateTaskOutcome>, ActivateTaskError> {
-    let LoadedTaskRecord { project, record } =
-        get_task_record::load(&command.id, store, project_store).await?;
+    let LoadedTaskRecord { project, record } = get_task_record::load(
+        &command.id,
+        store,
+        project_store,
+        ProjectStatusFilter::ActiveOnly,
+    )
+    .await?;
     let summary = TaskMutationSummary {
         id: command.id.clone(),
         title: record.title.clone(),

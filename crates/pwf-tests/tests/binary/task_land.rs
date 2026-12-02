@@ -180,6 +180,22 @@ fn landing_off_refuses_and_names_the_setting_that_turns_it_on() {
 }
 
 #[test]
+fn a_paused_projects_task_is_refused_before_anything_moves() {
+    let fixture = LandFixture::new();
+    fixture.set_landing(&["--land", "builtin"]);
+    fixture.pwf(&["project", "pause", "alpha"]);
+    let main_before = fixture.main(&fixture.checkout);
+
+    let output = fixture.land();
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(message.contains("project ALP is paused"), "{message}");
+    assert!(message.contains("pwf project resume ALP"), "{message}");
+    fixture.assert_nothing_moved(&main_before);
+}
+
+#[test]
 fn a_dirty_worktree_or_a_branch_behind_main_is_refused_before_anything_moves() {
     let fixture = LandFixture::new();
     fixture.set_landing(&["--land", "builtin"]);

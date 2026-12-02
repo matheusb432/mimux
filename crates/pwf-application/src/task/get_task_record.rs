@@ -1,10 +1,13 @@
 use pwf_models::{project::Project, task::TaskId};
-use pwf_wire::task::{GroupedTaskRecord, TaskRecord};
+use pwf_wire::{
+    project::{GetProject, ProjectStatusFilter},
+    task::{GroupedTaskRecord, TaskRecord},
+};
 
 use super::group::{ReadTaskGroupingError, read_task_grouping_for_task};
 use crate::{
     ports::{project_store::ProjectStore, task_groups::TaskGroupStore, task_vault::TaskVault},
-    project::{get_active_project, get_project::GetProjectError},
+    project::get_project::{self, GetProjectError},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -19,7 +22,8 @@ pub enum GetTaskRecordError {
     ReadGroups(#[from] ReadTaskGroupingError),
 }
 
-/// Reads the stored record with the task's group and fold choice.
+/// Reads the stored record with the task's group and fold choice, in a paused or unmanaged project
+/// too.
 #[cqrsy::query]
 pub async fn execute(
     id: &TaskId,
@@ -27,7 +31,13 @@ pub async fn execute(
     project_store: &impl ProjectStore,
     groups: &impl TaskGroupStore,
 ) -> Result<GroupedTaskRecord, GetTaskRecordError> {
-    let loaded = load(id, store, project_store).await?;
+    let loaded = load(
+        id,
+        store,
+        project_store,
+        ProjectStatusFilter::IncludingPaused,
+    )
+    .await?;
     let grouping = read_task_grouping_for_task(groups, id).await?;
     Ok(GroupedTaskRecord {
         group: grouping.group,
@@ -41,12 +51,16 @@ pub(super) struct LoadedTaskRecord {
     pub(super) record: TaskRecord,
 }
 
+/// Reads the task from a project `eligible` admits: reads take every project, while writes take
+/// only active ones.
 pub(super) async fn load(
     id: &TaskId,
     store: &impl TaskVault,
     project_store: &impl ProjectStore,
+    eligible: ProjectStatusFilter,
 ) -> Result<LoadedTaskRecord, GetTaskRecordError> {
-    let project = match get_active_project::execute(id.project_id(), project_store).await {
+    let query = GetProject::new(id.project_id(), eligible);
+    let project = match get_project::execute(query, project_store).await {
         Ok(project) => project,
         Err(GetProjectError::ProjectNotFound { .. }) => {
             return Err(GetTaskRecordError::TaskNotFound { id: id.clone() });

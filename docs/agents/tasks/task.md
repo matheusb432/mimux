@@ -224,6 +224,7 @@ It refuses the main checkout, a worktree on `main` or a detached `HEAD`, and a d
 
 Before anything moves, land refuses:
 
+- a paused or unmanaged project, whose tasks only read;
 - a worktree with changes, including untracked files that are not ignored;
 - a main checkout that is not on `main`, or that has uncommitted changes, untracked files included, to files the branch changes; its other uncommitted changes stay through the landing;
 - a branch that cannot fast-forward `main`, with a message to rebase onto `main` and verify again, since land does not rebase;

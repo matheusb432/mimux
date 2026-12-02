@@ -1,5 +1,6 @@
 use pwf_wire::{
     change::{BoxName, NewTaskChange, TaskChange, TaskChangeKind, TaskChangeOrigin, TaskRequest},
+    project::ProjectStatusFilter,
     task::TaskMutationSummary,
 };
 
@@ -38,7 +39,14 @@ pub async fn execute(
     let (status, revision) = match kind {
         TaskChangeKind::Deleted => (task.status, None),
         TaskChangeKind::Created | TaskChangeKind::Updated => {
-            match get_task_record::load(&task.id, store, project_store).await {
+            match get_task_record::load(
+                &task.id,
+                store,
+                project_store,
+                ProjectStatusFilter::ActiveOnly,
+            )
+            .await
+            {
                 Ok(loaded) => (loaded.record.status, Some(loaded.record.revision)),
                 Err(_) => (task.status, None),
             }

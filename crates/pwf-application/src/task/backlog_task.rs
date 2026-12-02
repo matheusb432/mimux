@@ -1,5 +1,6 @@
 use pwf_models::task::{TaskId, TaskStatus};
 use pwf_wire::{
+    project::ProjectStatusFilter,
     set_field::SetField,
     task::{BacklogTaskOutcome, TaskMutationResult, TaskMutationSummary},
 };
@@ -30,7 +31,7 @@ pub async fn execute(
     project_store: &impl ProjectStore,
 ) -> Result<TaskMutationResult<BacklogTaskOutcome>, BacklogTaskError> {
     let LoadedTaskRecord { project, record } =
-        get_task_record::load(id, store, project_store).await?;
+        get_task_record::load(id, store, project_store, ProjectStatusFilter::ActiveOnly).await?;
     if record.status.is_closed() {
         return Err(BacklogTaskError::ClosedTask { id: id.clone() });
     }

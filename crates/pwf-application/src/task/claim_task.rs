@@ -1,5 +1,8 @@
 use pwf_models::task::{TaskId, TaskStatus, TaskTimestampError};
-use pwf_wire::task::claim::{ClaimTask, TaskClaim};
+use pwf_wire::{
+    project::ProjectStatusFilter,
+    task::claim::{ClaimTask, TaskClaim},
+};
 
 use super::{
     get_task_record::{self, GetTaskRecordError, LoadedTaskRecord},
@@ -27,8 +30,13 @@ pub async fn execute(
     clock: &impl Clock,
     claims: &TaskClaims,
 ) -> Result<ClaimOutcome, ClaimTaskError> {
-    let LoadedTaskRecord { record, .. } =
-        get_task_record::load(&request.task_id, store, project_store).await?;
+    let LoadedTaskRecord { record, .. } = get_task_record::load(
+        &request.task_id,
+        store,
+        project_store,
+        ProjectStatusFilter::ActiveOnly,
+    )
+    .await?;
     if record.status != TaskStatus::Active {
         return Err(ClaimTaskError::NotActive {
             id: request.task_id,

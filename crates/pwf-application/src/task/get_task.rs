@@ -1,5 +1,5 @@
 use pwf_models::task::{Task, TaskId};
-use pwf_wire::task::TaskRecordError;
+use pwf_wire::{project::ProjectStatusFilter, task::TaskRecordError};
 
 use super::get_task_record::{self, GetTaskRecordError};
 use crate::ports::{project_store::ProjectStore, task_vault::TaskVault};
@@ -18,9 +18,14 @@ pub async fn execute(
     store: &impl TaskVault,
     project_store: &impl ProjectStore,
 ) -> Result<Task, GetTaskError> {
-    get_task_record::load(id, store, project_store)
-        .await?
-        .record
-        .into_task()
-        .map_err(Into::into)
+    get_task_record::load(
+        id,
+        store,
+        project_store,
+        ProjectStatusFilter::IncludingPaused,
+    )
+    .await?
+    .record
+    .into_task()
+    .map_err(Into::into)
 }

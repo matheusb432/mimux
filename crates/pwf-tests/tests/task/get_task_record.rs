@@ -1,5 +1,6 @@
 use pwf_application::task::{
-    get_task_inspection, get_task_record,
+    backlog_task::{self, BacklogTaskError},
+    get_task, get_task_inspection, get_task_record,
     get_task_record::GetTaskRecordError,
     group::{ReadTaskGroupingError, TaskGroupTreeError},
 };
@@ -53,12 +54,11 @@ async fn retrieval_preserves_source_and_revision() {
 }
 
 #[tokio::test]
-async fn absent_tasks_and_ineligible_projects_are_not_found() {
+async fn absent_tasks_and_unregistered_projects_are_not_found() {
     let (pool, _directory) = crate::support::migrated_database().await;
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
-    insert_project(&pool, "BAR", "bar", "/projects/bar", "/tasks/bar", true).await;
-    let store = InMemoryStore::default().with_project("bar", vec![task_record("BAR-0001")]);
-    for id in ["FOO-0001", "BAR-0001", "MISS-0001"] {
+    let store = InMemoryStore::default().with_project("miss", vec![task_record("MISS-0001")]);
+    for id in ["FOO-0001", "MISS-0001"] {
         let error = get_task_record::execute(
             &id.parse().unwrap(),
             &store,
@@ -69,6 +69,37 @@ async fn absent_tasks_and_ineligible_projects_are_not_found() {
         .unwrap_err();
         assert!(matches!(error, GetTaskRecordError::TaskNotFound { .. }));
     }
+}
+
+#[tokio::test]
+async fn a_paused_projects_tasks_read_but_refuse_writes() {
+    let (pool, _directory) = crate::support::migrated_database().await;
+    insert_project(&pool, "BAR", "bar", "/projects/bar", "/tasks/bar", true).await;
+    let record = task_record("BAR-0001");
+    let store = InMemoryStore::default().with_project("bar", vec![record.clone()]);
+    let projects = crate::support::project_store(&pool);
+
+    let read = get_task_record::execute(
+        &record.id,
+        &store,
+        &projects,
+        &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read.record, record);
+    let task = get_task::execute(&record.id, &store, &projects)
+        .await
+        .unwrap();
+    assert_eq!(task.id, record.id);
+
+    let refused = backlog_task::execute(&record.id, &store, &projects)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        refused,
+        BacklogTaskError::Read(GetTaskRecordError::TaskNotFound { .. })
+    ));
 }
 
 #[tokio::test]

@@ -99,7 +99,7 @@ pub(super) async fn read_json_task(
     let project = projects
         .get_project(GetProjectRequest {
             project: task.id.project_id().to_string(),
-            status: ProjectStatusFilter::ActiveOnly as i32,
+            status: ProjectStatusFilter::IncludingPaused as i32,
         })
         .await
         .map_err(crate::rpc_error)?;
