@@ -79,6 +79,12 @@ adb -s <serial> shell dumpsys deviceidle whitelist +com.mimux.android
 
 `adb shell dumpsys deviceidle whitelist` lists the exempt apps.
 
+Measured on the home phone:
+
+- After a reboot of the phone, `BootReceiver` started the relay with no app opened, and its page answered 18 s after boot completed.
+- On battery with the screen off for 23 h 41 min, while Doze reached light idle only, the relay's process and foreground service ran through, holding the Wi-Fi lock for all 24 h 22 min on battery, and the page answered afterwards.
+- The phone's own power monitor, separate from battery optimisation, can put apps to sleep; Mimux is exempt from it on the home phone.
+
 Checks:
 
 - [The relay tests](../../crates/mimux-android/tests/relay.rs) drive the listener over TCP on the loopback address, in front of [a fixture](../../crates/mimux-android/tests/support/relay_fixture.rs) whose networks, looks, and packets are stand-ins; `just test` runs them.
