@@ -27,7 +27,7 @@ async fn startup_skips_disabled_projects_and_observes_opt_in_and_paused_projects
     sqlx::query("UPDATE tasks_project_settings SET snapshot_enabled = 1 WHERE project_id = 'PAU'")
         .execute(&state.pool)
         .await?;
-    sqlx::query("UPDATE test_catalogue_project SET paused = 1 WHERE project_id = 'PAU'")
+    sqlx::query("UPDATE test_catalogue_project SET status = 'paused' WHERE project_id = 'PAU'")
         .execute(&state.pool)
         .await?;
     let (shutdown, receiver) = watch::channel(false);
@@ -204,7 +204,7 @@ async fn register_project(state: &AppState, id: &str) -> anyhow::Result<PathBuf>
         id,
         id,
         directory.to_str().context("project path is not Unicode")?,
-        false,
+        pwf_models::project::ProjectStatus::Active,
     )
     .await?;
     Ok(directory)

@@ -21,7 +21,10 @@ async fn referenced_projects_include_paused_and_skip_missing_ids() {
             .collect::<Vec<_>>(),
         ["AUX", "FOO"]
     );
-    assert!(projects[0].is_paused);
+    assert_eq!(
+        projects[0].status,
+        pwf_models::project::ProjectStatus::Paused
+    );
     assert_eq!(
         get_projects::execute(
             &std::collections::BTreeSet::new(),

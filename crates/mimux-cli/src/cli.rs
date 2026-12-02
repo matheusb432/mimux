@@ -194,7 +194,8 @@ pub enum ProjectCommand {
     Add(Box<crate::project::add::Arguments>),
     /// Change selected project settings from a JSON object.
     Edit(Box<crate::project::edit::Arguments>),
-    /// Delete a project and its profile memberships and saved tabs.
+    /// Delete a project, its profile memberships and saved tabs, and pwf's and gtl's settings for
+    /// it, keeping its task files.
     Delete {
         #[arg(value_parser = parse_project_id)]
         project_id: ProjectId,

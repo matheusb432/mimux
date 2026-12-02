@@ -125,7 +125,7 @@ async fn rename_replaces_title_and_locations_and_preserves_project_state() {
         "/project-notes/projects/renamed-app"
     );
     assert_eq!(renamed.created_at.as_ref(), "2026-07-26T00:00:00.000Z");
-    assert!(renamed.is_paused);
+    assert_eq!(renamed.status, pwf_models::project::ProjectStatus::Paused);
     pool.close().await;
 }
 

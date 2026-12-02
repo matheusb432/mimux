@@ -36,11 +36,6 @@ pub(super) async fn run(
         let project = change.project.ok_or_else(|| {
             anyhow::anyhow!("pwf-server returned a project state change without a project")
         })?;
-        Ok(output::render_mutation(
-            action,
-            project,
-            colors,
-            console.color(),
-        ))
+        output::render_mutation(action, project, colors, console.color())
     }
 }

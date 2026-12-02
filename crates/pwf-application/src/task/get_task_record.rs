@@ -1,4 +1,7 @@
-use pwf_models::{project::Project, task::TaskId};
+use pwf_models::{
+    project::{InactiveProject, Project},
+    task::TaskId,
+};
 use pwf_wire::{
     project::{GetProject, ProjectStatusFilter},
     task::{GroupedTaskRecord, TaskRecord},
@@ -7,13 +10,21 @@ use pwf_wire::{
 use super::group::{ReadTaskGroupingError, read_task_grouping_for_task};
 use crate::{
     ports::{project_store::ProjectStore, task_groups::TaskGroupStore, task_vault::TaskVault},
-    project::get_project::{self, GetProjectError},
+    project::{
+        get_active_project,
+        get_project::{self, GetProjectError},
+    },
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum GetTaskRecordError {
     #[error("Task not found: {id}")]
     TaskNotFound { id: TaskId },
+    #[error("{id}: {project}")]
+    ProjectNotActive {
+        id: TaskId,
+        project: InactiveProject,
+    },
     #[error(transparent)]
     ReadStore(anyhow::Error),
     #[error(transparent)]
@@ -52,20 +63,35 @@ pub(super) struct LoadedTaskRecord {
 }
 
 /// Reads the task from a project `eligible` admits: reads take every project, while writes take
-/// only active ones.
+/// only active ones and name a paused or unmanaged project's status.
 pub(super) async fn load(
     id: &TaskId,
     store: &impl TaskVault,
     project_store: &impl ProjectStore,
     eligible: ProjectStatusFilter,
 ) -> Result<LoadedTaskRecord, GetTaskRecordError> {
-    let query = GetProject::new(id.project_id(), eligible);
-    let project = match get_project::execute(query, project_store).await {
+    let found = match eligible {
+        ProjectStatusFilter::ActiveOnly => {
+            get_active_project::execute(id.project_id(), project_store).await
+        }
+        ProjectStatusFilter::IncludingPaused => {
+            get_project::execute(GetProject::new(id.project_id(), eligible), project_store).await
+        }
+    };
+    let project = match found {
         Ok(project) => project,
         Err(GetProjectError::ProjectNotFound { .. }) => {
             return Err(GetTaskRecordError::TaskNotFound { id: id.clone() });
         }
-        Err(error) => return Err(GetTaskRecordError::QueryProject(anyhow::Error::new(error))),
+        Err(GetProjectError::ProjectNotActive(project)) => {
+            return Err(GetTaskRecordError::ProjectNotActive {
+                id: id.clone(),
+                project,
+            });
+        }
+        Err(error @ GetProjectError::Unexpected { .. }) => {
+            return Err(GetTaskRecordError::QueryProject(anyhow::Error::new(error)));
+        }
     };
     let record = store
         .get_task_record(&project, id)

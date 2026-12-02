@@ -1,6 +1,5 @@
 use pwf_application::task::{
-    backlog_task::{self, BacklogTaskError},
-    get_task, get_task_inspection, get_task_record,
+    backlog_task, get_task, get_task_inspection, get_task_record,
     get_task_record::GetTaskRecordError,
     group::{ReadTaskGroupingError, TaskGroupTreeError},
 };
@@ -96,10 +95,10 @@ async fn a_paused_projects_tasks_read_but_refuse_writes() {
     let refused = backlog_task::execute(&record.id, &store, &projects)
         .await
         .unwrap_err();
-    assert!(matches!(
-        refused,
-        BacklogTaskError::Read(GetTaskRecordError::TaskNotFound { .. })
-    ));
+    assert_eq!(
+        refused.to_string(),
+        "BAR-0001: project BAR is paused, and pwf changes its tasks and notes only after `pwf project resume BAR` makes it active again"
+    );
 }
 
 #[tokio::test]

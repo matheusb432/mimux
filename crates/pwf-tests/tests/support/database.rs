@@ -30,7 +30,12 @@ pub(crate) async fn insert_project(
     let project_id = project_id
         .parse::<pwf_models::project::ProjectId>()
         .unwrap();
-    FakeProjectCatalogue::insert(pool, project_id.as_ref(), title, source_value, is_paused)
+    let status = if is_paused {
+        pwf_models::project::ProjectStatus::Paused
+    } else {
+        pwf_models::project::ProjectStatus::Active
+    };
+    FakeProjectCatalogue::insert(pool, project_id.as_ref(), title, source_value, status)
         .await
         .unwrap();
     sqlx::query(

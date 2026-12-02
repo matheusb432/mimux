@@ -211,6 +211,9 @@ async fn reject_destination_inside_other_project(
 fn get_project_error(error: GetProjectError) -> RenameProjectError {
     match error {
         GetProjectError::ProjectNotFound { id } => RenameProjectError::SourceProjectNotFound { id },
+        GetProjectError::ProjectNotActive(project) => RenameProjectError::SourceProjectNotFound {
+            id: project.id().clone(),
+        },
         GetProjectError::Unexpected { context, source } => {
             RenameProjectError::Unexpected { context, source }
         }

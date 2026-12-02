@@ -1,4 +1,4 @@
-//! The box's one project list, which mimux's core owns: each project's title, directory, pause,
+//! The box's one project list, which mimux's core owns: each project's title, directory, status,
 //! and creation time, and the active profile's projects. pwf keeps only its own settings for the
 //! projects it tracks and reads the rest here.
 
@@ -8,7 +8,7 @@ use std::{
     pin::Pin,
 };
 
-use pwf_models::project::{ProjectCreatedAt, ProjectId, ProjectName};
+use pwf_models::project::{ProjectCreatedAt, ProjectId, ProjectName, ProjectStatus};
 use pwf_wire::project::ProjectScopeDefault;
 use tokio::sync::watch;
 
@@ -48,20 +48,12 @@ impl CatalogueProjectDirectory {
     }
 }
 
-/// Whether the catalogue shows a project; the tasks module treats every project the catalogue
-/// does not show as paused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CatalogueProjectStatus {
-    Active,
-    Paused,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogueProject {
     pub id: ProjectId,
     pub title: ProjectName,
     pub directory: CatalogueProjectDirectory,
-    pub status: CatalogueProjectStatus,
+    pub status: ProjectStatus,
     pub created_at: ProjectCreatedAt,
 }
 
@@ -128,6 +120,14 @@ pub trait ProjectCatalogue: Send + Sync + 'static {
         &'a self,
         id: &'a ProjectId,
     ) -> CatalogueFuture<'a, Result<CatalogueProject, ProjectCatalogueError>>;
+
+    /// Removes a project from the catalogue together with the tasks and git modules' settings for
+    /// it in one write, and leaves files on disk as they are. Fails with `ProjectNotFound` when
+    /// neither the catalogue nor either module's settings hold the project.
+    fn project_remove<'a>(
+        &'a self,
+        id: &'a ProjectId,
+    ) -> CatalogueFuture<'a, Result<(), ProjectCatalogueError>>;
 
     fn project_title_set<'a>(
         &'a self,

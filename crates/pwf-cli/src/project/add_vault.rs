@@ -56,12 +56,12 @@ pub(super) async fn run(
             anyhow::anyhow!("pwf-server returned an invalid project ID: {error}")
         })?;
         let project = super::get_project_including_paused(client, &id.into()).await?;
-        Ok(output::render_mutation(
+        output::render_mutation(
             output::ProjectMutationAction::Added,
             project,
             colors,
             console.color(),
-        ))
+        )
     }
 }
 

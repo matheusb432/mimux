@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use pwf_client::{PwfClient, pb};
+use pwf_client::{PwfClient, pb, project::ProjectStatus};
 use pwf_models::project::ProjectId;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -25,7 +25,7 @@ pub(crate) async fn execute(
             })
             .await?
             .projects;
-        return Ok(render_projects(&projects));
+        return render_projects(&projects);
     };
     let project = select(client, id).await?;
     let notes = client
@@ -42,7 +42,7 @@ pub(crate) async fn execute(
             project_id: project.id.clone(),
         })
         .await?;
-    let mut output = render_project(&project, &notes.notes);
+    let mut output = render_project(&project, &notes.notes)?;
     render_groups(&groups.groups, &mut output);
     Ok(output)
 }
@@ -110,27 +110,43 @@ async fn select(client: &PwfClient, project: String) -> Result<pb::GetProjectRes
         .await?)
 }
 
-fn render_projects(projects: &[pb::Project]) -> String {
+/// `[paused] ` or `[unmanaged] ` for a project that is not active, else nothing.
+fn status_marker(status: i32) -> Result<&'static str, ToolError> {
+    match pwf_client::project::decode_project_status(status) {
+        Ok(ProjectStatus::Active) => Ok(""),
+        Ok(ProjectStatus::Paused) => Ok("[paused] "),
+        Ok(ProjectStatus::Unmanaged) => Ok("[unmanaged] "),
+        Err(_) => Err(ToolError::UnexpectedResponse("invalid project status")),
+    }
+}
+
+fn render_projects(projects: &[pb::Project]) -> Result<String, ToolError> {
     let mut output = String::new();
     for project in projects {
-        let _ = write!(output, "{} ", project.id);
-        if project.is_paused {
-            output.push_str("[paused] ");
-        }
-        let _ = writeln!(output, "{}", project.title);
+        let _ = writeln!(
+            output,
+            "{} {}{}",
+            project.id,
+            status_marker(project.status)?,
+            project.title
+        );
     }
     if output.is_empty() {
         output.push_str("no projects\n");
     }
-    output
+    Ok(output)
 }
 
-fn render_project(project: &pb::GetProjectResponse, notes: &[pb::ListedNote]) -> String {
-    let mut output = format!("{} ", project.id);
-    if project.is_paused {
-        output.push_str("[paused] ");
-    }
-    let _ = writeln!(output, "{}", project.title);
+fn render_project(
+    project: &pb::GetProjectResponse,
+    notes: &[pb::ListedNote],
+) -> Result<String, ToolError> {
+    let mut output = format!(
+        "{} {}{}\n",
+        project.id,
+        status_marker(project.status)?,
+        project.title
+    );
     if let Some(source) = project
         .source_value
         .as_deref()
@@ -158,7 +174,7 @@ fn render_project(project: &pb::GetProjectResponse, notes: &[pb::ListedNote]) ->
         }
         output.push('\n');
     }
-    output
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -166,16 +182,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders_one_line_per_project_with_paused_markers() {
-        let project = |id: &str, title: &str, is_paused| pb::Project {
+    fn renders_one_line_per_project_with_paused_and_unmanaged_markers() {
+        let project = |id: &str, title: &str, status: pb::ProjectStatus| pb::Project {
             id: id.to_string(),
             title: title.to_string(),
-            is_paused,
+            status: status as i32,
             ..Default::default()
         };
         assert_eq!(
-            render_projects(&[project("ALP", "Alpha", false), project("BET", "Beta", true)]),
-            "ALP Alpha\nBET [paused] Beta\n"
+            render_projects(&[
+                project("ALP", "Alpha", pb::ProjectStatus::Active),
+                project("BET", "Beta", pb::ProjectStatus::Paused),
+                project("GAM", "Gamma", pb::ProjectStatus::Unmanaged),
+            ])
+            .unwrap(),
+            "ALP Alpha\nBET [paused] Beta\nGAM [unmanaged] Gamma\n"
         );
     }
 
@@ -187,6 +208,7 @@ mod tests {
             source_kind: Some("directory".to_string()),
             source_value: Some("/src/alpha".to_string()),
             tasks_path: "/tasks/alpha".to_string(),
+            status: pb::ProjectStatus::Active as i32,
             landing: Some(pwf_client::project::project_landing_message(
                 pwf_client::project::ProjectLanding::Command("just land".parse().unwrap()),
             )),
@@ -198,7 +220,7 @@ mod tests {
             is_verified: true,
         };
         assert_eq!(
-            render_project(&project, &[note]),
+            render_project(&project, &[note]).unwrap(),
             "ALP Alpha\nsource: /src/alpha\ntasks: /tasks/alpha\nlanding: command `just land`\n\
              note ALP-NOTE-0001 [verified] Caching: /tasks/alpha/ALP-NOTE-0001.md\n"
         );

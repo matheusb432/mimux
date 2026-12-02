@@ -19,6 +19,7 @@ pub mod get;
 pub mod list;
 mod output;
 pub mod pause;
+pub mod remove;
 pub mod rename;
 pub(crate) mod resolve;
 pub mod resume;
@@ -46,6 +47,10 @@ pub enum Command {
     Edit(edit::Arguments),
     /// Pauses one registered project.
     Pause(pause::Arguments),
+    /// Removes one registered project from mimux's project list and drops pwf's and gtl's
+    /// settings for it, keeping its task files, notes, and checkout on disk.
+    #[command(visible_alias = "rm")]
+    Remove(remove::Arguments),
     /// Renames one registered project and its task files.
     Rename(rename::Arguments),
     /// Resumes one registered project.
@@ -69,6 +74,7 @@ pub async fn run(
         Command::Add(arguments) => add::run(arguments, console, colors, client).await?,
         Command::Edit(arguments) => edit::run(arguments, console, colors, client).await?,
         Command::Pause(arguments) => pause::run(arguments, console, colors, client).await?,
+        Command::Remove(arguments) => remove::run(arguments, console, colors, client).await?,
         Command::Rename(arguments) => rename::run(arguments, console, colors, client).await?,
         Command::Resume(arguments) => resume::run(arguments, console, colors, client).await?,
     };

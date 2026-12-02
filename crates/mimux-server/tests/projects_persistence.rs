@@ -459,6 +459,7 @@ async fn pause_retains_membership_without_order_resume_appends_and_delete_compac
             project_id: project_id("TRI"),
         },
         &database.db,
+        &NoModuleRows,
     )
     .await
     .unwrap();
@@ -467,6 +468,7 @@ async fn pause_retains_membership_without_order_resume_appends_and_delete_compac
             project_id: project_id("TRI"),
         },
         &database.db,
+        &NoModuleRows,
     )
     .await
     .unwrap_err();
@@ -709,4 +711,19 @@ async fn a_profile_update_refuses_an_unmanaged_project_as_it_does_a_paused_one()
             ("TWO".to_owned(), Some(1)),
         ]
     );
+}
+
+/// Modules that keep no rows for any project, so a deletion touches core's rows alone.
+struct NoModuleRows;
+
+impl mimux_application::ports::ProjectModuleRows<mimux_infra::app_db::SqliteAppDbTransaction>
+    for NoModuleRows
+{
+    fn delete(
+        &self,
+        _id: &mimux_models::ProjectId,
+        _tx: &mut mimux_infra::app_db::SqliteAppDbTransaction,
+    ) -> impl Future<Output = anyhow::Result<bool>> {
+        std::future::ready(Ok(false))
+    }
 }

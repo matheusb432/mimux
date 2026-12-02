@@ -1,6 +1,6 @@
 //! The tasks module's project catalogue over core's projects and profiles: pwf lists, registers,
-//! pauses, resumes, renames, and moves core's projects, so mimux's own views and every other
-//! module follow, and reads its default scope from the box's active profile.
+//! pauses, resumes, renames, moves, and removes core's projects, so mimux's own views and every
+//! other module follow, and reads its default scope from the box's active profile.
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
@@ -9,6 +9,7 @@ use mimux_application::{
     profiles::get_active_profile::{self, GetActiveProfileError},
     projects::{
         create_project::{self, CreateProjectError},
+        delete_project::{self, DeleteProjectError},
         get_project::{self, GetProjectError},
         list_projects, pause_project,
         project_selection::{ProjectSelection, ProjectStateOutcome},
@@ -17,19 +18,22 @@ use mimux_application::{
     },
 };
 use mimux_models::{
-    NewProject, Project, ProjectChanges, ProjectMuxSessionName, ProjectPath, ProjectUpdateWarnings,
-    SetField,
+    NewProject, Project, ProjectChanges, ProjectMuxSessionName, ProjectPath, ProjectStatus,
+    ProjectUpdateWarnings, SetField,
 };
 use pwf_application::ports::project_catalogue::{
     CatalogueConflict, CatalogueFuture, CatalogueProject, CatalogueProjectDirectory,
-    CatalogueProjectRegistration, CatalogueProjectStatus, ProjectCatalogue, ProjectCatalogueError,
+    CatalogueProjectRegistration, ProjectCatalogue, ProjectCatalogueError,
 };
 use pwf_models::project::{ProjectCreatedAt, ProjectId, ProjectName};
 use pwf_wire::project::ProjectScopeDefault;
 use tokio::sync::{broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::state::{AppState, CommittedChange};
+use crate::{
+    project_module_rows::HostedModuleProjectRows,
+    state::{AppState, CommittedChange},
+};
 
 /// How many `<id>-<n>` session names registration tries after the lowercased ID.
 const SESSION_NAME_SUFFIX_MAX: u32 = 99;
@@ -330,6 +334,25 @@ impl CoreProjectCatalogue {
         self.get_present(id).await
     }
 
+    async fn remove(&self, id: &ProjectId) -> Result<(), ProjectCatalogueError> {
+        delete_project::execute(
+            delete_project::DeleteProject {
+                project_id: core_project_id(id)?,
+            },
+            &self.state.db,
+            &HostedModuleProjectRows,
+        )
+        .await
+        .map_err(|error| match error {
+            DeleteProjectError::NotFound { .. } => {
+                ProjectCatalogueError::ProjectNotFound { id: id.clone() }
+            }
+            DeleteProjectError::Unexpected(error) => unexpected(error),
+        })?;
+        self.publish();
+        Ok(())
+    }
+
     async fn scope_default(&self) -> Result<Option<ProjectScopeDefault>, ProjectCatalogueError> {
         let mut connection = self
             .state
@@ -407,7 +430,7 @@ fn core_project_name(
 /// A row of `tasks_legacy_projects`: ID, title, source directory, task directory, and pause time.
 type LegacyTasksProject = (String, String, Option<String>, String, Option<String>);
 
-/// Core's project as the tasks module reads it; every project core does not show is paused.
+/// Core's project as the tasks module reads it.
 fn catalogue_project(
     project: &Project,
     created_at: &BTreeMap<String, String>,
@@ -419,14 +442,18 @@ fn catalogue_project(
     Ok(CatalogueProject {
         title: ProjectName::try_new(project.display_name().as_ref())?,
         directory: CatalogueProjectDirectory::try_new(PathBuf::from(project.path().as_path()))?,
-        status: if project.is_active() {
-            CatalogueProjectStatus::Active
-        } else {
-            CatalogueProjectStatus::Paused
-        },
+        status: tasks_project_status(project.status()),
         created_at: ProjectCreatedAt::try_new(created_at.clone())?,
         id,
     })
+}
+
+const fn tasks_project_status(status: ProjectStatus) -> pwf_models::project::ProjectStatus {
+    match status {
+        ProjectStatus::Active => pwf_models::project::ProjectStatus::Active,
+        ProjectStatus::Paused { .. } => pwf_models::project::ProjectStatus::Paused,
+        ProjectStatus::Unmanaged { .. } => pwf_models::project::ProjectStatus::Unmanaged,
+    }
 }
 
 fn registration_conflict(
@@ -505,6 +532,13 @@ impl ProjectCatalogue for CoreProjectCatalogue {
         id: &'a ProjectId,
     ) -> CatalogueFuture<'a, Result<CatalogueProject, ProjectCatalogueError>> {
         Box::pin(self.resume(id))
+    }
+
+    fn project_remove<'a>(
+        &'a self,
+        id: &'a ProjectId,
+    ) -> CatalogueFuture<'a, Result<(), ProjectCatalogueError>> {
+        Box::pin(self.remove(id))
     }
 
     fn project_title_set<'a>(

@@ -84,8 +84,8 @@ fn project_registry_lifecycle_is_observable_across_processes() {
         true
     );
     assert_eq!(
-        success_json(fixture.run(&["project", "get", "bar"]).unwrap()).unwrap()["is_paused"],
-        false
+        success_json(fixture.run(&["project", "get", "bar"]).unwrap()).unwrap()["status"],
+        "active"
     );
 }
 

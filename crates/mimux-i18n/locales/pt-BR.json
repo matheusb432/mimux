@@ -270,7 +270,7 @@
     "delete": "Excluir projeto",
     "delete_hint": "Remova permanentemente esta entrada do catálogo e todas as associações com perfis.",
     "delete_title": "Excluir \"{{ project_id }}\"?",
-    "delete_description": "Isto remove permanentemente o projeto e suas associações com perfis. As sessões tmux ou herdr-core existentes não são removidas.",
+    "delete_description": "Isto remove permanentemente o projeto, suas associações com perfis e as configurações do pwf e do gtl para ele; seus arquivos de tarefas permanecem. As sessões tmux ou herdr-core existentes não são removidas.",
     "deleted": "Projeto \"{{ project_id }}\" excluído"
   },
   "project_update_warnings": {

@@ -32,5 +32,5 @@ async fn status_filter_controls_paused_project_visibility() {
         active,
         Err(GetProjectError::ProjectNotFound { .. })
     ));
-    assert!(all.is_paused);
+    assert_eq!(all.status, pwf_models::project::ProjectStatus::Paused);
 }

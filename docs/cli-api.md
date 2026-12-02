@@ -34,7 +34,7 @@ All resource API commands support the global `--port` option.
 | -- | -- | -- |
 | `CreateProject` | `project add JSON` | Creates a project and optionally appends it to a profile atomically. |
 | `UpdateProject` | `project edit ID JSON` | Patches selected settings, including quick-read mode, extensions, uploads, push policy, and layout selection. |
-| `DeleteProject` | `project delete ID` | Deletes the project, memberships, and saved tabs. |
+| `DeleteProject` | `project delete ID` | Deletes the project, memberships, saved tabs, and the tasks and git modules' settings for it, keeping its files on disk; an ID only a module still holds counts as found. |
 | `PauseProject` | `project pause ID` or `--kind personal\|work` | Pauses the project, or every managed project of that affiliation, and removes them from visible workspaces while retaining membership. |
 | `ResumeProject` | `project resume ID` or `--kind personal\|work` | Restores the retained memberships to visible workspaces; a resume by kind holds projects paused by ID. |
 | `UnmanageProject` | `project unmanage ID` | Takes the project out of management, hiding it wherever a paused project is hidden. |

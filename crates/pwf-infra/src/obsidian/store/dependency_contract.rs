@@ -33,7 +33,11 @@ impl Fixture {
                 id,
                 &id.to_lowercase(),
                 &path.to_string_lossy(),
-                id == "AUX",
+                if id == "AUX" {
+                    pwf_models::project::ProjectStatus::Paused
+                } else {
+                    pwf_models::project::ProjectStatus::Active
+                },
             )
             .await
             .unwrap();

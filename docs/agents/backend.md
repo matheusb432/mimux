@@ -135,6 +135,8 @@ Mutation preconditions use the supplied write transaction so they see earlier wr
 All runtime project changes, including foreign-key effects from layout deletion, go through the shared stores.
 Projects hold the catalogue fields boxes and agents read beside their terminal and file settings: a git remote, a personal or work affiliation, groups in `project_group`, whether full exports include them, how a pause selected them (`paused_by`), and when they left management (`unmanaged_at`).
 [ProjectStatus](../../crates/mimux-models/src/project.rs) combines pause and management, reads that show projects exclude both, and [one visibility owner](../../crates/mimux-application/src/projects/project_visibility.rs) hides and restores profile positions and saved tabs for pausing, resuming, and management changes alike.
+[Deleting a project](../../crates/mimux-application/src/projects/delete_project.rs) drops, in the same write, the rows the hosted modules keep for it, through [ProjectModuleRows](../../crates/mimux-application/src/ports/project_module_rows.rs), which [the server implements](../../crates/mimux-server/src/project_module_rows.rs) with the tasks and git modules' own deletions; an ID only a module still holds counts as found, so its rows can go too.
+Files on disk stay: a deleted project's checkout, task files, and notes remain where they were.
 Direct database edits and multiple server processes are outside the cache contract.
 
 [The cache reference](../project-catalog-cache.md) describes invalidation, generation checks, cancellation-safe commit completion, coalesced refetches, and bounded cache loads.

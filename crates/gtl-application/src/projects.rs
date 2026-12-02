@@ -7,6 +7,7 @@ pub mod build_recipes;
 pub mod catalogue;
 pub mod comparison;
 pub mod converge_peer_remotes;
+pub mod delete_project_settings;
 pub mod discover_project_repositories;
 pub mod fast_forward_from_peer;
 pub mod get_project_comparison_branch;

@@ -47,6 +47,11 @@ pub async fn execute(
                     GetProjectError::ProjectNotFound { id } => {
                         GetTaskBodySectionsError::ProjectNotFound { id }
                     }
+                    GetProjectError::ProjectNotActive(project) => {
+                        GetTaskBodySectionsError::ProjectNotFound {
+                            id: project.id().clone(),
+                        }
+                    }
                     GetProjectError::Unexpected { context, source } => {
                         GetTaskBodySectionsError::QueryProject { context, source }
                     }

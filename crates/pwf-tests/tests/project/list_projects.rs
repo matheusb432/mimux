@@ -24,6 +24,10 @@ async fn active_list_filters_paused_projects_and_sorts_by_title() {
             .collect::<Vec<_>>(),
         ["alpha", "zeta"]
     );
-    assert!(projects.iter().all(|project| !project.is_paused));
+    assert!(
+        projects
+            .iter()
+            .all(|project| project.status == pwf_models::project::ProjectStatus::Active)
+    );
     pool.close().await;
 }

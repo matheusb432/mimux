@@ -3,7 +3,10 @@ use mimux_models::ProjectId;
 use thiserror::Error;
 
 use crate::{
-    ports::app_db::{AppDb, AppDbTransaction},
+    ports::{
+        ProjectModuleRows,
+        app_db::{AppDb, AppDbTransaction},
+    },
     profiles::profile_project_store::ProfileProjectStore,
     projects::project_store::ProjectWriteStore,
 };
@@ -21,15 +24,26 @@ pub enum DeleteProjectError {
     Unexpected(#[from] anyhow::Error),
 }
 
-/// Deletes a project and its memberships without mutating multiplexer state.
+/// Deletes a project, its memberships, and the module rows `module_rows` drops for it in one write,
+/// without mutating multiplexer state. A project only a module still holds counts as found, so
+/// its rows can go too.
 #[cqrsy::command]
-pub async fn execute(command: DeleteProject, db: &impl AppDb) -> Result<(), DeleteProjectError> {
+pub async fn execute<Db: AppDb>(
+    command: DeleteProject,
+    db: &Db,
+    module_rows: &impl ProjectModuleRows<Db::Transaction>,
+) -> Result<(), DeleteProjectError> {
     let mut tx = db.begin_write().await.context("starting project delete")?;
     let memberships = db
         .profiles()
         .project_memberships(&command.project_id, &mut tx)
         .await?;
-    if !db.projects().delete(&command.project_id, &mut tx).await? {
+    let core_held = db.projects().delete(&command.project_id, &mut tx).await?;
+    let module_held = module_rows
+        .delete(&command.project_id, &mut tx)
+        .await
+        .context("deleting the modules' project rows")?;
+    if !core_held && !module_held {
         return Err(DeleteProjectError::NotFound {
             project_id: command.project_id,
         });

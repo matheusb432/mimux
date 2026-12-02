@@ -270,7 +270,7 @@
     "delete": "Delete project",
     "delete_hint": "Permanently remove this catalog entry and all profile memberships.",
     "delete_title": "Delete \"{{ project_id }}\"?",
-    "delete_description": "This permanently removes the project and its profile memberships. Existing tmux or herdr-core sessions are not cleaned up.",
+    "delete_description": "This permanently removes the project, its profile memberships, and pwf's and gtl's settings for it; its task files stay. Existing tmux or herdr-core sessions are not cleaned up.",
     "deleted": "Deleted project \"{{ project_id }}\""
   },
   "project_update_warnings": {

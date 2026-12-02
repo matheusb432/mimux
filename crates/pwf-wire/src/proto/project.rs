@@ -2,7 +2,7 @@
 
 use pwf_models::project::{
     Project, ProjectId, ProjectLanding, ProjectLandingCommand, ProjectLandingCommandError,
-    ProjectName, ProjectSource, ProjectSourceKind, ProjectSourceValue, ProjectTasks,
+    ProjectName, ProjectSource, ProjectSourceKind, ProjectSourceValue, ProjectStatus, ProjectTasks,
     ProjectTasksKind, ProjectTasksPath,
 };
 use tonic::Status;
@@ -57,6 +57,24 @@ pub fn decode_project_landing(
         .and_then(ProjectLanding::try_from)
 }
 
+/// Reports a project response whose status the server left unspecified or this client does not
+/// know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("project status {value} is not one this client knows")]
+pub struct DecodeProjectStatusError {
+    pub value: i32,
+}
+
+/// Decodes a project response's status, which every server response carries.
+pub fn decode_project_status(value: i32) -> Result<ProjectStatus, DecodeProjectStatusError> {
+    match pb::ProjectStatus::try_from(value).ok() {
+        Some(pb::ProjectStatus::Active) => Ok(ProjectStatus::Active),
+        Some(pb::ProjectStatus::Paused) => Ok(ProjectStatus::Paused),
+        Some(pb::ProjectStatus::Unmanaged) => Ok(ProjectStatus::Unmanaged),
+        Some(pb::ProjectStatus::Unspecified) | None => Err(DecodeProjectStatusError { value }),
+    }
+}
+
 pub fn add_project_request(
     request: pb::AddProjectRequest,
 ) -> Result<project::ProjectFields, Status> {
@@ -88,6 +106,16 @@ pub fn add_vault_project_response(id: ProjectId) -> pb::AddVaultProjectResponse 
     pb::AddVaultProjectResponse {
         id: id.into_inner(),
     }
+}
+
+pub fn delete_project_request(request: pb::DeleteProjectRequest) -> Result<ProjectId, Status> {
+    let pb::DeleteProjectRequest { id } = request;
+    parse("id", &id)
+}
+
+#[must_use]
+pub fn delete_project_response() -> pb::DeleteProjectResponse {
+    pb::DeleteProjectResponse {}
 }
 
 pub fn get_project_request(
@@ -178,7 +206,7 @@ pub fn add_project_response(project: Project) -> pb::AddProjectResponse {
         source,
         tasks,
         created_at,
-        is_paused,
+        status,
         obsidian_vault,
         snapshot_enabled,
         landing,
@@ -191,7 +219,7 @@ pub fn add_project_response(project: Project) -> pb::AddProjectResponse {
         tasks_kind: tasks.kind().to_string(),
         tasks_path: tasks.path().to_string(),
         created_at: created_at.into_inner(),
-        is_paused,
+        status: project_status_message(status) as i32,
         obsidian_vault: obsidian_vault.map(pwf_models::project::ObsidianVault::into_inner),
         snapshot_enabled,
         landing: Some(landing.into()),
@@ -206,7 +234,7 @@ pub fn get_project_response(project: Project) -> pb::GetProjectResponse {
         source,
         tasks,
         created_at,
-        is_paused,
+        status,
         obsidian_vault,
         snapshot_enabled,
         landing,
@@ -219,7 +247,7 @@ pub fn get_project_response(project: Project) -> pb::GetProjectResponse {
         tasks_kind: tasks.kind().to_string(),
         tasks_path: tasks.path().to_string(),
         created_at: created_at.into_inner(),
-        is_paused,
+        status: project_status_message(status) as i32,
         obsidian_vault: obsidian_vault.map(pwf_models::project::ObsidianVault::into_inner),
         snapshot_enabled,
         landing: Some(landing.into()),
@@ -261,7 +289,7 @@ pub fn rename_project_response(project: Project) -> pb::RenameProjectResponse {
         source,
         tasks,
         created_at,
-        is_paused,
+        status,
         obsidian_vault,
         snapshot_enabled,
         landing,
@@ -274,7 +302,7 @@ pub fn rename_project_response(project: Project) -> pb::RenameProjectResponse {
         tasks_kind: tasks.kind().to_string(),
         tasks_path: tasks.path().to_string(),
         created_at: created_at.into_inner(),
-        is_paused,
+        status: project_status_message(status) as i32,
         obsidian_vault: obsidian_vault.map(pwf_models::project::ObsidianVault::into_inner),
         snapshot_enabled,
         landing: Some(landing.into()),
@@ -355,7 +383,7 @@ fn project_message(project: Project) -> pb::Project {
         source,
         tasks,
         created_at,
-        is_paused,
+        status,
         obsidian_vault,
         snapshot_enabled,
         landing,
@@ -368,10 +396,18 @@ fn project_message(project: Project) -> pb::Project {
         tasks_kind: tasks.kind().to_string(),
         tasks_path: tasks.path().to_string(),
         created_at: created_at.into_inner(),
-        is_paused,
+        status: project_status_message(status) as i32,
         obsidian_vault: obsidian_vault.map(pwf_models::project::ObsidianVault::into_inner),
         snapshot_enabled,
         landing: Some(landing.into()),
+    }
+}
+
+const fn project_status_message(status: ProjectStatus) -> pb::ProjectStatus {
+    match status {
+        ProjectStatus::Active => pb::ProjectStatus::Active,
+        ProjectStatus::Paused => pb::ProjectStatus::Paused,
+        ProjectStatus::Unmanaged => pb::ProjectStatus::Unmanaged,
     }
 }
 

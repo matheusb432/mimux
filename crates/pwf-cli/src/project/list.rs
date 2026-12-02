@@ -34,15 +34,15 @@ pub(super) async fn run(
             .projects
             .iter()
             .map(|project| {
-                output::render_project_summary(
+                Ok(output::render_project_summary(
                     &project.id,
                     &project.title,
-                    project.is_paused,
+                    output::project_status(project.status)?,
                     colors,
                     console.color(),
-                )
+                ))
             })
-            .collect::<Vec<_>>()
+            .collect::<anyhow::Result<Vec<_>>>()?
             .join("\n"))
     }
 }

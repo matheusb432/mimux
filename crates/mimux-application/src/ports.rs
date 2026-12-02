@@ -16,6 +16,7 @@ pub mod local_networks;
 pub mod phone_card_publisher;
 pub mod power_events;
 pub mod project_file_visibility;
+pub mod project_module_rows;
 pub mod push_gateway;
 pub mod remote_host_client;
 pub mod resource_reader;
@@ -53,6 +54,7 @@ pub use phone_card_publisher::{
 };
 pub use power_events::{PowerEvent, PowerEventSource, PowerEvents, PowerEventsError};
 pub use project_file_visibility::ProjectFileVisibility;
+pub use project_module_rows::ProjectModuleRows;
 pub use push_gateway::{PushGateway, PushGatewayError};
 pub use remote_host_client::{
     RemoteHostClient, RemoteHostCommandError, RemoteHostUnreachable, RemoteProjectUploadError,

@@ -70,10 +70,12 @@ pub async fn execute(
     )
     .await
     .map_err(|error| match error {
-        GetProjectError::ProjectNotFound { .. } => GetTaskDagError::UnknownProjectId {
-            task_id: query.id.clone(),
-            project_id: query.id.project_id().clone(),
-        },
+        GetProjectError::ProjectNotFound { .. } | GetProjectError::ProjectNotActive(_) => {
+            GetTaskDagError::UnknownProjectId {
+                task_id: query.id.clone(),
+                project_id: query.id.project_id().clone(),
+            }
+        }
         error @ GetProjectError::Unexpected { .. } => {
             GetTaskDagError::QueryProject(anyhow::Error::new(error))
         }

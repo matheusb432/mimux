@@ -1,7 +1,7 @@
 use pwf_models::project::{Project, ProjectName, ProjectSource, ProjectTasks};
 pub use pwf_models::project::{
     ProjectId, ProjectIdSet, ProjectIdSetError, ProjectLanding, ProjectLandingCommand,
-    ProjectSelector, ProjectSelectorError,
+    ProjectSelector, ProjectSelectorError, ProjectStatus,
 };
 
 /// Requests one managed project by its ID or title.
@@ -52,12 +52,12 @@ pub struct UpdateProject {
     pub landing: crate::set_field::SetField<pwf_models::project::ProjectLanding>,
 }
 
-/// Selects whether paused projects are eligible for a request.
+/// Selects whether projects that are not active are eligible for a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectStatusFilter {
     /// Includes only active projects.
     ActiveOnly,
-    /// Includes active and paused projects.
+    /// Includes every project, paused and unmanaged ones too.
     IncludingPaused,
 }
 

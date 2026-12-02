@@ -171,6 +171,12 @@ impl SqliteAppDbTransaction {
     pub(crate) fn connection(&mut self) -> &mut SqliteConnection {
         &mut self.transaction
     }
+
+    /// The transaction's connection, through which a module the server hosts writes its own
+    /// tables in the same commit as core's.
+    pub fn module_connection(&mut self) -> &mut SqliteConnection {
+        &mut self.transaction
+    }
 }
 
 impl AppDbTransaction for SqliteAppDbTransaction {

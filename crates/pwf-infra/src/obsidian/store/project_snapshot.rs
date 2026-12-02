@@ -126,7 +126,7 @@ mod tests {
             ),
             obsidian_vault: None,
             created_at: "2026-09-10T00:00:00Z".parse().unwrap(),
-            is_paused: false,
+            status: pwf_models::project::ProjectStatus::Active,
             snapshot_enabled: true,
             landing: pwf_models::project::ProjectLanding::Off,
         }

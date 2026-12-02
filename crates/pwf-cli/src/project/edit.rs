@@ -95,12 +95,12 @@ pub(super) async fn run(
     if arguments.json {
         output::render_response(project)
     } else {
-        Ok(output::render_mutation(
+        output::render_mutation(
             output::ProjectMutationAction::Edited,
             project,
             colors,
             console.color(),
-        ))
+        )
     }
 }
 

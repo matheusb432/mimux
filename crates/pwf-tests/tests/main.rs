@@ -17,6 +17,7 @@ mod project {
     mod get_project;
     mod get_projects;
     mod list_projects;
+    mod remove_project;
     mod rename_project;
     mod resume_project;
     mod select_project;

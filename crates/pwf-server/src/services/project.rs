@@ -6,6 +6,7 @@ use pwf_application::project::{
     get_project_scope_default,
     list_projects::{self, ListProjectsError},
     pause_project::{self, PauseProjectError},
+    remove_project::{self, RemoveProjectError},
     rename_project::{self, RenameProjectError},
     resume_project::{self, ResumeProjectError},
     select_project::{self, SelectProjectError},
@@ -73,6 +74,19 @@ impl ProjectService for ProjectGrpcService {
             .map(proto::project::add_project_response)
             .map(Response::new)
             .map_err(add_project_status)
+    }
+
+    async fn delete_project(
+        &self,
+        request: Request<pb::DeleteProjectRequest>,
+    ) -> Result<Response<pb::DeleteProjectResponse>, Status> {
+        let project_id = proto::project::delete_project_request(request.into_inner())?;
+        remove_project::execute(project_id, &self.state.projects)
+            .await
+            .inspect(|()| self.state.task_directories_changed.notify_one())
+            .map(|()| proto::project::delete_project_response())
+            .map(Response::new)
+            .map_err(|error| remove_project_status(&error))
     }
 
     async fn get_default_scope(
@@ -195,6 +209,7 @@ fn select_project_status(error: &SelectProjectError) -> Status {
 pub(super) fn get_project_status(error: &GetProjectError) -> Status {
     match error {
         GetProjectError::ProjectNotFound { .. } => Status::not_found(error.to_string()),
+        GetProjectError::ProjectNotActive(_) => Status::failed_precondition(error.to_string()),
         GetProjectError::Unexpected { .. } => Status::internal(error.to_string()),
     }
 }
@@ -207,6 +222,13 @@ fn pause_project_status(error: &PauseProjectError) -> Status {
     match error {
         PauseProjectError::ProjectNotFound { .. } => Status::not_found(error.to_string()),
         PauseProjectError::Unexpected { .. } => Status::internal(error.to_string()),
+    }
+}
+
+fn remove_project_status(error: &RemoveProjectError) -> Status {
+    match error {
+        RemoveProjectError::ProjectNotFound { .. } => Status::not_found(error.to_string()),
+        RemoveProjectError::Unexpected { .. } => Status::internal(error.to_string()),
     }
 }
 

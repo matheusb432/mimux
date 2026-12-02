@@ -125,7 +125,10 @@ pub fn assert_project(
             .is_some_and(|created_at| created_at.ends_with('Z')),
         "created_at should be a UTC timestamp: {project}"
     );
-    assert_eq!(project["is_paused"], is_paused);
+    assert_eq!(
+        project["status"],
+        if is_paused { "paused" } else { "active" }
+    );
     assert_eq!(
         project.get("obsidian_vault"),
         Some(&serde_json::Value::Null)

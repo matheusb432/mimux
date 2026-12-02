@@ -37,11 +37,11 @@ async fn runtime_alias_of_other_paused_project_is_rejected() {
             resolved_path.display()
         )
     );
-    let paused: bool =
-        sqlx::query_scalar("SELECT paused FROM test_catalogue_project WHERE project_id = 'FOO'")
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM test_catalogue_project WHERE project_id = 'FOO'")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(paused);
+    assert_eq!(status, "paused");
     pool.close().await;
 }

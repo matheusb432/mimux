@@ -1,7 +1,10 @@
 use anyhow::Context as _;
-use pwf_client::pb::{
-    AddProjectResponse, GetProjectResponse, PauseProjectResponse, Project, RenameProjectResponse,
-    ResumeProjectResponse,
+use pwf_client::{
+    pb::{
+        AddProjectResponse, GetProjectResponse, PauseProjectResponse, Project,
+        RenameProjectResponse, ResumeProjectResponse,
+    },
+    project::{ProjectStatus, decode_project_status},
 };
 use serde::Serialize;
 
@@ -18,10 +21,10 @@ pub(super) enum ProjectMutationAction {
 
 pub(super) fn render_mutation(
     action: ProjectMutationAction,
-    project: impl Into<ProjectOutput>,
+    project: impl TryInto<ProjectOutput, Error = anyhow::Error>,
     colors: pwf_models::settings::ProjectStatusColors,
     color_on: bool,
-) -> String {
+) -> anyhow::Result<String> {
     let label = match action {
         ProjectMutationAction::Added => "Added",
         ProjectMutationAction::Edited => "Edited",
@@ -31,30 +34,42 @@ pub(super) fn render_mutation(
         ProjectMutationAction::AlreadyPaused => "Already paused",
         ProjectMutationAction::AlreadyActive => "Already active",
     };
-    let project = project.into();
+    let project = project.try_into()?;
     let summary = render_project_summary(
         &project.id,
         &project.title,
-        project.is_paused,
+        project.status.into(),
         colors,
         color_on,
     );
-    format!("{label} project: {summary}")
+    Ok(format!("{label} project: {summary}"))
 }
 
+/// `ID :: title`, followed by `(paused)` or `(unmanaged)` for a project that is not active.
 pub(super) fn render_project_summary(
     id: &str,
     title: &str,
-    is_paused: bool,
+    status: ProjectStatus,
     colors: pwf_models::settings::ProjectStatusColors,
     color_on: bool,
 ) -> String {
-    let color = if is_paused {
-        colors.paused()
-    } else {
+    let color = if status.is_active() {
         colors.active()
+    } else {
+        colors.paused()
     };
-    crate::render::render_summary(id, title, crate::render::rgb_color(color), color_on)
+    let summary =
+        crate::render::render_summary(id, title, crate::render::rgb_color(color), color_on);
+    if status.is_active() {
+        summary
+    } else {
+        format!("{summary} ({status})")
+    }
+}
+
+/// Decodes the status every project response carries.
+pub(super) fn project_status(value: i32) -> anyhow::Result<ProjectStatus> {
+    decode_project_status(value).context("pwf-server returned an invalid project")
 }
 
 #[derive(Serialize)]
@@ -64,10 +79,38 @@ pub(super) struct ProjectOutput {
     source: Option<ProjectSourceOutput>,
     tasks: ProjectTasksOutput,
     created_at: String,
-    is_paused: bool,
+    status: ProjectStatusOutput,
     obsidian_vault: Option<String>,
     snapshot_enabled: bool,
     landing: LandingOutput,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ProjectStatusOutput {
+    Active,
+    Paused,
+    Unmanaged,
+}
+
+impl From<ProjectStatus> for ProjectStatusOutput {
+    fn from(status: ProjectStatus) -> Self {
+        match status {
+            ProjectStatus::Active => Self::Active,
+            ProjectStatus::Paused => Self::Paused,
+            ProjectStatus::Unmanaged => Self::Unmanaged,
+        }
+    }
+}
+
+impl From<ProjectStatusOutput> for ProjectStatus {
+    fn from(status: ProjectStatusOutput) -> Self {
+        match status {
+            ProjectStatusOutput::Active => Self::Active,
+            ProjectStatusOutput::Paused => Self::Paused,
+            ProjectStatusOutput::Unmanaged => Self::Unmanaged,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -121,16 +164,18 @@ struct ProjectStateChangeOutput {
     changed: bool,
 }
 
-pub(super) fn render_response(response: impl Into<ProjectOutput>) -> anyhow::Result<String> {
-    render(&response.into()).map_err(Into::into)
+pub(super) fn render_response(
+    response: impl TryInto<ProjectOutput, Error = anyhow::Error>,
+) -> anyhow::Result<String> {
+    render(&response.try_into()?).map_err(Into::into)
 }
 
 pub(super) fn projects(projects: Vec<Project>) -> anyhow::Result<String> {
     render(
         &projects
             .into_iter()
-            .map(ProjectOutput::from)
-            .collect::<Vec<_>>(),
+            .map(ProjectOutput::try_from)
+            .collect::<anyhow::Result<Vec<_>>>()?,
     )
     .map_err(Into::into)
 }
@@ -147,7 +192,7 @@ fn state_change(project: Option<Project>, changed: bool) -> anyhow::Result<Strin
     let project =
         project.context("pwf-server returned a project state change without a project")?;
     render(&ProjectStateChangeOutput {
-        project: ProjectOutput::from(project),
+        project: ProjectOutput::try_from(project)?,
         changed,
     })
     .map_err(Into::into)
@@ -157,9 +202,11 @@ fn render(value: &impl Serialize) -> Result<String, serde_json::Error> {
     serde_json::to_string_pretty(value)
 }
 
-impl From<Project> for ProjectOutput {
-    fn from(project: Project) -> Self {
-        Self {
+impl TryFrom<Project> for ProjectOutput {
+    type Error = anyhow::Error;
+
+    fn try_from(project: Project) -> anyhow::Result<Self> {
+        Ok(Self {
             id: project.id,
             title: project.title,
             source: project.source_value.map(|value| ProjectSourceOutput {
@@ -171,17 +218,19 @@ impl From<Project> for ProjectOutput {
                 path: project.tasks_path,
             },
             created_at: project.created_at,
-            is_paused: project.is_paused,
+            status: project_status(project.status)?.into(),
             obsidian_vault: project.obsidian_vault,
             snapshot_enabled: project.snapshot_enabled,
             landing: project.landing.into(),
-        }
+        })
     }
 }
 
-impl From<AddProjectResponse> for ProjectOutput {
-    fn from(response: AddProjectResponse) -> Self {
-        Self {
+impl TryFrom<AddProjectResponse> for ProjectOutput {
+    type Error = anyhow::Error;
+
+    fn try_from(response: AddProjectResponse) -> anyhow::Result<Self> {
+        Ok(Self {
             id: response.id,
             title: response.title,
             source: response.source_value.map(|value| ProjectSourceOutput {
@@ -193,17 +242,19 @@ impl From<AddProjectResponse> for ProjectOutput {
                 path: response.tasks_path,
             },
             created_at: response.created_at,
-            is_paused: response.is_paused,
+            status: project_status(response.status)?.into(),
             obsidian_vault: response.obsidian_vault,
             snapshot_enabled: response.snapshot_enabled,
             landing: response.landing.into(),
-        }
+        })
     }
 }
 
-impl From<GetProjectResponse> for ProjectOutput {
-    fn from(response: GetProjectResponse) -> Self {
-        Self {
+impl TryFrom<GetProjectResponse> for ProjectOutput {
+    type Error = anyhow::Error;
+
+    fn try_from(response: GetProjectResponse) -> anyhow::Result<Self> {
+        Ok(Self {
             id: response.id,
             title: response.title,
             source: response.source_value.map(|value| ProjectSourceOutput {
@@ -215,17 +266,19 @@ impl From<GetProjectResponse> for ProjectOutput {
                 path: response.tasks_path,
             },
             created_at: response.created_at,
-            is_paused: response.is_paused,
+            status: project_status(response.status)?.into(),
             obsidian_vault: response.obsidian_vault,
             snapshot_enabled: response.snapshot_enabled,
             landing: response.landing.into(),
-        }
+        })
     }
 }
 
-impl From<RenameProjectResponse> for ProjectOutput {
-    fn from(response: RenameProjectResponse) -> Self {
-        Self {
+impl TryFrom<RenameProjectResponse> for ProjectOutput {
+    type Error = anyhow::Error;
+
+    fn try_from(response: RenameProjectResponse) -> anyhow::Result<Self> {
+        Ok(Self {
             id: response.id,
             title: response.title,
             source: response.source_value.map(|value| ProjectSourceOutput {
@@ -237,10 +290,40 @@ impl From<RenameProjectResponse> for ProjectOutput {
                 path: response.tasks_path,
             },
             created_at: response.created_at,
-            is_paused: response.is_paused,
+            status: project_status(response.status)?.into(),
             obsidian_vault: response.obsidian_vault,
             snapshot_enabled: response.snapshot_enabled,
             landing: response.landing.into(),
-        }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pwf_client::project::ProjectStatus;
+    use pwf_models::settings::ProjectStatusColors;
+
+    use super::render_project_summary;
+
+    #[test]
+    fn summaries_mark_projects_that_are_not_active() {
+        let summary = |status| {
+            render_project_summary(
+                "SHOP",
+                "shop-server",
+                status,
+                ProjectStatusColors::default(),
+                false,
+            )
+        };
+        assert_eq!(summary(ProjectStatus::Active), "SHOP :: shop-server");
+        assert_eq!(
+            summary(ProjectStatus::Paused),
+            "SHOP :: shop-server (paused)"
+        );
+        assert_eq!(
+            summary(ProjectStatus::Unmanaged),
+            "SHOP :: shop-server (unmanaged)"
+        );
     }
 }

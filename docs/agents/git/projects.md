@@ -2,6 +2,7 @@
 
 Core's `project` table is the one project list; the git module keeps only `git_project_settings`, one row per project ID, and reads titles, directories, remotes, colors, groups and pause through [the project catalogue port](../../../crates/gtl-application/src/ports/project_catalogue.rs), which [the host](../../../crates/mimux-server/src/git_module/catalogue.rs) implements over core's operations.
 A git project is a catalogue project with a settings row: core's other projects stay out of gtl, and a settings row whose project core lacks waits for it.
+Deleting a core project drops its settings row and status in the same write, as [Backend](../backend.md#application-database-stores) describes; recent renders keep naming the project.
 SQL that orders or pages projects joins the settings to the catalogue's projects through the `catalogue` table expression [`with_catalogue`](../../../crates/gtl-application/src/projects/catalogue.rs) binds; no foreign key crosses to core.
 CLI batch operations and Diff unpushed projects use active git projects.
 The dashboard uses server-side filtering, sorting, and pagination.

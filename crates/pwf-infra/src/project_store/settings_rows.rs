@@ -71,6 +71,20 @@ pub(super) async fn list(
         .await
 }
 
+pub(super) async fn delete(
+    id: &ProjectId,
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<bool, sqlx::Error> {
+    let id = id.as_ref();
+    let deleted = sqlx::query!(
+        "DELETE FROM tasks_project_settings WHERE project_id = ?",
+        id
+    )
+    .execute(connection)
+    .await?;
+    Ok(deleted.rows_affected() != 0)
+}
+
 pub(super) async fn other_task_locations(
     excluded_id: &ProjectId,
     connection: &mut sqlx::SqliteConnection,

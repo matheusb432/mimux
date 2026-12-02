@@ -1,5 +1,5 @@
 use pwf_models::{
-    project::{Project, ProjectId},
+    project::{InactiveProject, Project, ProjectId},
     task::TaskId,
 };
 
@@ -14,6 +14,11 @@ pub enum ResolveTaskProjectError {
     UnknownProjectId {
         task_id: TaskId,
         project_id: ProjectId,
+    },
+    #[error("{task_id}: {project}")]
+    ProjectNotActive {
+        task_id: TaskId,
+        project: InactiveProject,
     },
     #[error(transparent)]
     QueryProject(anyhow::Error),
@@ -31,6 +36,12 @@ pub async fn execute(
                 ResolveTaskProjectError::UnknownProjectId {
                     task_id: id.clone(),
                     project_id,
+                }
+            }
+            GetProjectError::ProjectNotActive(project) => {
+                ResolveTaskProjectError::ProjectNotActive {
+                    task_id: id.clone(),
+                    project,
                 }
             }
             error @ GetProjectError::Unexpected { .. } => {

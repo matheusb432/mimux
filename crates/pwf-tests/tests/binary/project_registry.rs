@@ -22,17 +22,17 @@ fn project_mutations_confirm_the_result_and_preserve_json() {
             .success_stdout(),
         "Added project: FOO :: sample project\n"
     );
-    for (verb, label) in [
-        ("pause", "Paused"),
-        ("pause", "Already paused"),
-        ("resume", "Resumed"),
-        ("resume", "Already active"),
+    for (verb, label, marker) in [
+        ("pause", "Paused", " (paused)"),
+        ("pause", "Already paused", " (paused)"),
+        ("resume", "Resumed", ""),
+        ("resume", "Already active", ""),
     ] {
         assert_eq!(
             fixture
                 .command_args(&["project", verb, "FOO"])
                 .success_stdout(),
-            format!("{label} project: FOO :: sample project\n")
+            format!("{label} project: FOO :: sample project{marker}\n")
         );
     }
     let edited = fixture
@@ -55,7 +55,7 @@ fn project_mutations_confirm_the_result_and_preserve_json() {
         .command_args(&["project", "pause", "FOO", "--json"])
         .success_json();
     assert_eq!(paused["changed"], true);
-    assert_eq!(paused["project"]["is_paused"], true);
+    assert_eq!(paused["project"]["status"], "paused");
     assert_eq!(
         fixture
             .command_args(&["project", "pause", "FOO", "--json"])
@@ -75,7 +75,7 @@ fn project_mutations_confirm_the_result_and_preserve_json() {
                 root.path().join("renamed-tasks").to_str().unwrap()
             ])
             .success_stdout(),
-        "Renamed project: FOO :: renamed project\n"
+        "Renamed project: FOO :: renamed project (paused)\n"
     );
     assert_failure(
         fixture
@@ -111,26 +111,30 @@ fn project_confirmations_color_only_identifiers_and_respect_no_color() {
         .database
         .write_user_config("[colors.project]\nactive = \"#010203\"\npaused = \"#040506\"\n")
         .unwrap();
-    for (arguments, label, color) in [
+    for (arguments, label, color, marker) in [
         (
             vec!["project", "edit", "PWF", "--snapshot-enabled", "true"],
             "Edited",
             color_rgb(1, 2, 3),
+            "",
         ),
         (
             vec!["project", "pause", "PWF"],
             "Paused",
             color_rgb(4, 5, 6),
+            " (paused)",
         ),
         (
             vec!["project", "edit", "PWF", "--snapshot-enabled", "false"],
             "Edited",
             color_rgb(4, 5, 6),
+            " (paused)",
         ),
         (
             vec!["project", "resume", "PWF"],
             "Resumed",
             color_rgb(1, 2, 3),
+            "",
         ),
     ] {
         assert_eq!(
@@ -139,7 +143,7 @@ fn project_confirmations_color_only_identifiers_and_respect_no_color() {
                 .command_args(&arguments)
                 .color()
                 .success_stdout(),
-            format!("{label} project: {color}PWF{color:#} :: pwf\n")
+            format!("{label} project: {color}PWF{color:#} :: pwf{marker}\n")
         );
     }
     assert_eq!(
@@ -181,7 +185,7 @@ fn project_list_defaults_to_rows_and_preserves_json_through_both_names() {
             .success_json();
         assert_eq!(json[0]["id"], "PWF");
         assert_eq!(json[0]["title"], "pwf");
-        assert_eq!(json[0]["is_paused"], false);
+        assert_eq!(json[0]["status"], "active");
         assert_eq!(json[0]["snapshot_enabled"], false);
         assert!(json[0].get("tasks").is_some());
     }
@@ -192,11 +196,11 @@ fn project_list_defaults_to_rows_and_preserves_json_through_both_names() {
 fn project_list_colors_only_identifiers_by_project_state() {
     let fixture = ManagedProject::new(&project_id("PWF").unwrap(), "pwf").unwrap();
     let configured = "[colors.project]\nactive = \"#010203\"\npaused = \"#040506\"\n";
-    for (config, state, color) in [
-        ("", "resume", color_rgb(100, 149, 237)),
-        ("", "pause", color_rgb(255, 107, 138)),
-        (configured, "resume", color_rgb(1, 2, 3)),
-        (configured, "pause", color_rgb(4, 5, 6)),
+    for (config, state, color, marker) in [
+        ("", "resume", color_rgb(100, 149, 237), ""),
+        ("", "pause", color_rgb(255, 107, 138), " (paused)"),
+        (configured, "resume", color_rgb(1, 2, 3), ""),
+        (configured, "pause", color_rgb(4, 5, 6), " (paused)"),
     ] {
         fixture.database.write_user_config(config).unwrap();
         fixture
@@ -208,14 +212,71 @@ fn project_list_colors_only_identifiers_by_project_state() {
             .command_args(&["project", "list"])
             .color()
             .success_stdout();
-        assert_eq!(output, format!("{color}PWF{color:#} :: pwf\n"));
+        assert_eq!(output, format!("{color}PWF{color:#} :: pwf{marker}\n"));
         let json = fixture
             .database
             .command_args(&["project", "list", "--json"])
             .color()
             .success_json();
-        assert_eq!(json[0]["is_paused"], state == "pause");
+        assert_eq!(
+            json[0]["status"],
+            if state == "pause" { "paused" } else { "active" }
+        );
     }
+}
+
+#[test]
+fn project_removal_keeps_the_task_directory_and_names_what_it_dropped() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = DatabaseFixture::new(root.path().join("projects.sqlite3")).unwrap();
+    let tasks = root.path().join("tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    std::fs::write(tasks.join("FOO-0001.md"), "kept\n").unwrap();
+    let payload = serde_json::json!({
+        "id": "FOO", "title": "sample project",
+        "tasks": { "kind": "directory", "path": tasks },
+    })
+    .to_string();
+    fixture
+        .command_args(&["project", "add", "--kind", "directory", &payload])
+        .success_stdout();
+    assert_failure(
+        fixture
+            .command_args(&["project", "remove", "FOO"])
+            .output()
+            .unwrap(),
+        &["--yes"],
+    )
+    .unwrap();
+
+    let removed = fixture
+        .command_args(&["project", "remove", "FOO", "--yes"])
+        .success_stdout();
+
+    assert!(
+        removed.starts_with(&format!(
+            "Removed project: FOO :: sample project\nKept on disk:\n  task files and notes: {}\n\
+             Dropped:\n",
+            tasks.display()
+        )),
+        "{removed}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tasks.join("FOO-0001.md")).unwrap(),
+        "kept\n"
+    );
+    assert_eq!(
+        fixture.command_args(&["project", "list"]).success_stdout(),
+        ""
+    );
+    assert_failure(
+        fixture
+            .command_args(&["project", "remove", "FOO", "--yes"])
+            .output()
+            .unwrap(),
+        &["FOO"],
+    )
+    .unwrap();
 }
 
 #[test]

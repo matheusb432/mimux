@@ -62,7 +62,7 @@ impl ProjectCache {
         self.active = Some(
             projects
                 .iter()
-                .filter(|project| !project.is_paused)
+                .filter(|project| project.status.is_active())
                 .map(|project| project.id.clone())
                 .collect(),
         );
@@ -118,7 +118,7 @@ mod tests {
             ),
             obsidian_vault: None,
             snapshot_enabled: false,
-            is_paused: false,
+            status: pwf_models::project::ProjectStatus::Active,
             created_at: "2026-09-13T00:00:00Z".parse().unwrap(),
             landing: pwf_models::project::ProjectLanding::Off,
         }

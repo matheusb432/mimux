@@ -21,10 +21,13 @@ mod worktree_statuses;
 pub use diff_window::DiffWindowCommand;
 #[cfg(feature = "testing")]
 pub use gtl_application::ports::InMemoryProjectCatalogue;
-pub use gtl_application::ports::{
-    NewCatalogueProject, PeerCheckouts, ProjectCatalogue, ProjectCatalogueAccessError,
-    RegisterCatalogueProjectError, SetCatalogueProjectStatusError, SharedPeerCheckouts,
-    SharedProjectCatalogue,
+pub use gtl_application::{
+    ports::{
+        NewCatalogueProject, PeerCheckouts, ProjectCatalogue, ProjectCatalogueAccessError,
+        RegisterCatalogueProjectError, SetCatalogueProjectStatusError, SharedPeerCheckouts,
+        SharedProjectCatalogue,
+    },
+    projects::delete_project_settings,
 };
 pub use gtl_infra::{
     app_state::legacy_import::LegacyImport,

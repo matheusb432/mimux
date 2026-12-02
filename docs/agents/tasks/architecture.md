@@ -41,11 +41,12 @@ Do not add mediators, generated handlers, application-state bags, pass-through s
 Application interactors receive the `ProjectStore` capability for project reads and registry mutations.
 `pwf-infra::project_store::SqliteProjectStore` owns every project query, row conversion, transaction, and result cache.
 It composes the module's settings rows with the box's project catalogue, [a port](../../../crates/pwf-application/src/ports/project_catalogue.rs) over mimux's core project list: a pwf project is a catalogue project with a row of `tasks_project_settings`.
-The catalogue owns titles, directories, pause, creation times, and the active profile's projects, which are the default scope; the settings rows own task locations, vaults, snapshots, landings, and task-number counters, and reference no core table.
+The catalogue owns titles, directories, status, creation times, and the active profile's projects, which are the default scope; the settings rows own task locations, vaults, snapshots, landings, and task-number counters, and reference no core table.
 [mimux-server implements the catalogue](../../../crates/mimux-server/src/tasks_module/catalogue.rs) over core's project and profile operations, and the module's tests and test server use [a fake](../../../crates/pwf-infra/src/project_catalogue_fake.rs) kept in the test database.
 Adding a project registers it in the catalogue, under the directory of its source or else of its tasks, or adopts the catalogue project with the same ID and title; pause, resume, title, and source changes write the catalogue, so mimux's views and other modules follow, and project IDs stay the catalogue's.
+Removal goes through the catalogue too, which deletes the core project with this module's and the git module's settings for it in one write.
 A project's source is its catalogue directory, absent when that is its task directory.
-Every catalogue project that is not active reads as paused.
+A catalogue project is active, paused, or unmanaged, as core's status reads, and keeps that status through the port, the application, and the wire; `ProjectStatusFilter::IncludingPaused` admits paused and unmanaged projects alike, and [Projects](../../tasks/projects.md#pausing-and-removing) states what each status allows.
 Its checked queries retain literal SQL and the batched `json_each(?)` ID lookup, which compile against the development database.
 One shared store serves the process, with indexed project reads and ordered active/all lists bounded to 1024 projects and 1 MiB of accounted payload.
 Oversized results bypass retention.

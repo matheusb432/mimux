@@ -24,6 +24,7 @@ mod phone_card;
 pub mod picker;
 mod power_announcement;
 mod process_root;
+mod project_module_rows;
 mod recent_files;
 mod remote_hosts;
 mod resource_monitors;

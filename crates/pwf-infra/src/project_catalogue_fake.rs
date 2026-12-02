@@ -7,9 +7,9 @@ use std::{path::PathBuf, sync::Arc};
 use anyhow::Context as _;
 use pwf_application::ports::project_catalogue::{
     CatalogueConflict, CatalogueFuture, CatalogueProject, CatalogueProjectDirectory,
-    CatalogueProjectRegistration, CatalogueProjectStatus, ProjectCatalogue, ProjectCatalogueError,
+    CatalogueProjectRegistration, ProjectCatalogue, ProjectCatalogueError,
 };
-use pwf_models::project::{ProjectCreatedAt, ProjectId, ProjectName};
+use pwf_models::project::{ProjectCreatedAt, ProjectId, ProjectName, ProjectStatus};
 use pwf_wire::project::ProjectScopeDefault;
 use sqlx::SqlitePool;
 use tokio::sync::watch;
@@ -19,7 +19,7 @@ const CREATE_TABLES: &str = "\
         project_id  TEXT PRIMARY KEY, \
         title       TEXT NOT NULL COLLATE NOCASE UNIQUE, \
         directory   TEXT NOT NULL UNIQUE, \
-        paused      INTEGER NOT NULL DEFAULT 0, \
+        status      TEXT NOT NULL DEFAULT 'active', \
         created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) \
     ); \
     CREATE TABLE IF NOT EXISTS test_catalogue_scope ( \
@@ -54,17 +54,17 @@ impl FakeProjectCatalogue {
         id: &str,
         title: &str,
         directory: &str,
-        paused: bool,
+        status: ProjectStatus,
     ) -> anyhow::Result<()> {
         create_tables(pool).await?;
         sqlx::query(
-            "INSERT INTO test_catalogue_project (project_id, title, directory, paused, created_at) \
+            "INSERT INTO test_catalogue_project (project_id, title, directory, status, created_at) \
              VALUES (?1, ?2, ?3, ?4, '2026-07-26T00:00:00.000Z')",
         )
         .bind(id)
         .bind(title)
         .bind(directory)
-        .bind(paused)
+        .bind(status.name())
         .execute(pool)
         .await
         .context("inserting a test catalogue project")?;
@@ -82,14 +82,14 @@ impl FakeProjectCatalogue {
         id: &str,
         title: &str,
         tasks_path: &str,
-        paused: bool,
+        status: ProjectStatus,
     ) -> anyhow::Result<()> {
         let directory = if tasks_path.starts_with('/') {
             tasks_path.to_owned()
         } else {
             format!("/catalogue/{id}")
         };
-        Self::insert(pool, id, title, &directory, paused).await?;
+        Self::insert(pool, id, title, &directory, status).await?;
         sqlx::query(
             "INSERT INTO tasks_project_settings (project_id, tasks_kind, tasks_path) \
              VALUES (?1, 'directory', ?2)",
@@ -151,7 +151,7 @@ impl FakeProjectCatalogue {
     ) -> Result<Option<CatalogueProject>, ProjectCatalogueError> {
         create_tables(&self.pool).await.map_err(unexpected)?;
         let row: Option<Row> = sqlx::query_as(
-            "SELECT project_id, title, directory, paused, created_at \
+            "SELECT project_id, title, directory, status, created_at \
              FROM test_catalogue_project WHERE project_id = ?1",
         )
         .bind(id.as_ref())
@@ -168,9 +168,9 @@ impl FakeProjectCatalogue {
     ) -> Result<CatalogueProject, ProjectCatalogueError> {
         create_tables(&self.pool).await.map_err(unexpected)?;
         let query = match change {
-            Change::Paused(paused) => {
-                sqlx::query("UPDATE test_catalogue_project SET paused = ?1 WHERE project_id = ?2")
-                    .bind(paused)
+            Change::Status(status) => {
+                sqlx::query("UPDATE test_catalogue_project SET status = ?1 WHERE project_id = ?2")
+                    .bind(status.name())
             }
             Change::Title(title) => {
                 sqlx::query("UPDATE test_catalogue_project SET title = ?1 WHERE project_id = ?2")
@@ -197,12 +197,12 @@ impl FakeProjectCatalogue {
 }
 
 enum Change {
-    Paused(bool),
+    Status(ProjectStatus),
     Title(String),
     Directory(String),
 }
 
-type Row = (String, String, String, bool, String);
+type Row = (String, String, String, String, String);
 
 async fn create_tables(pool: &SqlitePool) -> anyhow::Result<()> {
     sqlx::raw_sql(CREATE_TABLES)
@@ -213,15 +213,16 @@ async fn create_tables(pool: &SqlitePool) -> anyhow::Result<()> {
 }
 
 fn project_from_row(row: Row) -> anyhow::Result<CatalogueProject> {
-    let (id, title, directory, paused, created_at) = row;
+    let (id, title, directory, status, created_at) = row;
     Ok(CatalogueProject {
         id: ProjectId::try_new(id)?,
         title: ProjectName::try_new(title)?,
         directory: CatalogueProjectDirectory::try_new(PathBuf::from(directory))?,
-        status: if paused {
-            CatalogueProjectStatus::Paused
-        } else {
-            CatalogueProjectStatus::Active
+        status: match status.as_str() {
+            "active" => ProjectStatus::Active,
+            "paused" => ProjectStatus::Paused,
+            "unmanaged" => ProjectStatus::Unmanaged,
+            other => anyhow::bail!("test catalogue status {other:?} is unknown"),
         },
         created_at: ProjectCreatedAt::try_new(created_at)?,
     })
@@ -257,7 +258,7 @@ impl ProjectCatalogue for FakeProjectCatalogue {
         Box::pin(async move {
             create_tables(&self.pool).await.map_err(unexpected)?;
             let rows: Vec<Row> = sqlx::query_as(
-                "SELECT project_id, title, directory, paused, created_at \
+                "SELECT project_id, title, directory, status, created_at \
                  FROM test_catalogue_project ORDER BY project_id",
             )
             .fetch_all(&self.pool)
@@ -312,14 +313,48 @@ impl ProjectCatalogue for FakeProjectCatalogue {
         &'a self,
         id: &'a ProjectId,
     ) -> CatalogueFuture<'a, Result<CatalogueProject, ProjectCatalogueError>> {
-        Box::pin(self.update(id, Change::Paused(true)))
+        Box::pin(self.update(id, Change::Status(ProjectStatus::Paused)))
     }
 
     fn project_resume<'a>(
         &'a self,
         id: &'a ProjectId,
     ) -> CatalogueFuture<'a, Result<CatalogueProject, ProjectCatalogueError>> {
-        Box::pin(self.update(id, Change::Paused(false)))
+        Box::pin(self.update(id, Change::Status(ProjectStatus::Active)))
+    }
+
+    fn project_remove<'a>(
+        &'a self,
+        id: &'a ProjectId,
+    ) -> CatalogueFuture<'a, Result<(), ProjectCatalogueError>> {
+        Box::pin(async move {
+            create_tables(&self.pool).await.map_err(unexpected)?;
+            let mut transaction = self
+                .pool
+                .begin()
+                .await
+                .map_err(|error| unexpected(error.into()))?;
+            let catalogue_held =
+                sqlx::query("DELETE FROM test_catalogue_project WHERE project_id = ?1")
+                    .bind(id.as_ref())
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(|error| unexpected(error.into()))?
+                    .rows_affected()
+                    != 0;
+            let settings_held = crate::project_store::delete_project_settings(id, &mut transaction)
+                .await
+                .map_err(|error| unexpected(error.into()))?;
+            if !catalogue_held && !settings_held {
+                return Err(ProjectCatalogueError::ProjectNotFound { id: id.clone() });
+            }
+            transaction
+                .commit()
+                .await
+                .map_err(|error| unexpected(error.into()))?;
+            self.changed();
+            Ok(())
+        })
     }
 
     fn project_title_set<'a>(

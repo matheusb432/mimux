@@ -29,7 +29,15 @@ pwf project list
 pwf project get APP
 ```
 
-Project changes print one summary line. Add `--json` to a mutation command when a script needs the structured result.
+Adding, editing, renaming, pausing, and resuming a project print one summary line; add `--json` when a script needs the structured result. `pwf project remove` prints what it kept and what it dropped.
+
+## Pausing and removing
+
+`pwf project pause APP` and `pwf project resume APP` pause and resume a project in mimux's project list. `pwf project list` marks a paused project `(paused)` and one mimux does not manage `(unmanaged)`.
+
+A paused or unmanaged project's tasks stay readable: `pwf task get` and the MCP `task_get` tool open them. Until it is active again, pwf refuses to add tasks or notes to it and to edit, claim, close, activate, backlog, land, or delete its tasks, start agent sessions for them, or edit and delete its notes. Commands that take a task ID, and the MCP tools, refuse with a message naming its status and the command that makes it active. CLI commands that take the project itself, such as `pwf task add`, `pwf note add`, and `pwf task clone --project`, choose among active projects only, so they reject it as an invalid project value.
+
+`pwf project remove APP` removes the project from mimux's project list and drops the settings pwf and gtl keep for it, such as task numbering, groups, and gtl's comparison branch. Its task files, notes, task directory, and checkout stay on disk, and the command prints the task directory it kept. pwf no longer opens or searches a removed project's tasks; read their files in that directory. `mimux project delete APP` removes a project the same way, and also clears the settings pwf and gtl still keep for an ID that mimux's project list no longer holds, which `pwf project remove` cannot find.
 
 ## Default scope
 

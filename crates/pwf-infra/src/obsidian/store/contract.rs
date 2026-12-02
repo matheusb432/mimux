@@ -46,7 +46,7 @@ fn project(id: &str, title: &str, tasks_path: &Path) -> Project {
             ProjectTasksPath::try_new(path_str(tasks_path)).unwrap(),
         ),
         created_at: "2026-07-25T00:00:00.000Z".parse().unwrap(),
-        is_paused: false,
+        status: pwf_models::project::ProjectStatus::Active,
         snapshot_enabled: false,
         landing: pwf_models::project::ProjectLanding::Off,
     }

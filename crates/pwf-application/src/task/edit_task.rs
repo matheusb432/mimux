@@ -1,5 +1,5 @@
 use pwf_models::{
-    project::ProjectId,
+    project::{InactiveProject, ProjectId},
     task::{
         BlockedBy, FoldChoice, TaskGroupPath, TaskId, TaskStatus, TaskTags, TaskTitle,
         TaskTitleError,
@@ -40,6 +40,11 @@ use crate::ports::{
 pub enum EditTaskError {
     #[error("Task not found: {id}")]
     TaskNotFound { id: TaskId },
+    #[error("{id}: {project}")]
+    ProjectNotActive {
+        id: TaskId,
+        project: InactiveProject,
+    },
     #[error(
         "cannot change the body or blocked_by of closed task {id}; run `pwf task activate {id}` first."
     )]
@@ -295,6 +300,12 @@ fn map_project_error(error: ResolveTaskProjectError, id: &TaskId) -> EditTaskErr
     match error {
         ResolveTaskProjectError::UnknownProjectId { .. } => {
             EditTaskError::TaskNotFound { id: id.clone() }
+        }
+        ResolveTaskProjectError::ProjectNotActive { project, .. } => {
+            EditTaskError::ProjectNotActive {
+                id: id.clone(),
+                project,
+            }
         }
         ResolveTaskProjectError::QueryProject(source) => EditTaskError::QueryProject(source),
     }

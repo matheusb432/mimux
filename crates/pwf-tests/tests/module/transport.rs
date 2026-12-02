@@ -3826,7 +3826,7 @@ async fn serve_refreshes_snapshots_at_startup_and_joins_shutdown() -> anyhow::Re
         "FOO",
         "foo",
         directory.to_str().context("project path is not Unicode")?,
-        false,
+        pwf_models::project::ProjectStatus::Active,
     )
     .await?;
     sqlx::query("UPDATE tasks_project_settings SET snapshot_enabled = 1 WHERE project_id = 'FOO'")

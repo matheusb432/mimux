@@ -56,13 +56,20 @@ async fn source_update_moves_the_catalogue_directory_and_refuses_another_project
         .await
         .unwrap();
     }
-    let stored: (String, String, bool) = sqlx::query_as(
-        "SELECT title, directory, paused FROM test_catalogue_project WHERE project_id = 'FOO'",
+    let stored: (String, String, String) = sqlx::query_as(
+        "SELECT title, directory, status FROM test_catalogue_project WHERE project_id = 'FOO'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(stored, ("foo".to_string(), "/work/new".to_string(), true));
+    assert_eq!(
+        stored,
+        (
+            "foo".to_string(),
+            "/work/new".to_string(),
+            "paused".to_string()
+        )
+    );
     let error = update_project::execute(
         update("FOO", "/work/shared"),
         &crate::support::project_store(&pool),

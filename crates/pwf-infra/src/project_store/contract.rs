@@ -115,7 +115,10 @@ async fn all_mutations_invalidate_lists_and_individual_reads() {
             .snapshot_enabled
     );
     store.pause_project(id("FOO")).await.unwrap();
-    assert!(store.get_project(query("FOO")).await.unwrap().is_paused);
+    assert_eq!(
+        store.get_project(query("FOO")).await.unwrap().status,
+        pwf_models::project::ProjectStatus::Paused
+    );
     assert!(
         store
             .get_project(GetProject::new(id("FOO"), ProjectStatusFilter::ActiveOnly))
@@ -139,7 +142,7 @@ async fn all_mutations_invalidate_lists_and_individual_reads() {
     );
     store.resume_project(id("FOO"), &home()).await.unwrap();
     let current = store.get_project(query("FOO")).await.unwrap();
-    assert!(!current.is_paused);
+    assert_eq!(current.status, pwf_models::project::ProjectStatus::Active);
     let renamed = store
         .rename_project(
             RenameProject {
@@ -559,12 +562,24 @@ async fn adding_adopts_a_catalogue_project_of_the_same_title_and_refuses_another
     use crate::project_catalogue_fake::FakeProjectCatalogue;
 
     let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
-    FakeProjectCatalogue::insert(&pool, "FOO", "foo", "/work/foo", false)
-        .await
-        .unwrap();
-    FakeProjectCatalogue::insert(&pool, "BAR", "Elsewhere", "/work/bar", false)
-        .await
-        .unwrap();
+    FakeProjectCatalogue::insert(
+        &pool,
+        "FOO",
+        "foo",
+        "/work/foo",
+        pwf_models::project::ProjectStatus::Active,
+    )
+    .await
+    .unwrap();
+    FakeProjectCatalogue::insert(
+        &pool,
+        "BAR",
+        "Elsewhere",
+        "/work/bar",
+        pwf_models::project::ProjectStatus::Active,
+    )
+    .await
+    .unwrap();
     let store = SqliteProjectStore::with_test_catalogue(pool, home());
     assert_eq!(
         store
@@ -596,9 +611,15 @@ async fn catalogue_changes_reach_cached_reads_and_ids_stay() {
     let (pool, _directory) = crate::database::migrated_test_database().await.unwrap();
     let store = SqliteProjectStore::with_test_catalogue(pool, home());
     let added = store.add_project(fields("FOO"), &home()).await.unwrap();
-    assert!(!store.get_project(query("FOO")).await.unwrap().is_paused);
+    assert_eq!(
+        store.get_project(query("FOO")).await.unwrap().status,
+        pwf_models::project::ProjectStatus::Active
+    );
     store.catalogue().project_pause(&id("FOO")).await.unwrap();
-    assert!(store.get_project(query("FOO")).await.unwrap().is_paused);
+    assert_eq!(
+        store.get_project(query("FOO")).await.unwrap().status,
+        pwf_models::project::ProjectStatus::Paused
+    );
     assert_eq!(
         store
             .list_projects(ProjectStatusFilter::ActiveOnly)

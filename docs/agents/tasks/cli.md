@@ -269,10 +269,17 @@ Invalid settings fail the command with exit 1, as other settings reads do.
 
 ## Project listing
 
-`pwf project list` (alias `ls`) lists active and paused projects in ascending title order as `ID :: title`, one project per line.
+`pwf project list` (alias `ls`) lists every registered project in ascending title order as `ID :: title`, one project per line, followed by `(paused)` or `(unmanaged)` for a project that is not active, as `mimux project list` marks them.
 Only the identifier receives its configured project-state color; redirected output and `NO_COLOR` remain plain.
 An empty registry produces no text rows.
-`--json` returns the complete project-record array, including an empty array for an empty registry.
+`--json` returns the complete project-record array, including an empty array for an empty registry; each record's `status` is `active`, `paused`, or `unmanaged`.
+The MCP `project` tool marks the same states as `[paused]` and `[unmanaged]`.
+
+## Project removal
+
+`pwf project remove ID` (alias `rm`) confirms with the project's status, task directory, and source, then sends `DeleteProject`; `--yes` skips the prompt and is required without a terminal.
+The removal deletes the core project, its profile places and saved tabs, pwf's settings row with its groups, group members, and fold choices, and gtl's settings row with its status, in one write, and replication removes them on joined boxes too.
+It prints the task directory and source checkout it kept on disk and what it dropped; [Projects](../../tasks/projects.md#pausing-and-removing) states what pwf reads afterwards.
 
 ## Task directory relocation
 

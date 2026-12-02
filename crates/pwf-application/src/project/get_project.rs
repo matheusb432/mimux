@@ -1,4 +1,4 @@
-use pwf_models::project::{Project, ProjectId};
+use pwf_models::project::{InactiveProject, Project, ProjectId};
 use pwf_wire::project::GetProject;
 
 use crate::ports::project_store::ProjectStore;
@@ -7,6 +7,8 @@ use crate::ports::project_store::ProjectStore;
 pub enum GetProjectError {
     #[error("project not found: {id}")]
     ProjectNotFound { id: ProjectId },
+    #[error(transparent)]
+    ProjectNotActive(InactiveProject),
     #[error("{context}: {source}")]
     Unexpected {
         context: &'static str,

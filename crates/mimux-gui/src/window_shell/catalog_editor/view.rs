@@ -291,7 +291,8 @@ impl Card {
                 title: format!("Delete {title}?"),
                 messages: vec![
                     "It leaves every profile, and its folder stays. Its sessions keep running; \
-                     their tabs in profiles close."
+                     their tabs in profiles close. pwf's and gtl's settings for it go, while \
+                     its task files stay."
                         .to_owned(),
                 ],
                 verb: "Delete project".to_owned(),

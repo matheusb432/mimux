@@ -86,7 +86,7 @@ fn startup_project(directory: &Path) -> Project {
         ),
         obsidian_vault: None,
         created_at: "2026-09-01T00:00:00Z".parse().unwrap(),
-        is_paused: false,
+        status: pwf_models::project::ProjectStatus::Active,
         snapshot_enabled: false,
         landing: pwf_models::project::ProjectLanding::Off,
     }

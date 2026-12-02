@@ -59,7 +59,8 @@ pub async fn execute(
     if let Some(id) = selector.id() {
         match projects.get_project(GetProject::new(id, status)).await {
             Ok(project) => return Ok(project),
-            Err(GetProjectError::ProjectNotFound { .. }) => {}
+            Err(GetProjectError::ProjectNotFound { .. } | GetProjectError::ProjectNotActive(_)) => {
+            }
             Err(GetProjectError::Unexpected { context, source }) => {
                 return Err(SelectProjectError::Unexpected { context, source });
             }

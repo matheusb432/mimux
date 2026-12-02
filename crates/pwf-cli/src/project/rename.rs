@@ -69,11 +69,11 @@ pub(super) async fn run(
     if arguments.json {
         output::render_response(renamed)
     } else {
-        Ok(output::render_mutation(
+        output::render_mutation(
             output::ProjectMutationAction::Renamed,
             renamed,
             colors,
             console.color(),
-        ))
+        )
     }
 }

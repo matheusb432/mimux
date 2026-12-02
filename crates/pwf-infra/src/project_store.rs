@@ -7,16 +7,14 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use pwf_application::{
     ports::{
-        project_catalogue::{
-            CatalogueProject, CatalogueProjectDirectory, CatalogueProjectStatus, ProjectCatalogue,
-        },
+        project_catalogue::{CatalogueProject, CatalogueProjectDirectory, ProjectCatalogue},
         project_store::{ProjectStore, TaskSequenceError},
     },
     project::{
         add_project::AddProjectError, get_project::GetProjectError,
         list_projects::ListProjectsError, pause_project::PauseProjectError,
-        rename_project::RenameProjectError, resume_project::ResumeProjectError, runtime_path,
-        update_project::UpdateProjectError,
+        remove_project::RemoveProjectError, rename_project::RenameProjectError,
+        resume_project::ResumeProjectError, runtime_path, update_project::UpdateProjectError,
     },
 };
 use pwf_models::{
@@ -35,6 +33,7 @@ use tokio::sync::{Mutex, watch};
 
 mod add_project;
 mod cache;
+mod remove_project;
 mod rename_project;
 mod settings_rows;
 mod state_change;
@@ -238,7 +237,7 @@ fn compose(
             .map(|value| project_value("obsidian_vault", value, ObsidianVault::try_new))
             .transpose()?,
         created_at: catalogue.created_at.clone(),
-        is_paused: catalogue.status != CatalogueProjectStatus::Active,
+        status: catalogue.status,
         snapshot_enabled: row.snapshot_enabled,
         landing,
     })
@@ -334,9 +333,22 @@ async fn other_task_locations(
         .collect()
 }
 
+/// Drops pwf's settings for a project, and its groups, group members, and fold choices with them,
+/// within the caller's write. Reports whether pwf held settings.
+///
+/// # Errors
+///
+/// Fails when the database refuses the deletion.
+pub async fn delete_project_settings(
+    id: &ProjectId,
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<bool, sqlx::Error> {
+    settings_rows::delete(id, connection).await
+}
+
 /// The project when the query's status filter admits it.
 fn eligible(query: GetProject, project: Project) -> Result<Project, GetProjectError> {
-    if query.status.includes_paused() || !project.is_paused {
+    if query.status.includes_paused() || project.status.is_active() {
         Ok(project)
     } else {
         Err(GetProjectError::ProjectNotFound { id: query.id })
@@ -493,7 +505,7 @@ impl ProjectStore for SqliteProjectStore {
         });
         let projects: Vec<Project> = projects
             .into_iter()
-            .filter(|project| status.includes_paused() || !project.is_paused)
+            .filter(|project| status.includes_paused() || project.status.is_active())
             .collect();
         state.cache.remember_list(status, &projects);
         Ok(projects)
@@ -583,6 +595,20 @@ impl ProjectStore for SqliteProjectStore {
         rename_project::execute(self, command, expected, connection, home)
             .await
             .inspect(|_| self.notify_changed())
+    }
+
+    async fn remove_project(&self, project_id: ProjectId) -> Result<(), RemoveProjectError> {
+        let mut state = self.state.lock().await;
+        state.cache.clear();
+        let connection = state.connection(&self.pool).await.map_err(|source| {
+            RemoveProjectError::Unexpected {
+                context: "opening project store connection",
+                source: source.into(),
+            }
+        })?;
+        remove_project::execute(self, project_id, connection)
+            .await
+            .inspect(|()| self.notify_changed())
     }
 }
 

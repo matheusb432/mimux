@@ -255,6 +255,186 @@ async fn the_browser_stream_follows_task_changes() {
     );
 }
 
+/// Writes `statements` to the data home's database before a server opens it.
+async fn seed(data_home: &Path, statements: &'static str) {
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(mimux_infra::db::database_path_in(data_home))
+            .foreign_keys(true),
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(statements).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+/// The rows core and each module hold for `project`, by table.
+async fn project_rows(data_home: &Path, project: &str) -> Vec<(&'static str, i64)> {
+    let database = database(data_home).await;
+    let mut rows = Vec::new();
+    for table in [
+        "project",
+        "tasks_project_settings",
+        "tasks_task_groups",
+        "git_project_settings",
+        "git_project_status_index",
+    ] {
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table} WHERE project_id = ?1"
+        )))
+        .bind(project)
+        .fetch_one(&database)
+        .await
+        .unwrap();
+        rows.push((table, count));
+    }
+    database.close().await;
+    rows
+}
+
+const MODULE_ROWS: &str = "\
+    INSERT INTO tasks_task_groups (project_id, name) VALUES ('ALP', 'release');
+    INSERT INTO git_project_settings (project_id) VALUES ('ALP');
+    INSERT INTO git_project_status_index (project_id, source_value, comparison_branch, checked_at)
+        VALUES ('ALP', '/work/alpha', 'main', 0);";
+
+fn held(rows: &[(&'static str, i64)]) -> Vec<&'static str> {
+    rows.iter()
+        .filter(|(_, count)| *count != 0)
+        .map(|(table, _)| *table)
+        .collect()
+}
+
+#[tokio::test]
+async fn pwf_removes_a_project_with_every_modules_rows_and_keeps_its_task_files() {
+    let root = tempfile::tempdir().unwrap();
+    let data_home = data_home(root.path());
+    let tasks = root.path().join("tasks");
+    support::seed_tasks(&data_home, "ALP", &tasks, &[("ALP-0001", "draw the chart")]);
+    seed(&data_home, MODULE_ROWS).await;
+    let task_file = std::fs::read_to_string(tasks.join("ALP-0001.md")).unwrap();
+    assert_eq!(held(&project_rows(&data_home, "ALP").await).len(), 5);
+    let server = spawn(root.path());
+
+    let mut client = projects(root.path(), &server).await;
+    client
+        .delete_project(pb::DeleteProjectRequest { id: "ALP".into() })
+        .await
+        .unwrap();
+
+    assert_eq!(
+        held(&project_rows(&data_home, "ALP").await),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        std::fs::read_to_string(tasks.join("ALP-0001.md")).unwrap(),
+        task_file
+    );
+    let listed = client
+        .list_projects(pb::ListProjectsRequest {
+            status: pb::ProjectStatusFilter::IncludingPaused as i32,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(listed.projects.is_empty(), "{listed:?}");
+    let repeated = client
+        .delete_project(pb::DeleteProjectRequest { id: "ALP".into() })
+        .await
+        .unwrap_err();
+    assert_eq!(repeated.code(), tonic::Code::NotFound, "{repeated:?}");
+}
+
+#[tokio::test]
+async fn pwf_refuses_to_remove_a_core_project_it_keeps_no_settings_for() {
+    let root = tempfile::tempdir().unwrap();
+    let data_home = data_home(root.path());
+    seed(
+        &data_home,
+        "INSERT INTO project (project_id, display_name, directory, mux_session_name)
+             VALUES ('COR', 'core-only', '/work/core-only', 'core-only');",
+    )
+    .await;
+    let server = spawn(root.path());
+
+    let refused = projects(root.path(), &server)
+        .await
+        .delete_project(pb::DeleteProjectRequest { id: "COR".into() })
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code(), tonic::Code::NotFound, "{refused:?}");
+    assert_eq!(held(&project_rows(&data_home, "COR").await), ["project"]);
+}
+
+#[tokio::test]
+async fn mimuxs_project_deletion_drops_every_modules_rows_and_clears_a_module_only_leftover() {
+    let root = tempfile::tempdir().unwrap();
+    let data_home = data_home(root.path());
+    let tasks = root.path().join("tasks");
+    support::seed_tasks(&data_home, "ALP", &tasks, &[("ALP-0001", "draw the chart")]);
+    seed(
+        &data_home,
+        "INSERT INTO git_project_settings (project_id) VALUES ('ALP'), ('XGD');
+         INSERT INTO tasks_project_settings (project_id, tasks_kind, tasks_path)
+             VALUES ('PWO', 'directory', '/tasks/pwo');",
+    )
+    .await;
+    let server = spawn(root.path());
+    let mut client = mimux_wire::pb::project_service_client::ProjectServiceClient::new(
+        support::connect(server.port()).await,
+    );
+
+    for project in ["ALP", "XGD", "PWO"] {
+        client
+            .delete_project(mimux_wire::pb::DeleteProjectRequest {
+                project_id: project.into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            held(&project_rows(&data_home, project).await),
+            Vec::<&str>::new(),
+            "{project}"
+        );
+    }
+    assert!(tasks.join("ALP-0001.md").exists());
+}
+
+#[tokio::test]
+async fn a_project_mimux_unmanages_lists_as_unmanaged_in_pwf() {
+    let root = tempfile::tempdir().unwrap();
+    let data_home = data_home(root.path());
+    let tasks = root.path().join("tasks");
+    support::seed_tasks(&data_home, "ALP", &tasks, &[("ALP-0001", "draw the chart")]);
+    let server = spawn(root.path());
+    let mut mimux = mimux_wire::pb::project_service_client::ProjectServiceClient::new(
+        support::connect(server.port()).await,
+    );
+
+    mimux
+        .unmanage_project(mimux_wire::pb::UnmanageProjectRequest {
+            project_id: "ALP".into(),
+        })
+        .await
+        .unwrap();
+
+    let listed = projects(root.path(), &server)
+        .await
+        .list_projects(pb::ListProjectsRequest {
+            status: pb::ProjectStatusFilter::IncludingPaused as i32,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let statuses: Vec<_> = listed
+        .projects
+        .iter()
+        .map(|project| (project.id.as_str(), project.status()))
+        .collect();
+    assert_eq!(statuses, [("ALP", pb::ProjectStatus::Unmanaged)]);
+}
+
 async fn next_change_batch(
     changes: &mut support::streaming::Updates<pb::WatchTaskChangesResponse>,
 ) -> pb::TaskChangeBatch {

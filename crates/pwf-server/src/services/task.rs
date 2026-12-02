@@ -736,6 +736,9 @@ fn create_task_from_file_status(error: AddTaskFromFileError) -> Status {
 pub(super) fn resolve_task_project_status(error: &ResolveTaskProjectError) -> Status {
     match error {
         ResolveTaskProjectError::UnknownProjectId { .. } => Status::not_found(error.to_string()),
+        ResolveTaskProjectError::ProjectNotActive { .. } => {
+            Status::failed_precondition(error.to_string())
+        }
         ResolveTaskProjectError::QueryProject(_) => Status::internal(error.to_string()),
     }
 }
@@ -781,6 +784,7 @@ fn edit_task_status(error: &EditTaskError) -> Status {
         EditTaskError::InvalidTitle(_) => Status::invalid_argument(message),
         EditTaskError::TaskBodyPresets(error) => task_body_presets_status(error),
         EditTaskError::ClosedTask { .. }
+        | EditTaskError::ProjectNotActive { .. }
         | EditTaskError::ReportOnOpenTask { .. }
         | EditTaskError::InvalidPersistedTitle { .. }
         | EditTaskError::UnknownBlockedByIds { .. }
@@ -920,6 +924,9 @@ fn claim_task_status(error: &ClaimTaskError) -> Status {
 fn get_task_record_status(error: &GetTaskRecordError) -> Status {
     match error {
         GetTaskRecordError::TaskNotFound { .. } => Status::not_found(error.to_string()),
+        GetTaskRecordError::ProjectNotActive { .. } => {
+            Status::failed_precondition(error.to_string())
+        }
         GetTaskRecordError::ReadGroups(error) => read_task_grouping_status(error),
         GetTaskRecordError::ReadStore(_) | GetTaskRecordError::QueryProject(_) => {
             Status::internal(error.to_string())

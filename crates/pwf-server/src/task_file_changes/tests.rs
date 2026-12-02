@@ -44,7 +44,7 @@ async fn fixture() -> anyhow::Result<Fixture> {
         directory
             .to_str()
             .context("task directory is not Unicode")?,
-        false,
+        pwf_models::project::ProjectStatus::Active,
     )
     .await?;
     write_task(&directory, "FOO-0001", "active")?;
@@ -324,7 +324,11 @@ async fn imports_file_finished_tasks_into_done_including_paused_projects() -> an
             directory
                 .to_str()
                 .context("task directory is not Unicode")?,
-            paused_at.is_some(),
+            if paused_at.is_some() {
+                pwf_models::project::ProjectStatus::Paused
+            } else {
+                pwf_models::project::ProjectStatus::Active
+            },
         )
         .await?;
     }

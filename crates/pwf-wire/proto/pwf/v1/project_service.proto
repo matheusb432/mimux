@@ -8,6 +8,9 @@ import "pwf/v1/project_landing.proto";
 service ProjectService {
   rpc AddVaultProject(AddVaultProjectRequest) returns (AddVaultProjectResponse);
   rpc AddProject(AddProjectRequest) returns (AddProjectResponse);
+  // Removes a project from mimux's project list together with the rows pwf and gtl keep for it;
+  // its task files, notes, and checkouts stay on disk.
+  rpc DeleteProject(DeleteProjectRequest) returns (DeleteProjectResponse);
   // The projects task lists and the terminal UI cover by default: the box's active mimux profile
   // and its shown projects, in order.
   rpc GetDefaultScope(GetDefaultScopeRequest) returns (GetDefaultScopeResponse);
@@ -19,9 +22,18 @@ service ProjectService {
   rpc UpdateProject(UpdateProjectRequest) returns (UpdateProjectResponse);
 }
 
+enum ProjectStatus {
+  PROJECT_STATUS_UNSPECIFIED = 0;
+  PROJECT_STATUS_ACTIVE = 1;
+  PROJECT_STATUS_PAUSED = 2;
+  // Registered without mimux managing it, whether or not it is also paused.
+  PROJECT_STATUS_UNMANAGED = 3;
+}
+
 enum ProjectStatusFilter {
   PROJECT_STATUS_FILTER_UNSPECIFIED = 0;
   PROJECT_STATUS_FILTER_ACTIVE_ONLY = 1;
+  // Every project, paused and unmanaged ones too.
   PROJECT_STATUS_FILTER_INCLUDING_PAUSED = 2;
 }
 
@@ -44,10 +56,12 @@ message Project {
   string tasks_kind = 5;
   string tasks_path = 6;
   string created_at = 7;
-  bool is_paused = 8;
+  reserved 8;
+  reserved "is_paused";
   optional string obsidian_vault = 9;
   bool snapshot_enabled = 10;
   ProjectLanding landing = 11;
+  ProjectStatus status = 12;
 }
 
 message AddVaultProjectRequest {
@@ -74,11 +88,19 @@ message AddProjectResponse {
   string tasks_kind = 5;
   string tasks_path = 6;
   string created_at = 7;
-  bool is_paused = 8;
+  reserved 8;
+  reserved "is_paused";
   optional string obsidian_vault = 9;
   bool snapshot_enabled = 10;
   ProjectLanding landing = 11;
+  ProjectStatus status = 12;
 }
+
+message DeleteProjectRequest {
+  string id = 1;
+}
+
+message DeleteProjectResponse {}
 
 message GetProjectRequest {
   // A project ID, else a title matched ignoring ASCII case.
@@ -94,10 +116,12 @@ message GetProjectResponse {
   string tasks_kind = 5;
   string tasks_path = 6;
   string created_at = 7;
-  bool is_paused = 8;
+  reserved 8;
+  reserved "is_paused";
   optional string obsidian_vault = 9;
   bool snapshot_enabled = 10;
   ProjectLanding landing = 11;
+  ProjectStatus status = 12;
 }
 
 message ListProjectsRequest {
@@ -128,10 +152,12 @@ message RenameProjectResponse {
   string tasks_kind = 5;
   string tasks_path = 6;
   string created_at = 7;
-  bool is_paused = 8;
+  reserved 8;
+  reserved "is_paused";
   optional string obsidian_vault = 9;
   bool snapshot_enabled = 10;
   ProjectLanding landing = 11;
+  ProjectStatus status = 12;
 }
 
 message ResumeProjectRequest {

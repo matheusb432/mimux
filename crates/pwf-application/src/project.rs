@@ -9,6 +9,7 @@ pub mod get_projects;
 pub mod list_projects;
 pub mod pause_project;
 pub mod refresh_project_snapshot;
+pub mod remove_project;
 pub mod rename_project;
 pub mod resume_project;
 pub mod runtime_path;

@@ -15,6 +15,7 @@ pub use module::{
 };
 pub use pwf_infra::{
     database::legacy_import::{LegacyImport, LegacyImportError},
+    project_store::delete_project_settings,
     record_kinds::{TasksApplied, TasksRecordKind, TasksRecordKinds},
 };
 pub use pwf_models::fleet::{Fleet, FleetError};

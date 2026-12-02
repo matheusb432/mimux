@@ -1,12 +1,12 @@
 //! Pausing and resuming go through the catalogue, so every module and mimux's own views follow.
 
 use pwf_application::{
-    ports::project_catalogue::{CatalogueProjectStatus, ProjectCatalogueError},
+    ports::project_catalogue::ProjectCatalogueError,
     project::{
         pause_project::PauseProjectError, resume_project::ResumeProjectError, task_location,
     },
 };
-use pwf_models::project::{HomeDirectory, ProjectId, ProjectTasksPath};
+use pwf_models::project::{HomeDirectory, ProjectId, ProjectStatus, ProjectTasksPath};
 use pwf_wire::project::ProjectStateChange;
 
 use super::{SqliteProjectStore, settings_rows};
@@ -32,7 +32,7 @@ pub(super) async fn pause(
         .ok_or_else(|| PauseProjectError::ProjectNotFound {
             id: project_id.clone(),
         })?;
-    let changed = before.status == CatalogueProjectStatus::Active;
+    let changed = before.status == ProjectStatus::Active;
     let after = if changed {
         store
             .catalogue
@@ -86,7 +86,7 @@ pub(super) async fn resume(
         .ok_or_else(|| ResumeProjectError::ProjectNotFound {
             id: project_id.clone(),
         })?;
-    let changed = before.status != CatalogueProjectStatus::Active;
+    let changed = before.status != ProjectStatus::Active;
     let after = if changed {
         store
             .catalogue

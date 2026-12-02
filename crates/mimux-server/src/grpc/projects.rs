@@ -45,6 +45,7 @@ use crate::{
         invalid_argument, logged_status, project_checkout_missing_status, status,
         unavailable_hosts,
     },
+    project_module_rows::HostedModuleProjectRows,
     remote_hosts::RemoteHosts,
     state::{AppState, CommittedChange},
 };
@@ -166,9 +167,13 @@ impl ProjectService for ProjectApi {
         request: Request<DeleteProjectRequest>,
     ) -> Result<Response<DeleteProjectResponse>, Status> {
         let project_id = decode_project_id(request.into_inner().project_id)?;
-        delete_project::execute(delete_project::DeleteProject { project_id }, &self.state.db)
-            .await
-            .map_err(delete_project_status)?;
+        delete_project::execute(
+            delete_project::DeleteProject { project_id },
+            &self.state.db,
+            &HostedModuleProjectRows,
+        )
+        .await
+        .map_err(delete_project_status)?;
         self.publish_project_catalog_change();
         Ok(Response::new(DeleteProjectResponse {}))
     }

@@ -40,7 +40,7 @@ async fn claims_wait_for_task_mutations_and_revalidate_the_resulting_status() ->
         directory
             .to_str()
             .context("task directory is not Unicode")?,
-        false,
+        pwf_models::project::ProjectStatus::Active,
     )
     .await?;
     fs::write(
@@ -168,7 +168,7 @@ async fn state_with_a_blocking_task_file(root: &Path) -> anyhow::Result<(AppStat
         directory
             .to_str()
             .context("task directory is not Unicode")?,
-        false,
+        pwf_models::project::ProjectStatus::Active,
     )
     .await?;
     let pipe = directory.join("FOO-0001.md");

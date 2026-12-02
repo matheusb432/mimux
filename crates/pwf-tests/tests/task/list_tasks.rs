@@ -187,7 +187,7 @@ async fn run_with_snapshots(
             project.title.as_ref(),
             project.source.as_ref().unwrap().value().as_ref(),
             project.tasks.path().as_ref(),
-            project.is_paused,
+            !project.status.is_active(),
         )
         .await;
     }

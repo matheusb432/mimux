@@ -89,6 +89,7 @@ async fn dispatch(
                 Some(project::Command::Pause(arguments)) => !arguments.json,
                 Some(project::Command::Rename(arguments)) => !arguments.json,
                 Some(project::Command::Resume(arguments)) => !arguments.json,
+                Some(project::Command::Remove(_)) => true,
                 Some(project::Command::Get(_)) | None => false,
             };
             let colors = if human_output {

@@ -1,11 +1,11 @@
 //! Lands verified tasks from their Git worktree on the frontend's host, where the worktree is.
 //!
-//! It refuses a paused project or one whose landing is off, a dirty worktree, uncommitted changes
-//! in the main checkout to files the branch changes, and a branch that cannot fast-forward main. It
-//! then fast-forwards main, or runs the project's landing command instead, closes the tasks with
-//! the landed commit range, and empties and unregisters the worktree while keeping its folder. `pwf
-//! task land` and the MCP child's `task_land` share it; the server only stores the project's
-//! landing and closes the tasks.
+//! It refuses a project that is not active or whose landing is off, a dirty worktree, uncommitted
+//! changes in the main checkout to files the branch changes, and a branch that cannot fast-forward
+//! main. It then fast-forwards main, or runs the project's landing command instead, closes the
+//! tasks with the landed commit range, and empties and unregisters the worktree while keeping its
+//! folder. `pwf task land` and the MCP child's `task_land` share it; the server only stores the
+//! project's landing and closes the tasks.
 
 mod git;
 mod program;
@@ -23,7 +23,7 @@ use pwf_client::{
     task::TaskClient,
 };
 use pwf_models::{
-    project::{ProjectId, ProjectLandingCommand},
+    project::{InactiveProject, ProjectId, ProjectLandingCommand},
     session::SessionTaskIds,
     task::{TaskId, TaskReport},
 };
@@ -120,10 +120,8 @@ pub enum LandError {
         "{id} is {status}; land closes active tasks, so activate it with `pwf task activate {id}` first"
     )]
     TaskNotActive { id: TaskId, status: &'static str },
-    #[error(
-        "project {project} is paused, so its tasks only read and land cannot close them; resume it with `pwf project resume {project}` first"
-    )]
-    ProjectPaused { project: ProjectId },
+    #[error(transparent)]
+    ProjectNotActive(InactiveProject),
     #[error(
         "landing is off for project {project}, so its work merges some other way, such as a pull request; to land its tasks with pwf, run `pwf project edit {project} --land builtin` or `pwf project edit {project} --land-command '<command>'`"
     )]
@@ -253,10 +251,10 @@ pub async fn land_tasks(
             context: format!("reading project {}", request.task_ids.project_id()),
             source,
         })?;
-    if project.is_paused {
-        return Err(LandError::ProjectPaused {
-            project: request.task_ids.project_id().clone(),
-        });
+    let status = pwf_client::project::decode_project_status(project.status)
+        .map_err(|error| LandError::UnexpectedResponse(error.to_string()))?;
+    if let Some(inactive) = InactiveProject::new(request.task_ids.project_id().clone(), status) {
+        return Err(LandError::ProjectNotActive(inactive));
     }
     let landing = match pwf_client::project::decode_project_landing(project.landing)
         .map_err(|error| LandError::UnexpectedResponse(error.to_string()))?

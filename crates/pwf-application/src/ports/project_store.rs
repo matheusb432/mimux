@@ -11,8 +11,9 @@ use pwf_wire::project::{
 
 use crate::project::{
     add_project::AddProjectError, get_project::GetProjectError, list_projects::ListProjectsError,
-    pause_project::PauseProjectError, rename_project::RenameProjectError,
-    resume_project::ResumeProjectError, update_project::UpdateProjectError,
+    pause_project::PauseProjectError, remove_project::RemoveProjectError,
+    rename_project::RenameProjectError, resume_project::ResumeProjectError,
+    update_project::UpdateProjectError,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -80,4 +81,10 @@ pub trait ProjectStore: Send + Sync + 'static {
         expected: &Project,
         home: &HomeDirectory,
     ) -> impl Future<Output = Result<Project, RenameProjectError>> + Send;
+    /// Removes one of pwf's projects from the catalogue with the tasks and git modules' settings
+    /// for it.
+    fn remove_project(
+        &self,
+        project_id: ProjectId,
+    ) -> impl Future<Output = Result<(), RemoveProjectError>> + Send;
 }

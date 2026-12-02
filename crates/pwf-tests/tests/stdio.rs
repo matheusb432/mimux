@@ -7,6 +7,7 @@ mod support;
 
 use std::{
     fs,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -541,6 +542,61 @@ fn closing_a_task_that_is_not_active_names_its_state_and_writes_nothing() -> any
         assert!(!task.contains("tags:"), "{task}");
     }
     Ok(())
+}
+
+#[test]
+fn a_paused_projects_tasks_read_while_writes_name_its_status_and_write_nothing()
+-> anyhow::Result<()> {
+    let fixture = Fixture::with_server()?;
+    let project = fixture.add_project("ALP", "Alpha")?;
+    let mut mcp = fixture.mcp(&project.source)?;
+    mcp.ok("task_add", &json!({"title": "Archived"}))?;
+    fixture.pwf(&["project", "pause", "ALP"])?;
+    let tasks = fixture.path("tasks").join("Alpha");
+    let before = directory_snapshot(&tasks)?;
+
+    let task = mcp.ok("task_get", &json!({"id": "ALP-0001", "body": false}))?;
+    assert!(task.starts_with("ALP-0001 [active] Archived\n"), "{task}");
+    for (tool, arguments) in [
+        (
+            "task_update",
+            json!({"id": "ALP-0001", "status": "backlog"}),
+        ),
+        (
+            "task_update",
+            json!({"id": "ALP-0001", "status": "done", "report": "Shipped."}),
+        ),
+        ("task_add", json!({"project": "ALP", "title": "Another"})),
+        ("note_add", json!({"project": "ALP", "title": "Picks"})),
+    ] {
+        let outcome = mcp.call(tool, &arguments)?;
+        assert!(
+            outcome.is_error
+                && outcome.text.contains("project ALP is paused")
+                && outcome.text.contains("`pwf project resume ALP`"),
+            "{tool} {arguments}: {outcome:?}"
+        );
+    }
+    assert_eq!(directory_snapshot(&tasks)?, before);
+    Ok(())
+}
+
+/// Every file below `directory` with its contents, in path order.
+fn directory_snapshot(directory: &Path) -> anyhow::Result<Vec<(PathBuf, Vec<u8>)>> {
+    let mut files = Vec::new();
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                files.push((path.clone(), fs::read(&path)?));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 /// Polls until a tool result satisfies `done`, because claims settle asynchronously.

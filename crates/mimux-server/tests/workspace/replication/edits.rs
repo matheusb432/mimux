@@ -1,6 +1,6 @@
-//! How edits replicate: edits, deletes, and reorders reach the other box, concurrent edits
-//! converge, cursors resume, catalogs move for open clients, and unsupported or refused peers show
-//! their state.
+//! How edits replicate: edits, deletes, and reorders reach the other box, a deleted project's
+//! module rows with it, concurrent edits converge, cursors resume, catalogs move for open clients,
+//! and unsupported or refused peers show their state.
 
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,9 @@ async fn open_tab(peer: &Peer, session: &str) {
 }
 
 const BETA: &str = "SELECT count(*) FROM project WHERE project_id = 'BET'";
+const BETA_MODULE_ROWS: &str = "SELECT \
+    (SELECT count(*) FROM tasks_project_settings WHERE project_id = 'BET') \
+    + (SELECT count(*) FROM git_project_settings WHERE project_id = 'BET')";
 const PROFILE_ORDER: &str =
     "SELECT group_concat(name, ' ') FROM (SELECT name FROM profile ORDER BY position)";
 #[tokio::test]
@@ -64,6 +67,14 @@ async fn edits_and_deletes_on_either_box_reach_the_other() {
         .await
         .unwrap();
     assert_eq!(tower.wait_for(BETA, &1_i64).await, 1);
+    gus.execute_statement(
+        "INSERT INTO tasks_project_settings (project_id, tasks_kind, tasks_path) \
+         VALUES ('BET', 'directory', '/tasks/beta'); \
+         INSERT INTO git_project_settings (project_id) VALUES ('BET');",
+    )
+    .await;
+    tower.sync().await;
+    assert_eq!(tower.wait_for(BETA_MODULE_ROWS, &2_i64).await, 2);
     let mut projects = pb::project_service_client::ProjectServiceClient::new(tower.channel().await);
     projects
         .delete_project(pb::DeleteProjectRequest {
@@ -72,6 +83,7 @@ async fn edits_and_deletes_on_either_box_reach_the_other() {
         .await
         .unwrap();
     assert_eq!(gus.wait_for(BETA, &0_i64).await, 0);
+    assert_eq!(gus.wait_for(BETA_MODULE_ROWS, &0_i64).await, 0);
     assert_eq!(
         gus.scalar::<i64>(
             "SELECT count(*) FROM replica_record WHERE kind = 'core.project' AND key = 'BET' \

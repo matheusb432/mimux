@@ -452,6 +452,88 @@ impl fmt::Display for ProjectLanding {
     }
 }
 
+/// Where mimux's project list keeps a project: an active project takes task and note changes,
+/// while pwf reads a paused or unmanaged one's tasks but refuses changes to its tasks and notes,
+/// though not to its task groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectStatus {
+    Active,
+    Paused,
+    /// Registered without mimux managing it, whether or not it is also paused.
+    Unmanaged,
+}
+
+impl ProjectStatus {
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
+    /// `active`, `paused`, or `unmanaged`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Unmanaged => "unmanaged",
+        }
+    }
+}
+
+impl fmt::Display for ProjectStatus {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+/// A paused or unmanaged project, whose tasks pwf reads but whose tasks and notes it does not
+/// change.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub struct InactiveProject {
+    id: ProjectId,
+    status: ProjectStatus,
+}
+
+impl InactiveProject {
+    /// Returns `None` for an active project.
+    #[must_use]
+    pub fn new(id: ProjectId, status: ProjectStatus) -> Option<Self> {
+        (!status.is_active()).then_some(Self { id, status })
+    }
+
+    #[must_use]
+    pub const fn id(&self) -> &ProjectId {
+        &self.id
+    }
+
+    #[must_use]
+    pub const fn status(&self) -> ProjectStatus {
+        self.status
+    }
+}
+
+/// Names the command that makes the project active again.
+impl fmt::Display for InactiveProject {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { id, status } = self;
+        write!(
+            formatter,
+            "project {id} is {status}, and pwf changes its tasks and notes only after "
+        )?;
+        match status {
+            ProjectStatus::Unmanaged => {
+                write!(
+                    formatter,
+                    "`mimux project manage {id}` brings it back under management"
+                )
+            }
+            ProjectStatus::Active | ProjectStatus::Paused => {
+                write!(formatter, "`pwf project resume {id}` makes it active again")
+            }
+        }
+    }
+}
+
 /// Describes one managed project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
@@ -468,8 +550,7 @@ pub struct Project {
     pub landing: ProjectLanding,
     /// RFC 3339 UTC creation timestamp.
     pub created_at: ProjectCreatedAt,
-    /// Reports whether the project is paused.
-    pub is_paused: bool,
+    pub status: ProjectStatus,
 }
 
 fn validate_project_name(raw: &str) -> Result<(), ProjectNameError> {

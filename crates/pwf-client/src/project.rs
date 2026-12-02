@@ -2,8 +2,11 @@ use std::path::{Component, Path, PathBuf};
 
 use pwf_wire::pb::{self, project_service_client::ProjectServiceClient};
 pub use pwf_wire::{
-    project::{ProjectLanding, ProjectLandingCommand},
-    proto::project::{DecodeProjectLandingError, decode_project_landing},
+    project::{ProjectLanding, ProjectLandingCommand, ProjectStatus},
+    proto::project::{
+        DecodeProjectLandingError, DecodeProjectStatusError, decode_project_landing,
+        decode_project_status,
+    },
 };
 
 /// Encodes a landing for an update request.
@@ -271,6 +274,17 @@ impl ProjectClient {
             .await
             .map(tonic::Response::into_inner)
             .map_err(Into::into)
+    }
+
+    pub async fn delete_project(
+        &self,
+        request: pb::DeleteProjectRequest,
+    ) -> Result<pb::DeleteProjectResponse, ClientError> {
+        self.client()
+            .delete_project(request)
+            .await
+            .map(tonic::Response::into_inner)
+            .map_err(|status| ClientError::from_mutation(status, None))
     }
 
     pub async fn pause_project(
