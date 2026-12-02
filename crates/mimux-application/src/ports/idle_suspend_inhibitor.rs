@@ -1,4 +1,4 @@
-use mimux_models::sleep_hold::IdleSuspendDelay;
+use mimux_models::sleep_hold::IdleSuspend;
 
 use super::SleepInhibitorError;
 
@@ -8,9 +8,9 @@ pub trait IdleSuspendInhibitor: Send + Sync + 'static {
     /// Lets the desktop idle-suspend the machine again once dropped.
     type Hold: Send + 'static;
 
-    /// How long the desktop waits before it idle-suspends the machine, as it stands now, or
-    /// `None` when it does not, or when no desktop this build knows runs.
-    fn idle_suspend_delay(&self) -> impl Future<Output = Option<IdleSuspendDelay>> + Send;
+    /// How the desktop idle-suspends the machine, as it stands now, or `None` when it does not,
+    /// or when no desktop this build knows runs.
+    fn idle_suspend(&self) -> impl Future<Output = Option<IdleSuspend>> + Send;
 
     /// Holds the desktop's idle suspend off, leaving its screen blanking and locking alone.
     fn inhibit(&self) -> impl Future<Output = Result<Self::Hold, SleepInhibitorError>> + Send;

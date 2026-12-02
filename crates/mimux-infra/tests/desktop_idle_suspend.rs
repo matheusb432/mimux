@@ -210,6 +210,6 @@ async fn a_machine_without_a_desktop_this_build_knows_never_idle_suspends() -> a
         Some(directory.path().join("hypridle.conf")),
     );
 
-    assert_eq!(inhibitor.idle_suspend_delay().await, None);
+    assert_eq!(inhibitor.idle_suspend().await, None);
     Ok(())
 }

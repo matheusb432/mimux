@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 use mimux_application::ports::{IdleSuspendInhibitor, SleepInhibitor};
 use mimux_models::{
     agents::{AgentStatuses, AgentsWorking},
-    sleep_hold::{IdleSuspendDelay, SleepHolds},
+    sleep_hold::{IdleSuspend, IdleSuspendCountStart, SleepHolds},
 };
 use tokio::{sync::watch, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -124,8 +124,9 @@ pub(crate) async fn follow_agents<I: SleepInhibitor>(
 }
 
 /// Follows the input typed into this machine's terminals until `cancellation`, holding its
-/// desktop's idle suspend off from an input until the desktop's own idle-suspend delay has passed
-/// since the last one, and holding nothing while the desktop does not idle-suspend the machine.
+/// desktop's idle suspend off from an input for [`IdleSuspend::hold_after_input`] after the last
+/// one, telling peers and clients the machine stays awake until its desktop may idle-suspend it,
+/// and holding nothing while the desktop does not idle-suspend the machine.
 pub(crate) async fn follow_terminal_use<I: IdleSuspendInhibitor>(
     inhibitor: I,
     published: SleepHoldState,
@@ -149,7 +150,7 @@ pub(crate) async fn follow_terminal_use<I: IdleSuspendInhibitor>(
         if quiet_until.is_some_and(|until| input_at < until) {
             continue;
         }
-        let Some(delay) = inhibitor.idle_suspend_delay().await else {
+        let Some(idle_suspend) = inhibitor.idle_suspend().await else {
             tracing::debug!(
                 "this machine's desktop does not idle-suspend it, so terminal input holds nothing"
             );
@@ -168,45 +169,86 @@ pub(crate) async fn follow_terminal_use<I: IdleSuspendInhibitor>(
             }
         };
         quiet_until = None;
+        let idle_suspend_delay_s = idle_suspend.delay.get().as_secs();
         tracing::info!(
-            idle_suspend_delay_s = delay.get().as_secs(),
+            idle_suspend_delay_s,
+            hold_after_input_s = idle_suspend.hold_after_input().as_secs(),
             "holding idle suspend off while a terminal is in use"
         );
-        let ended = hold_while_in_use(&mut inputs, delay, &published, &cancellation).await;
+        let in_use = hold_while_in_use(&mut inputs, idle_suspend, &published, &cancellation).await;
         drop(hold);
-        published.hold_terminal_until(None);
-        if ended == TerminalHold::Stopped {
+        let Ok(last_input_at) = in_use else {
+            published.hold_terminal_until(None);
             return;
+        };
+        match idle_suspend.count_start {
+            IdleSuspendCountStart::LocalInputOrHoldEnd => tracing::info!(
+                idle_suspend_delay_s,
+                "no terminal was used for a while, so the desktop counts its idle-suspend delay \
+                 again from now"
+            ),
+            IdleSuspendCountStart::LocalInput => tracing::info!(
+                "no terminal was used for the idle-suspend delay, so this machine may idle-suspend \
+                 again"
+            ),
         }
-        tracing::info!(
-            "no terminal was used for the idle-suspend delay, so this machine may idle-suspend again"
-        );
+        let awake_until = last_input_at + idle_suspend.awake_after_input_min();
+        match wait_until_input(&mut inputs, awake_until, &cancellation).await {
+            Waited::Lapsed => published.hold_terminal_until(None),
+            // The next hold names its own end, so what peers were told stands until then.
+            Waited::Input => inputs.mark_changed(),
+            Waited::Stopped => {
+                published.hold_terminal_until(None);
+                return;
+            }
+        }
+    }
+}
+
+/// The follower was stopped, or the sender of terminal input closed.
+#[derive(Debug, Eq, PartialEq)]
+struct FollowerStopped;
+
+/// Holds while `idle_suspend` says input keeps the desktop held, returning when the latest of
+/// `inputs` arrived once that has passed since it, and keeping in `published` when the desktop
+/// may idle-suspend the machine.
+async fn hold_while_in_use(
+    inputs: &mut watch::Receiver<Option<Instant>>,
+    idle_suspend: IdleSuspend,
+    published: &SleepHoldState,
+    cancellation: &CancellationToken,
+) -> Result<Instant, FollowerStopped> {
+    loop {
+        let input_at = inputs.borrow_and_update().unwrap_or_else(Instant::now);
+        let ends_at = input_at + idle_suspend.hold_after_input();
+        published.hold_terminal_until(Some(hold_end_on_clock(
+            input_at + idle_suspend.awake_after_input_min(),
+        )));
+        tokio::select! {
+            () = cancellation.cancelled() => return Err(FollowerStopped),
+            () = tokio::time::sleep_until(ends_at) => return Ok(input_at),
+            changed = inputs.changed() => if changed.is_err() { return Err(FollowerStopped) },
+        }
     }
 }
 
 #[derive(Debug, Eq, PartialEq)]
-enum TerminalHold {
+enum Waited {
     Lapsed,
+    Input,
     Stopped,
 }
 
-/// Waits until `delay` has passed since the latest of `inputs`, keeping when the hold ends in
-/// `published`.
-async fn hold_while_in_use(
+/// Waits until `until`, or until more of `inputs` arrives.
+async fn wait_until_input(
     inputs: &mut watch::Receiver<Option<Instant>>,
-    delay: IdleSuspendDelay,
-    published: &SleepHoldState,
+    until: Instant,
     cancellation: &CancellationToken,
-) -> TerminalHold {
-    loop {
-        let input_at = inputs.borrow_and_update().unwrap_or_else(Instant::now);
-        let ends_at = input_at + delay.get();
-        published.hold_terminal_until(Some(hold_end_on_clock(ends_at)));
-        tokio::select! {
-            () = cancellation.cancelled() => return TerminalHold::Stopped,
-            () = tokio::time::sleep_until(ends_at) => return TerminalHold::Lapsed,
-            changed = inputs.changed() => if changed.is_err() { return TerminalHold::Stopped },
-        }
+) -> Waited {
+    tokio::select! {
+        () = cancellation.cancelled() => Waited::Stopped,
+        () = tokio::time::sleep_until(until) => Waited::Lapsed,
+        changed = inputs.changed() => if changed.is_ok() { Waited::Input } else { Waited::Stopped },
     }
 }
 
@@ -265,6 +307,7 @@ mod tests {
             AgentActivity, AgentActivityRevision, AgentConversationId, AgentHarness, AgentStatus,
             AgentThreadKey, AgentTime,
         },
+        sleep_hold::IdleSuspendDelay,
         terminal_activity::TerminalPaneId,
     };
     use tokio::sync::mpsc;
@@ -473,9 +516,9 @@ mod tests {
         follower.stop().await;
     }
 
-    /// Stands in for a desktop that idle-suspends after `delay`, or never without one.
+    /// Stands in for a desktop that idle-suspends as `idle_suspend` says, or never without it.
     struct FakeDesktop {
-        delay: Option<IdleSuspendDelay>,
+        idle_suspend: Option<IdleSuspend>,
         reads: Arc<AtomicUsize>,
         events: mpsc::UnboundedSender<Event>,
     }
@@ -483,9 +526,9 @@ mod tests {
     impl IdleSuspendInhibitor for FakeDesktop {
         type Hold = FakeHold;
 
-        fn idle_suspend_delay(&self) -> impl Future<Output = Option<IdleSuspendDelay>> + Send {
+        fn idle_suspend(&self) -> impl Future<Output = Option<IdleSuspend>> + Send {
             self.reads.fetch_add(1, Ordering::Relaxed);
-            std::future::ready(self.delay)
+            std::future::ready(self.idle_suspend)
         }
 
         fn inhibit(&self) -> impl Future<Output = Result<FakeHold, SleepInhibitorError>> + Send {
@@ -506,13 +549,13 @@ mod tests {
     }
 
     impl TerminalFollower {
-        fn start(delay: Option<Duration>) -> Self {
+        fn start(idle_suspend: Option<IdleSuspend>) -> Self {
             let (events_sender, events) = mpsc::unbounded_channel();
             let reads = Arc::default();
             let published = SleepHoldState::default();
             let cancellation = CancellationToken::new();
             let desktop = FakeDesktop {
-                delay: delay.and_then(IdleSuspendDelay::new),
+                idle_suspend,
                 reads: Arc::clone(&reads),
                 events: events_sender,
             };
@@ -542,9 +585,19 @@ mod tests {
         }
     }
 
+    fn idle_suspend(delay: Duration, count_start: IdleSuspendCountStart) -> IdleSuspend {
+        IdleSuspend {
+            delay: IdleSuspendDelay::new(delay).unwrap(),
+            count_start,
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn terminal_input_holds_idle_suspend_off_until_the_delay_passes_after_the_last_input() {
-        let mut follower = TerminalFollower::start(Some(Duration::from_mins(60)));
+        let mut follower = TerminalFollower::start(Some(idle_suspend(
+            Duration::from_mins(60),
+            IdleSuspendCountStart::LocalInput,
+        )));
         follower.input().await;
         assert_eq!(follower.events.try_recv(), Ok(held("terminal")));
         assert!(follower.published.current().terminal_in_use_until.is_some());
@@ -572,6 +625,61 @@ mod tests {
         follower.cancellation.cancel();
         follower.task.await.unwrap();
         assert_eq!(follower.events.try_recv(), Ok(released("terminal")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_desktop_that_counts_from_the_holds_end_is_held_a_minute_and_reported_awake_its_delay_after()
+     {
+        let mut follower = TerminalFollower::start(Some(idle_suspend(
+            Duration::from_mins(45),
+            IdleSuspendCountStart::LocalInputOrHoldEnd,
+        )));
+        follower.input().await;
+        assert_eq!(follower.events.try_recv(), Ok(held("terminal")));
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        follower.input().await;
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        follower.settle().await;
+        assert!(
+            follower.events.try_recv().is_err(),
+            "input renews the hold, without taking another"
+        );
+
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        follower.settle().await;
+        assert_eq!(
+            follower.events.try_recv(),
+            Ok(released("terminal")),
+            "the hold ends a minute after the last input, and the desktop's delay runs from there"
+        );
+        assert!(
+            follower.published.current().terminal_in_use_until.is_some(),
+            "the machine is still said to stay awake while the desktop's delay runs"
+        );
+
+        tokio::time::sleep(Duration::from_mins(10)).await;
+        follower.input().await;
+        assert_eq!(
+            follower.events.try_recv(),
+            Ok(held("terminal")),
+            "input while the delay runs takes a new hold"
+        );
+        tokio::time::sleep(Duration::from_mins(1)).await;
+        follower.settle().await;
+        assert_eq!(follower.events.try_recv(), Ok(released("terminal")));
+        tokio::time::sleep(Duration::from_mins(44)).await;
+        follower.settle().await;
+        assert!(follower.published.current().terminal_in_use_until.is_some());
+        tokio::time::sleep(Duration::from_mins(1)).await;
+        follower.settle().await;
+        assert_eq!(
+            follower.published.current(),
+            SleepHolds::default(),
+            "once the delay has passed since the hold ended, nothing keeps the machine awake"
+        );
+        follower.cancellation.cancel();
+        follower.task.await.unwrap();
+        assert!(follower.events.try_recv().is_err(), "no hold was left");
     }
 
     #[tokio::test(start_paused = true)]

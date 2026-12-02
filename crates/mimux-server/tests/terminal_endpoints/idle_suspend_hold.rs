@@ -1,6 +1,6 @@
-//! Input typed into a terminal holds GNOME's idle suspend off through its session manager until
-//! GNOME's own idle-suspend delay has passed since the last input, and the server says so to its
-//! clients meanwhile.
+//! Input typed into a terminal holds GNOME's idle suspend off through its session manager for a
+//! short while after the last input, and the server tells its clients the box stays awake until
+//! GNOME's idle-suspend delay has also passed since the hold ended, which GNOME counts it from.
 
 use std::{os::unix::fs::PermissionsExt as _, path::Path, process::Stdio, time::Duration};
 
@@ -70,7 +70,8 @@ async fn wait_for_sleep_holds(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn terminal_input_holds_gnomes_idle_suspend_off_for_its_delay_and_the_server_says_so() {
+async fn terminal_input_holds_gnomes_idle_suspend_off_and_the_server_says_the_box_stays_awake_its_delay_after()
+ {
     let root = tempfile::tempdir().unwrap();
     let logind = FakeLogind::start(&root.path().join("system-bus")).await;
     let mut gnome = FakeGnomeSession::start(&root.path().join("session-bus")).await;
@@ -100,10 +101,17 @@ async fn terminal_input_holds_gnomes_idle_suspend_off_for_its_delay_and_the_serv
     assert_eq!(held.agents_working, 0);
 
     let released_after = gnome.released(&inhibitor).await;
+    let released_at = std::time::Instant::now();
     assert!(
         released_after < Duration::from_secs(IDLE_SUSPEND_SECONDS + 3),
         "the hold lasted {released_after:?} past input"
     );
     wait_for_sleep_holds(&channel, |holds| holds.is_none()).await;
+    let awake_after_release = released_at.elapsed();
+    assert!(
+        awake_after_release >= Duration::from_millis(IDLE_SUSPEND_SECONDS * 1000 - 500),
+        "GNOME counts its delay again from the hold's end, yet the box was said to stay awake only \
+         {awake_after_release:?} after it"
+    );
     drop(terminal);
 }

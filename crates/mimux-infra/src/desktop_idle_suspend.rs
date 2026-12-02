@@ -2,12 +2,12 @@
 //! from another device.
 //!
 //! GNOME's power daemon leaves its sleep timer unarmed while a session inhibitor that names
-//! suspend is held, and arms it again once none is, counted from the last input at the machine's
-//! own keyboard and mouse, so the machine suspends as soon as its delay has passed. A logind
-//! `sleep` block would instead have GNOME give up the suspend it tries during the hold until the
-//! next stretch without that input. hypridle's own inhibitors stop its screen blanking too, so a
-//! hypridle desktop is held through that block, after which hypridle runs its suspend command only
-//! once another of its timeouts passes.
+//! suspend is held, and arms it again once none is, counted on the compositor's idle time, which
+//! restarts whenever the session's inhibitors change, so the machine suspends its whole delay
+//! after the hold ends. A logind `sleep` block would instead have GNOME give up the suspend it
+//! tries during the hold until the next stretch without that input. hypridle's own inhibitors stop
+//! its screen blanking too, so a hypridle desktop is held through that block, after which hypridle
+//! runs its suspend command only once another of its timeouts passes.
 
 use std::{
     path::{Path, PathBuf},
@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_application::ports::{IdleSuspendInhibitor, SleepInhibitorError};
-use mimux_models::sleep_hold::IdleSuspendDelay;
+use mimux_models::sleep_hold::{IdleSuspend, IdleSuspendCountStart, IdleSuspendDelay};
 use zbus::zvariant::OwnedValue;
 
 use crate::{
@@ -177,7 +177,7 @@ enum Held {
 impl IdleSuspendInhibitor for DesktopIdleSuspendInhibitor {
     type Hold = DesktopIdleSuspendHold;
 
-    async fn idle_suspend_delay(&self) -> Option<IdleSuspendDelay> {
+    async fn idle_suspend(&self) -> Option<IdleSuspend> {
         match self.desktop().await? {
             Desktop::Gnome => {
                 let on_battery = self.on_battery().await;
@@ -192,11 +192,17 @@ impl IdleSuspendInhibitor for DesktopIdleSuspendInhibitor {
                 let (action, timeout) =
                     tokio::join!(read_gsetting(action_key), read_gsetting(timeout_key));
                 match gnome_idle_action(action.as_deref(), timeout.as_deref()) {
-                    GnomeIdleAction::SleepsAfter(after) => IdleSuspendDelay::new(after),
+                    GnomeIdleAction::SleepsAfter(after) => Some(IdleSuspend {
+                        delay: IdleSuspendDelay::new(after)?,
+                        count_start: IdleSuspendCountStart::LocalInputOrHoldEnd,
+                    }),
                     GnomeIdleAction::StaysAwake | GnomeIdleAction::Unreadable => None,
                 }
             }
-            Desktop::Hypridle(config) => hypridle_suspend_delay(&read_bounded(&config).await?),
+            Desktop::Hypridle(config) => Some(IdleSuspend {
+                delay: hypridle_suspend_delay(&read_bounded(&config).await?)?,
+                count_start: IdleSuspendCountStart::LocalInput,
+            }),
         }
     }
 
