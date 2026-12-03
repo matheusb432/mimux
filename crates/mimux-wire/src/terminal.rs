@@ -1,4 +1,5 @@
 pub mod input;
+pub mod pane_listing;
 pub mod quick_read;
 
 #[cfg(feature = "grpc")]

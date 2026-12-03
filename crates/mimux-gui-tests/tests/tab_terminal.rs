@@ -501,7 +501,7 @@ fn server_relaying_to(host: &Server) -> (tempfile::TempDir, Server) {
 for argument in "$@"; do remote="$argument"; done
 case "$remote" in
   "'mimux' 'terminal' 'list' '--json'") printf '["itest"]' ;;
-  "'mimux' 'terminal' 'panes' '--json'") printf '[]' ;;
+  *"'mimux' 'terminal' 'panes' '--json'") printf '[]' ;;
   "'mimux' 'terminal' 'relay'") MIMUX_RUNTIME_DIR="@RUNTIME@" exec "@CLI@" --port @PORT@ terminal relay ;;
   *) exit 64 ;;
 esac

@@ -54,7 +54,8 @@ use crate::support::{
 /// listing that finds `listing-held` there makes `listing-waits` and waits until it is gone, then
 /// fails as `stopped` has it when it held that word; a relay that finds `relay-held` waits the same
 /// way, making `relay-waits`, then ends as `ssh` does when the host refuses its key. Each waits 20
-/// s at most.
+/// s at most. It counts each listing in `listings`, and while `listing-repeats` exists a listing
+/// asked to repeat lists again for each line of its input, as a Mimux that keeps its listing does.
 const BOX_MIMUX: &str = r#"#!/bin/sh
 if test -f "$(dirname "$0")/stopped"; then echo 'mimux: the server is not running' >&2; exit 5; fi
 directory=$(dirname "$0")
@@ -72,12 +73,21 @@ case "$*" in
     cat "$(dirname "$0")/relay-frames"; cat > /dev/null ;;
   "terminal list --json") printf '["alpha"]' ;;
   "terminal panes --json")
-    if test -f "$directory/listing-held"; then
-      answer=$(cat "$directory/listing-held")
-      wait_while_held listing
-      if [ "$answer" = stopped ]; then echo 'mimux: the server is not running' >&2; exit 5; fi
-    fi
-    printf '[{"session_name":"alpha","panes":[{"pane_id":"%%1","active":true,"foreground_command":"zsh","title":null}]}]' ;;
+    list_panes() {
+      if test -f "$directory/stopped"; then echo 'mimux: the server is not running' >&2; exit 5; fi
+      if test -f "$directory/listing-held"; then
+        answer=$(cat "$directory/listing-held")
+        wait_while_held listing
+        if [ "$answer" = stopped ]; then echo 'mimux: the server is not running' >&2; exit 5; fi
+      fi
+      printf 'listing\n' >> "$directory/listings"
+      printf '[{"session_name":"alpha","panes":[{"pane_id":"%%1","active":true,"foreground_command":"zsh","title":null}]}]\n'
+    }
+    if [ "$MIMUX_TERMINAL_PANES_REPEAT" = 1 ] && test -f "$directory/listing-repeats"; then
+      while read -r request; do list_panes; done
+    else
+      list_panes
+    fi ;;
   "terminal activity watch"*) echo 'mimux: the server is not running' >&2; exit 5 ;;
   "workspace watch") exec bash "$(dirname "$0")/watch-relay.bash" ;;
   *) printf 'unexpected mimux command: %s\n' "$*" >&2; exit 64 ;;
@@ -194,6 +204,70 @@ async fn a_paused_box_is_silent_on_every_path_until_it_resumes() {
         matches!(listing, Listing::Running(running) if running.session_names == ["alpha"])
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_kept_on_a_box_fails_once_it_pauses_and_is_kept_again_once_it_resumes() {
+    let Some(mut lab) = NetworkLab::enter(
+        "sleeping_box::a_listing_kept_on_a_box_fails_once_it_pauses_and_is_kept_again_once_it_resumes",
+    ) else {
+        return;
+    };
+    let notebook = lab.add_box("notebook");
+    write_executable(&notebook.login_directory().join("mimux"), BOX_MIMUX);
+    std::fs::write(notebook.login_directory().join("listing-repeats"), "").unwrap();
+    let watcher_root = tempfile::tempdir().unwrap();
+    let executables = watcher_root.path().join("bin");
+    let watcher = start_watcher(&lab, watcher_root.path(), WATCHER_TIMERS);
+    let watcher_channel = support::connect(watcher.port()).await;
+    let running = |listing: &Listing| matches!(listing, Listing::Running(running) if running.session_names == ["alpha"]);
+    wait_for_listing(&watcher_channel, running).await;
+    let connections = listing_attempts(&executables);
+    list_twice_more(&watcher_channel, &notebook).await;
+    assert_eq!(
+        listing_attempts(&executables),
+        connections,
+        "listings of a box that answers ask the command it keeps running"
+    );
+
+    notebook.pause();
+    refresh(&watcher_channel).await;
+    wait_for_listing(&watcher_channel, |listing| {
+        matches!(listing, Listing::Unreachable(_))
+    })
+    .await;
+
+    notebook.resume();
+    refresh(&watcher_channel).await;
+    wait_for_listing(&watcher_channel, running).await;
+    let connections = listing_attempts(&executables);
+    list_twice_more(&watcher_channel, &notebook).await;
+    assert_eq!(
+        listing_attempts(&executables),
+        connections,
+        "listings of a box that resumed ask the command it keeps running since"
+    );
+}
+
+/// Has the watching server list notebook twice more, each counted by notebook's Mimux.
+async fn list_twice_more(watcher: &support::Channel, notebook: &LabBox) {
+    let listings = || {
+        std::fs::read_to_string(notebook.login_directory().join("listings"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    for _ in 0..2 {
+        let listed = listings();
+        refresh(watcher).await;
+        let counted = timeout(LISTING_WAIT_MAX, async {
+            while listings() == listed {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(counted.is_ok(), "notebook's Mimux was not asked to list");
+    }
 }
 
 /// Bounds a refusal the watching server decides from its own listing, far below the 10 s connect

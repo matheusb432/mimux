@@ -54,7 +54,9 @@ if test -f "$status"; then cat "$status"; else echo 'failed to connect to local 
 "#;
 
 /// Answers as `notebook`'s Mimux does. It lists the sessions in `sessions` beside it, each with one
-/// pane in pane scans, which it counts in `sessions.scans`, records sessions created or deleted
+/// pane in pane scans, which it counts in `sessions.scans`, once for each `ssh` that asks, which it
+/// counts in `sessions.logins`, or, while `sessions.repeats` exists, once for each line of that
+/// `ssh`'s input, as a Mimux that repeats its listing does. It records sessions created or deleted
 /// through it there, stores uploads it receives in `uploaded` beside it, and answers a terminal
 /// relay with the frames in `relay-frames`, keeping the relay's input in `relay-input-<pid>`. While
 /// `sessions.offline` exists, listings, relays, creations, scratch starts, deletions, uploads, and
@@ -90,13 +92,17 @@ case "$remote" in
     if test -f "$state.offline"; then cat "$state.offline" >&2; exit 255; fi
     awk 'BEGIN { printf "[" } { printf "%s\"%s\"", (NR > 1 ? "," : ""), $0 } END { printf "]" }' "$state" ;;
   *"'mimux' 'terminal' 'panes' '--json'"*)
-    printf 'scan\n' >> "$state.scans"
-    if test -f "$state.offline"; then cat "$state.offline" >&2; exit 255; fi
-    listed="$state"
-    awk 'BEGIN { printf "[" }
-      { printf "%s{\"session_name\":\"%s\",\"panes\":[{\"pane_id\":\"%%%d\",\"active\":true,\"foreground_command\":\"zsh\",\"title\":null}]}",
-          (NR > 1 ? "," : ""), $0, NR }
-      END { printf "]" }' "$listed" ;;
+    list_panes() {
+      printf 'scan\n' >> "$state.scans"
+      if test -f "$state.offline"; then cat "$state.offline" >&2; exit 255; fi
+      listed="$state"
+      awk 'BEGIN { printf "[" }
+        { printf "%s{\"session_name\":\"%s\",\"panes\":[{\"pane_id\":\"%%%d\",\"active\":true,\"foreground_command\":\"zsh\",\"title\":null}]}",
+            (NR > 1 ? "," : ""), $0, NR }
+        END { printf "]\n" }' "$listed"
+    }
+    printf 'login\n' >> "$state.logins"
+    if test -f "$state.repeats"; then while read -r request; do list_panes; done; else list_panes; fi ;;
   *"'mimux' 'terminal' 'activity' 'watch'"*) echo 'mimux: the server is not running' >&2; exit 5 ;;
   *"'mimux' 'project' 'sessions'"*)
     unreached create; eval "set -- $remote"; printf '%s\n' "$5" >> "$state" ;;

@@ -8,7 +8,7 @@ use std::{process::Stdio, time::Duration};
 use anyhow::Context as _;
 use mimux_application::ports::{
     RemoteHostClient, RemoteHostCommandError, RemoteHostUnreachable, RemoteProjectUploadError,
-    RemoteScratchSessionError, terminal_activity_client::TerminalPaneInspection,
+    RemoteScratchSessionError,
 };
 use mimux_models::{
     ProjectId, ProjectPath, RemoteHost, ScratchSessionBase, SessionName, UploadFileBytes,
@@ -28,7 +28,7 @@ mod workspace;
 pub use activity_watch::SshActivityWatch;
 pub use agents::{AgentWatchSync, SshAgentsObserver};
 pub use host_activity::SshHostActivity;
-pub use listing::RemoteHostScanError;
+pub use listing::{RemoteHostScanError, SshPaneListing};
 pub use terminal_relay::{
     SshTerminalRelay, SshTerminalRelayEnd, SshTerminalRelayEndKind, SshTerminalRelayInput,
     SshTerminalRelayOutput,
@@ -411,16 +411,10 @@ impl SshRemoteHosts {
         self.ssh.forward_request(host, method, request).await
     }
 
-    /// Lists every pane of `host`'s sessions; see [`Ssh::scan_panes`].
-    ///
-    /// # Errors
-    ///
-    /// Explains for the user why the host or its Mimux did not answer, and says how.
-    pub async fn scan_panes(
-        &self,
-        host: &RemoteHost,
-    ) -> Result<Vec<TerminalPaneInspection>, RemoteHostScanError> {
-        self.ssh.scan_panes(host).await
+    /// Lists `host`'s panes through its own Mimux, over one connection kept between listings.
+    #[must_use]
+    pub const fn pane_listing(&self, host: RemoteHost) -> SshPaneListing {
+        SshPaneListing::new(self.ssh, host)
     }
 
     /// The name or address `host` connects to; see [`Ssh::configured_hostname`].

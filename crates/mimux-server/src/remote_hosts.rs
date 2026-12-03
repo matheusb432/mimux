@@ -2,7 +2,9 @@
 //! them.
 //!
 //! One command lists every pane of a host's sessions: it tells which sessions the host runs and,
-//! for the activity monitor, what each shows. A host is scanned often while a client follows the
+//! for the activity monitor, what each shows. Each host's watcher keeps that command running on
+//! one connection and asks it again for each scan, so a scan of a host that answers opens no
+//! login session there. A host is scanned often while a client follows the
 //! listings or the activity of one of its sessions, at a low rate otherwise, so its last answer
 //! stays known, and once for each request. While this box's Tailscale holds a host's machine as
 //! gone, by its offline flag or, while it lists the machine online, by two pings in a row that got
@@ -24,7 +26,7 @@ use std::{
 };
 
 use mimux_application::ports::terminal_activity_client::TerminalPaneInspection;
-use mimux_infra::ssh::SshRemoteHosts;
+use mimux_infra::ssh::{SshPaneListing, SshRemoteHosts};
 use mimux_models::{
     MachineName, RemoteHost, RemoteHostConnection, RemoteHostFailureKind, RemoteHostLanProbe,
     RemoteHostListing, RemoteHostPowerChange, RemoteHostPowerChangeKind, RemoteHostPowerDown,
@@ -33,6 +35,7 @@ use mimux_models::{
     RemoteHostWakeTargets, SessionName, connections::wake_relay::WakeRelayAddress,
     sleep_hold::SleepHolds,
 };
+use mimux_wire::terminal::pane_listing::TERMINAL_PANES_REQUEST_WAIT_MAX;
 use tokio::sync::{Mutex, MutexGuard, Notify, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -53,10 +56,15 @@ use tailnet::{
 };
 pub(crate) use terminal_relay::RelayedTerminals;
 
-/// Keeps listings, and with them a shared SSH connection, fresh between requests.
+/// Keeps listings fresh between requests.
 const LISTING_INTERVAL: Duration = Duration::from_secs(15);
-/// Keeps a host nobody follows known to answer, at one command a minute over a shared connection.
+/// Keeps a host nobody follows known to answer, at one listing a minute.
 const UNFOLLOWED_LISTING_INTERVAL: Duration = Duration::from_mins(1);
+// A host's kept listing ends by itself once it waited `TERMINAL_PANES_REQUEST_WAIT_MAX` for a
+// request, so the longest wait between listings of a host that answers stays well inside it; a
+// host that does not answer keeps no listing.
+const _: () =
+    assert!(UNFOLLOWED_LISTING_INTERVAL.as_secs() * 2 < TERMINAL_PANES_REQUEST_WAIT_MAX.as_secs());
 /// Caps the wait between listings of an unavailable host, whose attempts each cost a connection,
 /// and how long Tailscale's word that a host's machine is gone holds off `ssh` attempts there.
 const LISTING_DELAY_MAX: Duration = Duration::from_mins(2);
@@ -629,7 +637,7 @@ impl RemoteHosts {
         let watchers = self
             .configured
             .iter()
-            .map(|host| self.watch_host(host.clone()));
+            .map(|host| self.watch_host(host.clone(), self.client.pane_listing(host.clone())));
         tokio::select! {
             _ = futures_util::future::join_all(watchers) => {}
             () = self.poll_tailnet() => {}
@@ -638,15 +646,15 @@ impl RemoteHosts {
         }
     }
 
-    /// Scans `host` often while something wants it, at a low rate otherwise, and soon after each
-    /// request or sign of life, which also starts the backoff again, or after a failure soon after
-    /// this box resumed; a sign that comes while its spacing is closed brings its scan once the
-    /// spacing opens. While Tailscale holds its machine as gone and it did not answer its last
-    /// contact, it is not scanned unless an attempt was asked for or a sign of life came, the
-    /// machine answers on the local network, or the skip has lasted as long as the longest wait
-    /// between attempts at a failing host. A scan due while the host goes down as it announced
-    /// waits until contact with it is heard.
-    async fn watch_host(&self, host: RemoteHost) {
+    /// Scans `host` through `listing` often while something wants it, at a low rate otherwise, and
+    /// soon after each request or sign of life, which also starts the backoff again, or after a
+    /// failure soon after this box resumed; a sign that comes while its spacing is closed brings
+    /// its scan once the spacing opens. While Tailscale holds its machine as gone and it did not
+    /// answer its last contact, it is not scanned unless an attempt was asked for or a sign of life
+    /// came, the machine answers on the local network, or the skip has lasted as long as the
+    /// longest wait between attempts at a failing host. A scan due while the host goes down as it
+    /// announced waits until contact with it is heard.
+    async fn watch_host(&self, host: RemoteHost, mut listing: SshPaneListing) {
         let Some(scans) = self.scans.get(&host) else {
             return;
         };
@@ -701,7 +709,7 @@ impl RemoteHosts {
                 false
             } else {
                 skipping_since = None;
-                self.scan_host(&host, scans).await
+                self.scan_host(&host, scans, &mut listing).await
             };
             if running {
                 sign_spacing.answered();
@@ -760,15 +768,20 @@ impl RemoteHosts {
         .wait_max(running, *self.resumed_at.borrow(), attempted)
     }
 
-    /// Lists `host`'s panes, sharing them with its followers, and its sessions from them, or
-    /// classifies why it did not answer from what Tailscale said once it failed; true when it
-    /// answered and is heard.
-    async fn scan_host(&self, host: &RemoteHost, scans: &HostScans) -> bool {
+    /// Lists `host`'s panes through `listing`, sharing them with its followers, and its sessions
+    /// from them, or classifies why it did not answer from what Tailscale said once it failed;
+    /// true when it answered and is heard.
+    async fn scan_host(
+        &self,
+        host: &RemoteHost,
+        scans: &HostScans,
+        listing: &mut SshPaneListing,
+    ) -> bool {
         let contact_started_at;
         let failed = {
             let _host_operation = self.lock_host_operation(host).await;
             contact_started_at = Instant::now();
-            match self.client.scan_panes(host).await {
+            match listing.scan().await {
                 Ok(panes) => {
                     let sessions = listed_sessions(&panes);
                     scans.panes.send_replace(Some(panes.into()));

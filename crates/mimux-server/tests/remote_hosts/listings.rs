@@ -44,6 +44,13 @@ fn scan_count(fixture: &RemoteFixture) -> usize {
         .count()
 }
 
+fn login_count(fixture: &RemoteFixture) -> usize {
+    std::fs::read_to_string(fixture.sessions.with_extension("logins"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
 async fn wait_for_scan_count(fixture: &RemoteFixture, count: usize) {
     let counted = tokio::time::timeout(Duration::from_secs(5), async {
         while scan_count(fixture) < count {
@@ -95,6 +102,29 @@ async fn hosts_are_listed_once_a_minute_until_a_client_follows_them_or_asks() {
     })
     .await;
     assert_eq!(scan_count(&fixture), 3, "a follower lists the host at once");
+}
+
+#[tokio::test]
+async fn a_host_whose_mimux_repeats_its_listing_is_listed_again_without_a_new_login() {
+    let fixture =
+        remote_fixture_with_connection(&["alpha"], false, support::RemoteHostTimerDivisor(10))
+            .await;
+    wait_for_scan_count(&fixture, 1).await;
+    std::fs::write(fixture.sessions.with_extension("repeats"), "").unwrap();
+    std::fs::write(&fixture.sessions, "alpha\nalpha-1\n").unwrap();
+    fixture.wait_for_listing(&["alpha", "alpha-1"]).await;
+    let (logins, scans) = (login_count(&fixture), scan_count(&fixture));
+
+    for sessions in [&["alpha"][..], &["alpha", "alpha-2"], &["alpha-2"]] {
+        std::fs::write(&fixture.sessions, sessions.join("\n") + "\n").unwrap();
+        fixture.wait_for_listing(sessions).await;
+    }
+    assert!(scan_count(&fixture) >= scans + 3);
+    assert_eq!(
+        login_count(&fixture),
+        logins,
+        "listings after the first ask the command the host keeps running"
+    );
 }
 
 #[tokio::test]

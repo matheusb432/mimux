@@ -1,6 +1,12 @@
 //! `mimux terminal panes|capture|send|run`: the panes of this machine's or a host's tmux or
 //! herdr-core sessions, which agents and scripts read, type into, and run commands in.
 
+use std::{
+    io::Read as _,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
 use clap::Args;
 use mimux_client::host_request;
 use mimux_models::{
@@ -12,8 +18,15 @@ use mimux_models::{
     },
     terminal_activity::TerminalPaneId,
 };
-use mimux_wire::pb::{self, run_terminal_command_request};
+use mimux_wire::{
+    pb::{self, run_terminal_command_request},
+    terminal::pane_listing,
+};
 use serde::Serialize;
+use tokio::{
+    io::{AsyncWrite, AsyncWriteExt as _},
+    sync::mpsc,
+};
 
 use super::{parse_directory, parse_remote_host, parse_scratch_base, parse_session_name};
 use crate::{
@@ -22,6 +35,9 @@ use crate::{
     output::{ExitCode, Outcome},
     rpc,
 };
+
+/// Bounds the listing requests read ahead of their listings.
+const LISTING_REQUESTS_QUEUE_MAX: usize = 4;
 
 #[derive(Debug, Args)]
 pub(super) struct PanesArguments {
@@ -176,43 +192,62 @@ struct PaneJson {
     title: Option<String>,
 }
 
+fn sessions_json(sessions: Vec<pb::TerminalSessionPanes>) -> Vec<SessionPanesJson> {
+    sessions
+        .into_iter()
+        .map(|session| SessionPanesJson {
+            session_name: session.session_name,
+            attached_clients: session.attached_clients,
+            panes: session
+                .panes
+                .into_iter()
+                .map(|pane| PaneJson {
+                    pane_id: pane_label(pane.pane_id),
+                    window_index: pane.window_index,
+                    active: pane.active,
+                    pid: pane.pid,
+                    foreground_command: pane.foreground_command,
+                    foreground_shell: pane.foreground_shell,
+                    current_directory: pane.current_directory,
+                    title: pane.title,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 pub(super) async fn panes(
     port: ConfiguredServerPort,
     arguments: PanesArguments,
 ) -> Result<Outcome, Error> {
     let client = rpc::connect(port).await?;
-    let sessions = client
-        .terminal_sessions()
-        .list_terminal_panes(host_request(pb::ListTerminalPanesRequest {
-            host: arguments.host.as_ref().map(ToString::to_string),
-        }))
-        .await
-        .map_err(|status| rpc::error(&status))?
-        .into_inner()
-        .sessions;
+    let list = async || {
+        client
+            .terminal_sessions()
+            .list_terminal_panes(host_request(pb::ListTerminalPanesRequest {
+                host: arguments.host.as_ref().map(ToString::to_string),
+            }))
+            .await
+            .map(|listed| listed.into_inner().sessions)
+            .map_err(|status| rpc::error(&status))
+    };
+    if arguments.json && pane_listing::repeat_requested(|name| std::env::var(name).ok()) {
+        let executable = std::env::current_exe()
+            .ok()
+            .and_then(StartedExecutable::from_path);
+        let replaced = || executable.as_ref().is_some_and(StartedExecutable::replaced);
+        return repeat_listings(
+            input_lines(),
+            tokio::io::stdout(),
+            list,
+            replaced,
+            pane_listing::TERMINAL_PANES_REQUEST_WAIT_MAX,
+        )
+        .await;
+    }
+    let sessions = list().await?;
     if arguments.json {
-        let sessions = sessions
-            .into_iter()
-            .map(|session| SessionPanesJson {
-                session_name: session.session_name,
-                attached_clients: session.attached_clients,
-                panes: session
-                    .panes
-                    .into_iter()
-                    .map(|pane| PaneJson {
-                        pane_id: pane_label(pane.pane_id),
-                        window_index: pane.window_index,
-                        active: pane.active,
-                        pid: pane.pid,
-                        foreground_command: pane.foreground_command,
-                        foreground_shell: pane.foreground_shell,
-                        current_directory: pane.current_directory,
-                        title: pane.title,
-                    })
-                    .collect(),
-            })
-            .collect::<Vec<_>>();
-        return Outcome::json(ExitCode::Success, &sessions);
+        return Outcome::json(ExitCode::Success, &sessions_json(sessions));
     }
     let mut lines = Vec::new();
     for session in sessions {
@@ -244,6 +279,79 @@ fn pane_line(pane: pb::TerminalPane) -> String {
         pane.current_directory.as_deref().unwrap_or("-"),
         pane.title.map_or_default(|title| format!(" \"{title}\"")),
     )
+}
+
+/// Writes the panes `list` reads as one line of JSON for each of `requests`, until they end, none
+/// comes for `request_wait_max`, as when the reader left without closing them, the output's
+/// reader leaves, or, after the first listing, `replaced` tells that an update replaced the Mimux
+/// this process runs, so the reader's next command runs the installed one. A listing that fails
+/// ends them with its failure, which the reader learns from the exit status as it does after one
+/// listing.
+async fn repeat_listings(
+    mut requests: mpsc::Receiver<()>,
+    mut output: impl AsyncWrite + Unpin,
+    list: impl AsyncFn() -> Result<Vec<pb::TerminalSessionPanes>, Error>,
+    replaced: impl Fn() -> bool,
+    request_wait_max: Duration,
+) -> Result<Outcome, Error> {
+    let mut listed = false;
+    while let Ok(Some(())) = tokio::time::timeout(request_wait_max, requests.recv()).await
+        && !(listed && replaced())
+    {
+        let mut line = serde_json::to_vec(&sessions_json(list().await?)).map_err(|error| {
+            Error::Unexpected(format!("serializing JSON output failed: {error}"))
+        })?;
+        line.push(b'\n');
+        if output.write_all(&line).await.is_err() || output.flush().await.is_err() {
+            break;
+        }
+        listed = true;
+    }
+    Ok(Outcome::silent())
+}
+
+/// The file a process runs from as it was when the process started, which tells once installing
+/// an update replaced it.
+struct StartedExecutable {
+    path: PathBuf,
+    modified: SystemTime,
+    bytes: u64,
+}
+
+impl StartedExecutable {
+    fn from_path(path: PathBuf) -> Option<Self> {
+        let (modified, bytes) = file_version(&path)?;
+        Some(Self {
+            path,
+            modified,
+            bytes,
+        })
+    }
+
+    fn replaced(&self) -> bool {
+        file_version(&self.path) != Some((self.modified, self.bytes))
+    }
+}
+
+fn file_version(path: &Path) -> Option<(SystemTime, u64)> {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
+
+/// Reports each line standard input carries, read on a detached thread, since Tokio's standard
+/// input reads block runtime shutdown until they return. The channel closes at the end of input.
+fn input_lines() -> mpsc::Receiver<()> {
+    let (lines, received) = mpsc::channel(LISTING_REQUESTS_QUEUE_MAX);
+    std::thread::spawn(move || {
+        for byte in std::io::stdin().lock().bytes() {
+            match byte {
+                Ok(b'\n') if lines.blocking_send(()).is_err() => return,
+                Ok(_) => {}
+                Err(_) => return,
+            }
+        }
+    });
+    received
 }
 
 pub(super) async fn capture(
@@ -669,5 +777,140 @@ mod tests {
         .unwrap();
         assert_eq!(panes.host, notebook);
         assert!(panes.json);
+    }
+
+    const REQUEST_WAIT_MAX: Duration = pane_listing::TERMINAL_PANES_REQUEST_WAIT_MAX;
+
+    fn listed(session: &str) -> Vec<pb::TerminalSessionPanes> {
+        vec![pb::TerminalSessionPanes {
+            session_name: session.to_owned(),
+            attached_clients: 1,
+            panes: vec![pb::TerminalPane {
+                pane_id: 3,
+                active: true,
+                foreground_command: "vim".to_owned(),
+                ..pb::TerminalPane::default()
+            }],
+        }]
+    }
+
+    #[tokio::test]
+    async fn repeated_listings_answer_each_request_with_one_line_until_the_requests_end() {
+        let (requests, received) = mpsc::channel(2);
+        requests.send(()).await.unwrap();
+        requests.send(()).await.unwrap();
+        drop(requests);
+        let listings = std::cell::Cell::new(0_u32);
+        let mut output = Vec::new();
+        let outcome = repeat_listings(
+            received,
+            &mut output,
+            async || {
+                listings.set(listings.get() + 1);
+                Ok(listed(&format!("work-{}", listings.get())))
+            },
+            || false,
+            REQUEST_WAIT_MAX,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.code, ExitCode::Success);
+        assert_eq!(outcome.stdout, "");
+        let lines: Vec<serde_json::Value> = std::str::from_utf8(&output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0][0]["session_name"], "work-1");
+        assert_eq!(lines[1][0]["session_name"], "work-2");
+        assert_eq!(lines[1][0]["panes"][0]["pane_id"], "%3");
+    }
+
+    #[tokio::test]
+    async fn a_repeated_listing_that_fails_ends_with_its_failure() {
+        let (requests, received) = mpsc::channel(1);
+        requests.send(()).await.unwrap();
+        let ended = repeat_listings(
+            received,
+            Vec::new(),
+            async || Err(Error::Unavailable("the server is not running".to_owned())),
+            || false,
+            REQUEST_WAIT_MAX,
+        )
+        .await;
+        assert!(matches!(ended, Err(Error::Unavailable(_))));
+    }
+
+    #[tokio::test]
+    async fn a_repeated_listing_whose_mimux_was_replaced_ends_before_its_second_listing() {
+        let (requests, received) = mpsc::channel(3);
+        for _ in 0..3 {
+            requests.send(()).await.unwrap();
+        }
+        let mut output = Vec::new();
+        repeat_listings(
+            received,
+            &mut output,
+            async || Ok(listed("work")),
+            || true,
+            REQUEST_WAIT_MAX,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::str::from_utf8(&output).unwrap().lines().count(),
+            1,
+            "a command that just started lists once, whatever its file looks like"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repeated_listing_ends_by_itself_once_no_request_comes_within_its_wait() {
+        let (requests, received) = mpsc::channel(1);
+        let later = REQUEST_WAIT_MAX * 3 / 4;
+        let reader = async {
+            requests.send(()).await.unwrap();
+            tokio::time::sleep(later).await;
+            requests.send(()).await.unwrap();
+            // The reader leaves without closing its requests.
+            tokio::time::sleep(REQUEST_WAIT_MAX * 2).await;
+        };
+        let started = tokio::time::Instant::now();
+        let mut output = Vec::new();
+        let outcome = tokio::select! {
+            outcome = repeat_listings(
+                received,
+                &mut output,
+                async || Ok(listed("work")),
+                || false,
+                REQUEST_WAIT_MAX,
+            ) => outcome.unwrap(),
+            () = reader => panic!("the command outlasted twice its wait for a request"),
+        };
+        assert_eq!(outcome.code, ExitCode::Success);
+        assert_eq!(
+            std::str::from_utf8(&output).unwrap().lines().count(),
+            2,
+            "a request within the wait is answered and starts the wait again"
+        );
+        assert_eq!(started.elapsed(), later + REQUEST_WAIT_MAX);
+    }
+
+    #[test]
+    fn an_executable_counts_as_replaced_once_its_file_changes_or_goes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mimux");
+        std::fs::write(&path, "one build").unwrap();
+        let started = StartedExecutable::from_path(path.clone()).unwrap();
+        assert!(!started.replaced());
+
+        let next = directory.path().join("mimux.next");
+        std::fs::write(&next, "another build").unwrap();
+        std::fs::rename(next, &path).unwrap();
+        assert!(started.replaced());
+
+        std::fs::remove_file(path).unwrap();
+        assert!(started.replaced());
     }
 }
