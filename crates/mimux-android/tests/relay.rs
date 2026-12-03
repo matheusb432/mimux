@@ -283,3 +283,24 @@ fn without_an_address_the_relay_listens_on_nothing_and_listens_once_one_appears(
         "the relay still listens at {address} after the address went"
     );
 }
+
+#[test]
+fn a_list_written_while_the_page_is_open_shows_there_within_seconds() {
+    let fixture = RelayFixture::start().unwrap();
+    cards_once_they_show(&fixture, "Wake tower", "en").unwrap();
+
+    fixture
+        .write_computer_list(
+            r#"
+[[computers]]
+name = "desk"
+mac = "02:00:00:00:00:0c"
+home_gateway_mac = "02:00:00:00:00:01"
+addresses = ["desk.test"]
+"#,
+        )
+        .unwrap();
+
+    let cards = cards_once_they_show(&fixture, "desk", "en").unwrap();
+    assert!(!cards.contains("tower"), "{cards}");
+}

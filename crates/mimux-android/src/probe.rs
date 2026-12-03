@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::computer_list::ProbeAddresses;
+use mimux_models::phone_computer_list::ProbeAddresses;
 
 /// The port the app knocks on: SSH's, which Mimux's computers serve.
 pub const PROBE_PORT: u16 = 22;

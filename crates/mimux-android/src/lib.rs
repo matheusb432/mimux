@@ -20,13 +20,9 @@ mod watch;
 #[cfg(target_os = "android")]
 mod android;
 
-pub use computer_list::{
-    ComputerList, ComputerListError, ComputerListFile, ListedComputer, ListedComputerError,
-    LoadComputerListError, ProbeAddress, ProbeAddresses,
-};
+pub use computer_list::{ComputerListFile, LoadComputerListError};
 pub use home::{
-    Computer, ComputerName, ComputerState, HomeState, PhoneNetwork, TimeOfDay,
-    WAKE_DURATION_TYPICAL,
+    Computer, ComputerState, HomeState, PhoneNetwork, TimeOfDay, WAKE_DURATION_TYPICAL,
 };
 pub use language::Language;
 pub use phone_network::{ReadPhoneNetworksError, read_phone_networks};

@@ -3,6 +3,7 @@
 
 use std::{fmt, rc::Rc, time::Duration};
 
+use mimux_models::phone_computer_list::{PhoneComputerKind, PhoneComputerName};
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -36,7 +37,7 @@ pub enum PhoneNetwork {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computer {
-    pub name: ComputerName,
+    pub name: PhoneComputerName,
     pub kind: ComputerKind,
     pub state: ComputerState,
 }
@@ -64,21 +65,12 @@ pub enum ComputerState {
     },
 }
 
-/// A computer's name as the screen shows it: never blank.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ComputerName(String);
-
-impl ComputerName {
-    /// The name without surrounding whitespace, or `None` when nothing else is left.
-    #[must_use]
-    pub fn new(name: &str) -> Option<Self> {
-        let name = name.trim();
-        (!name.is_empty()).then(|| Self(name.to_owned()))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
+impl From<PhoneComputerKind> for ComputerKind {
+    fn from(kind: PhoneComputerKind) -> Self {
+        match kind {
+            PhoneComputerKind::Desktop => Self::Desktop,
+            PhoneComputerKind::Laptop => Self::Laptop,
+        }
     }
 }
 
@@ -221,22 +213,16 @@ mod tests {
     use slint::Model as _;
 
     use super::{
-        Computer, ComputerKind, ComputerName, ComputerState, ComputerStatus, HomeState,
-        NetworkStatus, PhoneNetwork, TimeOfDay,
+        Computer, ComputerKind, ComputerState, ComputerStatus, HomeState, NetworkStatus,
+        PhoneComputerName, PhoneNetwork, TimeOfDay,
     };
 
     fn tower(state: ComputerState) -> Computer {
         Computer {
-            name: ComputerName::new("tower").unwrap(),
+            name: PhoneComputerName::new("tower").unwrap(),
             kind: ComputerKind::Desktop,
             state,
         }
-    }
-
-    #[test]
-    fn a_computer_name_is_trimmed_and_never_blank() {
-        assert_eq!(ComputerName::new("  gus ").unwrap().as_str(), "gus");
-        assert_eq!(ComputerName::new(" \t"), None);
     }
 
     #[test]

@@ -2,18 +2,20 @@
 
 use std::{net::TcpListener, time::Duration};
 
-use mimux_android::{ComputerList, ListedComputer, Reach, probe};
+use mimux_android::{Reach, probe};
+use mimux_models::phone_computer_list::PhoneComputer;
+use mimux_wire::phone_computer_list::phone_computer_list_from_toml;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A listed computer at these addresses.
-fn computer_at(addresses: &[&str]) -> anyhow::Result<ListedComputer> {
+fn computer_at(addresses: &[&str]) -> anyhow::Result<PhoneComputer> {
     let addresses = addresses
         .iter()
         .map(|address| format!("{address:?}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let list = ComputerList::from_toml(&format!(
+    let list = phone_computer_list_from_toml(&format!(
         "[[computers]]\nname = \"desk\"\nmac = \"02:00:00:00:00:0a\"\nhome_gateway_mac = \"02:00:00:00:00:01\"\naddresses = [{addresses}]\n"
     ))?;
     Ok(list.computers()[0].clone())

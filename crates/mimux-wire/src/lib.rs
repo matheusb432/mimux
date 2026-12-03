@@ -9,6 +9,7 @@ pub mod desktop_entry;
 pub mod feed_fingerprint;
 pub mod file_preview;
 pub mod ghostty;
+pub mod phone_computer_list;
 pub mod quake;
 pub mod session_window;
 

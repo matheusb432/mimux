@@ -19,6 +19,7 @@ use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
 };
+use mimux_models::phone_computer_list::PhoneComputerName;
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Semaphore, oneshot},
@@ -33,7 +34,6 @@ use super::{
     wording::{Wording, message},
 };
 use crate::{
-    home::ComputerName,
     language::Language,
     watch::{ComputerWatch, WakeOutcome},
 };
@@ -248,7 +248,7 @@ async fn wake(
         }
         return response;
     }
-    let Some(computer) = ComputerName::new(&name) else {
+    let Some(computer) = PhoneComputerName::new(&name) else {
         return text(
             StatusCode::NOT_FOUND,
             wording.say(message::WAKE_NO_SUCH_COMPUTER, &[&name]),

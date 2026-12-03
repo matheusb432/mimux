@@ -11,8 +11,8 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_android::{
-    ComputerListFile, ComputerWatch, ProbeAddresses, Reach, ReadPhoneNetworksError, Relay,
-    RelaySettings, RelayStatus, WatchPorts,
+    ComputerListFile, ComputerWatch, Reach, ReadPhoneNetworksError, Relay, RelaySettings,
+    RelayStatus, WatchPorts,
 };
 use mimux_application::{
     ports::{WakePacketSendError, WakePacketSender},
@@ -20,6 +20,7 @@ use mimux_application::{
 };
 use mimux_models::{
     LocalNetwork, NetworkInterfaceName,
+    phone_computer_list::ProbeAddresses,
     wake_on_lan::{MagicPacket, WakePacketRoute},
 };
 use tempfile::TempDir;
@@ -96,7 +97,7 @@ pub struct RelayFixture {
     surroundings: Arc<Surroundings>,
     listen_address: Arc<Mutex<Option<Ipv4Addr>>>,
     pub relay: Relay,
-    _list_directory: TempDir,
+    list_directory: TempDir,
 }
 
 impl RelayFixture {
@@ -139,7 +140,7 @@ impl RelayFixture {
             surroundings,
             listen_address,
             relay,
-            _list_directory: list_directory,
+            list_directory,
         };
         fixture.set_gateway(HOME_GATEWAY)?;
         Ok(fixture)
@@ -179,6 +180,15 @@ impl RelayFixture {
     /// Makes a look at `address` find `reach`.
     pub fn set_reach(&self, address: &str, reach: Reach) {
         lock(&self.surroundings.reach).insert(address.to_owned(), reach);
+    }
+
+    /// Writes `text` over the phone's computer list, as adb does.
+    pub fn write_computer_list(&self, text: &str) -> anyhow::Result<()> {
+        std::fs::write(
+            self.list_directory.path().join(ComputerListFile::FILE_NAME),
+            text,
+        )?;
+        Ok(())
     }
 
     pub fn sent(&self) -> Vec<(MagicPacket, WakePacketRoute)> {

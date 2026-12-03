@@ -15,15 +15,15 @@ use jni::{
     errors::ThrowRuntimeExAndDefault,
     objects::{JClass, JString},
 };
+use mimux_models::phone_computer_list::PhoneComputerName;
 use slint::{
     ComponentHandle as _,
     android::android_activity::{MainEvent, PollEvent},
 };
 
 use crate::{
-    AppWindow, ComputerListFile, ComputerName, ComputerWatch, FIRST_FRAME_LOG_LINE, HomeState,
-    LOG_TAG, Language, PhonePorts, Relay, RelaySettings, RelayStatus, Theme, ThemeSetting,
-    ThemeSettingFile,
+    AppWindow, ComputerListFile, ComputerWatch, FIRST_FRAME_LOG_LINE, HomeState, LOG_TAG, Language,
+    PhonePorts, Relay, RelaySettings, RelayStatus, Theme, ThemeSetting, ThemeSettingFile,
 };
 
 /// How often the home screen shows what the watch and the relay are doing.
@@ -160,7 +160,7 @@ impl HomeScreen {
         relay_status().show(window);
         let weak = Rc::downgrade(&home);
         window.on_wake_requested(move |name| {
-            if let (Some(home), Some(name)) = (weak.upgrade(), ComputerName::new(&name)) {
+            if let (Some(home), Some(name)) = (weak.upgrade(), PhoneComputerName::new(&name)) {
                 home.wake(&name);
             }
         });
@@ -189,7 +189,7 @@ impl HomeScreen {
         self.show(state);
     }
 
-    fn wake(&self, name: &ComputerName) {
+    fn wake(&self, name: &PhoneComputerName) {
         // The card shows what came of it on the next read, and the watch logs a refusal.
         let _ = self.watch.request_wake(name, Instant::now());
         self.tick();

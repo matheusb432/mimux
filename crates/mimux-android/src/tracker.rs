@@ -5,11 +5,14 @@
 use std::time::{Duration, Instant};
 
 use mimux_application::wake_on_lan::send_wake_packet::SendWakePacket;
-use mimux_models::{LocalNetwork, wake_on_lan::WakePacketRoute};
+use mimux_models::{
+    LocalNetwork,
+    phone_computer_list::{PhoneComputer, PhoneComputerList, PhoneComputerName, ProbeAddresses},
+    wake_on_lan::WakePacketRoute,
+};
 
 use crate::{
-    computer_list::{ComputerList, ListedComputer, ProbeAddresses},
-    home::{Computer, ComputerName, ComputerState, HomeState, PhoneNetwork},
+    home::{Computer, ComputerState, HomeState, PhoneNetwork},
     probe::Reach,
 };
 
@@ -28,7 +31,7 @@ pub struct ComputerTracker {
 
 #[derive(Debug)]
 struct TrackedComputer {
-    listed: ListedComputer,
+    listed: PhoneComputer,
     state: ComputerState,
     wake_sent_at: Option<Instant>,
     /// The route its wake packet takes from the network the phone was last on, when that is its
@@ -41,7 +44,7 @@ struct TrackedComputer {
 /// A look for a computer that is due.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProbeRequest {
-    pub name: ComputerName,
+    pub name: PhoneComputerName,
     pub addresses: ProbeAddresses,
 }
 
@@ -59,7 +62,7 @@ pub enum WakeDecision {
 impl ComputerTracker {
     /// Follows the computers of `list`, keeping what it knew of each one the list still holds
     /// unchanged, as when the app reads its list again on returning to the front.
-    pub fn follow(&mut self, list: &ComputerList) {
+    pub fn follow(&mut self, list: &PhoneComputerList) {
         let mut previous = std::mem::take(&mut self.computers);
         self.computers = list
             .computers()
@@ -144,7 +147,7 @@ impl ComputerTracker {
     }
 
     /// Takes what a look for `name` found at `now`.
-    pub fn probed(&mut self, name: &ComputerName, reach: Reach, now: Instant) {
+    pub fn probed(&mut self, name: &PhoneComputerName, reach: Reach, now: Instant) {
         let Some(computer) = self.computer_mut(name) else {
             return;
         };
@@ -186,7 +189,7 @@ impl ComputerTracker {
     }
 
     /// Decides a press of Wake or Try again for `name` at `now`, from the networks last read.
-    pub fn request_wake(&mut self, name: &ComputerName, now: Instant) -> WakeDecision {
+    pub fn request_wake(&mut self, name: &PhoneComputerName, now: Instant) -> WakeDecision {
         let Some(computer) = self.computer_mut(name) else {
             return WakeDecision::Ignored;
         };
@@ -214,14 +217,14 @@ impl ComputerTracker {
 
     /// Whether the list it follows has a computer named `name`.
     #[must_use]
-    pub fn follows(&self, name: &ComputerName) -> bool {
+    pub fn follows(&self, name: &PhoneComputerName) -> bool {
         self.computers
             .iter()
             .any(|computer| computer.listed.name == *name)
     }
 
     /// Takes back a wake whose packet did not go out.
-    pub fn wake_not_sent(&mut self, name: &ComputerName) {
+    pub fn wake_not_sent(&mut self, name: &PhoneComputerName) {
         if let Some(computer) = self.computer_mut(name) {
             computer.wake_sent_at = None;
             computer.state = ComputerState::Asleep { since: None };
@@ -237,14 +240,14 @@ impl ComputerTracker {
                 .iter()
                 .map(|computer| Computer {
                     name: computer.listed.name.clone(),
-                    kind: computer.listed.kind,
+                    kind: computer.listed.kind.into(),
                     state: computer.state,
                 })
                 .collect(),
         }
     }
 
-    fn computer_mut(&mut self, name: &ComputerName) -> Option<&mut TrackedComputer> {
+    fn computer_mut(&mut self, name: &PhoneComputerName) -> Option<&mut TrackedComputer> {
         self.computers
             .iter_mut()
             .find(|computer| computer.listed.name == *name)
@@ -258,22 +261,26 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use mimux_models::{LocalNetwork, NetworkInterfaceName, wake_on_lan::WakePacketRoute};
+    use mimux_models::{
+        LocalNetwork, NetworkInterfaceName,
+        phone_computer_list::{PhoneComputerList, PhoneComputerName},
+        wake_on_lan::WakePacketRoute,
+    };
+    use mimux_wire::phone_computer_list::phone_computer_list_from_toml;
 
     use super::{
         ComputerTracker, PROBE_INTERVAL_IDLE, WAKE_CHECK_INTERVAL, WAKE_WAIT_MAX, WakeDecision,
     };
     use crate::{
-        computer_list::ComputerList,
-        home::{ComputerName, ComputerState, PhoneNetwork},
+        home::{ComputerState, PhoneNetwork},
         probe::Reach,
     };
 
     const HOME_GATEWAY: &str = "02:00:00:00:00:01";
     const CAFE_GATEWAY: &str = "02:00:00:00:00:02";
 
-    fn list() -> ComputerList {
-        ComputerList::from_toml(&format!(
+    fn list() -> PhoneComputerList {
+        phone_computer_list_from_toml(&format!(
             r#"
 [[computers]]
 name = "desk"
@@ -301,8 +308,8 @@ addresses = ["notebook"]
         }
     }
 
-    fn name(name: &str) -> ComputerName {
-        ComputerName::new(name).unwrap()
+    fn name(name: &str) -> PhoneComputerName {
+        PhoneComputerName::new(name).unwrap()
     }
 
     fn state_of(tracker: &ComputerTracker, computer: &str) -> ComputerState {
@@ -572,7 +579,7 @@ addresses = ["notebook"]
             ComputerState::Waking { .. }
         ));
 
-        let renamed = ComputerList::from_toml(&format!(
+        let renamed = phone_computer_list_from_toml(&format!(
             "[[computers]]\nname = \"desk\"\nmac = \"02:00:00:00:00:0c\"\nhome_gateway_mac = \"{HOME_GATEWAY}\"\naddresses = [\"desk\"]\n"
         ))
         .unwrap();

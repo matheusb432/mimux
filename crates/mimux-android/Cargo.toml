@@ -20,6 +20,7 @@ if-addrs = { workspace = true }
 log = "0.4.29"
 mimux-application = { workspace = true }
 mimux-models = { workspace = true }
+mimux-wire = { workspace = true }
 mimux-wake-on-lan = { workspace = true }
 serde = { workspace = true }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2"] }

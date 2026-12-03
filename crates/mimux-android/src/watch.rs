@@ -12,12 +12,15 @@ use mimux_application::{
     ports::WakePacketSendError,
     wake_on_lan::send_wake_packet::{self, SendWakePacket},
 };
-use mimux_models::LocalNetwork;
+use mimux_models::{
+    LocalNetwork,
+    phone_computer_list::{PhoneComputerList, PhoneComputerName, ProbeAddresses},
+};
 use mimux_wake_on_lan::UdpWakePacketSender;
 
 use crate::{
-    computer_list::{ComputerList, ComputerListFile, ProbeAddresses},
-    home::{ComputerName, HomeState},
+    computer_list::{ComputerListFile, ComputerListVersion},
+    home::HomeState,
     phone_network::{ReadPhoneNetworksError, read_phone_networks},
     probe::{PROBE_PORT, PROBE_TIMEOUT, Reach, probe},
     tracker::{ComputerTracker, WakeDecision},
@@ -82,6 +85,8 @@ struct Shared {
 struct WatchState {
     tracker: ComputerTracker,
     read_at: Option<Instant>,
+    /// The version of the list file the tracker follows.
+    list_version: Option<ComputerListVersion>,
     networks_readable: Option<bool>,
     logged_summary: String,
 }
@@ -102,8 +107,10 @@ impl ComputerWatch {
     /// Reads the list again and makes a look for every computer due, as when the app comes to the
     /// front.
     pub fn look_again(&self) {
+        let list_version = self.shared.list_version();
         let list = self.shared.load_list();
         let mut state = self.shared.lock();
+        state.list_version = list_version;
         state.tracker.follow(&list);
         state.tracker.look_again();
         state.read_at = Some(Instant::now());
@@ -111,15 +118,21 @@ impl ComputerWatch {
 
     /// What the computers are doing at `now`. It takes in the looks that finished, moves each
     /// wake's progress on, and starts the looks that are due; after a gap of more than
-    /// [`WATCH_READ_GAP_MAX`] since the last read it looks again first.
+    /// [`WATCH_READ_GAP_MAX`] since the last read, or once the list file changed, it reads the
+    /// list and looks again first.
     #[must_use]
     pub fn read(&self, now: Instant) -> HomeState {
-        let returning = self
-            .shared
-            .lock()
-            .read_at
-            .is_none_or(|read_at| now.saturating_duration_since(read_at) > WATCH_READ_GAP_MAX);
-        if returning {
+        let list_version = self.shared.list_version();
+        let (returning, list_changed) = {
+            let state = self.shared.lock();
+            (
+                state.read_at.is_none_or(|read_at| {
+                    now.saturating_duration_since(read_at) > WATCH_READ_GAP_MAX
+                }),
+                state.list_version != list_version,
+            )
+        };
+        if returning || list_changed {
             self.look_again();
         }
         let networks = self.shared.ports.read_networks();
@@ -149,7 +162,7 @@ impl ComputerWatch {
     /// Decides a press of Wake or Try again for `name` at `now`, from the networks the phone is on
     /// now, and sends the packets on a thread of their own when it goes ahead.
     #[must_use]
-    pub fn request_wake(&self, name: &ComputerName, now: Instant) -> WakeOutcome {
+    pub fn request_wake(&self, name: &PhoneComputerName, now: Instant) -> WakeOutcome {
         let networks = self.shared.ports.read_networks();
         let decision = {
             let mut state = self.shared.lock();
@@ -190,9 +203,13 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn load_list(&self) -> ComputerList {
+    fn list_version(&self) -> Option<ComputerListVersion> {
+        self.list_file.as_ref().map(ComputerListFile::version)
+    }
+
+    fn load_list(&self) -> PhoneComputerList {
         let Some(list_file) = &self.list_file else {
-            return ComputerList::default();
+            return PhoneComputerList::default();
         };
         match list_file.load() {
             Ok(Some(list)) => {
@@ -205,20 +222,20 @@ impl Shared {
             }
             Ok(None) => {
                 log::info!("no computer list at {}", list_file.path().display());
-                ComputerList::default()
+                PhoneComputerList::default()
             }
             Err(error) => {
                 log::warn!(
                     "{} holds no usable computer list: {error}",
                     list_file.path().display()
                 );
-                ComputerList::default()
+                PhoneComputerList::default()
             }
         }
     }
 
     /// Sends a wake's packets, taking the wake back when they did not go out.
-    fn send_wake(&self, name: &ComputerName, command: SendWakePacket) {
+    fn send_wake(&self, name: &PhoneComputerName, command: SendWakePacket) {
         if let Err(error) = self.ports.send_wake(command) {
             log::warn!(
                 "the wake for {} did not go out: {}",

@@ -7,9 +7,10 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_android::{
-    Computer, ComputerKind, ComputerName, ComputerState, HomeState, PhoneNetwork, RELAY_PORT,
-    RelayStatus, TimeOfDay,
+    Computer, ComputerKind, ComputerState, HomeState, PhoneNetwork, RELAY_PORT, RelayStatus,
+    TimeOfDay,
 };
+use mimux_models::phone_computer_list::PhoneComputerName;
 
 /// The home phone's tailnet address and the relay's port.
 const RELAY_ADDRESS: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(100, 64, 0, 12), RELAY_PORT);
@@ -136,7 +137,7 @@ fn lab_computers(last_state: ComputerState) -> anyhow::Result<Vec<Computer>> {
 
 fn computer(name: &str, kind: ComputerKind, state: ComputerState) -> anyhow::Result<Computer> {
     Ok(Computer {
-        name: ComputerName::new(name).context("a sample computer's name is blank")?,
+        name: PhoneComputerName::new(name).context("a sample computer's name is blank")?,
         kind,
         state,
     })

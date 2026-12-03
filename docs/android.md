@@ -33,7 +33,7 @@ addresses = ["192.168.1.10", "desk"]
 `mac` and `home_gateway_mac` mean what they mean in [a computer's `wake` configuration](connections.md#waking-a-host): the card that listens for the wake packet, and the home router's card.
 `kind`, `desktop` or `laptop`, picks the card's icon and defaults to `desktop`.
 `addresses` are IP addresses or host names, such as a tailnet name, where the app looks for the computer.
-The app reads the list each time it comes to the front, so a new list shows without a reinstall; keys it does not know are ignored, and a list it cannot parse leaves the home screen without computers and logs why under the `mimux` tag.
+The app reads the list again each time it comes to the front, and within seconds of the file changing while the home screen or [the relay's page](#wake-relay) shows the computers, so a new list shows without a reinstall; keys it does not know are ignored, and a list it cannot parse leaves the home screen without computers and logs why under the `mimux` tag.
 Push a list with `adb push computers.toml /sdcard/Android/data/com.mimux.android/files/`; the directory exists once the app has run.
 
 ## Waking
