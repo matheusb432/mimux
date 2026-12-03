@@ -3,7 +3,7 @@
 //! `<peer>:<path>`.
 
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -14,9 +14,10 @@ use gtl_application::ports::{LfsCopy, PeerCheckouts, PeerProbeError};
 use gtl_models::{
     git::{RemoteName, RemoteUrl},
     paths::RepositoryRoot,
+    projects::branches::CheckoutRefs,
 };
 
-use crate::git_process::run_program;
+use crate::{git_process::run_program, ref_listing};
 
 /// Never prompt, and give up on an unreachable box quickly.
 const SSH_OPTIONS: [&str; 4] = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"];
@@ -24,12 +25,24 @@ const SSH_OPTIONS: [&str; 4] = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
 const SSH_CONNECTION_FAILED: i32 = 255;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const LFS_COPY_TIMEOUT: Duration = Duration::from_mins(10);
-/// Prints the index of each directory argument that holds a Git checkout, one per line.
+/// Prints, for each directory argument that holds a Git checkout, `checkout` and the argument's
+/// index, then a `ref` line in [`ref_listing::FORMAT`] for each of its branches and tags, or
+/// `unlisted` when its Git could not list them.
 const PROBE_SCRIPT: &str = r#"index=0
 for directory do
-  if [ -e "$directory/.git" ]; then echo "$index"; fi
+  if [ -e "$directory/.git" ]; then
+    echo "checkout $index"
+    if refs=$(git --git-dir="$directory/.git" for-each-ref --format="ref %(objectname) %(refname)" refs/heads refs/tags 2>/dev/null); then
+      printf "%s\n" "$refs"
+    else
+      echo unlisted
+    fi
+  fi
   index=$((index + 1))
 done"#;
+const PROBE_CHECKOUT_PREFIX: &str = "checkout ";
+const PROBE_REF_PREFIX: &str = "ref ";
+const PROBE_UNLISTED: &str = "unlisted";
 
 /// Probes peers with `ssh` and copies their Git LFS objects with `rsync` over it.
 #[derive(Debug, Clone)]
@@ -78,9 +91,9 @@ impl PeerCheckouts for SshPeerCheckouts {
         &self,
         peer: &RemoteName,
         checkouts: &[RepositoryRoot],
-    ) -> Result<BTreeSet<RepositoryRoot>, PeerProbeError> {
+    ) -> Result<BTreeMap<RepositoryRoot, Option<CheckoutRefs>>, PeerProbeError> {
         if checkouts.is_empty() {
-            return Ok(BTreeSet::new());
+            return Ok(BTreeMap::new());
         }
         let mut command = Command::new(&self.ssh);
         command
@@ -184,26 +197,45 @@ fn rsync_shell_quote(word: &str) -> String {
     }
 }
 
-/// Reads the probe's line-separated indices of `checkouts` into the checkouts the peer holds.
+/// Reads the probe's lines into the checkouts the peer holds, each with the refs the lines after
+/// its own list, or none once the peer said it could not list them.
 fn parse_probe_output(
     stdout: &str,
     checkouts: &[RepositoryRoot],
-) -> anyhow::Result<BTreeSet<RepositoryRoot>> {
-    stdout
+) -> anyhow::Result<BTreeMap<RepositoryRoot, Option<CheckoutRefs>>> {
+    let mut held = Vec::<(RepositoryRoot, Option<CheckoutRefs>)>::new();
+    for line in stdout
         .lines()
-        .map(|line| {
-            let index = line
-                .trim()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if let Some(index) = line.strip_prefix(PROBE_CHECKOUT_PREFIX) {
+            let index = index
                 .parse::<usize>()
                 .with_context(|| format!("the checkout probe printed {line:?}"))?;
-            checkouts.get(index).cloned().with_context(|| {
+            let checkout = checkouts.get(index).with_context(|| {
                 format!(
                     "the checkout probe printed index {index} of {} checkouts",
                     checkouts.len()
                 )
-            })
-        })
-        .collect()
+            })?;
+            held.push((checkout.clone(), Some(CheckoutRefs::default())));
+            continue;
+        }
+        let (_, refs) = held
+            .last_mut()
+            .with_context(|| format!("the checkout probe printed {line:?} before a checkout"))?;
+        if line == PROBE_UNLISTED {
+            *refs = None;
+        } else if let Some(listed) = line.strip_prefix(PROBE_REF_PREFIX) {
+            if let Some(refs) = refs {
+                ref_listing::read_line(refs, listed, ref_listing::HEADS_PREFIX)?;
+            }
+        } else {
+            anyhow::bail!("the checkout probe printed {line:?}");
+        }
+    }
+    Ok(held.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -229,14 +261,37 @@ mod tests {
     }
 
     #[test]
-    fn probe_output_names_the_checkouts_the_peer_holds() {
+    fn probe_output_names_the_checkouts_the_peer_holds_and_the_refs_it_could_list() {
+        const TIP: &str = "1111111111111111111111111111111111111111";
         let checkouts = [root("/a"), root("/b"), root("/c")];
+        let output = format!(
+            "checkout 0\nref {TIP} refs/heads/main\nref {TIP} refs/tags/v1\n\
+             checkout 1\n\ncheckout 2\nunlisted\n"
+        );
+        let listed = CheckoutRefs {
+            branches: [("main".parse().unwrap(), TIP.parse().unwrap())].into(),
+            tags: ["v1".parse().unwrap()].into(),
+        };
         assert_eq!(
-            parse_probe_output("0\n2\n", &checkouts).unwrap(),
-            BTreeSet::from([root("/a"), root("/c")])
+            parse_probe_output(&output, &checkouts).unwrap(),
+            BTreeMap::from([
+                (root("/a"), Some(listed)),
+                (root("/b"), Some(CheckoutRefs::default())),
+                (root("/c"), None),
+            ])
         );
         assert!(parse_probe_output("", &checkouts).unwrap().is_empty());
-        assert!(parse_probe_output("3\n", &checkouts).is_err());
-        assert!(parse_probe_output("motd\n", &checkouts).is_err());
+        for unreadable in [
+            "checkout 3\n",
+            "motd\n",
+            "ref 1 refs/heads/main\n",
+            "checkout 0\nmotd\n",
+            "checkout 0\nref refs/heads/main\n",
+        ] {
+            assert!(
+                parse_probe_output(unreadable, &checkouts).is_err(),
+                "{unreadable:?}"
+            );
+        }
     }
 }

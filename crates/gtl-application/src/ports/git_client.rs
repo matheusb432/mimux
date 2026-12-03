@@ -10,6 +10,7 @@ use gtl_models::{
         GitObjectId, GitRange, GitRefName, GitRevision, RemoteName, RemoteUrl, TagName,
     },
     paths::{RepositoryRelativePath, RepositoryRoot},
+    projects::branches::CheckoutRefs,
     repository::{PathCount, working_tree::CommitFile, worktree_status::UpstreamBranch},
     tags::Tag,
 };
@@ -399,6 +400,16 @@ pub trait GitClient: Clone + Send + Sync + 'static {
             GitEffect::Applied(_) => GitEffect::Applied(()),
             GitEffect::Rejected(detail) => GitEffect::Rejected(detail),
         })
+    }
+
+    /// What fetches from `remote` left in the repository: its remote-tracking branches, under
+    /// the names `remote` gives them, at the tips last fetched, and the name of every tag.
+    fn fetched_refs(
+        &self,
+        _repo_path: &RepositoryRoot,
+        _remote: &RemoteName,
+    ) -> anyhow::Result<CheckoutRefs> {
+        anyhow::bail!("fetched refs are unavailable")
     }
 
     /// Merges `revision` into the checked-out branch only when that fast-forwards it, with

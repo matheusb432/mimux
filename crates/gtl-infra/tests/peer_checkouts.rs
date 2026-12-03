@@ -6,7 +6,7 @@
 #![cfg(unix)]
 
 use std::{
-    collections::BTreeSet,
+    collections::BTreeMap,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
 };
@@ -20,6 +20,7 @@ use gtl_infra::{
 use gtl_models::{
     git::{GitConfigKey, RemoteName, RemoteUrl},
     paths::RepositoryRoot,
+    projects::branches::CheckoutRefs,
 };
 
 /// A box whose checkouts sit below `peer/` at the paths this box's have below `local/`.
@@ -81,20 +82,78 @@ fn remote(name: &str) -> RemoteName {
 }
 
 #[test]
-fn a_probe_finds_the_checkouts_the_peer_holds_whatever_their_paths_spell() {
+fn a_probe_finds_the_checkouts_the_peer_holds_whatever_their_paths_spell_and_lists_their_refs() {
     let peer = LoopbackPeer::new();
     let names = ["two words", "it's quoted", "absent"];
-    for name in &names[..2] {
-        std::fs::create_dir_all(peer.peer(name).join(".git")).unwrap();
-    }
+    let listed = TestRepository::init(peer.peer(names[0]));
+    let tip = listed.commit_all("base");
+    listed.git(&["tag", "v1"]);
+    std::fs::create_dir_all(peer.peer(names[1]).join(".git")).unwrap();
     let checkouts = names.map(|name| root(&peer.local(name)));
 
     let held = peer.adapter.probe(&remote("tower"), &checkouts).unwrap();
 
     assert_eq!(
         held,
-        BTreeSet::from([checkouts[0].clone(), checkouts[1].clone()])
+        BTreeMap::from([
+            (
+                checkouts[0].clone(),
+                Some(CheckoutRefs {
+                    branches: [("main".parse().unwrap(), tip.parse().unwrap())].into(),
+                    tags: ["v1".parse().unwrap()].into(),
+                })
+            ),
+            (checkouts[1].clone(), None),
+        ]),
+        "a directory whose Git cannot list its refs is held with none listed"
     );
+}
+
+#[test]
+fn a_fetch_from_the_peer_leaves_this_box_lacking_none_of_the_refs_a_probe_lists_until_the_peer_moves()
+ {
+    let peer = LoopbackPeer::new();
+    let on_tower = TestRepository::init(peer.peer("repo"));
+    on_tower.commit_all("base");
+    on_tower.git(&["tag", "v1"]);
+    let local = TestRepository::init(peer.local("repo"));
+    let checkout = local.root();
+    let tower = remote("tower");
+    local.git(&["remote", "add", "tower", on_tower.path().to_str().unwrap()]);
+    let lacks = || {
+        let listed = peer
+            .adapter
+            .probe(&tower, std::slice::from_ref(&checkout))
+            .unwrap()
+            .remove(&checkout)
+            .unwrap()
+            .unwrap();
+        HybridGitClient
+            .fetched_refs(&checkout, &tower)
+            .unwrap()
+            .lacks_any_of(&listed)
+    };
+    let fetch = || local.git(&["fetch", "-q", "tower"]);
+
+    assert!(lacks(), "nothing was fetched yet");
+    fetch();
+    assert!(!lacks());
+
+    on_tower.commit_all("landed on the tower");
+    assert!(lacks(), "the peer's branch moved");
+    fetch();
+    assert!(!lacks());
+
+    on_tower.git(&["tag", "v2"]);
+    assert!(lacks(), "the peer has a new tag");
+    fetch();
+    assert!(!lacks());
+
+    on_tower.git(&["branch", "task"]);
+    assert!(lacks(), "the peer has a new branch");
+    fetch();
+    on_tower.git(&["branch", "-D", "task"]);
+    assert!(!lacks(), "a branch the peer deleted stays fetched");
 }
 
 #[test]

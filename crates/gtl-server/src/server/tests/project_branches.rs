@@ -456,6 +456,61 @@ async fn a_fetch_round_converges_box_remotes_and_fast_forwards_only_clean_checko
     Ok(())
 }
 
+#[tokio::test]
+#[serial(server_tracing)]
+async fn a_fetch_round_fetches_a_peer_only_while_its_copy_holds_something_new_and_never_one_that_does_not_answer()
+-> TestResult {
+    let directory = tempfile::tempdir()?;
+    let projects = directory.path().join("projects");
+    let tower_root = directory.path().join("tower");
+    let (local, on_tower) = checkout_behind_tower(&projects, &tower_root, "shared");
+    let on_gus = TestRepository::init(directory.path().join("gus-copy"));
+    on_gus.commit_all("only on the gus");
+    local.git(&[
+        "remote",
+        "add",
+        "gus",
+        on_gus.path().to_str().ok_or("path")?,
+    ]);
+    let server = ServerHarness::start_with_peer_checkouts(
+        directory.path(),
+        None,
+        GitPeers::from_box_names(["tower", "gus"]),
+        Arc::new(LocalPeerCheckouts::new([(
+            RemoteName::try_new("tower")?,
+            tower_root.clone(),
+        )])),
+        Arc::default(),
+    )
+    .await?;
+    let mut client = ProjectServiceClient::new(server.native_channel());
+    create_project(&mut client, "SHR", "shared", local.path()).await?;
+    let head = |repository: &TestRepository| repository.git(&["rev-parse", "HEAD"]);
+    // Git writes this file on each fetch, and the checkout has no `origin` to fetch.
+    let fetch_record = local.path().join(".git/FETCH_HEAD");
+
+    server.run_fetch_round().await;
+    assert_eq!(head(&local), head(&on_tower));
+    assert_eq!(
+        local.git(&["for-each-ref", "refs/remotes/gus"]),
+        "",
+        "a box that does not answer the probe is not fetched from"
+    );
+
+    std::fs::remove_file(&fetch_record)?;
+    server.run_fetch_round().await;
+    assert!(
+        !fetch_record.exists(),
+        "the tower's copy holds nothing this box has not fetched"
+    );
+
+    let landed = on_tower.commit_all("landed later");
+    server.run_fetch_round().await;
+    assert_eq!(head(&local), landed);
+    server.stop().await?;
+    Ok(())
+}
+
 /// The project IDs of the first snapshot the watch sends that lists `expected`.
 async fn await_ids(
     stream: &mut Streaming<v1::WatchProjectBranchesResponse>,

@@ -85,11 +85,11 @@ fn read_changes(git: &impl GitClient, checkout: &RepositoryRoot) -> StatusChange
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::BTreeSet,
+        collections::BTreeMap,
         sync::{Arc, Mutex},
     };
 
-    use gtl_models::git::RemoteUrl;
+    use gtl_models::{git::RemoteUrl, projects::branches::CheckoutRefs};
 
     use super::*;
     use crate::{
@@ -110,8 +110,8 @@ mod tests {
             &self,
             _peer: &RemoteName,
             _checkouts: &[RepositoryRoot],
-        ) -> Result<BTreeSet<RepositoryRoot>, PeerProbeError> {
-            Ok(BTreeSet::new())
+        ) -> Result<BTreeMap<RepositoryRoot, Option<CheckoutRefs>>, PeerProbeError> {
+            Ok(BTreeMap::new())
         }
 
         fn copy_lfs_objects(

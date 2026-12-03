@@ -1,10 +1,11 @@
 //! The other boxes' checkouts, which keep the same absolute paths as this box's.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use gtl_models::{
     git::{RemoteName, RemoteUrl},
     paths::RepositoryRoot,
+    projects::branches::CheckoutRefs,
 };
 
 /// Reaches the checkouts of the other boxes, each named by the remote named after it.
@@ -12,7 +13,9 @@ pub trait PeerCheckouts: Send + Sync {
     /// The URL the remote named after `peer` fetches the checkout at `checkout` from.
     fn checkout_url(&self, peer: &RemoteName, checkout: &RepositoryRoot) -> RemoteUrl;
 
-    /// Which of `checkouts` hold a Git checkout at the same path on `peer`, asked at once.
+    /// Which of `checkouts` hold a Git checkout at the same path on `peer`, asked at once, each
+    /// with the branch tips and tag names the peer's copy holds, absent when the peer could not
+    /// list them.
     ///
     /// # Errors
     ///
@@ -22,7 +25,7 @@ pub trait PeerCheckouts: Send + Sync {
         &self,
         peer: &RemoteName,
         checkouts: &[RepositoryRoot],
-    ) -> Result<BTreeSet<RepositoryRoot>, PeerProbeError>;
+    ) -> Result<BTreeMap<RepositoryRoot, Option<CheckoutRefs>>, PeerProbeError>;
 
     /// Copies the Git LFS objects `peer`'s copy of `checkout` holds that this box's repository
     /// lacks, which a fetch does not carry, when this box's repository uses Git LFS.

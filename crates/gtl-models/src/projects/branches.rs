@@ -1,8 +1,10 @@
 //! Each project's branch state: its checkout's branch, uncommitted changes, divergence from the
 //! remotes it is compared with, and its linked worktrees.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::{
-    git::{AheadBehind, BranchName, CommitCount, RemoteName},
+    git::{AheadBehind, BranchName, CommitCount, GitObjectId, RemoteName, TagName},
     paths::ProjectName,
     projects::catalogue::ProjectId,
     repository::{
@@ -124,6 +126,28 @@ impl PeerSync {
 pub struct RemotePeerSync {
     pub remote: RemoteName,
     pub sync: PeerSync,
+}
+
+/// A checkout's branch tips and tag names: a peer's own, as the box sync's probe lists them, or
+/// this box's record of that peer's, as its fetches from the peer left it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckoutRefs {
+    pub branches: BTreeMap<BranchName, GitObjectId>,
+    pub tags: BTreeSet<TagName>,
+}
+
+impl CheckoutRefs {
+    /// Whether a fetch from the peer whose own refs are `peer` would change these, this box's
+    /// record of them: the peer holds a branch at a tip, or a tag by a name, that the record
+    /// lacks. What only the record holds does not count, since a fetch removes no branch or tag,
+    /// and neither does a tag the peer moved, since a fetch keeps this box's.
+    #[must_use]
+    pub fn lacks_any_of(&self, peer: &Self) -> bool {
+        peer.branches
+            .iter()
+            .any(|(branch, tip)| self.branches.get(branch) != Some(tip))
+            || !peer.tags.is_subset(&self.tags)
+    }
 }
 
 /// The linked worktrees with work in them, each compared with the base and its upstream.
@@ -369,6 +393,41 @@ mod tests {
         };
         assert_eq!(detached.peer_syncs(), Vec::new());
         assert_eq!(ProjectCheckout::Absent.peer_syncs(), Vec::new());
+    }
+
+    fn refs(branches: &[(&str, char)], tags: &[&str]) -> CheckoutRefs {
+        CheckoutRefs {
+            branches: branches
+                .iter()
+                .map(|(name, tip)| {
+                    (
+                        BranchName::try_new(*name).unwrap(),
+                        GitObjectId::try_new(tip.to_string().repeat(40)).unwrap(),
+                    )
+                })
+                .collect(),
+            tags: tags
+                .iter()
+                .map(|name| TagName::try_new(*name).unwrap())
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_record_lacks_a_peers_refs_once_the_peer_moves_or_adds_a_branch_or_adds_a_tag() {
+        let fetched = refs(
+            &[("main", 'a'), ("deleted-on-the-peer", 'b')],
+            &["v1", "only-here"],
+        );
+        for (peer, lacks) in [
+            (refs(&[("main", 'a')], &["v1"]), false),
+            (refs(&[], &[]), false),
+            (refs(&[("main", 'c')], &["v1"]), true),
+            (refs(&[("main", 'a'), ("task", 'a')], &["v1"]), true),
+            (refs(&[("main", 'a')], &["v1", "v2"]), true),
+        ] {
+            assert_eq!(fetched.lacks_any_of(&peer), lacks, "{peer:?}");
+        }
     }
 
     #[test]

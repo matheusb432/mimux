@@ -32,6 +32,7 @@ use gtl_models::{
         GitObjectId, GitRange, GitRefName, GitRevision, RemoteName, RemoteUrl, TagName,
     },
     paths::RepositoryRoot,
+    projects::branches::CheckoutRefs,
     tags::Tag,
 };
 
@@ -40,6 +41,8 @@ pub use crate::git_process::{with_deadline, with_read_deadline};
 
 /// A configuration read or write gives up after this long.
 const CONFIG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// A listing of a remote's fetched refs gives up after this long.
+const FETCHED_REFS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Production Git adapter using stable `gix` facade APIs with a private process fallback.
 #[derive(Debug, Clone, Copy, Default)]
@@ -386,6 +389,25 @@ impl GitClient for HybridGitClient {
         } else {
             GitEffect::Rejected(output.error_line())
         })
+    }
+    fn fetched_refs(
+        &self,
+        repo_path: &RepositoryRoot,
+        remote: &RemoteName,
+    ) -> anyhow::Result<CheckoutRefs> {
+        let branches_prefix = format!("refs/remotes/{remote}/");
+        let output = crate::git_process::run_bounded(
+            repo_path,
+            &[
+                "for-each-ref",
+                &format!("--format={}", crate::ref_listing::FORMAT),
+                &branches_prefix,
+                crate::ref_listing::TAGS,
+            ],
+            FETCHED_REFS_TIMEOUT,
+        )?;
+        anyhow::ensure!(output.success(), "{}", output.error_line());
+        crate::ref_listing::parse(&output.stdout, &branches_prefix)
     }
     fn fast_forward_unattended(
         &self,

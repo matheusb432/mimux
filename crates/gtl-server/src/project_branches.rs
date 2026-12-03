@@ -5,10 +5,12 @@
 //! One worker keeps the state while anything watches it. Each project's status comes from the
 //! status monitor's updates; a project whose status changed, or every project after a fetch
 //! round, has its branch compared with its remotes again, and linked worktrees are read again on
-//! a short interval, since the monitor does not watch them. The fetcher fetches each project's
-//! compared remotes every few minutes, whether or not anything watches, inside the box sync's
-//! round: [`crate::box_sync`] converges the peer remotes before the fetch and fast-forwards
-//! checkouts from the peers after it.
+//! a short interval, since the monitor does not watch them. The fetcher runs a round every few
+//! minutes, whether or not anything watches: it fetches each project's `origin`, and a peer's
+//! copy of a checkout once the box sync's probe shows the copy holds a branch tip or tag this box
+//! has not fetched from it, so a round costs a peer one connection while nothing moved there and
+//! leaves alone a peer that does not answer. [`crate::box_sync`] probes the peers and converges
+//! their remotes before the fetch and fast-forwards checkouts from the peers after it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -43,9 +45,12 @@ use gtl_models::{
 use gtl_wire::viewer::projects::{ViewerProject, ViewerProjectStatusUpdate};
 use tokio::sync::{Notify, mpsc, watch};
 
-use crate::state::AppState;
+use crate::{
+    box_sync::{PeerCopy, SharedCheckout},
+    state::AppState,
+};
 
-/// How often the fetcher fetches every project's compared remotes.
+/// How often the fetcher runs a round.
 const FETCH_INTERVAL: Duration = Duration::from_mins(5);
 /// The first round waits for the server's start to settle.
 const FETCH_FIRST_DELAY: Duration = Duration::from_secs(30);
@@ -418,32 +423,44 @@ async fn wait_for_round(requests: &mut watch::Receiver<u64>, delay: Duration) {
 }
 
 /// Converges the peer remotes of the checkouts the other boxes hold too, fetches every active
-/// project's compared remotes, then fast-forwards those checkouts from the peers.
+/// project's `origin` and the peers' copies that moved, then fast-forwards those checkouts from
+/// the peers.
 async fn fetch_round(state: &AppState) {
     let projects = active_projects(state).await;
     let shared = crate::box_sync::shared_checkouts(state, &projects).await;
     crate::box_sync::converge_remotes(state, &shared).await;
-    fetch_projects(state, projects).await;
+    fetch_projects(state, projects, &shared).await;
     crate::box_sync::fast_forward(state, &shared).await;
 }
 
-async fn fetch_projects(state: &AppState, projects: Vec<ViewerProject>) {
+async fn fetch_projects(state: &AppState, projects: Vec<ViewerProject>, shared: &[SharedCheckout]) {
+    let peer_copies = crate::box_sync::peer_copies(shared);
     stream::iter(projects)
         .map(|project| {
             let git = state.git;
-            let remotes = state.project_branches.remotes.clone();
-            tokio::task::spawn_blocking(move || fetch_project(git, &project, &remotes))
+            let peers = peer_copies.get(&project.path).cloned().unwrap_or_default();
+            tokio::task::spawn_blocking(move || fetch_project(git, &project, &peers))
         })
         .buffer_unordered(FETCHES_CONCURRENT_MAX)
         .for_each(|_| async {})
         .await;
 }
 
-fn fetch_project(git: HybridGitClient, project: &ViewerProject, remotes: &BranchRemotes) {
+/// Fetches the project's `origin`, and each of `peers`, the copies of its checkout the round's
+/// probe found, whose fetch [`branches::peer_fetch_is_due`].
+fn fetch_project(git: HybridGitClient, project: &ViewerProject, peers: &[PeerCopy]) {
     if !git.repo_present(&project.path) {
         return;
     }
-    let failures = branches::fetch_remotes(&git, &project.path, remotes)
+    let remotes = BranchRemotes::new(
+        peers
+            .iter()
+            .filter(|copy| {
+                branches::peer_fetch_is_due(&git, &project.path, &copy.peer, copy.refs.as_ref())
+            })
+            .map(|copy| copy.peer.clone()),
+    );
+    let failures = branches::fetch_remotes(&git, &project.path, &remotes)
         .into_iter()
         .filter_map(|(remote, fetched)| match fetched {
             RemoteFetch::Failed(detail) => Some((remote, detail)),

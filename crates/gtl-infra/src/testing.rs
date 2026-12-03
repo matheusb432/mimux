@@ -8,7 +8,7 @@
 )]
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -19,8 +19,11 @@ use gtl_models::diffs::{CommitId, PinnedRange};
 use gtl_models::{
     git::{RemoteName, RemoteUrl},
     paths::RepositoryRoot,
+    projects::branches::CheckoutRefs,
 };
 use tempfile::TempDir;
+
+use crate::ref_listing;
 
 #[cfg(test)]
 pub(crate) fn commit_id(seed: &str) -> CommitId {
@@ -146,14 +149,7 @@ impl TestRepository {
 
     /// Runs Git in the repository and returns its trimmed standard output.
     pub fn git(&self, arguments: &[&str]) -> String {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(&self.path)
-            .args(arguments)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .output()
-            .unwrap();
+        let output = self.git_output(arguments);
         assert!(
             output.status.success(),
             "git {arguments:?} failed in {}: {}",
@@ -161,6 +157,37 @@ impl TestRepository {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn git_output(&self, arguments: &[&str]) -> std::process::Output {
+        Command::new("git")
+            .arg("-C")
+            .arg(&self.path)
+            .args(arguments)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap()
+    }
+
+    /// The repository's own branches and tags, absent when Git cannot list them, as for a
+    /// directory that only looks like a repository.
+    fn refs(&self) -> Option<CheckoutRefs> {
+        let output = self.git_output(&[
+            "--git-dir",
+            &self.path.join(".git").to_string_lossy(),
+            "for-each-ref",
+            &format!("--format={}", ref_listing::FORMAT),
+            ref_listing::HEADS_PREFIX,
+            ref_listing::TAGS,
+        ]);
+        output.status.success().then(|| {
+            ref_listing::parse(
+                &String::from_utf8(output.stdout).unwrap(),
+                ref_listing::HEADS_PREFIX,
+            )
+            .unwrap()
+        })
     }
 
     /// Writes `contents` to `relative_path`, creating parent directories.
@@ -218,19 +245,19 @@ impl PeerCheckouts for LocalPeerCheckouts {
         &self,
         peer: &RemoteName,
         checkouts: &[RepositoryRoot],
-    ) -> Result<BTreeSet<RepositoryRoot>, PeerProbeError> {
+    ) -> Result<BTreeMap<RepositoryRoot, Option<CheckoutRefs>>, PeerProbeError> {
         let root = self
             .roots
             .get(peer)
             .ok_or_else(|| PeerProbeError::Unreachable(format!("{peer} has no directory")))?;
         Ok(checkouts
             .iter()
-            .filter(|checkout| {
-                Self::checkout_below(root, checkout.as_ref())
-                    .join(".git")
+            .filter_map(|checkout| {
+                let copy = Self::checkout_below(root, checkout.as_ref());
+                copy.join(".git")
                     .exists()
+                    .then(|| (checkout.clone(), TestRepository::open(copy).refs()))
             })
-            .cloned()
             .collect())
     }
 

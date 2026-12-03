@@ -199,7 +199,9 @@ fn apply(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::BTreeMap;
+
+    use gtl_models::projects::branches::CheckoutRefs;
 
     use super::*;
     use crate::{
@@ -219,8 +221,8 @@ mod tests {
             &self,
             _peer: &RemoteName,
             _checkouts: &[RepositoryRoot],
-        ) -> Result<BTreeSet<RepositoryRoot>, PeerProbeError> {
-            Ok(BTreeSet::new())
+        ) -> Result<BTreeMap<RepositoryRoot, Option<CheckoutRefs>>, PeerProbeError> {
+            Ok(BTreeMap::new())
         }
 
         fn copy_lfs_objects(

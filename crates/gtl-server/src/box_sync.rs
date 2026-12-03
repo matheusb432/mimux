@@ -1,7 +1,9 @@
-//! The box sync, which runs inside each fetch round: before the fetch it converges the box remotes
-//! of every active project a reachable peer holds at the same path, and after it fast-forwards
-//! those checkouts from the peers' copies as [`PeerSync`] decides. Each box pulls into its own
-//! checkouts only, so the boxes together cover both directions.
+//! The box sync, which runs inside each fetch round: before the fetch it asks each reachable peer
+//! which active projects it holds at the same path and which branches and tags each copy holds,
+//! and converges those checkouts' box remotes; the fetch then takes from a peer's copy only when
+//! it holds something this box has not fetched; and after the fetch it fast-forwards the checkouts
+//! from the peers' copies as [`PeerSync`] decides. Each box pulls into its own checkouts only, so
+//! the boxes together cover both directions.
 //!
 //! [`PeerSync`]: gtl_models::projects::branches::PeerSync
 
@@ -15,7 +17,11 @@ use gtl_application::{
         fast_forward_from_peer::{self, FastForwardFromPeer, PeerFastForward},
     },
 };
-use gtl_models::{git::RemoteName, paths::RepositoryRoot, projects::catalogue::ProjectId};
+use gtl_models::{
+    git::RemoteName,
+    paths::RepositoryRoot,
+    projects::{branches::CheckoutRefs, catalogue::ProjectId},
+};
 use gtl_wire::viewer::projects::ViewerProject;
 
 use crate::state::AppState;
@@ -27,11 +33,34 @@ const CHECKOUTS_CONCURRENT_MAX: usize = 4;
 pub(crate) struct SharedCheckout {
     project: ProjectId,
     path: RepositoryRoot,
-    peers: Vec<RemoteName>,
+    peers: Vec<PeerCopy>,
 }
 
-/// Asks each peer which of `projects`' checkouts on this box it holds too, once per peer, and
-/// pairs each such checkout with the peers that hold it. An unreachable peer holds none.
+impl SharedCheckout {
+    fn peer_names(&self) -> Vec<RemoteName> {
+        self.peers.iter().map(|copy| copy.peer.clone()).collect()
+    }
+}
+
+/// A peer's copy of a shared checkout as the round's probe found it.
+#[derive(Clone)]
+pub(crate) struct PeerCopy {
+    pub(crate) peer: RemoteName,
+    /// The copy's branch tips and tag names, absent when the peer could not list them.
+    pub(crate) refs: Option<CheckoutRefs>,
+}
+
+/// The peers' copies of each shared checkout, by the checkout's path on this box.
+pub(crate) fn peer_copies(shared: &[SharedCheckout]) -> BTreeMap<RepositoryRoot, Vec<PeerCopy>> {
+    shared
+        .iter()
+        .map(|checkout| (checkout.path.clone(), checkout.peers.clone()))
+        .collect()
+}
+
+/// Asks each peer which of `projects`' checkouts on this box it holds too, and which branches
+/// and tags each holds, once per peer, and pairs each such checkout with the peers' copies of it.
+/// An unreachable peer holds none.
 pub(crate) async fn shared_checkouts(
     state: &AppState,
     projects: &[ViewerProject],
@@ -69,13 +98,16 @@ pub(crate) async fn shared_checkouts(
             return Vec::new();
         }
     };
-    let mut shared = BTreeMap::<RepositoryRoot, Vec<RemoteName>>::new();
+    let mut shared = BTreeMap::<RepositoryRoot, Vec<PeerCopy>>::new();
     for (peer, held) in held {
         match held {
-            Ok(paths) => {
-                tracing::debug!(%peer, checkouts = paths.len(), "peer holds checkouts of active projects");
-                for path in paths {
-                    shared.entry(path).or_default().push(peer.clone());
+            Ok(copies) => {
+                tracing::debug!(%peer, checkouts = copies.len(), "peer holds checkouts of active projects");
+                for (path, refs) in copies {
+                    shared.entry(path).or_default().push(PeerCopy {
+                        peer: peer.clone(),
+                        refs,
+                    });
                 }
             }
             Err(PeerProbeError::Unreachable(detail)) => {
@@ -105,7 +137,7 @@ pub(crate) async fn converge_remotes(state: &AppState, shared: &[SharedCheckout]
         let converged = converge_peer_remotes::execute(
             &ConvergePeerRemotes {
                 checkout: &checkout.path,
-                peers: &checkout.peers,
+                peers: &checkout.peer_names(),
                 upstream: upstream.as_ref(),
             },
             &state.git,
@@ -132,7 +164,7 @@ pub(crate) async fn converge_remotes(state: &AppState, shared: &[SharedCheckout]
 /// afresh after the fetch.
 pub(crate) async fn fast_forward(state: &AppState, shared: &[SharedCheckout]) {
     for_each_checkout(state, shared, |state, checkout| {
-        for peer in &checkout.peers {
+        for PeerCopy { peer, .. } in &checkout.peers {
             let outcome = fast_forward_from_peer::execute(
                 &FastForwardFromPeer {
                     checkout: &checkout.path,

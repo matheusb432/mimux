@@ -6,7 +6,7 @@ use std::time::Duration;
 use gtl_models::{
     git::{BranchName, GitRange, GitRevision, RemoteName},
     paths::RepositoryRoot,
-    projects::branches::{CheckoutHead, RemoteBranch, RemoteDivergence},
+    projects::branches::{CheckoutHead, CheckoutRefs, RemoteBranch, RemoteDivergence},
     repository::status::StatusHead,
 };
 
@@ -88,6 +88,24 @@ pub(crate) fn read_divergence(
         Ok(Some(counts)) => RemoteDivergence::Counted(counts),
         Ok(None) | Err(_) => RemoteDivergence::Unavailable,
     }
+}
+
+/// Whether a fetch from `peer` may bring the repository at `path` something: `listed`, the refs
+/// the box sync's probe read from the peer's copy, hold a branch tip or tag name this box has
+/// not fetched from it. A peer whose refs the probe could not list, or whose fetched refs cannot
+/// be read here, counts as holding one, and a tag a fetch cannot bring keeps its fetch due.
+#[must_use]
+pub fn peer_fetch_is_due(
+    git: &impl GitClient,
+    path: &RepositoryRoot,
+    peer: &RemoteName,
+    listed: Option<&CheckoutRefs>,
+) -> bool {
+    let Some(listed) = listed else {
+        return true;
+    };
+    git.fetched_refs(path, peer)
+        .map_or(true, |fetched| fetched.lacks_any_of(listed))
 }
 
 /// How one remote's fetch ended.
@@ -196,6 +214,17 @@ mod tests {
                     divergence: RemoteDivergence::Missing,
                 }],
             }
+        );
+    }
+
+    #[test]
+    fn a_peer_fetch_is_due_while_either_sides_refs_are_unknown() {
+        let git = ScriptedGitClient::new(Vec::new());
+        let path = repository_root("/repo");
+        assert!(peer_fetch_is_due(&git, &path, &peer("gus"), None));
+        assert!(
+            peer_fetch_is_due(&git, &path, &peer("gus"), Some(&CheckoutRefs::default())),
+            "this box's fetched refs could not be read"
         );
     }
 
