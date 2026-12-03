@@ -26,16 +26,19 @@ use crate::{
 /// How long the local socket lets its open requests finish once shutdown starts.
 const LOCAL_SOCKET_SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(2);
 
-/// Parses and runs the `mimux-server` process root.
+/// Parses and runs the `mimux-server` process root, whose server serves `client` to browsers.
 ///
 /// # Panics
 ///
 /// Panics if Tokio cannot initialize the process runtime.
 #[tokio::main]
-pub async fn run() -> anyhow::Result<()> {
+pub async fn run(client: crate::EmbeddedClient) -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        None => run_serve(cli.serve).await,
+        None => {
+            client.serve();
+            run_serve(cli.serve).await
+        }
         Some(Cmd::Connections(arguments)) => crate::connections::command::run(arguments).await,
         Some(Cmd::Up(arguments)) => crate::ops::run_up(&arguments, cli.serve.mux),
         Some(Cmd::Down) => crate::ops::run_down(),

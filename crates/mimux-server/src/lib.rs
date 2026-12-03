@@ -43,9 +43,33 @@ mod workspace_replication;
 
 use std::net::IpAddr;
 
+pub use http::assets::EmbeddedClient;
 pub use mimux_infra::pty::ChildSpec;
 pub use process_root::run;
 pub use stream::ECHO_TERM;
+
+/// Names the browser client the calling binary serves, for [`run`].
+///
+/// An optimized binary serves the client build it embeds. A debug binary serves the client build
+/// in `$client_directory`, a path relative to its package's directory.
+///
+/// # Examples
+///
+/// ```
+/// let client: mimux_server::EmbeddedClient = mimux_server::embedded_client!("browser-dist");
+/// ```
+#[macro_export]
+macro_rules! embedded_client {
+    ($client_directory:literal) => {{
+        #[cfg(debug_assertions)]
+        let client = $crate::EmbeddedClient::from_checkout_directory(
+            ::std::path::Path::new(::core::env!("CARGO_MANIFEST_DIR")).join($client_directory),
+        );
+        #[cfg(not(debug_assertions))]
+        let client = $crate::EmbeddedClient::from_binary();
+        client
+    }};
+}
 
 /// Builds the child that opens the multiplexer session picker, whose new sessions reach the
 /// server instance `instance_port` names.

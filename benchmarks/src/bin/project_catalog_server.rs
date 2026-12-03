@@ -6,5 +6,7 @@ fn main() -> anyhow::Result<()> {
         .json()
         .without_time()
         .init();
-    mimux_server::run()
+    mimux_server::run(mimux_server::embedded_client!(
+        "../crates/mimux-server/browser-dist"
+    ))
 }

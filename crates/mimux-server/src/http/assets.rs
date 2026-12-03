@@ -8,22 +8,96 @@
 //! Content-hashed build outputs and versioned file icons are immutable; every other asset is
 //! revalidated against its content entity tag, so an unchanged one costs a `304`, not its body.
 
-use std::{borrow::Cow, path::Path};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use mimux_models::connections::build_identity::BuildIdentity;
-use rust_embed::{EmbeddedFile, RustEmbed};
+use rust_embed::EmbeddedFile;
 
 use self::encoding::ContentCoding;
 
 mod encoding;
 
-#[derive(RustEmbed)]
+#[cfg(not(debug_assertions))]
+#[derive(rust_embed::RustEmbed)]
 #[folder = "browser-dist"]
-pub(crate) struct Asset;
+struct BinaryClient;
+
+/// The browser client a server binary serves, which [`embedded_client!`](crate::embedded_client)
+/// names for [`run`](crate::run).
+///
+/// An optimized binary embeds the client build its package held when it compiled. A debug binary
+/// reads its checkout's client build at each request instead, so a client rebuild needs no server
+/// rebuild.
+///
+/// Each binary names that directory with `env!("CARGO_MANIFEST_DIR")`, which the compiler tracks:
+/// a compiler cache keys the binary to its checkout, and nothing depends on a binary. In this
+/// library the same `env!` would key the library, and every crate depending on it, to one
+/// checkout. The debug build of an embedding derive reads the package directory untracked, so the
+/// path stays out of the cache key, and a checkout restores the library another checkout built
+/// and serves that checkout's client.
+#[derive(Debug)]
+pub struct EmbeddedClient(ClientSource);
+
+#[derive(Debug)]
+enum ClientSource {
+    #[cfg(not(debug_assertions))]
+    Binary,
+    CheckoutDirectory(PathBuf),
+}
+
+static EMBEDDED_CLIENT: OnceLock<EmbeddedClient> = OnceLock::new();
+
+impl EmbeddedClient {
+    /// The client build an optimized binary embeds.
+    #[cfg(not(debug_assertions))]
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn from_binary() -> Self {
+        Self(ClientSource::Binary)
+    }
+
+    /// The client build in `directory`, read at each request.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_checkout_directory(directory: PathBuf) -> Self {
+        Self(ClientSource::CheckoutDirectory(directory))
+    }
+
+    /// Serves this client for the rest of the process, unless the process already serves one.
+    pub(crate) fn serve(self) {
+        EMBEDDED_CLIENT.get_or_init(|| self);
+    }
+
+    fn file(&self, path: &str) -> Option<EmbeddedFile> {
+        match &self.0 {
+            #[cfg(not(debug_assertions))]
+            ClientSource::Binary => BinaryClient::get(path),
+            ClientSource::CheckoutDirectory(directory) => read_directory_file(directory, path),
+        }
+    }
+}
+
+/// Reads `path` under `directory`; a path that resolves outside the directory reads nothing.
+fn read_directory_file(directory: &Path, path: &str) -> Option<EmbeddedFile> {
+    let directory = directory.canonicalize().ok()?;
+    let file = directory.join(path).canonicalize().ok()?;
+    if !file.starts_with(&directory) {
+        return None;
+    }
+    rust_embed::utils::read_file_from_fs(&file).ok()
+}
+
+fn embedded_file(path: &str) -> Option<EmbeddedFile> {
+    EMBEDDED_CLIENT.get()?.file(path)
+}
 
 /// Name the build of the shell, which [the service worker](../../../mimux-browser/pwa/sw.js)
 /// compares to keep the newest client it has fetched from any box.
@@ -52,12 +126,12 @@ impl ClientAsset {
         if path.ends_with(BROTLI_SUFFIX) || path.ends_with(ZSTD_SUFFIX) {
             return None;
         }
-        if let Some(identity) = Asset::get(path) {
+        if let Some(identity) = embedded_file(path) {
             return Some(Self::Identity(identity));
         }
         Some(Self::Precompressed {
-            brotli: Asset::get(&format!("{path}{BROTLI_SUFFIX}"))?,
-            zstd: Asset::get(&format!("{path}{ZSTD_SUFFIX}"))?,
+            brotli: embedded_file(&format!("{path}{BROTLI_SUFFIX}"))?,
+            zstd: embedded_file(&format!("{path}{ZSTD_SUFFIX}"))?,
         })
     }
 
@@ -318,8 +392,43 @@ mod navigation_tests {
         ));
     }
 
+    /// Serves the client this build of the tests has, as a binary of its profile does. Cargo and
+    /// Nextest name the package directory to each test they run; `embedded_client!` would compile
+    /// the checkout's path into the test build.
+    fn serve_checkout_client() {
+        #[cfg(debug_assertions)]
+        let client = EmbeddedClient::from_checkout_directory(
+            Path::new(&std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("browser-dist"),
+        );
+        #[cfg(not(debug_assertions))]
+        let client = EmbeddedClient::from_binary();
+        client.serve();
+    }
+
+    #[test]
+    fn a_checkout_directory_serves_only_the_files_it_holds() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("client");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("index.html"), "shell").unwrap();
+        let outside = root.path().join("outside.txt");
+        std::fs::write(&outside, "outside").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, directory.join("link.txt")).unwrap();
+        let client = EmbeddedClient::from_checkout_directory(directory);
+
+        let shell = client.file("index.html").unwrap();
+        assert_eq!(shell.data.as_ref(), b"shell");
+        assert!(client.file("missing.js").is_none());
+        assert!(client.file("../outside.txt").is_none());
+        assert!(client.file(outside.to_str().unwrap()).is_none());
+        #[cfg(unix)]
+        assert!(client.file("link.txt").is_none());
+    }
+
     #[tokio::test]
     async fn matching_validator_answers_not_modified_without_a_body() {
+        serve_checkout_client();
         let shell = static_handler(HeaderMap::new(), Uri::from_static("/index.html")).await;
         let entity_tag = shell.headers().get(header::ETAG).unwrap().clone();
         let headers = HeaderMap::from_iter([(header::IF_NONE_MATCH, entity_tag.clone())]);
@@ -341,6 +450,7 @@ mod navigation_tests {
     async fn shell_response(
         accept_encoding: Option<&'static str>,
     ) -> (Option<String>, HeaderValue, Vec<u8>) {
+        serve_checkout_client();
         let headers = HeaderMap::from_iter(
             accept_encoding.map(|value| (header::ACCEPT_ENCODING, HeaderValue::from_static(value))),
         );
