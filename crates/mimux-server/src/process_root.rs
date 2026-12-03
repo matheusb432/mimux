@@ -1103,9 +1103,9 @@ fn spawn_usage(
     })
 }
 
-/// Holds this machine's sleep off through logind while its agents work, and its desktop's idle
-/// suspend off while its terminals are in use, telling its peers what holds it, until
-/// `cancellation`.
+/// Holds this machine's sleep off through logind and GNOME's session manager while its agents
+/// work, and its desktop's idle suspend off while its terminals are in use, telling its peers
+/// what holds it, until `cancellation`.
 #[cfg(target_os = "linux")]
 #[expect(
     clippy::unnecessary_wraps,
@@ -1116,7 +1116,7 @@ fn spawn_sleep_hold(
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let agents = crate::sleep_hold::follow_agents(
-        mimux_infra::logind_sleep_inhibitor::LogindSleepInhibitor::system(),
+        mimux_infra::desktop_idle_suspend::DesktopIdleSuspendInhibitor::system(),
         state.agents.subscribe_local(),
         state.sleep_holds.clone(),
         cancellation.clone(),

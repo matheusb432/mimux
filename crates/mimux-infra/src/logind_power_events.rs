@@ -47,6 +47,7 @@ pub enum IdleSleep {
 }
 
 /// The user's session bus, which GNOME's idle monitor, power daemon, and session manager are on.
+#[derive(Clone)]
 pub(crate) enum SessionBus {
     /// The bus `DBUS_SESSION_BUS_ADDRESS` names.
     Environment,

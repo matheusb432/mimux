@@ -3,7 +3,7 @@ use mimux_models::sleep_hold::IdleSuspend;
 use super::SleepInhibitorError;
 
 /// Holds off this machine's desktop suspending it after nobody used its own keyboard and mouse
-/// for a while, and only that.
+/// for a while. A hold may refuse other suspends too, which the adapter that takes it documents.
 pub trait IdleSuspendInhibitor: Send + Sync + 'static {
     /// Lets the desktop idle-suspend the machine again once dropped.
     type Hold: Send + 'static;

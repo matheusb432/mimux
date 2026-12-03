@@ -1,22 +1,34 @@
 //! Holds this machine's desktop off idle-suspending it, for while one of its terminals is in use
-//! from another device.
+//! from another device or its agents work.
 //!
 //! GNOME's power daemon leaves its sleep timer unarmed while a session inhibitor that names
 //! suspend is held, and arms it again once none is, counted on the compositor's idle time, which
 //! restarts whenever the session's inhibitors change, so the machine suspends its whole delay
-//! after the hold ends. A logind `sleep` block would instead have GNOME give up the suspend it
-//! tries during the hold until the next stretch without that input. hypridle's own inhibitors stop
-//! its screen blanking too, so a hypridle desktop is held through that block, after which hypridle
-//! runs its suspend command only once another of its timeouts passes.
+//! after the hold ends. While such an inhibitor is held, the session manager holds a `block-weak`
+//! logind `sleep` inhibitor of its own, which logind does not enforce against the user's own
+//! requests or privileged ones. A logind `sleep` block would instead have GNOME give up the
+//! suspend it tries during the hold until the next stretch without that input, so the hold for
+//! working agents, which blocks every suspend through logind, takes the session inhibitor beside
+//! its block, and takes it again from a session manager that starts or replaces another during
+//! the hold, as at a login. hypridle's own inhibitors stop its screen blanking too, so a hypridle
+//! desktop is held through that block, after which hypridle runs its suspend command only once
+//! another of its timeouts passes.
 
 use std::{
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use anyhow::Context as _;
-use mimux_application::ports::{IdleSuspendInhibitor, SleepInhibitorError};
-use mimux_models::sleep_hold::{IdleSuspend, IdleSuspendCountStart, IdleSuspendDelay};
+use mimux_application::ports::{IdleSuspendInhibitor, SleepInhibitor, SleepInhibitorError};
+use mimux_models::{
+    agents::AgentsWorking,
+    sleep_hold::{IdleSuspend, IdleSuspendCountStart, IdleSuspendDelay},
+};
 use zbus::zvariant::OwnedValue;
 
 use crate::{
@@ -33,24 +45,32 @@ const SESSION_MANAGER_PATH: &str = "/org/gnome/SessionManager";
 /// The session manager's flag that inhibits suspending, apart from idleness and logging out.
 const SESSION_INHIBIT_SUSPEND: u32 = 4;
 const SESSION_INHIBITOR_APP_ID: &str = "mimux";
-/// What GNOME and `systemd-inhibit --list` show for the hold.
+/// What GNOME and `systemd-inhibit --list` show for the hold of a terminal in use.
 const INHIBITOR_WHY: &str = "a terminal on this computer is in use";
 const UPOWER_NAME: &str = "org.freedesktop.UPower";
 const UPOWER_PATH: &str = "/org/freedesktop/UPower";
 /// Bounds each call on the session bus.
 const SESSION_CALL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Spaces the checks that GNOME's session manager still holds the inhibitor for working agents.
+/// A session manager starts, or replaces another, at a login, whose input GNOME counts its whole
+/// idle-suspend delay from, so a check sooner than that delay takes the inhibitor in time.
+const GNOME_INHIBITOR_CHECK_INTERVAL: Duration = Duration::from_mins(1);
 /// Bounds the processes looked through for hypridle.
 const PROCESSES_SCANNED_MAX: usize = 65_536;
 /// Bounds the hypridle configuration read.
 const HYPRIDLE_CONFIG_BYTES_MAX: u64 = 1024 * 1024;
 
 /// Reads and holds off the idle suspend of GNOME, when its power daemon runs on the session bus,
-/// or of hypridle, when it runs.
+/// or of hypridle, when it runs, and blocks the machine's sleep while its agents work.
 pub struct DesktopIdleSuspendInhibitor {
     session: SessionBus,
     system: LogindBus,
     logind: LogindSleepInhibitor,
     hypridle_config: Option<PathBuf>,
+    gnome_inhibitor_check_interval: Duration,
+    /// Whether working agents were last found holding sleep off without GNOME's inhibitor on a
+    /// machine whose session manager is known, which is reported once.
+    gnome_inhibitor_missing: Arc<AtomicBool>,
 }
 
 impl DesktopIdleSuspendInhibitor {
@@ -68,6 +88,8 @@ impl DesktopIdleSuspendInhibitor {
             system: LogindBus::System,
             logind: LogindSleepInhibitor::system(),
             hypridle_config: configuration.map(|directory| directory.join("hypr/hypridle.conf")),
+            gnome_inhibitor_check_interval: GNOME_INHIBITOR_CHECK_INTERVAL,
+            gnome_inhibitor_missing: Arc::default(),
         }
     }
 
@@ -84,7 +106,17 @@ impl DesktopIdleSuspendInhibitor {
             system: LogindBus::Address(system.clone()),
             logind: LogindSleepInhibitor::at_address(system),
             hypridle_config,
+            gnome_inhibitor_check_interval: GNOME_INHIBITOR_CHECK_INTERVAL,
+            gnome_inhibitor_missing: Arc::default(),
         }
+    }
+
+    /// Checks GNOME's inhibitor for working agents every `interval`, for a test that cannot wait
+    /// as long as a server does between two checks.
+    #[must_use]
+    pub const fn with_gnome_inhibitor_check_interval(mut self, interval: Duration) -> Self {
+        self.gnome_inhibitor_check_interval = interval;
+        self
     }
 
     async fn desktop(&self) -> Option<Desktop> {
@@ -120,38 +152,6 @@ impl DesktopIdleSuspendInhibitor {
             .and_then(|value| bool::try_from(value).ok())
             .unwrap_or(false)
     }
-
-    async fn inhibit_gnome(&self) -> anyhow::Result<Option<DesktopIdleSuspendHold>> {
-        let Some(session) = self.session.connect(SESSION_CALL_TIMEOUT).await else {
-            return Ok(None);
-        };
-        if !has_owner(&session, SESSION_MANAGER_NAME).await {
-            return Ok(None);
-        }
-        session
-            .call_method(
-                Some(SESSION_MANAGER_NAME),
-                SESSION_MANAGER_PATH,
-                Some(SESSION_MANAGER_NAME),
-                "Inhibit",
-                &(
-                    SESSION_INHIBITOR_APP_ID,
-                    0_u32,
-                    INHIBITOR_WHY,
-                    SESSION_INHIBIT_SUSPEND,
-                ),
-            )
-            .await
-            .context("asking GNOME's session manager to hold its idle suspend off")?
-            .body()
-            .deserialize::<u32>()
-            .context("reading the session manager's inhibitor cookie")?;
-        Ok(Some(DesktopIdleSuspendHold {
-            _held: Held::Gnome {
-                _connection: session,
-            },
-        }))
-    }
 }
 
 enum Desktop {
@@ -165,13 +165,76 @@ pub struct DesktopIdleSuspendHold {
 }
 
 enum Held {
-    /// The session manager drops the inhibitor once the connection that took it closes.
-    Gnome {
-        _connection: zbus::Connection,
-    },
-    Logind {
-        _hold: LogindSleepHold,
-    },
+    Gnome { _inhibitor: GnomeSuspendInhibitor },
+    Logind { _hold: LogindSleepHold },
+}
+
+/// GNOME's inhibitor of suspend, which its session manager drops once the connection that took it
+/// closes, and which ends with that session manager.
+struct GnomeSuspendInhibitor {
+    connection: zbus::Connection,
+    /// The session manager's own name on the bus when it took the inhibitor.
+    session_manager: String,
+}
+
+impl GnomeSuspendInhibitor {
+    /// Asks the session manager on `session` to hold suspending off for `why`; `None` without
+    /// one.
+    async fn take(session: &SessionBus, why: &str) -> anyhow::Result<Option<Self>> {
+        let Some(connection) = session.connect(SESSION_CALL_TIMEOUT).await else {
+            return Ok(None);
+        };
+        if !has_owner(&connection, SESSION_MANAGER_NAME).await {
+            return Ok(None);
+        }
+        let reply = connection
+            .call_method(
+                Some(SESSION_MANAGER_NAME),
+                SESSION_MANAGER_PATH,
+                Some(SESSION_MANAGER_NAME),
+                "Inhibit",
+                &(
+                    SESSION_INHIBITOR_APP_ID,
+                    0_u32,
+                    why,
+                    SESSION_INHIBIT_SUSPEND,
+                ),
+            )
+            .await
+            .context("asking GNOME's session manager to hold its idle suspend off")?;
+        reply
+            .body()
+            .deserialize::<u32>()
+            .context("reading the session manager's inhibitor cookie")?;
+        let session_manager = reply
+            .header()
+            .sender()
+            .context("the session manager's answer names no sender")?
+            .to_string();
+        Ok(Some(Self {
+            connection,
+            session_manager,
+        }))
+    }
+
+    /// Whether the session manager that took the inhibitor still runs, as the bus says on the
+    /// connection the inhibitor lasts with.
+    async fn lasts(&self) -> bool {
+        let owner = self
+            .connection
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "GetNameOwner",
+                &SESSION_MANAGER_NAME,
+            )
+            .await;
+        owner
+            .ok()
+            .and_then(|reply| reply.body().deserialize::<String>().ok())
+            .is_some_and(|owner| owner == self.session_manager)
+    }
 }
 
 impl IdleSuspendInhibitor for DesktopIdleSuspendInhibitor {
@@ -207,8 +270,15 @@ impl IdleSuspendInhibitor for DesktopIdleSuspendInhibitor {
     }
 
     async fn inhibit(&self) -> Result<DesktopIdleSuspendHold, SleepInhibitorError> {
-        if let Some(hold) = self.inhibit_gnome().await.map_err(SleepInhibitorError)? {
-            return Ok(hold);
+        if let Some(inhibitor) = GnomeSuspendInhibitor::take(&self.session, INHIBITOR_WHY)
+            .await
+            .map_err(SleepInhibitorError)?
+        {
+            return Ok(DesktopIdleSuspendHold {
+                _held: Held::Gnome {
+                    _inhibitor: inhibitor,
+                },
+            });
         }
         let hold = self
             .logind
@@ -218,6 +288,104 @@ impl IdleSuspendInhibitor for DesktopIdleSuspendInhibitor {
         Ok(DesktopIdleSuspendHold {
             _held: Held::Logind { _hold: hold },
         })
+    }
+}
+
+/// Lets the machine sleep again once dropped.
+pub struct DesktopSleepHold {
+    _logind: LogindSleepHold,
+    _gnome_inhibitor: GnomeInhibitorChecks,
+}
+
+/// The checks that keep GNOME's inhibitor for working agents, which end, and the inhibitor with
+/// them, once dropped.
+struct GnomeInhibitorChecks(tokio::task::JoinHandle<()>);
+
+impl Drop for GnomeInhibitorChecks {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl SleepInhibitor for DesktopIdleSuspendInhibitor {
+    type Hold = DesktopSleepHold;
+
+    /// The hold is logind's block, and on GNOME its session inhibitor too, taken again from a
+    /// session manager that starts or replaces another during the hold; while none takes it, the
+    /// block holds alone.
+    async fn inhibit(&self, reason: AgentsWorking) -> Result<Self::Hold, SleepInhibitorError> {
+        let logind = self.logind.inhibit(reason).await?;
+        let mut gnome = GnomeInhibitorForAgents {
+            session: self.session.clone(),
+            why: reason.to_string(),
+            missing: Arc::clone(&self.gnome_inhibitor_missing),
+            inhibitor: None,
+        };
+        gnome.take().await;
+        let checks = tokio::spawn(gnome.keep(self.gnome_inhibitor_check_interval));
+        Ok(DesktopSleepHold {
+            _logind: logind,
+            _gnome_inhibitor: GnomeInhibitorChecks(checks),
+        })
+    }
+}
+
+/// GNOME's inhibitor for working agents, and what takes it.
+struct GnomeInhibitorForAgents {
+    session: SessionBus,
+    why: String,
+    missing: Arc<AtomicBool>,
+    inhibitor: Option<GnomeSuspendInhibitor>,
+}
+
+impl GnomeInhibitorForAgents {
+    async fn take(&mut self) {
+        match GnomeSuspendInhibitor::take(&self.session, &self.why).await {
+            Ok(Some(taken)) => {
+                if self.missing.swap(false, Ordering::Relaxed) {
+                    tracing::info!("GNOME holds its idle suspend off for the working agents again");
+                }
+                // Replacing the earlier inhibitor only after this one exists leaves GNOME's idle
+                // count alone.
+                self.inhibitor = Some(taken);
+            }
+            Ok(None) if self.inhibitor.is_none() => {}
+            Ok(None) => {
+                self.report_missing("the session manager that held it left the session bus");
+            }
+            Err(error) => self.report_missing(&format!("{error:#}")),
+        }
+    }
+
+    /// Takes the inhibitor again every `check_interval` while there is none or it no longer
+    /// lasts, until the task this runs in is aborted.
+    async fn keep(mut self, check_interval: Duration) {
+        loop {
+            tokio::time::sleep(check_interval).await;
+            if let Some(held) = &self.inhibitor
+                && held.lasts().await
+            {
+                continue;
+            }
+            self.take().await;
+        }
+    }
+
+    /// Says once, until GNOME takes the inhibitor again, that the agents' block holds alone on a
+    /// machine with GNOME's session manager.
+    fn report_missing(&self, error: &str) {
+        if self.missing.swap(true, Ordering::Relaxed) {
+            tracing::debug!(
+                error,
+                "working agents still hold sleep off without GNOME's inhibitor"
+            );
+        } else {
+            tracing::warn!(
+                error,
+                "working agents hold sleep off without GNOME's inhibitor, so GNOME may give up an \
+                 idle suspend that their sleep block refuses; asking for it again"
+            );
+        }
     }
 }
 
