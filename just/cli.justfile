@@ -9,6 +9,7 @@ _default:
 # A path install otherwise builds in `target/release`, replacing the server that `just ship` deployed.
 [group('cli')]
 update *args:
+    @{{ if os() == "linux" { "just share-zig-cc" } else { "true" } }}
     @just infra migrate-dev
     @just frontend build --release
     @cargo install --path crates/mimux --locked --force --target-dir target/install {{ args }}

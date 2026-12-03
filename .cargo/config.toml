@@ -1,3 +1,14 @@
+# A later file overrides an earlier one. The justfile's `share-zig-cc` recipe writes the second,
+# which names this box's shared copy of the C compiler wrapper instead of the checkout's own: a
+# compiler cache keys native builds on that path, so one path lets worktrees and clones reuse each
+# other's. After a wrapper change the copy lags until that recipe runs again: the gates stop
+# meanwhile, while recipes that build without `share-zig-cc`, and Cargo run directly, compile C
+# through the earlier copy.
+include = [
+    { path = "zig-cc.toml" },
+    { path = "zig-cc.local.toml", optional = true },
+]
+
 [profile.dev]
 incremental = true
 
@@ -14,6 +25,3 @@ xtask = "run -p xtask --"
 
 [env]
 DATABASE_URL = "sqlite://.run/dev-state/data/mimux/mimux.db"
-# C dependencies for Linux targets compile with the mise-pinned Zig toolchain.
-CC_x86_64_unknown_linux_gnu = { value = ".cargo/zig-cc", relative = true }
-CC_aarch64_unknown_linux_gnu = { value = ".cargo/zig-cc", relative = true }

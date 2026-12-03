@@ -14,10 +14,11 @@ use cargo_metadata::{DependencyKind, MetadataCommand, PackageId};
 
 const APPLICATION_PACKAGE: &str = "mimux-android";
 /// Files outside the packages that change what the build compiles or how.
-const BUILD_FILES: [&str; 4] = [
+const BUILD_FILES: [&str; 5] = [
     "Cargo.toml",
     "Cargo.lock",
     ".cargo/config.toml",
+    ".cargo/zig-cc.toml",
     "just/android.justfile",
 ];
 

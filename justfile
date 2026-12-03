@@ -20,6 +20,7 @@ _default:
 # Build the frontend before the backend server that embeds it.
 [group('build')]
 build *args:
+    @{{ if os() == "linux" { "just share-zig-cc" } else { "true" } }}
     @cargo run --quiet -p xtask -- build {{ args }}
 
 # Build only the Leptos client.
@@ -129,9 +130,10 @@ fix *args: _check-setup
 bootstrap *args:
     mise bootstrap --yes {{ args }}
 
-# Fetch dependencies, initialize the disposable development database, and build the client the server embeds.
+# Share the C compiler wrapper, fetch dependencies, initialize the disposable development database, and build the client the server embeds.
 [group('setup')]
 prepare-build *args:
+    {{ if os() == "linux" { "just share-zig-cc" } else { "" } }}
     cargo fetch {{ args }}
     {{ if os() == "linux" { "just fetch-ghostty-vt" } else { "" } }}
     cargo run --quiet -p xtask -- database-setup
@@ -144,9 +146,59 @@ setup *args: (prepare-build args)
     cargo run --quiet -p xtask -- check-shared-libraries
     just _test-suite --no-run
 
-# Stop a gate before it compiles when this checkout lacks what `setup` prepares, as a fresh worktree does.
+# Stop a gate before it compiles when this checkout lacks what `setup` prepares, as a fresh worktree does, or names a C compiler wrapper that `setup` would replace.
 _check-setup:
+    @{{ if os() == "linux" { "just share-zig-cc check" } else { "true" } }}
     @cargo run --quiet -p xtask -- check-setup
+
+# Copy the C compiler wrapper into the per-user cache and name the copy in this checkout's Cargo configuration, so this box's checkouts compile C through one path and a compiler cache shares their native builds; `check` writes nothing and fails when that configuration names anything but the wrapper's current copy.
+[group('setup')]
+[linux]
+share-zig-cc mode="write":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mode={{ quote(mode) }}
+    wrapper=.cargo/zig-cc
+    configuration=.cargo/zig-cc.local.toml
+    digest=$(sha256sum "$wrapper" | cut -d ' ' -f 1)
+    # Each wrapper content keeps its own copy, so checkouts on different wrappers build side by side.
+    shared="${XDG_CACHE_HOME:-$HOME/.cache}/mimux/zig-cc/${digest:0:16}/zig-cc"
+    expected='[env]'
+    for architecture in x86_64 aarch64; do
+      expected+=$'\n'"CC_${architecture}_unknown_linux_gnu = { value = '$shared', relative = false }"
+    done
+    shared_is_current() { [[ -x $shared ]] && cmp --silent "$wrapper" "$shared"; }
+    configuration_is_current() { [[ -f $configuration && $(<"$configuration") == "$expected" ]]; }
+    case $mode in
+      check)
+        # A checkout that never shared its wrapper compiles C through its own.
+        if [[ ! -e $configuration ]] || { shared_is_current && configuration_is_current; }; then exit 0; fi
+        echo "$configuration does not name the current shared copy of $wrapper; run \`just setup\` (or \`just share-zig-cc\`)" >&2
+        exit 1
+        ;;
+      write) ;;
+      *)
+        echo "share-zig-cc takes write or check, not $mode" >&2
+        exit 2
+        ;;
+    esac
+    # The configuration quotes the path as a TOML literal string, which holds no single quote or line break.
+    if [[ $shared != /* || $shared == *[\'$'\n']* ]]; then
+      echo "cannot name $shared in $configuration: it must be absolute, without a single quote or line break" >&2
+      exit 1
+    fi
+    if ! shared_is_current; then
+      mkdir -p "${shared%/*}"
+      staging=$(mktemp "${shared%/*}/.staging.XXXXXX")
+      install -m 755 "$wrapper" "$staging"
+      mv "$staging" "$shared"
+    fi
+    if ! configuration_is_current; then
+      # Renamed into place, so a concurrent Cargo never reads a partial file.
+      staging=$(mktemp "$configuration.XXXXXX")
+      printf '%s\n' "$expected" >"$staging"
+      mv "$staging" "$configuration"
+    fi
 
 # Cache the pinned Ghostty source and Zig packages that build libghostty-vt offline.
 [group('setup')]
@@ -233,6 +285,7 @@ update *args:
         # `mimux project deliver` on the other box copied its build of this commit here.
         :
     elif [[ $(uname -s) == Linux ]]; then
+        just share-zig-cc
         just infra migrate-dev
         just frontend build --release
         just fetch-ghostty-vt

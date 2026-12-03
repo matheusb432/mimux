@@ -14,6 +14,7 @@ _default:
 # Install Clawd, the desktop pet, as ~/.local/bin/mimux-pet, where the desktop launcher finds it; arguments reach `cargo install`.
 [linux]
 install *args:
+    just share-zig-cc
     cargo install --locked --path crates/mimux-pet --root "$HOME/.local" --force --target-dir target/install "$@"
 
 # Install the pet and restart a running Clawd on it, on this box only; gus gets it with the next root `just update`.
