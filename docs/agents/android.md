@@ -18,8 +18,9 @@ Skia has no prebuilt libraries for 32-bit ARM or x86, so the first build of each
 | Recipe | Does |
 | -- | -- |
 | `just android build [abi...]` | Release APKs for the given ABIs, every ABI by default, one APK each |
-| `just android install <serial>` | Builds the APK for the device's ABI and installs it with `adb install -r` |
+| `just android install <serial>` | Builds the APK for the device's ABI, installs it with `adb install -r`, and [writes the computer list](#the-computer-list) |
 | `just android update` | [Updates the app on the attached phones](#updating-the-phone) whose build is of other sources |
+| `just android computers <serial>` | [Writes the computer list](#the-computer-list) onto the device from this box's configuration |
 | `just android run <serial>` | Starts the installed app |
 | `just android check <serial>` | [The device check](verification.md#android-app) |
 | `just android lint` | Clippy on the library built for 32-bit ARM, then Android lint with warnings denied |
@@ -29,7 +30,8 @@ Skia has no prebuilt libraries for 32-bit ARM or x86, so the first build of each
 ## Updating the phone
 
 `just android update`, which `just update` runs last, updates the app on each phone that adb reaches over USB and that already has the app installed; emulators, devices over wireless adb, and devices without the app are left alone, so the rule needs no configuration and a phone joins once the app was installed on it with `just android install`.
-[The update](../../xtask/src/verbs/android.rs) installs over the app, which keeps its data and the phone's `computers.toml`, repeats [the battery-optimisation exemption](#wake-relay), and waits for `RelayService` to be in the foreground, which `BootReceiver` starts once the install replaced the app; if it is not, the update opens the app, which starts it, and presses Home.
+[The update](../../xtask/src/verbs/android.rs) repeats [the battery-optimisation exemption](#wake-relay), writes [the computer list](#the-computer-list), installs over the app, which keeps its data, and waits for `RelayService` to be in the foreground, which `BootReceiver` starts once the install replaced the app; if it is not, the update opens the app, which starts it, and presses Home.
+Writing the list before the install leaves a phone whose write failed on its old build, so the next update retries the write.
 
 Each release build carries a fingerprint of the sources it compiles after a `+` in its version name: the files Git tracks or would track, as they are on disk, under `mimux-android` and each workspace package it builds against, and the workspace's build files ([the fingerprint](../../xtask/src/verbs/android/source_fingerprint.rs) lists them).
 A phone whose installed version name carries this checkout's fingerprint already runs these sources, and the update leaves it alone.
@@ -37,6 +39,14 @@ The update says in one line why it skips: the box lacks the Android toolchain, n
 
 In `just update` it runs after every other step, so whether it updates, skips, or fails, the rest of the update does what it did; a failure fails `just update` once the rest is done.
 A `just update` that `mimux project deliver` runs with another box's build skips it, since that install compiles nothing; `just android update` on the box with the phone updates it then.
+
+## The computer list
+
+`just android install`, `just android computers <serial>`, and the update write `computers.toml` over adb through [the writer](../../xtask/src/verbs/android/computer_list.rs), which pulls the device's present list, runs the checkout's `mimux-server phone-computers` on it, and pushes the result; `just update` hands it the server it just built in `MIMUX_SERVER_EXE`, and otherwise the writer builds one into `target/install`.
+[The server's command](../../crates/mimux-server/src/phone_computer_list.rs) lists each machine whose [wake entry](../connections.md#waking-a-host) this box's `[remote]` configuration holds, this box first, at the addresses the app looks at: for another host, the home-network address the server kept for it and the Tailscale address of the machine its `ssh` configuration connects to, or that name when Tailscale does not list the machine; for this box, its own address on the network the wake entry names and its own Tailscale address.
+It prints one line for each machine it leaves out, without a wake entry or an address, and the list holds no other computers.
+[The write's decision](../../crates/mimux-models/src/phone_computer_list.rs) gives each computer the kind the device's list gave a computer of its name, as the configuration gives none, and `desktop` otherwise; a present list that does not parse gives no kinds, which the command says.
+The file starts with a comment naming the box whose configuration it came from.
 
 ## Screens, components, and themes
 

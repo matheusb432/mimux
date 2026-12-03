@@ -34,7 +34,8 @@ addresses = ["192.168.1.10", "desk"]
 `kind`, `desktop` or `laptop`, picks the card's icon and defaults to `desktop`.
 `addresses` are IP addresses or host names, such as a tailnet name, where the app looks for the computer.
 The app reads the list again each time it comes to the front, and within seconds of the file changing while the home screen or [the relay's page](#wake-relay) shows the computers, so a new list shows without a reinstall; keys it does not know are ignored, and a list it cannot parse leaves the home screen without computers and logs why under the `mimux` tag.
-Push a list with `adb push computers.toml /sdcard/Android/data/com.mimux.android/files/`; the directory exists once the app has run.
+A box writes the list from the wake entries of [its Mimux configuration](connections.md#waking-a-host) whenever it [installs or updates the app](#installing), so nobody types a card address; [the agent guide](agents/android.md#the-computer-list) says what it writes.
+`just update` updates the phone only when the app's sources changed, so after a change to the configuration alone, write the list with `just android computers <adb serial>` on the box the phone is attached to.
 
 ## Waking
 
@@ -97,6 +98,7 @@ just android install <adb serial>
 ```
 
 `adb devices -l` lists the serials of the attached phone and running emulators.
-Once the app is installed on a phone attached over USB, `just update` on that box reinstalls it whenever its sources changed, keeping the phone's computer list and starting the wake relay again.
+The install also writes [the computer list](#the-computer-list).
+Once the app is installed on a phone attached over USB, `just update` on that box reinstalls it whenever its sources changed, writes the computer list again, and starts the wake relay again.
 The build signs the app with the release key in `~/.config/mimux/android-signing/`, so a later install replaces the app in place; a build signed with another key installs only after the app is uninstalled.
 [The agent guide](agents/android.md) covers building, checking, and the key.

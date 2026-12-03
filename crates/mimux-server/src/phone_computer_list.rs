@@ -1,0 +1,180 @@
+//! `mimux-server phone-computers`, which the `android` recipes run: writes the computer list for
+//! Mimux's Android app from this box's `[remote]` configuration, and says which machines it leaves
+//! out.
+
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr},
+    path::{Path, PathBuf},
+};
+
+use anyhow::Context as _;
+use clap::Args;
+use mimux_application::ports::LocalNetworkReader as _;
+use mimux_infra::{
+    local_networks::LocalNetworkSource, remote_host_home_addresses::RemoteHostHomeAddressFile,
+    ssh::SshRemoteHosts, tailnet_peers::TailscaleTailnet,
+};
+use mimux_models::{
+    LocalNetwork, MachineName, RemoteHost, RemoteHostWakeTarget,
+    phone_computer_list::{ConfiguredPhoneComputer, PhoneComputerList, ProbeAddresses},
+};
+use mimux_wire::phone_computer_list::{phone_computer_list_from_toml, phone_computer_list_to_toml};
+
+#[derive(Args, Debug)]
+pub struct PhoneComputersArgs {
+    /// The list the phone holds now, when it holds one, whose computers' kinds the new list keeps.
+    #[arg(long, value_name = "FILE")]
+    present: Option<PathBuf>,
+    /// Where to write the new list.
+    #[arg(long, value_name = "FILE")]
+    output: PathBuf,
+}
+
+/// What this box knows of where each configured machine is, read once.
+struct MachineAddresses {
+    this_box: MachineName,
+    home_addresses: HashMap<RemoteHost, Ipv4Addr>,
+    tailnet: Option<mimux_infra::tailnet_peers::TailnetStatus>,
+    local_networks: Vec<LocalNetwork>,
+    ssh: SshRemoteHosts,
+}
+
+pub(crate) async fn run(
+    arguments: PhoneComputersArgs,
+    state_directory: &crate::paths::StateDirectory,
+) -> anyhow::Result<()> {
+    let this_box = crate::remote_hosts::configured_machine_name(false)?;
+    let config_path = mimux_infra::remote_hosts::config_path(std::env::var_os("MIMUX_CONFIG"))?;
+    let hosts = mimux_infra::remote_hosts::read(&config_path)?.hosts;
+    let wake_targets = mimux_infra::remote_hosts::read_wake_targets(&config_path, &hosts)?;
+    let machines = MachineAddresses::read(this_box.clone(), &hosts, state_directory).await;
+    let mut configured = Vec::new();
+    for host in std::iter::once(this_box.as_remote_host()).chain(&hosts) {
+        let Some(target) = wake_targets.get(host) else {
+            println!(
+                "{host} stays off the list: this box's configuration gives it no wake target in \
+                 `remote.wake`"
+            );
+            continue;
+        };
+        let Some(addresses) = machines.addresses(host, target).await else {
+            println!("{host} stays off the list: this box knows no address to look for it at");
+            continue;
+        };
+        configured.push(ConfiguredPhoneComputer {
+            name: host.into(),
+            wake: *target,
+            addresses,
+        });
+    }
+    let present = arguments.present.as_deref().and_then(read_present_list);
+    let list = PhoneComputerList::written_over(configured, present.as_ref())?;
+    let text = format!(
+        "# Written from {this_box}'s Mimux configuration.\n{}",
+        phone_computer_list_to_toml(&list)?
+    );
+    std::fs::write(&arguments.output, text)
+        .with_context(|| format!("writing {}", arguments.output.display()))?;
+    let names = list
+        .computers()
+        .iter()
+        .map(|computer| computer.name.as_str())
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        println!("the list holds no computers");
+    } else {
+        println!("computers on the list: {}", names.join(", "));
+    }
+    Ok(())
+}
+
+/// The phone's present list; one that cannot be read or parsed gives no kinds, which this says.
+fn read_present_list(path: &Path) -> Option<PhoneComputerList> {
+    let parsed = std::fs::read_to_string(path)
+        .with_context(|| format!("reading {}", path.display()))
+        .and_then(|text| Ok(phone_computer_list_from_toml(&text)?));
+    match parsed {
+        Ok(list) => Some(list),
+        Err(error) => {
+            println!(
+                "the phone's list is unusable, so each computer gets the desktop icon: {error:#}"
+            );
+            None
+        }
+    }
+}
+
+impl MachineAddresses {
+    /// Reads the hosts' kept home addresses, Tailscale's status, and this box's networks; what
+    /// cannot be read gives no addresses, which this says.
+    async fn read(
+        this_box: MachineName,
+        hosts: &[RemoteHost],
+        state_directory: &crate::paths::StateDirectory,
+    ) -> Self {
+        let home_addresses =
+            RemoteHostHomeAddressFile::new(state_directory.remote_host_home_addresses())
+                .read(hosts)
+                .unwrap_or_else(|error| {
+                    println!(
+                        "the hosts' home addresses are unreadable, so the list looks for them \
+                         on the tailnet alone: {:#}",
+                        anyhow::Error::new(error)
+                    );
+                    HashMap::new()
+                });
+        let tailnet = match TailscaleTailnet::default().read().await {
+            Ok(status) => Some(status),
+            Err(error) => {
+                println!(
+                    "Tailscale's status is unreadable, so the list looks for the hosts at the \
+                     names their ssh configuration connects to: {:#}",
+                    anyhow::Error::new(error)
+                );
+                None
+            }
+        };
+        let local_networks = LocalNetworkSource::System
+            .read_local_networks()
+            .unwrap_or_default();
+        Self {
+            this_box,
+            home_addresses,
+            tailnet,
+            local_networks,
+            ssh: SshRemoteHosts::default(),
+        }
+    }
+
+    /// Where the phone looks for `host`'s machine: for this box, its address on the network where
+    /// `target` wakes it and its own Tailscale address; for another, the home address the server
+    /// kept and the Tailscale address of the machine its ssh configuration connects to.
+    async fn addresses(
+        &self,
+        host: &RemoteHost,
+        target: &RemoteHostWakeTarget,
+    ) -> Option<ProbeAddresses> {
+        if host == self.this_box.as_remote_host() {
+            return ProbeAddresses::for_configured_host(
+                target
+                    .route(&self.local_networks)
+                    .ok()
+                    .map(|route| route.local_address),
+                self.tailnet
+                    .as_ref()
+                    .and_then(mimux_infra::tailnet_peers::TailnetStatus::this_box_address),
+                None,
+            );
+        }
+        let ssh_hostname = self.ssh.configured_hostname(host).await.ok();
+        let tailnet_address: Option<IpAddr> = ssh_hostname
+            .as_deref()
+            .and_then(|hostname| self.tailnet.as_ref()?.peer_for(hostname)?.ping_address());
+        ProbeAddresses::for_configured_host(
+            self.home_addresses.get(host).copied(),
+            tailnet_address,
+            ssh_hostname.as_deref(),
+        )
+    }
+}

@@ -107,6 +107,10 @@ pub enum Cmd {
     /// Delivers this box's build to the other boxes for `mimux project deliver`.
     #[command(hide = true)]
     Deliver(crate::build_delivery::DeliverArgs),
+    /// Writes the computer list for Mimux's Android app from this box's configuration, for
+    /// `just android computers`.
+    #[command(hide = true)]
+    PhoneComputers(crate::phone_computer_list::PhoneComputersArgs),
 }
 
 /// Flags for `up`.

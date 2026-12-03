@@ -1,6 +1,6 @@
 //! The adb commands the update runs, each bounded, and what it reads from their output.
 
-use std::{fmt, process::Output, time::Duration};
+use std::{fmt, path::Path, process::Output, time::Duration};
 
 use anyhow::{Context as _, Result, bail};
 
@@ -11,6 +11,16 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct AdbSerial(String);
+
+impl AdbSerial {
+    /// The serial as `adb devices` lists it, which holds no whitespace.
+    pub(super) fn new(serial: String) -> Result<Self> {
+        if serial.is_empty() || serial.contains(char::is_whitespace) {
+            bail!("{serial:?} is not an adb serial");
+        }
+        Ok(Self(serial))
+    }
+}
 
 impl AsRef<str> for AdbSerial {
     fn as_ref(&self) -> &str {
@@ -165,6 +175,36 @@ pub(super) async fn relay_in_foreground(
         &dump,
         application_id,
     ))
+}
+
+/// Whether `path` exists on the device, as its shell's `test -e` says.
+pub(super) async fn file_exists(serial: &AdbSerial, path: &str) -> Result<bool> {
+    let output = run(&["-s", serial.as_ref(), "shell", "test", "-e", path]).await?;
+    Ok(output.status.success())
+}
+
+pub(super) async fn pull(serial: &AdbSerial, device_path: &str, local_path: &Path) -> Result<()> {
+    checked(&[
+        "-s",
+        serial.as_ref(),
+        "pull",
+        device_path,
+        &local_path.to_string_lossy(),
+    ])
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn push(serial: &AdbSerial, local_path: &Path, device_path: &str) -> Result<()> {
+    checked(&[
+        "-s",
+        serial.as_ref(),
+        "push",
+        &local_path.to_string_lossy(),
+        device_path,
+    ])
+    .await?;
+    Ok(())
 }
 
 pub(super) async fn shell(serial: &AdbSerial, command: &[&str]) -> Result<String> {

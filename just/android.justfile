@@ -24,17 +24,18 @@ build *abis:
       -Pmimux.signing={{ quote(signing_properties) }} -Pmimux.sourceFingerprint="$source_fingerprint" assembleRelease)
     for abi in "${abis[@]}"; do ls {{ gradle_project }}/app/build/outputs/apk/release/app-"$abi"-release.apk; done
 
-# Build the APK for the device with this adb serial and install it there, replacing an earlier install.
-[script('bash')]
+# Build the APK for the device with this adb serial and install it there, replacing an earlier install, then write the device's computer list as `computers` does.
 install serial:
-    set -Eeuo pipefail
-    abi=$(just android _device-abi "$1")
-    just android build "$abi"
-    timeout 600 adb -s "$1" install -r {{ gradle_project }}/app/build/outputs/apk/release/app-"$abi"-release.apk
+    just android _install "$1"
+    just android computers "$1"
 
-# Update the app on each phone attached over USB that already has it, when its sources changed since the build there: build and install it, exempt it from battery optimisation again, and check that its wake relay runs. Prints why in one line when it skips.
+# Update the app on each phone attached over USB that already has it, when its sources changed since the build there: exempt it from battery optimisation again, write its computer list, build and install it, and check that its wake relay runs. Prints why in one line when it skips.
 update:
     @cargo run --quiet -p xtask -- android update
+
+# Write the computer list onto the device with this adb serial from this box's Mimux configuration: each machine with a wake entry under `[remote]`, naming each machine it leaves out.
+computers serial:
+    @cargo run --quiet -p xtask -- android computers "$1"
 
 # Start the installed app on the device with this adb serial.
 run serial:
@@ -91,6 +92,14 @@ _cargo-ndk *arguments:
     ANDROID_NDK="$ANDROID_NDK_ROOT" FORCE_SKIA_BUILD=1 \
       ANDROID_JAR="$ANDROID_HOME/platforms/android-37.0/android.jar" ANDROID_BUILD_TOOLS_VERSION=37.0.0 \
       cargo ndk --platform "$platform" "${options[@]}" "$@"
+
+# Build the APK for the device with this adb serial and install it there, replacing an earlier install.
+[script('bash')]
+_install serial:
+    set -Eeuo pipefail
+    abi=$(just android _device-abi "$1")
+    just android build "$abi"
+    timeout 600 adb -s "$1" install -r {{ gradle_project }}/app/build/outputs/apk/release/app-"$abi"-release.apk
 
 _application-id:
     @sed -n 's/^mimux\.applicationId=//p' {{ gradle_project }}/gradle.properties

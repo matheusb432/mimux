@@ -1,0 +1,188 @@
+#![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
+
+//! Runs `mimux-dev phone-computers` with stand-ins for `ssh` and `tailscale`, and reads the list
+//! it writes as the Android app does.
+
+use std::{
+    os::unix::fs::PermissionsExt as _,
+    path::{Path, PathBuf},
+};
+
+use mimux_models::phone_computer_list::{PhoneComputerKind, PhoneComputerList, ProbeAddress};
+use mimux_wire::phone_computer_list::phone_computer_list_from_toml;
+
+use crate::support;
+
+/// Resolves `desk` to the tailnet name `desk` and every other host to `<host>.test`.
+const FAKE_SSH: &str = r#"#!/bin/sh
+[ "$1" = -G ] || exit 255
+[ "$2" = -- ] && shift
+case "$2" in
+  desk) echo "hostname desk" ;;
+  *) echo "hostname $2.test" ;;
+esac
+"#;
+
+/// A tailnet holding this box and `desk`.
+const FAKE_TAILSCALE: &str = r#"#!/bin/sh
+cat <<'EOF'
+{"BackendState": "Running",
+ "Self": {"HostName": "test-host", "TailscaleIPs": ["100.64.0.5"], "Online": true},
+ "Peer": {"nodekey:aa": {"HostName": "desk", "DNSName": "desk.example.ts.net.",
+   "TailscaleIPs": ["100.64.0.9"], "Online": true}}}
+EOF
+"#;
+
+const CONFIGURATION: &str = r#"[remote]
+name = "test-host"
+hosts = ["desk", "notebook", "server"]
+wake = { desk = { mac = "02:00:00:00:00:0a", home_gateway_mac = "02:00:00:00:00:01" }, notebook = { mac = "02:00:00:00:00:0b", home_gateway_mac = "02:00:00:00:00:01" } }
+"#;
+
+/// The phone's list before the write: notebook as a laptop at an old address, server, which the
+/// configuration lists without a wake target, and a computer the configuration does not name.
+const PRESENT: &str = r#"
+[[computers]]
+name = "notebook"
+kind = "laptop"
+mac = "02:00:00:00:00:0f"
+home_gateway_mac = "02:00:00:00:00:01"
+addresses = ["192.168.1.99"]
+
+[[computers]]
+name = "server"
+mac = "02:00:00:00:00:0d"
+home_gateway_mac = "02:00:00:00:00:01"
+addresses = ["server"]
+
+[[computers]]
+name = "attic"
+mac = "02:00:00:00:00:0c"
+home_gateway_mac = "02:00:00:00:00:01"
+addresses = ["attic"]
+"#;
+
+struct PhoneComputersFixture {
+    _directory: tempfile::TempDir,
+    root: PathBuf,
+    executables: PathBuf,
+}
+
+struct Written {
+    list: PhoneComputerList,
+    report: String,
+}
+
+impl PhoneComputersFixture {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_path_buf();
+        let executables = root.join("bin");
+        std::fs::create_dir_all(&executables).unwrap();
+        for (name, script) in [("ssh", FAKE_SSH), ("tailscale", FAKE_TAILSCALE)] {
+            let path = executables.join(name);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let configuration = root.join("xdg-config/mimux/config.toml");
+        std::fs::create_dir_all(configuration.parent().unwrap()).unwrap();
+        std::fs::write(&configuration, CONFIGURATION).unwrap();
+        let state = root.join("xdg-state/mimux");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("remote-host-home-addresses.json"),
+            r#"{"desk": "192.168.1.10"}"#,
+        )
+        .unwrap();
+        Self {
+            _directory: directory,
+            root,
+            executables,
+        }
+    }
+
+    /// Writes the list over `present`, or onto a phone without one.
+    fn write(&self, present: Option<&str>) -> Written {
+        let output = self.root.join("computers.toml");
+        let mut command = support::server_command(&self.root, &[self.executables.as_path()]);
+        command.arg("phone-computers").arg("--output").arg(&output);
+        if let Some(present) = present {
+            let path = self.root.join("present.toml");
+            std::fs::write(&path, present).unwrap();
+            command.arg("--present").arg(path);
+        }
+        let run = command.output().unwrap();
+        let report = String::from_utf8_lossy(&run.stdout).into_owned();
+        assert!(
+            run.status.success(),
+            "{report}{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        Written {
+            list: phone_computer_list_from_toml(
+                &std::fs::read_to_string(Path::new(&output)).unwrap(),
+            )
+            .unwrap(),
+            report,
+        }
+    }
+}
+
+fn names(list: &PhoneComputerList) -> Vec<&str> {
+    list.computers()
+        .iter()
+        .map(|computer| computer.name.as_str())
+        .collect()
+}
+
+fn addresses(list: &PhoneComputerList, position: usize) -> Vec<&str> {
+    list.computers()[position]
+        .addresses
+        .as_slice()
+        .iter()
+        .map(ProbeAddress::as_str)
+        .collect()
+}
+
+#[test]
+fn the_list_holds_each_host_with_a_wake_target_and_nothing_else() {
+    let fixture = PhoneComputersFixture::new();
+
+    let written = fixture.write(Some(PRESENT));
+
+    assert_eq!(names(&written.list), ["desk", "notebook"]);
+    assert_eq!(addresses(&written.list, 0), ["192.168.1.10", "100.64.0.9"]);
+    assert_eq!(addresses(&written.list, 1), ["notebook.test"]);
+    let notebook = &written.list.computers()[1];
+    assert_eq!(
+        notebook.kind,
+        PhoneComputerKind::Laptop,
+        "the phone's kind stays"
+    );
+    assert_eq!(notebook.wake.mac.to_string(), "02:00:00:00:00:0b");
+    let report = &written.report;
+    assert!(report.contains("test-host stays off the list"), "{report}");
+    assert!(report.contains("server stays off the list"), "{report}");
+    assert!(
+        report.contains("computers on the list: desk, notebook"),
+        "{report}"
+    );
+}
+
+#[test]
+fn without_a_usable_list_on_the_phone_each_computer_is_a_desktop() {
+    let fixture = PhoneComputersFixture::new();
+
+    let replaced = fixture.write(Some("[[computers]]\nname = \"attic\"\n"));
+    assert_eq!(names(&replaced.list), ["desk", "notebook"]);
+    assert!(
+        replaced.report.contains("the phone's list is unusable"),
+        "{}",
+        replaced.report
+    );
+
+    let fresh = fixture.write(None);
+    assert_eq!(names(&fresh.list), ["desk", "notebook"]);
+    assert_eq!(fresh.list.computers()[1].kind, PhoneComputerKind::Desktop);
+}

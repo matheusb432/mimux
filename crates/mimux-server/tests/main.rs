@@ -16,6 +16,7 @@ mod grpc_endpoints;
 mod local_socket;
 mod ops_cli;
 mod phone_card;
+mod phone_computers;
 mod process_lifecycle;
 mod profile_terminal_tabs_persistence;
 mod profiles_persistence;

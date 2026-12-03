@@ -7,6 +7,7 @@
 //! its version name, which tells whether a phone already runs these sources.
 
 mod adb;
+mod computer_list;
 mod source_fingerprint;
 
 use std::{path::Path, process::Command, time::Duration};
@@ -24,10 +25,23 @@ pub(crate) fn print_source_fingerprint(root: &Path) -> Result<()> {
 }
 
 pub(crate) fn update(root: &Path) -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    runtime()?.block_on(update_phones(root))
+}
+
+/// Writes the computer list onto the device at `serial` from this box's Mimux configuration.
+pub(crate) fn write_computers(root: &Path, serial: String) -> Result<()> {
+    if which::which(adb::PROGRAM).is_err() {
+        bail!("{} is not on PATH", adb::PROGRAM);
+    }
+    let serial = AdbSerial::new(serial)?;
+    let application_id = ApplicationId::new(just_output(root, &["android", "_application-id"])?)?;
+    runtime()?.block_on(computer_list::write(root, &serial, &application_id))
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?;
-    runtime.block_on(update_phones(root))
+        .build()?)
 }
 
 async fn update_phones(root: &Path) -> Result<()> {
@@ -66,14 +80,14 @@ async fn update_phones(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Installs over the app, which keeps its data and its external files, such as the phone's
-/// `computers.toml`.
+/// Writes the phone's `computers.toml` from this box's configuration, then installs over the app,
+/// which keeps its data and its external files; writing first leaves the phone on its old build
+/// when the write fails, so the next update retries it.
 async fn update_phone(
     root: &Path,
     serial: &AdbSerial,
     application_id: &ApplicationId,
 ) -> Result<()> {
-    run_just(root, &["android", "install", serial.as_ref()])?;
     // Doze would close the relay's network with the screen off; the exemption outlives an install,
     // so repeating it changes nothing on a phone that has it.
     adb::shell(
@@ -86,8 +100,8 @@ async fn update_phone(
         ],
     )
     .await?;
-    // The phone's computer list stays as it was; writing it from Mimux's configuration goes here
-    // (MUX-0613).
+    computer_list::write(root, serial, application_id).await?;
+    run_just(root, &["android", "_install", serial.as_ref()])?;
     ensure_relay_runs(serial, application_id).await
 }
 

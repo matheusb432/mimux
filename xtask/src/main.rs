@@ -21,6 +21,9 @@ fn run(cli: cli::Cli) -> Result<()> {
     match cli.command {
         cli::Command::Android { command } => match command {
             cli::AndroidCommand::Update => verbs::android::update(&root),
+            cli::AndroidCommand::Computers { serial } => {
+                verbs::android::write_computers(&root, serial)
+            }
             cli::AndroidCommand::SourceFingerprint => {
                 verbs::android::print_source_fingerprint(&root)
             }

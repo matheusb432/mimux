@@ -55,6 +55,11 @@ pub enum Command {
 pub enum AndroidCommand {
     /// Update the app on each phone attached over USB that has it, when its sources changed.
     Update,
+    /// Write the computer list onto a device from this box's Mimux configuration.
+    Computers {
+        /// The device's adb serial.
+        serial: String,
+    },
     /// Print the fingerprint of the sources an Android build compiles.
     SourceFingerprint,
 }

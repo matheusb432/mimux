@@ -60,6 +60,19 @@ pub async fn run() -> anyhow::Result<()> {
             crate::picker::run_pick(multiplexer.as_ref(), arguments.attach.as_ref())
         }
         Some(Cmd::Deliver(arguments)) => crate::build_delivery::run(arguments),
+        Some(Cmd::PhoneComputers(arguments)) => {
+            let state_directory = crate::paths::resolve_state_directory(
+                false,
+                xdg_home_for_platform(
+                    std::env::var("XDG_STATE_HOME").ok(),
+                    cfg!(target_os = "linux"),
+                ),
+                cfg!(debug_assertions),
+                &std::env::current_dir()?,
+                platform_state_root(),
+            );
+            crate::phone_computer_list::run(arguments, &state_directory).await
+        }
         Some(Cmd::Data(command)) => {
             let data_root = application_data_root(
                 cli.serve.hermetic,

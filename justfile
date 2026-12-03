@@ -333,8 +333,9 @@ update *args:
     # The Android app comes last, so whether it updates, skips, or fails leaves the steps above as
     # they were; a failure still fails the update once they are done.
     if [[ -n ${MIMUX_BUILD_DELIVERY_PREBUILT:-} ]]; then
-        echo "Android app: skipped; this box installs another box's build without compiling, so \`just android update\` here updates the phone."
-    elif ! just android update; then
+        echo "Android app: skipped; this box installs another box's build without compiling, so \`just android update\` on the box the phone is attached to updates it."
+    # The phone's computer list comes from this build's server.
+    elif ! MIMUX_SERVER_EXE="$build/mimux-server" just android update; then
         echo "Android app: the update failed, so the phone keeps its build; run \`just android update\` again." >&2
         exit 1
     fi

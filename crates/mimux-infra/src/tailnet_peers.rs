@@ -186,6 +186,8 @@ pub struct TailnetStatus {
     this_box_online: bool,
     /// Whether no warning in the status may concern this box's own link to the tailnet.
     this_box_link_unwarned: bool,
+    /// This box's own Tailscale address: its first IPv4 one, else its first.
+    this_box_address: Option<IpAddr>,
     peers: Vec<TailnetPeer>,
 }
 
@@ -252,7 +254,14 @@ impl TailnetStatus {
         let status: StatusJson =
             serde_json::from_slice(stdout).map_err(TailnetStatusError::Undecodable)?;
         let this_box_online = status.backend_state == BACKEND_STATE_RUNNING
-            && status.this_box.is_some_and(|this_box| this_box.online);
+            && status
+                .this_box
+                .as_ref()
+                .is_some_and(|this_box| this_box.online);
+        let this_box_address = status
+            .this_box
+            .map(TailnetPeer::from_json)
+            .and_then(|this_box| this_box.ping_address());
         let this_box_link_unwarned = status
             .health
             .unwrap_or_default()
@@ -267,6 +276,7 @@ impl TailnetStatus {
         Ok(Self {
             this_box_online,
             this_box_link_unwarned,
+            this_box_address,
             peers,
         })
     }
@@ -283,6 +293,12 @@ impl TailnetStatus {
     #[must_use]
     pub const fn this_box_link_works(&self) -> bool {
         self.this_box_online && self.this_box_link_unwarned
+    }
+
+    /// This box's own Tailscale address: its first IPv4 one, else its first.
+    #[must_use]
+    pub const fn this_box_address(&self) -> Option<IpAddr> {
+        self.this_box_address
     }
 
     /// The machine an `ssh` alias reaches when its configuration resolves it to `hostname`: the one
@@ -391,7 +407,7 @@ mod tests {
     const STATUS: &str = r#"{
   "Version": "1.0.0",
   "BackendState": "Running",
-  "Self": {"HostName": "desk", "DNSName": "desk.example-tailnet.ts.net.", "Online": true},
+  "Self": {"HostName": "desk", "DNSName": "desk.example-tailnet.ts.net.", "TailscaleIPs": ["fd7a:115c:a1e0::5", "100.64.0.5"], "Online": true},
   "Peer": {
     "nodekey:aa": {
       "HostName": "Build-Box",
@@ -431,6 +447,10 @@ mod tests {
     fn peers_are_found_by_host_name_dns_name_or_address_in_any_case() {
         let status = TailnetStatus::parse(STATUS.as_bytes()).unwrap();
         assert!(status.this_box_online());
+        assert_eq!(
+            status.this_box_address(),
+            Some(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 5)))
+        );
         for hostname in [
             "build-box",
             "BUILD-BOX",

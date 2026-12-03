@@ -21,6 +21,7 @@ mod observability;
 pub mod ops;
 pub mod paths;
 mod phone_card;
+mod phone_computer_list;
 pub mod picker;
 mod power_announcement;
 mod process_root;
