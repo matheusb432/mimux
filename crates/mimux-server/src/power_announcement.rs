@@ -35,6 +35,10 @@ const GOES_DOWN_CLIENTS_TOLD: &str =
     "this machine goes down; its clients were told, and no other box shares its workspace";
 const GOES_DOWN_SOME_UNTOLD: &str =
     "this machine goes down; not every other box and client is known to have been told";
+/// How long this server runs on after logind announced a sleep before it takes the sleep as
+/// stuck, as when a driver hangs the suspend, and the box back up. Tokio's clock follows
+/// `CLOCK_MONOTONIC`, which stops while the machine is suspended, so a real sleep never counts.
+const SLEEP_AWAKE_DURATION_MAX: Duration = Duration::from_mins(2);
 /// Retries reaching logind after it was lost or could not be reached.
 const REOPEN_DELAY_MIN: Duration = Duration::from_secs(1);
 const REOPEN_DELAY_MAX: Duration = Duration::from_mins(5);
@@ -76,7 +80,17 @@ fn going_down_duration_max(wait_max: Option<Duration>) -> Duration {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Announced {
     Up,
-    Down,
+    Asleep { signaled_at: Instant },
+    ShutDown,
+}
+
+impl Announced {
+    fn sleep_stuck_at(self) -> Option<Instant> {
+        match self {
+            Self::Asleep { signaled_at } => Some(signaled_at + SLEEP_AWAKE_DURATION_MAX),
+            Self::Up | Self::ShutDown => None,
+        }
+    }
 }
 
 /// Follows this machine's power changes until `cancellation`, announcing each, and connects to
@@ -101,7 +115,7 @@ pub(crate) async fn follow_power<Source: PowerEventSource>(
                 delays.after(true);
                 unreachable = false;
                 tracing::debug!("following this machine's sleeps and shutdowns");
-                if last_announced == Announced::Down {
+                if last_announced != Announced::Up {
                     last_announced = wake(&announcer);
                 }
                 let followed =
@@ -144,8 +158,18 @@ async fn follow_events<Events: PowerEvents>(
     cancellation: &CancellationToken,
 ) -> Followed {
     loop {
+        let sleep_stuck_at = last_announced.sleep_stuck_at();
         let event = tokio::select! {
             () = cancellation.cancelled() => return Followed::Stopped,
+            () = sleep_until_some(sleep_stuck_at) => {
+                tracing::warn!(
+                    awake_for_s = SLEEP_AWAKE_DURATION_MAX.as_secs(),
+                    "this machine's sleep appears stuck, since this server still runs well after \
+                     logind announced it, so the box is announced back up and serves clients again"
+                );
+                *last_announced = wake(announcer);
+                continue;
+            }
             event = events.next_event() => event,
         };
         match event {
@@ -176,9 +200,19 @@ async fn announce<Hold>(
         } => {
             let deadline = signaled_at + going_down_duration_max(wait_max);
             go_down(down, hold, (signaled_at, deadline), announcer, cancellation).await;
-            Announced::Down
+            match down {
+                RemoteHostPowerDown::Sleep(_) => Announced::Asleep { signaled_at },
+                RemoteHostPowerDown::Shutdown(_) => Announced::ShutDown,
+            }
         }
         PowerEvent::Woke => wake(announcer),
+    }
+}
+
+async fn sleep_until_some(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -304,7 +338,7 @@ mod tests {
     use std::sync::Mutex;
 
     use mimux_application::ports::PowerEventsError;
-    use mimux_models::RemoteHostSleepReason;
+    use mimux_models::{RemoteHostShutdownKind, RemoteHostSleepReason};
     use tokio::sync::{mpsc, watch};
 
     use super::*;
@@ -369,11 +403,15 @@ mod tests {
         }
 
         fn released_after(&self, start: Instant) -> Option<Duration> {
+            self.first_after(&Step::Released, start)
+        }
+
+        fn first_after(&self, wanted: &Step, start: Instant) -> Option<Duration> {
             self.steps
                 .lock()
                 .unwrap()
                 .iter()
-                .find(|(step, _)| *step == Step::Released)
+                .find(|(step, _)| step == wanted)
                 .map(|(_, at)| at.duration_since(start))
         }
     }
@@ -496,8 +534,17 @@ mod tests {
 
         /// Has logind say, now, that the machine goes down, as it signaled at `signaled_at`.
         fn go_down_signaled(&self, wait_max: Option<Duration>, signaled_at: Instant) -> Instant {
+            self.go_down_as(IDLE, wait_max, signaled_at)
+        }
+
+        fn go_down_as(
+            &self,
+            down: RemoteHostPowerDown,
+            wait_max: Option<Duration>,
+            signaled_at: Instant,
+        ) -> Instant {
             let sent = self.events.send(PowerEvent::GoingDown {
-                down: IDLE,
+                down,
                 hold: FakeHold(self.announcer.clone()),
                 wait_max,
                 signaled_at,
@@ -643,6 +690,78 @@ mod tests {
             [
                 Step::Published(RemoteHostPowerChangeKind::Woke),
                 Step::BackUp
+            ]
+        );
+        following.cancellation.cancel();
+        following.task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sleep_that_has_not_happened_by_its_limit_takes_the_box_back_up() {
+        let following = Following::start();
+        following.announcer.peer_leaves();
+        following.announcer.clients_closed.send_replace(true);
+        let start = following.go_down(None);
+        tokio::time::sleep(SLEEP_AWAKE_DURATION_MAX.saturating_sub(Duration::from_secs(1))).await;
+        assert_eq!(
+            following.announcer.steps(),
+            [
+                Step::Published(RemoteHostPowerChangeKind::Down(IDLE)),
+                Step::ClientsClosed(IDLE),
+                Step::Released,
+            ],
+            "a sleep may take a while to begin"
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            following.announcer.first_after(&Step::BackUp, start),
+            Some(SLEEP_AWAKE_DURATION_MAX)
+        );
+        assert_eq!(
+            following.announcer.steps()[3..],
+            [
+                Step::Published(RemoteHostPowerChangeKind::Woke),
+                Step::BackUp
+            ]
+        );
+        following.cancellation.cancel();
+        following.task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_within_the_sleeps_limit_takes_the_box_back_up_once() {
+        let following = Following::start();
+        following.announcer.peer_leaves();
+        following.announcer.clients_closed.send_replace(true);
+        following.go_down(None);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(following.events.send(PowerEvent::Woke).is_ok(), "stopped");
+        tokio::time::sleep(SLEEP_AWAKE_DURATION_MAX * 10).await;
+        let backed_up = following
+            .announcer
+            .steps()
+            .iter()
+            .filter(|step| **step == Step::BackUp)
+            .count();
+        assert_eq!(backed_up, 1);
+        following.cancellation.cancel();
+        following.task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_shutdown_that_has_not_happened_keeps_the_box_down() {
+        let following = Following::start();
+        following.announcer.peer_leaves();
+        following.announcer.clients_closed.send_replace(true);
+        let power_off = RemoteHostPowerDown::Shutdown(RemoteHostShutdownKind::PowerOff);
+        following.go_down_as(power_off, None, Instant::now());
+        tokio::time::sleep(SLEEP_AWAKE_DURATION_MAX * 10).await;
+        assert_eq!(
+            following.announcer.steps(),
+            [
+                Step::Published(RemoteHostPowerChangeKind::Down(power_off)),
+                Step::ClientsClosed(power_off),
+                Step::Released,
             ]
         );
         following.cancellation.cancel();
