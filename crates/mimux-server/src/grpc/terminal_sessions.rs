@@ -154,6 +154,11 @@ impl TerminalSessionService for TerminalSessionApi {
     ) -> Result<Response<pb::WakeRemoteHostResponse>, Status> {
         let host =
             RemoteHost::try_new(request.into_inner().host).map_err(|_| invalid_argument("host"))?;
+        if host == *self.state.local_machine.as_remote_host() {
+            return Err(Status::failed_precondition(format!(
+                "{host} is this machine, which is awake to take the request"
+            )));
+        }
         let remote_hosts = self.state.remote_hosts.clone();
         let woken = tokio::task::spawn_blocking(move || remote_hosts.wake(host))
             .await

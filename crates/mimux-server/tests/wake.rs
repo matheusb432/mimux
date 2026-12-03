@@ -210,6 +210,31 @@ async fn a_host_without_a_wake_target_is_refused_as_unconfigured() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn waking_this_machine_is_refused_while_its_own_wake_target_leaves_the_hosts_wakes_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let own_mac = "02:00:00:00:00:bb";
+    let server = start_server(
+        None,
+        root.path(),
+        support::HOST_NAME,
+        &format!(
+            "hosts = [\"tower\"]\nwake = {{ {} = {{ mac = \"{own_mac}\", home_gateway_mac = \"02:00:00:00:00:01\" }}, tower = {{ mac = \"02:00:00:00:00:aa\", home_gateway_mac = \"02:00:00:00:00:01\" }} }}\n",
+            support::HOST_NAME
+        ),
+    );
+    let channel = support::connect(server.port()).await;
+
+    let refused = wake(&channel, support::HOST_NAME).await.unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused:?}");
+    assert!(refused.message().contains("is this machine"), "{refused:?}");
+    assert_ne!(
+        listed_wake(&channel, "tower").await,
+        pb::RemoteHostWake::Unconfigured,
+        "the hosts' wake targets stay"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_box_on_the_hosts_home_network_sends_its_wake_packet_there_and_one_elsewhere_refuses() {
     let Some(mut lab) = NetworkLab::enter(
         "wake::a_box_on_the_hosts_home_network_sends_its_wake_packet_there_and_one_elsewhere_refuses",

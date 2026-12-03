@@ -24,20 +24,20 @@ pub struct RemoteHostWakeTarget {
     pub home_gateway_mac: MacAddress,
 }
 
-/// The wake targets of configured hosts, at most one each.
+/// The wake targets of configured machines, this one and its hosts, at most one each.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RemoteHostWakeTargets(HashMap<RemoteHost, RemoteHostWakeTarget>);
 
 #[derive(Debug, Error, Eq, PartialEq)]
 pub enum RemoteHostWakeTargetsError {
-    #[error("names `{0}`, which `remote.hosts` does not list")]
+    #[error("names `{0}`, which is neither `remote.name` nor one of `remote.hosts`")]
     UnknownHost(RemoteHost),
     #[error("names `{0}` twice")]
     Repeated(RemoteHost),
 }
 
 impl RemoteHostWakeTargets {
-    /// Checks that each target's host is one of `configured` and has no other target.
+    /// Checks that each target's machine is one of `configured` and has no other target.
     pub fn try_new(
         targets: impl IntoIterator<Item = (RemoteHost, RemoteHostWakeTarget)>,
         configured: &[RemoteHost],

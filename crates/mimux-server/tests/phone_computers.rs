@@ -37,7 +37,7 @@ EOF
 const CONFIGURATION: &str = r#"[remote]
 name = "test-host"
 hosts = ["desk", "notebook", "server"]
-wake = { desk = { mac = "02:00:00:00:00:0a", home_gateway_mac = "02:00:00:00:00:01" }, notebook = { mac = "02:00:00:00:00:0b", home_gateway_mac = "02:00:00:00:00:01" } }
+wake = { test-host = { mac = "02:00:00:00:00:05", home_gateway_mac = "02:00:00:00:00:01" }, desk = { mac = "02:00:00:00:00:0a", home_gateway_mac = "02:00:00:00:00:01" }, notebook = { mac = "02:00:00:00:00:0b", home_gateway_mac = "02:00:00:00:00:01" } }
 "#;
 
 /// The phone's list before the write: notebook as a laptop at an old address, server, which the
@@ -146,15 +146,16 @@ fn addresses(list: &PhoneComputerList, position: usize) -> Vec<&str> {
 }
 
 #[test]
-fn the_list_holds_each_host_with_a_wake_target_and_nothing_else() {
+fn the_list_holds_this_box_and_each_host_with_a_wake_target_and_nothing_else() {
     let fixture = PhoneComputersFixture::new();
 
     let written = fixture.write(Some(PRESENT));
 
-    assert_eq!(names(&written.list), ["desk", "notebook"]);
-    assert_eq!(addresses(&written.list, 0), ["192.168.1.10", "100.64.0.9"]);
-    assert_eq!(addresses(&written.list, 1), ["notebook.test"]);
-    let notebook = &written.list.computers()[1];
+    assert_eq!(names(&written.list), ["test-host", "desk", "notebook"]);
+    assert_eq!(addresses(&written.list, 0), ["100.64.0.5"]);
+    assert_eq!(addresses(&written.list, 1), ["192.168.1.10", "100.64.0.9"]);
+    assert_eq!(addresses(&written.list, 2), ["notebook.test"]);
+    let notebook = &written.list.computers()[2];
     assert_eq!(
         notebook.kind,
         PhoneComputerKind::Laptop,
@@ -162,10 +163,9 @@ fn the_list_holds_each_host_with_a_wake_target_and_nothing_else() {
     );
     assert_eq!(notebook.wake.mac.to_string(), "02:00:00:00:00:0b");
     let report = &written.report;
-    assert!(report.contains("test-host stays off the list"), "{report}");
     assert!(report.contains("server stays off the list"), "{report}");
     assert!(
-        report.contains("computers on the list: desk, notebook"),
+        report.contains("computers on the list: test-host, desk, notebook"),
         "{report}"
     );
 }
@@ -175,7 +175,7 @@ fn without_a_usable_list_on_the_phone_each_computer_is_a_desktop() {
     let fixture = PhoneComputersFixture::new();
 
     let replaced = fixture.write(Some("[[computers]]\nname = \"attic\"\n"));
-    assert_eq!(names(&replaced.list), ["desk", "notebook"]);
+    assert_eq!(names(&replaced.list), ["test-host", "desk", "notebook"]);
     assert!(
         replaced.report.contains("the phone's list is unusable"),
         "{}",
@@ -183,6 +183,6 @@ fn without_a_usable_list_on_the_phone_each_computer_is_a_desktop() {
     );
 
     let fresh = fixture.write(None);
-    assert_eq!(names(&fresh.list), ["desk", "notebook"]);
-    assert_eq!(fresh.list.computers()[1].kind, PhoneComputerKind::Desktop);
+    assert_eq!(names(&fresh.list), ["test-host", "desk", "notebook"]);
+    assert_eq!(fresh.list.computers()[2].kind, PhoneComputerKind::Desktop);
 }

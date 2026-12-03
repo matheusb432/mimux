@@ -103,8 +103,8 @@ pub fn read_name(path: &Path) -> Result<Option<MachineName>, RemoteHostsConfigEr
     })
 }
 
-/// Reads `remote.wake`, the wake target of each of `hosts` that has one; a missing file or table
-/// names none.
+/// Reads `remote.wake`, the wake target of this machine and of each of `hosts` that has one; a
+/// missing file or table names none.
 pub fn read_wake_targets(
     path: &Path,
     hosts: &[RemoteHost],
@@ -201,13 +201,16 @@ fn parse_wake_relay(document: &toml_edit::DocumentMut) -> Result<Option<WakeRela
         .map_err(|error| format!("is `{relay}`, which {error}"))
 }
 
+#[cfg(test)]
+const WAKE_EXAMPLE_DESKTOP: &str =
+    "{ mac = \"00:11:22:33:44:55\", home_gateway_mac = \"66:77:88:99:aa:bb\" }";
 const WAKE_EXAMPLE: &str =
     "{ desktop = { mac = \"00:11:22:33:44:55\", home_gateway_mac = \"66:77:88:99:aa:bb\" } }";
 const WAKE_MAC: &str = "mac";
 const WAKE_HOME_GATEWAY_MAC: &str = "home_gateway_mac";
 
-/// `remote.wake` is a table, usually written inline, from each host to its card address and its
-/// home network's gateway card address.
+/// `remote.wake` is a table, usually written inline, from each host, or this machine's `name`, to
+/// its card address and its home network's gateway card address.
 fn parse_wake_targets(
     document: &toml_edit::DocumentMut,
     hosts: &[RemoteHost],
@@ -249,7 +252,16 @@ fn parse_wake_targets(
         };
         targets.push((host, target));
     }
-    RemoteHostWakeTargets::try_new(targets, hosts).map_err(|error| error.to_string())
+    let this_machine = parse_name(document)
+        .ok()
+        .flatten()
+        .map(|name| name.as_remote_host().clone());
+    let machines = hosts
+        .iter()
+        .cloned()
+        .chain(this_machine)
+        .collect::<Vec<_>>();
+    RemoteHostWakeTargets::try_new(targets, &machines).map_err(|error| error.to_string())
 }
 
 fn parse(document: &toml_edit::DocumentMut) -> Result<Vec<RemoteHost>, String> {
@@ -394,12 +406,35 @@ mod tests {
     }
 
     #[test]
+    fn a_wake_target_may_name_this_machine_beside_its_hosts() {
+        let document = format!(
+            "[remote]\nname = \"laptop\"\nhosts = [\"desktop\"]\nwake = {{ laptop = {{ mac = \"00:11:22:33:44:66\", home_gateway_mac = \"66:77:88:99:aa:bb\" }}, desktop = {WAKE_EXAMPLE_DESKTOP} }}\n"
+        )
+        .parse()
+        .unwrap();
+        let hosts = parse(&document).unwrap();
+
+        let targets = parse_wake_targets(&document, &hosts).unwrap();
+
+        let laptop = RemoteHost::try_new("laptop".to_owned()).unwrap();
+        assert_eq!(
+            targets.get(&laptop).map(|target| target.mac.to_string()),
+            Some("00:11:22:33:44:66".to_owned())
+        );
+        assert!(
+            targets
+                .get(&RemoteHost::try_new("desktop".to_owned()).unwrap())
+                .is_some()
+        );
+    }
+
+    #[test]
     fn a_malformed_wake_target_is_rejected_naming_what_is_wrong() {
         for (wake, detail) in [
             ("\"00:11:22:33:44:55\"", "must be a table"),
             (
                 "{ server = { mac = \"00:11:22:33:44:55\", home_gateway_mac = \"66:77:88:99:aa:bb\" } }",
-                "does not list",
+                "neither `remote.name` nor",
             ),
             (
                 "{ desktop = \"00:11:22:33:44:55\" }",
