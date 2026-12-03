@@ -54,7 +54,10 @@ fn main() {
     let out_dir = PathBuf::from(required_env("OUT_DIR"));
     let install_prefix = out_dir.join("ghostty-install");
     let zig = resolve_zig(commit, &source);
-    run_zig_build(&zig, &source, &packages, &out_dir, &install_prefix);
+    // Zig keys its build cache on what it compiles, so checkouts on this pin share one and only
+    // the first of them compiles.
+    let build_cache = cache.join("zig-cache");
+    run_zig_build(&zig, &source, &packages, &build_cache, &install_prefix);
 
     let built_archive = install_prefix.join("lib").join("libghostty-vt.a");
     let include_directory = install_prefix.join("include");
@@ -206,7 +209,7 @@ fn run_zig_build(
     zig: &Path,
     source: &Path,
     packages: &Path,
-    out_dir: &Path,
+    build_cache: &Path,
     install_prefix: &Path,
 ) {
     let cpu = env::var("LIBGHOSTTY_VT_SYS_CPU").unwrap_or_else(|_| "baseline".to_owned());
@@ -225,7 +228,7 @@ fn run_zig_build(
         .arg("--prefix")
         .arg(install_prefix)
         .arg("--cache-dir")
-        .arg(out_dir.join("zig-cache"))
+        .arg(build_cache)
         .current_dir(source);
     // Cargo's job limit bounds Zig's parallelism too.
     if let Ok(jobs) = env::var("NUM_JOBS") {
