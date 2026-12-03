@@ -19,7 +19,11 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 const STATUS_OUTPUT_BYTES_MAX: u64 = 128 * 1024;
 /// Output a process started under a deadline may print, enough for numstat over a large diff.
 const DEADLINE_OUTPUT_BYTES_MAX: u64 = 64 * 1024 * 1024;
-const CANCELLATION_CHECK_INTERVAL: Duration = Duration::from_millis(20);
+/// How long a thread waiting on a process sleeps before it looks again at what cannot wake it: the
+/// cancellation flag and, for output kept in files, how much the process has printed.
+const STOP_CHECK_INTERVAL: Duration = Duration::from_millis(20);
+/// How long a wait for an exit sleeps between looks where nothing reports the exit.
+const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const EXIT_CHECK_DELAY_MIN: Duration = Duration::from_micros(20);
 const EXIT_CHECK_DELAY_MAX: Duration = Duration::from_millis(5);
 const STOPPED_MESSAGE: &str = "Git command cancelled, timed out, or exceeded its output limit; check repository status before retrying";
@@ -63,7 +67,7 @@ impl ProcessLimit {
     fn next_check(&self) -> Duration {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if self.cancellation.is_some() {
-            remaining.min(CANCELLATION_CHECK_INTERVAL)
+            remaining.min(STOP_CHECK_INTERVAL)
         } else {
             remaining
         }
@@ -408,6 +412,69 @@ pub(crate) fn run_program(
     })
 }
 
+/// A child's exit as something a thread can sleep on. Linux reports the exit through a process
+/// descriptor, so the thread sleeps until then; elsewhere, or when Linux gives no descriptor, the
+/// thread looks again every [`EXIT_POLL_INTERVAL`].
+struct ChildExit {
+    #[cfg(target_os = "linux")]
+    descriptor: Option<std::os::fd::OwnedFd>,
+}
+
+impl ChildExit {
+    /// `child` must not have been waited for yet, so that its process ID still names it.
+    fn new(child: &Child) -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let _ = child;
+        Self {
+            #[cfg(target_os = "linux")]
+            descriptor: exit_descriptor(child),
+        }
+    }
+
+    /// Returns once the child has exited or `timeout` has passed, and possibly sooner, so callers
+    /// check for the exit afterwards.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            clippy::unused_self,
+            reason = "only Linux has a descriptor that reports the exit"
+        )
+    )]
+    fn wait(&self, timeout: Duration) {
+        #[cfg(target_os = "linux")]
+        if let Some(descriptor) = &self.descriptor {
+            use std::os::fd::AsRawFd as _;
+            let mut exit = libc::pollfd {
+                fd: descriptor.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // Rounded up, so a wait shorter than a millisecond does not return at once.
+            let timeout_ms = libc::c_int::try_from(timeout.as_micros().div_ceil(1000))
+                .unwrap_or(libc::c_int::MAX);
+            // SAFETY: `exit` is one valid `pollfd` that lives through the call.
+            if unsafe { libc::poll(&raw mut exit, 1, timeout_ms) } >= 0 {
+                return;
+            }
+        }
+        std::thread::sleep(timeout.min(EXIT_POLL_INTERVAL));
+    }
+}
+
+/// A descriptor that becomes readable once `child` exits, or none when the kernel refuses one.
+#[cfg(target_os = "linux")]
+fn exit_descriptor(child: &Child) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd as _;
+    let process = libc::pid_t::try_from(child.id()).ok()?;
+    // SAFETY: `pidfd_open` reads its two integer arguments and returns a new descriptor or -1.
+    let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, process, 0_u32) };
+    let descriptor = std::os::fd::RawFd::try_from(descriptor)
+        .ok()
+        .filter(|descriptor| *descriptor >= 0)?;
+    // SAFETY: the call just returned this descriptor, which nothing else owns.
+    Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(descriptor) })
+}
+
 /// Kills the command and the processes it started, such as SSH transports and hooks, once it is
 /// cancelled, outlives `timeout`, or prints more than `output_bytes_max`.
 fn run_timed_command(
@@ -427,6 +494,7 @@ fn run_timed_command(
         .stderr(Stdio::from(stderr.try_clone()?))
         .spawn()?;
     let started = Instant::now();
+    let child_exit = ChildExit::new(&child);
     let exit = loop {
         if cancellation.load(Ordering::Relaxed)
             || started.elapsed() > timeout
@@ -443,7 +511,11 @@ fn run_timed_command(
         }
         match child.try_wait() {
             Ok(Some(exit)) => break exit,
-            Ok(None) => std::thread::sleep(Duration::from_millis(2)),
+            Ok(None) => child_exit.wait(
+                timeout
+                    .saturating_sub(started.elapsed())
+                    .min(STOP_CHECK_INTERVAL),
+            ),
             Err(error) => {
                 kill_with_descendants(&mut child);
                 let _ = child.wait();
@@ -571,8 +643,10 @@ mod tests {
             time::{Duration, Instant},
         };
 
+        use anyhow::Context as _;
+
         use super::{no_cancellation, run, with_read_deadline};
-        use crate::git_process::run_unattended;
+        use crate::git_process::{ChildExit, run_unattended};
 
         fn recorded_process_id(path: &Path) -> anyhow::Result<libc::pid_t> {
             Ok(std::fs::read_to_string(path)?.trim().parse()?)
@@ -636,6 +710,52 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
             assert!(!process_is_running(descendant));
+            Ok(())
+        }
+
+        /// How often the calling thread has gone to sleep and been woken.
+        fn thread_wake_up_count() -> anyhow::Result<u64> {
+            std::fs::read_to_string("/proc/thread-self/status")?
+                .lines()
+                .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+                .context("the thread's status has no context switch count")?
+                .trim()
+                .parse()
+                .context("the thread's context switch count is not a number")
+        }
+
+        #[test]
+        fn a_wait_for_a_childs_exit_ends_when_the_child_exits() -> anyhow::Result<()> {
+            let mut child = std::process::Command::new("sleep").arg("0.2").spawn()?;
+
+            ChildExit::new(&child).wait(Duration::from_secs(30));
+
+            assert!(child.try_wait()?.is_some());
+            Ok(())
+        }
+
+        #[test]
+        fn waiting_for_an_unattended_git_process_wakes_the_thread_no_more_than_its_checks_need()
+        -> anyhow::Result<()> {
+            let directory = tempfile::tempdir()?;
+            let woken_before = thread_wake_up_count()?;
+            let started = Instant::now();
+
+            let slept = run_unattended(
+                directory.path(),
+                &["-c", "alias.wait=!sleep 0.6", "wait"],
+                Duration::from_secs(30),
+            )?;
+
+            let elapsed = started.elapsed();
+            let wake_ups = thread_wake_up_count()? - woken_before;
+            assert!(slept.success(), "{}", slept.diagnostic());
+            // Twice what a look every 20 ms needs, and a fifth of what one every 2 ms takes.
+            let wake_ups_max = elapsed.as_millis() / 10 + 20;
+            assert!(
+                u128::from(wake_ups) <= wake_ups_max,
+                "{wake_ups} wake-ups in {elapsed:?}"
+            );
             Ok(())
         }
 
