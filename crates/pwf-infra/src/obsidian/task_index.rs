@@ -7,7 +7,7 @@ use std::{
 };
 
 use notify::{
-    Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _,
+    Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher as _,
     event::{AccessKind, AccessMode, CreateKind, ModifyKind, RemoveKind},
 };
 
@@ -163,7 +163,7 @@ impl TaskIndex {
     pub(super) fn new() -> Self {
         let changes = Arc::new(Mutex::new(Changes::default()));
         let callback_changes = Arc::clone(&changes);
-        let watcher = notify::recommended_watcher(move |event| {
+        let watcher = task_file_watcher(move |event| {
             if let Ok(mut changes) = callback_changes.lock() {
                 changes.observe(event);
             }
@@ -436,6 +436,19 @@ impl IndexState {
             self.unwatch(&entry.watch_paths.parent);
         }
     }
+}
+
+/// A watcher that hears what [`classify_task_file_event`] acts on: entries created, removed,
+/// renamed, and changed, and files closed after writing. notify's default also reports every open,
+/// which would wake the watcher once for each task file a scan reads.
+pub(super) fn task_file_watcher(
+    handler: impl notify::EventHandler,
+) -> notify::Result<RecommendedWatcher> {
+    RecommendedWatcher::new(
+        handler,
+        notify::Config::default()
+            .with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE),
+    )
 }
 
 /// How a filesystem event affects task files in watched directories.

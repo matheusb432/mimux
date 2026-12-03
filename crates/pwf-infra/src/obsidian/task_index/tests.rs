@@ -604,6 +604,35 @@ fn read_snapshot_and_non_markdown_file_events_are_ignored() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn the_task_file_watcher_reports_a_write_and_no_open() {
+    let root = tempfile::tempdir().unwrap();
+    let tasks = directory(root.path(), "tasks");
+    let read = tasks.join("FOO-0001.md");
+    fs::write(&read, "---\nid: FOO-0001\n---\n").unwrap();
+    let (events, received) = std::sync::mpsc::channel();
+    let mut watcher = task_file_watcher(events).unwrap();
+    watcher.watch(&tasks, RecursiveMode::NonRecursive).unwrap();
+
+    fs::read_to_string(&read).unwrap();
+    fs::write(tasks.join("FOO-0002.md"), "---\nid: FOO-0002\n---\n").unwrap();
+
+    // Events arrive in order, so the write's close follows anything the read reported.
+    let written = EventKind::Access(AccessKind::Close(AccessMode::Write));
+    let mut kinds = Vec::new();
+    while kinds.last() != Some(&written) {
+        let event = received.recv_timeout(Duration::from_secs(5)).unwrap();
+        kinds.push(event.unwrap().kind);
+    }
+    assert!(
+        !kinds
+            .iter()
+            .any(|kind| matches!(kind, EventKind::Access(AccessKind::Open(_)))),
+        "{kinds:?}"
+    );
+}
+
 #[test]
 fn finished_syncthing_downloads_report_the_task_file() {
     let mut changes = Changes::default();

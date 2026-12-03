@@ -13,7 +13,7 @@ use super::{
     task_folder::TaskFolder,
     task_index::{
         TaskFileEvent, classify_task_file_event, task_event_paths_are_files,
-        task_file_path_affects_directory,
+        task_file_path_affects_directory, task_file_watcher,
     },
 };
 
@@ -53,7 +53,7 @@ impl TaskDirectoryWatcher {
         let pending = Arc::new(Mutex::new(Pending::default()));
         let registrations = Arc::new(Mutex::new(BTreeMap::new()));
         let wake = Arc::new(tokio::sync::Notify::new());
-        let watcher = notify::recommended_watcher(notify_on_task_events(
+        let watcher = task_file_watcher(notify_on_task_events(
             Arc::clone(&registrations),
             Arc::clone(&pending),
             Arc::clone(&wake),
