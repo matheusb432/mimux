@@ -56,6 +56,8 @@ pub(super) struct RemoteActivity<F> {
     scanners: HashMap<RemoteHost, RemoteHostScanner>,
     /// Each followed host's new scans are reported here.
     pub(super) scanned: Arc<Notify>,
+    /// Each followed host's stream announces what it reports here.
+    activity_changes: Arc<Notify>,
 }
 
 impl<F, R> RemoteActivity<F>
@@ -63,7 +65,7 @@ where
     F: Fn(RemoteHost) -> R,
     R: HostActivityClient,
 {
-    pub(super) fn new(sources: RemoteActivitySources<F>) -> Self {
+    pub(super) fn new(sources: RemoteActivitySources<F>, activity_changes: Arc<Notify>) -> Self {
         Self {
             clients: sources.clients,
             listings: sources.hosts.subscribe(),
@@ -71,6 +73,7 @@ where
             listings_open: true,
             scanners: HashMap::new(),
             scanned: Arc::new(Notify::new()),
+            activity_changes,
         }
     }
 
@@ -163,7 +166,13 @@ where
             if self.scanners.contains_key(*host) {
                 continue;
             }
-            if let Some(scanner) = start_scanner(&self.clients, &self.hosts, host, &self.scanned) {
+            if let Some(scanner) = start_scanner(
+                &self.clients,
+                &self.hosts,
+                host,
+                &self.scanned,
+                &self.activity_changes,
+            ) {
                 self.scanners.insert((*host).clone(), scanner);
             }
         }
@@ -215,6 +224,7 @@ fn start_scanner<R: HostActivityClient>(
     hosts: &RemoteHosts,
     host: &RemoteHost,
     scanned: &Arc<Notify>,
+    activity_changes: &Arc<Notify>,
 ) -> Option<RemoteHostScanner> {
     let follower = hosts.follow_scans(host)?;
     let mut panes = follower.panes.clone();
@@ -228,6 +238,7 @@ fn start_scanner<R: HostActivityClient>(
         Arc::new(clients(host.clone())),
         host.clone(),
         hosts.timer_divisor(),
+        Arc::clone(activity_changes),
     );
     Some(RemoteHostScanner {
         client: Arc::new(feed.session_client()),

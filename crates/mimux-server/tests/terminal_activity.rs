@@ -412,6 +412,25 @@ async fn a_title_update_publishes_before_the_next_periodic_scan() {
 }
 
 #[tokio::test]
+async fn attention_publishes_before_the_next_periodic_scan() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = fixture();
+    let server =
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
+    let mut socket = connect(server.port()).await;
+    subscribe(&mut socket, &["work"]).await;
+    let initial = observed(&mut socket, "work").await.unwrap();
+    wait_for_observer_starts(fixture.path(), "work", 1).await;
+    let scanned = scan_count(fixture.path());
+    wait_for_scans(fixture.path(), scanned + 1).await;
+
+    emit_output(fixture.path(), "work", "%output %1 ring\\007");
+
+    // Well within the two-second interval that follows the scan just observed.
+    advanced_within(&mut socket, "work", initial, Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
 async fn the_tool_in_front_of_a_sessions_shown_pane_rides_its_activity() {
     let root = tempfile::tempdir().unwrap();
     let fixture = fixture();

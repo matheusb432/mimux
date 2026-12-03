@@ -321,6 +321,15 @@ async fn a_hosts_own_activity_stream_drives_its_sessions_until_its_mimux_stops()
     relay_remote_activity(fixture.path(), &[("work", 4, "peer: notes.md")]);
     advanced_within(&mut socket, "notebook:work", first, Duration::from_secs(4)).await;
 
+    let scanned = super::scan_count(fixture.path());
+    wait_for_scans(fixture.path(), scanned + 1).await;
+    relay_remote_activity(fixture.path(), &[("work", 4, "peer: todo.md")]);
+    // Well within the two-second interval that follows the scan just observed.
+    until_snapshot(&mut socket, Duration::from_secs(1), |snapshot| {
+        titled(snapshot, "notebook:work") == TerminalTitle::from_text("peer: todo.md")
+    })
+    .await;
+
     std::fs::remove_file(fixture.path().join("remote-watch-frames")).unwrap();
     let pid = std::fs::read_to_string(fixture.path().join("remote-watch-pid")).unwrap();
     std::process::Command::new("kill")

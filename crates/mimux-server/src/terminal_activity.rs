@@ -132,6 +132,34 @@ struct WorkerReports {
     /// Observed panes report their title updates here, so their host is rescanned soon instead of
     /// waiting for the periodic scan.
     title_updates: Arc<Notify>,
+    /// Workers report each change of their attention version here, so the monitor publishes it.
+    activity_changes: Arc<Notify>,
+}
+
+/// When the monitor next publishes what changed outside its loop. A change is due at the next
+/// multiple of [`PUBLISH_INTERVAL`] since the monitor started, so subscribers hear of it as soon as
+/// a timer of that period would tell them, and nothing is due while nothing changes.
+struct PublishSchedule {
+    started: tokio::time::Instant,
+    due: Option<tokio::time::Instant>,
+}
+
+impl PublishSchedule {
+    const fn new(started: tokio::time::Instant) -> Self {
+        Self { started, due: None }
+    }
+
+    /// Records a change at `now`, which a publish already due carries too.
+    fn changed(&mut self, now: tokio::time::Instant) {
+        if self.due.is_some() {
+            return;
+        }
+        let since_boundary =
+            now.duration_since(self.started).as_nanos() % PUBLISH_INTERVAL.as_nanos();
+        let since_boundary =
+            Duration::from_nanos(u64::try_from(since_boundary).unwrap_or_default());
+        self.due = Some(now + PUBLISH_INTERVAL.saturating_sub(since_boundary));
+    }
 }
 
 impl TerminalActivitySubscription {
@@ -253,7 +281,8 @@ impl TerminalActivityMonitor {
         R: HostActivityClient,
     {
         let client = Arc::new(client);
-        let mut remote = RemoteActivity::new(remote);
+        let activity_changes = Arc::new(Notify::new());
+        let mut remote = RemoteActivity::new(remote, Arc::clone(&activity_changes));
         let remote_scanned = remote.scanned.clone();
         let mut interests = self.interests.subscribe();
         let mut workers = HashMap::<TerminalActivitySession, AttentionWorker>::new();
@@ -272,6 +301,7 @@ impl TerminalActivityMonitor {
         let reports = WorkerReports {
             attention_events: Some(attention_events),
             title_updates: Arc::new(Notify::new()),
+            activity_changes,
         };
         let mut titles_stale = false;
         let mut agent_attention = self
@@ -280,9 +310,8 @@ impl TerminalActivityMonitor {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         let mut scanning = tokio::time::interval(SCAN_INTERVAL);
-        let mut publishing = tokio::time::interval(PUBLISH_INTERVAL);
+        let mut publishing = PublishSchedule::new(tokio::time::Instant::now());
         scanning.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        publishing.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let requested = !interests.borrow().is_empty() || !targets.is_empty();
             let discover = tokio::select! {
@@ -341,7 +370,7 @@ impl TerminalActivityMonitor {
                     gate.agents_waiting(&waiting);
                     continue;
                 }
-                () = sleep_until_release(gate.next_release()) => {
+                () = sleep_until_due(gate.next_release()) => {
                     spawn_pushes(&mut sends, &push, gate.release(tokio::time::Instant::now()));
                     continue;
                 }
@@ -366,12 +395,18 @@ impl TerminalActivityMonitor {
                 }
                 () = reports.title_updates.notified() => {
                     titles_stale = true;
+                    publishing.changed(tokio::time::Instant::now());
+                    continue;
+                }
+                () = reports.activity_changes.notified() => {
+                    publishing.changed(tokio::time::Instant::now());
                     continue;
                 }
                 () = remote_scanned.notified() => false,
                 () = remote.listings_changed() => false,
                 _ = scanning.tick(), if requested => true,
-                _ = publishing.tick(), if requested => {
+                () = sleep_until_due(publishing.due), if requested => {
+                    publishing.due = None;
                     if std::mem::take(&mut titles_stale) {
                         true
                     } else {
@@ -544,10 +579,10 @@ fn agents_waiting(agents: &AgentStatuses) -> HashSet<SessionName> {
         .collect()
 }
 
-/// Waits until `release`, or forever while nothing is held.
-async fn sleep_until_release(release: Option<tokio::time::Instant>) {
-    match release {
-        Some(release) => tokio::time::sleep_until(release).await,
+/// Waits until `due`, or forever while nothing is.
+async fn sleep_until_due(due: Option<tokio::time::Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
         None => std::future::pending().await,
     }
 }
@@ -644,6 +679,7 @@ fn sync_workers<F, R>(
                             WorkerReports {
                                 attention_events: None,
                                 title_updates: scanner.title_updates.clone(),
+                                activity_changes: Arc::clone(&reports.activity_changes),
                             },
                             ObserverPolicy::REMOTE,
                         )
@@ -785,7 +821,7 @@ async fn observe_attention(
             reports,
         )
         .await;
-        updates.send_replace(None);
+        report_attention(updates, reports, None);
     }
     observer.shutdown().await;
     ready
@@ -807,7 +843,7 @@ async fn track_attention(
     reports: &WorkerReports,
 ) {
     let mut current = initial;
-    updates.send_replace(Some(current));
+    report_attention(updates, reports, Some(current));
     let WorkerInputs {
         foreground_updates,
         raised,
@@ -859,7 +895,7 @@ async fn track_attention(
                 return;
             };
             current = next;
-            updates.send_replace(Some(current));
+            report_attention(updates, reports, Some(current));
             if let (Some(events), Some(reason)) = (&reports.attention_events, reason) {
                 let _ = events.try_send(AttentionEvent {
                     session: session.name().clone(),
@@ -868,6 +904,16 @@ async fn track_attention(
             }
         }
     }
+}
+
+/// Sets a worker's attention version and has the monitor publish it.
+fn report_attention(
+    updates: &watch::Sender<Option<TerminalAttentionVersion>>,
+    reports: &WorkerReports,
+    version: Option<TerminalAttentionVersion>,
+) {
+    updates.send_replace(version);
+    reports.activity_changes.notify_one();
 }
 
 async fn stop_workers(workers: impl Iterator<Item = AttentionWorker>) {
@@ -879,4 +925,34 @@ async fn stop_workers(workers: impl Iterator<Item = AttentionWorker>) {
         });
     }
     while stopping.join_next().await.is_some() {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_is_due_at_the_next_publish_interval_since_the_start_and_nothing_before_one() {
+        let started = tokio::time::Instant::now();
+        let mut publishing = PublishSchedule::new(started);
+        assert_eq!(publishing.due, None);
+
+        publishing.changed(started + PUBLISH_INTERVAL * 2 + PUBLISH_INTERVAL / 3);
+
+        assert_eq!(publishing.due, Some(started + PUBLISH_INTERVAL * 3));
+    }
+
+    #[test]
+    fn changes_share_the_publish_already_due_and_later_ones_wait_for_their_own() {
+        let started = tokio::time::Instant::now();
+        let mut publishing = PublishSchedule::new(started);
+        publishing.changed(started + PUBLISH_INTERVAL / 4);
+
+        publishing.changed(started + PUBLISH_INTERVAL / 2);
+        assert_eq!(publishing.due, Some(started + PUBLISH_INTERVAL));
+
+        publishing.due = None;
+        publishing.changed(started + PUBLISH_INTERVAL);
+        assert_eq!(publishing.due, Some(started + PUBLISH_INTERVAL * 2));
+    }
 }

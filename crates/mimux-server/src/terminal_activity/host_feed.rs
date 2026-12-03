@@ -18,7 +18,10 @@ use mimux_models::{
     },
 };
 use mimux_wire::terminal_activity::{self, TerminalActivityFrameInflater};
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{
+    sync::{Notify, watch},
+    task::JoinHandle,
+};
 
 use crate::{remote_hosts::RemoteHostTimerDivisor, retry_delay::RetryDelay};
 
@@ -51,13 +54,20 @@ pub(super) struct HostFeed {
 }
 
 impl HostFeed {
+    /// Each change of the stream's state is announced on `activity_changes`, so the monitor
+    /// publishes what the stream reports.
     pub(super) fn start(
         client: Arc<impl HostActivityClient>,
         host: RemoteHost,
         timers: RemoteHostTimerDivisor,
+        activity_changes: Arc<Notify>,
     ) -> Self {
         let (subscriptions, subscribed) = watch::channel(TerminalActivitySubscriptions::default());
         let (state_updates, state) = watch::channel(HostFeedState::Connecting);
+        let state_updates = StateUpdates {
+            state: state_updates,
+            activity_changes,
+        };
         let task = tokio::spawn(follow(client, host, subscribed, state_updates, timers));
         Self {
             subscriptions,
@@ -110,11 +120,30 @@ impl Drop for HostFeed {
     }
 }
 
+/// Where a stream's task sets its state, announcing each change to the activity monitor.
+struct StateUpdates {
+    state: watch::Sender<HostFeedState>,
+    activity_changes: Arc<Notify>,
+}
+
+impl StateUpdates {
+    fn replace(&self, state: HostFeedState) {
+        self.state.send_replace(state);
+        self.activity_changes.notify_one();
+    }
+
+    fn modify(&self, modify: impl FnOnce(&mut HostFeedState) -> bool) {
+        if self.state.send_if_modified(modify) {
+            self.activity_changes.notify_one();
+        }
+    }
+}
+
 async fn follow(
     client: Arc<impl HostActivityClient>,
     host: RemoteHost,
     mut subscribed: watch::Receiver<TerminalActivitySubscriptions>,
-    state: watch::Sender<HostFeedState>,
+    state: StateUpdates,
     timers: RemoteHostTimerDivisor,
 ) {
     let mut retry = RetryDelay::new(
@@ -123,7 +152,7 @@ async fn follow(
     );
     loop {
         while subscribed.borrow_and_update().sessions().is_empty() {
-            state.send_if_modified(stop_running);
+            state.modify(stop_running);
             if subscribed.changed().await.is_err() {
                 return;
             }
@@ -132,17 +161,17 @@ async fn follow(
             WatchEnd::Unsubscribed => continue,
             WatchEnd::Ran(error) => {
                 tracing::debug!(%host, error = format!("{error:#}"), "the host's activity stream ended");
-                state.send_replace(HostFeedState::Connecting);
+                state.replace(HostFeedState::Connecting);
                 retry.after(true)
             }
             WatchEnd::Unsupported(reason) => {
                 tracing::info!(%host, %reason, "the host's Mimux streams no activity");
-                state.send_replace(HostFeedState::Down);
+                state.replace(HostFeedState::Down);
                 timers.divide(UNSUPPORTED_RETRY_DELAY)
             }
             WatchEnd::Failed(error) => {
                 tracing::debug!(%host, error = format!("{error:#}"), "the host's activity stream did not start");
-                state.send_replace(HostFeedState::Down);
+                state.replace(HostFeedState::Down);
                 retry.after(false)
             }
         };
@@ -174,7 +203,7 @@ async fn watch_host(
     client: &impl HostActivityClient,
     host: &RemoteHost,
     subscribed: &mut watch::Receiver<TerminalActivitySubscriptions>,
-    state: &watch::Sender<HostFeedState>,
+    state: &StateUpdates,
 ) -> WatchEnd {
     let mut watch = match client.watch_activity() {
         Ok(watch) => watch,
@@ -250,7 +279,7 @@ async fn watch_host(
                     }
                 };
                 ran = true;
-                state.send_if_modified(|state| {
+                state.modify(|state| {
                     let next = HostFeedState::Running(sessions);
                     if *state == next {
                         return false;
