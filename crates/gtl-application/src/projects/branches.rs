@@ -39,12 +39,21 @@ impl BranchRemotes {
 
     /// The compared remotes the repository at `path` configures, in comparison order.
     fn configured(&self, git: &impl GitClient, path: &RepositoryRoot) -> Vec<RemoteName> {
-        self.0
-            .iter()
-            .filter(|remote| matches!(git.remote_url(path, remote), Ok(Some(_))))
-            .cloned()
-            .collect()
+        configured_remotes(git, path, &self.0)
     }
+}
+
+/// The ones among `remotes` the repository at `path` configures, in their order.
+fn configured_remotes(
+    git: &impl GitClient,
+    path: &RepositoryRoot,
+    remotes: &[RemoteName],
+) -> Vec<RemoteName> {
+    remotes
+        .iter()
+        .filter(|remote| matches!(git.remote_url(path, remote), Ok(Some(_))))
+        .cloned()
+        .collect()
 }
 
 /// The checkout's head with its branch compared with each configured remote's copy of it.
@@ -116,15 +125,14 @@ pub enum RemoteFetch {
     Failed(String),
 }
 
-/// Fetches each compared remote the repository at `path` configures, without prompting, each
+/// Fetches each of `remotes` the repository at `path` configures, without prompting, each
 /// bounded by [`REMOTE_FETCH_TIMEOUT`].
 pub fn fetch_remotes(
     git: &impl GitClient,
     path: &RepositoryRoot,
-    remotes: &BranchRemotes,
+    remotes: &[RemoteName],
 ) -> Vec<(RemoteName, RemoteFetch)> {
-    remotes
-        .configured(git, path)
+    configured_remotes(git, path, remotes)
         .into_iter()
         .map(|remote| {
             let fetched = match git.fetch_unattended(path, &remote, REMOTE_FETCH_TIMEOUT) {

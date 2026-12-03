@@ -106,6 +106,19 @@ impl RpcDesktopClient {
     pub(super) const fn mimux(&self) -> &MimuxClient {
         &self.client
     }
+
+    /// Asks the server to fetch from GitHub soon, for an opened Branches panel; a server that
+    /// cannot only leaves the counts as old as its last fetch.
+    pub(super) async fn refresh_project_branches(&self) {
+        let refreshed = self
+            .client
+            .git_projects()
+            .refresh_project_branches(request(gtl_wire::v1::RefreshProjectBranchesRequest {}))
+            .await;
+        if let Err(status) = refreshed {
+            tracing::debug!(error = %status.message(), "asking for fresh branch counts failed");
+        }
+    }
 }
 
 impl DesktopClient for RpcDesktopClient {

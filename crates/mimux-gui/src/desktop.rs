@@ -349,6 +349,10 @@ impl DesktopTask {
                 Ok(())
             }
             ShellEvent::TryRemoteHosts => self.client.refresh_remote_hosts().await,
+            ShellEvent::BranchesOpened => {
+                self.client.refresh_project_branches().await;
+                Ok(())
+            }
             // The session window starts sessions in projects through its palette, a window that
             // keeps its own sessions lists them, and only the Ask window is summoned.
             ShellEvent::StartProjectShell { .. }

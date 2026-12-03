@@ -4,7 +4,7 @@
 //! opening one replaces the one shown on its side, and closing it gives the terminal its width
 //! again.
 
-use super::WindowShell;
+use super::{ShellEvent, WindowShell};
 
 /// A panel a side shows.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -121,13 +121,26 @@ impl WindowShell {
     /// Shows `panel` in place of the one shown on its side; false when the window does not offer
     /// it or is closing.
     pub fn open_side_panel(&mut self, panel: SidePanel) -> bool {
-        !self.closing && self.side_panel.open(panel)
+        let branches_shown = self.shows_side_panel(SidePanel::Branches);
+        let opened = !self.closing && self.side_panel.open(panel);
+        self.announce_branches_opened(branches_shown);
+        opened
     }
 
     /// Hides `panel` while it shows, and otherwise shows it on its side; false when the window
     /// does not offer it or is closing.
     pub fn toggle_side_panel(&mut self, panel: SidePanel) -> bool {
-        !self.closing && self.side_panel.toggle(panel)
+        let branches_shown = self.shows_side_panel(SidePanel::Branches);
+        let toggled = !self.closing && self.side_panel.toggle(panel);
+        self.announce_branches_opened(branches_shown);
+        toggled
+    }
+
+    /// Tells the desktop the Branches panel opened, so the server asks GitHub for its counts.
+    fn announce_branches_opened(&self, branches_shown_before: bool) {
+        if !branches_shown_before && self.shows_side_panel(SidePanel::Branches) {
+            self.send(ShellEvent::BranchesOpened);
+        }
     }
 
     /// Hides `panel` while it shows, giving the terminal its side's width.

@@ -55,6 +55,11 @@ service ProjectService {
 
   // Pushes one active project's checked-out branch to origin, whatever push-all exclusions say.
   rpc PushProjectBranch(PushProjectBranchRequest) returns (PushProjectBranchResponse);
+
+  // Asks for every active project's origin to be fetched soon, as a Branches panel does when it
+  // opens; requests close to the last such fetch add none. Returns before the fetch, whose counts
+  // WatchProjectBranches sends.
+  rpc RefreshProjectBranches(RefreshProjectBranchesRequest) returns (RefreshProjectBranchesResponse);
 }
 
 message WatchProjectBranchesRequest {
@@ -118,6 +123,10 @@ message PushProjectBranchRequest {
 message PushProjectBranchResponse {
   RepositorySyncResult result = 1;
 }
+
+message RefreshProjectBranchesRequest {}
+
+message RefreshProjectBranchesResponse {}
 
 // Projects that batch operations and the terminal UI cover by default on this machine.
 message ProjectScope {

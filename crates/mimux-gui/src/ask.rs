@@ -269,6 +269,7 @@ impl AskTask {
             | ShellEvent::TaskPicker(_)
             | ShellEvent::CatalogEditor(_)
             | ShellEvent::Viewed(_)
+            | ShellEvent::BranchesOpened
             | ShellEvent::WindowClosing => Ok(()),
         }
     }

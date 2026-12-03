@@ -194,6 +194,8 @@ pub enum ShellEvent {
     CatalogEditor(CatalogEditorRequest),
     /// The session the window shows, which the server counts as viewed.
     Viewed(Option<HostSession>),
+    /// The Branches panel opened, so the server should fetch from GitHub soon.
+    BranchesOpened,
     /// The user summoned the Ask window from the window in focus, which showed this tab, or from
     /// elsewhere; the Ask task shows the conversation it calls for.
     Summon(Option<SummonTab>),

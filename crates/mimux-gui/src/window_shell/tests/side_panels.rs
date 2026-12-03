@@ -70,6 +70,29 @@ fn the_ask_window_offers_the_appearance_panel_alone() {
 }
 
 #[test]
+fn opening_the_branches_panel_asks_for_fresh_counts_once_per_opening() {
+    let mut window = window(None, WindowCapabilities::MAIN);
+    let mut branches_openings = || {
+        std::iter::from_fn(|| window.events.try_recv().ok())
+            .filter(|event| matches!(event, ShellEvent::BranchesOpened))
+            .count()
+    };
+    let _ = branches_openings();
+
+    assert!(window.shell.toggle_side_panel(SidePanel::Branches));
+    assert!(window.shell.open_side_panel(SidePanel::Branches));
+    assert!(window.shell.open_side_panel(SidePanel::Agents));
+    assert_eq!(branches_openings(), 1);
+
+    assert!(window.shell.toggle_side_panel(SidePanel::Appearance));
+    assert!(window.shell.open_side_panel(SidePanel::Branches));
+    assert_eq!(branches_openings(), 1);
+
+    assert!(window.shell.toggle_side_panel(SidePanel::Branches));
+    assert_eq!(branches_openings(), 0);
+}
+
+#[test]
 fn a_closing_window_opens_no_panel() {
     let mut window = window(None, WindowCapabilities::MAIN);
     window.shell.teardown();

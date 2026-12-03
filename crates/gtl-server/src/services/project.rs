@@ -397,6 +397,14 @@ impl ProjectService for ProjectGrpcService {
         }))
     }
 
+    async fn refresh_project_branches(
+        &self,
+        _request: Request<v1::RefreshProjectBranchesRequest>,
+    ) -> Result<Response<v1::RefreshProjectBranchesResponse>, Status> {
+        self.state.project_branches.panel_opened();
+        Ok(Response::new(v1::RefreshProjectBranchesResponse {}))
+    }
+
     async fn pull_project_repositories(
         &self,
         request: Request<v1::PullProjectRepositoriesRequest>,

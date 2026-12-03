@@ -383,6 +383,7 @@ impl QuakeTask {
             | ShellEvent::Upload(_)
             | ShellEvent::TaskPicker(_)
             | ShellEvent::Viewed(_)
+            | ShellEvent::BranchesOpened
             | ShellEvent::WindowClosing => Ok(()),
         }
     }

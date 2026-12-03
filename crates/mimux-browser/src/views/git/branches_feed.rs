@@ -1,9 +1,13 @@
-//! Follows the git module's branch state while Home shows it and the page is visible.
+//! Follows the git module's branch state while Home shows it and the page is visible, and asks
+//! the server to fetch from GitHub each time Home's Branches section comes into view.
 
 use gtl_models::projects::branches::ProjectBranchesSnapshot;
-use gtl_wire::{proto::project_branches::decode_snapshot, v1::WatchProjectBranchesResponse};
-use leptos::prelude::*;
-use mimux_client::MimuxClient;
+use gtl_wire::{
+    proto::project_branches::decode_snapshot,
+    v1::{RefreshProjectBranchesRequest, WatchProjectBranchesResponse},
+};
+use leptos::{prelude::*, task::spawn_local};
+use mimux_client::{MimuxClient, request};
 use mimux_models::GatewayMachine;
 use mimux_wire::pb::{WatchGitBranchesRequest, stream_open};
 
@@ -11,7 +15,9 @@ use crate::shared::{
     snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
     streaming::{
         FeedUpdate,
-        visible_feed::{StreamAttemptEnd, UndecodableUpdate, VisibleFeed, follow_while_visible},
+        visible_feed::{
+            StreamAttemptEnd, UndecodableUpdate, VisibleFeed, follow_while_visible_with,
+        },
     },
 };
 
@@ -49,8 +55,28 @@ pub(crate) fn use_branches_feed() -> ReadSignal<BranchesFeed> {
             .flatten()
         },
     );
-    follow_while_visible(move || BranchesStream { feed, snapshot });
+    let client = expect_context::<MimuxClient>();
+    follow_while_visible_with(
+        || (),
+        move |change| {
+            if change.visible && change.foreground_changed {
+                request_fresh_counts(client.clone());
+            }
+        },
+        move |()| BranchesStream { feed, snapshot },
+    );
     feed.read_only()
+}
+
+/// Asks the server to fetch from GitHub soon, whose counts then arrive through the feed; a
+/// failure leaves them as old as the server's last fetch.
+fn request_fresh_counts(client: MimuxClient) {
+    spawn_local(async move {
+        let _ = client
+            .git_projects()
+            .refresh_project_branches(request(RefreshProjectBranchesRequest {}))
+            .await;
+    });
 }
 
 struct BranchesStream {

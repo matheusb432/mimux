@@ -6,11 +6,13 @@
 //! status monitor's updates; a project whose status changed, or every project after a fetch
 //! round, has its branch compared with its remotes again, and linked worktrees are read again on
 //! a short interval, since the monitor does not watch them. The fetcher runs a round every few
-//! minutes, whether or not anything watches: it fetches each project's `origin`, and a peer's
-//! copy of a checkout once the box sync's probe shows the copy holds a branch tip or tag this box
-//! has not fetched from it, so a round costs a peer one connection while nothing moved there and
-//! leaves alone a peer that does not answer. [`crate::box_sync`] probes the peers and converges
-//! their remotes before the fetch and fast-forwards checkouts from the peers after it.
+//! minutes, whether or not anything watches: it fetches a peer's copy of a checkout once the box
+//! sync's probe shows the copy holds a branch tip or tag this box has not fetched from it, so a
+//! round costs a peer one connection while nothing moved there and leaves alone a peer that does
+//! not answer. Each project's `origin`, which is GitHub, is fetched on a longer interval, as
+//! [`OriginFetches`] decides, and in a round of its own when a Branches panel opens.
+//! [`crate::box_sync`] probes the peers and converges their remotes before the fetch and
+//! fast-forwards checkouts from the peers after it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -50,8 +52,13 @@ use crate::{
     state::AppState,
 };
 
-/// How often the fetcher runs a round.
+/// How often the fetcher runs a round, which converges and fast-forwards the checkouts the boxes
+/// share.
 const FETCH_INTERVAL: Duration = Duration::from_mins(5);
+/// How often a round also fetches each project's `origin`, which asks GitHub.
+const ORIGIN_FETCH_INTERVAL: Duration = Duration::from_mins(30);
+/// A Branches panel that opens this soon after a round that fetched `origin` ended starts no round.
+const ORIGIN_FETCH_ON_OPEN_SPACING: Duration = Duration::from_mins(1);
 /// The first round waits for the server's start to settle.
 const FETCH_FIRST_DELAY: Duration = Duration::from_secs(30);
 const FETCHES_CONCURRENT_MAX: usize = 4;
@@ -181,6 +188,8 @@ pub(crate) struct ProjectBranchesHub {
     fetch_rounds: watch::Sender<u64>,
     /// Counts requests for a fetch round ahead of schedule.
     round_requests: watch::Sender<u64>,
+    /// Holds a request from a Branches panel that opened, for a round that fetches `origin`.
+    panel_opened: Arc<Notify>,
     /// The last request a finished fetch round started after.
     rounds_served: watch::Sender<u64>,
 }
@@ -195,8 +204,16 @@ impl ProjectBranchesHub {
             pushed_branches: Arc::new(Mutex::new(PushedBranches::None)),
             fetch_rounds: watch::Sender::new(0),
             round_requests: watch::Sender::new(0),
+            panel_opened: Arc::new(Notify::new()),
             rounds_served: watch::Sender::new(0),
         }
+    }
+
+    /// Has the fetcher run a round that fetches `origin` once the running one ended and the
+    /// server's start settled, unless one ended moments ago; requests that arrive meanwhile count
+    /// as one.
+    pub(crate) fn panel_opened(&self) {
+        self.panel_opened.notify_one();
     }
 
     /// Has the fetcher run a round now rather than on schedule, and returns once a round that
@@ -400,66 +417,158 @@ async fn active_projects(state: &AppState) -> Vec<ViewerProject> {
     })
 }
 
+/// Why the fetcher considers a round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoundCause {
+    Schedule,
+    /// A test asked for a round now.
+    Requested,
+    PanelOpened,
+}
+
+/// Whether a round fetches `origin` beside the peers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoundOrigin {
+    Fetch,
+    Skip,
+}
+
+/// When the fetcher's rounds fetch `origin`: on the round after [`ORIGIN_FETCH_INTERVAL`]
+/// passed since the last round that fetched it ended, and when a Branches panel opens, unless
+/// such a round ended within [`ORIGIN_FETCH_ON_OPEN_SPACING`].
+#[derive(Debug, Default)]
+struct OriginFetches {
+    last_ended: Option<tokio::time::Instant>,
+}
+
+impl OriginFetches {
+    /// Whether a round `cause` brings at `now` fetches `origin`; `None` when the round should
+    /// not run.
+    fn plan(&self, cause: RoundCause, now: tokio::time::Instant) -> Option<RoundOrigin> {
+        let since_last = |spacing| {
+            self.last_ended
+                .is_none_or(|ended| now.saturating_duration_since(ended) >= spacing)
+        };
+        match cause {
+            RoundCause::Requested => Some(RoundOrigin::Fetch),
+            RoundCause::Schedule if since_last(ORIGIN_FETCH_INTERVAL) => Some(RoundOrigin::Fetch),
+            RoundCause::Schedule => Some(RoundOrigin::Skip),
+            RoundCause::PanelOpened if since_last(ORIGIN_FETCH_ON_OPEN_SPACING) => {
+                Some(RoundOrigin::Fetch)
+            }
+            RoundCause::PanelOpened => None,
+        }
+    }
+
+    fn round_ended(&mut self, origin: RoundOrigin, now: tokio::time::Instant) {
+        if origin == RoundOrigin::Fetch {
+            self.last_ended = Some(now);
+        }
+    }
+}
+
 async fn fetch_periodically(state: AppState) {
     let hub = state.project_branches.clone();
+    let state = &state;
+    run_rounds(&hub, |origin| fetch_round(state, origin)).await;
+}
+
+/// Runs a round with `run_round` on schedule, when a test requests one, and when a Branches panel
+/// opened, one at a time; the first waits for the server's start to settle, an open included.
+async fn run_rounds<Round: Future<Output = ()>>(
+    hub: &ProjectBranchesHub,
+    mut run_round: impl FnMut(RoundOrigin) -> Round,
+) {
     let mut requests = hub.round_requests.subscribe();
-    wait_for_round(&mut requests, FETCH_FIRST_DELAY).await;
+    let mut origin_fetches = OriginFetches::default();
+    let settled = tokio::time::Instant::now() + FETCH_FIRST_DELAY;
+    let mut next_scheduled = settled;
     loop {
+        let cause = wait_for_round(hub, &mut requests, next_scheduled, settled).await;
+        let Some(origin) = origin_fetches.plan(cause, tokio::time::Instant::now()) else {
+            continue;
+        };
         let request = *requests.borrow_and_update();
-        fetch_round(&state).await;
+        run_round(origin).await;
+        origin_fetches.round_ended(origin, tokio::time::Instant::now());
         hub.fetch_rounds.send_modify(|rounds| *rounds += 1);
         hub.rounds_served.send_replace(request);
         hub.wake.notify_one();
-        wait_for_round(&mut requests, FETCH_INTERVAL).await;
+        next_scheduled = tokio::time::Instant::now() + FETCH_INTERVAL;
     }
 }
 
-/// Waits `delay`, or less when a round is requested.
-async fn wait_for_round(requests: &mut watch::Receiver<u64>, delay: Duration) {
+/// Waits until `scheduled`, or less when a round is requested or, once `settled` passed, a
+/// Branches panel opened.
+async fn wait_for_round(
+    hub: &ProjectBranchesHub,
+    requests: &mut watch::Receiver<u64>,
+    scheduled: tokio::time::Instant,
+    settled: tokio::time::Instant,
+) -> RoundCause {
+    let panel_opened = async {
+        tokio::time::sleep_until(settled).await;
+        hub.panel_opened.notified().await;
+    };
     tokio::select! {
-        () = tokio::time::sleep(delay) => {}
-        Ok(()) = requests.changed() => {}
+        () = tokio::time::sleep_until(scheduled) => RoundCause::Schedule,
+        Ok(()) = requests.changed() => RoundCause::Requested,
+        () = panel_opened => RoundCause::PanelOpened,
     }
 }
 
-/// Converges the peer remotes of the checkouts the other boxes hold too, fetches every active
-/// project's `origin` and the peers' copies that moved, then fast-forwards those checkouts from
-/// the peers.
-async fn fetch_round(state: &AppState) {
+/// Converges the peer remotes of the checkouts the other boxes hold too, fetches the peers' copies
+/// that moved, and every active project's `origin` unless `origin` skips it, then fast-forwards
+/// those checkouts from the peers.
+async fn fetch_round(state: &AppState, origin: RoundOrigin) {
     let projects = active_projects(state).await;
     let shared = crate::box_sync::shared_checkouts(state, &projects).await;
     crate::box_sync::converge_remotes(state, &shared).await;
-    fetch_projects(state, projects, &shared).await;
+    fetch_projects(state, projects, &shared, origin).await;
     crate::box_sync::fast_forward(state, &shared).await;
 }
 
-async fn fetch_projects(state: &AppState, projects: Vec<ViewerProject>, shared: &[SharedCheckout]) {
+async fn fetch_projects(
+    state: &AppState,
+    projects: Vec<ViewerProject>,
+    shared: &[SharedCheckout],
+    origin: RoundOrigin,
+) {
     let peer_copies = crate::box_sync::peer_copies(shared);
     stream::iter(projects)
         .map(|project| {
             let git = state.git;
             let peers = peer_copies.get(&project.path).cloned().unwrap_or_default();
-            tokio::task::spawn_blocking(move || fetch_project(git, &project, &peers))
+            tokio::task::spawn_blocking(move || fetch_project(git, &project, &peers, origin))
         })
         .buffer_unordered(FETCHES_CONCURRENT_MAX)
         .for_each(|_| async {})
         .await;
 }
 
-/// Fetches the project's `origin`, and each of `peers`, the copies of its checkout the round's
-/// probe found, whose fetch [`branches::peer_fetch_is_due`].
-fn fetch_project(git: HybridGitClient, project: &ViewerProject, peers: &[PeerCopy]) {
+/// Fetches the project's `origin` unless `origin` skips it, and each of `peers`, the copies of
+/// its checkout the round's probe found, whose fetch [`branches::peer_fetch_is_due`].
+fn fetch_project(
+    git: HybridGitClient,
+    project: &ViewerProject,
+    peers: &[PeerCopy],
+    origin: RoundOrigin,
+) {
     if !git.repo_present(&project.path) {
         return;
     }
-    let remotes = BranchRemotes::new(
-        peers
-            .iter()
-            .filter(|copy| {
-                branches::peer_fetch_is_due(&git, &project.path, &copy.peer, copy.refs.as_ref())
-            })
-            .map(|copy| copy.peer.clone()),
-    );
+    let remotes = (origin == RoundOrigin::Fetch)
+        .then(RemoteName::origin)
+        .into_iter()
+        .chain(
+            peers
+                .iter()
+                .filter(|copy| {
+                    branches::peer_fetch_is_due(&git, &project.path, &copy.peer, copy.refs.as_ref())
+                })
+                .map(|copy| copy.peer.clone()),
+        )
+        .collect::<Vec<_>>();
     let failures = branches::fetch_remotes(&git, &project.path, &remotes)
         .into_iter()
         .filter_map(|(remote, fetched)| match fetched {
@@ -781,6 +890,65 @@ mod tests {
         assert!(drained.is_ok(), "draining outlasted its limit");
         drop(received);
         producer.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn github_is_fetched_every_half_hour_and_on_a_settled_spaced_panel_opening() {
+        let hub = ProjectBranchesHub::new(GitPeers::default());
+        let start = tokio::time::Instant::now();
+        let origin_fetches = Arc::new(Mutex::new(Vec::new()));
+        let rounds = tokio::spawn(run_fake_rounds(
+            hub.clone(),
+            Arc::clone(&origin_fetches),
+            start,
+        ));
+
+        for opened_at in [
+            Duration::ZERO,
+            Duration::from_mins(1),
+            Duration::from_mins(10),
+            Duration::from_mins(12) + Duration::from_secs(30),
+        ] {
+            tokio::time::sleep_until(start + opened_at).await;
+            hub.panel_opened();
+        }
+        tokio::time::sleep_until(start + Duration::from_mins(65)).await;
+        rounds.abort();
+
+        assert_eq!(
+            *origin_fetches.lock().unwrap(),
+            [
+                FETCH_FIRST_DELAY,
+                Duration::from_mins(10),
+                Duration::from_mins(42),
+            ],
+            "opens before the first round, during a GitHub round, and within a minute of one \
+             fetch nothing more; the 5-minute rounds between fetch only from the peers"
+        );
+    }
+
+    async fn run_fake_rounds(
+        hub: ProjectBranchesHub,
+        fetches: Arc<Mutex<Vec<Duration>>>,
+        start: tokio::time::Instant,
+    ) {
+        run_rounds(&hub, |origin| fake_round(&fetches, start, origin)).await;
+    }
+
+    /// A round that takes a while when it asks GitHub, which records when it started asking.
+    fn fake_round(
+        origin_fetches: &Mutex<Vec<Duration>>,
+        start: tokio::time::Instant,
+        origin: RoundOrigin,
+    ) -> tokio::time::Sleep {
+        let github_round = Duration::from_mins(2);
+        tokio::time::sleep(match origin {
+            RoundOrigin::Fetch => {
+                origin_fetches.lock().unwrap().push(start.elapsed());
+                github_round
+            }
+            RoundOrigin::Skip => Duration::ZERO,
+        })
     }
 
     /// Sends a status update every few milliseconds, faster than any settle period.

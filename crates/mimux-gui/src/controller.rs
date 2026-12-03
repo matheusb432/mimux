@@ -263,6 +263,7 @@ const fn replaces_failure(event: &ShellEvent) -> bool {
         | ShellEvent::Palette(_)
         | ShellEvent::Summon(_) => true,
         ShellEvent::Viewed(_)
+        | ShellEvent::BranchesOpened
         | ShellEvent::Upload(_)
         | ShellEvent::WakeHost(_)
         | ShellEvent::TryRemoteHosts

@@ -3,6 +3,7 @@
 The Branches panel shows the branch state of every git module project checked out on this machine, whatever the active profile, live from the git module's [branch state watch](../agents/git/project-status.md#branch-state), which the window asks for every project.
 It opens in the right-side panel slot beside the terminal, in place of the Appearance panel, and can show together with the [Agents sidebar](agents.md#agents-panel).
 The header's Branches button, beside the command palette button, opens and closes it, as does the `inspector:toggle` [keybinding](input.md#keybindings), Ctrl+Shift+I by default, and its own close button; the window remembers whether it is open.
+Each opening, including a launch with it open, asks the server to [fetch from GitHub](../agents/git/project-status.md#branch-state), so its GitHub counts refresh shortly after it opens.
 The quake and Ask windows have none.
 
 Its heading counts the projects with something to see among all it lists.
