@@ -82,7 +82,7 @@ adb -s <serial> shell dumpsys deviceidle whitelist +com.mimux.android
 Measured on the home phone:
 
 - After a reboot of the phone, `BootReceiver` started the relay with no app opened, and its page answered 18 s after boot completed.
-- On battery with the screen off for 23 h 41 min, while Doze reached light idle only, the relay's process and foreground service ran through, holding the Wi-Fi lock for all 24 h 22 min on battery, and the page answered afterwards.
+- Through 24 h 22 min on battery, while Doze reached light idle only, the relay's process and foreground service ran without a restart and held the Wi-Fi lock. The screen stayed off for the first 23 h 41 min, until the app was opened by hand from the launcher, and the listener logged page reads only after that opening. Wi-Fi dropped once for 16 min despite the lock and came back at one of Doze's maintenance windows; the page cannot be reached during such a drop.
 - The phone's own power monitor, separate from battery optimisation, can put apps to sleep; Mimux is exempt from it on the home phone.
 
 Checks:
