@@ -49,7 +49,7 @@ pub use remote_host::{
     RemoteHostSleepRecord, RemoteHostSleepRecordError, RemoteHostTailnet, RemoteHostTailnetPeer,
     RemoteHostTailnetPing, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
     RemoteHostWake, RemoteHostWakeProgress, RemoteHostWakeRefusal, RemoteHostWakeTarget,
-    RemoteHostWakeTargets, RemoteHostWakeTargetsError,
+    RemoteHostWakeTargets, RemoteHostWakeTargetsError, remote_host_waker,
 };
 pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError};
 pub use scratch_toggle_key::ScratchToggleInput;

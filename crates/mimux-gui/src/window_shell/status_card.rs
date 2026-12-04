@@ -208,10 +208,12 @@ pub fn host_unavailable_status(cause: RemoteHostUnavailableCause, elapsed: Optio
 }
 
 /// How waking `host` goes at `now`, for the Hosts page and a tab's card, such as "Waking tower…
-/// usually about 30 s".
+/// usually about 30 s"; a refusal names `waker`, another host that can wake `host`, as
+/// [`host_wake_refusal_status`] does.
 #[must_use]
 pub fn host_wake_status(
     host: &RemoteHost,
+    waker: Option<&RemoteHost>,
     progress: RemoteHostWakeProgress,
     now: RemoteHostTime,
 ) -> String {
@@ -235,7 +237,7 @@ pub fn host_wake_status(
             REMOTE_HOST_WAKE_DURATION_USUAL.as_secs()
         ),
         RemoteHostWakeProgress::Answered => format!("{host} is awake"),
-        RemoteHostWakeProgress::Refused(refusal) => host_wake_refusal_status(host, refusal),
+        RemoteHostWakeProgress::Refused(refusal) => host_wake_refusal_status(host, waker, refusal),
         RemoteHostWakeProgress::Failed => {
             format!("Couldn't ask this computer's Mimux to wake {host}. Try again.")
         }
@@ -247,13 +249,22 @@ pub fn host_wake_status(
 }
 
 /// Why this computer's Mimux cannot wake `host`, such as "This computer isn't on tower's home
-/// network, so it can't wake it.".
+/// network, so it can't wake it.", naming `waker`, another host that answers and can wake it,
+/// when this computer is away from `host`'s home network.
 #[must_use]
-pub fn host_wake_refusal_status(host: &RemoteHost, refusal: RemoteHostWakeRefusal) -> String {
+pub fn host_wake_refusal_status(
+    host: &RemoteHost,
+    waker: Option<&RemoteHost>,
+    refusal: RemoteHostWakeRefusal,
+) -> String {
     match refusal {
-        RemoteHostWakeRefusal::OtherNetwork => {
-            format!("This computer isn't on {host}'s home network, so it can't wake it.")
-        }
+        RemoteHostWakeRefusal::OtherNetwork => match waker {
+            Some(waker) => format!(
+                "This computer isn't on {host}'s home network, but {waker} is, so {waker} can \
+                 wake it."
+            ),
+            None => format!("This computer isn't on {host}'s home network, so it can't wake it."),
+        },
         RemoteHostWakeRefusal::NetworkUnknown => {
             format!("This computer can't tell which network it's on, so it can't wake {host}.")
         }

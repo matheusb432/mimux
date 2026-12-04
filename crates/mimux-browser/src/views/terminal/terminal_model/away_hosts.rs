@@ -100,6 +100,7 @@ mod tests {
             }),
             connection,
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }
     }
 

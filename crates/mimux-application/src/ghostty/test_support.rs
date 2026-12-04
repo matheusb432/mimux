@@ -506,6 +506,7 @@ pub(super) async fn fixture_with(hosts: &[&str], settings: Settings) -> anyhow::
             host: host(name),
             listing: RemoteHostListing::Pending,
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         })
         .collect();
     let renderer = Renderer::new();

@@ -154,6 +154,7 @@ mod tests {
             listing,
             connection: RemoteHostConnection::default(),
             wake: RemoteHostWake::Ready,
+            wakeable_hosts: Vec::new(),
         }
     }
 

@@ -282,6 +282,11 @@ impl From<RemoteHostSessions> for pb::RemoteHostSessions {
         };
         Self {
             host: state.host.to_string(),
+            wakeable_hosts: state
+                .wakeable_hosts
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             sleep_holds: crate::sleep_hold::encode_sleep_holds(state.connection.sleep_holds()),
             connection: Some(state.connection.into()),
             last_known_session_names,
@@ -347,10 +352,17 @@ impl TryFrom<pb::RemoteHostSessions> for RemoteHostSessions {
         };
         let sleep_holds = crate::sleep_hold::decode_sleep_holds(state.sleep_holds)
             .map_err(|_| DecodeModelError::InvalidField("remote_hosts.sleep_holds"))?;
+        let wakeable_hosts = state
+            .wakeable_hosts
+            .into_iter()
+            .map(RemoteHost::try_new)
+            .collect::<Result<_, _>>()
+            .map_err(|_| DecodeModelError::InvalidField("remote_hosts.wakeable_hosts"))?;
         Ok(Self {
             wake,
             host,
             listing,
+            wakeable_hosts,
             connection: state
                 .connection
                 .map(RemoteHostConnection::try_from)
@@ -432,6 +444,7 @@ mod tests {
                 },
                 connection,
                 wake: mimux_models::RemoteHostWake::default(),
+                wakeable_hosts: Vec::new(),
             };
             assert_eq!(
                 RemoteHostSessions::try_from(pb::RemoteHostSessions::from(state.clone())),
@@ -506,6 +519,7 @@ mod tests {
                 .unwrap()
                 .with_sleep_holds(holds),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         };
         let held = state(holds);
         assert_eq!(
@@ -515,6 +529,30 @@ mod tests {
         let free =
             pb::RemoteHostSessions::from(state(mimux_models::sleep_hold::SleepHolds::default()));
         assert_eq!(free.sleep_holds, None);
+    }
+
+    #[test]
+    fn the_hosts_a_host_can_wake_round_trip_and_a_name_that_is_no_host_is_refused() {
+        let host = |name: &str| RemoteHost::try_new(name.to_owned()).unwrap();
+        let state = RemoteHostSessions {
+            host: host("nas"),
+            listing: RemoteHostListing::Running(Vec::new()),
+            connection: RemoteHostConnection::default(),
+            wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: vec![host("tower"), host("notebook")],
+        };
+        let encoded = pb::RemoteHostSessions::from(state.clone());
+        assert_eq!(encoded.wakeable_hosts, ["tower", "notebook"]);
+        assert_eq!(RemoteHostSessions::try_from(encoded.clone()), Ok(state));
+        assert_eq!(
+            RemoteHostSessions::try_from(pb::RemoteHostSessions {
+                wakeable_hosts: vec![String::new()],
+                ..encoded
+            }),
+            Err(DecodeModelError::InvalidField(
+                "remote_hosts.wakeable_hosts"
+            ))
+        );
     }
 
     #[test]
@@ -656,6 +694,7 @@ mod tests {
                 host: RemoteHost::try_new("notebook".to_owned()).unwrap(),
                 listing,
                 wake: mimux_models::RemoteHostWake::default(),
+                wakeable_hosts: Vec::new(),
             };
             assert_eq!(
                 RemoteHostSessions::try_from(pb::RemoteHostSessions::from(state.clone())).unwrap(),
@@ -671,6 +710,7 @@ mod tests {
                 last_known_session_names: Vec::new(),
                 wake: 0,
                 sleep_holds: None,
+                wakeable_hosts: Vec::new(),
             }),
             Err(DecodeModelError::InvalidField("remote_hosts.host"))
         );
@@ -687,6 +727,7 @@ mod tests {
                 last_known_session_names: Vec::new(),
                 wake: 0,
                 sleep_holds: None,
+                wakeable_hosts: Vec::new(),
             }),
             Err(DecodeModelError::InvalidField("remote_hosts.session_names"))
         );
@@ -707,6 +748,7 @@ mod tests {
                     last_known_session_names: vec!["alpha".to_owned()],
                     wake: 0,
                     sleep_holds: None,
+                    wakeable_hosts: Vec::new(),
                 }),
                 Err(DecodeModelError::InvalidField(
                     "remote_hosts.last_known_session_names"

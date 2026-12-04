@@ -28,7 +28,7 @@ pub use wake::{
 };
 pub use wake_progress::{
     REMOTE_HOST_WAKE_CHECK_INTERVAL, REMOTE_HOST_WAKE_DURATION_USUAL, REMOTE_HOST_WAKE_WAIT_MAX,
-    RemoteHostWakeProgress,
+    RemoteHostWakeProgress, remote_host_waker,
 };
 
 /// A multiplexer session together with the host that runs it; no host means this machine.
@@ -424,6 +424,9 @@ pub struct RemoteHostSessions {
     pub connection: RemoteHostConnection,
     /// Whether the serving box can wake the host now.
     pub wake: RemoteHostWake,
+    /// The hosts this host says it can wake now, by its own names for them, while its workspace
+    /// replication stream to the serving box lasts.
+    pub wakeable_hosts: Vec<RemoteHost>,
 }
 
 /// Labels a remote session with its host, as `host: name`.

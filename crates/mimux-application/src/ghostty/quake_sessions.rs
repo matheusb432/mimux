@@ -139,6 +139,7 @@ mod tests {
             host: notebook(),
             listing,
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         };
         let remote = HostSession::remote(notebook(), name("quake"));
         for (hosts, runs) in [

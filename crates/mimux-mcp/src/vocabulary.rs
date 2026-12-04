@@ -206,6 +206,7 @@ mod tests {
             )
             .unwrap(),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         };
         let reason = ": ssh: connect to host nas port 22: Connection timed out";
         assert!(

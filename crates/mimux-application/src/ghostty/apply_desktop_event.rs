@@ -241,6 +241,7 @@ mod tests {
                 sessions.iter().map(|name| session(name)).collect(),
             ),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }])
     }
 

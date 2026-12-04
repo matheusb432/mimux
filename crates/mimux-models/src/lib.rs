@@ -113,7 +113,7 @@ pub use terminal::{
     RemoteHostTailnetPing, RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause,
     RemoteHostWake, RemoteHostWakeProgress, RemoteHostWakeRefusal, RemoteHostWakeTarget,
     RemoteHostWakeTargets, RemoteHostWakeTargetsError, ScratchSessionBase, ScratchSessionBaseError,
-    SessionName, SessionNameError, terminal_control_byte,
+    SessionName, SessionNameError, remote_host_waker, terminal_control_byte,
 };
 pub use terminal_action::{
     TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionCatalog,

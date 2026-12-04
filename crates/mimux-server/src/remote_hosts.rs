@@ -55,6 +55,7 @@ use tailnet::{
     tailnet_turned,
 };
 pub(crate) use terminal_relay::RelayedTerminals;
+pub(crate) use wake::tell_peers_wakeable_hosts;
 
 /// Keeps listings fresh between requests.
 const LISTING_INTERVAL: Duration = Duration::from_secs(15);
@@ -252,6 +253,7 @@ impl RemoteHosts {
                 listing: RemoteHostListing::Pending,
                 connection: RemoteHostConnection::default(),
                 wake: RemoteHostWake::default(),
+                wakeable_hosts: Vec::new(),
             })
             .collect();
         let scans = configured
@@ -480,6 +482,21 @@ impl RemoteHosts {
                 self.observe_sign_of_life(host, RemoteHostSignOfLife::PowerAnnouncedAwake);
             }
         }
+    }
+
+    /// Records the hosts `host` says it can wake now, which clients name when this box cannot wake
+    /// one of them.
+    pub(crate) fn record_wakeable_hosts(&self, host: &RemoteHost, wakeable: Vec<RemoteHost>) {
+        self.listings.send_if_modified(|listings| {
+            listings
+                .iter_mut()
+                .find(|state| &state.host == host)
+                .is_some_and(|state| {
+                    let changed = state.wakeable_hosts != wakeable;
+                    state.wakeable_hosts = wakeable;
+                    changed
+                })
+        });
     }
 
     /// Records what `host` says holds its sleep off, which clients show beside its sessions.
@@ -1420,6 +1437,7 @@ mod tests {
             listing: RemoteHostListing::Running(Vec::new()),
             connection: RemoteHostConnection::default(),
             wake: RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         };
         let refused = anyhow::anyhow!("Connection refused");
         let refusal_cause = async || {
@@ -1479,6 +1497,7 @@ mod tests {
                     listing: RemoteHostListing::Running(Vec::new()),
                     connection: RemoteHostConnection::default(),
                     wake: RemoteHostWake::default(),
+                    wakeable_hosts: Vec::new(),
                 },
                 contact_started_at,
             );

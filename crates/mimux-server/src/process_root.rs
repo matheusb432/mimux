@@ -1013,6 +1013,7 @@ async fn serve_application(
             .clone()
             .run(activity_cancellation.clone()),
     );
+    let host_wake_worker = spawn_host_wake_presence(&state, &activity_cancellation);
     let agents_worker = tokio::spawn(state.agents.clone().run(activity_cancellation.clone()));
     // Stops before the agent monitor, so its last store holds every report the replay applied.
     let spool_cancellation = tokio_util::sync::CancellationToken::new();
@@ -1075,6 +1076,7 @@ async fn serve_application(
     workers.extend(phone_card_worker.map(|worker| ("joining the phone card", worker)));
     workers.extend([
         ("joining remote host listings", remote_hosts_worker),
+        ("joining the host wake presence", host_wake_worker),
         ("joining agent monitor", agents_worker),
         (
             "joining the usage monitor and display follower",
@@ -1089,6 +1091,25 @@ async fn serve_application(
     let joined = join_workers(workers).await;
     replayed.and(joined)?;
     result
+}
+
+/// Tells this machine's peers which hosts it can wake now, until `cancellation`.
+fn spawn_host_wake_presence(
+    state: &AppState,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    let workspace = state.workspace.clone();
+    tokio::spawn(crate::remote_hosts::tell_peers_wakeable_hosts(
+        state.remote_hosts.subscribe(),
+        move |hosts| match mimux_wire::host_wake::host_wake_presence(hosts) {
+            Ok(list) => workspace.presence().publish(list),
+            Err(error) => tracing::warn!(
+                error = format!("{:#}", anyhow::Error::from(error)),
+                "the hosts this machine can wake fit no presence list"
+            ),
+        },
+        cancellation.clone(),
+    ))
 }
 
 /// Refreshes usage and follows the saved account choice until `cancellation`.

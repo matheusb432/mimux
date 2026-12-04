@@ -496,6 +496,7 @@ mod tests {
             listing,
             connection,
             wake: crate::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }
     }
 
@@ -567,6 +568,7 @@ mod tests {
                 listing,
                 connection,
                 wake: crate::RemoteHostWake::default(),
+                wakeable_hosts: Vec::new(),
             }
         };
         let running = || RemoteHostListing::Running(Vec::new());

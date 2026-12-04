@@ -301,6 +301,7 @@ mod tests {
             listing,
             connection: RemoteHostConnection::default(),
             wake: RemoteHostWake::Ready,
+            wakeable_hosts: Vec::new(),
         };
         let wake = |name: &str, progress| HostWake {
             host: host(name),

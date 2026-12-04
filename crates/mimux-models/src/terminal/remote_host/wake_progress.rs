@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use super::{
-    RemoteHostListing, RemoteHostSessions, RemoteHostTime, RemoteHostUnavailableCause,
+    RemoteHost, RemoteHostListing, RemoteHostSessions, RemoteHostTime, RemoteHostUnavailableCause,
     RemoteHostWake, RemoteHostWakeRefusal,
 };
 
@@ -18,6 +18,23 @@ pub const REMOTE_HOST_WAKE_WAIT_MAX: Duration = Duration::from_mins(3);
 /// About how long a box takes to answer once its wake packet left, as clients say while they
 /// wait.
 pub const REMOTE_HOST_WAKE_DURATION_USUAL: Duration = Duration::from_secs(30);
+
+/// Another host of `hosts` that answers and says it can wake `host` now, which a client names
+/// when the serving box cannot wake `host` itself.
+#[must_use]
+pub fn remote_host_waker<'a>(
+    hosts: &'a [RemoteHostSessions],
+    host: &RemoteHost,
+) -> Option<&'a RemoteHost> {
+    hosts
+        .iter()
+        .find(|listed| {
+            &listed.host != host
+                && matches!(listed.listing, RemoteHostListing::Running(_))
+                && listed.wakeable_hosts.contains(host)
+        })
+        .map(|listed| &listed.host)
+}
 
 impl RemoteHostSessions {
     /// Whether a client offers to wake the host, as whether the serving box can wake it now:
@@ -142,6 +159,7 @@ mod tests {
             listing,
             connection: RemoteHostConnection::default(),
             wake,
+            wakeable_hosts: Vec::new(),
         }
     }
 
@@ -188,6 +206,35 @@ mod tests {
                 "{listing:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_waker_is_another_answering_host_that_says_it_can_wake_the_host() {
+        let tower = RemoteHost::try_new("tower".to_owned()).unwrap();
+        let listed = |name: &str, listing, wakeable: &[&RemoteHost]| RemoteHostSessions {
+            host: RemoteHost::try_new(name.to_owned()).unwrap(),
+            wakeable_hosts: wakeable.iter().map(|host| (*host).clone()).collect(),
+            ..host(listing, RemoteHostWake::Ready)
+        };
+        let asleep = || unreachable(RemoteHostUnavailableCause::AsleepOrOff);
+        let hosts = [
+            listed("tower", asleep(), &[]),
+            listed("rig", asleep(), &[&tower]),
+            listed("laptop", running(), &[]),
+            listed("nas", running(), &[&tower]),
+        ];
+        assert_eq!(
+            remote_host_waker(&hosts, &tower).map(ToString::to_string),
+            Some("nas".to_owned()),
+            "rig can wake tower but does not answer"
+        );
+        let nas = RemoteHost::try_new("nas".to_owned()).unwrap();
+        assert_eq!(
+            remote_host_waker(&[listed("nas", running(), &[&nas])], &nas),
+            None,
+            "a host does not wake itself"
+        );
+        assert_eq!(remote_host_waker(&hosts[..3], &tower), None);
     }
 
     #[test]

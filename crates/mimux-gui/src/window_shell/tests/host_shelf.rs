@@ -70,6 +70,7 @@ fn catalog(cause: Option<RemoteHostUnavailableCause>, cove_runs_here: bool) -> T
             ),
             connection: RemoteHostConnection::default(),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }],
     }
 }

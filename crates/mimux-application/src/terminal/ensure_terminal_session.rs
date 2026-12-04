@@ -123,6 +123,7 @@ pub async fn execute(
             host: host.clone(),
             listing: RemoteHostListing::Running(sessions),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }));
     }
 

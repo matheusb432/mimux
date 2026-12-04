@@ -124,6 +124,9 @@ message RemoteHostSessions {
   // What the host says holds its sleep off, while its workspace replication stream to the serving
   // box lasts; absent while nothing does.
   HostSleepHolds sleep_holds = 8;
+  // The hosts this host says it can wake now, by its own names for them, while its workspace
+  // replication stream to the serving box lasts; empty from servers that predate it.
+  repeated string wakeable_hosts = 9;
 }
 
 message RemoteSessionNames {

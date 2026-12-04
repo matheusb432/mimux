@@ -161,6 +161,7 @@ async fn start_remote(
             host,
             listing: RemoteHostListing::Running(sessions),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         });
     Ok(StartedScratchTerminalSession {
         session_name,
@@ -298,6 +299,7 @@ mod tests {
             host: notebook(),
             listing,
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }]
     }
 

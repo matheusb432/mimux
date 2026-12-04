@@ -275,6 +275,7 @@ mod tests {
             listing,
             connection: mimux_models::RemoteHostConnection::default(),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         };
         let listings = [
             listing(

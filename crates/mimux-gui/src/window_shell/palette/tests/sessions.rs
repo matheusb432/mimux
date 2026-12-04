@@ -146,6 +146,7 @@ fn a_new_session_here_is_selected_before_another_hosts_exact_offer() {
             host: host("notebook"),
             listing: RemoteHostListing::Running(Vec::new()),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }],
         &[],
     );

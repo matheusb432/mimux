@@ -480,6 +480,7 @@ mod tests {
             },
             connection: RemoteHostConnection::default(),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }])
     }
 

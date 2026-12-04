@@ -81,6 +81,7 @@ impl Fixture {
                 host: host("notebook"),
                 listing: RemoteHostListing::Running(vec![session_name("alpha")]),
                 wake: mimux_models::RemoteHostWake::default(),
+                wakeable_hosts: Vec::new(),
             },
             RemoteHostSessions {
                 connection: mimux_models::RemoteHostConnection::default(),
@@ -91,6 +92,7 @@ impl Fixture {
                     last_known_sessions: Vec::new(),
                 },
                 wake: mimux_models::RemoteHostWake::default(),
+                wakeable_hosts: Vec::new(),
             },
         ];
         let catalog = TerminalCatalog::from_sources(

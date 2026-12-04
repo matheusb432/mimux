@@ -617,6 +617,7 @@ impl WorkspaceReplication {
         state
             .remote_hosts
             .record_sleep_holds(host, mimux_models::sleep_hold::SleepHolds::default());
+        state.remote_hosts.record_wakeable_hosts(host, Vec::new());
         ended
     }
 
@@ -708,6 +709,23 @@ impl WorkspaceReplication {
         }
     }
 
+    /// Records the hosts `list` says its host can wake now when it is the peer's `host_wake`
+    /// presence list.
+    fn take_wakeable_hosts(follow: Follow<'_>, list: &PresenceList) {
+        if !mimux_wire::host_wake::is_host_wake_presence(list) {
+            return;
+        }
+        let Follow { state, host, .. } = follow;
+        match mimux_wire::host_wake::decode_host_wake_presence(list) {
+            Ok(wakeable) => state.remote_hosts.record_wakeable_hosts(host, wakeable),
+            Err(error) => tracing::debug!(
+                %host,
+                error = format!("{error:#}"),
+                "the hosts a remote host can wake were unreadable"
+            ),
+        }
+    }
+
     /// Takes one response after the announcement: applies a page or keeps a presence list;
     /// returns why following ends, if it does.
     async fn take(
@@ -734,6 +752,7 @@ impl WorkspaceReplication {
                     Ok(list) => {
                         Self::take_power_announcement(follow, &list);
                         Self::take_sleep_holds(follow, &list);
+                        Self::take_wakeable_hosts(follow, &list);
                         self.0.presence.receive(peer, list);
                         None
                     }

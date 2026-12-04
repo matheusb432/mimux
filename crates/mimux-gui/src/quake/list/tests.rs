@@ -45,6 +45,7 @@ fn catalog() -> TerminalCatalog {
                 host: host("laptop"),
                 listing: RemoteHostListing::Running(vec![session_name("quake")]),
                 wake: mimux_models::RemoteHostWake::default(),
+                wakeable_hosts: Vec::new(),
             },
             RemoteHostSessions {
                 connection: mimux_models::RemoteHostConnection::default(),
@@ -55,6 +56,7 @@ fn catalog() -> TerminalCatalog {
                     last_known_sessions: Vec::new(),
                 },
                 wake: mimux_models::RemoteHostWake::default(),
+                wakeable_hosts: Vec::new(),
             },
         ],
         &[],

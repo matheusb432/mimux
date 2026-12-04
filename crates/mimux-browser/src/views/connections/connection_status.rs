@@ -463,6 +463,7 @@ mod tests {
             listing,
             connection,
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }
     }
 

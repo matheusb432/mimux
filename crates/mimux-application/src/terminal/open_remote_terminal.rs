@@ -80,6 +80,7 @@ pub async fn execute(
             host: command.host.clone(),
             listing: RemoteHostListing::Running(sessions),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         })
     } else {
         None
@@ -246,6 +247,7 @@ mod tests {
                 host: host(),
                 listing,
                 wake: mimux_models::RemoteHostWake::default(),
+                wakeable_hosts: Vec::new(),
             }],
             &client,
             &client,

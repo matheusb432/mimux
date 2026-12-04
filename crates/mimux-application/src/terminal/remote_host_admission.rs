@@ -48,6 +48,7 @@ mod tests {
             host: host(name),
             listing,
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }
     }
 

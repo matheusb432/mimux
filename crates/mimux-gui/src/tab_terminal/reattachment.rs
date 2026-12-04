@@ -462,6 +462,7 @@ mod tests {
             listing,
             connection: RemoteHostConnection::default(),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         };
         let unreachable = || RemoteHostListing::Unreachable {
             cause: mimux_models::RemoteHostUnavailableCause::NotAnswering,
@@ -508,6 +509,7 @@ mod tests {
             listing,
             connection,
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }
     }
 

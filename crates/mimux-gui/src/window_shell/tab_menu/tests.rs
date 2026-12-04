@@ -69,6 +69,7 @@ fn catalog(notebook: RemoteHostListing) -> TerminalCatalog {
             listing: notebook,
             connection: RemoteHostConnection::default(),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }],
     }
 }

@@ -12,6 +12,8 @@ use mimux_models::{
     connections::wake_relay::WakeRelayAddress,
 };
 use mimux_wake_on_lan::UdpWakePacketSender;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use super::RemoteHosts;
 
@@ -135,4 +137,103 @@ fn apply_wakes(
         }
     }
     changed
+}
+
+/// The hosts `listings` says this box can wake now, in configuration order.
+fn wakeable_hosts(listings: &[RemoteHostSessions]) -> Vec<RemoteHost> {
+    listings
+        .iter()
+        .filter(|state| state.wake == RemoteHostWake::Ready)
+        .map(|state| state.host.clone())
+        .collect()
+}
+
+/// Tells this box's peers through `publish` which hosts it can wake now, as `listings` says,
+/// each time that changes from the first host it can wake on, until `cancellation`; a box that
+/// can wake none tells them nothing.
+pub(crate) async fn tell_peers_wakeable_hosts(
+    mut listings: watch::Receiver<Vec<RemoteHostSessions>>,
+    publish: impl Fn(&[RemoteHost]) + Send,
+    cancellation: CancellationToken,
+) {
+    let mut told: Option<Vec<RemoteHost>> = None;
+    loop {
+        let current = wakeable_hosts(&listings.borrow_and_update());
+        if told
+            .as_ref()
+            .map_or(!current.is_empty(), |told| *told != current)
+        {
+            publish(&current);
+            told = Some(current);
+        }
+        tokio::select! {
+            () = cancellation.cancelled() => return,
+            changed = listings.changed() => if changed.is_err() { return },
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test setup and assertions")]
+mod tests {
+    use mimux_models::{RemoteHostConnection, RemoteHostListing, RemoteHostWakeRefusal};
+
+    use super::*;
+
+    fn listed(name: &str, wake: RemoteHostWake) -> RemoteHostSessions {
+        RemoteHostSessions {
+            host: RemoteHost::try_new(name.to_owned()).unwrap(),
+            listing: RemoteHostListing::Pending,
+            connection: RemoteHostConnection::default(),
+            wake,
+            wakeable_hosts: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn peers_hear_the_hosts_this_box_can_wake_each_time_they_change() {
+        let other_network = RemoteHostWake::Refused(RemoteHostWakeRefusal::OtherNetwork);
+        let (listings, receiver) = watch::channel(vec![
+            listed("tower", other_network),
+            listed("nas", other_network),
+        ]);
+        let (told, mut heard) = tokio::sync::mpsc::unbounded_channel::<Vec<String>>();
+        let cancellation = CancellationToken::new();
+        let telling = tokio::spawn(tell_peers_wakeable_hosts(
+            receiver,
+            move |hosts: &[RemoteHost]| {
+                let _ = told.send(hosts.iter().map(ToString::to_string).collect());
+            },
+            cancellation.clone(),
+        ));
+        let mut next = async || {
+            tokio::time::timeout(std::time::Duration::from_secs(5), heard.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+
+        listings.send_modify(|listings| listings[1].wake = RemoteHostWake::Ready);
+        assert_eq!(
+            next().await,
+            ["nas"],
+            "nothing before the first host it can wake"
+        );
+        listings.send_modify(|listings| {
+            listings[1].listing = RemoteHostListing::Running(Vec::new());
+        });
+        listings.send_modify(|listings| listings[0].wake = RemoteHostWake::Ready);
+        assert_eq!(
+            next().await,
+            ["tower", "nas"],
+            "nothing for a listing that kept them"
+        );
+        listings.send_replace(vec![
+            listed("tower", other_network),
+            listed("nas", other_network),
+        ]);
+        assert_eq!(next().await, Vec::<String>::new());
+        cancellation.cancel();
+        telling.await.unwrap();
+    }
 }

@@ -589,6 +589,7 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
             },
             connection: RemoteHostConnection::default(),
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }],
     };
     if let Some(quake) = quake_scene(scene, &catalog)? {
@@ -714,6 +715,7 @@ fn quake_scene(scene: DevTabMenuScene, catalog: &TerminalCatalog) -> anyhow::Res
                 listing: RemoteHostListing::Running(vec![name("quake")?]),
                 connection: RemoteHostConnection::default(),
                 wake: mimux_models::RemoteHostWake::default(),
+                wakeable_hosts: Vec::new(),
             });
             Scene {
                 clicks_kill: matches!(scene, DevTabMenuScene::QuakeListKill),

@@ -205,6 +205,7 @@ fn invented_catalog(
             listing,
             connection,
             wake: mimux_models::RemoteHostWake::default(),
+            wakeable_hosts: Vec::new(),
         }],
     })
 }

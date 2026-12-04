@@ -601,12 +601,14 @@ mod tests {
                     },
                     connection: RemoteHostConnection::default(),
                     wake: mimux_models::RemoteHostWake::default(),
+                    wakeable_hosts: Vec::new(),
                 },
                 RemoteHostSessions {
                     host: host("gus"),
                     listing: RemoteHostListing::Running(vec![name("notes")]),
                     connection: RemoteHostConnection::default(),
                     wake: mimux_models::RemoteHostWake::default(),
+                    wakeable_hosts: Vec::new(),
                 },
             ],
             tabs: Some(

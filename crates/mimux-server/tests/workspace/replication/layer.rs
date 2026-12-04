@@ -1,5 +1,6 @@
 //! The replica layer between two boxes: a peer that streams another format waits until both run
-//! one build, and a peer's presence lists show only while its stream lasts.
+//! one build, and a peer's presence lists show only while its stream lasts, as do the hosts it
+//! says it can wake on its listing.
 
 use super::*;
 
@@ -91,6 +92,55 @@ async fn a_peers_presence_lists_show_while_its_stream_lasts() {
         .scalar("SELECT count(*) FROM replica_record WHERE kind NOT GLOB 'core.*'")
         .await;
     assert_eq!(stored, 0, "presence is never stored");
+}
+
+/// The hosts `tower` lists `gus` as able to wake, once `settled` holds for them, or as they
+/// stood at the deadline.
+async fn gus_wakeable_hosts_seen_by(
+    tower: &Peer,
+    settled: impl Fn(&[String]) -> bool,
+) -> Vec<String> {
+    let deadline = Instant::now() + STREAM_WAIT_MAX;
+    loop {
+        let wakeable = pb::terminal_session_service_client::TerminalSessionServiceClient::new(
+            tower.channel().await,
+        )
+        .list_terminal_sessions(pb::ListTerminalSessionsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .remote_hosts
+        .into_iter()
+        .find(|listed| listed.host == "gus")
+        .unwrap()
+        .wakeable_hosts;
+        if settled(&wakeable) || Instant::now() > deadline {
+            return wakeable;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_peers_listing_names_the_hosts_it_says_it_can_wake_while_its_stream_lasts() {
+    let relay = Relay::start().await;
+    let (tower, _gus) = peers(&relay).await;
+    let nas = mimux_models::RemoteHost::try_new("nas".to_owned()).unwrap();
+    let wakeable = mimux_wire::host_wake::host_wake_presence(&[nas]).unwrap();
+    relay.add_presence("gus", vec![(&wakeable).into()]);
+    tower.sync().await;
+    assert_eq!(
+        gus_wakeable_hosts_seen_by(&tower, |hosts| !hosts.is_empty()).await,
+        ["nas"]
+    );
+
+    relay.cut("gus");
+    tower.sync().await;
+    assert_eq!(
+        gus_wakeable_hosts_seen_by(&tower, <[String]>::is_empty).await,
+        Vec::<String>::new(),
+        "a host it no longer hears from wakes nothing for it"
+    );
 }
 
 #[tokio::test]

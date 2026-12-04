@@ -4,7 +4,7 @@
 
 use mimux_models::{
     RemoteHost, RemoteHostSessions, RemoteHostTime, RemoteHostWake, RemoteHostWakeProgress,
-    RemoteHostWakeRefusal,
+    RemoteHostWakeRefusal, remote_host_waker,
 };
 
 use super::{
@@ -45,13 +45,15 @@ impl HostWakeOffer {
 
 /// What the window offers for `listed`'s host with `wake`, the wake it asked for, at `now`: a
 /// wake under way says how it goes, a host the server can wake offers Wake, and one it cannot
-/// says why, except one without a wake target, which says nothing.
+/// says why, naming `waker`, another host that can, except one without a wake target, which says
+/// nothing.
 fn host_wake_offer(
     listed: &RemoteHostSessions,
+    waker: Option<&RemoteHost>,
     wake: Option<&HostWake>,
     now: RemoteHostTime,
 ) -> Option<HostWakeOffer> {
-    let status = wake.map(|wake| host_wake_status(&listed.host, wake.progress, now));
+    let status = wake.map(|wake| host_wake_status(&listed.host, waker, wake.progress, now));
     if wake.is_some_and(|wake| wake.progress.is_pending()) {
         return status.map(HostWakeOffer::Waking);
     }
@@ -60,7 +62,7 @@ fn host_wake_offer(
         RemoteHostWake::Refused(refusal) => status
             .or_else(|| {
                 (refusal != RemoteHostWakeRefusal::Unconfigured)
-                    .then(|| host_wake_refusal_status(&listed.host, refusal))
+                    .then(|| host_wake_refusal_status(&listed.host, waker, refusal))
             })
             .map(HostWakeOffer::Refused),
     }
@@ -81,14 +83,15 @@ impl WindowShell {
         if !self.capabilities.host_wakes {
             return None;
         }
-        let listed = self
-            .catalog
-            .as_ref()?
-            .remote_hosts
-            .iter()
-            .find(|listed| &listed.host == host)?;
+        let remote_hosts = &self.catalog.as_ref()?.remote_hosts;
+        let listed = remote_hosts.iter().find(|listed| &listed.host == host)?;
         let wake = self.host_wakes.iter().find(|wake| &wake.host == host);
-        host_wake_offer(listed, wake, wake_now())
+        host_wake_offer(
+            listed,
+            remote_host_waker(remote_hosts, host),
+            wake,
+            wake_now(),
+        )
     }
 
     /// The host of tab `id` and what its card offers for waking it.
@@ -148,6 +151,7 @@ mod tests {
             listing,
             connection: RemoteHostConnection::default(),
             wake,
+            wakeable_hosts: Vec::new(),
         }
     }
 
@@ -171,12 +175,13 @@ mod tests {
             progress,
         };
         assert_eq!(
-            host_wake_offer(&listed, None, at(0)),
+            host_wake_offer(&listed, None, None, at(0)),
             Some(HostWakeOffer::Wake { last: None })
         );
         assert_eq!(
             host_wake_offer(
                 &listed,
+                None,
                 Some(&wake(RemoteHostWakeProgress::Waiting { sent_at: at(0) })),
                 at(10)
             ),
@@ -187,6 +192,7 @@ mod tests {
         assert_eq!(
             host_wake_offer(
                 &listed,
+                None,
                 Some(&wake(RemoteHostWakeProgress::Waiting { sent_at: at(0) })),
                 at(45)
             ),
@@ -197,6 +203,7 @@ mod tests {
         assert_eq!(
             host_wake_offer(
                 &listed,
+                None,
                 Some(&wake(RemoteHostWakeProgress::TimedOut)),
                 at(200)
             ),
@@ -214,14 +221,31 @@ mod tests {
     fn a_host_this_computer_cannot_wake_says_why_unless_it_has_no_wake_target() {
         let other_network = RemoteHostWake::Refused(RemoteHostWakeRefusal::OtherNetwork);
         assert_eq!(
-            host_wake_offer(&tower(asleep(), other_network), None, at(0)),
+            host_wake_offer(&tower(asleep(), other_network), None, None, at(0)),
             Some(HostWakeOffer::Refused(
                 "This computer isn't on tower's home network, so it can't wake it.".to_owned()
             ))
         );
+        let nas = RemoteHost::try_new("nas".to_owned()).unwrap();
+        assert_eq!(
+            host_wake_offer(
+                &tower(asleep(), other_network),
+                Some(&nas),
+                Some(&HostWake {
+                    host: RemoteHost::try_new("tower".to_owned()).unwrap(),
+                    progress: RemoteHostWakeProgress::Refused(RemoteHostWakeRefusal::OtherNetwork),
+                }),
+                at(0)
+            ),
+            Some(HostWakeOffer::Refused(
+                "This computer isn't on tower's home network, but nas is, so nas can wake it."
+                    .to_owned()
+            )),
+            "names another host that answers and can wake tower, also after a refused wake"
+        );
         let unconfigured = RemoteHostWake::Refused(RemoteHostWakeRefusal::Unconfigured);
         assert_eq!(
-            host_wake_offer(&tower(asleep(), unconfigured), None, at(0)),
+            host_wake_offer(&tower(asleep(), unconfigured), None, None, at(0)),
             None
         );
         assert_eq!(
@@ -235,6 +259,7 @@ mod tests {
                     RemoteHostWake::Ready
                 ),
                 None,
+                None,
                 at(0)
             ),
             None,
@@ -246,6 +271,7 @@ mod tests {
                     RemoteHostListing::Running(Vec::new()),
                     RemoteHostWake::Ready
                 ),
+                None,
                 None,
                 at(0)
             ),
