@@ -1,12 +1,13 @@
-//! Follows a stand-in logind on a private bus, and a stand-in GNOME idle monitor on another, as the
-//! server follows this machine's sleeps and shutdowns.
+//! Follows a stand-in logind on a private bus, with its lid, power source, and the session in front
+//! on `seat0`, and a stand-in GNOME idle monitor on another, as the server follows this machine's
+//! sleeps and shutdowns.
 
 use std::{
     collections::HashMap,
     io::{PipeReader, Read as _},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -32,12 +33,18 @@ struct InhibitCall {
 }
 
 /// Stands in for logind's manager: hands each inhibitor caller the write end of a pipe whose read
-/// end the test keeps, unless it is to refuse the next ones, reports the lid and the shutdown
-/// underway, and emits the signals the test asks for.
+/// end the test keeps, unless it is to refuse the next ones, reports the lid, whether the machine
+/// is on external power, and the shutdown underway, and emits the signals the test asks for. It
+/// suspends on a closed lid, and ignores it on external power, as on a laptop kept on its charger.
 struct FakeLogind {
     calls: mpsc::UnboundedSender<(InhibitCall, PipeReader)>,
     refusals: Arc<AtomicUsize>,
     lid_closed: Arc<AtomicBool>,
+    on_external_power: Arc<AtomicBool>,
+    docked: bool,
+    lid_action: &'static str,
+    lid_action_on_external_power: &'static str,
+    lid_action_docked: &'static str,
     shutdown_type: String,
     delay_max: Duration,
 }
@@ -79,6 +86,31 @@ impl FakeLogind {
         self.lid_closed.load(Ordering::Relaxed)
     }
 
+    #[zbus(property)]
+    fn docked(&self) -> bool {
+        self.docked
+    }
+
+    #[zbus(property)]
+    fn on_external_power(&self) -> bool {
+        self.on_external_power.load(Ordering::Relaxed)
+    }
+
+    #[zbus(property)]
+    fn handle_lid_switch(&self) -> &'static str {
+        self.lid_action
+    }
+
+    #[zbus(property)]
+    fn handle_lid_switch_external_power(&self) -> &'static str {
+        self.lid_action_on_external_power
+    }
+
+    #[zbus(property)]
+    fn handle_lid_switch_docked(&self) -> &'static str {
+        self.lid_action_docked
+    }
+
     #[zbus(property, name = "InhibitDelayMaxUSec")]
     fn inhibit_delay_max(&self) -> u64 {
         u64::try_from(self.delay_max.as_micros()).unwrap_or(u64::MAX)
@@ -97,6 +129,40 @@ impl FakeLogind {
 
     #[zbus(signal)]
     async fn prepare_for_shutdown(emitter: &SignalEmitter<'_>, start: bool) -> zbus::Result<()>;
+}
+
+const SESSION_PATH: &str = "/org/freedesktop/login1/session/_32";
+
+/// Stands in for logind's `seat0`, naming its active session.
+struct FakeSeat {
+    active_session: zbus::zvariant::OwnedObjectPath,
+}
+
+#[zbus::interface(name = "org.freedesktop.login1.Seat")]
+impl FakeSeat {
+    #[zbus(property)]
+    fn active_session(&self) -> (String, zbus::zvariant::OwnedObjectPath) {
+        ("2".to_owned(), self.active_session.clone())
+    }
+}
+
+/// Stands in for the session in front, marked idle since the wall-clock microsecond the test sets,
+/// or not marked at 0, as logind reports it.
+struct FakeSession {
+    idle_since_micros: Arc<AtomicU64>,
+}
+
+#[zbus::interface(name = "org.freedesktop.login1.Session")]
+impl FakeSession {
+    #[zbus(property)]
+    fn idle_hint(&self) -> bool {
+        self.idle_since_micros.load(Ordering::Relaxed) != 0
+    }
+
+    #[zbus(property)]
+    fn idle_since_hint(&self) -> u64 {
+        self.idle_since_micros.load(Ordering::Relaxed)
+    }
 }
 
 /// Stands in for GNOME's idle monitor, reporting how long nobody used the keyboard.
@@ -118,14 +184,25 @@ struct Logind {
     calls: mpsc::UnboundedReceiver<(InhibitCall, PipeReader)>,
     refusals: Arc<AtomicUsize>,
     lid_closed: Arc<AtomicBool>,
+    on_external_power: Arc<AtomicBool>,
+    idle_since_micros: Arc<AtomicU64>,
 }
 
 impl Logind {
+    /// Has the session in front mark itself idle as of `since`.
+    fn mark_idle_since(&self, since: jiff::Timestamp) -> anyhow::Result<()> {
+        self.idle_since_micros
+            .store(u64::try_from(since.as_microsecond())?, Ordering::Relaxed);
+        Ok(())
+    }
+
     async fn start(shutdown_type: &str) -> anyhow::Result<Self> {
         let (daemon, address) = start_bus()?;
         let (calls, received) = mpsc::unbounded_channel();
         let refusals = Arc::new(AtomicUsize::new(0));
         let lid_closed = Arc::new(AtomicBool::new(false));
+        let on_external_power = Arc::new(AtomicBool::new(false));
+        let idle_since_micros = Arc::default();
         let connection = zbus::connection::Builder::address(address.as_str())?
             .name("org.freedesktop.login1")?
             .serve_at(
@@ -134,8 +211,25 @@ impl Logind {
                     calls,
                     refusals: Arc::clone(&refusals),
                     lid_closed: Arc::clone(&lid_closed),
+                    on_external_power: Arc::clone(&on_external_power),
+                    docked: false,
+                    lid_action: "suspend",
+                    lid_action_on_external_power: "ignore",
+                    lid_action_docked: "ignore",
                     shutdown_type: shutdown_type.to_owned(),
                     delay_max: WAIT_MAX,
+                },
+            )?
+            .serve_at(
+                "/org/freedesktop/login1/seat/seat0",
+                FakeSeat {
+                    active_session: SESSION_PATH.try_into()?,
+                },
+            )?
+            .serve_at(
+                SESSION_PATH,
+                FakeSession {
+                    idle_since_micros: Arc::clone(&idle_since_micros),
                 },
             )?
             .build()
@@ -147,6 +241,8 @@ impl Logind {
             calls: received,
             refusals,
             lid_closed,
+            on_external_power,
+            idle_since_micros,
         })
     }
 
@@ -289,10 +385,54 @@ async fn a_closed_lid_names_the_sleep_and_a_reboot_the_shutdown() -> anyhow::Res
     logind.emit_sleep(false).await?;
     tokio::time::timeout(WAIT_MAX, events.next_event()).await??;
 
+    logind.on_external_power.store(true, Ordering::Relaxed);
+    logind.emit_sleep(true).await?;
+    assert_eq!(
+        down(&mut events).await?,
+        RemoteHostPowerDown::Sleep(RemoteHostSleepReason::Unknown),
+        "on the charger logind ignores the closed lid, so the lid did not sleep the machine"
+    );
+    logind.emit_sleep(false).await?;
+    tokio::time::timeout(WAIT_MAX, events.next_event()).await??;
+
     logind.emit_shutdown(true).await?;
     assert_eq!(
         down(&mut events).await?,
         RemoteHostPowerDown::Shutdown(RemoteHostShutdownKind::Reboot)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_gnomes_idle_monitor_a_sleep_moments_after_the_session_marked_itself_idle_is_idle()
+-> anyhow::Result<()> {
+    let mut logind = Logind::start("poweroff").await?;
+    let source =
+        LogindPowerEventSource::at_addresses(logind.address.clone(), None, IdleSleep::Unknown);
+    let mut events = source.open().await?;
+    logind.inhibited().await?;
+    let mut sleep_reason = async |logind: &Logind| {
+        logind.emit_sleep(true).await?;
+        let down = match tokio::time::timeout(WAIT_MAX, events.next_event()).await?? {
+            PowerEvent::GoingDown { down, .. } => down,
+            PowerEvent::Woke => anyhow::bail!("a wake instead of going down"),
+        };
+        logind.emit_sleep(false).await?;
+        tokio::time::timeout(WAIT_MAX, events.next_event()).await??;
+        anyhow::Ok(down)
+    };
+
+    logind.mark_idle_since(jiff::Timestamp::now())?;
+    assert_eq!(
+        sleep_reason(&logind).await?,
+        RemoteHostPowerDown::Sleep(RemoteHostSleepReason::Idle)
+    );
+
+    logind.mark_idle_since(jiff::Timestamp::now() - jiff::SignedDuration::from_mins(10))?;
+    assert_eq!(
+        sleep_reason(&logind).await?,
+        RemoteHostPowerDown::Sleep(RemoteHostSleepReason::Unknown),
+        "a mark left from an earlier suspend does not name this one"
     );
     Ok(())
 }

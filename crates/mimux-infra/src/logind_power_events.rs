@@ -1,7 +1,8 @@
 //! Follows logind's word that this machine is about to sleep or shut down, holding a `delay`
 //! inhibitor so logind waits while the server tells the other boxes, and tells why it sleeps: its
-//! lid, and on GNOME how long nobody used its own keyboard. logind drops the inhibitor once its
-//! file closes, so a lost connection or a crashed server holds nothing.
+//! lid when logind sleeps the machine on it, and on GNOME how long nobody used its own keyboard, or
+//! elsewhere whether the session in front marked itself idle just before. logind drops the
+//! inhibitor once its file closes, so a lost connection or a crashed server holds nothing.
 
 use std::{collections::HashMap, time::Duration};
 
@@ -11,7 +12,7 @@ use mimux_application::ports::{PowerEvent, PowerEventSource, PowerEvents, PowerE
 use mimux_models::{RemoteHostPowerDown, RemoteHostShutdownKind, RemoteHostSleepReason};
 use zbus::zvariant::{OwnedFd, OwnedValue};
 
-use crate::logind_sleep_inhibitor::LogindBus;
+use crate::{logind_seat::active_session_properties, logind_sleep_inhibitor::LogindBus};
 
 const LOGIND_NAME: &str = "org.freedesktop.login1";
 const LOGIND_PATH: &str = "/org/freedesktop/login1";
@@ -30,6 +31,12 @@ const GSETTINGS_READ_TIMEOUT: Duration = Duration::from_secs(1);
 /// GNOME suspends once nobody used the keyboard for its timeout; a sleep at least this close to
 /// it counts as GNOME's.
 const IDLE_SLEEP_MARGIN: Duration = Duration::from_mins(1);
+/// How long before a sleep the session in front may have marked itself idle for the sleep to count
+/// as its idle suspend. An idle daemon that marks its session right before it asks for the suspend
+/// leaves only the start of that request between the two, well under a second, so this spans a
+/// slow start on a busy machine, while a mark left from a suspend that was refused or resumed
+/// earlier is older.
+const IDLE_MARK_AGE_MAX: Duration = Duration::from_secs(10);
 /// Bounds logind's signals waiting to be read.
 const SIGNALS_QUEUED_MAX: usize = 16;
 /// Spaces the attempts at a delay inhibitor logind refused, so a refusal after a wake does not
@@ -288,10 +295,15 @@ impl LogindPowerEvents {
     }
 
     async fn sleep_reason(&self) -> RemoteHostSleepReason {
+        let now = jiff::Timestamp::now();
         let lid = async {
-            manager_property::<bool>(&self.system, "LidClosed")
+            manager_properties(&self.system)
                 .await
-                .ok()
+                .is_ok_and(|properties| LidSwitch::from_properties(&properties).sleeps_machine())
+        };
+        let marked_idle_ago = async {
+            let session = active_session_properties(&self.system).await.ok()?;
+            marked_idle_ago(&session, now)
         };
         let idle = async {
             let session = self.session.as_ref()?;
@@ -311,10 +323,12 @@ impl LogindPowerEvents {
                 .ok()
                 .map(Duration::from_millis)
         };
-        let probed =
-            tokio::time::timeout(DOWN_PROBE_DURATION_MAX, async { tokio::join!(lid, idle) }).await;
-        let (lid_closed, idle) = probed.unwrap_or((None, None));
-        sleep_reason(lid_closed, idle, self.idle_sleep)
+        let probed = tokio::time::timeout(DOWN_PROBE_DURATION_MAX, async {
+            tokio::join!(lid, idle, marked_idle_ago)
+        })
+        .await;
+        let (lid_sleeps, idle, marked_idle_ago) = probed.unwrap_or((false, None, None));
+        sleep_reason(lid_sleeps, idle, self.idle_sleep, marked_idle_ago)
     }
 
     async fn shutdown_kind(&self) -> RemoteHostShutdownKind {
@@ -404,14 +418,120 @@ where
         .with_context(|| format!("reading logind's {name}"))
 }
 
-/// Why the machine sleeps: its lid closed, or GNOME suspended it after nobody used its keyboard
-/// for about its idle timeout, or else someone asked; unknown when neither can be read.
+async fn manager_properties(
+    system: &zbus::Connection,
+) -> anyhow::Result<HashMap<String, OwnedValue>> {
+    let reply = system
+        .call_method(
+            Some(LOGIND_NAME),
+            LOGIND_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "GetAll",
+            &LOGIND_MANAGER,
+        )
+        .await
+        .context("reading logind's properties")?;
+    reply
+        .body()
+        .deserialize()
+        .context("reading logind's properties")
+}
+
+/// logind's lid switch as the machine goes to sleep: whether the lid is closed, the state that
+/// picks logind's action for it, and whether each of those actions sleeps the machine, `None` for
+/// an action logind leaves unset or does not report.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct LidSwitch {
+    closed: bool,
+    docked: bool,
+    on_external_power: bool,
+    action_sleeps: Option<bool>,
+    action_on_external_power_sleeps: Option<bool>,
+    action_docked_sleeps: Option<bool>,
+}
+
+impl LidSwitch {
+    /// From logind's manager properties; a property it does not report reads as false, or as an
+    /// unset action.
+    fn from_properties(properties: &HashMap<String, OwnedValue>) -> Self {
+        let flag = |name: &str| {
+            properties
+                .get(name)
+                .and_then(|value| value.downcast_ref::<bool>().ok())
+                .unwrap_or(false)
+        };
+        let action_sleeps = |name: &str| {
+            properties
+                .get(name)
+                .and_then(|value| value.downcast_ref::<&str>().ok())
+                .and_then(lid_action_sleeps)
+        };
+        Self {
+            closed: flag("LidClosed"),
+            docked: flag("Docked"),
+            on_external_power: flag("OnExternalPower"),
+            action_sleeps: action_sleeps("HandleLidSwitch"),
+            action_on_external_power_sleeps: action_sleeps("HandleLidSwitchExternalPower"),
+            action_docked_sleeps: action_sleeps("HandleLidSwitchDocked"),
+        }
+    }
+
+    /// Whether the lid is closed and logind's action for the machine's state sleeps it: the docked
+    /// action while docked, which logind also reports with an external display, the one on
+    /// external power while on it and set, and the plain one otherwise. An action logind does not
+    /// report counts as sleeping, as logind's own default does.
+    fn sleeps_machine(self) -> bool {
+        let action_sleeps = if self.docked {
+            self.action_docked_sleeps
+        } else if self.on_external_power && self.action_on_external_power_sleeps.is_some() {
+            self.action_on_external_power_sleeps
+        } else {
+            self.action_sleeps
+        };
+        self.closed && action_sleeps != Some(false)
+    }
+}
+
+/// Whether logind's lid `action` sleeps the machine; `None` for an unset one, which logind
+/// reports as empty.
+fn lid_action_sleeps(action: &str) -> Option<bool> {
+    match action {
+        "" => None,
+        "suspend" | "hibernate" | "hybrid-sleep" | "suspend-then-hibernate" | "sleep" => Some(true),
+        _ => Some(false),
+    }
+}
+
+/// How long before `now` the session whose logind properties are `session` marked itself idle;
+/// `None` while it is not marked idle. A mark dated after `now` reads as made at `now`.
+fn marked_idle_ago(
+    session: &HashMap<String, OwnedValue>,
+    now: jiff::Timestamp,
+) -> Option<Duration> {
+    let marked_idle = session
+        .get("IdleHint")
+        .and_then(|value| value.downcast_ref::<bool>().ok())?;
+    let since_micros = session
+        .get("IdleSinceHint")
+        .and_then(|value| value.downcast_ref::<u64>().ok())?;
+    if !marked_idle || since_micros == 0 {
+        return None;
+    }
+    let since = jiff::Timestamp::from_microsecond(i64::try_from(since_micros).ok()?).ok()?;
+    Some(Duration::try_from(now.duration_since(since)).unwrap_or(Duration::ZERO))
+}
+
+/// Why the machine sleeps: its lid closed while logind sleeps the machine on it, or its desktop
+/// suspended it after nobody used its keyboard, as GNOME's idle time against its timeout says, or
+/// without GNOME's idle monitor the session in front marking itself idle moments before, or else
+/// someone asked; unknown when none of these can tell.
 fn sleep_reason(
-    lid_closed: Option<bool>,
+    lid_sleeps: bool,
     idle: Option<Duration>,
     idle_sleep: IdleSleep,
+    marked_idle_ago: Option<Duration>,
 ) -> RemoteHostSleepReason {
-    if lid_closed == Some(true) {
+    if lid_sleeps {
         return RemoteHostSleepReason::LidClosed;
     }
     match (idle, idle_sleep) {
@@ -419,7 +539,14 @@ fn sleep_reason(
             RemoteHostSleepReason::Idle
         }
         (Some(_), IdleSleep::After(_) | IdleSleep::Never) => RemoteHostSleepReason::Requested,
-        (None, _) | (Some(_), IdleSleep::Unknown) => RemoteHostSleepReason::Unknown,
+        (Some(_), IdleSleep::Unknown) => RemoteHostSleepReason::Unknown,
+        (None, _) => {
+            if marked_idle_ago.is_some_and(|ago| ago <= IDLE_MARK_AGE_MAX) {
+                RemoteHostSleepReason::Idle
+            } else {
+                RemoteHostSleepReason::Unknown
+            }
+        }
     }
 }
 
@@ -516,43 +643,181 @@ mod tests {
         let hour = Duration::from_hours(1);
         let after_an_hour = IdleSleep::After(hour);
         assert_eq!(
-            sleep_reason(Some(true), Some(hour), after_an_hour),
+            sleep_reason(true, Some(hour), after_an_hour, None),
             RemoteHostSleepReason::LidClosed
         );
         assert_eq!(
-            sleep_reason(Some(false), Some(hour), after_an_hour),
+            sleep_reason(false, Some(hour), after_an_hour, None),
             RemoteHostSleepReason::Idle
         );
         assert_eq!(
             sleep_reason(
-                None,
+                false,
                 hour.checked_sub(Duration::from_secs(59)),
-                after_an_hour
+                after_an_hour,
+                None
             ),
             RemoteHostSleepReason::Idle,
             "the idle monitor may read a little early"
         );
         assert_eq!(
-            sleep_reason(Some(false), Some(Duration::from_secs(3)), after_an_hour),
+            sleep_reason(false, Some(Duration::from_secs(3)), after_an_hour, None),
             RemoteHostSleepReason::Requested
         );
         assert_eq!(
-            sleep_reason(Some(false), Some(hour * 5), IdleSleep::Never),
+            sleep_reason(
+                false,
+                Some(Duration::from_secs(3)),
+                after_an_hour,
+                Some(Duration::ZERO)
+            ),
+            RemoteHostSleepReason::Requested,
+            "GNOME's idle monitor outranks the session's idle mark"
+        );
+        assert_eq!(
+            sleep_reason(false, Some(hour * 5), IdleSleep::Never, None),
             RemoteHostSleepReason::Requested,
             "a desktop that never idle-suspends was asked to"
         );
         assert_eq!(
-            sleep_reason(Some(false), None, after_an_hour),
+            sleep_reason(false, None, after_an_hour, None),
             RemoteHostSleepReason::Unknown
         );
         assert_eq!(
-            sleep_reason(Some(false), Some(hour), IdleSleep::Unknown),
+            sleep_reason(false, Some(hour), IdleSleep::Unknown, None),
             RemoteHostSleepReason::Unknown
         );
         assert_eq!(
-            sleep_reason(None, None, IdleSleep::Unknown),
+            sleep_reason(false, None, IdleSleep::Unknown, None),
             RemoteHostSleepReason::Unknown
         );
+    }
+
+    #[test]
+    fn without_gnomes_idle_monitor_a_session_marked_idle_moments_before_names_an_idle_sleep() {
+        let reason =
+            |marked_idle_ago| sleep_reason(false, None, IdleSleep::Unknown, marked_idle_ago);
+        assert_eq!(
+            reason(Some(Duration::from_millis(300))),
+            RemoteHostSleepReason::Idle
+        );
+        assert_eq!(reason(Some(IDLE_MARK_AGE_MAX)), RemoteHostSleepReason::Idle);
+        assert_eq!(
+            reason(Some(IDLE_MARK_AGE_MAX + Duration::from_secs(1))),
+            RemoteHostSleepReason::Unknown,
+            "a mark left from an earlier suspend that was refused names nothing"
+        );
+        assert_eq!(reason(None), RemoteHostSleepReason::Unknown);
+    }
+
+    #[test]
+    fn the_session_says_how_long_ago_it_marked_itself_idle() {
+        let now: jiff::Timestamp = "2026-12-03T22:21:41Z".parse().unwrap();
+        let session = |idle: bool, since: jiff::Timestamp| {
+            HashMap::from([
+                ("IdleHint".to_owned(), OwnedValue::from(idle)),
+                (
+                    "IdleSinceHint".to_owned(),
+                    OwnedValue::from(u64::try_from(since.as_microsecond()).unwrap()),
+                ),
+            ])
+        };
+        let two_seconds = jiff::SignedDuration::from_secs(2);
+        assert_eq!(
+            marked_idle_ago(&session(true, now - two_seconds), now),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            marked_idle_ago(&session(true, now + two_seconds), now),
+            Some(Duration::ZERO),
+            "a mark the clock dates later reads as made now"
+        );
+        assert_eq!(
+            marked_idle_ago(&session(false, now - two_seconds), now),
+            None,
+            "a session that left its idle mark is not marked"
+        );
+        assert_eq!(marked_idle_ago(&HashMap::new(), now), None);
+    }
+
+    #[test]
+    fn a_closed_lid_sleeps_the_machine_only_when_loginds_action_for_its_state_does() {
+        let closed = LidSwitch {
+            closed: true,
+            docked: false,
+            on_external_power: false,
+            action_sleeps: Some(true),
+            action_on_external_power_sleeps: None,
+            action_docked_sleeps: Some(false),
+        };
+        assert!(closed.sleeps_machine());
+        assert!(
+            !LidSwitch {
+                closed: false,
+                ..closed
+            }
+            .sleeps_machine()
+        );
+        assert!(
+            !LidSwitch {
+                docked: true,
+                ..closed
+            }
+            .sleeps_machine(),
+            "docked, or with an external display, logind ignores the lid"
+        );
+        assert!(
+            LidSwitch {
+                on_external_power: true,
+                ..closed
+            }
+            .sleeps_machine(),
+            "without an action of its own on external power, the plain action holds"
+        );
+        assert!(
+            !LidSwitch {
+                on_external_power: true,
+                action_on_external_power_sleeps: Some(false),
+                ..closed
+            }
+            .sleeps_machine(),
+            "on the charger with that action set to ignore, logind ignores the lid"
+        );
+        assert!(
+            !LidSwitch {
+                on_external_power: false,
+                action_sleeps: Some(false),
+                action_on_external_power_sleeps: Some(true),
+                ..closed
+            }
+            .sleeps_machine(),
+            "the action on external power holds only on external power"
+        );
+        assert!(
+            LidSwitch {
+                closed: true,
+                ..LidSwitch::default()
+            }
+            .sleeps_machine(),
+            "a logind that reports no action sleeps on a closed lid by default"
+        );
+    }
+
+    #[test]
+    fn loginds_lid_actions_that_sleep_are_its_suspends_and_hibernations() {
+        for (action, sleeps) in [
+            ("suspend", Some(true)),
+            ("hibernate", Some(true)),
+            ("hybrid-sleep", Some(true)),
+            ("suspend-then-hibernate", Some(true)),
+            ("sleep", Some(true)),
+            ("ignore", Some(false)),
+            ("lock", Some(false)),
+            ("poweroff", Some(false)),
+            ("", None),
+        ] {
+            assert_eq!(lid_action_sleeps(action), sleeps, "{action:?}");
+        }
     }
 
     #[test]
