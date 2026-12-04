@@ -447,6 +447,19 @@ pub(crate) enum DevTabMenuScene {
     HostAwayQuakeList,
     /// The tab row once that host answers again, its tabs back in their places.
     HostWoken,
+    /// One of those tabs shown after its stream dropped as the host went to sleep, with the
+    /// card that offers Wake and the project on this machine.
+    HostAwayLostCard,
+    /// One of those tabs shown after it stayed hidden, waiting to attach while the host sleeps,
+    /// with the same card.
+    HostAwayPausedCard,
+    /// The quake's palette on its Hosts page, which offers to wake the away host.
+    HostAwayQuakeHosts,
+    /// The palette searched for the away host, whose row offering a new session there offers to
+    /// wake it.
+    HostAwaySessionRows,
+    /// The card of a tab whose host this computer cannot wake, naming another host that can.
+    HostAwayWaker,
     /// A stopped scratch session's tab in the quake, which offers Reopen, Close, and Kill.
     Quake,
     /// The agents tab's menu after one click on Kill, asking to confirm.

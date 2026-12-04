@@ -72,7 +72,7 @@ pub(crate) struct SurfaceWake {
 }
 
 impl SurfaceWake {
-    fn new(host: &RemoteHost, offer: &HostWakeOffer) -> Self {
+    pub(crate) fn new(host: &RemoteHost, offer: &HostWakeOffer) -> Self {
         let button = match offer {
             HostWakeOffer::Wake { .. } | HostWakeOffer::Waking(_) => Some(format!("Wake {host}")),
             HostWakeOffer::Refused(_) => None,

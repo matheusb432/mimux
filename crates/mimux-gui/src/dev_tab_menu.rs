@@ -618,6 +618,11 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
         | DevTabMenuScene::HostAwayTabs
         | DevTabMenuScene::HostAwayCard
         | DevTabMenuScene::HostAwayQuakeList
+        | DevTabMenuScene::HostAwayLostCard
+        | DevTabMenuScene::HostAwayPausedCard
+        | DevTabMenuScene::HostAwayQuakeHosts
+        | DevTabMenuScene::HostAwaySessionRows
+        | DevTabMenuScene::HostAwayWaker
         | DevTabMenuScene::HostWoken
         | DevTabMenuScene::Kill
         | DevTabMenuScene::Quake
@@ -661,6 +666,11 @@ const fn host_card_cause(
         | DevTabMenuScene::HostAwayTabs
         | DevTabMenuScene::HostAwayCard
         | DevTabMenuScene::HostAwayQuakeList
+        | DevTabMenuScene::HostAwayLostCard
+        | DevTabMenuScene::HostAwayPausedCard
+        | DevTabMenuScene::HostAwayQuakeHosts
+        | DevTabMenuScene::HostAwaySessionRows
+        | DevTabMenuScene::HostAwayWaker
         | DevTabMenuScene::HostWoken
         | DevTabMenuScene::Stopped
         | DevTabMenuScene::Agent
@@ -740,6 +750,11 @@ fn quake_scene(scene: DevTabMenuScene, catalog: &TerminalCatalog) -> anyhow::Res
         | DevTabMenuScene::HostAwayTabs
         | DevTabMenuScene::HostAwayCard
         | DevTabMenuScene::HostAwayQuakeList
+        | DevTabMenuScene::HostAwayLostCard
+        | DevTabMenuScene::HostAwayPausedCard
+        | DevTabMenuScene::HostAwayQuakeHosts
+        | DevTabMenuScene::HostAwaySessionRows
+        | DevTabMenuScene::HostAwayWaker
         | DevTabMenuScene::HostWoken
         | DevTabMenuScene::AgentKill => return Ok(None),
     };

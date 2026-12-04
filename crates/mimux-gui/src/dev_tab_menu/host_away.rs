@@ -1,27 +1,33 @@
 //! The host-away scenes: a window whose host `notebook` is asleep or off, as a headless window
 //! shell derives it from invented tabs. They draw the tab row with the host's chip in place of
 //! its tabs, the palette the chip opens, the card of a tab shown on purpose, the quake's list
-//! with the host's one row, and the row once the host answers again.
+//! with the host's one row, the row once the host answers again, and the places that wake the
+//! host: the card of a tab whose stream dropped as it went to sleep or that waits to attach while
+//! it sleeps, the quake's Hosts page, the palette's row offering a new session there, and the card
+//! that names another host that can wake it.
 
-use std::{path::PathBuf, rc::Rc, time::Duration};
+use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 
 use anyhow::Context as _;
 use gtk4::{gdk, glib, prelude::*};
 use mimux_application::ghostty::ports::{NativeSessionTab, NativeTabProject, NativeTabUpdate};
 use mimux_gui::{
     quake::list::{QuakeContext, QuakeList, QuakeListCommand, QuakeListView},
+    tab_terminal::{AttachError, AttachmentState},
+    window_capabilities::WindowCapabilities,
     window_shell::{
         DesktopStatus, RenderRequest, ShellCommand, WindowShell,
         host_monogram::HostMonograms,
         host_shelf::HostShelf,
-        palette::PaletteView,
+        palette::{PaletteCommand, PalettePage, PaletteView},
         row::TabRowEntry,
         tabs::{NativeTabId, SessionTab},
     },
 };
 use mimux_models::{
     HostSession, RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions,
-    RemoteHostTime, RemoteHostUnavailableCause,
+    RemoteHostTime, RemoteHostUnavailable, RemoteHostUnavailableCause, RemoteHostWake,
+    RemoteHostWakeRefusal,
     ghostty::config::GhosttyConfig,
     terminal_catalog::{TerminalCatalog, TerminalCatalogSession},
 };
@@ -40,11 +46,15 @@ use crate::{
     quake_overlay::QuakeOverlay,
     session_palette::SessionPalette,
     style::{self, ChromeColors},
+    surface_status::SurfaceStatus,
     tab_actions::TabAction,
     tab_row::{TabGlowLook, TabRow, tab_menu::TabMenuHooks},
+    window_view::SurfaceWake,
 };
 
 const AWAY_HOST: &str = "notebook";
+/// Another host that answers and says it can wake [`AWAY_HOST`].
+const WAKER_HOST: &str = "nas";
 /// How long before the scene the host went away.
 const AWAY_FOR: Duration = Duration::from_mins(47);
 
@@ -60,6 +70,16 @@ pub(super) enum HostAwayScene {
     QuakeList,
     /// The tab row once the host answers again.
     Woken,
+    /// A tab whose stream dropped as the host went to sleep, with the card that offers Wake.
+    LostCard,
+    /// A tab shown after it stayed hidden, which waits while the host sleeps, with the same card.
+    PausedCard,
+    /// The quake's palette on its Hosts page, which offers Wake.
+    QuakeHosts,
+    /// The palette searched for the host, whose row offering a new session there says Wake.
+    SessionRows,
+    /// The card of a tab whose host this computer cannot wake, naming another host that can.
+    Waker,
 }
 
 impl HostAwayScene {
@@ -70,7 +90,36 @@ impl HostAwayScene {
             DevTabMenuScene::HostAwayCard => Some(Self::Card),
             DevTabMenuScene::HostAwayQuakeList => Some(Self::QuakeList),
             DevTabMenuScene::HostWoken => Some(Self::Woken),
+            DevTabMenuScene::HostAwayLostCard => Some(Self::LostCard),
+            DevTabMenuScene::HostAwayPausedCard => Some(Self::PausedCard),
+            DevTabMenuScene::HostAwayQuakeHosts => Some(Self::QuakeHosts),
+            DevTabMenuScene::HostAwaySessionRows => Some(Self::SessionRows),
+            DevTabMenuScene::HostAwayWaker => Some(Self::Waker),
             _ => None,
+        }
+    }
+
+    const fn shows_card(self) -> bool {
+        matches!(
+            self,
+            Self::Card | Self::LostCard | Self::PausedCard | Self::Waker
+        )
+    }
+
+    const fn quake(self) -> bool {
+        matches!(self, Self::QuakeList | Self::QuakeHosts)
+    }
+
+    /// Whether this computer can wake the host, which waking scenes say.
+    fn wake(self) -> RemoteHostWake {
+        match self {
+            Self::LostCard | Self::PausedCard | Self::QuakeHosts | Self::SessionRows => {
+                RemoteHostWake::Ready
+            }
+            Self::Waker => RemoteHostWake::Refused(RemoteHostWakeRefusal::OtherNetwork),
+            Self::Row | Self::Tabs | Self::Card | Self::QuakeList | Self::Woken => {
+                RemoteHostWake::default()
+            }
         }
     }
 }
@@ -81,8 +130,18 @@ struct Derived {
     shelves: Vec<HostShelf>,
     palette: Option<PaletteView>,
     list: Option<QuakeListView>,
-    /// The shown tab on the away host, and what its card offers beside Retry.
-    card: Option<(NativeTabId, Option<String>)>,
+    card: Option<CardView>,
+}
+
+/// The shown tab on the away host and what its card shows.
+struct CardView {
+    id: NativeTabId,
+    /// What the card offers beside Retry, as its button says it.
+    project_here: Option<String>,
+    wake: Option<SurfaceWake>,
+    /// Why the host is away, as the server lists it, for a tab whose stream dropped; a card
+    /// without it shows the server's refusal.
+    listed_away: Option<RemoteHostUnavailable>,
 }
 
 fn derive(scene: HostAwayScene) -> anyhow::Result<Derived> {
@@ -99,8 +158,20 @@ fn derive(scene: HostAwayScene) -> anyhow::Result<Derived> {
         (there("harbor-2")?, Some(&harbor), "zsh"),
         (here("orbit")?, Some(&orbit), "zsh"),
     ];
-    let catalog = |answers: bool| invented_catalog(&tabs, &away, answers);
-    dev_task_picker::with_headless_shell(|shell, _| {
+    let offered = there("orbit")?;
+    let catalog = |answers: bool| {
+        waking_catalog(
+            scene,
+            invented_catalog(&tabs, &away, answers)?,
+            (&offered, &orbit),
+        )
+    };
+    let capabilities = if scene.quake() {
+        WindowCapabilities::QUAKE
+    } else {
+        WindowCapabilities::MAIN
+    };
+    dev_task_picker::with_headless_shell_of(capabilities, |shell, _| {
         shell.set_window_visible(true);
         shell.handle(ShellCommand::Catalog(catalog(true)?));
         open_tabs(shell, &tabs)?;
@@ -117,7 +188,10 @@ fn derive(scene: HostAwayScene) -> anyhow::Result<Derived> {
                 shell.show_host_tabs(away.clone());
                 render(shell, RenderRequest::CreatePickerTab)?;
             }
-            HostAwayScene::Card => {
+            HostAwayScene::Card
+            | HostAwayScene::LostCard
+            | HostAwayScene::PausedCard
+            | HostAwayScene::Waker => {
                 let chosen = shell
                     .tabs()
                     .sessions()
@@ -129,6 +203,15 @@ fn derive(scene: HostAwayScene) -> anyhow::Result<Derived> {
             }
             HostAwayScene::QuakeList => {
                 list.command(QuakeListCommand::Toggle, &QuakeContext::from_shell(shell));
+            }
+            HostAwayScene::QuakeHosts => {
+                shell.request_palette(PalettePage::Hosts);
+                render(shell, RenderRequest::CreatePickerTab)?;
+            }
+            HostAwayScene::SessionRows => {
+                shell.request_palette(PalettePage::Sessions);
+                render(shell, RenderRequest::CreatePickerTab)?;
+                shell.palette_command(PaletteCommand::SetText(AWAY_HOST.to_owned()));
             }
             HostAwayScene::Woken => {
                 shell.handle(ShellCommand::Catalog(catalog(true)?));
@@ -144,16 +227,60 @@ fn derive(scene: HostAwayScene) -> anyhow::Result<Derived> {
             shelves: shell.host_shelves(),
             palette: shell.palette_view(),
             list: list.view(&QuakeContext::from_shell(shell)),
-            card: shown.filter(|_| scene == HostAwayScene::Card).map(|id| {
-                (
-                    id,
-                    shell
-                        .project_here_offer(id)
-                        .map(|offer| offer.label(INVENTED_HOST)),
-                )
-            }),
+            card: shown
+                .filter(|_| scene.shows_card())
+                .map(|id| CardView::from_shell(shell, scene, id)),
         })
     })
+}
+
+/// `catalog` as `scene` lists it: whether this computer can wake the away host, the away host's
+/// `offered` session, a new one of its project there, and another host that can wake it.
+fn waking_catalog(
+    scene: HostAwayScene,
+    mut catalog: TerminalCatalog,
+    (offered, project): (&HostSession, &NativeTabProject),
+) -> anyhow::Result<TerminalCatalog> {
+    let away = catalog
+        .remote_hosts
+        .first_mut()
+        .context("the invented catalog lists no host")?;
+    away.wake = scene.wake();
+    let away = away.host.clone();
+    if scene == HostAwayScene::SessionRows
+        && let Some(mut offer) = catalog_session(offered, Some(project))
+    {
+        offer.live = false;
+        offer.host_offer = true;
+        catalog.sessions.push(offer);
+    }
+    if scene == HostAwayScene::Waker {
+        catalog.remote_hosts.push(RemoteHostSessions {
+            host: RemoteHost::try_new(WAKER_HOST.to_owned())?,
+            listing: RemoteHostListing::Running(Vec::new()),
+            connection: RemoteHostConnection::default(),
+            wake: RemoteHostWake::default(),
+            wakeable_hosts: vec![away],
+        });
+    }
+    Ok(catalog)
+}
+
+impl CardView {
+    fn from_shell(shell: &WindowShell, scene: HostAwayScene, id: NativeTabId) -> Self {
+        Self {
+            id,
+            project_here: shell
+                .project_here_offer(id)
+                .map(|offer| offer.label(INVENTED_HOST)),
+            wake: shell
+                .tab_host_wake_offer(id)
+                .map(|(host, offer)| SurfaceWake::new(&host, &offer)),
+            listed_away: shell
+                .tab_host_away(id)
+                .filter(|_| scene != HostAwayScene::Card),
+        }
+    }
 }
 
 /// The catalog listing `tabs`' sessions while `away` answers, or has been asleep or off for
@@ -250,6 +377,49 @@ fn open_tabs(
     render(shell, |reply| RenderRequest::CloseTab(picker.get(), reply))
 }
 
+/// The card `view` describes on `stage` in `scene`.
+fn scene_card(
+    stage: &gtk4::Overlay,
+    scene: HostAwayScene,
+    view: &CardView,
+) -> anyhow::Result<SurfaceStatus> {
+    let card = match &view.listed_away {
+        Some(listed_away) => listed_away_card(
+            stage,
+            view.id,
+            listed_away,
+            &if scene == HostAwayScene::PausedCard {
+                AttachmentState::Paused
+            } else {
+                AttachmentState::Disconnected {
+                    cause: Arc::new(AttachError::Closed),
+                    retry_at: std::time::Instant::now() + Duration::from_secs(15),
+                }
+            },
+        ),
+        None => host_card(stage, view.id, RemoteHostUnavailableCause::AsleepOrOff)?,
+    };
+    card.offer_project_here(view.project_here.as_deref());
+    card.offer_wake(view.wake.as_ref());
+    anyhow::Ok(card)
+}
+
+/// The card of tab `id` on `stage` whose terminal is in `attachment` while the server lists its
+/// host as `listed_away`.
+fn listed_away_card(
+    stage: &gtk4::Overlay,
+    id: NativeTabId,
+    listed_away: &RemoteHostUnavailable,
+    attachment: &AttachmentState,
+) -> SurfaceStatus {
+    let status = SurfaceStatus::new(id);
+    stage.add_overlay(status.widget());
+    status.set_shown(true);
+    status.observe_listed_away(Some(listed_away));
+    status.show_attachment(attachment);
+    status
+}
+
 /// Asks the shell what the desktop's renderer asks it, which it answers at once.
 fn render(
     shell: &mut WindowShell,
@@ -276,7 +446,7 @@ pub(super) fn open_window(
         load_invented_terminal_style(&display);
     }
     let derived = derive(scene)?;
-    let quake = scene == HostAwayScene::QuakeList;
+    let quake = scene.quake();
     let monograms = HostMonograms::new(INVENTED_HOST.to_owned(), vec![AWAY_HOST.to_owned()]);
     let layer = OverlayLayer::new();
     let tab_row = TabRow::new(
@@ -297,11 +467,7 @@ pub(super) fn open_window(
     let card = derived
         .card
         .as_ref()
-        .map(|(id, offer)| {
-            let card = host_card(&stage, *id, RemoteHostUnavailableCause::AsleepOrOff)?;
-            card.offer_project_here(offer.as_deref());
-            anyhow::Ok(card)
-        })
+        .map(|view| scene_card(&stage, scene, view))
         .transpose()?;
     let palette = derived.palette.map(|view| {
         let palette = SessionPalette::new(Rc::new(|_| {}), INVENTED_HOST.to_owned());

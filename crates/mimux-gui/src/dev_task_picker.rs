@@ -244,6 +244,15 @@ pub(crate) fn picker_view(scene: DevTaskPickerScene) -> anyhow::Result<TaskPicke
 pub(crate) fn with_headless_shell<T>(
     scene: impl FnOnce(&mut WindowShell, &mut mpsc::UnboundedReceiver<ShellEvent>) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
+    with_headless_shell_of(WindowCapabilities::MAIN, scene)
+}
+
+/// Runs `scene` on a headless window shell of a window with `capabilities`, as
+/// [`with_headless_shell`] does for a session window.
+pub(crate) fn with_headless_shell_of<T>(
+    capabilities: WindowCapabilities,
+    scene: impl FnOnce(&mut WindowShell, &mut mpsc::UnboundedReceiver<ShellEvent>) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -278,7 +287,7 @@ pub(crate) fn with_headless_shell<T>(
         local_shell: None,
     };
     let (events, mut requests) = mpsc::unbounded_channel();
-    let (mut shell, _notices) = WindowShell::new(launcher, events, WindowCapabilities::MAIN);
+    let (mut shell, _notices) = WindowShell::new(launcher, events, capabilities);
     let result = scene(&mut shell, &mut requests);
     drop(shell);
     runtime.shutdown_background();
