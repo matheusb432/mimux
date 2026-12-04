@@ -11,8 +11,9 @@
 //! working agents, which blocks every suspend through logind, takes the session inhibitor beside
 //! its block, and takes it again from a session manager that starts or replaces another during
 //! the hold, as at a login. hypridle's own inhibitors stop its screen blanking too, so a hypridle
-//! desktop is held through that block, after which hypridle runs its suspend command only once
-//! another of its timeouts passes.
+//! desktop is held through that block. A hypridle listener whose `condition_cmd` fails asks it
+//! again every `condition_retry` seconds, and runs its suspend command once it succeeds; a suspend
+//! logind refuses waits for another of the listener's timeouts.
 //!
 //! While the login screen is in front on `seat0`, a service that suspends the machine once the
 //! login screen has sat idle, with no sleep block held, for the desktop's idle-suspend delay,
