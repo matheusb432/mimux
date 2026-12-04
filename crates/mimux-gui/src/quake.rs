@@ -63,6 +63,7 @@ use crate::{
         agents, catalog_editor,
         catalog_refresh::CatalogRefresh,
         client::RpcDesktopClient,
+        host_wakes::{self, DesktopHostWakes},
         renderer::ShellRenderer,
         server_updates::{AgentsInterest, HeldCatalog, Interests, ServerUpdate},
         settings::DesktopSettingsFile,
@@ -115,6 +116,7 @@ pub struct QuakeTask {
     /// The program titles the server last reported for the quake's sessions.
     session_titles: HashMap<HostSession, TerminalTitle>,
     connection: ServerConnection,
+    host_wakes: DesktopHostWakes,
     /// Why configured startup projects did not open, until [`Self::run`] logs it.
     startup_report: StartupReport,
 }
@@ -198,6 +200,7 @@ impl QuakeTask {
             tab_title_mode: watch::Sender::new(TerminalTabTitleMode::default()),
             session_titles: HashMap::new(),
             connection: ServerConnection::new(startup.report.notice()),
+            host_wakes: DesktopHostWakes::default(),
             startup_report: startup.report,
         };
         task.save()?;
@@ -263,14 +266,21 @@ impl QuakeTask {
         let mut status = PublishedOnce::default();
         let mut catalog = PublishedOnce::default();
         let mut outside = PublishedOnce::default();
+        let mut published_wakes = PublishedOnce::default();
+        let mut wake_checks = host_wakes::wake_check_timer();
         let mut reply: Option<PaletteReply> = None;
         let mut catalog_editor_reply = None;
         loop {
+            self.host_wakes
+                .follow(&self.catalog.remote_hosts, host_wakes::wake_now());
             status
                 .notify(&renderer, &self.status(), ShellCommand::Status)
                 .await;
             catalog
                 .notify(&renderer, &self.catalog, ShellCommand::Catalog)
+                .await;
+            published_wakes
+                .notify(&renderer, self.host_wakes.wakes(), ShellCommand::HostWakes)
                 .await;
             outside
                 .notify(
@@ -286,11 +296,13 @@ impl QuakeTask {
             if let Some(reply) = catalog_editor_reply.take() {
                 renderer.notify(ShellCommand::CatalogEditor(reply)).await;
             }
+            let waking = self.host_wakes.waiting();
             let input = tokio::select! {
                 event = events.recv() => Input::Window(event),
                 Some(update) = follower.next() => Input::Server(update),
                 () = self.connection.retry_due() => Input::RetryReconnect,
                 () = self.catalog_refresh.due() => Input::CatalogRefresh,
+                _ = wake_checks.tick(), if waking => Input::WakeCheck,
             };
             if let Input::Window(Some(event)) = &input {
                 self.connection.clear_failure_for(event);
@@ -320,6 +332,7 @@ impl QuakeTask {
                 Input::Window(Some(event)) => self.answer_window(event, &renderer).await,
                 Input::Server(update) => self.follow(update, &renderer).await,
                 Input::RetryReconnect => self.retry_reconnect(&renderer).await,
+                Input::WakeCheck => self.host_wakes.check(&self.client, &renderer).await,
                 Input::CatalogRefresh => {
                     self.follow_catalog(&renderer).await;
                     Ok(())
@@ -370,12 +383,15 @@ impl QuakeTask {
             ShellEvent::Kill(session) => self.kill(&session, renderer).await,
             ShellEvent::RefreshSessions => self.refresh_sessions(renderer).await,
             ShellEvent::TryRemoteHosts => self.client.refresh_remote_hosts().await,
+            ShellEvent::WakeHost(host) => {
+                self.host_wakes.wake(host, &self.client, renderer).await;
+                Ok(())
+            }
             ShellEvent::SelectProfile(profile) => self.select_profile(profile).await,
-            // The quake shows no profile selector, task picker, or Wake and is not summoned; the
-            // run loop answers the rest.
+            // The quake shows no profile selector or task picker and is not summoned; the run loop
+            // answers the rest.
             ShellEvent::SummarizeProfiles
             | ShellEvent::Summon(_)
-            | ShellEvent::WakeHost(_)
             | ShellEvent::Agent(_)
             | ShellEvent::MoveTabs(_)
             | ShellEvent::Palette(_)
@@ -1043,12 +1059,14 @@ impl QuakeTask {
 }
 
 /// What the quake waits on: the window's events, `None` once it dropped their sender, the
-/// server's updates, the next try of a failed reconnect, and the next reading of the catalog.
+/// server's updates, the next try of a failed reconnect, the next reading of the catalog, and,
+/// while a wake waits for its host, the next try of the hosts.
 enum Input {
     Window(Option<ShellEvent>),
     Server(ServerUpdate),
     RetryReconnect,
     CatalogRefresh,
+    WakeCheck,
 }
 
 fn session_on(host: Option<&RemoteHost>, name: SessionName) -> HostSession {

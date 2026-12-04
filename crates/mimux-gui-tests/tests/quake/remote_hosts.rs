@@ -26,6 +26,12 @@ fn on_host(row: &QuakeRow, host: &str) -> bool {
     matches!(&row.machine, Some(Machine::Remote { host: named, .. }) if named.as_ref() == host)
 }
 
+/// `notebook`'s Wake-on-LAN target, whose home network [`NOTEBOOK_HOME_NETWORK`] is.
+const NOTEBOOK_WAKE_CONFIG: &str = "[remote]\nhosts = [\"notebook\"]\nwake = { notebook = { mac = \
+     \"02:00:00:00:00:aa\", home_gateway_mac = \"02:00:00:00:00:01\" } }\n";
+/// The server's network as `notebook`'s home network, behind its home router.
+const NOTEBOOK_HOME_NETWORK: &str = "lo 127.0.0.1 127.255.255.255 02:00:00:00:00:01\n";
+
 fn notebook_answered(shell: &WindowShell) -> bool {
     shell.catalog().is_some_and(|catalog| {
         catalog
@@ -363,4 +369,46 @@ fn tab_of(
         .find(|tab| tab.session() == session)
         .unwrap()
         .id()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_quake_wakes_a_host_that_does_not_answer_and_follows_it_until_it_answers() {
+    let mut fixture = Fixture::start_quake_with(
+        |directory| {
+            notebook(directory);
+            std::fs::write(directory.join(LOCAL_NETWORKS_FILE), NOTEBOOK_HOME_NETWORK).unwrap();
+            std::fs::write(directory.join("remote-offline"), "").unwrap();
+        },
+        NOTEBOOK_WAKE_CONFIG,
+    )
+    .await;
+    fixture.quake_attached().await;
+    let host = RemoteHost::try_new("notebook".to_owned()).unwrap();
+    fixture
+        .window
+        .until("offered to wake notebook", |shell| {
+            matches!(
+                shell.host_wake_offer(&host),
+                Some(HostWakeOffer::Wake { .. })
+            )
+        })
+        .await;
+
+    fixture.window.shell.wake_host(host.clone());
+    fixture
+        .window
+        .until("said it waits for notebook to wake", |shell| {
+            matches!(
+                shell.host_wake_offer(&host),
+                Some(HostWakeOffer::Waking(status)) if status.starts_with("Waking notebook… usually")
+            )
+        })
+        .await;
+    std::fs::remove_file(fixture.executables.path().join("remote-offline")).unwrap();
+    fixture
+        .window
+        .until("heard from notebook after its wake", |shell| {
+            notebook_answered(shell) && shell.host_wake_offer(&host).is_none()
+        })
+        .await;
 }

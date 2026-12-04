@@ -265,7 +265,7 @@ impl DesktopTask {
                 Input::PreviewLiveness => {
                     self.end_preview_without_processes().await.unwrap_or(Ok(()))
                 }
-                Input::WakeCheck => self.check_woken_hosts(&renderer).await,
+                Input::WakeCheck => self.host_wakes.check(&self.client, &renderer).await,
                 Input::Server(update) => self.follow(update, &renderer).await,
                 Input::CatalogRefresh => {
                     self.follow_catalog(&renderer).await;
@@ -345,7 +345,7 @@ impl DesktopTask {
                     .await
             }
             ShellEvent::WakeHost(host) => {
-                self.wake_host(host, renderer).await;
+                self.host_wakes.wake(host, &self.client, renderer).await;
                 Ok(())
             }
             ShellEvent::TryRemoteHosts => self.client.refresh_remote_hosts().await,
@@ -481,37 +481,6 @@ impl DesktopTask {
             _ = sources.preview_liveness.tick(), if previewing => Input::PreviewLiveness,
             _ = sources.wake_checks.tick(), if waking => Input::WakeCheck,
         }
-    }
-
-    /// Asks the server to send `host`'s wake packet for the window, which hears how it goes from
-    /// the published wakes.
-    async fn wake_host(&mut self, host: RemoteHost, renderer: &ShellRenderer) {
-        if !self.host_wakes.start(&host) {
-            return;
-        }
-        renderer
-            .notify(ShellCommand::HostWakes(self.host_wakes.wakes().clone()))
-            .await;
-        let answer = self.client.wake_remote_host(&host).await;
-        if let Err(error) = &answer {
-            tracing::info!(
-                host = %host,
-                error = format!("{error:#}"),
-                "the server did not send a wake packet"
-            );
-        }
-        self.host_wakes
-            .answered(&host, &answer, host_wakes::wake_now());
-    }
-
-    /// Asks the server to try the hosts again while a wake waits, so a host that woke is listed
-    /// within seconds, and has the window say again how long the wake has taken.
-    async fn check_woken_hosts(&mut self, renderer: &ShellRenderer) -> anyhow::Result<()> {
-        let refreshed = self.client.refresh_remote_hosts().await;
-        renderer
-            .notify(ShellCommand::HostWakes(self.host_wakes.wakes().clone()))
-            .await;
-        refreshed
     }
 
     /// Tells the window about a changed status or catalog and then delivers the palette's

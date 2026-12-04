@@ -1,15 +1,16 @@
-//! The session window's wakes of hosts, which the desktop task runs: each asks the server to send
+//! A window's wakes of hosts, which its desktop or quake task runs: each asks the server to send
 //! the host's wake packet, then follows the catalog's listing of the host under [the shared wake
 //! progress](RemoteHostWakeProgress), while the task asks the server to try the hosts every
 //! [`REMOTE_HOST_WAKE_CHECK_INTERVAL`].
 
-use mimux_application::ghostty::ports::DesktopWakeError;
+use mimux_application::ghostty::ports::{DesktopClient as _, DesktopWakeError};
 use mimux_models::{
     REMOTE_HOST_WAKE_CHECK_INTERVAL, RemoteHost, RemoteHostSessions, RemoteHostTime,
     RemoteHostWakeProgress,
 };
 
-use crate::window_shell::host_wake::HostWake;
+use super::{client::RpcDesktopClient, renderer::ShellRenderer};
+use crate::window_shell::{ShellCommand, host_wake::HostWake};
 
 /// The wakes the window asked for, at most one per host.
 #[derive(Debug, Default)]
@@ -74,6 +75,45 @@ impl DesktopHostWakes {
 
     pub(crate) const fn wakes(&self) -> &Vec<HostWake> {
         &self.0
+    }
+
+    /// Asks the server through `client` to send `host`'s wake packet for the window, which hears
+    /// how it goes from the published wakes.
+    pub(crate) async fn wake(
+        &mut self,
+        host: RemoteHost,
+        client: &RpcDesktopClient,
+        renderer: &ShellRenderer,
+    ) {
+        if !self.start(&host) {
+            return;
+        }
+        renderer
+            .notify(ShellCommand::HostWakes(self.0.clone()))
+            .await;
+        let answer = client.wake_remote_host(&host).await;
+        if let Err(error) = &answer {
+            tracing::info!(
+                host = %host,
+                error = format!("{error:#}"),
+                "the server did not send a wake packet"
+            );
+        }
+        self.answered(&host, &answer, wake_now());
+    }
+
+    /// Asks the server through `client` to try the hosts again while a wake waits, so a host that
+    /// woke is listed within seconds, and has the window say again how long the wake has taken.
+    pub(crate) async fn check(
+        &self,
+        client: &RpcDesktopClient,
+        renderer: &ShellRenderer,
+    ) -> anyhow::Result<()> {
+        let refreshed = client.refresh_remote_hosts().await;
+        renderer
+            .notify(ShellCommand::HostWakes(self.0.clone()))
+            .await;
+        refreshed
     }
 }
 

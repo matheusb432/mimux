@@ -51,7 +51,7 @@ pub struct WindowCapabilities {
     /// jump to the agent that waited longest.
     pub agents_inbox: bool,
     /// Wake on the Hosts page and on the card of a tab whose host does not answer, which the
-    /// window's desktop task runs.
+    /// window's desktop or quake task runs.
     pub host_wakes: bool,
 }
 
@@ -85,7 +85,7 @@ impl WindowCapabilities {
         session_list: true,
         local_shell: true,
         agents_inbox: true,
-        host_wakes: false,
+        host_wakes: true,
     };
 
     /// The Ask window, which shows one conversation at a time.

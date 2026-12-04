@@ -484,8 +484,17 @@ fn an_unavailable_tabs_card_offers_wake_or_says_why_this_computer_cannot_wake_it
     )));
     assert_eq!(
         quake.shell.host_wake_offer(&host("tower")),
+        Some(HostWakeOffer::Wake { last: None }),
+        "the quake wakes hosts as the session window does"
+    );
+    let mut ask = super::window(None, WindowCapabilities::ASK);
+    ask.shell.handle(ShellCommand::Catalog(asleep_with(
+        mimux_models::RemoteHostWake::Ready,
+    )));
+    assert_eq!(
+        ask.shell.host_wake_offer(&host("tower")),
         None,
-        "a window whose desktop wakes no host offers no Wake"
+        "a window whose task wakes no host offers no Wake"
     );
 }
 

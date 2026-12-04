@@ -16,6 +16,7 @@ use mimux_gui::{
     tab_terminal::AttachmentState,
     window_shell::{
         ScratchFolder, WindowShell,
+        host_wake::HostWakeOffer,
         palette::{PaletteCommand, PalettePage},
         row::TabLabel,
     },
@@ -23,6 +24,7 @@ use mimux_gui::{
 use mimux_models::{HostSession, RemoteHost, RemoteHostListing, SessionName, agents::SessionMark};
 use mimux_wire::pb;
 use support::{
+    LOCAL_NETWORKS_FILE,
     desktop::{
         Controller, Fixture, keys, pane_folders, panes_listing, refusable_listing, selected, shows,
         tab, type_into,

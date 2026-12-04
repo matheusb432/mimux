@@ -52,6 +52,9 @@ const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
 /// Inherited variables that show backtraces or collect coverage without naming user state.
 const INHERITED_VARIABLES: [&str; 1] = ["RUST_BACKTRACE"];
 const INHERITED_VARIABLE_PREFIXES: [&str; 2] = ["LLVM_", "CARGO_LLVM_COV"];
+/// The file beside the stub executables that lists the server's networks in place of the
+/// kernel's, as one line per network that `mimux-infra`'s listed network source reads.
+pub const LOCAL_NETWORKS_FILE: &str = "local-networks";
 /// How much of the end of the server's log a failing test prints.
 const LOG_TAIL_BYTES_MAX: u64 = 64 * 1024;
 
@@ -398,6 +401,8 @@ fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
         .current_dir(root)
         .args(["--port", &port.to_string(), "--interface", "127.0.0.1"])
         .args(["--mux", "tmux", "--webtransport-port", "0"])
+        .arg("--local-networks-file")
+        .arg(executables.join(LOCAL_NETWORKS_FILE))
         .stdout(Stdio::piped())
         .stderr(log)
         .spawn()
