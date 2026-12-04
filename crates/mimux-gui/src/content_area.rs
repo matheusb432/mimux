@@ -134,6 +134,7 @@ impl ContentArea {
             if let Some(stop) = &surface.stop {
                 tab.stop(stop);
             }
+            tab.status.observe_listed_away(surface.host_away.as_ref());
             tab.status
                 .offer_project_here(surface.project_here.as_deref());
             tab.status.offer_wake(surface.wake.as_ref());

@@ -1,18 +1,22 @@
 //! The card over a terminal surface whose terminal is not attached: connecting, disconnected with
 //! a retry, or stopped with a reopen. The lost-server panel replaces it while the server is lost.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gtk4::prelude::*;
 use mimux_gui::{
     desktop_clock::desktop_clock,
-    tab_terminal::{AttachError, AttachmentState},
+    tab_terminal::AttachmentState,
     window_shell::{
         TabStop,
-        status_card::{StatusCardAction, host_unavailable_card},
+        status_card::{StatusCardAction, host_unavailable_card, unattached_card_host},
         tabs::NativeTabId,
     },
 };
+use mimux_models::RemoteHostUnavailable;
 
 use crate::{
     motion::Motion, sentence::capitalized, tab_actions::TabAction, window_view::SurfaceWake,
@@ -37,6 +41,10 @@ pub(crate) struct SurfaceStatus {
     host_away: Rc<Cell<bool>>,
     /// Whether the card names a host that does not answer, whose Wake it may offer.
     host_unavailable: Rc<Cell<bool>>,
+    /// The terminal's attachment while it connects, waits paused, or is disconnected.
+    unattached: Rc<RefCell<Option<AttachmentState>>>,
+    /// Why the tab's host is away, as the server lists it, while it is.
+    listed_away: Rc<RefCell<Option<RemoteHostUnavailable>>>,
     /// Whether the terminal needs the card.
     active: Rc<Cell<bool>>,
     /// Whether its tab is the shown one.
@@ -118,6 +126,8 @@ impl SurfaceStatus {
             wake_status,
             host_away: Rc::default(),
             host_unavailable: Rc::default(),
+            unattached: Rc::default(),
+            listed_away: Rc::default(),
             active: Rc::default(),
             shown: Rc::default(),
             server_lost: Rc::default(),
@@ -130,35 +140,64 @@ impl SurfaceStatus {
 
     pub(crate) fn show_attachment(&self, state: &AttachmentState) {
         match state {
-            AttachmentState::Connecting | AttachmentState::Paused => {
-                self.show("Connecting…", None, None);
-            }
-            AttachmentState::Disconnected { cause, .. } => {
-                if let AttachError::HostUnavailable(unavailable) = cause.as_ref() {
-                    let (title, detail) =
-                        host_unavailable_card(unavailable, &jiff::Zoned::now(), desktop_clock());
-                    self.show(&title, Some(&detail), Some(StatusCardAction::Retry));
-                    self.host_away.set(unavailable.cause().is_away());
-                    self.host_unavailable.set(true);
-                    self.update_project_here();
-                    self.update_wake();
-                    return;
-                }
-                self.show(
-                    "Disconnected",
-                    Some(&format!(
-                        "{}. Mimux reconnects automatically.",
-                        capitalized(&cause.to_string())
-                    )),
-                    Some(StatusCardAction::Retry),
-                );
+            AttachmentState::Connecting
+            | AttachmentState::Paused
+            | AttachmentState::Disconnected { .. } => {
+                self.unattached.replace(Some(state.clone()));
+                self.show_unattached();
             }
             // A stop arrives from the shell once both workers stopped.
-            AttachmentState::Attached | AttachmentState::Ended(_) => self.hide(),
+            AttachmentState::Attached | AttachmentState::Ended(_) => {
+                self.unattached.replace(None);
+                self.hide();
+            }
+        }
+    }
+
+    /// Takes `listed_away` as why the tab's host is away, as the server lists it, which the card of
+    /// a terminal that is not attached names.
+    pub(crate) fn observe_listed_away(&self, listed_away: Option<&RemoteHostUnavailable>) {
+        if self.listed_away.borrow().as_ref() == listed_away {
+            return;
+        }
+        self.listed_away.replace(listed_away.cloned());
+        if self.unattached.borrow().is_some() {
+            self.show_unattached();
+        }
+    }
+
+    /// Shows the card of a terminal that is not attached: the host that does not answer, as the
+    /// server lists it or refused the terminal, or else that it connects or why it disconnected.
+    fn show_unattached(&self) {
+        let Some(state) = self.unattached.borrow().clone() else {
+            return;
+        };
+        let listed_away = self.listed_away.borrow().clone();
+        if let Some(unavailable) = unattached_card_host(&state, listed_away.as_ref()) {
+            let (title, detail) =
+                host_unavailable_card(unavailable, &jiff::Zoned::now(), desktop_clock());
+            self.show(&title, Some(&detail), Some(StatusCardAction::Retry));
+            self.host_away.set(unavailable.cause().is_away());
+            self.host_unavailable.set(true);
+            self.update_project_here();
+            self.update_wake();
+            return;
+        }
+        match &state {
+            AttachmentState::Disconnected { cause, .. } => self.show(
+                "Disconnected",
+                Some(&format!(
+                    "{}. Mimux reconnects automatically.",
+                    capitalized(&cause.to_string())
+                )),
+                Some(StatusCardAction::Retry),
+            ),
+            _ => self.show("Connecting…", None, None),
         }
     }
 
     pub(crate) fn show_stop(&self, stop: &TabStop) {
+        self.unattached.replace(None);
         let title = match stop {
             TabStop::SettingsFailed(_) => "Settings stopped",
             TabStop::LocalShellFailed(_) => "Local shell stopped",

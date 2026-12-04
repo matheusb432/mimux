@@ -325,6 +325,30 @@ fn the_shelfs_palette_lists_its_tabs_and_shows_the_one_chosen_with_its_card() {
 }
 
 #[test]
+fn a_tab_on_an_away_host_reads_why_from_the_servers_listing() {
+    let mut window = window_showing(&four_tabs());
+    let (alpha, cove) = (window.session("alpha"), window.session("cove"));
+    assert_eq!(window.shell.tab_host_away(cove), None, "tower answers");
+
+    window.tower(Some(ASLEEP));
+    assert_eq!(
+        window
+            .shell
+            .tab_host_away(cove)
+            .map(|unavailable| unavailable.cause()),
+        Some(ASLEEP)
+    );
+    assert_eq!(window.shell.tab_host_away(alpha), None, "alpha runs here");
+
+    window.tower(Some(RemoteHostUnavailableCause::NetworkUnreachable));
+    assert_eq!(
+        window.shell.tab_host_away(cove),
+        None,
+        "a host the network cuts off is not away"
+    );
+}
+
+#[test]
 fn an_away_tabs_card_offers_its_project_on_this_machine() {
     let mut window = window_showing(&four_tabs());
     let (cove, notes) = (window.session("cove"), window.session("notes"));

@@ -10,7 +10,7 @@ use mimux_models::{
 };
 
 use super::{TabStop, WindowShell, host_shelf::away_hosts, tabs::NativeTabId};
-use crate::tab_terminal::AttachmentState;
+use crate::tab_terminal::{AttachError, AttachmentState};
 
 /// Whether the desktop shows its clock with 24 or 12 hours.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -41,6 +41,26 @@ pub fn host_unavailable_card(
     {
         Some(when) if !dated => (title, format!("Last reached {when}. {reattaches}")),
         Some(_) | None => (title, reattaches),
+    }
+}
+
+/// The host the card of a tab whose terminal is in `state` names as not answering: while the
+/// terminal connects, waits paused, or is disconnected, the server's listing of the tab's host as
+/// away, `listed_away`, else for a disconnected terminal the host the server's refusal of its last
+/// attempt names. None for an attached or ended terminal, and for one whose host is neither
+/// listed away nor named by a refusal.
+#[must_use]
+pub fn unattached_card_host<'a>(
+    state: &'a AttachmentState,
+    listed_away: Option<&'a RemoteHostUnavailable>,
+) -> Option<&'a RemoteHostUnavailable> {
+    match state {
+        AttachmentState::Connecting | AttachmentState::Paused => listed_away,
+        AttachmentState::Disconnected { cause, .. } => listed_away.or(match cause.as_ref() {
+            AttachError::HostUnavailable(refusal) => Some(refusal),
+            _ => None,
+        }),
+        AttachmentState::Attached | AttachmentState::Ended(_) => None,
     }
 }
 
@@ -429,13 +449,18 @@ impl WindowShell {
     /// this machine.
     #[must_use]
     pub fn project_here_offer(&self, id: NativeTabId) -> Option<ProjectHereOffer> {
+        self.tab_host_away(id)?;
         let tab = self.tabs.session(id)?;
-        let host = tab.session().host()?;
-        let catalog = self.catalog.as_ref()?;
-        away_hosts(Some(catalog))
-            .iter()
-            .find(|unavailable| unavailable.host() == host)?;
-        ProjectHereOffer::new(&self.current_project(tab)?, catalog)
+        ProjectHereOffer::new(&self.current_project(tab)?, self.catalog.as_ref()?)
+    }
+
+    /// Why the host of tab `id` is away, as the server lists it, while it is.
+    #[must_use]
+    pub fn tab_host_away(&self, id: NativeTabId) -> Option<RemoteHostUnavailable> {
+        let host = self.tabs.session(id)?.session().host()?;
+        away_hosts(self.catalog.as_ref())
+            .into_iter()
+            .find(|unavailable| unavailable.host() == host)
     }
 
     /// Shows the project of tab `id`, whose host is away, on this machine: the window's tab of
@@ -481,7 +506,7 @@ mod tests {
     use std::{sync::Arc, time::Instant};
 
     use super::*;
-    use crate::tab_terminal::{AttachError, TabTerminalEnd};
+    use crate::tab_terminal::TabTerminalEnd;
 
     const PLAIN: EnterPress = EnterPress {
         modified: false,
@@ -744,6 +769,57 @@ mod tests {
         assert_eq!(
             host_unavailable_card(&slept_the_day_before, &now, DesktopClock::TwelveHour).0,
             "notebook went to sleep Nov 26 at 6:15 AM (idle)"
+        );
+    }
+
+    #[test]
+    fn an_unattached_tabs_card_names_its_host_as_listed_away_before_a_refusal() {
+        use mimux_models::{RemoteHostConnection, RemoteHostSleepReason};
+        let unavailable = |cause| {
+            RemoteHostUnavailable::new(
+                RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                "ssh: connect to host notebook port 22: Connection timed out".to_owned(),
+                cause,
+                RemoteHostConnection::default(),
+            )
+        };
+        let listed = unavailable(RemoteHostUnavailableCause::WentToSleep {
+            reason: RemoteHostSleepReason::Idle,
+        });
+        let disconnected = |cause| AttachmentState::Disconnected {
+            cause: Arc::new(cause),
+            retry_at: Instant::now(),
+        };
+        let dropped = disconnected(AttachError::Closed);
+        let refused = disconnected(AttachError::from(unavailable(
+            RemoteHostUnavailableCause::NotAnswering,
+        )));
+        assert_eq!(
+            unattached_card_host(&dropped, Some(&listed)),
+            Some(&listed),
+            "a stream that dropped as its host went to sleep"
+        );
+        assert_eq!(unattached_card_host(&refused, Some(&listed)), Some(&listed));
+        assert_eq!(
+            unattached_card_host(&refused, None).map(RemoteHostUnavailable::cause),
+            Some(RemoteHostUnavailableCause::NotAnswering)
+        );
+        assert_eq!(unattached_card_host(&dropped, None), None);
+        for waiting in [AttachmentState::Paused, AttachmentState::Connecting] {
+            assert_eq!(
+                unattached_card_host(&waiting, Some(&listed)),
+                Some(&listed),
+                "a terminal shown after its tab stayed hidden waits while its host sleeps"
+            );
+            assert_eq!(
+                unattached_card_host(&waiting, None),
+                None,
+                "and connects again once its host answers"
+            );
+        }
+        assert_eq!(
+            unattached_card_host(&AttachmentState::Attached, Some(&listed)),
+            None
         );
     }
 

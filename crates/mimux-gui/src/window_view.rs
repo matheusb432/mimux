@@ -28,7 +28,7 @@ use mimux_gui::{
         uploads::{DropCardView, UploadStatusView},
     },
 };
-use mimux_models::{HostSession, ProfileId, RemoteHost};
+use mimux_models::{HostSession, ProfileId, RemoteHost, RemoteHostUnavailable};
 use mimux_wire::usage_display::UsageDisplayChoices;
 use tokio::sync::watch;
 
@@ -52,6 +52,9 @@ pub(crate) struct SurfaceView {
     pub(crate) stop: Option<TabStop>,
     /// Absent once the terminal stopped or the window is closing.
     pub(crate) attachment: Option<watch::Receiver<AttachmentState>>,
+    /// Why the tab's host is away, as the server lists it, which the card of a disconnected
+    /// terminal names.
+    pub(crate) host_away: Option<RemoteHostUnavailable>,
     /// What the card of a tab whose host is away offers beside Retry, as its button says it.
     pub(crate) project_here: Option<String>,
     /// What the card of a tab whose host does not answer offers for waking it.
@@ -194,6 +197,7 @@ impl WindowView {
                 id,
                 stop: shell.stop(id).cloned(),
                 attachment: shell.terminal(id).map(TabTerminal::attachment),
+                host_away: shell.tab_host_away(id),
                 project_here: shell
                     .project_here_offer(id)
                     .map(|offer| offer.label(&machine)),
