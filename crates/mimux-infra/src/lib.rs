@@ -21,6 +21,8 @@ pub mod local_networks;
 #[cfg(target_os = "linux")]
 pub mod logind_power_events;
 #[cfg(target_os = "linux")]
+mod logind_seat;
+#[cfg(target_os = "linux")]
 pub mod logind_sleep_inhibitor;
 pub mod multiplexer;
 #[cfg(target_os = "linux")]

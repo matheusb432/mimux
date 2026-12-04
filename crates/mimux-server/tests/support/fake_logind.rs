@@ -182,10 +182,36 @@ impl FakeLogind {
 
     /// The next `delay` inhibitor a server took, skipping the `block` ones its agents take.
     pub async fn delay_inhibitor(&mut self) -> Inhibitor {
-        let inhibitor =
-            tokio::time::timeout(CALL_WAIT_MAX, next_delay_inhibitor(&mut self.inhibitors)).await;
-        assert!(inhibitor.is_ok(), "no server took a delay inhibitor");
+        self.inhibitor_in_mode("delay").await
+    }
+
+    /// The next inhibitor in `mode` a server took, skipping those in other modes.
+    pub async fn inhibitor_in_mode(&mut self, mode: &str) -> Inhibitor {
+        let inhibitor = tokio::time::timeout(
+            CALL_WAIT_MAX,
+            next_inhibitor_in_mode(&mut self.inhibitors, mode),
+        )
+        .await;
+        assert!(inhibitor.is_ok(), "no server took a {mode} inhibitor");
         inhibitor.unwrap()
+    }
+
+    /// Has `seat0` show the login screen in front of any desktop session.
+    pub async fn show_login_screen(&self) {
+        let object_server = self.connection.object_server();
+        object_server
+            .at(GREETER_SESSION_PATH, Session { class: "greeter" })
+            .await
+            .unwrap();
+        object_server
+            .at(
+                SEAT_PATH,
+                Seat {
+                    active_session: GREETER_SESSION_PATH.try_into().unwrap(),
+                },
+            )
+            .await
+            .unwrap();
     }
 
     /// Says the machine is about to sleep, or has resumed.
@@ -202,13 +228,43 @@ impl FakeLogind {
     }
 }
 
-/// The next `delay` inhibitor among `inhibitors`, skipping the `block` ones agents take.
-async fn next_delay_inhibitor(inhibitors: &mut mpsc::UnboundedReceiver<Inhibitor>) -> Inhibitor {
+/// The next inhibitor in `mode` among `inhibitors`, skipping those in other modes.
+async fn next_inhibitor_in_mode(
+    inhibitors: &mut mpsc::UnboundedReceiver<Inhibitor>,
+    mode: &str,
+) -> Inhibitor {
     loop {
         let inhibitor = inhibitors.recv().await.unwrap();
-        if inhibitor.mode == "delay" {
+        if inhibitor.mode == mode {
             return inhibitor;
         }
+    }
+}
+
+const SEAT_PATH: &str = "/org/freedesktop/login1/seat/seat0";
+const GREETER_SESSION_PATH: &str = "/org/freedesktop/login1/session/c1";
+
+struct Seat {
+    active_session: zbus::zvariant::OwnedObjectPath,
+}
+
+#[zbus::interface(name = "org.freedesktop.login1.Seat")]
+impl Seat {
+    #[zbus(property)]
+    fn active_session(&self) -> (String, zbus::zvariant::OwnedObjectPath) {
+        ("c1".to_owned(), self.active_session.clone())
+    }
+}
+
+struct Session {
+    class: &'static str,
+}
+
+#[zbus::interface(name = "org.freedesktop.login1.Session")]
+impl Session {
+    #[zbus(property)]
+    fn class(&self) -> &str {
+        self.class
     }
 }
 
@@ -335,6 +391,11 @@ impl FakeGnomeSession {
         let inhibitor = tokio::time::timeout(CALL_WAIT_MAX, self.inhibitors.recv()).await;
         assert!(inhibitor.is_ok(), "no server asked GNOME for an inhibitor");
         inhibitor.unwrap().unwrap()
+    }
+
+    /// Whether no server has asked for an inhibitor since the last one this session handed out.
+    pub fn asked_for_no_inhibitor(&mut self) -> bool {
+        self.inhibitors.try_recv().is_err()
     }
 
     /// Waits until the connection that asked for `inhibitor` closes, which has GNOME drop it,

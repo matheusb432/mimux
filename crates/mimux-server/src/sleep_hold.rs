@@ -182,7 +182,8 @@ pub(crate) async fn follow_terminal_use<I: IdleSuspendInhibitor>(
             return;
         };
         match idle_suspend.count_start {
-            IdleSuspendCountStart::LocalInputOrHoldEnd => tracing::info!(
+            IdleSuspendCountStart::LocalInputOrHoldEnd
+            | IdleSuspendCountStart::HoldSeenOrLocalInput { .. } => tracing::info!(
                 idle_suspend_delay_s,
                 "no terminal was used for a while, so the desktop counts its idle-suspend delay \
                  again from now"

@@ -1,6 +1,6 @@
-//! Holds a desktop's idle suspend off through GNOME's session manager when it runs, and through a
-//! logind `sleep` block otherwise, and blocks sleep while agents work through both on GNOME, each
-//! on a private bus.
+//! Holds a desktop's idle suspend off through a weak logind `sleep` block at the login screen,
+//! through GNOME's session manager when it runs, and through a logind `sleep` block otherwise, and
+//! blocks sleep while agents work through both on GNOME, each on a private bus.
 
 use std::{
     io::{PipeReader, Read as _},
@@ -116,6 +116,57 @@ async fn serve_logind(
     Ok((connection, received))
 }
 
+/// Stands in for logind's `seat0`, naming its active session.
+struct FakeSeat {
+    active_session: zbus::zvariant::OwnedObjectPath,
+}
+
+#[zbus::interface(name = "org.freedesktop.login1.Seat")]
+impl FakeSeat {
+    #[zbus(property)]
+    fn active_session(&self) -> (String, zbus::zvariant::OwnedObjectPath) {
+        ("1".to_owned(), self.active_session.clone())
+    }
+}
+
+/// Stands in for a logind session of `class`.
+struct FakeSession {
+    class: String,
+}
+
+#[zbus::interface(name = "org.freedesktop.login1.Session")]
+impl FakeSession {
+    #[zbus(property)]
+    fn class(&self) -> String {
+        self.class.clone()
+    }
+}
+
+/// Has the stand-in logind on `logind` show a session of `class` in front on `seat0`, such as
+/// `greeter` for the login screen.
+async fn show_session_in_front(logind: &zbus::Connection, class: &str) -> anyhow::Result<()> {
+    let session_path = "/org/freedesktop/login1/session/_31";
+    logind
+        .object_server()
+        .at(
+            session_path,
+            FakeSession {
+                class: class.to_owned(),
+            },
+        )
+        .await?;
+    logind
+        .object_server()
+        .at(
+            "/org/freedesktop/login1/seat/seat0",
+            FakeSeat {
+                active_session: zbus::zvariant::OwnedObjectPath::try_from(session_path)?,
+            },
+        )
+        .await?;
+    Ok(())
+}
+
 async fn serve_session_manager(
     address: &str,
 ) -> anyhow::Result<(
@@ -192,7 +243,8 @@ async fn has_owner(bus: &zbus::Connection, name: &str) -> anyhow::Result<bool> {
 async fn on_gnome_the_hold_is_a_session_inhibitor_of_suspend_alone_that_goes_with_the_hold()
 -> anyhow::Result<()> {
     let (_system_daemon, system) = start_bus()?;
-    let (_logind, mut logind_calls) = serve_logind(&system).await?;
+    let (logind, mut logind_calls) = serve_logind(&system).await?;
+    show_session_in_front(&logind, "user").await?;
     let (_session_daemon, session) = start_bus()?;
     let (_session_manager, mut received) = serve_session_manager(&session).await?;
     let inhibitor = DesktopIdleSuspendInhibitor::at_addresses(system, Some(session.clone()), None);
@@ -402,6 +454,41 @@ async fn without_gnome_the_hold_is_a_logind_sleep_block_until_it_drops() -> anyh
             why: "a terminal on this computer is in use".to_owned(),
             mode: "block".to_owned(),
         }
+    );
+
+    drop(hold);
+    assert!(
+        closes(reader).await?,
+        "logind's inhibitor file stayed open after the hold dropped"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn at_the_login_screen_the_hold_is_a_weak_logind_sleep_block_even_with_gnome_behind_it()
+-> anyhow::Result<()> {
+    let (_system_daemon, system) = start_bus()?;
+    let (logind, mut logind_calls) = serve_logind(&system).await?;
+    show_session_in_front(&logind, "greeter").await?;
+    let (_session_daemon, session) = start_bus()?;
+    let (_session_manager, mut session_calls) = serve_session_manager(&session).await?;
+    let inhibitor = DesktopIdleSuspendInhibitor::at_addresses(system, Some(session), None);
+
+    let hold = inhibitor.inhibit().await?;
+    let (call, reader) = logind_calls.recv().await.context("logind saw no call")?;
+    assert_eq!(
+        call,
+        LogindInhibitCall {
+            what: "sleep".to_owned(),
+            who: "mimux".to_owned(),
+            why: "a terminal on this computer is in use".to_owned(),
+            mode: "block-weak".to_owned(),
+        },
+        "weak, so a suspend GNOME asks for after someone logs in goes ahead"
+    );
+    assert!(
+        session_calls.try_recv().is_err(),
+        "the GNOME session behind the login screen was left alone"
     );
 
     drop(hold);

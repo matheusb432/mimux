@@ -1,6 +1,8 @@
 //! Input typed into a terminal holds GNOME's idle suspend off through its session manager for a
 //! short while after the last input, and the server tells its clients the box stays awake until
-//! GNOME's idle-suspend delay has also passed since the hold ended, which GNOME counts it from.
+//! GNOME's idle-suspend delay has also passed since the hold ended, which GNOME counts it from. At
+//! the login screen the hold is a weak logind sleep block that lasts a few minutes, for a service
+//! that checks about once a minute.
 
 use std::{os::unix::fs::PermissionsExt as _, path::Path, process::Stdio, time::Duration};
 
@@ -112,6 +114,44 @@ async fn terminal_input_holds_gnomes_idle_suspend_off_and_the_server_says_the_bo
         awake_after_release >= Duration::from_millis(IDLE_SUSPEND_SECONDS * 1000 - 500),
         "GNOME counts its delay again from the hold's end, yet the box was said to stay awake only \
          {awake_after_release:?} after it"
+    );
+    drop(terminal);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_input_at_the_login_screen_holds_a_weak_logind_block_and_the_server_says_the_box_stays_awake_minutes_after()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let mut logind = FakeLogind::start(&root.path().join("system-bus")).await;
+    logind.show_login_screen().await;
+    let mut gnome = FakeGnomeSession::start(&root.path().join("session-bus")).await;
+    let server = start_server(root.path(), &logind, &gnome);
+    let channel = support::connect(server.port()).await;
+
+    let mut terminal = connect_named_terminal(server.port(), mimux_server::ECHO_TERM).await;
+    let typed_at = jiff::Timestamp::now();
+    send_terminal_input(&mut terminal, b"x".to_vec()).await;
+    let inhibitor = logind.inhibitor_in_mode("block-weak").await;
+    assert_eq!(
+        (inhibitor.what.as_str(), inhibitor.who.as_str()),
+        ("sleep", "mimux")
+    );
+    assert_eq!(inhibitor.why, "a terminal on this computer is in use");
+    let held = wait_for_sleep_holds(&channel, |holds| {
+        holds.is_some_and(|holds| holds.terminal_in_use_until_unix_millis.is_some())
+    })
+    .await
+    .unwrap();
+    let until =
+        jiff::Timestamp::from_millisecond(held.terminal_in_use_until_unix_millis.unwrap()).unwrap();
+    assert!(
+        until >= typed_at + jiff::SignedDuration::from_mins(2),
+        "a hold the login screen's checks see lasts minutes, yet the box was said to stay awake \
+         only until {until}"
+    );
+    assert!(
+        gnome.asked_for_no_inhibitor(),
+        "the GNOME session behind the login screen was asked to hold its suspend off"
     );
     drop(terminal);
 }

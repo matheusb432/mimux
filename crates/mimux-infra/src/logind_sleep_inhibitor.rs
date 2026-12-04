@@ -1,5 +1,5 @@
-//! Holds sleep off through a logind `sleep` block inhibitor, which logind drops once the file it
-//! hands out closes, so a crashed server holds nothing.
+//! Holds sleep off through a logind `sleep` inhibitor in a block mode, which logind drops once the
+//! file it hands out closes, so a crashed server holds nothing.
 
 use std::time::Duration;
 
@@ -9,6 +9,25 @@ use mimux_models::agents::AgentsWorking;
 use zbus::zvariant::OwnedFd;
 
 pub(crate) const LOGIND_CALL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How a logind `sleep` inhibitor holds sleep off.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LogindBlockMode {
+    /// Refuses every suspend request that respects inhibitors.
+    Block,
+    /// Shows in logind's `BlockWeakInhibited`, for those who read it, and refuses nothing the user
+    /// or a privileged caller asks for.
+    BlockWeak,
+}
+
+impl LogindBlockMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::BlockWeak => "block-weak",
+        }
+    }
+}
 
 /// The bus logind is reached on.
 pub(crate) enum LogindBus {
@@ -57,8 +76,12 @@ impl LogindSleepInhibitor {
         }
     }
 
-    /// Takes a `sleep` block inhibitor that `systemd-inhibit --list` shows with `why`.
-    pub(crate) async fn inhibit_sleep(&self, why: &str) -> anyhow::Result<LogindSleepHold> {
+    /// Takes a `sleep` inhibitor in `mode` that `systemd-inhibit --list` shows with `why`.
+    pub(crate) async fn inhibit_sleep(
+        &self,
+        why: &str,
+        mode: LogindBlockMode,
+    ) -> anyhow::Result<LogindSleepHold> {
         let connection = self.bus.connect().await?;
         let reply = connection
             .call_method(
@@ -66,7 +89,7 @@ impl LogindSleepInhibitor {
                 "/org/freedesktop/login1",
                 Some("org.freedesktop.login1.Manager"),
                 "Inhibit",
-                &("sleep", "mimux", why, "block"),
+                &("sleep", "mimux", why, mode.as_str()),
             )
             .await
             .context("asking logind for a sleep inhibitor")?;
@@ -87,7 +110,7 @@ impl SleepInhibitor for LogindSleepInhibitor {
     type Hold = LogindSleepHold;
 
     async fn inhibit(&self, reason: AgentsWorking) -> Result<Self::Hold, SleepInhibitorError> {
-        self.inhibit_sleep(&reason.to_string())
+        self.inhibit_sleep(&reason.to_string(), LogindBlockMode::Block)
             .await
             .map_err(SleepInhibitorError)
     }

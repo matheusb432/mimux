@@ -13,6 +13,13 @@
 //! the hold, as at a login. hypridle's own inhibitors stop its screen blanking too, so a hypridle
 //! desktop is held through that block, after which hypridle runs its suspend command only once
 //! another of its timeouts passes.
+//!
+//! While the login screen is in front on `seat0`, a service that suspends the machine once the
+//! login screen has sat idle, with no sleep block held, for the desktop's idle-suspend delay,
+//! checks about once a minute and counts from the last check that found a block. A terminal there
+//! holds a `block-weak` logind `sleep` inhibitor for a few of those checks after its last input,
+//! which the service counts and logind does not enforce against GNOME's own suspend after someone
+//! logs in. The delay is read from GNOME's power settings, which that service's delay follows.
 
 use std::{
     path::{Path, PathBuf},
@@ -33,8 +40,9 @@ use zbus::zvariant::OwnedValue;
 
 use crate::{
     logind_power_events::{GnomeIdleAction, SessionBus, gnome_idle_action, read_gsetting},
+    logind_seat::active_session_properties,
     logind_sleep_inhibitor::{
-        LOGIND_CALL_TIMEOUT, LogindBus, LogindSleepHold, LogindSleepInhibitor,
+        LOGIND_CALL_TIMEOUT, LogindBlockMode, LogindBus, LogindSleepHold, LogindSleepInhibitor,
     },
 };
 
@@ -59,9 +67,14 @@ const GNOME_INHIBITOR_CHECK_INTERVAL: Duration = Duration::from_mins(1);
 const PROCESSES_SCANNED_MAX: usize = 65_536;
 /// Bounds the hypridle configuration read.
 const HYPRIDLE_CONFIG_BYTES_MAX: u64 = 1024 * 1024;
+/// What logind classes the login screen's session as.
+const LOGIN_SCREEN_SESSION_CLASS: &str = "greeter";
+/// Spaces the checks of a service that suspends the machine while its login screen sits idle.
+const LOGIN_SCREEN_SUSPEND_CHECK_INTERVAL: Duration = Duration::from_mins(1);
 
-/// Reads and holds off the idle suspend of GNOME, when its power daemon runs on the session bus,
-/// or of hypridle, when it runs, and blocks the machine's sleep while its agents work.
+/// Reads and holds off the idle suspend of the login screen, when it is in front, of GNOME, when
+/// its power daemon runs on the session bus, or of hypridle, when it runs, and blocks the machine's
+/// sleep while its agents work.
 pub struct DesktopIdleSuspendInhibitor {
     session: SessionBus,
     system: LogindBus,
@@ -120,6 +133,9 @@ impl DesktopIdleSuspendInhibitor {
     }
 
     async fn desktop(&self) -> Option<Desktop> {
+        if self.login_screen_in_front().await {
+            return Some(Desktop::LoginScreen);
+        }
         if let Some(session) = self.session.connect(SESSION_CALL_TIMEOUT).await
             && has_owner(&session, GNOME_POWER_NAME).await
         {
@@ -130,6 +146,39 @@ impl DesktopIdleSuspendInhibitor {
             .await
             .unwrap_or(false)
             .then_some(Desktop::Hypridle(config))
+    }
+
+    /// Whether logind's `seat0` shows the login screen, which a desktop session may run behind.
+    async fn login_screen_in_front(&self) -> bool {
+        let Ok(system) = self.system.connect().await else {
+            return false;
+        };
+        let Ok(session) = active_session_properties(&system).await else {
+            return false;
+        };
+        session
+            .get("Class")
+            .and_then(|class| class.downcast_ref::<&str>().ok())
+            == Some(LOGIN_SCREEN_SESSION_CLASS)
+    }
+
+    /// GNOME's idle-suspend delay for the power source the machine runs on, as `gsettings` reads
+    /// it; `None` when GNOME does not idle-suspend it or the settings cannot be read.
+    async fn gnome_idle_suspend_delay(&self) -> Option<IdleSuspendDelay> {
+        let on_battery = self.on_battery().await;
+        let (action_key, timeout_key) = if on_battery {
+            (
+                "sleep-inactive-battery-type",
+                "sleep-inactive-battery-timeout",
+            )
+        } else {
+            ("sleep-inactive-ac-type", "sleep-inactive-ac-timeout")
+        };
+        let (action, timeout) = tokio::join!(read_gsetting(action_key), read_gsetting(timeout_key));
+        match gnome_idle_action(action.as_deref(), timeout.as_deref()) {
+            GnomeIdleAction::SleepsAfter(after) => IdleSuspendDelay::new(after),
+            GnomeIdleAction::StaysAwake | GnomeIdleAction::Unreadable => None,
+        }
     }
 
     /// Whether the machine runs on its battery, as `UPower` says; on its charger when it cannot.
@@ -155,6 +204,7 @@ impl DesktopIdleSuspendInhibitor {
 }
 
 enum Desktop {
+    LoginScreen,
     Gnome,
     Hypridle(PathBuf),
 }
@@ -242,26 +292,16 @@ impl IdleSuspendInhibitor for DesktopIdleSuspendInhibitor {
 
     async fn idle_suspend(&self) -> Option<IdleSuspend> {
         match self.desktop().await? {
-            Desktop::Gnome => {
-                let on_battery = self.on_battery().await;
-                let (action_key, timeout_key) = if on_battery {
-                    (
-                        "sleep-inactive-battery-type",
-                        "sleep-inactive-battery-timeout",
-                    )
-                } else {
-                    ("sleep-inactive-ac-type", "sleep-inactive-ac-timeout")
-                };
-                let (action, timeout) =
-                    tokio::join!(read_gsetting(action_key), read_gsetting(timeout_key));
-                match gnome_idle_action(action.as_deref(), timeout.as_deref()) {
-                    GnomeIdleAction::SleepsAfter(after) => Some(IdleSuspend {
-                        delay: IdleSuspendDelay::new(after)?,
-                        count_start: IdleSuspendCountStart::LocalInputOrHoldEnd,
-                    }),
-                    GnomeIdleAction::StaysAwake | GnomeIdleAction::Unreadable => None,
-                }
-            }
+            Desktop::LoginScreen => Some(IdleSuspend {
+                delay: self.gnome_idle_suspend_delay().await?,
+                count_start: IdleSuspendCountStart::HoldSeenOrLocalInput {
+                    check_interval: LOGIN_SCREEN_SUSPEND_CHECK_INTERVAL,
+                },
+            }),
+            Desktop::Gnome => Some(IdleSuspend {
+                delay: self.gnome_idle_suspend_delay().await?,
+                count_start: IdleSuspendCountStart::LocalInputOrHoldEnd,
+            }),
             Desktop::Hypridle(config) => Some(IdleSuspend {
                 delay: hypridle_suspend_delay(&read_bounded(&config).await?)?,
                 count_start: IdleSuspendCountStart::LocalInput,
@@ -269,8 +309,12 @@ impl IdleSuspendInhibitor for DesktopIdleSuspendInhibitor {
         }
     }
 
+    /// At the login screen the hold is a logind `block-weak` inhibitor; elsewhere it is GNOME's
+    /// session inhibitor when its session manager runs, and a logind block otherwise.
     async fn inhibit(&self) -> Result<DesktopIdleSuspendHold, SleepInhibitorError> {
-        if let Some(inhibitor) = GnomeSuspendInhibitor::take(&self.session, INHIBITOR_WHY)
+        let mode = if self.login_screen_in_front().await {
+            LogindBlockMode::BlockWeak
+        } else if let Some(inhibitor) = GnomeSuspendInhibitor::take(&self.session, INHIBITOR_WHY)
             .await
             .map_err(SleepInhibitorError)?
         {
@@ -279,10 +323,12 @@ impl IdleSuspendInhibitor for DesktopIdleSuspendInhibitor {
                     _inhibitor: inhibitor,
                 },
             });
-        }
+        } else {
+            LogindBlockMode::Block
+        };
         let hold = self
             .logind
-            .inhibit_sleep(INHIBITOR_WHY)
+            .inhibit_sleep(INHIBITOR_WHY, mode)
             .await
             .map_err(SleepInhibitorError)?;
         Ok(DesktopIdleSuspendHold {
