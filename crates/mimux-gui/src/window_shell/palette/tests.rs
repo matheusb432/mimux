@@ -9,7 +9,10 @@ use mimux_models::{
 };
 
 use super::*;
-use crate::test_fixtures::{host, local, project_id, remote, session_name};
+use crate::{
+    test_fixtures::{host, local, project_id, remote, session_name},
+    window_shell::host_wake::HostWakeOffer,
+};
 
 mod commands;
 mod hosts;
@@ -30,6 +33,7 @@ struct Fixture {
     settings: SettingsOffer,
     appearance: AppearanceOffer,
     upload: UploadOffer,
+    host_wake_offers: Vec<(RemoteHost, HostWakeOffer)>,
 }
 
 fn profile(id: i64, name: &str, projects: &[&str]) -> Profile {
@@ -109,6 +113,7 @@ impl Fixture {
             settings: SettingsOffer::Closed,
             appearance: AppearanceOffer::Closed,
             upload: UploadOffer::Unavailable,
+            host_wake_offers: Vec::new(),
         }
     }
 
@@ -133,7 +138,7 @@ impl Fixture {
             settings: self.settings,
             appearance: self.appearance,
             upload: self.upload.clone(),
-            host_wake_offers: Vec::new(),
+            host_wake_offers: self.host_wake_offers.clone(),
         }
     }
 

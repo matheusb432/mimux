@@ -17,7 +17,10 @@ use super::{
     PaletteSection, RowAction, RowIcon, RowKey, SessionsScope, SettingsOffer, TabContext,
     UploadOffer,
 };
-use crate::window_shell::tabs::{SETTINGS_SUMMARY, SETTINGS_TITLE};
+use crate::window_shell::{
+    host_wake::HostWakeOffer,
+    tabs::{SETTINGS_SUMMARY, SETTINGS_TITLE},
+};
 
 /// The Appearance row's title, which a search for appearance finds.
 const APPEARANCE_TITLE: &str = "Appearance";
@@ -238,6 +241,8 @@ struct SessionState<'a> {
     in_profile: bool,
     /// The latest listing of the row's host failed, with its reason.
     offline: Option<&'a str>,
+    /// What the window offers for waking the row's host while it is offline.
+    wake: Option<&'a HostWakeOffer>,
     /// Enter starts the session: it is not running on a host that answers.
     starts: bool,
 }
@@ -252,10 +257,21 @@ fn session_row(
     let offline = session
         .host()
         .and_then(|host| offline_reason(catalog, host));
+    let wake = session
+        .host()
+        .filter(|_| offline.is_some())
+        .and_then(|host| {
+            context
+                .host_wake_offers
+                .iter()
+                .find(|(offered, _)| offered == host)
+        })
+        .map(|(_, offer)| offer);
     let state = SessionState {
         tab: context.tabs.iter().find(|tab| tab.session == session),
         in_profile: entry.in_profile || !context.profile_bound,
         offline,
+        wake,
         starts: !entry.live && offline.is_none(),
     };
     let starts_new = state.tab.is_none() && (entry.host_offer || state.starts);
@@ -327,6 +343,9 @@ fn verb(entry: &TerminalCatalogSession, state: &SessionState<'_>) -> String {
     if !state.in_profile {
         return "Add & open".to_owned();
     }
+    if let Some((verb, _)) = wake_row_action(entry, state) {
+        return verb;
+    }
     if entry.host_offer && state.offline.is_some() {
         return "Offline".to_owned();
     }
@@ -349,6 +368,9 @@ fn action(entry: &TerminalCatalogSession, state: &SessionState<'_>) -> RowAction
     if !state.in_profile {
         return RowAction::OpenAvailable(session);
     }
+    if let Some((_, action)) = wake_row_action(entry, state) {
+        return action;
+    }
     if let (true, Some(reason), Some(host)) =
         (entry.host_offer, state.offline, entry.session.host())
     {
@@ -361,6 +383,25 @@ fn action(entry: &TerminalCatalogSession, state: &SessionState<'_>) -> RowAction
         Some(tab) if !tab.stopped && !state.starts => RowAction::SwitchTab(tab.id),
         _ => RowAction::Open(session),
     }
+}
+
+/// What Enter does on a row that offers a new session on an offline host, which otherwise says
+/// Offline, while the window offers to wake the host, and the row's verb for it: Wake, or saying
+/// the wake runs.
+fn wake_row_action(
+    entry: &TerminalCatalogSession,
+    state: &SessionState<'_>,
+) -> Option<(String, RowAction)> {
+    let host = entry
+        .session
+        .host()
+        .filter(|_| entry.host_offer && state.offline.is_some())?;
+    let verb = match state.wake? {
+        HostWakeOffer::Wake { .. } => format!("Wake {host}"),
+        HostWakeOffer::Waking(_) => "Waking…".to_owned(),
+        HostWakeOffer::Refused(_) => return None,
+    };
+    Some((verb, RowAction::WakeHost(host.clone())))
 }
 
 fn offline_reason<'a>(catalog: &'a TerminalCatalog, host: &RemoteHost) -> Option<&'a str> {

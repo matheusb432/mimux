@@ -328,7 +328,10 @@ impl Palette {
                 hint("Esc", "back"),
             ],
             Page::Hosts => vec![
-                hint("Enter", "retry"),
+                hint(
+                    "Enter",
+                    &selected.map_or_else(|| "retry".to_owned(), |row| row.verb.to_lowercase()),
+                ),
                 hint("→", "diagnostics"),
                 hint("Tab", "sessions"),
                 hint("Esc", "back"),

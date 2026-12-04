@@ -93,6 +93,77 @@ fn offline_sessions_stay_in_open_tabs_and_out_of_generic_results() {
 }
 
 #[test]
+fn offline_offer_rows_on_a_host_this_computer_can_wake_offer_wake() {
+    let mut fixture = Fixture::new();
+    let mut running = fixture.catalog.sessions[0].clone();
+    running.session = remote("rig", "alpha");
+    running.live = true;
+    let mut offer = fixture.catalog.sessions[0].clone();
+    offer.session = remote("rig", "alpha-1");
+    offer.live = false;
+    offer.host_offer = true;
+    fixture.catalog.sessions.extend([running, offer]);
+    fixture.search("rig");
+    assert_eq!(
+        fixture.rows(),
+        [
+            "Sessions: alpha (rig, offline) -> Attach",
+            "Start new: New alpha-1 (rig, offline) -> Offline",
+            "Hosts: rig -> Retry",
+        ]
+    );
+
+    fixture.host_wake_offers = vec![(host("rig"), HostWakeOffer::Wake { last: None })];
+    assert_eq!(
+        fixture.rows(),
+        [
+            "Sessions: alpha (rig, offline) -> Attach",
+            "Start new: New alpha-1 (rig, offline) -> Wake rig",
+            "Hosts: rig -> Wake",
+        ],
+        "a session the host last ran still opens its tab, whose card offers Wake"
+    );
+    fixture.select("New alpha-1");
+    assert_eq!(
+        fixture.command(PaletteCommand::Activate),
+        Some(PaletteEffect::WakeHost(host("rig")))
+    );
+
+    fixture.host_wake_offers = vec![(
+        host("rig"),
+        HostWakeOffer::Waking("Waking rig… usually about 30 s".to_owned()),
+    )];
+    assert_eq!(
+        fixture.rows()[1],
+        "Start new: New alpha-1 (rig, offline) -> Waking…"
+    );
+
+    fixture.host_wake_offers = vec![(
+        host("rig"),
+        HostWakeOffer::Refused(
+            "This computer isn't on rig's home network, so it can't wake it.".to_owned(),
+        ),
+    )];
+    assert_eq!(
+        fixture.rows()[1],
+        "Start new: New alpha-1 (rig, offline) -> Offline",
+        "a host this computer cannot wake keeps its rows"
+    );
+}
+
+#[test]
+fn the_hosts_pages_enter_hint_says_what_the_selected_host_row_does() {
+    let mut fixture = Fixture::new();
+    fixture.host_wake_offers = vec![(host("rig"), HostWakeOffer::Wake { last: None })];
+    fixture.open(PalettePage::Hosts, SessionsScope::Every);
+    let enter = |fixture: &Fixture| fixture.view().footer[0].label.clone();
+    fixture.select("rig");
+    assert_eq!(enter(&fixture), "wake");
+    fixture.select("notebook");
+    assert_eq!(enter(&fixture), "retry");
+}
+
+#[test]
 fn host_diagnostics_separate_agent_watch_failures_from_session_availability() {
     let mut fixture = Fixture::new();
     fixture
