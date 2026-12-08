@@ -256,7 +256,7 @@ fn worktree_lines(linked: &LinkedWorktrees) -> Vec<WorktreeLine> {
                 BaseDivergence::Counted(counts) => {
                     Some((counts.ahead.into_inner(), counts.behind.into_inner()))
                 }
-                // Only the primary checkout, which has no line here, lacks a base.
+                // Nothing to count against shows no counts, as an even count does.
                 BaseDivergence::NoBase => Some((0, 0)),
                 BaseDivergence::Unavailable => None,
             },

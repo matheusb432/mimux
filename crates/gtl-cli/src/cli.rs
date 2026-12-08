@@ -652,7 +652,8 @@ pub struct StatusArgs {
     pub recursive: bool,
     /// Show every worktree of this repository with two counts: commits ahead of and behind the
     /// base, which is the branch checked out in the primary checkout (the primary checkout itself
-    /// is compared with the project's comparison branch), and commits ahead of and behind its
+    /// is compared with the project's comparison branch when it has a local branch of that
+    /// name), and commits ahead of and behind its
     /// upstream as last fetched, or, without one, commits on no remote. The primary checkout
     /// comes first, then worktrees with unpushed commits, then the rest, alphabetically.
     #[arg(short = 'w', long, conflicts_with = "recursive")]

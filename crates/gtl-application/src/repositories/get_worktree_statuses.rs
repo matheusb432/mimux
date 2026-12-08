@@ -8,8 +8,8 @@ use gtl_models::{
     repository::{
         status::StatusChanges,
         worktree_status::{
-            BaseDivergence, UpstreamBranch, UpstreamDivergence, WorktreeBase, WorktreeStatus,
-            WorktreeStatuses,
+            BaseDivergence, PrimaryComparison, UpstreamBranch, UpstreamDivergence, WorktreeBase,
+            WorktreeStatus, WorktreeStatuses,
         },
     },
 };
@@ -57,7 +57,7 @@ pub fn execute(
 
 pub struct PreparedWorktreeStatuses {
     pub base: WorktreeBase,
-    pub primary_comparison: Option<BranchName>,
+    pub primary_comparison: PrimaryComparison,
     pub worktrees: Vec<PreparedWorktree>,
 }
 
@@ -73,7 +73,8 @@ impl PreparedWorktreeStatuses {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedWorktree {
     pub worktree: GitWorktree,
-    /// Absent for the primary checkout of a repository without a registered project.
+    /// Absent when the worktree has nothing to count against, as
+    /// [`BaseDivergence::NoBase`] describes.
     pub base_tip: Option<CommitId>,
     pub upstream: PreparedUpstream,
 }
@@ -164,9 +165,11 @@ pub fn prepare(
         .into_iter()
         .map(|worktree| PreparedWorktree {
             base_tip: if worktree.is_primary {
-                primary_comparison.as_ref().map(|(_, tip)| tip.clone())
+                primary_comparison
+                    .as_ref()
+                    .and_then(|comparison| comparison.tip.clone())
             } else {
-                Some(base_tip.clone())
+                base_tip.clone()
             },
             upstream: prepared_upstream(&upstreams, worktree.head.as_ref()),
             worktree,
@@ -174,13 +177,34 @@ pub fn prepare(
         .collect();
     Ok(PreparedWorktreeStatuses {
         base,
-        primary_comparison: primary_comparison.map(|(branch, _)| branch),
+        primary_comparison: primary_comparison.map_or(
+            PrimaryComparison::Unregistered,
+            ComparisonTip::into_primary_comparison,
+        ),
         worktrees,
     })
 }
 
+/// The comparison branch, with its tip when the repository has a local branch of that name.
+#[derive(Clone)]
+struct ComparisonTip {
+    branch: BranchName,
+    tip: Option<CommitId>,
+}
+
+impl ComparisonTip {
+    fn into_primary_comparison(self) -> PrimaryComparison {
+        match self.tip {
+            Some(_) => PrimaryComparison::Branch(self.branch),
+            None => PrimaryComparison::Missing(self.branch),
+        }
+    }
+}
+
 /// The primary checkout's branch, or its commit when detached.
-fn primary_base(primary: &GitWorktree) -> Result<(WorktreeBase, CommitId), ComparisonError> {
+fn primary_base(
+    primary: &GitWorktree,
+) -> Result<(WorktreeBase, Option<CommitId>), ComparisonError> {
     let commit = primary
         .commit
         .clone()
@@ -197,38 +221,42 @@ fn primary_base(primary: &GitWorktree) -> Result<(WorktreeBase, CommitId), Compa
             commit: commit.clone(),
         },
     };
-    Ok((base, commit))
+    Ok((base, Some(commit)))
 }
 
 /// The comparison branch, for a repository with no primary checkout.
 fn comparison_base(
     root: &RepositoryRoot,
     setting: &ConfiguredComparison,
-    primary_comparison: Option<&(BranchName, CommitId)>,
+    primary_comparison: Option<&ComparisonTip>,
     git: &impl GitClient,
-) -> Result<(WorktreeBase, CommitId), ComparisonError> {
-    let (branch, tip) = match primary_comparison {
+) -> anyhow::Result<(WorktreeBase, Option<CommitId>)> {
+    let ComparisonTip { branch, tip } = match primary_comparison {
         Some(comparison) => comparison.clone(),
         None => comparison_tip(root, setting, git)?,
     };
-    Ok((WorktreeBase::Comparison { branch }, tip))
+    let base = match tip {
+        Some(_) => WorktreeBase::Comparison { branch },
+        None => WorktreeBase::MissingComparison { branch },
+    };
+    Ok((base, tip))
 }
 
 fn comparison_tip(
     root: &RepositoryRoot,
     setting: &ConfiguredComparison,
     git: &impl GitClient,
-) -> Result<(BranchName, CommitId), ComparisonError> {
+) -> anyhow::Result<ComparisonTip> {
     let revision = setting.branch.revision();
-    if !git.revision_exists(root, &revision)? {
-        return Err(ComparisonError::MissingBranch {
-            path: root.clone(),
-            branch: setting.branch.clone(),
-            project: setting.project.clone(),
-        });
-    }
-    let branch = BranchName::try_new(setting.branch.to_string()).map_err(anyhow::Error::from)?;
-    Ok((branch, git.resolve_commit_id(root, &revision)?))
+    let tip = if git.revision_exists(root, &revision)? {
+        Some(git.resolve_commit_id(root, &revision)?)
+    } else {
+        None
+    };
+    Ok(ComparisonTip {
+        branch: setting.branch.branch_name(),
+        tip,
+    })
 }
 
 fn prepared_upstream(upstreams: &GitBranchUpstreams, head: Option<&GitHead>) -> PreparedUpstream {
@@ -340,7 +368,7 @@ mod tests {
             base: WorktreeBase::Comparison {
                 branch: branch_name("main"),
             },
-            primary_comparison: None,
+            primary_comparison: PrimaryComparison::Unregistered,
             worktrees: Vec::new(),
         };
         assert_eq!(prepared.finish(vec![status]).worktrees().len(), 1);

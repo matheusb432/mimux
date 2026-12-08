@@ -6,7 +6,8 @@ use gtl_models::{
     repository::{
         status::StatusChanges,
         worktree_status::{
-            BaseDivergence, UpstreamDivergence, WorktreeBase, WorktreeStatus, WorktreeStatuses,
+            BaseDivergence, PrimaryComparison, UpstreamDivergence, WorktreeBase, WorktreeStatus,
+            WorktreeStatuses,
         },
     },
 };
@@ -100,10 +101,13 @@ fn format_table(statuses: &WorktreeStatuses, palette: Option<&StatusColorPalette
 fn header(statuses: &WorktreeStatuses) -> String {
     let compared = |primary: &RepositoryRoot| {
         let primary = primary.project_name();
-        statuses.primary_comparison().map_or_else(
-            || format!("{primary} has no comparison branch"),
-            |comparison| format!("{primary} is compared with {comparison}"),
-        )
+        match statuses.primary_comparison() {
+            PrimaryComparison::Unregistered => format!("{primary} has no comparison branch"),
+            PrimaryComparison::Branch(branch) => format!("{primary} is compared with {branch}"),
+            PrimaryComparison::Missing(branch) => {
+                format!("{primary}'s comparison branch {branch} is missing")
+            }
+        }
     };
     match statuses.base() {
         WorktreeBase::Branch { primary, branch } => format!(
@@ -120,6 +124,9 @@ fn header(statuses: &WorktreeStatuses) -> String {
             )
         }
         WorktreeBase::Comparison { branch } => format!("Base: {branch} (no primary checkout)"),
+        WorktreeBase::MissingComparison { branch } => {
+            format!("Base: none, comparison branch {branch} is missing (no primary checkout)")
+        }
     }
 }
 
@@ -288,11 +295,11 @@ mod tests {
         }
     }
 
-    fn statuses(base: WorktreeBase, comparison: Option<&str>) -> WorktreeStatuses {
+    fn statuses(base: WorktreeBase, comparison: PrimaryComparison) -> WorktreeStatuses {
         let dirty = StatusChanges::from_counts(PathCount::new(1), PathCount::new(2));
         WorktreeStatuses::new(
             base,
-            comparison.map(|branch| BranchName::try_new(branch).unwrap()),
+            comparison,
             vec![
                 status(
                     "stacked",
@@ -348,7 +355,13 @@ mod tests {
             branch: BranchName::try_new("feat/base").unwrap(),
         };
         assert_eq!(
-            format_table(&statuses(base, Some("main")), None),
+            format_table(
+                &statuses(
+                    base,
+                    PrimaryComparison::Branch(BranchName::try_new("main").unwrap())
+                ),
+                None
+            ),
             [
                 "Base: feat/base, checked out in acme; acme is compared with main",
                 "Base           Upstream                   Worktree  Branch",
@@ -364,6 +377,17 @@ mod tests {
 
     #[test]
     fn header_names_a_detached_primary_and_a_missing_primary_or_comparison() {
+        let primary = || WorktreeBase::Branch {
+            primary: root("acme"),
+            branch: BranchName::try_new("feat/base").unwrap(),
+        };
+        assert_eq!(
+            header(&statuses(
+                primary(),
+                PrimaryComparison::Missing(BranchName::main())
+            )),
+            "Base: feat/base, checked out in acme; acme's comparison branch main is missing"
+        );
         let detached = WorktreeBase::Detached {
             primary: root("acme"),
             commit: gtl_models::diffs::CommitId::try_new(
@@ -372,15 +396,25 @@ mod tests {
             .unwrap(),
         };
         assert_eq!(
-            header(&statuses(detached, None)),
+            header(&statuses(detached, PrimaryComparison::Unregistered)),
             "Base: acme's detached HEAD at bf38816; acme has no comparison branch"
         );
         let bare = WorktreeBase::Comparison {
             branch: BranchName::main(),
         };
         assert_eq!(
-            header(&statuses(bare, None)),
+            header(&statuses(bare, PrimaryComparison::Unregistered)),
             "Base: main (no primary checkout)"
+        );
+        let bare_without_comparison = WorktreeBase::MissingComparison {
+            branch: BranchName::main(),
+        };
+        assert_eq!(
+            header(&statuses(
+                bare_without_comparison,
+                PrimaryComparison::Unregistered
+            )),
+            "Base: none, comparison branch main is missing (no primary checkout)"
         );
     }
 

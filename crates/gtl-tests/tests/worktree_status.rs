@@ -165,6 +165,7 @@ fn worktree_status_compares_with_the_primary_branch_and_upstreams() -> Result<()
     assert_same_report_from_any_worktree(&fixture, &initial)?;
     assert_upstreams(&fixture, &initial)?;
     assert_project_comparison(&fixture)?;
+    assert_bare_repository_without_comparison_branch(&fixture)?;
     assert_invalid_requests(&fixture)?;
     assert_warmed_status_mutations(&fixture)?;
     Ok(())
@@ -180,7 +181,10 @@ fn assert_base_and_order(fixture: &Fixture) -> Result<Value> {
     let report = status(&fixture.repository, &["s", "-w", "--json"])?;
     assert_eq!(report["Base"]["Kind"], "PrimaryBranch");
     assert_eq!(report["Base"]["Branch"], "trunk");
-    assert!(report["PrimaryComparison"].is_null());
+    assert_eq!(
+        report["PrimaryComparison"],
+        serde_json::json!({"State": "Unregistered"})
+    );
     assert_eq!(
         names(&report)?,
         [
@@ -363,14 +367,26 @@ fn set_comparison(path: &Path, previous: &str, branch: &str) -> Result<()> {
 
 fn assert_project_comparison(fixture: &Fixture) -> Result<()> {
     common::register_project("WT", "worktrees", &fixture.repository)?;
-    command(&fixture.path("alpha"), &["s", "-w"])
+    let missing = status(&fixture.path("alpha"), &["s", "-w", "--json"])?;
+    assert_eq!(
+        missing["PrimaryComparison"],
+        serde_json::json!({"State": "Missing", "Branch": "main"})
+    );
+    assert_eq!(row(&missing, "repo")?["Base"]["State"], "NoBase");
+    assert_eq!(base(&missing, "alpha")?, (1.into(), 1.into()));
+    command(&fixture.path("alpha"), &["s", "-w", "--color", "never"])
         .assert()
-        .code(3)
-        .stdout("")
-        .stderr(contains("main"));
+        .success()
+        .stderr("")
+        .stdout(contains(
+            "Base: trunk, checked out in repo; repo's comparison branch main is missing\n",
+        ));
     set_comparison(&fixture.repository, "main", "trunk")?;
     let primary = status(&fixture.repository, &["s", "-w", "--json"])?;
-    assert_eq!(primary["PrimaryComparison"], "trunk");
+    assert_eq!(
+        primary["PrimaryComparison"],
+        serde_json::json!({"State": "Branch", "Branch": "trunk"})
+    );
     assert_eq!(base(&primary, "repo")?, (0.into(), 0.into()));
     assert_eq!(
         status(&fixture.path("alpha"), &["s", "-w", "--json"])?,
@@ -382,6 +398,57 @@ fn assert_project_comparison(fixture: &Fixture) -> Result<()> {
         status(&fixture.path("alpha"), &["s", "-w", "--json"])?,
         primary
     );
+    Ok(())
+}
+
+fn assert_bare_repository_without_comparison_branch(fixture: &Fixture) -> Result<()> {
+    let bare = fixture.path("bare.git");
+    let linked = fixture.path("bare-linked");
+    git(
+        fixture.directory.path(),
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "--template=",
+            &bare.to_string_lossy(),
+        ],
+    )?;
+    git(
+        &bare,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--orphan",
+            "-b",
+            "trunk",
+            &linked.to_string_lossy(),
+        ],
+    )?;
+    git(
+        &linked,
+        &[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=example@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    )?;
+    let report = status(&linked, &["s", "-w", "--json"])?;
+    assert_eq!(
+        report["Base"],
+        serde_json::json!({"Kind": "MissingComparison", "Branch": "main"})
+    );
+    assert_eq!(names(&report)?, ["bare-linked"]);
+    assert_eq!(row(&report, "bare-linked")?["Base"]["State"], "NoBase");
     Ok(())
 }
 
@@ -468,7 +535,10 @@ fn assert_warmed_status_mutations(fixture: &Fixture) -> Result<()> {
 
     set_comparison(&fixture.repository, "trunk", "cache-check")?;
     let configured = status(&fixture.repository, arguments)?;
-    assert_eq!(configured["PrimaryComparison"], "cache-check");
+    assert_eq!(
+        configured["PrimaryComparison"],
+        serde_json::json!({"State": "Branch", "Branch": "cache-check"})
+    );
     assert_eq!(base(&configured, "repo")?, (1.into(), 1.into()));
     assert_eq!(base(&configured, "cache-check")?, (1.into(), 1.into()));
     set_comparison(&fixture.repository, "cache-check", "trunk")?;

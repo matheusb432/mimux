@@ -25,6 +25,9 @@ pub enum WorktreeBase {
     },
     /// The comparison branch, when no primary checkout holds a commit, as in a bare repository.
     Comparison { branch: BranchName },
+    /// Nothing, when no primary checkout holds a commit and the repository has no local branch
+    /// named after the comparison branch.
+    MissingComparison { branch: BranchName },
 }
 
 impl WorktreeBase {
@@ -32,7 +35,7 @@ impl WorktreeBase {
     pub const fn primary(&self) -> Option<&RepositoryRoot> {
         match self {
             Self::Branch { primary, .. } | Self::Detached { primary, .. } => Some(primary),
-            Self::Comparison { .. } => None,
+            Self::Comparison { .. } | Self::MissingComparison { .. } => None,
         }
     }
 
@@ -40,7 +43,9 @@ impl WorktreeBase {
     #[must_use]
     pub fn label(&self) -> String {
         match self {
-            Self::Branch { branch, .. } | Self::Comparison { branch } => branch.to_string(),
+            Self::Branch { branch, .. }
+            | Self::Comparison { branch }
+            | Self::MissingComparison { branch } => branch.to_string(),
             Self::Detached { .. } => GitHead::Detached.to_string(),
         }
     }
@@ -67,6 +72,10 @@ impl Serialize for WorktreeBase {
                 state.serialize_entry("Kind", "Comparison")?;
                 state.serialize_entry("Branch", branch)?;
             }
+            Self::MissingComparison { branch } => {
+                state.serialize_entry("Kind", "MissingComparison")?;
+                state.serialize_entry("Branch", branch)?;
+            }
         }
         state.end()
     }
@@ -77,7 +86,9 @@ impl Serialize for WorktreeBase {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BaseDivergence {
     Counted(AheadBehind),
-    /// The primary checkout of a repository without a registered project has no base.
+    /// Nothing to count against: the primary checkout of a repository without a registered
+    /// project or without a local branch named after its comparison branch, and every worktree
+    /// whose base is [`WorktreeBase::MissingComparison`].
     NoBase,
     Unavailable,
 }
@@ -96,6 +107,38 @@ impl Serialize for BaseDivergence {
             }
             Self::NoBase => state.serialize_entry("State", "NoBase")?,
             Self::Unavailable => state.serialize_entry("State", "Unavailable")?,
+        }
+        state.end()
+    }
+}
+
+/// What the primary checkout is compared with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrimaryComparison {
+    /// No registered project owns the repository, so it has no comparison branch.
+    Unregistered,
+    /// The project's comparison branch.
+    Branch(BranchName),
+    /// The project's comparison branch, which the repository has no local branch for.
+    Missing(BranchName),
+}
+
+impl Serialize for PrimaryComparison {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let mut state = serializer.serialize_map(None)?;
+        match self {
+            Self::Unregistered => state.serialize_entry("State", "Unregistered")?,
+            Self::Branch(branch) => {
+                state.serialize_entry("State", "Branch")?;
+                state.serialize_entry("Branch", branch)?;
+            }
+            Self::Missing(branch) => {
+                state.serialize_entry("State", "Missing")?;
+                state.serialize_entry("Branch", branch)?;
+            }
         }
         state.end()
     }
@@ -236,8 +279,7 @@ impl Serialize for WorktreeStatus {
 #[serde(rename_all = "PascalCase")]
 pub struct WorktreeStatuses {
     base: WorktreeBase,
-    /// What the primary checkout is compared with; absent without a registered project.
-    primary_comparison: Option<BranchName>,
+    primary_comparison: PrimaryComparison,
     worktrees: Vec<WorktreeStatus>,
 }
 
@@ -245,7 +287,7 @@ impl WorktreeStatuses {
     #[must_use]
     pub fn new(
         base: WorktreeBase,
-        primary_comparison: Option<BranchName>,
+        primary_comparison: PrimaryComparison,
         mut worktrees: Vec<WorktreeStatus>,
     ) -> Self {
         let primary = base.primary().cloned();
@@ -275,8 +317,8 @@ impl WorktreeStatuses {
     }
 
     #[must_use]
-    pub const fn primary_comparison(&self) -> Option<&BranchName> {
-        self.primary_comparison.as_ref()
+    pub const fn primary_comparison(&self) -> &PrimaryComparison {
+        &self.primary_comparison
     }
 
     #[must_use]
@@ -330,7 +372,7 @@ mod tests {
         };
         let statuses = WorktreeStatuses::new(
             base,
-            None,
+            PrimaryComparison::Unregistered,
             vec![
                 status(
                     "bravo",

@@ -3,8 +3,8 @@ use gtl_models::{
     git::{AheadBehind, BranchName, CommitCount, GitHead, GitRefName, RemoteName},
     paths::RepositoryRoot,
     repository::worktree_status::{
-        BaseDivergence, UpstreamBranch, UpstreamDivergence, WorktreeBase, WorktreeStatus,
-        WorktreeStatuses,
+        BaseDivergence, PrimaryComparison, UpstreamBranch, UpstreamDivergence, WorktreeBase,
+        WorktreeStatus, WorktreeStatuses,
     },
 };
 
@@ -19,20 +19,51 @@ pub struct WorktreeStatusCodecError;
 pub fn encode_statuses(statuses: &WorktreeStatuses) -> v1::GetWorktreeStatusesResponse {
     v1::GetWorktreeStatusesResponse {
         base: Some(encode_base(statuses.base())),
-        primary_comparison: statuses.primary_comparison().map(ToString::to_string),
+        primary_comparison: encode_primary_comparison(statuses.primary_comparison()),
         worktrees: statuses.worktrees().iter().map(encode_status).collect(),
     }
+}
+
+fn encode_primary_comparison(
+    comparison: &PrimaryComparison,
+) -> Option<v1::get_worktree_statuses_response::PrimaryComparison> {
+    use v1::get_worktree_statuses_response;
+    match comparison {
+        PrimaryComparison::Unregistered => None,
+        PrimaryComparison::Branch(branch) => Some(
+            get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonBranch(
+                branch.to_string(),
+            ),
+        ),
+        PrimaryComparison::Missing(branch) => Some(
+            get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonMissing(
+                branch.to_string(),
+            ),
+        ),
+    }
+}
+
+fn decode_primary_comparison(
+    comparison: Option<v1::get_worktree_statuses_response::PrimaryComparison>,
+) -> Result<PrimaryComparison, WorktreeStatusCodecError> {
+    use v1::get_worktree_statuses_response;
+    let branch = |name: String| BranchName::try_new(name).map_err(|_| WorktreeStatusCodecError);
+    Ok(match comparison {
+        None => PrimaryComparison::Unregistered,
+        Some(get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonBranch(name)) => {
+            PrimaryComparison::Branch(branch(name)?)
+        }
+        Some(get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonMissing(name)) => {
+            PrimaryComparison::Missing(branch(name)?)
+        }
+    })
 }
 
 pub fn decode_statuses(
     response: v1::GetWorktreeStatusesResponse,
 ) -> Result<WorktreeStatuses, WorktreeStatusCodecError> {
     let base = decode_base(response.base.ok_or(WorktreeStatusCodecError)?)?;
-    let primary_comparison = response
-        .primary_comparison
-        .map(BranchName::try_new)
-        .transpose()
-        .map_err(|_| WorktreeStatusCodecError)?;
+    let primary_comparison = decode_primary_comparison(response.primary_comparison)?;
     let worktrees = response
         .worktrees
         .into_iter()
@@ -59,6 +90,9 @@ pub fn encode_base(base: &WorktreeBase) -> v1::WorktreeBase {
                 })
             }
             WorktreeBase::Comparison { branch } => Base::Comparison(branch.to_string()),
+            WorktreeBase::MissingComparison { branch } => {
+                Base::MissingComparison(branch.to_string())
+            }
         }),
     }
 }
@@ -78,6 +112,9 @@ pub fn decode_base(base: v1::WorktreeBase) -> Result<WorktreeBase, WorktreeStatu
             commit: CommitId::try_new(base.commit).map_err(|_| WorktreeStatusCodecError)?,
         },
         Base::Comparison(name) => WorktreeBase::Comparison {
+            branch: branch(name)?,
+        },
+        Base::MissingComparison(name) => WorktreeBase::MissingComparison {
             branch: branch(name)?,
         },
     })
@@ -218,6 +255,7 @@ fn decode_upstream(
 #[cfg(test)]
 mod tests {
     use gtl_models::repository::status::StatusChanges;
+    use v1::get_worktree_statuses_response;
 
     use super::*;
 
@@ -256,7 +294,11 @@ mod tests {
                     },
                 )),
             }),
-            primary_comparison: Some("trunk".into()),
+            primary_comparison: Some(
+                get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonBranch(
+                    "trunk".into(),
+                ),
+            ),
             worktrees: vec![
                 status(
                     "primary",
@@ -314,15 +356,54 @@ mod tests {
             encode_statuses(&decode_statuses(unavailable.clone()).unwrap()),
             unavailable
         );
+        let mut missing = response();
+        missing.base = Some(v1::WorktreeBase {
+            base: Some(v1::worktree_base::Base::MissingComparison("main".into())),
+        });
+        missing.primary_comparison = Some(
+            get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonMissing(
+                "main".into(),
+            ),
+        );
+        let decoded = decode_statuses(missing).unwrap();
+        assert_eq!(
+            decoded.base(),
+            &WorktreeBase::MissingComparison {
+                branch: BranchName::main()
+            }
+        );
+        assert_eq!(
+            decoded.primary_comparison(),
+            &PrimaryComparison::Missing(BranchName::main())
+        );
+        assert_eq!(decode_statuses(encode_statuses(&decoded)).unwrap(), decoded);
     }
 
     #[test]
     fn rejects_invalid_paths_heads_and_missing_required_facts() {
         type Corruption = fn(&mut v1::GetWorktreeStatusesResponse);
-        let corruptions: [Corruption; 8] = [
+        let corruptions: [Corruption; 10] = [
             |response| response.base = None,
             |response| response.base = Some(v1::WorktreeBase { base: None }),
-            |response| response.primary_comparison = Some(String::new()),
+            |response| {
+                response.base = Some(v1::WorktreeBase {
+                    base: Some(v1::worktree_base::Base::MissingComparison(String::new())),
+                });
+            },
+            |response| {
+                response.primary_comparison = Some(
+                    get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonBranch(
+                        " ".into(),
+                    ),
+                );
+            },
+            |response| {
+                response.primary_comparison = Some(
+                    get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonMissing(
+                        String::new(),
+                    ),
+                );
+            },
             |response| response.worktrees[0].path = "relative".into(),
             |response| response.worktrees[0].head = Some(String::new()),
             |response| response.worktrees[0].base = None,

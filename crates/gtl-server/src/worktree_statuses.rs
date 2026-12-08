@@ -513,7 +513,7 @@ mod tests {
         git::{AheadBehind, BranchName, GitHead},
         repository::{
             PathCount,
-            worktree_status::{BaseDivergence, WorktreeBase},
+            worktree_status::{BaseDivergence, PrimaryComparison, WorktreeBase},
         },
     };
 
@@ -543,7 +543,7 @@ mod tests {
             base: WorktreeBase::Comparison {
                 branch: BranchName::main(),
             },
-            primary_comparison: None,
+            primary_comparison: PrimaryComparison::Unregistered,
             worktrees: vec![worktree],
         }
     }

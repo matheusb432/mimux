@@ -25,6 +25,7 @@ Ahead counts and merge bases stay in process only for merge-free histories; othe
 
 `gtl s -w` lists every worktree of the repository with two counts, the same from whichever worktree it runs in.
 The base count compares each linked worktree with the branch checked out in the primary checkout, or its commit when detached, and the primary checkout with its project's comparison branch, which it lacks without a registered project; with no primary checkout holding a commit, as in a bare repository, the linked worktrees compare with the comparison branch.
+Rows whose comparison branch has no local branch have no base count, and the header names the missing branch.
 The upstream count compares each branch with its configured upstream as the last fetch recorded it, or, without an upstream or once the upstream branch is gone, counts its commits on no remote-tracking branch; the command does not fetch.
 [`WorktreeStatuses`](../../../crates/gtl-models/src/repository/worktree_status.rs) owns the row order, and [`WorktreeStatus::has_work`](../../../crates/gtl-models/src/repository/worktree_status.rs) decides which linked worktrees the Branches panel shows.
 It reads worktree topology, commit IDs, and branch upstreams for every request.

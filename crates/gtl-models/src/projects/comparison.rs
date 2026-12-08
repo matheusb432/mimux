@@ -8,7 +8,7 @@ use nutype::nutype;
 pub struct ComparisonBranch(String);
 
 fn valid_comparison_branch(value: &str) -> bool {
-    !value.is_empty()
+    !value.trim().is_empty()
         && value.len() <= 1024
         && !matches!(value, "HEAD" | "@")
         && !value.starts_with('-')
@@ -32,6 +32,12 @@ impl ComparisonBranch {
     pub fn revision(&self) -> crate::git::GitRevision {
         crate::git::GitRevision::comparison_branch(self)
     }
+
+    /// The local branch it names.
+    #[must_use]
+    pub fn branch_name(&self) -> crate::git::BranchName {
+        crate::git::known_valid(crate::git::BranchName::try_new(self.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -40,11 +46,13 @@ mod tests {
 
     #[test]
     fn accepts_only_local_branch_names_at_construction_and_decoding() {
-        for name in ["main", "develop", "release/next", "révision"] {
-            assert!(ComparisonBranch::try_new(name).is_ok());
+        for name in ["main", "develop", "release/next", "révision", "a\u{a0}b"] {
+            let branch = ComparisonBranch::try_new(name).unwrap();
+            assert_eq!(branch.branch_name().as_ref(), name);
         }
         for name in [
             "",
+            "\u{a0}",
             "HEAD",
             "@",
             "-main",

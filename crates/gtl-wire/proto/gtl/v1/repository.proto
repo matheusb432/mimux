@@ -184,8 +184,13 @@ message GetWorktreeStatusesResponse {
   reserved 1;
   reserved "comparison";
   WorktreeBase base = 3;
-  // The branch the primary checkout is compared with; absent without a registered project.
-  optional string primary_comparison = 4;
+  // What the primary checkout is compared with; neither is set without a registered project.
+  oneof primary_comparison {
+    // The project's comparison branch.
+    string primary_comparison_branch = 4;
+    // The project's comparison branch, which the repository has no local branch for.
+    string primary_comparison_missing = 5;
+  }
   // The primary checkout first, then worktrees with unpushed commits, then the rest.
   repeated WorktreeStatus worktrees = 2;
 }
@@ -197,6 +202,9 @@ message WorktreeBase {
     WorktreePrimaryDetached primary_detached = 2;
     // The comparison branch, when no primary checkout holds a commit.
     string comparison = 3;
+    // The comparison branch, when no primary checkout holds a commit and the repository has no
+    // local branch of that name, so nothing is counted against it.
+    string missing_comparison = 4;
   }
 }
 
@@ -224,7 +232,7 @@ message WorktreeStatus {
 message WorktreeBaseDivergence {
   oneof divergence {
     WorktreeDivergence counted = 1;
-    // The primary checkout of a repository without a registered project has no base.
+    // Nothing to count against, as for the primary checkout without a comparison branch.
     Empty no_base = 2;
     Empty unavailable = 3;
   }
