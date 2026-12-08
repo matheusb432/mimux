@@ -38,7 +38,7 @@ The command and the socket's first answer each have their own bound; a non-zero 
 ## Grants and the proxy
 
 `MountApp` answers `/api/apps/<grant>/<link>` through the ordinary authenticated RPC path, with the grant's age.
-[App grants](../../crates/mimux-server/src/connections/app_grants.rs) live apart from preview grants: each binds the calling credential's connection cancellation, the authority the RPC reached, the calling page's origin when another computer served that page, the app, and the project's path resolved from the catalog at mount, normalized as apps compare paths; they slide an idle lifetime within an absolute one and are bounded per device and overall.
+[App grants](../../crates/mimux-server/src/connections/app_grants.rs) live apart from preview grants: each binds the calling credential's connection cancellation, the authority the RPC reached, the calling page's origin when another computer served that page, the app, and the project's path resolved from the catalog at mount, normalized as apps compare paths; they slide an idle lifetime within an absolute one, each request counting as a use and a response keeping its grant in use while it streams, and are bounded per device and overall.
 A mount by the same device for the same app, project and authority answers with that device's live grant while enough of its absolute lifetime remains, sliding its idle lifetime and binding it to the mount's connection, so a remount keeps the frame's URLs and the browser's cache of the app's immutable assets; otherwise it issues a new grant.
 Revoking the device or disabling its listener invalidates its grants at once and ends their open responses.
 
@@ -51,6 +51,7 @@ Responses keep only allowlisted headers, a relative-path `Location` or else `502
 Those CORS headers add the range, validator and `Retry-After` headers to any the app exposes.
 Bodies stream both ways: a declared request length past the bound answers `413` before contacting the app, and an undeclared one is cut at the bound.
 The request ends with `410` if the grant's connection is cancelled before the app's headers arrive, and the response stream ends when the app ends it, the client leaves, or that connection is cancelled; shutdown ends it with the server's grace period.
+Mimux logs each `410`, `503` and `504` it answers itself with its status and reason and never the grant, at info level with the app the grant names; an unreachable app's `503` is a warning, and an unknown grant's `410` names the address it reached instead and passes [a per-minute bound](../../crates/mimux-server/src/connections/app_grants.rs) that counts the lines it leaves out, since any client can cause it.
 Frame requests under `/mimux/` at the app's root get `404`, and a document destination gets the viewer page that frames the same URL with Return to Mimux, as previews do.
 
 ## Places and frames

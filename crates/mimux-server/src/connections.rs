@@ -17,6 +17,9 @@ use tokio_util::sync::CancellationToken;
 pub(crate) mod app_grants;
 pub(crate) mod file_previews;
 
+/// The most characters of a request's authority a log line keeps: a whole host name with its port.
+const AUTHORITY_LOGGED_CHARS_MAX: usize = 260;
+
 #[derive(Clone)]
 pub(crate) struct ConnectionSecurity {
     host_hash: [u8; 32],
@@ -28,6 +31,7 @@ pub(crate) struct ConnectionSecurity {
     attempts: Arc<Mutex<(Instant, u32)>>,
     previews: Arc<Mutex<file_previews::FilePreviewGrants>>,
     apps: Arc<Mutex<app_grants::AppGrants>>,
+    app_grant_refusal_log: Arc<Mutex<app_grants::AppGrantRefusalLog>>,
     pub(crate) pairing_changes: tokio::sync::watch::Sender<()>,
     pub(crate) pairing_watchers: Arc<tokio::sync::Semaphore>,
 }
@@ -141,6 +145,7 @@ impl ConnectionSecurity {
             attempts: Arc::new(Mutex::new((Instant::now(), 0))),
             previews: Arc::default(),
             apps: Arc::default(),
+            app_grant_refusal_log: Arc::default(),
             pairing_changes: tokio::sync::watch::channel(()).0,
             pairing_watchers: Arc::new(tokio::sync::Semaphore::new(8)),
         }
@@ -185,7 +190,7 @@ impl ConnectionSecurity {
                 embedding_page: origin.foreign_page().cloned(),
                 connection,
             },
-            Instant::now(),
+            tokio::time::Instant::now(),
         ))
     }
 
@@ -578,27 +583,79 @@ async fn authorize_app_request(
         .and_then(|path| path.split_once('/'))
         .and_then(|(credential, _)| ConnectionCredential::parse(credential.to_owned()).ok());
     let authority = request_authority(request.uri(), request.headers()).map(str::to_owned);
-    let grant =
-        match credential {
-            Some(credential) => security.apps.lock().await.authorize(
-                &credential,
-                authority.as_deref(),
-                Instant::now(),
-            ),
-            None => None,
-        };
-    let Some(mut grant) = grant else {
-        return crate::http::apps::error_response(
-            StatusCode::GONE,
-            crate::http::apps::GRANT_GONE_MESSAGE,
-            request.headers(),
+    let now = tokio::time::Instant::now();
+    let Some(credential) = credential else {
+        tracing::debug!(
+            status = 410,
+            "refused an app frame request: its path holds no grant"
         );
+        return app_grant_gone(&request);
+    };
+    let grant = security
+        .apps
+        .lock()
+        .await
+        .authorize(&credential, authority.as_deref(), now);
+    let mut grant = match grant {
+        Ok(grant) => grant,
+        Err(refusal) => {
+            log_app_grant_refusal(security, refusal, authority.as_deref(), now).await;
+            return app_grant_gone(&request);
+        }
     };
     if let Some(listener) = request.extensions().get::<ListenerCancellation>() {
-        grant.connection.cancellation.listener = listener.0.clone();
+        grant.access.connection.cancellation.listener = listener.0.clone();
     }
     request.extensions_mut().insert(grant);
     next.run(request).await
+}
+
+fn app_grant_gone(request: &Request) -> Response {
+    crate::http::apps::error_response(
+        StatusCode::GONE,
+        crate::http::apps::GRANT_GONE_MESSAGE,
+        request.headers(),
+    )
+}
+
+/// Logs why a grant authorized no app frame request, never the grant; refusals of unknown grants
+/// pass the refusal log's bound, since any client can cause them.
+async fn log_app_grant_refusal(
+    security: &ConnectionSecurity,
+    refusal: app_grants::AppGrantRefusal,
+    authority: Option<&str>,
+    now: tokio::time::Instant,
+) {
+    let authority = authority_for_log(authority.unwrap_or_default());
+    match refusal {
+        app_grants::AppGrantRefusal::Unknown => {
+            let Some(unlogged_refusals_before) =
+                security.app_grant_refusal_log.lock().await.admit(now)
+            else {
+                return;
+            };
+            tracing::info!(
+                status = 410,
+                authority,
+                unlogged_refusals_before,
+                "refused an app frame request: its grant is unknown, expired or revoked"
+            );
+        }
+        app_grants::AppGrantRefusal::OtherAuthority { app } => tracing::info!(
+            status = 410,
+            %app,
+            authority,
+            "refused an app frame request: its grant was issued at another address"
+        ),
+    }
+}
+
+/// The start of a request's authority, which the client chose, short enough for a log line.
+fn authority_for_log(authority: &str) -> &str {
+    authority
+        .char_indices()
+        .nth(AUTHORITY_LOGGED_CHARS_MAX)
+        .map_or(authority, |(end, _)| &authority[..end])
 }
 
 pub mod command;
@@ -607,6 +664,19 @@ pub(crate) mod lan;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logs_keep_only_the_start_of_a_long_authority() {
+        assert_eq!(
+            authority_for_log("notebook.tail1234.ts.net:7681"),
+            "notebook.tail1234.ts.net:7681"
+        );
+        let long = "é".repeat(AUTHORITY_LOGGED_CHARS_MAX + 40);
+        assert_eq!(
+            authority_for_log(&long),
+            "é".repeat(AUTHORITY_LOGGED_CHARS_MAX)
+        );
+    }
 
     #[test]
     fn pages_are_accepted_only_on_the_server_site() {

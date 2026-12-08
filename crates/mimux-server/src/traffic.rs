@@ -38,7 +38,7 @@ use mimux_models::{
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use wtransport::quinn;
 
-use crate::connections::{ConnectionAccess, app_grants::AppGrantAccess};
+use crate::connections::{ConnectionAccess, app_grants::AuthorizedAppGrant};
 
 #[derive(Clone, Default)]
 pub(crate) struct TrafficAccounting(Arc<Mutex<Ledger>>);
@@ -418,8 +418,8 @@ pub(crate) async fn identify_http_client(request: Request, next: Next) -> Respon
             .or_else(|| {
                 request
                     .extensions()
-                    .get::<AppGrantAccess>()
-                    .map(|grant| &grant.connection)
+                    .get::<AuthorizedAppGrant>()
+                    .map(|grant| &grant.access.connection)
             })
             .and_then(|access| access.device.clone());
         call.identify(device);

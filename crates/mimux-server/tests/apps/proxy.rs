@@ -25,7 +25,7 @@ struct StubFixture {
     cookie: String,
     device_id: String,
     workspace: tempfile::TempDir,
-    _sockets: tempfile::TempDir,
+    sockets: tempfile::TempDir,
 }
 
 impl StubFixture {
@@ -52,7 +52,7 @@ impl StubFixture {
             cookie,
             device_id,
             workspace,
-            _sockets: sockets,
+            sockets,
         }
     }
 
@@ -133,6 +133,103 @@ async fn grants_need_a_paired_device_and_work_only_at_their_address_until_revoke
     assert_eq!(gone.status(), StatusCode::GONE);
     assert_eq!(gone.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], "null");
     assert_eq!(fixture.app.requests.all().len(), 1);
+}
+
+#[tokio::test]
+async fn mimuxs_own_refusals_are_logged_with_the_app_and_never_the_grant() {
+    let fixture = StubFixture::start().await;
+    let origin = fixture.origin.clone();
+    let port = fixture.server.port();
+    let log = fixture
+        .workspace
+        .path()
+        .join(".run/dev-state/logs/mimux-server.jsonl");
+    let logged = |message: &'static str| {
+        let log = log.clone();
+        async move {
+            support::logged_event(&log, |event| event["fields"]["message"] == message)
+                .await
+                .map(|event| event["fields"].clone())
+        }
+    };
+    let url = fixture.mount("events", None).await.unwrap();
+    let grant = mimux_wire::apps::decode_mounted_url(&url)
+        .unwrap()
+        .0
+        .expose()
+        .to_owned();
+    let client = reqwest::Client::new();
+
+    let unknown = mimux_wire::apps::mounted_url(
+        &mimux_models::connections::ConnectionCredential::from_bytes([7; 32]),
+        &mimux_models::apps::AppLink::default(),
+    );
+    let gone = client
+        .get(format!("{origin}{unknown}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone.status(), StatusCode::GONE);
+    let unknown_logged =
+        logged("refused an app frame request: its grant is unknown, expired or revoked")
+            .await
+            .unwrap();
+    assert_eq!(unknown_logged["status"], 410);
+
+    let elsewhere = client
+        .get(format!("http://localhost:{port}{url}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.status(), StatusCode::GONE);
+    let elsewhere_logged =
+        logged("refused an app frame request: its grant was issued at another address")
+            .await
+            .unwrap();
+    assert_eq!(elsewhere_logged["app"], "stub");
+
+    let mut streams = Vec::new();
+    let refused = loop {
+        let response = client.get(format!("{origin}{url}")).send().await.unwrap();
+        if response.status() != StatusCode::OK {
+            break response;
+        }
+        streams.push(response);
+        assert!(streams.len() <= 64, "mimux kept admitting streams");
+    };
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let capped_logged =
+        logged("refused an app frame request: the app has as many requests in flight as it may")
+            .await
+            .unwrap();
+    assert_eq!(
+        (&capped_logged["app"], &capped_logged["status"]),
+        (&serde_json::json!("stub"), &serde_json::json!(503))
+    );
+    drop(streams);
+
+    drop(fixture.app);
+    std::fs::remove_file(fixture.sockets.path().join("app.sock")).unwrap();
+    // The cap answers until mimux sees the dropped streams close and returns their permits.
+    let not_running = "The app is not running. Open it again from Mimux to start it.";
+    let mut stopped = String::new();
+    for _ in 0..100 {
+        let response = client.get(format!("{origin}{url}")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        stopped = response.text().await.unwrap();
+        if stopped == not_running {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(stopped, not_running);
+    let stopped_logged = logged("refused an app frame request: the app is not running")
+        .await
+        .unwrap();
+    assert_eq!(stopped_logged["app"], "stub");
+
+    let journal = std::fs::read_to_string(&log).unwrap();
+    assert!(!journal.contains(&grant), "a log line holds the grant");
 }
 
 #[tokio::test]

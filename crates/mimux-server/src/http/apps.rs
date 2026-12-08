@@ -20,7 +20,7 @@ use mimux_wire::{apps, file_preview};
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::{
-    connections::app_grants::AppGrantAccess,
+    connections::app_grants::{AppGrantAccess, AuthorizedAppGrant},
     http::file_preview::{escape_html, private_headers, sandbox_policy, viewer_page},
     state::AppState,
 };
@@ -146,7 +146,7 @@ pub(crate) fn error_response(status: StatusCode, message: &str, request: &Header
 
 async fn proxy(
     State(state): State<AppState>,
-    Extension(grant): Extension<AppGrantAccess>,
+    Extension(grant): Extension<AuthorizedAppGrant>,
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
@@ -167,7 +167,12 @@ async fn proxy(
     let Some(target) = app_target(request.uri()).filter(|target| !is_reserved(target)) else {
         return reply(StatusCode::NOT_FOUND, "This app page does not exist.");
     };
-    let Some(app) = state.apps.get(&grant.app) else {
+    let Some(app) = state.apps.get(&grant.access.app) else {
+        tracing::info!(
+            app = %grant.access.app,
+            status = 410,
+            "refused an app frame request: the app is no longer configured"
+        );
         return reply(StatusCode::GONE, "This app is no longer configured.");
     };
     if is_document_destination(&headers) {
@@ -185,6 +190,12 @@ async fn proxy(
         .get(&app.id)
         .and_then(|admission| admission.clone().try_acquire_owned().ok())
     else {
+        tracing::info!(
+            app = %app.id,
+            status = 503,
+            in_flight_max = APP_REQUESTS_IN_FLIGHT_MAX,
+            "refused an app frame request: the app has as many requests in flight as it may"
+        );
         return reply(
             StatusCode::SERVICE_UNAVAILABLE,
             "The app is answering too many requests. Retry shortly.",
@@ -202,30 +213,20 @@ async fn proxy(
 }
 
 /// Sends the request to the app on a connection of its own and streams the answer back, until
-/// the app ends it, the client leaves, or the grant's connection is cancelled.
+/// the app ends it, the client leaves, or the grant's connection is cancelled; the grant stays in
+/// use until then.
 async fn forward(
     app: &LocalApp,
-    grant: AppGrantAccess,
+    grant: AuthorizedAppGrant,
     request: Request,
     target: &str,
     permit: OwnedSemaphorePermit,
 ) -> Result<Response, (StatusCode, &'static str)> {
+    let grant_stream = grant.grant_use.stream();
+    let grant = grant.access;
     let stream = mimux_infra::apps::connect(&app.socket)
         .await
-        .map_err(|error| {
-            if !error.is_stopped() {
-                tracing::warn!(app = %app.id, %error, "app socket refused a frame request");
-            }
-            let message = match error {
-                AppSocketError::Missing | AppSocketError::Refused => {
-                    "The app is not running. Open it again from Mimux to start it."
-                }
-                AppSocketError::ForeignPeer { .. } | AppSocketError::Unreachable(_) => {
-                    "The app cannot be reached."
-                }
-            };
-            (StatusCode::SERVICE_UNAVAILABLE, message)
-        })?;
+        .map_err(|error| socket_refusal(app, &error))?;
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|error| {
@@ -247,15 +248,17 @@ async fn forward(
         answered = tokio::time::timeout(RESPONSE_HEADERS_TIMEOUT, sender.send_request(upstream)) => {
             answered
         }
-        () = cancellation.cancelled() => return Err((StatusCode::GONE, GRANT_GONE_MESSAGE)),
+        () = cancellation.cancelled() => {
+            tracing::info!(
+                app = %app.id,
+                status = 410,
+                "ended an app frame request: its grant's connection was cancelled before the app answered"
+            );
+            return Err((StatusCode::GONE, GRANT_GONE_MESSAGE));
+        }
     };
     let response = answered
-        .map_err(|_| {
-            (
-                StatusCode::GATEWAY_TIMEOUT,
-                "The app did not answer within 30 seconds.",
-            )
-        })?
+        .map_err(|_| headers_timeout(app))?
         .map_err(|error| {
             if is_body_too_large(&error) {
                 return (
@@ -288,7 +291,7 @@ async fn forward(
         ));
     }
     isolate(embedding_page.as_ref(), &request_headers, &mut headers);
-    let guard = (permit, connection);
+    let guard = (permit, connection, grant_stream);
     let body = BodyStream::new(body)
         .filter_map(|frame| async move {
             match frame {
@@ -305,6 +308,41 @@ async fn forward(
     *response.status_mut() = parts.status;
     *response.headers_mut() = headers;
     Ok(response)
+}
+
+/// Mimux's answer, logged with the app's ID, when the app's socket refuses a frame request.
+fn socket_refusal(app: &LocalApp, error: &AppSocketError) -> (StatusCode, &'static str) {
+    if error.is_stopped() {
+        tracing::info!(
+            app = %app.id,
+            status = 503,
+            %error,
+            "refused an app frame request: the app is not running"
+        );
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The app is not running. Open it again from Mimux to start it.",
+        );
+    }
+    tracing::warn!(app = %app.id, status = 503, %error, "app socket refused a frame request");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "The app cannot be reached.",
+    )
+}
+
+/// Mimux's answer, logged with the app's ID, when the app's headers do not arrive in time.
+fn headers_timeout(app: &LocalApp) -> (StatusCode, &'static str) {
+    tracing::info!(
+        app = %app.id,
+        status = 504,
+        timeout_seconds = RESPONSE_HEADERS_TIMEOUT.as_secs(),
+        "ended an app frame request: the app did not answer in time"
+    );
+    (
+        StatusCode::GATEWAY_TIMEOUT,
+        "The app did not answer within 30 seconds.",
+    )
 }
 
 /// The path and query after the grant, exactly as received, which the app sees as its own.
@@ -672,6 +710,204 @@ mod tests {
         assert_eq!(response[header::CACHE_CONTROL], "no-store");
         assert!(!response.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
         assert!(!response.contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS));
+    }
+
+    /// A configured app named `stub` serving on `socket`.
+    fn stub_app(socket: &std::path::Path) -> LocalApp {
+        LocalApp {
+            id: mimux_models::apps::AppId::try_new("stub".to_owned()).unwrap(),
+            name: mimux_models::apps::AppName::try_new("Stub".to_owned()).unwrap(),
+            socket: mimux_models::apps::AppSocketPath::try_new(socket.to_str().unwrap().to_owned())
+                .unwrap(),
+            start: None,
+        }
+    }
+
+    /// A live grant to `app` on `connection`, used last at `grant_use`'s time.
+    fn grant(
+        app: &LocalApp,
+        connection: crate::connections::ConnectionAccess,
+        grant_use: crate::connections::app_grants::AppGrantUse,
+    ) -> AuthorizedAppGrant {
+        AuthorizedAppGrant {
+            access: AppGrantAccess {
+                app: app.id.clone(),
+                project_path: None,
+                embedding_page: None,
+                connection,
+            },
+            grant_use,
+        }
+    }
+
+    fn permit() -> OwnedSemaphorePermit {
+        std::sync::Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap()
+    }
+
+    /// The JSON log lines events on this thread write while its capture is held.
+    #[derive(Clone, Default)]
+    struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLog {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl CapturedLog {
+        fn capture(&self) -> tracing::subscriber::DefaultGuard {
+            let writer = self.clone();
+            tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .json()
+                    .with_writer(move || writer.clone())
+                    .finish(),
+            )
+        }
+
+        /// The fields of the first event logged with `message`.
+        fn event(&self, message: &str) -> Option<serde_json::Value> {
+            let lines = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+            lines
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .find(|event| event["fields"]["message"] == message)
+                .map(|event| event["fields"].clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_streaming_answer_keeps_its_grant_in_use_until_it_ends() {
+        async fn endless_events() -> Body {
+            Body::from_stream(
+                futures_util::stream::once(std::future::ready(Ok::<_, std::convert::Infallible>(
+                    "data: 1\n\n",
+                )))
+                .chain(futures_util::stream::pending()),
+            )
+        }
+        let sockets = tempfile::tempdir().unwrap();
+        let socket = sockets.path().join("app.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let events = Router::new().route("/events", axum::routing::get(endless_events));
+        let _app = AbortOnDrop(tokio::spawn(async move {
+            let _ = axum::serve(listener, events).await;
+        }));
+        let app = stub_app(&socket);
+        let issued_at = tokio::time::Instant::now();
+        let grant_use = crate::connections::app_grants::AppGrantUse::new(issued_at);
+        let later = issued_at + Duration::from_hours(3);
+
+        let response = forward(
+            &app,
+            grant(
+                &app,
+                crate::connections::ConnectionAccess::host(),
+                grant_use.clone(),
+            ),
+            Request::new(Body::empty()),
+            "/events",
+            permit(),
+        )
+        .await
+        .unwrap();
+        let mut body = response.into_body().into_data_stream();
+        let first = tokio::time::timeout(Duration::from_secs(5), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.as_ref(), b"data: 1\n\n");
+        assert!(!grant_use.is_idle(later), "the events still stream");
+        drop(body);
+        assert!(grant_use.is_idle(later), "the events ended");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_app_that_sends_no_headers_in_time_answers_504_in_the_log() {
+        let sockets = tempfile::tempdir().unwrap();
+        let socket = sockets.path().join("app.sock");
+        // The connection waits in the listener's backlog, so no answer ever comes.
+        let _listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let app = stub_app(&socket);
+        let log = CapturedLog::default();
+        let _capture = log.capture();
+
+        let refused = forward(
+            &app,
+            grant(
+                &app,
+                crate::connections::ConnectionAccess::host(),
+                crate::connections::app_grants::AppGrantUse::new(tokio::time::Instant::now()),
+            ),
+            Request::new(Body::empty()),
+            "/",
+            permit(),
+        )
+        .await
+        .err()
+        .map(|(status, _)| status);
+        assert_eq!(refused, Some(StatusCode::GATEWAY_TIMEOUT));
+        let logged = log
+            .event("ended an app frame request: the app did not answer in time")
+            .unwrap();
+        assert_eq!(
+            (&logged["app"], &logged["status"]),
+            (&serde_json::json!("stub"), &serde_json::json!(504))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_grant_connection_cancelled_before_the_app_answers_ends_the_request_with_410_in_the_log()
+     {
+        let sockets = tempfile::tempdir().unwrap();
+        let socket = sockets.path().join("app.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let app = stub_app(&socket);
+        let connection = crate::connections::ConnectionAccess::host();
+        let cancellation = connection.cancellation.listener.clone();
+        let log = CapturedLog::default();
+        let _capture = log.capture();
+        let cancel_once_the_app_is_reached = async {
+            let accepted = listener.accept().await.unwrap();
+            cancellation.cancel();
+            accepted
+        };
+
+        let (refused, _accepted) = tokio::join!(
+            forward(
+                &app,
+                grant(
+                    &app,
+                    connection,
+                    crate::connections::app_grants::AppGrantUse::new(tokio::time::Instant::now()),
+                ),
+                Request::new(Body::empty()),
+                "/",
+                permit(),
+            ),
+            cancel_once_the_app_is_reached
+        );
+        assert_eq!(
+            refused.err().map(|(status, _)| status),
+            Some(StatusCode::GONE)
+        );
+        let logged = log
+            .event(
+                "ended an app frame request: its grant's connection was cancelled before the app answered",
+            )
+            .unwrap();
+        assert_eq!(
+            (&logged["app"], &logged["status"]),
+            (&serde_json::json!("stub"), &serde_json::json!(410))
+        );
     }
 
     #[test]
