@@ -374,7 +374,7 @@ fn retry_terminals_whose_sessions_return(context: AvailableTerminalSessionsConte
         terminal.sessions.with_untracked(|sessions| {
             sessions
                 .find(session)
-                .is_some_and(|open| open.connection == mimux_transport::client::ConnState::Failed)
+                .is_some_and(|open| matches!(open.connection, ConnState::Failed(_)))
         })
     };
     Effect::new(move |previous: Option<Vec<HostSession>>| {
@@ -410,11 +410,13 @@ fn terminals_on_hosts_that_answer(
             };
             match (terminal.connection, terminal.failure()) {
                 (
-                    ConnState::Failed,
+                    ConnState::Failed(_),
                     Some(TerminalFailure::Rejected(TerminalRejection::HostUnavailable(refusal))),
                 ) => refusal.answered_in(&now),
-                (ConnState::Failed | ConnState::Reconnecting { .. }, _) => listing(previous, host)
-                    .is_some_and(|before| now.listing.answers_again_after(&before.listing)),
+                (ConnState::Failed(_) | ConnState::Reconnecting { .. }, _) => {
+                    listing(previous, host)
+                        .is_some_and(|before| now.listing.answers_again_after(&before.listing))
+                }
                 _ => false,
             }
         })

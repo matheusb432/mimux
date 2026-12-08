@@ -12,7 +12,7 @@ use mimux_models::{
 };
 use mimux_transport::{
     Millis,
-    client::ConnState,
+    client::{ConnFailure, ConnState},
     held_input::HeldInputNotice,
     limits::{RECONNECT_ATTEMPTS_MAX, ReconnectAttempt},
 };
@@ -108,6 +108,28 @@ impl TerminalFailureTone {
 }
 
 impl TerminalFailure {
+    /// The failure a tab shows for a connection that failed for `failure`.
+    #[must_use]
+    pub const fn from_connection_failure(failure: ConnFailure) -> Self {
+        match failure {
+            ConnFailure::AttemptsSpent => Self::RetryExhausted,
+            ConnFailure::Final => Self::ConnectionLost,
+        }
+    }
+
+    /// The connection failure the tab reads as: only spent tries let the connection open again
+    /// by itself.
+    #[must_use]
+    const fn connection_failure(&self) -> ConnFailure {
+        match self {
+            Self::RetryExhausted => ConnFailure::AttemptsSpent,
+            Self::ConnectionLost
+            | Self::TerminalClosed
+            | Self::Rejected(_)
+            | Self::CreationFailed(_) => ConnFailure::Final,
+        }
+    }
+
     #[must_use]
     pub const fn tone(&self) -> TerminalFailureTone {
         match self {
@@ -271,7 +293,7 @@ impl TerminalSession {
             ConnState::Connected => TerminalStatus::Connected,
             ConnState::Reconnecting { attempt } => TerminalStatus::Reconnecting { attempt },
             ConnState::Paused => TerminalStatus::Paused,
-            ConnState::Failed => match self.failure().map(TerminalFailure::tone) {
+            ConnState::Failed(_) => match self.failure().map(TerminalFailure::tone) {
                 Some(TerminalFailureTone::Warning) => TerminalStatus::HostUnavailable,
                 Some(TerminalFailureTone::Danger) | None => TerminalStatus::Failed,
             },
@@ -528,7 +550,7 @@ impl TerminalSessions {
             return false;
         };
         session.connection = connection;
-        if connection != ConnState::Failed {
+        if !matches!(connection, ConnState::Failed(_)) {
             session.failure = None;
         }
         if connection == ConnState::Connected && session.creation == TerminalSessionCreation::Spent
@@ -578,7 +600,7 @@ impl TerminalSessions {
         if !missing && session.creation == TerminalSessionCreation::Spent {
             session.creation = TerminalSessionCreation::Allowed;
         }
-        session.connection = ConnState::Failed;
+        session.connection = ConnState::Failed(failure.connection_failure());
         session.failure = Some(failure);
         true
     }
@@ -620,7 +642,7 @@ impl TerminalSessions {
             TerminalCreationOutcome::Failed(failure) => {
                 session.creation = TerminalSessionCreation::Allowed;
                 if !session.is_interactive() {
-                    session.connection = ConnState::Failed;
+                    session.connection = ConnState::Failed(failure.connection_failure());
                     session.failure = Some(failure);
                 }
             }
@@ -1602,7 +1624,9 @@ mod tests {
         let second = sessions.find(&name("a")).unwrap().generation;
 
         assert_ne!(first, second);
-        assert!(!sessions.set_connection(&name("a"), first, ConnState::Failed,));
+        assert!(
+            !sessions.set_connection(&name("a"), first, ConnState::Failed(ConnFailure::Final),)
+        );
         assert!(sessions.set_connection(&name("a"), second, ConnState::Connected,));
         assert_eq!(
             sessions.find(&name("a")).map(|session| session.connection),
@@ -1624,7 +1648,10 @@ mod tests {
         assert!(sessions.set_failure(&name("work"), generation, TerminalFailure::RetryExhausted,));
 
         let session = sessions.find(&name("work")).unwrap();
-        assert_eq!(session.connection, ConnState::Failed);
+        assert_eq!(
+            session.connection,
+            ConnState::Failed(ConnFailure::AttemptsSpent)
+        );
         assert_eq!(session.failure, Some(TerminalFailure::RetryExhausted));
     }
 

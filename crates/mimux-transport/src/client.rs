@@ -4,7 +4,7 @@ use crate::{
     Millis,
     limits::{
         BACKOFF_BASE_MS, BACKOFF_MAX_MS, CONNECTION_READY_TIMEOUT_MS,
-        FOREGROUND_RECOVERY_TIMEOUT_MS, ReconnectAttempt,
+        FOREGROUND_RECOVERY_TIMEOUT_MS, ReconnectAttempt, SESSION_OPEN_RETRY_DELAY_MAX_MS,
     },
     pause::StreamDemand,
     round_trip::RoundTripEstimate,
@@ -20,7 +20,19 @@ pub enum ConnState {
     },
     /// Detached, or not yet attached, while out of view; showing the session opens a fresh stream.
     Paused,
-    Failed,
+    /// Stopped connecting, for the reason it carries.
+    Failed(ConnFailure),
+}
+
+/// Why a connection failed, which decides whether it opens again without the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnFailure {
+    /// Every attempt of a reconnect cycle failed: showing the stream, a page return, or a new
+    /// shared session starts another cycle.
+    AttemptsSpent,
+    /// The server refused or ended the stream, or lost it under a reconnect policy that leaves
+    /// reopening to the user.
+    Final,
 }
 
 /// How a connection recovers when the page returns to the foreground.
@@ -36,8 +48,21 @@ pub enum ResumeStrategy {
 pub enum ConnInput {
     Connect(Millis),
     Retry(Millis),
+    /// The stream carries its open request, so the reconnect policy governs its loss from now on.
+    OpenRequestSent,
     HandshakeAccepted,
+    /// The stream closed, or failed to open. Before [`ConnInput::OpenRequestSent`] the server never
+    /// saw it, so it reconnects whatever the reconnect policy.
     SocketClosed(Millis),
+    /// The shared session refused to open again before `retry_at` after failing, so the stream
+    /// waits for it without spending a reconnect attempt.
+    OpenRefused {
+        now: Millis,
+        retry_at: Millis,
+    },
+    /// A shared session opened, so a shown stream waiting to reconnect opens at once on the attempt
+    /// it is on, and one that spent its attempts starts another cycle.
+    SessionOpened(Millis),
     /// The requested stream waits for its driver to let it open, so its deadline has not begun.
     OpeningHeld,
     /// The held stream starts to open.
@@ -87,6 +112,7 @@ pub enum ConnEffect {
 
 pub struct ConnCore {
     state: ConnState,
+    open_request_sent: bool,
     jitter_seed: u64,
     reconnect_at: Option<Millis>,
     connection_ready_deadline: Option<Millis>,
@@ -111,6 +137,7 @@ impl ConnCore {
     pub fn new(jitter_seed: u64, resume_strategy: ResumeStrategy) -> Self {
         Self {
             state: ConnState::New,
+            open_request_sent: false,
             jitter_seed,
             reconnect_at: None,
             connection_ready_deadline: None,
@@ -137,7 +164,7 @@ impl ConnCore {
             ConnState::Connected | ConnState::Connecting | ConnState::Reconnecting { .. } => {
                 InputRoute::Hold
             }
-            ConnState::New | ConnState::Paused | ConnState::Failed => InputRoute::Discard,
+            ConnState::New | ConnState::Paused | ConnState::Failed(_) => InputRoute::Discard,
         }
     }
 
@@ -165,7 +192,9 @@ impl ConnCore {
                 self.transition(ConnState::Connecting);
                 self.request_socket_open(now);
             }
+            ConnInput::OpenRequestSent => self.open_request_sent = true,
             ConnInput::HandshakeAccepted => {
+                self.open_request_sent = true;
                 // Clear an earlier reconnect before it can replace this healthy socket.
                 self.reconnect_at = None;
                 self.connection_ready_deadline = None;
@@ -180,6 +209,8 @@ impl ConnCore {
                     self.schedule_reconnect(now);
                 }
             }
+            ConnInput::OpenRefused { now, retry_at } => self.wait_for_session(now, retry_at),
+            ConnInput::SessionOpened(now) => self.open_on_session(now),
             ConnInput::OpeningHeld => self.connection_ready_deadline = None,
             ConnInput::OpeningReleased(now) => {
                 self.connection_ready_deadline =
@@ -203,7 +234,8 @@ impl ConnCore {
             ConnInput::DemandChanged(demand, now) => self.change_demand(demand, now),
             ConnInput::Rejected => {
                 self.automatic_reconnect = false;
-                self.fail_connection();
+                self.open_request_sent = true;
+                self.fail_connection(ConnFailure::Final);
             }
             ConnInput::Timeout(now) => self.on_tick(now),
         }
@@ -219,7 +251,17 @@ impl ConnCore {
     fn resume_visibility(&mut self, now: Millis) {
         self.pending
             .push_back(ConnEffect::ReconcileRendererAfterResume);
-        if !self.automatic_reconnect || self.state == ConnState::New {
+        let resumable = match self.state {
+            ConnState::New => false,
+            ConnState::Failed(failure) => failure == ConnFailure::AttemptsSpent,
+            // No stream is open that a reopening could replace.
+            ConnState::Reconnecting { .. } => true,
+            ConnState::Connecting if self.reconnect_at.is_some() => true,
+            ConnState::Connecting | ConnState::Connected | ConnState::Paused => {
+                self.automatic_reconnect
+            }
+        };
+        if !resumable {
             return;
         }
         if self.resume_strategy == ResumeStrategy::Probe && self.state == ConnState::Connected {
@@ -244,15 +286,19 @@ impl ConnCore {
 
     /// Only a shown session connects or reconnects; one out of view waits until it is shown.
     fn change_demand(&mut self, demand: StreamDemand, now: Millis) {
+        let shown_before = self.demand == StreamDemand::Shown;
         self.demand = demand;
         match demand {
             StreamDemand::Shown => {
-                if self.state == ConnState::Paused {
+                let spent_and_shown_again =
+                    !shown_before && self.state == ConnState::Failed(ConnFailure::AttemptsSpent);
+                if self.state == ConnState::Paused || spent_and_shown_again {
                     self.reopen_after_resume(now);
                 }
             }
             StreamDemand::Retained => {
-                if matches!(self.state, ConnState::Reconnecting { .. }) {
+                if matches!(self.state, ConnState::Reconnecting { .. }) || self.waits_to_reconnect()
+                {
                     self.pause();
                 }
             }
@@ -278,6 +324,20 @@ impl ConnCore {
         self.connection_ready_deadline = None;
         self.foreground_recovery_deadline = None;
         self.transition(ConnState::Paused);
+    }
+
+    /// Opens a shown stream waiting to reconnect at once, keeping the attempt it is on so its cycle
+    /// stays bounded, and starts another cycle for one that spent its attempts.
+    fn open_on_session(&mut self, now: Millis) {
+        if self.demand != StreamDemand::Shown {
+            return;
+        }
+        if self.waits_to_reconnect() {
+            self.reconnect_at = None;
+            self.request_socket_open(now);
+        } else if self.state == ConnState::Failed(ConnFailure::AttemptsSpent) {
+            self.reopen_after_resume(now);
+        }
     }
 
     fn reopen_after_resume(&mut self, now: Millis) {
@@ -313,8 +373,8 @@ impl ConnCore {
     }
 
     fn schedule_reconnect(&mut self, now: Millis) {
-        if !self.automatic_reconnect {
-            self.fail_connection();
+        if self.open_request_sent && !self.automatic_reconnect {
+            self.fail_connection(ConnFailure::Final);
             return;
         }
         if self.demand != StreamDemand::Shown {
@@ -322,7 +382,7 @@ impl ConnCore {
             return;
         }
         let Some(attempt) = next_reconnect_attempt(self.state) else {
-            self.fail_connection();
+            self.fail_connection(ConnFailure::AttemptsSpent);
             return;
         };
         let delay = Self::backoff_ms(
@@ -334,8 +394,38 @@ impl ConnCore {
         self.transition(ConnState::Reconnecting { attempt });
     }
 
+    /// Waits until the shared session may try to open again, keeping the attempt it is on.
+    fn wait_for_session(&mut self, now: Millis, retry_at: Millis) {
+        if !matches!(
+            self.state,
+            ConnState::Connecting | ConnState::Reconnecting { .. }
+        ) {
+            return;
+        }
+        if self.demand != StreamDemand::Shown {
+            self.pause();
+            return;
+        }
+        self.connection_ready_deadline = None;
+        self.foreground_recovery_deadline = None;
+        self.reconnect_at = Some(retry_at.clamp(
+            now.saturating_add(1),
+            now.saturating_add(SESSION_OPEN_RETRY_DELAY_MAX_MS),
+        ));
+    }
+
+    /// Whether no stream is opening and a timer will open the next one.
+    fn waits_to_reconnect(&self) -> bool {
+        self.reconnect_at.is_some()
+            && matches!(
+                self.state,
+                ConnState::Connecting | ConnState::Reconnecting { .. }
+            )
+    }
+
     fn request_socket_open(&mut self, now: Millis) {
         self.resume_probe = None;
+        self.open_request_sent = false;
         self.connection_ready_deadline = Some(
             self.foreground_recovery_deadline
                 .take()
@@ -344,12 +434,12 @@ impl ConnCore {
         self.pending.push_back(ConnEffect::OpenSocket);
     }
 
-    fn fail_connection(&mut self) {
+    fn fail_connection(&mut self, failure: ConnFailure) {
         self.resume_probe = None;
         self.reconnect_at = None;
         self.connection_ready_deadline = None;
         self.foreground_recovery_deadline = None;
-        self.transition(ConnState::Failed);
+        self.transition(ConnState::Failed(failure));
     }
 
     fn transition(&mut self, s: ConnState) {
@@ -378,7 +468,7 @@ fn next_reconnect_attempt(state: ConnState) -> Option<ReconnectAttempt> {
         | ConnState::Connecting
         | ConnState::Connected
         | ConnState::Paused
-        | ConnState::Failed => Some(ReconnectAttempt::First),
+        | ConnState::Failed(_) => Some(ReconnectAttempt::First),
     }
 }
 

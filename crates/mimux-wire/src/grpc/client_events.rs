@@ -10,7 +10,8 @@ use mimux_models::{
             CLIENT_EVENTS_PER_REPORT_MAX, ClientEvent, ClientEventCursor, ClientEventKey,
             ClientEventKind, ClientEventReport, ClientEventText, ClientEventTime, GatewayMoveCause,
             LoggedSeverity, PageVisibility, ReportingDevice, ServiceWorkerFallbackCause,
-            SessionClose, SessionOpenStage, StoredClientEvent, StoredClientEventId,
+            SessionClose, SessionOpenInterruption, SessionOpenStage, SessionUnresponsiveCause,
+            StoredClientEvent, StoredClientEventId, TerminalFailureCause, TerminalOpenStage,
         },
         client_start::ClientStart,
     },
@@ -80,21 +81,43 @@ fn encode_kind(kind: &ClientEventKind) -> pb::client_event::Kind {
             after,
             message,
         } => Kind::SessionOpenFailed(pb::ClientSessionOpenFailed {
-            stage: match stage {
-                SessionOpenStage::Bootstrap => pb::ClientSessionOpenStage::Bootstrap,
-                SessionOpenStage::Handshake => pb::ClientSessionOpenStage::Handshake,
-            }
-            .into(),
+            stage: encode_open_stage(*stage).into(),
             timed_out: *timed_out,
             after_ms: millis(*after),
             message: message.as_str().to_owned(),
         }),
+        ClientEventKind::SessionOpenInterrupted {
+            stage,
+            after,
+            interruption,
+        } => Kind::SessionOpenInterrupted(pb::ClientSessionOpenInterrupted {
+            stage: encode_open_stage(*stage).into(),
+            after_ms: millis(*after),
+            interruption: encode_open_interruption(*interruption).into(),
+        }),
         ClientEventKind::SessionClosed { lifetime, close } => {
             Kind::SessionClosed(encode_session_closed(*lifetime, close))
         }
-        ClientEventKind::SessionUnresponsive { lifetime } => {
+        ClientEventKind::SessionUnresponsive { lifetime, cause } => {
             Kind::SessionUnresponsive(pb::ClientSessionUnresponsive {
                 lifetime_ms: millis(*lifetime),
+                cause: cause
+                    .map_or(
+                        pb::ClientSessionUnresponsiveCause::Unspecified,
+                        encode_unresponsive_cause,
+                    )
+                    .into(),
+            })
+        }
+        ClientEventKind::TerminalOpenFailed { stage, after } => {
+            Kind::TerminalOpenFailed(pb::ClientTerminalOpenFailed {
+                stage: encode_terminal_open_stage(*stage).into(),
+                after_ms: millis(*after),
+            })
+        }
+        ClientEventKind::TerminalFailed { cause } => {
+            Kind::TerminalFailed(pb::ClientTerminalFailed {
+                cause: encode_terminal_failure_cause(*cause).into(),
             })
         }
         ClientEventKind::GatewayMoved { from, cause } => {
@@ -129,6 +152,53 @@ fn encode_kind(kind: &ClientEventKind) -> pb::client_event::Kind {
             message: message.as_str().to_owned(),
             repeats: *repeats,
         }),
+    }
+}
+
+const fn encode_open_stage(stage: SessionOpenStage) -> pb::ClientSessionOpenStage {
+    match stage {
+        SessionOpenStage::Bootstrap => pb::ClientSessionOpenStage::Bootstrap,
+        SessionOpenStage::Handshake => pb::ClientSessionOpenStage::Handshake,
+    }
+}
+
+const fn encode_open_interruption(
+    interruption: SessionOpenInterruption,
+) -> pb::ClientSessionOpenInterruption {
+    match interruption {
+        SessionOpenInterruption::Abandoned => pb::ClientSessionOpenInterruption::Abandoned,
+        SessionOpenInterruption::PageHidden => pb::ClientSessionOpenInterruption::PageHidden,
+    }
+}
+
+const fn encode_unresponsive_cause(
+    cause: SessionUnresponsiveCause,
+) -> pb::ClientSessionUnresponsiveCause {
+    match cause {
+        SessionUnresponsiveCause::Heartbeat => pb::ClientSessionUnresponsiveCause::Heartbeat,
+        SessionUnresponsiveCause::ReturnProbe => pb::ClientSessionUnresponsiveCause::ReturnProbe,
+        SessionUnresponsiveCause::NoResponse => pb::ClientSessionUnresponsiveCause::NoResponse,
+        SessionUnresponsiveCause::StreamsUnanswered => {
+            pb::ClientSessionUnresponsiveCause::StreamsUnanswered
+        }
+    }
+}
+
+const fn encode_terminal_open_stage(stage: TerminalOpenStage) -> pb::ClientTerminalOpenStage {
+    match stage {
+        TerminalOpenStage::Session => pb::ClientTerminalOpenStage::Session,
+        TerminalOpenStage::Stream => pb::ClientTerminalOpenStage::Stream,
+        TerminalOpenStage::Hello => pb::ClientTerminalOpenStage::Hello,
+    }
+}
+
+const fn encode_terminal_failure_cause(
+    cause: TerminalFailureCause,
+) -> pb::ClientTerminalFailureCause {
+    match cause {
+        TerminalFailureCause::RetriesSpent => pb::ClientTerminalFailureCause::RetriesSpent,
+        TerminalFailureCause::ConnectionLost => pb::ClientTerminalFailureCause::ConnectionLost,
+        TerminalFailureCause::Rejected => pb::ClientTerminalFailureCause::Rejected,
     }
 }
 
@@ -219,9 +289,34 @@ fn decode_kind(kind: pb::client_event::Kind) -> Result<ClientEventKind, DecodeMo
             handshake: Duration::from_millis(opened.handshake_ms),
         },
         Kind::SessionOpenFailed(failed) => decode_open_failed(failed)?,
+        Kind::SessionOpenInterrupted(interrupted) => decode_open_interrupted(&interrupted)?,
         Kind::SessionClosed(closed) => decode_session_closed(closed)?,
         Kind::SessionUnresponsive(unresponsive) => ClientEventKind::SessionUnresponsive {
             lifetime: Duration::from_millis(unresponsive.lifetime_ms),
+            cause: decode_unresponsive_cause(unresponsive.cause)?,
+        },
+        Kind::TerminalOpenFailed(failed) => ClientEventKind::TerminalOpenFailed {
+            stage: match known(failed.stage, "stage")? {
+                pb::ClientTerminalOpenStage::Session => TerminalOpenStage::Session,
+                pb::ClientTerminalOpenStage::Stream => TerminalOpenStage::Stream,
+                pb::ClientTerminalOpenStage::Hello => TerminalOpenStage::Hello,
+                pb::ClientTerminalOpenStage::Unspecified => {
+                    return Err(DecodeModelError::InvalidField("stage"));
+                }
+            },
+            after: Duration::from_millis(failed.after_ms),
+        },
+        Kind::TerminalFailed(failed) => ClientEventKind::TerminalFailed {
+            cause: match known(failed.cause, "cause")? {
+                pb::ClientTerminalFailureCause::RetriesSpent => TerminalFailureCause::RetriesSpent,
+                pb::ClientTerminalFailureCause::ConnectionLost => {
+                    TerminalFailureCause::ConnectionLost
+                }
+                pb::ClientTerminalFailureCause::Rejected => TerminalFailureCause::Rejected,
+                pb::ClientTerminalFailureCause::Unspecified => {
+                    return Err(DecodeModelError::InvalidField("cause"));
+                }
+            },
         },
         Kind::GatewayMoved(moved) => ClientEventKind::GatewayMoved {
             from: moved.from.map(|from| machine(from, "from")).transpose()?,
@@ -254,20 +349,57 @@ fn decode_kind(kind: pb::client_event::Kind) -> Result<ClientEventKind, DecodeMo
     })
 }
 
+fn decode_open_stage(stage: i32) -> Result<SessionOpenStage, DecodeModelError> {
+    match known(stage, "stage")? {
+        pb::ClientSessionOpenStage::Bootstrap => Ok(SessionOpenStage::Bootstrap),
+        pb::ClientSessionOpenStage::Handshake => Ok(SessionOpenStage::Handshake),
+        pb::ClientSessionOpenStage::Unspecified => Err(DecodeModelError::InvalidField("stage")),
+    }
+}
+
 fn decode_open_failed(
     failed: pb::ClientSessionOpenFailed,
 ) -> Result<ClientEventKind, DecodeModelError> {
     Ok(ClientEventKind::SessionOpenFailed {
-        stage: match known(failed.stage, "stage")? {
-            pb::ClientSessionOpenStage::Bootstrap => SessionOpenStage::Bootstrap,
-            pb::ClientSessionOpenStage::Handshake => SessionOpenStage::Handshake,
-            pb::ClientSessionOpenStage::Unspecified => {
-                return Err(DecodeModelError::InvalidField("stage"));
-            }
-        },
+        stage: decode_open_stage(failed.stage)?,
         timed_out: failed.timed_out,
         after: Duration::from_millis(failed.after_ms),
         message: text(failed.message, "message")?,
+    })
+}
+
+fn decode_open_interrupted(
+    interrupted: &pb::ClientSessionOpenInterrupted,
+) -> Result<ClientEventKind, DecodeModelError> {
+    Ok(ClientEventKind::SessionOpenInterrupted {
+        stage: decode_open_stage(interrupted.stage)?,
+        after: Duration::from_millis(interrupted.after_ms),
+        interruption: match known(interrupted.interruption, "interruption")? {
+            pb::ClientSessionOpenInterruption::Abandoned => SessionOpenInterruption::Abandoned,
+            pb::ClientSessionOpenInterruption::PageHidden => SessionOpenInterruption::PageHidden,
+            pb::ClientSessionOpenInterruption::Unspecified => {
+                return Err(DecodeModelError::InvalidField("interruption"));
+            }
+        },
+    })
+}
+
+/// A cause, or none from a page that predates causes.
+fn decode_unresponsive_cause(
+    cause: i32,
+) -> Result<Option<SessionUnresponsiveCause>, DecodeModelError> {
+    Ok(match known(cause, "cause")? {
+        pb::ClientSessionUnresponsiveCause::Unspecified => None,
+        pb::ClientSessionUnresponsiveCause::Heartbeat => Some(SessionUnresponsiveCause::Heartbeat),
+        pb::ClientSessionUnresponsiveCause::ReturnProbe => {
+            Some(SessionUnresponsiveCause::ReturnProbe)
+        }
+        pb::ClientSessionUnresponsiveCause::NoResponse => {
+            Some(SessionUnresponsiveCause::NoResponse)
+        }
+        pb::ClientSessionUnresponsiveCause::StreamsUnanswered => {
+            Some(SessionUnresponsiveCause::StreamsUnanswered)
+        }
     })
 }
 
@@ -459,8 +591,25 @@ mod tests {
                     message: text.clone(),
                 },
             },
+            ClientEventKind::SessionOpenInterrupted {
+                stage: SessionOpenStage::Bootstrap,
+                after: Duration::from_millis(700),
+                interruption: SessionOpenInterruption::PageHidden,
+            },
             ClientEventKind::SessionUnresponsive {
                 lifetime: Duration::from_secs(2),
+                cause: None,
+            },
+            ClientEventKind::SessionUnresponsive {
+                lifetime: Duration::from_secs(2),
+                cause: Some(SessionUnresponsiveCause::StreamsUnanswered),
+            },
+            ClientEventKind::TerminalOpenFailed {
+                stage: TerminalOpenStage::Stream,
+                after: Duration::from_secs(5),
+            },
+            ClientEventKind::TerminalFailed {
+                cause: TerminalFailureCause::RetriesSpent,
             },
             ClientEventKind::GatewayMoved {
                 from: Some(MachineName::try_new("gus".to_owned()).unwrap()),

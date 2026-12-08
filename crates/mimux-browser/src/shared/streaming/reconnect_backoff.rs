@@ -1,13 +1,12 @@
 //! When the shared stream session and each subscription retry, so failures cost one request per
 //! wait rather than one per subscriber.
 
-use mimux_transport::Millis;
+use mimux_transport::{Millis, limits::SESSION_OPEN_RETRY_DELAY_MAX_MS};
 
 /// A stream that stayed open this long proved the connection healthy, so its next reopening
 /// starts again from the initial delay.
 pub(crate) const STREAM_HEALTHY_MS: Millis = 10_000;
 const SESSION_RETRY_DELAY_INITIAL_MS: Millis = 1_000;
-const SESSION_RETRY_DELAY_MAX_MS: Millis = 30_000;
 
 /// One subscription's delay before reopening its stream.
 #[derive(Clone, Copy, Debug)]
@@ -47,16 +46,16 @@ pub(super) struct SessionOpenBackoff {
 }
 
 impl SessionOpenBackoff {
-    pub(super) fn admits(&self, now_ms: Millis) -> bool {
-        self.retry_at_ms
-            .is_none_or(|retry_at_ms| now_ms >= retry_at_ms)
+    /// When the session may try again, while it may not at `now_ms`.
+    pub(super) fn refuses_until(&self, now_ms: Millis) -> Option<Millis> {
+        self.retry_at_ms.filter(|retry_at_ms| now_ms < *retry_at_ms)
     }
 
     pub(super) fn record_failure(&mut self, now_ms: Millis) {
         let doublings = self.failures.min(16);
         let delay_ms = SESSION_RETRY_DELAY_INITIAL_MS
             .saturating_mul(1 << doublings)
-            .min(SESSION_RETRY_DELAY_MAX_MS);
+            .min(SESSION_OPEN_RETRY_DELAY_MAX_MS);
         self.failures = self.failures.saturating_add(1);
         self.retry_at_ms = Some(now_ms.saturating_add(delay_ms));
     }
@@ -93,18 +92,19 @@ mod tests {
     #[test]
     fn session_failures_hold_every_subscriber_until_a_bounded_delay() {
         let mut backoff = SessionOpenBackoff::default();
-        assert!(backoff.admits(0));
+        assert_eq!(backoff.refuses_until(0), None);
         backoff.record_failure(0);
-        assert!(!backoff.admits(999));
-        assert!(backoff.admits(1_000));
+        assert_eq!(backoff.refuses_until(999), Some(1_000));
+        assert_eq!(backoff.refuses_until(1_000), None);
         backoff.record_failure(1_000);
-        assert!(!backoff.admits(2_999));
-        assert!(backoff.admits(3_000));
+        assert_eq!(backoff.refuses_until(2_999), Some(3_000));
+        assert_eq!(backoff.refuses_until(3_000), None);
         for _ in 0..40 {
             backoff.record_failure(10_000);
         }
-        assert!(!backoff.admits(10_000 + SESSION_RETRY_DELAY_MAX_MS - 1));
-        assert!(backoff.admits(10_000 + SESSION_RETRY_DELAY_MAX_MS));
+        let retry_at = 10_000 + SESSION_OPEN_RETRY_DELAY_MAX_MS;
+        assert_eq!(backoff.refuses_until(retry_at - 1), Some(retry_at));
+        assert_eq!(backoff.refuses_until(retry_at), None);
     }
 
     #[test]
@@ -114,15 +114,16 @@ mod tests {
             backoff.record_failure(0);
         }
         backoff.retry_now();
-        assert!(backoff.admits(0));
+        assert_eq!(backoff.refuses_until(0), None);
         backoff.record_failure(0);
-        assert!(
-            !backoff.admits(8_000 - 1),
+        assert_eq!(
+            backoff.refuses_until(8_000 - 1),
+            Some(8_000),
             "a failure after returning keeps the grown delay"
         );
         backoff.record_success();
-        assert!(backoff.admits(0));
+        assert_eq!(backoff.refuses_until(0), None);
         backoff.record_failure(0);
-        assert!(backoff.admits(SESSION_RETRY_DELAY_INITIAL_MS));
+        assert_eq!(backoff.refuses_until(SESSION_RETRY_DELAY_INITIAL_MS), None);
     }
 }

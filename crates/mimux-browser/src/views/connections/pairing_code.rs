@@ -160,6 +160,7 @@ async fn watch_pairing(
     let operation = async {
         let response = crate::shared::streaming::Updates::open(
             client.clone(),
+            crate::shared::streaming::StreamOpener::new(),
             pb::stream_open::Request::Pairing(pb::WatchPairingRequest {
                 credential: credential.expose().to_owned(),
             }),

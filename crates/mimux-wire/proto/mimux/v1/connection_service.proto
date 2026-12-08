@@ -95,6 +95,9 @@ message ClientEvent {
     ClientServiceWorkerFallback service_worker_fallback = 19;
     ClientPanic panic = 20;
     ClientLogged logged = 21;
+    ClientSessionOpenInterrupted session_open_interrupted = 22;
+    ClientTerminalOpenFailed terminal_open_failed = 23;
+    ClientTerminalFailed terminal_failed = 24;
   }
 }
 
@@ -132,6 +135,21 @@ enum ClientSessionOpenStage {
   CLIENT_SESSION_OPEN_STAGE_HANDSHAKE = 2;
 }
 
+// A session open that stopped, or was left pending, before it opened or failed.
+message ClientSessionOpenInterrupted {
+  ClientSessionOpenStage stage = 1;
+  uint64 after_ms = 2;
+  ClientSessionOpenInterruption interruption = 3;
+}
+
+enum ClientSessionOpenInterruption {
+  CLIENT_SESSION_OPEN_INTERRUPTION_UNSPECIFIED = 0;
+  // The page gave the open up, as when it left or replaced the session.
+  CLIENT_SESSION_OPEN_INTERRUPTION_ABANDONED = 1;
+  // The page went to the background with the open still pending.
+  CLIENT_SESSION_OPEN_INTERRUPTION_PAGE_HIDDEN = 2;
+}
+
 message ClientSessionClosed {
   uint64 lifetime_ms = 1;
   oneof close {
@@ -149,6 +167,51 @@ message ClientSessionCleanClose {
 
 message ClientSessionUnresponsive {
   uint64 lifetime_ms = 1;
+  // Unspecified from pages that predate causes.
+  ClientSessionUnresponsiveCause cause = 2;
+}
+
+enum ClientSessionUnresponsiveCause {
+  CLIENT_SESSION_UNRESPONSIVE_CAUSE_UNSPECIFIED = 0;
+  // An echo of the session's heartbeat was overdue.
+  CLIENT_SESSION_UNRESPONSIVE_CAUSE_HEARTBEAT = 1;
+  // A terminal's probe went unanswered after the page returned, with nothing answering since.
+  CLIENT_SESSION_UNRESPONSIVE_CAUSE_RETURN_PROBE = 2;
+  // A stream did not open or answer in time, with nothing answering since it began opening.
+  CLIENT_SESSION_UNRESPONSIVE_CAUSE_NO_RESPONSE = 3;
+  // New streams kept failing to open or answer in time while older ones answered.
+  CLIENT_SESSION_UNRESPONSIVE_CAUSE_STREAMS_UNANSWERED = 4;
+}
+
+// A terminal's attempt to open its stream failed.
+message ClientTerminalOpenFailed {
+  ClientTerminalOpenStage stage = 1;
+  uint64 after_ms = 2;
+}
+
+enum ClientTerminalOpenStage {
+  CLIENT_TERMINAL_OPEN_STAGE_UNSPECIFIED = 0;
+  // No stream session opened for the stream to ride on.
+  CLIENT_TERMINAL_OPEN_STAGE_SESSION = 1;
+  // The open session did not create the stream in time.
+  CLIENT_TERMINAL_OPEN_STAGE_STREAM = 2;
+  // The stream asked for the terminal, but closed or ran out of time before the box's answer.
+  CLIENT_TERMINAL_OPEN_STAGE_HELLO = 3;
+}
+
+// A terminal stopped connecting.
+message ClientTerminalFailed {
+  ClientTerminalFailureCause cause = 1;
+}
+
+enum ClientTerminalFailureCause {
+  CLIENT_TERMINAL_FAILURE_CAUSE_UNSPECIFIED = 0;
+  // Every try of a reconnect cycle failed.
+  CLIENT_TERMINAL_FAILURE_CAUSE_RETRIES_SPENT = 1;
+  // The connection was lost under a reconnect policy that leaves reopening to the user.
+  CLIENT_TERMINAL_FAILURE_CAUSE_CONNECTION_LOST = 2;
+  // The box refused the terminal.
+  CLIENT_TERMINAL_FAILURE_CAUSE_REJECTED = 3;
 }
 
 // The app moved to the event's gateway.

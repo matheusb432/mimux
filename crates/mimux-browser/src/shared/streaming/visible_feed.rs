@@ -12,7 +12,7 @@ use mimux_models::GatewayMachine;
 use mimux_wire::pb::stream_open;
 use tonic::{Code, Status};
 
-use super::{FeedUpdate, Updates, reconnect_backoff::ReconnectBackoff};
+use super::{FeedUpdate, StreamOpener, Updates, reconnect_backoff::ReconnectBackoff};
 use crate::shared::{
     error::log_warning,
     foreground::{ForegroundContext, ForegroundGeneration, now_ms},
@@ -184,9 +184,10 @@ async fn follow<F: VisibleFeed>(
 ) {
     let mut backoff =
         ReconnectBackoff::new(STREAM_RECONNECT_DELAY_INITIAL_MS, F::RECONNECT_DELAY_MAX_MS);
+    let opener = StreamOpener::new();
     loop {
         let request = feed.request(&client);
-        let open_ms = match Updates::<F::Message>::open(client.clone(), request).await {
+        let open_ms = match Updates::<F::Message>::open(client.clone(), opener, request).await {
             Ok(updates) => {
                 let opened_at = now_ms();
                 follow_updates(&mut feed, updates, request_wire_contract_check.as_ref()).await;

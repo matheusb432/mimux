@@ -234,7 +234,8 @@ async fn handle_named_terminal_socket(
         };
     }
 
-    let opened = match open_terminal::execute(
+    let started = std::time::Instant::now();
+    let opened = open_terminal::execute(
         OpenTerminal {
             session_name: session_name.clone(),
             dimensions,
@@ -244,8 +245,14 @@ async fn handle_named_terminal_socket(
         &state.database,
         state.terminal.clone(),
     )
-    .await
-    {
+    .await;
+    tracing::info!(
+        session = %session_name.as_ref(),
+        open_ms = started.elapsed().as_millis(),
+        opened = opened.is_ok(),
+        "local terminal open finished"
+    );
+    let opened = match opened {
         Ok(opened) => opened,
         Err(error) => {
             if matches!(&error, Error::SessionNotFound { .. }) {

@@ -76,7 +76,10 @@ mod tests {
                     message: ClientEventText::default(),
                 },
             },
-            ClientEventKind::SessionUnresponsive { lifetime },
+            ClientEventKind::SessionUnresponsive {
+                lifetime,
+                cause: None,
+            },
         ]
     }
 

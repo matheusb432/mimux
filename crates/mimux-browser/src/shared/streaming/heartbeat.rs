@@ -154,6 +154,9 @@ fn stopped_answering(generation: SessionGeneration) {
     web_sys::console::warn_1(
         &"The stream connection stopped answering its heartbeat, so it is replaced.".into(),
     );
-    crate::shared::client_events::record_session_unresponsive(generation);
+    crate::shared::client_events::record_session_unresponsive(
+        generation,
+        mimux_models::connections::client_event::SessionUnresponsiveCause::Heartbeat,
+    );
     forget_session(generation);
 }

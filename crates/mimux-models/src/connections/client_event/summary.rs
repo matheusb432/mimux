@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use super::{
     ClientEvent, ClientEventKind, ClientEventTime, LoggedSeverity, PageVisibility,
-    RETURN_LOSS_WINDOW, ReportingDevice, SessionClose, SessionOpenStage, StoredClientEvent,
+    RETURN_LOSS_WINDOW, ReportingDevice, SessionClose, SessionOpenInterruption, SessionOpenStage,
+    StoredClientEvent, TerminalFailureCause,
 };
 
 /// What a stretch of one device's events holds.
@@ -17,6 +18,8 @@ pub struct ClientEventTally {
     pub open_failures_at_handshake: u32,
     /// The open failures that ran out of time rather than failing.
     pub open_timeouts: u32,
+    /// Opens the page gave up before they opened or failed.
+    pub opens_abandoned: u32,
     /// Sessions lost without a close while the page was in the foreground. As for those it gave up
     /// on, one recorded as visible within [`RETURN_LOSS_WINDOW`] of the page's return counts as
     /// hidden.
@@ -25,6 +28,10 @@ pub struct ClientEventTally {
     /// Sessions the page gave up on while in the foreground.
     pub sessions_unresponsive_visible: u32,
     pub sessions_unresponsive_hidden: u32,
+    /// Terminal stream attempts that failed to open.
+    pub terminal_open_failures: u32,
+    /// Terminals that stopped connecting after losing their connection, rather than refused.
+    pub terminals_failed: u32,
     pub gateway_moves: u32,
     pub service_worker_fallbacks: u32,
     pub panics: u32,
@@ -69,6 +76,14 @@ impl ClientEventTally {
                     add(&mut self.open_timeouts, 1);
                 }
             }
+            ClientEventKind::SessionOpenInterrupted {
+                interruption: SessionOpenInterruption::Abandoned,
+                ..
+            } => add(&mut self.opens_abandoned, 1),
+            ClientEventKind::TerminalOpenFailed { .. } => add(&mut self.terminal_open_failures, 1),
+            ClientEventKind::TerminalFailed {
+                cause: TerminalFailureCause::RetriesSpent | TerminalFailureCause::ConnectionLost,
+            } => add(&mut self.terminals_failed, 1),
             ClientEventKind::SessionClosed {
                 close: SessionClose::Lost { .. },
                 ..
@@ -96,9 +111,16 @@ impl ClientEventTally {
             }
             ClientEventKind::PageHidden
             | ClientEventKind::PageShown { .. }
+            | ClientEventKind::SessionOpenInterrupted {
+                interruption: SessionOpenInterruption::PageHidden,
+                ..
+            }
             | ClientEventKind::SessionClosed {
                 close: SessionClose::Clean { .. },
                 ..
+            }
+            | ClientEventKind::TerminalFailed {
+                cause: TerminalFailureCause::Rejected,
             }
             | ClientEventKind::BoxGoingDown { .. } => {}
         }
@@ -223,7 +245,7 @@ pub fn events_by_device(events: &[StoredClientEvent]) -> Vec<DeviceEvents<'_>> {
 mod tests {
     use super::*;
     use crate::connections::{
-        client_event::{ClientEventKey, ClientEventText},
+        client_event::{ClientEventKey, ClientEventText, TerminalOpenStage},
         client_start::{ClientStart, PageNavigation, PreviousPageEnd},
     };
 
@@ -319,7 +341,10 @@ mod tests {
             .iter()
             .map(|event| match event.kind.dropped_session_lifetime() {
                 Some(lifetime) => ClientEvent {
-                    kind: ClientEventKind::SessionUnresponsive { lifetime },
+                    kind: ClientEventKind::SessionUnresponsive {
+                        lifetime,
+                        cause: None,
+                    },
                     ..event.clone()
                 },
                 None => event.clone(),
@@ -467,5 +492,37 @@ mod tests {
         assert_eq!(tally.sessions_lost_hidden, 1);
         assert_eq!(tally.sessions_lost_visible, 0);
         assert_eq!(tally.errors, 3);
+    }
+
+    #[test]
+    fn terminals_count_their_failed_opens_and_only_failures_the_connection_caused() {
+        use PageVisibility::Visible;
+        let failed = |cause| ClientEventKind::TerminalFailed { cause };
+        let interrupted = |interruption| ClientEventKind::SessionOpenInterrupted {
+            stage: SessionOpenStage::Handshake,
+            after: Duration::from_secs(2),
+            interruption,
+        };
+        let events = [
+            at(
+                1,
+                Visible,
+                ClientEventKind::TerminalOpenFailed {
+                    stage: TerminalOpenStage::Session,
+                    after: Duration::from_millis(5),
+                },
+            ),
+            at(2, Visible, failed(TerminalFailureCause::RetriesSpent)),
+            at(3, Visible, failed(TerminalFailureCause::ConnectionLost)),
+            at(4, Visible, failed(TerminalFailureCause::Rejected)),
+            at(5, Visible, interrupted(SessionOpenInterruption::Abandoned)),
+            at(6, Visible, interrupted(SessionOpenInterruption::PageHidden)),
+        ];
+
+        let tally = ClientEventTally::from_events(&events);
+
+        assert_eq!(tally.terminal_open_failures, 1);
+        assert_eq!(tally.terminals_failed, 2);
+        assert_eq!(tally.opens_abandoned, 1);
     }
 }

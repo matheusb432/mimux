@@ -8,7 +8,8 @@ use mimux_models::{
     connections::{
         client_event::{
             ClientEventKind, ClientEventText, GatewayMoveCause, LoggedSeverity,
-            ServiceWorkerFallbackCause, SessionClose, SessionOpenStage,
+            ServiceWorkerFallbackCause, SessionClose, SessionOpenInterruption, SessionOpenStage,
+            SessionUnresponsiveCause, TerminalFailureCause, TerminalOpenStage,
         },
         client_start::{ClientStart, PageNavigation, PageRestartReason, PreviousPageEnd},
     },
@@ -50,6 +51,15 @@ pub fn encode_client_event_fields(kind: &ClientEventKind) -> Value {
             "after_ms": millis(*after),
             "message": message.as_str(),
         }),
+        ClientEventKind::SessionOpenInterrupted {
+            stage,
+            after,
+            interruption,
+        } => json!({
+            "stage": stage.as_str(),
+            "after_ms": millis(*after),
+            "interruption": interruption.as_str(),
+        }),
         ClientEventKind::SessionClosed { lifetime, close } => match close {
             SessionClose::Clean { code, reason } => json!({
                 "lifetime_ms": millis(*lifetime),
@@ -63,9 +73,15 @@ pub fn encode_client_event_fields(kind: &ClientEventKind) -> Value {
                 "message": message.as_str(),
             }),
         },
-        ClientEventKind::SessionUnresponsive { lifetime } => {
-            json!({ "lifetime_ms": millis(*lifetime) })
-        }
+        ClientEventKind::SessionUnresponsive { lifetime, cause } => json!({
+            "lifetime_ms": millis(*lifetime),
+            "cause": cause.map(SessionUnresponsiveCause::as_str),
+        }),
+        ClientEventKind::TerminalOpenFailed { stage, after } => json!({
+            "stage": stage.as_str(),
+            "after_ms": millis(*after),
+        }),
+        ClientEventKind::TerminalFailed { cause } => json!({ "cause": cause.as_str() }),
         ClientEventKind::GatewayMoved { from, cause } => json!({
             "from": from.as_ref().map(ToString::to_string),
             "cause": cause.as_str(),
@@ -119,6 +135,11 @@ pub fn decode_client_event_fields(kind: &str, fields: &Value) -> Option<ClientEv
             after: fields.duration("after_ms")?,
             message: fields.event_text("message")?,
         },
+        "session_open_interrupted" => ClientEventKind::SessionOpenInterrupted {
+            stage: SessionOpenStage::from_name(fields.text("stage")?)?,
+            after: fields.duration("after_ms")?,
+            interruption: SessionOpenInterruption::from_name(fields.text("interruption")?)?,
+        },
         "session_closed" => ClientEventKind::SessionClosed {
             lifetime: fields.duration("lifetime_ms")?,
             close: match fields.text("close")? {
@@ -134,6 +155,18 @@ pub fn decode_client_event_fields(kind: &str, fields: &Value) -> Option<ClientEv
         },
         "session_unresponsive" => ClientEventKind::SessionUnresponsive {
             lifetime: fields.duration("lifetime_ms")?,
+            // Rows of pages that predate causes hold none.
+            cause: match fields.0.get("cause") {
+                None | Some(Value::Null) => None,
+                Some(cause) => Some(SessionUnresponsiveCause::from_name(cause.as_str()?)?),
+            },
+        },
+        "terminal_open_failed" => ClientEventKind::TerminalOpenFailed {
+            stage: TerminalOpenStage::from_name(fields.text("stage")?)?,
+            after: fields.duration("after_ms")?,
+        },
+        "terminal_failed" => ClientEventKind::TerminalFailed {
+            cause: TerminalFailureCause::from_name(fields.text("cause")?)?,
         },
         "gateway_moved" => ClientEventKind::GatewayMoved {
             from: match fields.0.get("from")? {
@@ -273,8 +306,25 @@ mod tests {
                     message: text.clone(),
                 },
             },
+            ClientEventKind::SessionOpenInterrupted {
+                stage: SessionOpenStage::Handshake,
+                after: Duration::from_millis(1_200),
+                interruption: SessionOpenInterruption::Abandoned,
+            },
             ClientEventKind::SessionUnresponsive {
                 lifetime: Duration::from_secs(3),
+                cause: None,
+            },
+            ClientEventKind::SessionUnresponsive {
+                lifetime: Duration::from_secs(3),
+                cause: Some(SessionUnresponsiveCause::Heartbeat),
+            },
+            ClientEventKind::TerminalOpenFailed {
+                stage: TerminalOpenStage::Session,
+                after: Duration::from_millis(4),
+            },
+            ClientEventKind::TerminalFailed {
+                cause: TerminalFailureCause::ConnectionLost,
             },
             ClientEventKind::GatewayMoved {
                 from: None,
@@ -325,6 +375,24 @@ mod tests {
         assert_eq!(
             decode_client_event_fields("panic", &json!({ "message": "x".repeat(257) })),
             None
+        );
+        assert_eq!(
+            decode_client_event_fields(
+                "session_unresponsive",
+                &json!({ "lifetime_ms": 1, "cause": "bored" })
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn rows_of_pages_that_predate_unresponsive_causes_read_without_one() {
+        assert_eq!(
+            decode_client_event_fields("session_unresponsive", &json!({ "lifetime_ms": 1_500 })),
+            Some(ClientEventKind::SessionUnresponsive {
+                lifetime: Duration::from_millis(1_500),
+                cause: None,
+            })
         );
     }
 }

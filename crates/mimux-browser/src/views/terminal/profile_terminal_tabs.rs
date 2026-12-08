@@ -406,9 +406,11 @@ impl TabsStream {
         } else {
             STREAM_CONNECTION_OPEN_TIMEOUT_MS
         };
+        let opener = crate::shared::streaming::StreamOpener::new();
         loop {
             let response = crate::shared::streaming::Updates::open_with_timeout(
                 grpc_client.clone(),
+                opener,
                 mimux_wire::pb::stream_open::Request::ProfileTabs(
                     WatchProfileTerminalTabsRequest {
                         profile_id: *profile_id.as_ref(),

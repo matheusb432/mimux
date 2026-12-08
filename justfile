@@ -520,6 +520,13 @@ e2e-terminal-input:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin terminal_input_check
 
+# Check, in headless Chromium at phone size, that a shown terminal that spent its tries while the app's stream session could not open attaches again by itself once the session opens, without a reload, a page return, or being shown again, after the app refreshed in place on learning its box's name, as after a move to another box.
+[group('quality')]
+e2e-terminal-recovery:
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin terminal_recovery_check
+
 # Check, in headless Chromium at phone size, that the app says how long ago the saved data it shows was saved: it saves the workspace under a clock set two days back, launches again while the server answers nothing, and reads the status mark's label and details, then that the mark leaves once the server answers, in English and Brazilian Portuguese, writing screenshots into `output`.
 [group('quality')]
 e2e-saved-data output='.artifacts/saved-data-check':

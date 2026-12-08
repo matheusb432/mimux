@@ -8,10 +8,12 @@
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
+    time::Duration,
 };
 
 use bytes::Bytes;
 use mimux_client::MimuxClient;
+use mimux_models::connections::client_event::TerminalOpenStage;
 use mimux_transport::{
     Millis,
     client::{
@@ -33,8 +35,8 @@ use wasm_bindgen::{JsCast, prelude::Closure};
 use crate::shared::{
     foreground::{ForegroundContext, ForegroundEvent, ForegroundSubscription, now_ms},
     streaming::{
-        BrowserStream, StreamConnectionAttempt, StreamSender, stream_connection,
-        stream_hold::held_streams_released,
+        BrowserStream, StreamConnectionAttempt, StreamOpenError, StreamOpener, StreamSender,
+        retry_session_soon, session_opened, stream_connection, stream_hold::held_streams_released,
     },
 };
 
@@ -58,6 +60,22 @@ pub type TerminalResumeEligibility = Box<dyn Fn() -> bool>;
 pub type ConnectionStateHandler = Box<dyn Fn(ConnState)>;
 /// Tells the user that input typed while the stream could not take it stopped being kept.
 pub type HeldInputNoticeHandler = Box<dyn Fn(HeldInputNotice)>;
+/// Observes each attempt to open a stream that failed.
+pub type OpenFailureHandler = Box<dyn Fn(TerminalOpenFailure)>;
+
+/// An attempt to open a stream that failed: where, and how long after it began.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminalOpenFailure {
+    pub stage: TerminalOpenStage,
+    pub after: Duration,
+}
+
+/// The stream attempt in progress, until it is accepted or fails.
+#[derive(Clone, Copy)]
+struct OpenAttempt {
+    started_at: Millis,
+    request_sent: bool,
+}
 
 /// Terminal-specific behavior supplied to the connection driver.
 struct TerminalConnectionHandlers {
@@ -70,6 +88,7 @@ struct TerminalConnectionHandlers {
     resume_eligibility: TerminalResumeEligibility,
     on_state: ConnectionStateHandler,
     on_held_input_notice: HeldInputNoticeHandler,
+    on_open_failed: OpenFailureHandler,
 }
 
 struct TerminalConnectionInner {
@@ -77,6 +96,11 @@ struct TerminalConnectionInner {
     stream: RefCell<Option<StreamSender>>,
     stream_abort: RefCell<Option<futures_util::future::AbortHandle>>,
     stream_connection: RefCell<Option<StreamConnectionAttempt>>,
+    /// Names this connection's streams to the shared session across its attempts.
+    opener: StreamOpener,
+    open_attempt: Cell<Option<OpenAttempt>>,
+    /// Follows the shared session's opens, which reopen a stream waiting for one.
+    session_open_follower: RefCell<Option<futures_util::future::AbortHandle>>,
     generation: Cell<u64>,
     timer: Cell<Option<i32>>,
     renderer_resume_timer: Cell<Option<i32>>,
@@ -112,6 +136,7 @@ impl TerminalConnectionHandle {
 
     /// Marks the terminal handshake as accepted by the server.
     pub fn accept_handshake(&self) {
+        self.connection.open_attempt.set(None);
         self.connection
             .core
             .borrow_mut()
@@ -149,6 +174,7 @@ impl TerminalConnectionHandle {
 
     /// Marks the current open attempt as rejected by the server.
     pub fn reject(&self) {
+        self.connection.open_attempt.set(None);
         self.connection
             .core
             .borrow_mut()
@@ -175,6 +201,7 @@ pub struct TerminalConnectionConfig {
     pub resume_eligibility: TerminalResumeEligibility,
     pub on_state: ConnectionStateHandler,
     pub on_held_input_notice: HeldInputNoticeHandler,
+    pub on_open_failed: OpenFailureHandler,
 }
 
 fn start_connection_attempt(
@@ -184,8 +211,9 @@ fn start_connection_attempt(
 ) {
     debug_assert!(matches!(input, ConnInput::Connect(_) | ConnInput::Retry(_)));
     core.handle_input(input);
-    // A terminal's server hello owns reconnect policy. Until it arrives, reconnecting could
-    // silently replace a connection-owned direct shell whose handshake was lost in transit.
+    // A terminal's server hello owns reconnect policy. Until it arrives, the caller's initial
+    // policy governs a loss after the open request went out, since reconnecting could silently
+    // replace a connection-owned terminal, such as a picker's, whose handshake was lost in transit.
     core.handle_input(ConnInput::AutomaticReconnectChanged(
         policy == TerminalReconnectPolicy::Automatic,
     ));
@@ -207,6 +235,7 @@ impl TerminalConnection {
             resume_eligibility,
             on_state,
             on_held_input_notice,
+            on_open_failed,
         } = config;
 
         let visibility_since = wall_clock_ms();
@@ -232,6 +261,9 @@ impl TerminalConnection {
             stream: RefCell::new(None),
             stream_abort: RefCell::new(None),
             stream_connection: RefCell::new(None),
+            opener: StreamOpener::new(),
+            open_attempt: Cell::new(None),
+            session_open_follower: RefCell::new(None),
             generation: Cell::new(0),
             timer: Cell::new(None),
             renderer_resume_timer: Cell::new(None),
@@ -250,6 +282,7 @@ impl TerminalConnection {
                 resume_eligibility,
                 on_state,
                 on_held_input_notice,
+                on_open_failed,
             },
             timeout_callback: RefCell::new(None),
             renderer_resume_callback: RefCell::new(None),
@@ -260,6 +293,7 @@ impl TerminalConnection {
 
         install_callbacks(&connection);
         subscribe_foreground(&connection);
+        follow_session_opens(&connection);
 
         // The core produced its initial effects before browser callbacks were installed.
         apply_pending_effects(&connection);
@@ -290,8 +324,9 @@ impl TerminalConnection {
         self.connection.core.borrow().state()
     }
 
-    /// Starts a fresh bounded reconnect cycle.
+    /// Starts a fresh bounded reconnect cycle, letting a backing-off shared session try at once.
     pub fn retry(&self) {
+        retry_session_soon();
         clear_timer(&self.connection);
         start_connection_attempt(
             &mut self.connection.core.borrow_mut(),
@@ -318,6 +353,9 @@ impl TerminalConnection {
         clear_renderer_resume_timer(&self.connection);
         clear_window_timeout(&self.connection.release_timer);
         self.connection.foreground_subscription.borrow_mut().take();
+        if let Some(follower) = self.connection.session_open_follower.borrow_mut().take() {
+            follower.abort();
+        }
         detach_and_close(&self.connection);
         // All browser references are detached before callback storage is dropped.
         self.connection.timeout_callback.borrow_mut().take();
@@ -336,8 +374,17 @@ fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
                 detach_and_close(connection);
             }
             ConnEffect::RecoverTransport => {
-                if let Some(attempt) = connection.stream_connection.borrow().as_ref() {
-                    attempt.recover_if_unresponsive();
+                let attempt = connection.stream_connection.borrow().clone();
+                if let Some(attempt) = attempt {
+                    let stage = match connection.open_attempt.get() {
+                        Some(OpenAttempt {
+                            request_sent: true, ..
+                        }) => TerminalOpenStage::Hello,
+                        _ if attempt.is_session_opening() => TerminalOpenStage::Session,
+                        _ => TerminalOpenStage::Stream,
+                    };
+                    report_open_failure(connection, stage);
+                    attempt.report_stream_unanswered();
                 }
             }
             ConnEffect::ResumeProbeUnanswered => {
@@ -353,7 +400,7 @@ fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
                 schedule_renderer_resume(connection);
             }
             ConnEffect::StateChanged(state) => {
-                if state == ConnState::Failed {
+                if matches!(state, ConnState::Failed(_)) {
                     connection.held_input.borrow_mut().discard();
                 }
                 (connection.handlers.on_state)(state);
@@ -405,7 +452,11 @@ fn open_stream_once_released(
 fn start_stream(connection: &Rc<TerminalConnectionInner>) {
     let generation = connection.generation.get();
     let weak = Rc::downgrade(connection);
-    let attempt = stream_connection(connection.handlers.client.clone());
+    connection.open_attempt.set(Some(OpenAttempt {
+        started_at: now_ms(),
+        request_sent: false,
+    }));
+    let attempt = stream_connection(connection.handlers.client.clone(), connection.opener);
     *connection.stream_connection.borrow_mut() = Some(attempt.clone());
     let request = (connection.handlers.open_request)();
     let (abort, registration) = futures_util::future::AbortHandle::new_pair();
@@ -425,8 +476,48 @@ async fn run_stream(
     attempt: StreamConnectionAttempt,
     request: pb::stream_open::Request,
 ) {
-    if let Ok(mut stream) = BrowserStream::open(attempt, request).await {
-        consume_stream(&weak, generation, &mut stream).await;
+    match BrowserStream::open(attempt, request).await {
+        Ok(mut stream) => {
+            if let Some(connection) = current_connection(&weak, generation) {
+                if let Some(open_attempt) = connection.open_attempt.get() {
+                    connection.open_attempt.set(Some(OpenAttempt {
+                        request_sent: true,
+                        ..open_attempt
+                    }));
+                }
+                connection
+                    .core
+                    .borrow_mut()
+                    .handle_input(ConnInput::OpenRequestSent);
+            }
+            consume_stream(&weak, generation, &mut stream).await;
+            if let Some(connection) = current_connection(&weak, generation) {
+                report_open_failure(&connection, TerminalOpenStage::Hello);
+            }
+        }
+        Err(StreamOpenError::Refused { retry_at }) => {
+            if let Some(connection) = current_connection(&weak, generation) {
+                connection
+                    .core
+                    .borrow_mut()
+                    .handle_input(ConnInput::OpenRefused {
+                        now: now_ms(),
+                        retry_at,
+                    });
+                apply_pending_effects(&connection);
+            }
+            return;
+        }
+        Err(StreamOpenError::Session(_)) => {
+            if let Some(connection) = current_connection(&weak, generation) {
+                report_open_failure(&connection, TerminalOpenStage::Session);
+            }
+        }
+        Err(StreamOpenError::Stream(_)) => {
+            if let Some(connection) = current_connection(&weak, generation) {
+                report_open_failure(&connection, TerminalOpenStage::Stream);
+            }
+        }
     }
     if let Some(connection) = current_connection(&weak, generation) {
         connection
@@ -435,6 +526,17 @@ async fn run_stream(
             .handle_input(ConnInput::SocketClosed(now_ms()));
         apply_pending_effects(&connection);
     }
+}
+
+/// Reports the attempt in progress as failed at `stage`, once.
+fn report_open_failure(connection: &TerminalConnectionInner, stage: TerminalOpenStage) {
+    let Some(attempt) = connection.open_attempt.take() else {
+        return;
+    };
+    (connection.handlers.on_open_failed)(TerminalOpenFailure {
+        stage,
+        after: Duration::from_millis(now_ms().saturating_sub(attempt.started_at)),
+    });
 }
 
 async fn consume_stream(
@@ -547,6 +649,7 @@ fn detach_and_close(connection: &TerminalConnectionInner) {
         .set(connection.generation.get().wrapping_add(1));
     connection.stream.borrow_mut().take();
     connection.stream_connection.borrow_mut().take();
+    connection.open_attempt.set(None);
     if let Some(abort) = connection.stream_abort.borrow_mut().take() {
         abort.abort();
     }
@@ -677,15 +780,20 @@ fn reconcile_demand(connection: &Rc<TerminalConnectionInner>) {
     clear_window_timeout(&connection.release_timer);
     let now = wall_clock_ms();
     let mut visibility = connection.visibility.get();
+    let shown_before = visibility.demand(now) == StreamDemand::Shown;
     visibility.set_tab_shown((connection.handlers.resume_eligibility)(), now);
     visibility.set_page_shown(connection.foreground.is_visible_untracked(), now);
     connection.visibility.set(visibility);
     let demand = visibility.demand(now);
+    if demand == StreamDemand::Shown && !shown_before {
+        // Showing a terminal admits a session that backs off at once, as a page return does.
+        retry_session_soon();
+    }
     let reopened = {
         let mut core = connection.core.borrow_mut();
-        let paused = core.state() == ConnState::Paused;
+        let stopped = matches!(core.state(), ConnState::Paused | ConnState::Failed(_));
         core.handle_input(ConnInput::DemandChanged(demand, now_ms()));
-        paused && core.state() != ConnState::Paused
+        stopped && core.state() == ConnState::Connecting
     };
     if reopened {
         // A fresh stream has nothing to verify after the page's return.
@@ -787,6 +895,39 @@ fn subscribe_foreground(connection: &Rc<TerminalConnectionInner>) {
     *connection.foreground_subscription.borrow_mut() = Some(subscription);
 }
 
+/// Feeds each session the shared connection opens to the core until shutdown, so a shown stream
+/// waiting to reconnect opens at once.
+fn follow_session_opens(connection: &Rc<TerminalConnectionInner>) {
+    let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+    *connection.session_open_follower.borrow_mut() = Some(abort);
+    let following = futures_util::future::Abortable::new(
+        feed_session_opens(Rc::downgrade(connection)),
+        registration,
+    );
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = following.await;
+    });
+}
+
+async fn feed_session_opens(weak_connection: Weak<TerminalConnectionInner>) {
+    loop {
+        session_opened().await;
+        let Some(connection) = weak_connection.upgrade() else {
+            return;
+        };
+        if connection.suspended.get() {
+            return;
+        }
+        if connection.foreground.is_visible_untracked() {
+            connection
+                .core
+                .borrow_mut()
+                .handle_input(ConnInput::SessionOpened(now_ms()));
+            apply_pending_effects(&connection);
+        }
+    }
+}
+
 fn resume_browser_connection_if_eligible(connection: &Rc<TerminalConnectionInner>) {
     if connection.suspended.get()
         || !connection.foreground.is_visible_untracked()
@@ -821,6 +962,8 @@ fn jitter_seed() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use mimux_transport::client::ConnFailure;
+
     use super::*;
 
     #[test]
@@ -847,14 +990,21 @@ mod tests {
     }
 
     #[test]
-    fn connection_attempts_do_not_assume_reconnect_before_the_server_hello() {
+    fn connection_attempts_do_not_assume_reconnect_once_their_request_went_out() {
         for input in [ConnInput::Connect(0), ConnInput::Retry(0)] {
-            let mut core = ConnCore::new(1, ResumeStrategy::Probe);
-            start_connection_attempt(&mut core, input, TerminalReconnectPolicy::Explicit);
+            let mut unsent = ConnCore::new(1, ResumeStrategy::Probe);
+            start_connection_attempt(&mut unsent, input, TerminalReconnectPolicy::Explicit);
+            unsent.handle_input(ConnInput::SocketClosed(1));
+            assert!(
+                matches!(unsent.state(), ConnState::Reconnecting { .. }),
+                "the server never saw an open that failed before its request"
+            );
 
-            core.handle_input(ConnInput::SocketClosed(1));
-
-            assert_eq!(core.state(), ConnState::Failed);
+            let mut sent = ConnCore::new(1, ResumeStrategy::Probe);
+            start_connection_attempt(&mut sent, input, TerminalReconnectPolicy::Explicit);
+            sent.handle_input(ConnInput::OpenRequestSent);
+            sent.handle_input(ConnInput::SocketClosed(1));
+            assert_eq!(sent.state(), ConnState::Failed(ConnFailure::Final));
         }
     }
 }

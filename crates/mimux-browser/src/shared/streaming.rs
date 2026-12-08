@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    mem::DropGuard,
     rc::Rc,
 };
 
@@ -11,8 +12,8 @@ use futures_util::{
     future::{LocalBoxFuture, Shared},
 };
 use mimux_client::MimuxClient;
-use mimux_models::GatewayMachine;
-use mimux_transport::limits::STREAM_CONNECTION_OPEN_TIMEOUT_MS;
+use mimux_models::{GatewayMachine, connections::client_event::SessionUnresponsiveCause};
+use mimux_transport::{Millis, limits::STREAM_CONNECTION_OPEN_TIMEOUT_MS};
 use mimux_wire::{
     feed_fingerprint::FeedFingerprint,
     feed_frames::{DecodeFeedFrameError, FeedCompression, FeedFrameDecoder},
@@ -25,17 +26,19 @@ use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::ReadableStreamDefaultReader;
 
-pub(crate) use self::session_cache::{SessionGeneration, SessionSince};
+pub(crate) use self::session_cache::{SessionGeneration, SessionSince, StreamOpener};
 use self::{
     bindings::{WebTransport, WebTransportBidirectionalStream},
+    open_session::{OpenSession, wake},
     reconnect_backoff::SessionOpenBackoff,
-    session_cache::{SessionAttempt, SessionCache},
+    session_cache::{SessionAttempt, SessionCache, StreamMiss},
 };
 use crate::shared::foreground::now_ms;
 mod bindings;
 pub(crate) mod going_down;
 mod heartbeat;
 pub(crate) mod held_feed;
+mod open_session;
 pub(crate) mod reconnect_backoff;
 mod session_cache;
 pub(crate) mod stream_hold;
@@ -47,20 +50,6 @@ thread_local! {
     static OPEN_BACKOFF: Cell<SessionOpenBackoff> = Cell::new(SessionOpenBackoff::default());
     /// The session whose transport is ready, and who waits for it to close.
     static OPEN_SESSION: RefCell<OpenSession> = const { RefCell::new(OpenSession::new()) };
-}
-
-struct OpenSession {
-    generation: Option<SessionGeneration>,
-    closed: Vec<futures_channel::oneshot::Sender<()>>,
-}
-
-impl OpenSession {
-    const fn new() -> Self {
-        Self {
-            generation: None,
-            closed: Vec::new(),
-        }
-    }
 }
 
 fn update_open_backoff(update: impl FnOnce(&mut SessionOpenBackoff)) {
@@ -77,8 +66,10 @@ pub(crate) fn retry_session_soon() {
     update_open_backoff(SessionOpenBackoff::retry_now);
 }
 
-/// Stops the open session's heartbeat while the page is hidden, when its timers stop or slow down.
+/// Stops the open session's heartbeat while the page is hidden, when its timers stop or slow down,
+/// and records a session open the page leaves pending.
 pub(crate) fn page_hidden() {
+    crate::shared::client_events::record_session_open_pending_at_hide();
     heartbeat::page_hidden();
 }
 
@@ -90,12 +81,12 @@ pub(crate) fn page_shown() {
 
 /// Whether a stream session to the computer is open, whose loss [`session_closed`] reports.
 pub(crate) fn is_session_open() -> bool {
-    OPEN_SESSION.with(|open| open.borrow().generation.is_some())
+    open_session_generation().is_some()
 }
 
 /// The open stream session, to compare a later one with through [`session_since`].
 pub(crate) fn open_session_generation() -> Option<SessionGeneration> {
-    OPEN_SESSION.with(|open| open.borrow().generation)
+    OPEN_SESSION.with(|open| open.borrow().generation())
 }
 
 /// How the open stream session relates to `earlier`, the one [`open_session_generation`] named.
@@ -105,39 +96,35 @@ pub(crate) fn session_since(earlier: Option<SessionGeneration>) -> SessionSince 
 
 /// Resolves when the open session closes; without one, it never resolves.
 pub(crate) fn session_closed() -> impl std::future::Future<Output = ()> {
-    let (sender, receiver) = futures_channel::oneshot::channel();
-    let registered = OPEN_SESSION.with(|open| {
-        let mut open = open.borrow_mut();
-        if open.generation.is_none() {
-            return false;
-        }
-        open.closed.retain(|waiting| !waiting.is_canceled());
-        open.closed.push(sender);
-        true
-    });
+    let receiver = OPEN_SESSION.with(|open| open.borrow_mut().wait_closed());
     async move {
-        if !registered || receiver.await.is_err() {
+        if let Some(receiver) = receiver
+            && receiver.await.is_ok()
+        {
+            return;
+        }
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Resolves when a stream session opens after this call, including after the app moves to another
+/// box.
+pub(crate) fn session_opened() -> impl std::future::Future<Output = ()> {
+    let receiver = OPEN_SESSION.with(|open| open.borrow_mut().wait_opened());
+    async move {
+        if receiver.await.is_err() {
             std::future::pending::<()>().await;
         }
     }
 }
 
 fn mark_session_open(generation: SessionGeneration) {
-    OPEN_SESSION.with(|open| open.borrow_mut().generation = Some(generation));
+    SESSION.with(|slot| slot.borrow_mut().mark_opened(generation));
+    wake(OPEN_SESSION.with(|open| open.borrow_mut().open(generation)));
 }
 
 fn mark_session_closed(generation: SessionGeneration) {
-    let waiting = OPEN_SESSION.with(|open| {
-        let mut open = open.borrow_mut();
-        if open.generation != Some(generation) {
-            return Vec::new();
-        }
-        open.generation = None;
-        std::mem::take(&mut open.closed)
-    });
-    for sender in waiting {
-        let _ = sender.send(());
-    }
+    wake(OPEN_SESSION.with(|open| open.borrow_mut().close(generation)));
 }
 
 /// Pages without WebTransport, such as plain LAN HTTP, cannot open a session, so they never ask
@@ -213,30 +200,74 @@ impl SessionConnection {
     }
 }
 
+/// A subscription's place on the shared session, for one of its opener's attempts.
 #[derive(Clone)]
 pub(crate) struct StreamConnectionAttempt {
-    /// Absent while the shared session backs off, which fails the attempt without a request.
-    attempt: Option<SessionAttempt>,
-    future: SessionFuture,
+    place: SessionPlace,
+    opener: StreamOpener,
+}
+
+#[derive(Clone)]
+enum SessionPlace {
+    /// Joined the shared session, open or opening.
+    Joined {
+        attempt: SessionAttempt,
+        future: SessionFuture,
+    },
+    /// The shared session failed to open and waits before trying again at `retry_at`, so the
+    /// stream is refused without a request.
+    Refused { retry_at: Millis },
+    /// This page cannot open sessions.
+    Unavailable,
+}
+
+/// Why a stream did not open; none of these sent its open request.
+#[derive(Debug)]
+pub(crate) enum StreamOpenError {
+    /// The shared session waits before trying to open again at `retry_at`.
+    Refused { retry_at: Millis },
+    /// No session opened for the stream to ride on.
+    Session(Status),
+    /// The open session did not create the stream.
+    Stream(Status),
+}
+
+impl From<StreamOpenError> for Status {
+    fn from(error: StreamOpenError) -> Self {
+        match error {
+            StreamOpenError::Refused { .. } => {
+                Self::unavailable("The stream connection is waiting to retry.")
+            }
+            StreamOpenError::Session(status) | StreamOpenError::Stream(status) => status,
+        }
+    }
 }
 
 impl StreamConnectionAttempt {
-    fn unavailable(message: &'static str) -> Self {
-        Self {
-            attempt: None,
-            future: futures_util::future::ready(Err(Status::unavailable(message)))
-                .boxed_local()
-                .shared(),
+    /// Whether the session this attempt joined has yet to open or fail.
+    pub(crate) fn is_session_opening(&self) -> bool {
+        match &self.place {
+            SessionPlace::Joined { future, .. } => future.peek().is_none(),
+            SessionPlace::Refused { .. } | SessionPlace::Unavailable => false,
         }
     }
 
-    pub(crate) fn recover_if_unresponsive(&self) {
-        let Some(attempt) = self.attempt else {
+    /// Notes that this attempt's stream got no first frame by its opener's deadline, which may
+    /// retire the session, as the session cache decides.
+    pub(crate) fn report_stream_unanswered(&self) {
+        self.report_stream_miss(StreamMiss::Unanswered(self.opener));
+    }
+
+    fn report_stream_miss(&self, miss: StreamMiss) {
+        let SessionPlace::Joined { attempt, .. } = &self.place else {
             return;
         };
-        let retired = SESSION.with(|slot| slot.borrow_mut().retire_unresponsive(attempt));
-        if let Some(retired) = retired {
-            crate::shared::client_events::record_session_unresponsive(attempt.generation);
+        let retired = SESSION.with(|slot| {
+            slot.borrow_mut()
+                .retire_after_unanswered_stream(*attempt, miss)
+        });
+        if let Some((retired, cause)) = retired {
+            crate::shared::client_events::record_session_unresponsive(attempt.generation, cause);
             retired.close();
         }
     }
@@ -244,7 +275,7 @@ impl StreamConnectionAttempt {
     /// Closes this attempt's session when nothing on it answered since the page returned, so a
     /// stream replacing one that missed its probe opens on a new connection at once.
     pub(crate) fn recover_if_silent_since_return(&self) {
-        let Some(attempt) = self.attempt else {
+        let SessionPlace::Joined { attempt, .. } = &self.place else {
             return;
         };
         let retired = SESSION.with(|slot| {
@@ -252,19 +283,30 @@ impl StreamConnectionAttempt {
                 .retire_silent_since_return(attempt.generation)
         });
         if let Some(retired) = retired {
-            crate::shared::client_events::record_session_unresponsive(attempt.generation);
+            crate::shared::client_events::record_session_unresponsive(
+                attempt.generation,
+                SessionUnresponsiveCause::ReturnProbe,
+            );
             retired.close();
         }
     }
 
-    async fn session(&self) -> Result<StreamSession, Status> {
-        let result = self.future.clone().await;
-        if result.is_err()
-            && let Some(attempt) = self.attempt
-        {
-            forget_session(attempt.generation);
+    async fn session(&self) -> Result<StreamSession, StreamOpenError> {
+        match &self.place {
+            SessionPlace::Joined { attempt, future } => {
+                let result = future.clone().await;
+                if result.is_err() {
+                    forget_session(attempt.generation);
+                }
+                result.map_err(StreamOpenError::Session)
+            }
+            SessionPlace::Refused { retry_at } => Err(StreamOpenError::Refused {
+                retry_at: *retry_at,
+            }),
+            SessionPlace::Unavailable => Err(StreamOpenError::Session(Status::unavailable(
+                "This page cannot open WebTransport sessions.",
+            ))),
         }
-        result
     }
 }
 
@@ -309,28 +351,36 @@ pub(crate) fn shutdown() {
     if let Some(retired) = retired {
         retired.close();
     }
-    OPEN_SESSION.with(|open| *open.borrow_mut() = OpenSession::new());
+    OPEN_SESSION.with(|open| open.borrow_mut().forget());
 }
 
-/// Joins the shared session, starting it when none is open or opening and its backoff admits
-/// another attempt.
-pub(crate) fn stream_connection(client: MimuxClient) -> StreamConnectionAttempt {
-    if !webtransport_available() {
-        return StreamConnectionAttempt::unavailable(
-            "This page cannot open WebTransport sessions.",
-        );
-    }
+/// Joins the shared session for one of `opener`'s attempts, starting the session when none is
+/// open or opening and its backoff admits another attempt.
+pub(crate) fn stream_connection(
+    client: MimuxClient,
+    opener: StreamOpener,
+) -> StreamConnectionAttempt {
+    let place = if webtransport_available() {
+        join_session(client)
+    } else {
+        SessionPlace::Unavailable
+    };
+    StreamConnectionAttempt { place, opener }
+}
+
+fn join_session(client: MimuxClient) -> SessionPlace {
     SESSION.with(|slot| {
         let mut cache = slot.borrow_mut();
-        if !cache.is_occupied() && !OPEN_BACKOFF.with(|backoff| backoff.get().admits(now_ms())) {
-            return StreamConnectionAttempt::unavailable(
-                "The stream connection is waiting to retry.",
-            );
+        if !cache.is_occupied()
+            && let Some(retry_at) =
+                OPEN_BACKOFF.with(|backoff| backoff.get().refuses_until(now_ms()))
+        {
+            return SessionPlace::Refused { retry_at };
         }
         let (attempt, connection) =
             cache.get_or_insert_with(|generation| SessionConnection::start(client, generation));
-        StreamConnectionAttempt {
-            attempt: Some(attempt),
+        SessionPlace::Joined {
+            attempt,
             future: connection.future.clone(),
         }
     })
@@ -431,13 +481,16 @@ pub(crate) struct BrowserStream {
     buffer: BytesMut,
     session_generation: SessionGeneration,
     gateway: GatewayMachine,
+    /// Whether the stream received its first frame.
+    answered: bool,
 }
 
 impl BrowserStream {
+    /// Opens a stream and sends its open request.
     pub(crate) async fn open(
         connection: StreamConnectionAttempt,
         request: pb::stream_open::Request,
-    ) -> Result<Self, Status> {
+    ) -> Result<Self, StreamOpenError> {
         Ok(Self::open_with(connection, request, FeedCompression::Off)
             .await?
             .0)
@@ -449,7 +502,7 @@ impl BrowserStream {
         connection: StreamConnectionAttempt,
         request: pb::stream_open::Request,
         compression: FeedCompression,
-    ) -> Result<(Self, FeedCompression), Status> {
+    ) -> Result<(Self, FeedCompression), StreamOpenError> {
         let session = connection.session().await?;
         let compression = if session.feed_compression.is_requested() {
             compression
@@ -459,14 +512,13 @@ impl BrowserStream {
         let stream = match create_stream(&session).await {
             Ok(stream) => stream,
             Err(error) => {
-                connection.recover_if_unresponsive();
-                return Err(error);
+                connection.report_stream_miss(StreamMiss::Creation);
+                return Err(StreamOpenError::Stream(error));
             }
         };
-        Ok((
-            Self::start(&session, &stream, request, compression)?,
-            compression,
-        ))
+        let started = Self::start(&session, &stream, request, compression)
+            .map_err(StreamOpenError::Stream)?;
+        Ok((started, compression))
     }
 
     /// Opens a stream on `session` itself, outside any subscription's attempt.
@@ -517,6 +569,7 @@ impl BrowserStream {
             buffer: BytesMut::new(),
             session_generation: session.generation,
             gateway: session.gateway.clone(),
+            answered: false,
         };
         stream.sender.send(
             &pb::StreamOpen {
@@ -538,7 +591,9 @@ impl BrowserStream {
             if let Some(payload) = decode_frame(&mut self.buffer)
                 .map_err(|_| Status::data_loss("Invalid stream frame."))?
             {
-                SESSION.with(|slot| slot.borrow_mut().received(self.session_generation));
+                let first = !std::mem::replace(&mut self.answered, true);
+                let generation = self.session_generation;
+                SESSION.with(|slot| slot.borrow_mut().received(generation, first));
                 return Ok(Some(payload));
             }
             let result = JsFuture::from(self.reader.read())
@@ -607,51 +662,58 @@ impl<T: prost::Message + Default> FeedUpdate<T> {
     }
 }
 impl<T: prost::Message + Default> Updates<T> {
+    /// Opens `opener`'s stream for `request` and waits for its first update.
     pub(crate) async fn open(
         client: MimuxClient,
+        opener: StreamOpener,
         request: pb::stream_open::Request,
     ) -> Result<Self, Status> {
-        Self::open_with_timeout(client, request, STREAM_CONNECTION_OPEN_TIMEOUT_MS).await
+        Self::open_with_timeout(client, opener, request, STREAM_CONNECTION_OPEN_TIMEOUT_MS).await
     }
 
     pub(crate) async fn open_with_timeout(
         client: MimuxClient,
+        opener: StreamOpener,
         request: pb::stream_open::Request,
         timeout_ms: u64,
     ) -> Result<Self, Status> {
         if let Some(released) = stream_hold::held_streams_released() {
             released.await;
         }
-        let connection = stream_connection(client);
-        let result = bounded(
-            async {
-                let (mut stream, compression) = BrowserStream::open_with(
-                    connection.clone(),
-                    request,
-                    FeedCompression::StreamDeflate,
-                )
-                .await?;
-                let mut decoder = FeedFrameDecoder::new(compression);
-                let first = stream.next().await?.ok_or_else(|| {
-                    Status::unavailable("The subscription ended before its initial update.")
-                })?;
-                let first_message = decoder
-                    .decode_encoded(first)
-                    .map_err(invalid_update)
-                    .and_then(FeedUpdate::decode)?;
-                Ok(Self {
-                    stream,
-                    decoder,
-                    first_message: Some(first_message),
-                })
-            },
-            timeout_ms,
-        )
-        .await;
-        if result.is_err() {
-            connection.recover_if_unresponsive();
+        let connection = stream_connection(client, opener);
+        let opening = async {
+            let (mut stream, compression) = BrowserStream::open_with(
+                connection.clone(),
+                request,
+                FeedCompression::StreamDeflate,
+            )
+            .await?;
+            let mut decoder = FeedFrameDecoder::new(compression);
+            let first = stream.next().await?.ok_or_else(|| {
+                Status::unavailable("The subscription ended before its initial update.")
+            })?;
+            let first_message = decoder
+                .decode_encoded(first)
+                .map_err(invalid_update)
+                .and_then(FeedUpdate::decode)?;
+            Ok::<_, Status>(Self {
+                stream,
+                decoder,
+                first_message: Some(first_message),
+            })
+        };
+        let timeout =
+            gloo_timers::future::TimeoutFuture::new(u32::try_from(timeout_ms).unwrap_or(u32::MAX));
+        futures_util::pin_mut!(opening, timeout);
+        match futures_util::future::select(opening, timeout).await {
+            futures_util::future::Either::Left((outcome, _)) => outcome,
+            futures_util::future::Either::Right(_) => {
+                connection.report_stream_unanswered();
+                Err(Status::deadline_exceeded(
+                    "The subscription did not answer in time.",
+                ))
+            }
         }
-        result
     }
     /// The box whose own sessions the updates name with no host.
     pub(crate) const fn gateway(&self) -> &GatewayMachine {
@@ -679,9 +741,11 @@ impl<T: prost::Message + Default> Updates<T> {
 
 /// Creates a stream on `session`, bounded since a connection that stopped answering never does.
 async fn create_stream(session: &StreamSession) -> Result<WebTransportBidirectionalStream, Status> {
-    bounded(
+    let creation = session.transport.create_bidirectional_stream();
+    let unclaimed = DropGuard::new(creation.clone(), close_unclaimed_stream);
+    let created = bounded(
         async {
-            JsFuture::from(session.transport.create_bidirectional_stream())
+            JsFuture::from(creation)
                 .await
                 .map_err(network_error)?
                 .dyn_into::<WebTransportBidirectionalStream>()
@@ -689,7 +753,26 @@ async fn create_stream(session: &StreamSession) -> Result<WebTransportBidirectio
         },
         STREAM_CONNECTION_OPEN_TIMEOUT_MS,
     )
-    .await
+    .await?;
+    let _claimed = DropGuard::dismiss(unclaimed);
+    Ok(created)
+}
+
+/// Closes the stream `creation` yields once the browser hands it over, for a caller that stopped
+/// waiting, so it does not stay open on the session and count against its streams.
+fn close_unclaimed_stream(creation: js_sys::Promise) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let Ok(stream) = JsFuture::from(creation)
+            .await
+            .and_then(JsValue::dyn_into::<WebTransportBidirectionalStream>)
+        else {
+            return;
+        };
+        let cancel = stream.readable().cancel();
+        let abort = stream.writable().abort();
+        let _ = JsFuture::from(cancel).await;
+        let _ = JsFuture::from(abort).await;
+    });
 }
 
 fn invalid_update(_: DecodeFeedFrameError) -> Status {

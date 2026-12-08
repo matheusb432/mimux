@@ -13,7 +13,8 @@ use mimux_models::{
     RemoteHostShutdownKind, RemoteHostSleepReason, RemoteHostTime, RemoteHostUnavailable,
     RemoteHostUnavailableCause, RemoteHostWakeProgress, RemoteHostWakeRefusal,
     connections::client_event::{
-        ClientEventKind, GatewayMoveCause, LoggedSeverity, SessionClose, SessionOpenStage,
+        ClientEventKind, GatewayMoveCause, LoggedSeverity, SessionClose, SessionOpenInterruption,
+        SessionOpenStage, TerminalFailureCause, TerminalOpenStage,
     },
     sleep_hold::SleepHolds,
 };
@@ -1162,23 +1163,7 @@ pub fn client_event_text(locale: Locale, kind: &ClientEventKind) -> String {
             duration = duration(bootstrap.saturating_add(*handshake))
         ),
         ClientEventKind::SessionOpenFailed { stage, after, .. } => {
-            let duration = duration(*after);
-            match stage {
-                SessionOpenStage::Bootstrap => {
-                    td_string!(
-                        locale,
-                        connections.log_event_bootstrap_failed,
-                        duration = duration
-                    )
-                }
-                SessionOpenStage::Handshake => {
-                    td_string!(
-                        locale,
-                        connections.log_event_handshake_failed,
-                        duration = duration
-                    )
-                }
-            }
+            open_failed_text(locale, *stage, duration(*after))
         }
         ClientEventKind::SessionClosed { lifetime, close } => {
             let duration = duration(*lifetime);
@@ -1191,9 +1176,18 @@ pub fn client_event_text(locale: Locale, kind: &ClientEventKind) -> String {
                 }
             }
         }
+        ClientEventKind::SessionOpenInterrupted {
+            after,
+            interruption,
+            ..
+        } => open_interrupted_text(locale, *interruption, duration(*after)),
         ClientEventKind::SessionUnresponsive { .. } => {
             td_string!(locale, connections.log_event_unresponsive).to_owned()
         }
+        ClientEventKind::TerminalOpenFailed { stage, after } => {
+            terminal_open_failed_text(locale, *stage, duration(*after))
+        }
+        ClientEventKind::TerminalFailed { cause } => terminal_failed_text(locale, *cause),
         ClientEventKind::GatewayMoved {
             from,
             cause: GatewayMoveCause::Unreachable,
@@ -1229,6 +1223,74 @@ pub fn client_event_text(locale: Locale, kind: &ClientEventKind) -> String {
             message,
             repeats,
         } => logged_event_text(locale, *severity, message.as_str(), *repeats),
+    }
+}
+
+fn open_failed_text(locale: Locale, stage: SessionOpenStage, duration: String) -> String {
+    match stage {
+        SessionOpenStage::Bootstrap => td_string!(
+            locale,
+            connections.log_event_bootstrap_failed,
+            duration = duration
+        ),
+        SessionOpenStage::Handshake => td_string!(
+            locale,
+            connections.log_event_handshake_failed,
+            duration = duration
+        ),
+    }
+}
+
+fn open_interrupted_text(
+    locale: Locale,
+    interruption: SessionOpenInterruption,
+    duration: String,
+) -> String {
+    match interruption {
+        SessionOpenInterruption::Abandoned => td_string!(
+            locale,
+            connections.log_event_open_abandoned,
+            duration = duration
+        ),
+        SessionOpenInterruption::PageHidden => td_string!(
+            locale,
+            connections.log_event_open_left_pending,
+            duration = duration
+        ),
+    }
+}
+
+fn terminal_open_failed_text(locale: Locale, stage: TerminalOpenStage, duration: String) -> String {
+    match stage {
+        TerminalOpenStage::Session => td_string!(
+            locale,
+            connections.log_event_terminal_no_session,
+            duration = duration
+        ),
+        TerminalOpenStage::Stream => td_string!(
+            locale,
+            connections.log_event_terminal_no_stream,
+            duration = duration
+        ),
+        TerminalOpenStage::Hello => td_string!(
+            locale,
+            connections.log_event_terminal_no_answer,
+            duration = duration
+        ),
+    }
+}
+
+fn terminal_failed_text(locale: Locale, cause: TerminalFailureCause) -> String {
+    match cause {
+        TerminalFailureCause::RetriesSpent => {
+            td_string!(locale, connections.log_event_terminal_retries_spent).to_owned()
+        }
+        TerminalFailureCause::ConnectionLost => {
+            td_string!(locale, connections.log_event_terminal_lost).to_owned()
+        }
+        TerminalFailureCause::Rejected => {
+            td_string!(locale, connections.log_event_terminal_rejected).to_owned()
+        }
     }
 }
 
@@ -2620,6 +2682,7 @@ mod tests {
 
         use mimux_models::connections::client_event::{
             ClientEventKind, ClientEventText, GatewayMoveCause, LoggedSeverity, SessionClose,
+            TerminalOpenStage,
         };
 
         use super::{client_event_duration, client_event_text};
@@ -2670,6 +2733,18 @@ mod tests {
         assert_eq!(
             client_event_duration(Locale::en, Duration::from_millis(12_400)),
             "12 s"
+        );
+        let unanswered = ClientEventKind::TerminalOpenFailed {
+            stage: TerminalOpenStage::Hello,
+            after: Duration::from_millis(2_100),
+        };
+        assert_eq!(
+            client_event_text(Locale::en, &unanswered),
+            "A terminal got no answer from the computer (2 s)"
+        );
+        assert_eq!(
+            client_event_text(Locale::pt_BR, &unanswered),
+            "Um terminal não teve resposta do computador (2 s)"
         );
     }
 

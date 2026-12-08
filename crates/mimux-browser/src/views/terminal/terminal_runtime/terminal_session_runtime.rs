@@ -10,11 +10,12 @@ use js_sys::Uint8Array;
 use leptos::prelude::*;
 use leptos_i18n::I18nContext;
 use mimux_i18n::{Locale, use_i18n};
-use mimux_models::{HostSession, terminal::AttachedTerminal};
-use mimux_transport::{
-    client::{ConnState, ResumeStrategy},
-    limits::RECONNECT_ATTEMPTS_MAX,
+use mimux_models::{
+    HostSession,
+    connections::client_event::{ClientEventKind, TerminalFailureCause},
+    terminal::AttachedTerminal,
 };
+use mimux_transport::client::{ConnState, ResumeStrategy};
 use mimux_wire::{
     pb,
     terminal::{
@@ -254,26 +255,32 @@ fn update_session_connection(
     generation: SessionGeneration,
     state: ConnState,
 ) {
-    let tries_spent = sessions.find(session_name).is_some_and(|session| {
-        matches!(
-            session.connection,
-            ConnState::Reconnecting { attempt } if attempt.number() == RECONNECT_ATTEMPTS_MAX
-        )
-    });
-    if !sessions.set_connection(session_name, generation, state)
-        || state != ConnState::Failed
-        || sessions
-            .find(session_name)
-            .is_some_and(|session| session.failure.is_some())
-    {
+    if !sessions.set_connection(session_name, generation, state) {
         return;
     }
-    let failure = if tries_spent {
-        TerminalFailure::RetryExhausted
-    } else {
-        TerminalFailure::ConnectionLost
+    let ConnState::Failed(failure) = state else {
+        return;
     };
-    sessions.set_failure(session_name, generation, failure);
+    if sessions
+        .find(session_name)
+        .is_some_and(|session| session.failure.is_none())
+    {
+        sessions.set_failure(
+            session_name,
+            generation,
+            TerminalFailure::from_connection_failure(failure),
+        );
+    }
+}
+
+/// What the client event log calls a failure the connection caused or the box refused.
+const fn terminal_failure_cause(failure: &TerminalFailure) -> Option<TerminalFailureCause> {
+    match failure {
+        TerminalFailure::RetryExhausted => Some(TerminalFailureCause::RetriesSpent),
+        TerminalFailure::ConnectionLost => Some(TerminalFailureCause::ConnectionLost),
+        TerminalFailure::Rejected(_) => Some(TerminalFailureCause::Rejected),
+        TerminalFailure::CreationFailed(_) | TerminalFailure::TerminalClosed => None,
+    }
 }
 
 fn handle_connection_state(
@@ -285,7 +292,7 @@ fn handle_connection_state(
     session_name: &HostSession,
     generation: SessionGeneration,
 ) {
-    if state == ConnState::Failed && ended_received.replace(false) {
+    if matches!(state, ConnState::Failed(_)) && ended_received.replace(false) {
         notify_terminal_ended(Rc::clone(on_ended));
         return;
     }
@@ -293,6 +300,19 @@ fn handle_connection_state(
     terminal_sessions.update(|sessions| {
         update_session_connection(sessions, session_name, generation, state);
     });
+    if !matches!(state, ConnState::Failed(_)) {
+        return;
+    }
+    let cause = terminal_sessions.with_untracked(|sessions| {
+        sessions
+            .find(session_name)
+            .filter(|session| session.generation == generation)
+            .and_then(|session| session.failure.as_ref())
+            .and_then(terminal_failure_cause)
+    });
+    if let Some(cause) = cause {
+        crate::shared::client_events::record(ClientEventKind::TerminalFailed { cause });
+    }
 }
 
 fn handle_terminal_input(
@@ -587,7 +607,9 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         foreground,
         open_request,
         resume_strategy: ResumeStrategy::Probe,
-        reconnect_policy_initial: TerminalReconnectPolicy::Explicit,
+        // Every server that opens terminal streams keeps a named session's terminal across its
+        // streams, so a stream lost before its hello is reattached.
+        reconnect_policy_initial: TerminalReconnectPolicy::Automatic,
         on_frame: frame_handler,
         on_open: Box::new(move |_| {
             open_decoder.replace(TerminalServerFrameDecoder::default());
@@ -612,6 +634,12 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                 i18n.get_locale_untracked(),
                 notice,
             ));
+        }),
+        on_open_failed: Box::new(|failure| {
+            crate::shared::client_events::record(ClientEventKind::TerminalOpenFailed {
+                stage: failure.stage,
+                after: failure.after,
+            });
         }),
     });
 
@@ -844,28 +872,35 @@ pub(in crate::views::terminal) fn mount_terminal_session(
 #[cfg(test)]
 mod tests {
     use mimux_models::{HostSession, SessionName};
-    use mimux_transport::{client::ConnState, limits::ReconnectAttempt};
+    use mimux_transport::{
+        client::{ConnFailure, ConnState},
+        limits::ReconnectAttempt,
+    };
 
     use super::{
         TerminalFailure, TerminalSessions, accepts_terminal_input, update_session_connection,
     };
 
     #[test]
-    fn a_lost_connection_counts_tries_only_once_all_were_made() {
+    fn a_failed_connection_counts_tries_only_when_it_spent_them() {
         let name = HostSession::local(SessionName::try_new("work".to_owned()).unwrap());
-        for (before, failure) in [
-            (ConnState::Connecting, TerminalFailure::ConnectionLost),
-            (ConnState::Connected, TerminalFailure::ConnectionLost),
+        let last_attempt = ConnState::Reconnecting {
+            attempt: ReconnectAttempt::Fifth,
+        };
+        for (before, failed, failure) in [
             (
-                ConnState::Reconnecting {
-                    attempt: ReconnectAttempt::Fourth,
-                },
+                ConnState::Connected,
+                ConnFailure::Final,
                 TerminalFailure::ConnectionLost,
             ),
             (
-                ConnState::Reconnecting {
-                    attempt: ReconnectAttempt::Fifth,
-                },
+                last_attempt,
+                ConnFailure::Final,
+                TerminalFailure::ConnectionLost,
+            ),
+            (
+                last_attempt,
+                ConnFailure::AttemptsSpent,
                 TerminalFailure::RetryExhausted,
             ),
         ] {
@@ -874,12 +909,12 @@ mod tests {
             let generation = sessions.find(&name).unwrap().generation;
 
             update_session_connection(&mut sessions, &name, generation, before);
-            update_session_connection(&mut sessions, &name, generation, ConnState::Failed);
+            update_session_connection(&mut sessions, &name, generation, ConnState::Failed(failed));
 
             assert_eq!(
                 sessions.find(&name).unwrap().failure,
                 Some(failure),
-                "{before:?}"
+                "{before:?} then {failed:?}"
             );
         }
     }
@@ -892,6 +927,8 @@ mod tests {
             attempt: ReconnectAttempt::Second,
         }));
         assert!(!accepts_terminal_input(ConnState::Paused));
-        assert!(!accepts_terminal_input(ConnState::Failed));
+        assert!(!accepts_terminal_input(ConnState::Failed(
+            ConnFailure::Final
+        )));
     }
 }

@@ -3,12 +3,13 @@
 use mimux_transport::{
     Millis,
     client::{
-        ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, InputRoute, ResumeStrategy,
+        ConnCore, ConnEffect, ConnFailure, ConnInput, ConnState, ConnectionDeadline, InputRoute,
+        ResumeStrategy,
     },
     held_input::{HeldInput, HeldInputRelease, HoldOutcome},
     limits::{
         BACKOFF_MAX_MS, CONNECTION_READY_TIMEOUT_MS, RESUME_PROBE_TIMEOUT_UNMEASURED_MS,
-        ReconnectAttempt,
+        ReconnectAttempt, SESSION_OPEN_RETRY_DELAY_MAX_MS,
     },
     pause::StreamDemand,
 };
@@ -105,8 +106,9 @@ fn a_held_opening_waits_without_a_deadline_until_it_is_released() {
         active_deadline(&client.poll_effect()),
         50_000 + CONNECTION_READY_TIMEOUT_MS
     );
+    client.handle_input(ConnInput::OpenRequestSent);
     client.handle_input(ConnInput::Timeout(50_000 + CONNECTION_READY_TIMEOUT_MS));
-    assert_eq!(client.state(), ConnState::Failed);
+    assert_eq!(client.state(), ConnState::Failed(ConnFailure::Final));
 }
 
 #[test]
@@ -135,11 +137,18 @@ fn unanswered_handshakes_advance_through_bounded_reconnect_cycle() {
                 }))
             );
         } else {
-            assert!(effects.contains(&ConnEffect::StateChanged(ConnState::Failed)));
+            assert!(
+                effects.contains(&ConnEffect::StateChanged(ConnState::Failed(
+                    ConnFailure::AttemptsSpent
+                )))
+            );
         }
     }
 
-    assert_eq!(client.state(), ConnState::Failed);
+    assert_eq!(
+        client.state(),
+        ConnState::Failed(ConnFailure::AttemptsSpent)
+    );
     assert_eq!(
         client.poll_effect(),
         ConnEffect::Deadline(ConnectionDeadline::Inactive)
@@ -172,8 +181,15 @@ fn closed_socket_reconnect_cycle_stops_after_five_attempts() {
     client.handle_input(ConnInput::SocketClosed(now));
     let effects = drain_client(&mut client);
 
-    assert_eq!(client.state(), ConnState::Failed);
-    assert!(effects.contains(&ConnEffect::StateChanged(ConnState::Failed)));
+    assert_eq!(
+        client.state(),
+        ConnState::Failed(ConnFailure::AttemptsSpent)
+    );
+    assert!(
+        effects.contains(&ConnEffect::StateChanged(ConnState::Failed(
+            ConnFailure::AttemptsSpent
+        )))
+    );
     assert_eq!(
         client.poll_effect(),
         ConnEffect::Deadline(ConnectionDeadline::Inactive)
@@ -199,7 +215,10 @@ fn manual_retry_resets_an_exhausted_cycle() {
     }
     client.handle_input(ConnInput::SocketClosed(now));
     let _ = drain_client(&mut client);
-    assert_eq!(client.state(), ConnState::Failed);
+    assert_eq!(
+        client.state(),
+        ConnState::Failed(ConnFailure::AttemptsSpent)
+    );
 
     client.handle_input(ConnInput::Retry(now + 1));
     let effects = drain_client(&mut client);
@@ -254,7 +273,7 @@ fn disabled_automatic_reconnect_fails_without_reopening() {
     client.handle_input(ConnInput::SocketClosed(2));
     let effects = drain_client(&mut client);
 
-    assert_eq!(client.state(), ConnState::Failed);
+    assert_eq!(client.state(), ConnState::Failed(ConnFailure::Final));
     assert!(!effects.contains(&ConnEffect::OpenSocket));
     assert_eq!(
         client.poll_effect(),
@@ -272,7 +291,7 @@ fn server_rejection_stays_failed_until_manual_retry() {
     client.handle_input(ConnInput::SocketClosed(1));
     let effects = drain_client(&mut client);
 
-    assert_eq!(client.state(), ConnState::Failed);
+    assert_eq!(client.state(), ConnState::Failed(ConnFailure::Final));
     assert!(!effects.contains(&ConnEffect::OpenSocket));
     assert_eq!(
         client.poll_effect(),
@@ -409,7 +428,10 @@ fn foreground_restarts_an_exhausted_transient_cycle() {
     }
     client.handle_input(ConnInput::SocketClosed(now));
     let _ = drain_client(&mut client);
-    assert_eq!(client.state(), ConnState::Failed);
+    assert_eq!(
+        client.state(),
+        ConnState::Failed(ConnFailure::AttemptsSpent)
+    );
 
     client.handle_input(ConnInput::VisibilityResumed(now + 60_000));
     let effects = drain_client(&mut client);
@@ -468,7 +490,7 @@ fn ending_the_terminal_during_a_probe_does_not_reopen_it() {
     client.handle_input(ConnInput::SocketClosed(11));
     client.handle_input(ConnInput::Timeout(10 + RESUME_PROBE_TIMEOUT_UNMEASURED_MS));
     assert!(!drain_client(&mut client).contains(&ConnEffect::OpenSocket));
-    assert_eq!(client.state(), ConnState::Failed);
+    assert_eq!(client.state(), ConnState::Failed(ConnFailure::Final));
 }
 
 #[test]
@@ -498,7 +520,7 @@ fn visibility_resume_does_not_restart_a_failed_connection() {
     client.handle_input(ConnInput::VisibilityResumed(1));
     let effects = drain_client(&mut client);
 
-    assert_eq!(client.state(), ConnState::Failed);
+    assert_eq!(client.state(), ConnState::Failed(ConnFailure::Final));
     assert!(!effects.contains(&ConnEffect::OpenSocket));
     assert!(effects.contains(&ConnEffect::ReconcileRendererAfterResume));
 }
@@ -638,6 +660,344 @@ fn foreground_return_reopens_a_paused_session() {
     assert_eq!(client.state(), ConnState::Connecting);
 }
 
+/// Fails one connection attempt after another until the connection spends its attempts, starting
+/// at `now`, and returns when the last one failed.
+fn spend_attempts(client: &mut ConnCore, mut now: Millis) -> Millis {
+    for _ in 0..=RECONNECT_ATTEMPTS.len() {
+        client.handle_input(ConnInput::SocketClosed(now));
+        let _ = drain_client(client);
+        if client.state() == ConnState::Failed(ConnFailure::AttemptsSpent) {
+            return now;
+        }
+        now = active_deadline(&client.poll_effect());
+        client.handle_input(ConnInput::Timeout(now));
+        let _ = drain_client(client);
+    }
+    assert_eq!(
+        client.state(),
+        ConnState::Failed(ConnFailure::AttemptsSpent),
+        "the connection kept reconnecting past its attempts"
+    );
+    now
+}
+
+#[test]
+fn a_refused_open_waits_for_the_session_without_spending_an_attempt() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
+    client.handle_input(ConnInput::Connect(0));
+    let _ = drain_client(&mut client);
+
+    let mut now = 0;
+    for _ in 0..20 {
+        client.handle_input(ConnInput::OpenRefused {
+            now,
+            retry_at: now + 4_000,
+        });
+        assert_eq!(drain_client(&mut client), []);
+        assert_eq!(client.state(), ConnState::Connecting);
+        assert_eq!(
+            active_deadline(&client.poll_effect()),
+            now + 4_000,
+            "the wait has no ready deadline of its own"
+        );
+        now += 4_000;
+        client.handle_input(ConnInput::Timeout(now));
+        assert_eq!(drain_client(&mut client), [ConnEffect::OpenSocket]);
+    }
+
+    client.handle_input(ConnInput::SocketClosed(now));
+    assert_eq!(
+        client.state(),
+        ConnState::Reconnecting {
+            attempt: ReconnectAttempt::First,
+        }
+    );
+}
+
+#[test]
+fn a_refused_open_waits_at_most_as_long_as_the_session_backs_off() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
+    client.handle_input(ConnInput::Connect(10));
+    let _ = drain_client(&mut client);
+
+    client.handle_input(ConnInput::OpenRefused {
+        now: 10,
+        retry_at: u64::MAX,
+    });
+
+    assert_eq!(
+        active_deadline(&client.poll_effect()),
+        10 + SESSION_OPEN_RETRY_DELAY_MAX_MS
+    );
+}
+
+#[test]
+fn a_refused_open_out_of_view_pauses() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
+    client.handle_input(ConnInput::Connect(0));
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Retained, 8));
+    let _ = drain_client(&mut client);
+
+    client.handle_input(ConnInput::OpenRefused {
+        now: 8,
+        retry_at: 2_000,
+    });
+
+    assert_eq!(client.state(), ConnState::Paused);
+    let _ = drain_client(&mut client);
+    assert_eq!(
+        client.poll_effect(),
+        ConnEffect::Deadline(ConnectionDeadline::Inactive)
+    );
+}
+
+#[test]
+fn the_explicit_policy_governs_a_loss_only_once_the_open_request_was_sent() {
+    let explicit = || {
+        let mut client = ConnCore::new(0, ResumeStrategy::Probe);
+        client.handle_input(ConnInput::Connect(0));
+        client.handle_input(ConnInput::AutomaticReconnectChanged(false));
+        let _ = drain_client(&mut client);
+        client
+    };
+
+    let mut unsent = explicit();
+    unsent.handle_input(ConnInput::SocketClosed(1));
+    assert_eq!(
+        unsent.state(),
+        ConnState::Reconnecting {
+            attempt: ReconnectAttempt::First,
+        }
+    );
+
+    let mut sent = explicit();
+    sent.handle_input(ConnInput::OpenRequestSent);
+    sent.handle_input(ConnInput::SocketClosed(1));
+    let effects = drain_client(&mut sent);
+    assert_eq!(sent.state(), ConnState::Failed(ConnFailure::Final));
+    assert!(!effects.contains(&ConnEffect::OpenSocket));
+    for input in [
+        ConnInput::DemandChanged(StreamDemand::Retained, 2),
+        ConnInput::DemandChanged(StreamDemand::Shown, 3),
+        ConnInput::SessionOpened(4),
+        ConnInput::VisibilityResumed(5),
+    ] {
+        sent.handle_input(input);
+    }
+    assert!(!drain_client(&mut sent).contains(&ConnEffect::OpenSocket));
+    assert_eq!(sent.state(), ConnState::Failed(ConnFailure::Final));
+}
+
+#[test]
+fn a_connection_whose_unsent_opens_spent_its_attempts_reopens_on_a_return() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
+    client.handle_input(ConnInput::Connect(0));
+    client.handle_input(ConnInput::AutomaticReconnectChanged(false));
+    let _ = drain_client(&mut client);
+    let now = spend_attempts(&mut client, 1);
+    assert_eq!(
+        client.state(),
+        ConnState::Failed(ConnFailure::AttemptsSpent)
+    );
+
+    client.handle_input(ConnInput::VisibilityResumed(now + 1));
+
+    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(client.state(), ConnState::Connecting);
+}
+
+#[test]
+fn a_connection_that_spent_its_attempts_reopens_when_shown_again() {
+    let mut client = connected_with_resume_probe();
+    let now = spend_attempts(&mut client, 10);
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Shown, now + 1));
+    assert!(
+        !drain_client(&mut client).contains(&ConnEffect::OpenSocket),
+        "a terminal still in view stays failed"
+    );
+
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Retained, now + 2));
+    assert_eq!(
+        client.state(),
+        ConnState::Failed(ConnFailure::AttemptsSpent)
+    );
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Shown, now + 3));
+
+    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(client.state(), ConnState::Connecting);
+    assert_eq!(
+        active_deadline(&client.poll_effect()),
+        now + 3 + CONNECTION_READY_TIMEOUT_MS
+    );
+}
+
+#[test]
+fn a_session_opening_reopens_a_shown_connection_that_spent_its_attempts() {
+    let mut client = connected_with_resume_probe();
+    let now = spend_attempts(&mut client, 10);
+
+    client.handle_input(ConnInput::SessionOpened(now + 1));
+
+    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    client.handle_input(ConnInput::SocketClosed(now + 2));
+    assert_eq!(
+        client.state(),
+        ConnState::Reconnecting {
+            attempt: ReconnectAttempt::First,
+        },
+        "the reopening starts a fresh cycle"
+    );
+}
+
+#[test]
+fn sessions_opening_cut_reconnect_waits_short_without_extending_the_cycle() {
+    let mut client = connected_with_resume_probe();
+    let mut now = 10;
+    for attempt in RECONNECT_ATTEMPTS {
+        client.handle_input(ConnInput::SocketClosed(now));
+        let _ = drain_client(&mut client);
+        assert_eq!(client.state(), ConnState::Reconnecting { attempt });
+
+        now += 1;
+        client.handle_input(ConnInput::SessionOpened(now));
+
+        assert_eq!(drain_client(&mut client), [ConnEffect::OpenSocket]);
+        assert_eq!(
+            client.state(),
+            ConnState::Reconnecting { attempt },
+            "the opening spends the attempt it waited for"
+        );
+        now += 1;
+    }
+
+    client.handle_input(ConnInput::SocketClosed(now));
+    assert_eq!(
+        client.state(),
+        ConnState::Failed(ConnFailure::AttemptsSpent)
+    );
+}
+
+#[test]
+fn a_session_opening_ends_a_wait_for_the_session() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
+    client.handle_input(ConnInput::Connect(0));
+    let _ = drain_client(&mut client);
+    client.handle_input(ConnInput::OpenRefused {
+        now: 0,
+        retry_at: 20_000,
+    });
+
+    client.handle_input(ConnInput::SessionOpened(500));
+
+    assert_eq!(drain_client(&mut client), [ConnEffect::OpenSocket]);
+    client.handle_input(ConnInput::SocketClosed(501));
+    assert_eq!(
+        client.state(),
+        ConnState::Reconnecting {
+            attempt: ReconnectAttempt::First,
+        }
+    );
+}
+
+#[test]
+fn a_connection_waiting_for_the_session_pauses_out_of_view_and_opens_at_once_when_shown() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
+    client.handle_input(ConnInput::Connect(0));
+    let _ = drain_client(&mut client);
+    client.handle_input(ConnInput::OpenRefused {
+        now: 0,
+        retry_at: 6_000,
+    });
+
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Retained, 100));
+    let _ = drain_client(&mut client);
+    assert_eq!(client.state(), ConnState::Paused);
+    assert_eq!(
+        client.poll_effect(),
+        ConnEffect::Deadline(ConnectionDeadline::Inactive),
+        "no stream opens while the terminal is out of view"
+    );
+
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Shown, 200));
+    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(client.state(), ConnState::Connecting);
+}
+
+#[test]
+fn a_sent_loss_under_the_explicit_policy_stays_failed_even_on_the_last_attempt() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
+    client.handle_input(ConnInput::Connect(0));
+    client.handle_input(ConnInput::AutomaticReconnectChanged(false));
+    let _ = drain_client(&mut client);
+    let mut now = 0;
+    for attempt in RECONNECT_ATTEMPTS {
+        client.handle_input(ConnInput::SocketClosed(now));
+        let _ = drain_client(&mut client);
+        assert_eq!(client.state(), ConnState::Reconnecting { attempt });
+        now = active_deadline(&client.poll_effect());
+        client.handle_input(ConnInput::Timeout(now));
+        let _ = drain_client(&mut client);
+    }
+
+    client.handle_input(ConnInput::OpenRequestSent);
+    client.handle_input(ConnInput::SocketClosed(now + 1));
+
+    assert_eq!(client.state(), ConnState::Failed(ConnFailure::Final));
+    for input in [
+        ConnInput::DemandChanged(StreamDemand::Retained, now + 2),
+        ConnInput::DemandChanged(StreamDemand::Shown, now + 3),
+        ConnInput::SessionOpened(now + 4),
+        ConnInput::VisibilityResumed(now + 5),
+    ] {
+        client.handle_input(input);
+    }
+    assert!(!drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(client.state(), ConnState::Failed(ConnFailure::Final));
+}
+
+#[test]
+fn a_session_opening_leaves_opening_connected_and_hidden_connections_alone() {
+    let mut opening = ConnCore::new(0, ResumeStrategy::Probe);
+    opening.handle_input(ConnInput::Connect(0));
+    let _ = drain_client(&mut opening);
+    opening.handle_input(ConnInput::SessionOpened(1));
+    assert_eq!(drain_client(&mut opening), []);
+
+    let mut connected = connected_with_resume_probe();
+    connected.handle_input(ConnInput::SessionOpened(1));
+    assert_eq!(drain_client(&mut connected), []);
+
+    let mut hidden = connected_with_resume_probe();
+    let now = spend_attempts(&mut hidden, 10);
+    hidden.handle_input(ConnInput::DemandChanged(StreamDemand::Retained, now + 1));
+    hidden.handle_input(ConnInput::SessionOpened(now + 2));
+    assert_eq!(drain_client(&mut hidden), []);
+    assert_eq!(
+        hidden.state(),
+        ConnState::Failed(ConnFailure::AttemptsSpent)
+    );
+}
+
+#[test]
+fn a_rejected_connection_stays_failed_when_shown_again_or_a_session_opens() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
+    client.handle_input(ConnInput::Connect(0));
+    client.handle_input(ConnInput::Rejected);
+    client.handle_input(ConnInput::SocketClosed(1));
+    let _ = drain_client(&mut client);
+
+    for input in [
+        ConnInput::DemandChanged(StreamDemand::Retained, 2),
+        ConnInput::DemandChanged(StreamDemand::Shown, 3),
+        ConnInput::SessionOpened(4),
+    ] {
+        client.handle_input(input);
+    }
+
+    assert!(!drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(client.state(), ConnState::Failed(ConnFailure::Final));
+}
+
 /// Routes input as the browser's terminal driver does: onto the current stream, or held while the
 /// stream cannot take it and released once it attaches or answers its probe.
 struct Typing {
@@ -665,7 +1025,7 @@ impl Typing {
                 ConnEffect::OpenSocket => self.streams.push(Vec::new()),
                 ConnEffect::SendResumeProbe(nonce) => self.probe = Some(nonce),
                 ConnEffect::ResumeVerified => self.release(now),
-                ConnEffect::StateChanged(ConnState::Failed) => self.held.discard(),
+                ConnEffect::StateChanged(ConnState::Failed(_)) => self.held.discard(),
                 ConnEffect::Deadline(_) => return,
                 _ => {}
             }
@@ -753,7 +1113,7 @@ fn input_with_no_stream_to_take_it_is_discarded() {
     let mut client = ConnCore::new(0, ResumeStrategy::Probe);
     assert_eq!(client.input_route(), InputRoute::Discard);
     client.handle_input(ConnInput::Rejected);
-    assert_eq!(client.state(), ConnState::Failed);
+    assert_eq!(client.state(), ConnState::Failed(ConnFailure::Final));
     assert_eq!(client.input_route(), InputRoute::Discard);
 
     let mut hidden = ConnCore::new(0, ResumeStrategy::Probe);

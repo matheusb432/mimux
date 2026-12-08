@@ -156,6 +156,134 @@ impl SessionOpenStage {
     }
 }
 
+/// What stopped a stream session open before it opened or failed.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SessionOpenInterruption {
+    /// The page gave the open up, as when it left or replaced the session.
+    Abandoned,
+    /// The page went to the background with the open still pending; it may finish later.
+    PageHidden,
+}
+
+impl SessionOpenInterruption {
+    /// The interruption's stable name, which storage, the CLI, and agents read.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Abandoned => "abandoned",
+            Self::PageHidden => "page_hidden",
+        }
+    }
+
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Abandoned, Self::PageHidden]
+            .into_iter()
+            .find(|interruption| interruption.as_str() == name)
+    }
+}
+
+/// Why the page gave up on a stream session.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SessionUnresponsiveCause {
+    /// An echo of the session's heartbeat was overdue.
+    Heartbeat,
+    /// A terminal's probe went unanswered after the page returned, and nothing on the session
+    /// answered since the return.
+    ReturnProbe,
+    /// A stream did not open or answer in time, and nothing on the session answered since it began
+    /// opening.
+    NoResponse,
+    /// New streams kept failing to open or answer in time, while older ones still answered.
+    StreamsUnanswered,
+}
+
+impl SessionUnresponsiveCause {
+    /// The cause's stable name, which storage, the CLI, and agents read.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Heartbeat => "heartbeat",
+            Self::ReturnProbe => "return_probe",
+            Self::NoResponse => "no_response",
+            Self::StreamsUnanswered => "streams_unanswered",
+        }
+    }
+
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Heartbeat,
+            Self::ReturnProbe,
+            Self::NoResponse,
+            Self::StreamsUnanswered,
+        ]
+        .into_iter()
+        .find(|cause| cause.as_str() == name)
+    }
+}
+
+/// Where a terminal's attempt to open its stream failed.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TerminalOpenStage {
+    /// No stream session opened for the stream to ride on.
+    Session,
+    /// The open session did not create the stream in time.
+    Stream,
+    /// The stream asked for the terminal, but closed or ran out of time before the box's answer.
+    Hello,
+}
+
+impl TerminalOpenStage {
+    /// The stage's stable name, which storage, the CLI, and agents read.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::Stream => "stream",
+            Self::Hello => "hello",
+        }
+    }
+
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Session, Self::Stream, Self::Hello]
+            .into_iter()
+            .find(|stage| stage.as_str() == name)
+    }
+}
+
+/// Why a terminal stopped connecting until something reopens it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TerminalFailureCause {
+    /// Every try of a reconnect cycle failed; showing the terminal, a return to the page, or a new
+    /// connection tries again.
+    RetriesSpent,
+    /// The connection was lost under a reconnect policy that leaves reopening to the user.
+    ConnectionLost,
+    /// The box refused the terminal.
+    Rejected,
+}
+
+impl TerminalFailureCause {
+    /// The cause's stable name, which storage, the CLI, and agents read.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RetriesSpent => "retries_spent",
+            Self::ConnectionLost => "connection_lost",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::RetriesSpent, Self::ConnectionLost, Self::Rejected]
+            .into_iter()
+            .find(|cause| cause.as_str() == name)
+    }
+}
+
 /// How a stream session that had opened ended.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum SessionClose {
@@ -269,13 +397,30 @@ pub enum ClientEventKind {
         after: Duration,
         message: ClientEventText,
     },
+    /// A stream session open stopped, or was left pending, at `stage`, `after` it began.
+    SessionOpenInterrupted {
+        stage: SessionOpenStage,
+        after: Duration,
+        interruption: SessionOpenInterruption,
+    },
     SessionClosed {
         lifetime: Duration,
         close: SessionClose,
     },
-    /// The page gave up on a session that stopped answering, `lifetime` after it opened.
+    /// The page gave up on a session that stopped answering, `lifetime` after it opened; pages
+    /// that predate causes send none.
     SessionUnresponsive {
         lifetime: Duration,
+        cause: Option<SessionUnresponsiveCause>,
+    },
+    /// A terminal's attempt to open its stream failed at `stage`, `after` it began.
+    TerminalOpenFailed {
+        stage: TerminalOpenStage,
+        after: Duration,
+    },
+    /// A terminal stopped connecting.
+    TerminalFailed {
+        cause: TerminalFailureCause,
     },
     /// The app moved to the event's gateway from `from`.
     GatewayMoved {
@@ -311,8 +456,11 @@ impl ClientEventKind {
             Self::PageShown { .. } => "page_shown",
             Self::SessionOpened { .. } => "session_opened",
             Self::SessionOpenFailed { .. } => "session_open_failed",
+            Self::SessionOpenInterrupted { .. } => "session_open_interrupted",
             Self::SessionClosed { .. } => "session_closed",
             Self::SessionUnresponsive { .. } => "session_unresponsive",
+            Self::TerminalOpenFailed { .. } => "terminal_open_failed",
+            Self::TerminalFailed { .. } => "terminal_failed",
             Self::GatewayMoved { .. } => "gateway_moved",
             Self::BoxGoingDown { .. } => "box_going_down",
             Self::ServiceWorkerFallback { .. } => "service_worker_fallback",
@@ -330,7 +478,7 @@ impl ClientEventKind {
                 lifetime,
                 close: SessionClose::Lost { .. },
             }
-            | Self::SessionUnresponsive { lifetime } => Some(*lifetime),
+            | Self::SessionUnresponsive { lifetime, .. } => Some(*lifetime),
             _ => None,
         }
     }

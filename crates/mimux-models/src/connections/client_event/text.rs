@@ -62,10 +62,13 @@ pub fn tally_text(tally: &ClientEventTally) -> String {
         ("open_failed_bootstrap", tally.open_failures_at_bootstrap),
         ("open_failed_handshake", tally.open_failures_at_handshake),
         ("open_timed_out", tally.open_timeouts),
+        ("open_abandoned", tally.opens_abandoned),
         ("lost_visible", tally.sessions_lost_visible),
         ("lost_hidden", tally.sessions_lost_hidden),
         ("unresponsive_visible", tally.sessions_unresponsive_visible),
         ("unresponsive_hidden", tally.sessions_unresponsive_hidden),
+        ("terminal_open_failed", tally.terminal_open_failures),
+        ("terminal_failed", tally.terminals_failed),
         ("moves", tally.gateway_moves),
         ("sw_fallbacks", tally.service_worker_fallbacks),
         ("panics", tally.panics),
@@ -91,7 +94,13 @@ pub fn event_text(stored: &StoredClientEvent) -> String {
     if let Some(gateway) = &event.gateway {
         let _ = write!(text, " gateway={gateway}");
     }
-    match &event.kind {
+    write_kind_fields(&mut text, &event.kind);
+    text
+}
+
+/// Appends the fields of `kind`.
+fn write_kind_fields(text: &mut String, kind: &ClientEventKind) {
+    match kind {
         ClientEventKind::PageStarted(start) => {
             let _ = write!(
                 text,
@@ -107,47 +116,21 @@ pub fn event_text(stored: &StoredClientEvent) -> String {
         ClientEventKind::PageShown { hidden_for } => {
             let _ = write!(text, " hidden_for={}", duration_text(*hidden_for));
         }
-        ClientEventKind::SessionOpened {
-            bootstrap,
-            handshake,
-        } => {
+        ClientEventKind::SessionOpened { .. }
+        | ClientEventKind::SessionOpenFailed { .. }
+        | ClientEventKind::SessionOpenInterrupted { .. }
+        | ClientEventKind::SessionClosed { .. }
+        | ClientEventKind::SessionUnresponsive { .. } => write_session_fields(text, kind),
+        ClientEventKind::TerminalOpenFailed { stage, after } => {
             let _ = write!(
                 text,
-                " bootstrap={} handshake={}",
-                duration_text(*bootstrap),
-                duration_text(*handshake)
+                " stage={} after={}",
+                stage.as_str(),
+                duration_text(*after)
             );
         }
-        ClientEventKind::SessionOpenFailed {
-            stage,
-            timed_out,
-            after,
-            message,
-        } => {
-            let _ = write!(text, " stage={}", stage.as_str());
-            if *timed_out {
-                text.push_str(" timed_out");
-            }
-            let _ = write!(
-                text,
-                " after={} message={:?}",
-                duration_text(*after),
-                message.as_str()
-            );
-        }
-        ClientEventKind::SessionClosed { lifetime, close } => {
-            let _ = write!(text, " lifetime={}", duration_text(*lifetime));
-            match close {
-                SessionClose::Clean { code, reason } => {
-                    let _ = write!(text, " clean code={code} reason={:?}", reason.as_str());
-                }
-                SessionClose::Lost { message } => {
-                    let _ = write!(text, " lost message={:?}", message.as_str());
-                }
-            }
-        }
-        ClientEventKind::SessionUnresponsive { lifetime } => {
-            let _ = write!(text, " lifetime={}", duration_text(*lifetime));
+        ClientEventKind::TerminalFailed { cause } => {
+            let _ = write!(text, " cause={}", cause.as_str());
         }
         ClientEventKind::GatewayMoved { from, cause } => {
             if let Some(from) = from {
@@ -176,7 +159,71 @@ pub fn event_text(stored: &StoredClientEvent) -> String {
             let _ = write!(text, " message={:?}", message.as_str());
         }
     }
-    text
+}
+
+/// Appends the fields of a stream session's `kind`.
+fn write_session_fields(text: &mut String, kind: &ClientEventKind) {
+    match kind {
+        ClientEventKind::SessionOpened {
+            bootstrap,
+            handshake,
+        } => {
+            let _ = write!(
+                text,
+                " bootstrap={} handshake={}",
+                duration_text(*bootstrap),
+                duration_text(*handshake)
+            );
+        }
+        ClientEventKind::SessionOpenFailed {
+            stage,
+            timed_out,
+            after,
+            message,
+        } => {
+            let _ = write!(text, " stage={}", stage.as_str());
+            if *timed_out {
+                text.push_str(" timed_out");
+            }
+            let _ = write!(
+                text,
+                " after={} message={:?}",
+                duration_text(*after),
+                message.as_str()
+            );
+        }
+        ClientEventKind::SessionOpenInterrupted {
+            stage,
+            after,
+            interruption,
+        } => {
+            let _ = write!(
+                text,
+                " stage={} after={} by={}",
+                stage.as_str(),
+                duration_text(*after),
+                interruption.as_str()
+            );
+        }
+        ClientEventKind::SessionClosed { lifetime, close } => {
+            let _ = write!(text, " lifetime={}", duration_text(*lifetime));
+            match close {
+                SessionClose::Clean { code, reason } => {
+                    let _ = write!(text, " clean code={code} reason={:?}", reason.as_str());
+                }
+                SessionClose::Lost { message } => {
+                    let _ = write!(text, " lost message={:?}", message.as_str());
+                }
+            }
+        }
+        ClientEventKind::SessionUnresponsive { lifetime, cause } => {
+            let _ = write!(text, " lifetime={}", duration_text(*lifetime));
+            if let Some(cause) = cause {
+                let _ = write!(text, " cause={}", cause.as_str());
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A duration in its two largest units, such as `340ms`, `2.5s`, `4m10s`, or `3h20m`.
@@ -213,7 +260,7 @@ mod tests {
             ConnectionLabel, PairedDeviceId,
             client_event::{
                 ClientEvent, ClientEventKey, ClientEventText, ClientEventTime, SessionOpenStage,
-                StoredClientEventId,
+                SessionUnresponsiveCause, StoredClientEventId, TerminalOpenStage,
             },
         },
     };
@@ -260,6 +307,27 @@ mod tests {
             )),
             "2025-11-29T12:40:00.250Z session_open_failed gateway=tower stage=handshake \
              timed_out after=5.0s message=\"timed out\""
+        );
+        assert_eq!(
+            event_text(&stored(
+                PageVisibility::Visible,
+                ClientEventKind::SessionUnresponsive {
+                    lifetime: Duration::from_secs(90),
+                    cause: Some(SessionUnresponsiveCause::StreamsUnanswered),
+                },
+            )),
+            "2025-11-29T12:40:00.250Z session_unresponsive gateway=tower lifetime=1m30s \
+             cause=streams_unanswered"
+        );
+        assert_eq!(
+            event_text(&stored(
+                PageVisibility::Visible,
+                ClientEventKind::TerminalOpenFailed {
+                    stage: TerminalOpenStage::Hello,
+                    after: Duration::from_millis(2_000),
+                },
+            )),
+            "2025-11-29T12:40:00.250Z terminal_open_failed gateway=tower stage=hello after=2.0s"
         );
     }
 

@@ -5,6 +5,10 @@ pub const BACKOFF_MAX_MS: u64 = 8_000;
 pub const CONNECTION_READY_TIMEOUT_MS: u64 = 10_000;
 pub const FOREGROUND_RECOVERY_TIMEOUT_MS: u64 = 2_000;
 pub const STREAM_CONNECTION_OPEN_TIMEOUT_MS: u64 = 5_000;
+/// Bounds the wait before the shared stream session tries to open again after failing, and so the
+/// wait of a stream the session refused meanwhile; as long as a stream's longest reconnect delay,
+/// so a connection that comes back is found as soon as a stream would retry.
+pub const SESSION_OPEN_RETRY_DELAY_MAX_MS: u64 = BACKOFF_MAX_MS;
 /// Bounds the extra wait before replacing a socket that silently died while backgrounded.
 ///
 /// The wait follows measured probe round trips, so a slow cellular link keeps its healthy stream,

@@ -12,7 +12,8 @@ use mimux_models::{
     GatewayMachine, MachineName,
     connections::client_event::{
         ClientEvent, ClientEventKey, ClientEventKind, ClientEventText, ClientEventTime,
-        LoggedSeverity, PageVisibility, ServiceWorkerFallbackCause, SessionClose, SessionOpenStage,
+        LoggedSeverity, PageVisibility, ServiceWorkerFallbackCause, SessionClose,
+        SessionOpenInterruption, SessionOpenStage, SessionUnresponsiveCause,
     },
 };
 use mimux_transport::Millis;
@@ -39,6 +40,28 @@ struct SessionOpening {
     started_at: Millis,
     bootstrapped_at: Option<Millis>,
     gateway: Option<MachineName>,
+}
+
+impl SessionOpening {
+    const fn stage(&self) -> SessionOpenStage {
+        if self.bootstrapped_at.is_some() {
+            SessionOpenStage::Handshake
+        } else {
+            SessionOpenStage::Bootstrap
+        }
+    }
+
+    /// Records that the open stopped, or was left pending, at `now`.
+    fn record_interrupted(&self, interruption: SessionOpenInterruption, now: Millis) {
+        record_concerning(
+            self.gateway.clone(),
+            ClientEventKind::SessionOpenInterrupted {
+                stage: self.stage(),
+                after: Duration::from_millis(now.saturating_sub(self.started_at)),
+                interruption,
+            },
+        );
+    }
 }
 
 /// A session that opened, until it closes.
@@ -142,16 +165,21 @@ pub(crate) fn record_panic(message: ClientEventText) {
     persist_now();
 }
 
-/// Notes that the page started opening the session `generation` to `gateway`.
+/// Notes that the page started opening the session `generation` to `gateway`, giving up any
+/// open it replaces.
 pub(crate) fn note_session_opening(generation: SessionGeneration, gateway: &GatewayMachine) {
-    OPENING.with(|opening| {
-        *opening.borrow_mut() = Some(SessionOpening {
+    let now = monotonic_now();
+    let superseded = OPENING.with(|opening| {
+        opening.borrow_mut().replace(SessionOpening {
             generation,
-            started_at: monotonic_now(),
+            started_at: now,
             bootstrapped_at: None,
             gateway: gateway.name().cloned(),
-        });
+        })
     });
+    if let Some(superseded) = superseded {
+        superseded.record_interrupted(SessionOpenInterruption::Abandoned, now);
+    }
 }
 
 /// Notes that the box answered the request for session `generation`.
@@ -165,8 +193,8 @@ pub(crate) fn note_session_bootstrapped(generation: SessionGeneration) {
     });
 }
 
-/// Records how opening the session `generation` ended; a replaced attempt, `Err` outside,
-/// says nothing about the connection.
+/// Records how opening the session `generation` ended; `Err` outside is an open the page gave
+/// up, as when it left or replaced the session.
 pub(crate) fn record_session_open<T, E>(
     generation: SessionGeneration,
     outcome: &Result<Result<T, Status>, E>,
@@ -206,18 +234,29 @@ pub(crate) fn record_session_open<T, E>(
             }
         }
         Ok(Err(status)) => ClientEventKind::SessionOpenFailed {
-            stage: if opening.bootstrapped_at.is_some() {
-                SessionOpenStage::Handshake
-            } else {
-                SessionOpenStage::Bootstrap
-            },
+            stage: opening.stage(),
             timed_out: status.code() == Code::DeadlineExceeded,
             after: since(opening.started_at),
             message: ClientEventText::cut(status.message()),
         },
-        Err(_) => return,
+        Err(_) => {
+            opening.record_interrupted(SessionOpenInterruption::Abandoned, now);
+            return;
+        }
     };
     record_concerning(opening.gateway, kind);
+}
+
+/// Records the session open still pending as the page goes to the background, whose stage tells
+/// where a page frozen there stopped.
+pub(crate) fn record_session_open_pending_at_hide() {
+    OPENING.with(|opening| {
+        if let Ok(opening) = opening.try_borrow()
+            && let Some(opening) = opening.as_ref()
+        {
+            opening.record_interrupted(SessionOpenInterruption::PageHidden, monotonic_now());
+        }
+    });
 }
 
 /// Records how the session `generation` ended, from what its transport's `closed` promise
@@ -262,9 +301,11 @@ pub(crate) fn record_session_end(generation: SessionGeneration, closed: Result<J
     );
 }
 
-/// Records that the page gave up on the session `generation`, which stopped answering its heartbeat
-/// or a check on the page's return.
-pub(crate) fn record_session_unresponsive(generation: SessionGeneration) {
+/// Records that the page gave up on the session `generation`, for `cause`.
+pub(crate) fn record_session_unresponsive(
+    generation: SessionGeneration,
+    cause: SessionUnresponsiveCause,
+) {
     let Some((opened_at, gateway)) = OPEN.with(|open| {
         open.borrow()
             .iter()
@@ -277,6 +318,7 @@ pub(crate) fn record_session_unresponsive(generation: SessionGeneration) {
         gateway,
         ClientEventKind::SessionUnresponsive {
             lifetime: Duration::from_millis(monotonic_now().saturating_sub(opened_at)),
+            cause: Some(cause),
         },
     );
 }

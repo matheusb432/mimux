@@ -721,7 +721,10 @@ fn TerminalConnectionControls(bindings: TerminalConnectionControlsBindings) -> i
 
 #[cfg(test)]
 mod tests {
-    use mimux_transport::{client::ConnState, limits::ReconnectAttempt};
+    use mimux_transport::{
+        client::{ConnFailure, ConnState},
+        limits::ReconnectAttempt,
+    };
     use mimux_wire::terminal::TerminalRejection;
 
     use super::*;
@@ -814,7 +817,10 @@ mod tests {
 
     #[test]
     fn connection_controls_show_recovery_from_a_failure() {
-        let session = session(ConnState::Failed, Some(TerminalFailure::RetryExhausted));
+        let session = session(
+            ConnState::Failed(ConnFailure::AttemptsSpent),
+            Some(TerminalFailure::RetryExhausted),
+        );
 
         assert_eq!(
             terminal_connection_presentation(Some(&session), None),
@@ -835,7 +841,7 @@ mod tests {
 
     fn refused(cause: mimux_models::RemoteHostUnavailableCause) -> TerminalSession {
         session(
-            ConnState::Failed,
+            ConnState::Failed(ConnFailure::Final),
             Some(TerminalFailure::Rejected(
                 TerminalRejection::HostUnavailable(host_unavailable(cause)),
             )),
@@ -896,7 +902,7 @@ mod tests {
         assert_eq!(
             terminal_connection_presentation(
                 Some(&session(
-                    ConnState::Failed,
+                    ConnState::Failed(ConnFailure::AttemptsSpent),
                     Some(TerminalFailure::RetryExhausted)
                 )),
                 Some(&away)
