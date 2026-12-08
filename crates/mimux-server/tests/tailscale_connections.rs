@@ -37,6 +37,7 @@ async fn tailscale_rpcs_configure_and_pair_an_existing_https_connection() {
     let grant = client
         .issue_pairing_credential(IssuePairingCredentialRequest {
             origin: origin.to_owned(),
+            passcode: None,
         })
         .await
         .unwrap()
@@ -90,7 +91,8 @@ async fn tailscale_rpcs_configure_and_pair_an_existing_https_connection() {
     assert_eq!(
         client
             .issue_pairing_credential(IssuePairingCredentialRequest {
-                origin: origin.to_owned()
+                origin: origin.to_owned(),
+                passcode: None,
             })
             .await
             .unwrap_err()

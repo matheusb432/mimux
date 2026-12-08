@@ -1029,6 +1029,7 @@ async fn serve_application(
         activity_cancellation.clone(),
     ));
     let usage_worker = spawn_usage(&state, &activity_cancellation);
+    let wake_relay_worker = spawn_wake_relay_certificates(&state, &activity_cancellation);
     let transcripts_worker = spawn_agent_transcripts(&state, &activity_cancellation);
     let sleep_hold_worker = spawn_sleep_hold(&state, &activity_cancellation);
     let phone_card_worker = spawn_phone_card(
@@ -1074,6 +1075,9 @@ async fn serve_application(
     workers.extend(transcripts_worker.map(|worker| ("joining the transcript index", worker)));
     workers.extend(sleep_hold_worker.map(|worker| ("joining the sleep hold", worker)));
     workers.extend(phone_card_worker.map(|worker| ("joining the phone card", worker)));
+    workers.extend(
+        wake_relay_worker.map(|worker| ("joining the wake relay certificate reader", worker)),
+    );
     workers.extend([
         ("joining remote host listings", remote_hosts_worker),
         ("joining the host wake presence", host_wake_worker),
@@ -1110,6 +1114,31 @@ fn spawn_host_wake_presence(
         },
         cancellation.clone(),
     ))
+}
+
+/// Reads the configured wake relay's certificates, which this machine passes to the clients it
+/// authenticates, until `cancellation`; without a relay nothing runs.
+fn spawn_wake_relay_certificates(
+    state: &AppState,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let relay = state.remote_hosts.wake_relay()?.clone();
+    let source =
+        match mimux_infra::connections::wake_relay_certificates::WakeRelayCertificateSource::new() {
+            Ok(source) => source,
+            Err(error) => {
+                tracing::warn!(
+                    error = format!("{:#}", anyhow::Error::from(error)),
+                    "the wake relay's certificates cannot be read"
+                );
+                return None;
+            }
+        };
+    Some(tokio::spawn(state.wake_relay_certificates.clone().follow(
+        source,
+        relay,
+        cancellation.clone(),
+    )))
 }
 
 /// Refreshes usage and follows the saved account choice until `cancellation`.

@@ -13,7 +13,10 @@ use super::{
     },
     start_task::read_session_options,
 };
-use crate::shared::{browser_storage::local_storage, grpc::module_status_message};
+use crate::{
+    shared::grpc::module_status_message,
+    views::connections::device_lock::passcode_marker::workspace_storage,
+};
 
 /// pwf's session options as the sheet last read them, which each Start shows while it reads them
 /// again.
@@ -89,7 +92,7 @@ impl SessionChoicesControl {
     pub(super) fn remember(self, choices: &TaskSessionChoices) {
         let mut remembered = stored_session_choices();
         remembered.remember(choices);
-        if let Some(storage) = local_storage() {
+        if let Some(storage) = workspace_storage() {
             let _ = SESSION_CHOICES_STORAGE_KEY.write(&storage, &remembered);
         }
         self.remembered.try_set(remembered);
@@ -97,7 +100,7 @@ impl SessionChoicesControl {
 }
 
 fn stored_session_choices() -> RememberedSessionChoices {
-    local_storage()
+    workspace_storage()
         .and_then(|storage| SESSION_CHOICES_STORAGE_KEY.read(&storage).ok().flatten())
         .unwrap_or_default()
 }

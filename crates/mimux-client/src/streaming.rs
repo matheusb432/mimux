@@ -10,7 +10,10 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::{Sink, SinkExt as _, Stream, StreamExt as _};
-use mimux_wire::{pb, streaming::codec::FrameCodec};
+use mimux_wire::{
+    pb,
+    streaming::{FRAME_BYTES_MAX, codec::FrameCodec},
+};
 use prost::Message as _;
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -104,7 +107,10 @@ impl StreamConnection {
         .await
         .map_err(|_| StreamError::StreamTimeout)??;
         let mut stream = ClientStream {
-            framed: tokio_util::codec::Framed::new(tokio::io::join(receive, send), FrameCodec),
+            framed: tokio_util::codec::Framed::new(
+                tokio::io::join(receive, send),
+                FrameCodec::new(FRAME_BYTES_MAX),
+            ),
             _session: Arc::clone(&self.0),
         };
         tokio::time::timeout(

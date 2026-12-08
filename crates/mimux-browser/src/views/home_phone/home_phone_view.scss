@@ -1,0 +1,303 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .home-phone {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: ui.space(4);
+  }
+
+  .home-phone-status {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: ui.space(3);
+    row-gap: ui.space(0.5);
+  }
+
+  .home-phone-status-mark {
+    display: grid;
+    width: 2.5rem;
+    height: 2.5rem;
+    grid-row: span 2;
+    place-items: center;
+    border-radius: var(--radius-lg);
+    background-color: var(--bg2);
+    color: var(--dim);
+
+    .home-phone[data-connection="connected"] & {
+      color: var(--success);
+    }
+  }
+
+  .home-phone-host {
+    @include ui.type(base);
+    overflow: hidden;
+    font-weight: var(--font-weight-semibold);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .home-phone-connection {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: ui.space(1.5);
+    @include ui.type(sm);
+    color: var(--dim);
+
+    // The dot sits on the first line when the state wraps.
+    &::before {
+      width: 0.5rem;
+      height: 0.5rem;
+      margin-top: calc((1lh - 0.5rem) / 2);
+      flex: none;
+      border-radius: 50%;
+      background-color: var(--faint);
+      content: "";
+    }
+
+    &[data-connection="connected"]::before {
+      background-color: var(--success);
+    }
+
+    &[data-connection="connecting"]::before {
+      background-color: var(--accent);
+    }
+
+    &[data-connection="unreachable"],
+    &[data-connection="certificates-stale"],
+    &[data-connection="other-version"] {
+      color: var(--warning);
+
+      &::before {
+        background-color: var(--warning);
+      }
+    }
+  }
+
+  .home-phone-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: ui.space(2);
+
+    > .ui-button {
+      gap: ui.space(2);
+    }
+  }
+
+  .home-phone-network {
+    display: flex;
+    align-items: flex-start;
+    gap: ui.space(3);
+    color: var(--warning);
+    text-align: start;
+
+    svg {
+      flex-shrink: 0;
+    }
+
+    p {
+      margin: 0;
+    }
+  }
+
+  .home-phone-network-title {
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+  }
+
+  .home-phone-network-body {
+    @include ui.type(sm);
+    color: var(--dim);
+  }
+
+  .home-phone-empty {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(1);
+
+    p {
+      margin: 0;
+    }
+  }
+
+  .home-phone-empty-title {
+    @include ui.type(base);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .home-phone-empty-body {
+    @include ui.type(sm);
+    color: var(--dim);
+  }
+
+  .home-phone-computers {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(3);
+  }
+
+  .home-phone-computer {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: ui.space(3);
+    padding: ui.space(4);
+  }
+
+  .home-phone-computer-head {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: ui.space(3);
+  }
+
+  .home-phone-computer-kind {
+    display: grid;
+    width: 2.75rem;
+    height: 2.75rem;
+    flex: none;
+    place-items: center;
+    border-radius: var(--radius-lg);
+    background-color: var(--bg2);
+    color: var(--dim);
+
+    .home-phone-computer[data-tag="awake"] & {
+      color: var(--success);
+    }
+
+    .home-phone-computer[data-tag="waking"] & {
+      color: var(--accent);
+    }
+  }
+
+  .home-phone-computer-identity {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: ui.space(0.5);
+  }
+
+  .home-phone-computer-name {
+    @include ui.type(lg);
+    margin: 0;
+    overflow: hidden;
+    font-weight: var(--font-weight-semibold);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .home-phone-computer-tag {
+    @include ui.type(sm);
+    color: var(--dim);
+
+    &[data-tag="awake"] {
+      color: var(--success);
+    }
+
+    &[data-tag="waking"] {
+      color: var(--accent);
+    }
+
+    &[data-tag="didnt-wake"] {
+      color: var(--danger);
+    }
+  }
+
+  .home-phone-computer-woke {
+    @include ui.type(sm);
+    flex: none;
+    color: var(--success);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .home-phone-waking {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(2);
+  }
+
+  .home-phone-progress {
+    height: 0.375rem;
+    overflow: hidden;
+    border-radius: var(--radius-xs);
+    background-color: var(--bg2);
+
+    > span {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background-color: var(--accent);
+      transition: inline-size 1s linear;
+
+      @media (prefers-reduced-motion: reduce) {
+        transition: none;
+      }
+    }
+  }
+
+  .home-phone-waking-line {
+    display: flex;
+    justify-content: space-between;
+    gap: ui.space(3);
+    margin: 0;
+    @include ui.type(sm);
+    color: var(--dim);
+
+    > strong {
+      flex: none;
+      font-weight: var(--font-weight-semibold);
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+  }
+
+  .home-phone-failed {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(2);
+
+    p {
+      margin: 0;
+    }
+  }
+
+  .home-phone-failed-title {
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--danger);
+  }
+
+  .home-phone-failed-body {
+    @include ui.type(sm);
+    color: var(--dim);
+  }
+
+  .home-phone-wake-notice {
+    margin: 0;
+    @include ui.type(sm);
+    color: var(--warning);
+  }
+
+  .home-phone-relay-page {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: ui.space(1.5);
+
+    > .ui-button {
+      gap: ui.space(2);
+      text-decoration: none;
+    }
+  }
+
+  .home-phone-relay-page-opens {
+    margin: 0;
+    @include ui.type(sm);
+    overflow-wrap: anywhere;
+    color: var(--dim);
+  }
+}

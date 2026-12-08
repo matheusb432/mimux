@@ -5,8 +5,10 @@
 
 use std::{fmt::Write as _, time::Duration};
 
+use mimux_models::phone_relay::PHONE_WAKE_DURATION_TYPICAL;
+
 use crate::{
-    home::{ComputerState, HomeState, PhoneNetwork, WAKE_DURATION_TYPICAL},
+    home::{ComputerState, HomeState, PhoneNetwork},
     relay::wording::{Wording, message},
     screens::ComputerKind,
 };
@@ -138,8 +140,9 @@ pub fn computers(home: &HomeState, wording: Wording) -> String {
                 label = escape(&wording.say(message::WAKE, &[computer.name.as_str()])),
             ),
             ComputerState::Waking { elapsed } => {
-                let typical = WAKE_DURATION_TYPICAL.as_secs();
-                let percent = (elapsed.as_secs_f32() / WAKE_DURATION_TYPICAL.as_secs_f32() * 100.0)
+                let typical = PHONE_WAKE_DURATION_TYPICAL.as_secs();
+                let percent = (elapsed.as_secs_f32() / PHONE_WAKE_DURATION_TYPICAL.as_secs_f32()
+                    * 100.0)
                     .clamp(0.0, 100.0)
                     .round();
                 format!(

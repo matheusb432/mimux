@@ -10,12 +10,13 @@ use mimux_models::{
     MachineName,
     connections::{
         ConnectionAuthenticationAccess, ConnectionOrigin, PairedDeviceId, WorkspaceGateway,
-        wake_relay::WakeRelayAddress,
+        wake_relay::WakeRelay,
     },
 };
 use mimux_wire::pb::ErrorReason;
 
 use super::{
+    device_lock::LockAnswer,
     gateway::Gateway,
     gateway_choice::{BOX_CHECK_TIMEOUT_MS, BoxProbe, GatewayCandidates, GatewayChoice},
 };
@@ -28,7 +29,9 @@ pub(crate) struct BoxAnswer {
     pub(crate) device: Option<PairedDeviceId>,
     pub(crate) machine: Option<MachineName>,
     pub(crate) peers: Vec<WorkspaceGateway>,
-    pub(crate) wake_relay: Option<WakeRelayAddress>,
+    pub(crate) wake_relay: Option<WakeRelay>,
+    /// What the box said about this device's lock; a box that holds it locked names no peers.
+    pub(crate) lock: LockAnswer,
     /// The box's wire contract, empty from boxes that predate reporting it.
     pub(crate) wire_contract: String,
 }
@@ -40,6 +43,18 @@ pub(crate) struct BoxCheck {
     pub(crate) answer: Option<BoxAnswer>,
 }
 
+impl BoxCheck {
+    /// What the box said about this device's lock, including by refusing a credential it no
+    /// longer recognizes; nothing from a box that did not answer.
+    pub(crate) fn lock(&self) -> Option<LockAnswer> {
+        match (&self.answer, self.probe) {
+            (Some(answer), _) => Some(answer.lock),
+            (None, BoxProbe::Unpaired) => Some(LockAnswer::Unpaired),
+            (None, _) => None,
+        }
+    }
+}
+
 /// Asks the box `client` calls whether it recognizes this app, within the check deadline.
 pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
     let operation = client.connection_authentication();
@@ -48,6 +63,7 @@ pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
     match select(operation, timeout).await {
         Either::Left((Ok(authentication), _)) => {
             let wire_contract = authentication.wire_contract.unwrap_or_default();
+            let lock = LockAnswer::from_access(&authentication.access);
             let answer = match authentication.access {
                 ConnectionAuthenticationAccess::Authenticated {
                     device,
@@ -61,6 +77,20 @@ pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
                     machine,
                     peers: workspace_peers,
                     wake_relay,
+                    lock,
+                    wire_contract,
+                },
+                ConnectionAuthenticationAccess::Locked {
+                    device,
+                    machine,
+                    wake_relay,
+                } => BoxAnswer {
+                    paired: true,
+                    device: Some(device),
+                    machine: Some(machine),
+                    peers: Vec::new(),
+                    wake_relay,
+                    lock,
                     wire_contract,
                 },
                 ConnectionAuthenticationAccess::Unauthenticated => BoxAnswer {
@@ -69,14 +99,15 @@ pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
                     machine: None,
                     peers: Vec::new(),
                     wake_relay: None,
+                    lock,
                     wire_contract,
                 },
             };
             BoxCheck {
-                probe: if answer.paired {
-                    BoxProbe::Paired
-                } else {
-                    BoxProbe::Unpaired
+                probe: match (answer.paired, answer.lock) {
+                    (true, LockAnswer::Locked) => BoxProbe::Locked,
+                    (true, _) => BoxProbe::Paired,
+                    (false, _) => BoxProbe::Unpaired,
                 },
                 answer: Some(answer),
             }
@@ -164,5 +195,36 @@ pub(crate) async fn choose_answering_box(
                 first_grace_elapsed = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answered(lock: LockAnswer) -> BoxAnswer {
+        BoxAnswer {
+            paired: true,
+            device: None,
+            machine: None,
+            peers: Vec::new(),
+            wake_relay: None,
+            lock,
+            wire_contract: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_check_says_the_lock_its_answer_holds_or_that_a_refused_credential_is_unpaired() {
+        let check = |probe, answer| BoxCheck { probe, answer };
+        assert_eq!(
+            check(BoxProbe::Locked, Some(answered(LockAnswer::Locked))).lock(),
+            Some(LockAnswer::Locked)
+        );
+        assert_eq!(
+            check(BoxProbe::Unpaired, None).lock(),
+            Some(LockAnswer::Unpaired)
+        );
+        assert_eq!(check(BoxProbe::Unreachable, None).lock(), None);
     }
 }

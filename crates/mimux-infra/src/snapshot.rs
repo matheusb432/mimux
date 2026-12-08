@@ -15,21 +15,22 @@ use sqlx::{
 const SNAPSHOT_WAIT_MAX: Duration = Duration::from_secs(60);
 const SQLITE_COMPANION_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-/// Each machine keeps its own pairing and push identity, its LAN access, its own active profile,
-/// the events its browsers reported, and its tabs on other machines. A snapshot names its machine's
-/// tabs by no machine, as they were before the database recorded its machine's name, so they become
-/// the importing machine's tabs once its server names them. Agent threads stay, since each names
-/// its owner, but the agent store's identity and its peers' cursors go: a database that starts
-/// without them starts another incarnation, which its peers pull from the start. The replica store
-/// goes first, which leaves its triggers inert while the rest goes, and its records and peers go
-/// with it.
-const MACHINE_STATE_CLEAR_STATEMENTS: [&str; 16] = [
+/// Each machine keeps its own pairing and push identity, its paired devices' passcodes among it,
+/// its LAN access, its own active profile, the events its browsers reported, and its tabs on other
+/// machines. A snapshot names its machine's tabs by no machine, as they were before the database
+/// recorded its machine's name, so they become the importing machine's tabs once its server names
+/// them. Agent threads stay, since each names its owner, but the agent store's identity and its
+/// peers' cursors go: a database that starts without them starts another incarnation, which its
+/// peers pull from the start. The replica store goes first, which leaves its triggers inert while
+/// the rest goes, and its records and peers go with it.
+const MACHINE_STATE_CLEAR_STATEMENTS: [&str; 17] = [
     "DELETE FROM replica_store",
     "DELETE FROM replica_record",
     "DELETE FROM replica_peer",
     "DELETE FROM replica_parked",
     "DELETE FROM lan_configuration",
     "DELETE FROM pairing_grant",
+    "DELETE FROM paired_device_passcode",
     "DELETE FROM paired_device",
     "DELETE FROM push_subscription",
     "DELETE FROM push_vapid_key",
@@ -85,17 +86,24 @@ const PROFILE_ID_KEEP_STATEMENTS: [&str; 10] = [
     "DROP TABLE temp.profile_id_map",
 ];
 
-/// The target keeps its machine state, paired devices among it. It keeps its workspace store too,
-/// marked to restamp every record but its devices when its server starts, so the snapshot's
-/// workspace replaces the one its peers hold and the records the snapshot lacks reach them as
-/// tombstones, while a device keeps its version and a revocation still on its way from a peer
-/// stands; the store comes last, since its triggers stamp writes once it exists.
-const MACHINE_STATE_COPY_STATEMENTS: [&str; 12] = [
+/// The target keeps its machine state, paired devices and their passcodes among it. It keeps its
+/// workspace store too, marked to restamp every record but its devices and their passcodes when
+/// its server starts, so the snapshot's workspace replaces the one its peers hold and the records
+/// the snapshot lacks reach them as tombstones, while a device keeps its version and a revocation
+/// still on its way from a peer stands; the store comes last, since its triggers stamp writes once
+/// it exists.
+const MACHINE_STATE_COPY_STATEMENTS: [&str; 13] = [
     "INSERT INTO main.paired_device (device_id, credential_hash, label, origin, created_at) \
      SELECT device_id, credential_hash, label, origin, created_at FROM live.paired_device",
+    "INSERT INTO main.paired_device_passcode \
+     (device_id, passcode_salt, passcode_hash, unlock_key, changed_at) \
+     SELECT device_id, passcode_salt, passcode_hash, unlock_key, changed_at \
+     FROM live.paired_device_passcode",
     "INSERT INTO main.pairing_grant \
-     (credential_hash, origin, expires_at, paired_device_id, paired_device_label) \
-     SELECT credential_hash, origin, expires_at, paired_device_id, paired_device_label \
+     (credential_hash, origin, expires_at, paired_device_id, paired_device_label, \
+      passcode_salt, passcode_hash, unlock_key) \
+     SELECT credential_hash, origin, expires_at, paired_device_id, paired_device_label, \
+         passcode_salt, passcode_hash, unlock_key \
      FROM live.pairing_grant",
     "INSERT INTO main.push_subscription (endpoint, app_origin, p256dh, auth, created_at) \
      SELECT endpoint, app_origin, p256dh, auth, created_at FROM live.push_subscription",
@@ -256,6 +264,12 @@ async fn strip_machine_state(snapshot: &SqlitePool) -> anyhow::Result<Option<i64
             .context("removing machine state from the snapshot")?;
     }
     transaction.commit().await?;
+    // The deleted rows stay in the file's free pages, passcode hashes and pairing grants among
+    // them, until the file is rebuilt.
+    sqlx::query("VACUUM")
+        .execute(snapshot)
+        .await
+        .context("rebuilding the snapshot without the removed machine state")?;
     applied_schema_version(snapshot).await
 }
 

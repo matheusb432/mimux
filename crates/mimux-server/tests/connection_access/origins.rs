@@ -22,6 +22,7 @@ async fn a_page_from_another_origin_pairs_and_keeps_its_own_credential() {
         .issue_pairing_credential(host_request(
             IssuePairingCredentialRequest {
                 origin: server_origin.clone(),
+                passcode: None,
             },
             &host,
         ))
@@ -157,6 +158,7 @@ async fn a_page_from_another_origin_keeps_a_bearer_credential_only_its_pages_sen
         .issue_pairing_credential(host_request(
             IssuePairingCredentialRequest {
                 origin: server_origin.clone(),
+                passcode: None,
             },
             &host,
         ))
@@ -254,6 +256,7 @@ async fn a_page_this_box_served_keeps_its_credential_and_cookie_which_admits_it_
         .issue_pairing_credential(host_request(
             IssuePairingCredentialRequest {
                 origin: server_origin.clone(),
+                passcode: None,
             },
             &host,
         ))

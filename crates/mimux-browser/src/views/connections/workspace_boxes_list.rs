@@ -113,6 +113,7 @@ fn WorkspaceBoxEntry(
             BoxReachability::Checking => t_string!(i18n, connections.computer_checking),
             BoxReachability::Answering => t_string!(i18n, connections.computer_answers),
             BoxReachability::Unpaired => t_string!(i18n, connections.computer_unpaired),
+            BoxReachability::Locked => t_string!(i18n, connections.computer_locked),
             BoxReachability::Silent => t_string!(i18n, connections.computer_silent),
         };
         if in_use.get() {

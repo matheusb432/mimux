@@ -122,6 +122,7 @@ mod tests {
             embedding_page: None,
             connection: ConnectionAccess {
                 device: None,
+                lock: crate::connections::AccessLock::NotRequired { cleared_at: None },
                 cancellation: cancellation.clone(),
             },
         };
@@ -171,6 +172,7 @@ mod tests {
                     id,
                     label: ConnectionLabel::parse("phone".to_owned()).unwrap(),
                 }),
+                lock: crate::connections::AccessLock::NotRequired { cleared_at: None },
                 cancellation: ConnectionCancellation::default(),
             },
         };

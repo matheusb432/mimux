@@ -14,6 +14,8 @@ pub struct ExchangePairing {
     pub now_seconds: i64,
 }
 
+/// Pairs the device, with the passcode its code was issued with, so its first request already
+/// finds it locked.
 #[cqrsy::command]
 pub async fn execute(
     request: ExchangePairing,
@@ -26,22 +28,38 @@ pub async fn execute(
     if count >= PAIRED_DEVICES_MAX {
         return Err(ConnectionError::Capacity);
     }
-    let consumed = sqlx::query(
-        "UPDATE pairing_grant SET paired_device_id = ?, paired_device_label = ? WHERE credential_hash = ? AND origin = ? AND expires_at > ? AND paired_device_id IS NULL",
+    let consumed = sqlx::query_as::<_, (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>)>(
+        "UPDATE pairing_grant SET paired_device_id = ?, paired_device_label = ? \
+         WHERE credential_hash = ? AND origin = ? AND expires_at > ? AND paired_device_id IS NULL \
+         RETURNING passcode_salt, passcode_hash, unlock_key",
     )
     .bind(request.device_id.as_str())
     .bind(request.label.as_str())
     .bind(request.credential_hash.as_slice())
     .bind(request.grant_origin.as_str())
     .bind(request.now_seconds)
-    .execute(&mut *transaction)
+    .fetch_optional(&mut *transaction)
     .await?;
-    if consumed.rows_affected() != 1 {
+    let Some((passcode_salt, passcode_hash, unlock_key)) = consumed else {
         return Err(ConnectionError::InvalidPairing);
-    }
+    };
     sqlx::query("INSERT INTO paired_device (device_id, credential_hash, label, origin, created_at) VALUES (?, ?, ?, ?, ?)")
         .bind(request.device_id.as_str()).bind(request.device_hash.as_slice()).bind(request.label.as_str())
         .bind(request.device_origin.as_str()).bind(request.now_seconds).execute(&mut *transaction).await?;
+    if passcode_salt.is_some() {
+        sqlx::query(
+            "INSERT INTO paired_device_passcode \
+                 (device_id, passcode_salt, passcode_hash, unlock_key, changed_at) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(request.device_id.as_str())
+        .bind(passcode_salt)
+        .bind(passcode_hash)
+        .bind(unlock_key)
+        .bind(request.now_seconds)
+        .execute(&mut *transaction)
+        .await?;
+    }
     transaction.commit().await?;
     Ok(request.device_id)
 }

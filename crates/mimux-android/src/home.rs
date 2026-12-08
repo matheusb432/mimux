@@ -3,7 +3,10 @@
 
 use std::{fmt, rc::Rc, time::Duration};
 
-use mimux_models::phone_computer_list::{PhoneComputerKind, PhoneComputerName};
+use mimux_models::{
+    phone_computer_list::{PhoneComputerKind, PhoneComputerName},
+    phone_relay::PHONE_WAKE_DURATION_TYPICAL,
+};
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -13,10 +16,6 @@ use crate::{
         RelayView,
     },
 };
-
-/// How long a computer usually takes to answer after a wake, which the waking progress fills
-/// towards.
-pub const WAKE_DURATION_TYPICAL: Duration = Duration::from_secs(30);
 
 /// What the home screen shows. With no computers it says how to add them, whatever the network.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -150,7 +149,7 @@ impl Computer {
             name: SharedString::from(self.name.as_str()),
             kind: self.kind,
             can_wake,
-            waking_typical_seconds: whole_seconds(WAKE_DURATION_TYPICAL),
+            waking_typical_seconds: whole_seconds(PHONE_WAKE_DURATION_TYPICAL),
             ..ComputerView::default()
         };
         match self.state {
@@ -164,7 +163,7 @@ impl Computer {
                 view.status = ComputerStatus::Waking;
                 view.waking_elapsed_seconds = whole_seconds(elapsed);
                 view.waking_progress =
-                    (elapsed.as_secs_f32() / WAKE_DURATION_TYPICAL.as_secs_f32()).min(1.0);
+                    (elapsed.as_secs_f32() / PHONE_WAKE_DURATION_TYPICAL.as_secs_f32()).min(1.0);
             }
             ComputerState::Woke { after } => {
                 view.status = ComputerStatus::Woke;

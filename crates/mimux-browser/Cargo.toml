@@ -37,12 +37,14 @@ leptos_i18n = { workspace = true }
 codee = "0.3"
 futures-util = "0.3"
 gloo-timers = { version = "0.3", features = ["futures"] }
+jiff = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
 console_error_panic_hook = "0.1"
 js-sys = { workspace = true }
 send_wrapper = "0.6"
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tonic = { workspace = true }
 url = { workspace = true }
@@ -70,9 +72,6 @@ features = [
   "ServiceWorker", "ServiceWorkerContainer", "ServiceWorkerRegistration", "MessageChannel", "MessagePort", "PushManager", "PushSubscription",
   "PushSubscriptionOptionsInit", "PushEncryptionKeyName", "Notification", "NotificationPermission",
 ]
-
-[dev-dependencies]
-serde_json = { workspace = true }
 
 [lints]
 workspace = true

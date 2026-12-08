@@ -310,6 +310,15 @@ mod tests {
     }
 
     #[test]
+    fn a_device_with_a_passcode_forgets_the_remembered_prompts() {
+        assert!(
+            crate::views::connections::device_lock::passcode_marker::reveals_workspace(
+                SESSION_CHOICES_STORAGE_KEY.name()
+            )
+        );
+    }
+
+    #[test]
     fn a_start_begins_as_the_last_started_session_left_its_choices_without_its_prompt() {
         let remembered = started(&TaskSessionChoices {
             agent: Some(claude(Some("alt"))),

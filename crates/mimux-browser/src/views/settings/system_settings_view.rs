@@ -37,15 +37,18 @@ use crate::{
             toggle::Toggle,
         },
     },
-    views::settings::{
-        network_saving_preference::NetworkSavingPreference,
-        push_device::{self, PushDeviceError, PushDeviceState},
-        system_settings::{
-            SystemSettingsContext, set_autostart, set_file_icon_theme,
-            set_terminal_shell_lifecycle, set_terminal_tab_title_mode,
+    views::{
+        connections::device_lock::DeviceLock,
+        settings::{
+            network_saving_preference::NetworkSavingPreference,
+            push_device::{self, PushDeviceError, PushDeviceState},
+            system_settings::{
+                SystemSettingsContext, set_autostart, set_file_icon_theme,
+                set_terminal_shell_lifecycle, set_terminal_tab_title_mode,
+            },
+            workspace_rail_storage::WorkspaceRailPreference,
+            workspace_resume_preference::WorkspaceResumePreference,
         },
-        workspace_rail_storage::WorkspaceRailPreference,
-        workspace_resume_preference::WorkspaceResumePreference,
     },
 };
 
@@ -803,6 +806,10 @@ pub(crate) fn SystemSettingsView() -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let state = expect_context::<SystemSettingsContext>();
+    // A box refuses push for a device with a passcode, whose notifications would show on its
+    // locked screen.
+    let device_lock = use_context::<DeviceLock>();
+    let push_offered = move || !device_lock.is_some_and(DeviceLock::has_passcode);
 
     view! {
         <Screen>
@@ -827,7 +834,9 @@ pub(crate) fn SystemSettingsView() -> impl IntoView {
                     <WorkspaceRailSetting />
                     <WorkspaceResumeSetting />
                     <NetworkSavingSetting />
-                    <PushDeviceSetting />
+                    <Show when=push_offered>
+                        <PushDeviceSetting />
+                    </Show>
                     <Eyebrow>{move || t_string!(i18n, system_settings.file_viewer)}</Eyebrow>
                     <file_sort_setting::FileSortSetting />
                 </section>

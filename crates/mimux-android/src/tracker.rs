@@ -2,7 +2,7 @@
 //! and whether the phone can wake it from the network it is on. Its owner runs the looks and sends
 //! the packets; this decides when to look and what each answer means.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mimux_application::wake_on_lan::send_wake_packet::SendWakePacket;
 use mimux_models::{
@@ -12,6 +12,7 @@ use mimux_models::{
 };
 
 use crate::{
+    boot_clock::BootInstant,
     home::{Computer, ComputerState, HomeState, PhoneNetwork},
     probe::Reach,
 };
@@ -33,11 +34,11 @@ pub struct ComputerTracker {
 struct TrackedComputer {
     listed: PhoneComputer,
     state: ComputerState,
-    wake_sent_at: Option<Instant>,
+    wake_sent_at: Option<BootInstant>,
     /// The route its wake packet takes from the network the phone was last on, when that is its
     /// home network.
     route: Option<WakePacketRoute>,
-    probe_started_at: Option<Instant>,
+    probe_started_at: Option<BootInstant>,
     probing: bool,
 }
 
@@ -121,7 +122,7 @@ impl ComputerTracker {
 
     /// The looks due at `now`, which count as started: one per computer at a time, every
     /// [`WAKE_CHECK_INTERVAL`] while it wakes and every [`PROBE_INTERVAL_IDLE`] otherwise.
-    pub fn probes_due(&mut self, now: Instant) -> Vec<ProbeRequest> {
+    pub fn probes_due(&mut self, now: BootInstant) -> Vec<ProbeRequest> {
         self.computers
             .iter_mut()
             .filter(|computer| {
@@ -147,7 +148,7 @@ impl ComputerTracker {
     }
 
     /// Takes what a look for `name` found at `now`.
-    pub fn probed(&mut self, name: &PhoneComputerName, reach: Reach, now: Instant) {
+    pub fn probed(&mut self, name: &PhoneComputerName, reach: Reach, now: BootInstant) {
         let Some(computer) = self.computer_mut(name) else {
             return;
         };
@@ -171,7 +172,7 @@ impl ComputerTracker {
     }
 
     /// Moves each wake's progress on to `now`, failing one unanswered for [`WAKE_WAIT_MAX`].
-    pub fn tick(&mut self, now: Instant) {
+    pub fn tick(&mut self, now: BootInstant) {
         for computer in &mut self.computers {
             let Some(sent_at) = computer.wake_sent_at else {
                 continue;
@@ -189,7 +190,7 @@ impl ComputerTracker {
     }
 
     /// Decides a press of Wake or Try again for `name` at `now`, from the networks last read.
-    pub fn request_wake(&mut self, name: &PhoneComputerName, now: Instant) -> WakeDecision {
+    pub fn request_wake(&mut self, name: &PhoneComputerName, now: BootInstant) -> WakeDecision {
         let Some(computer) = self.computer_mut(name) else {
             return WakeDecision::Ignored;
         };
@@ -256,10 +257,7 @@ impl ComputerTracker {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        net::Ipv4Addr,
-        time::{Duration, Instant},
-    };
+    use std::{net::Ipv4Addr, time::Duration};
 
     use mimux_models::{
         LocalNetwork, NetworkInterfaceName,
@@ -272,6 +270,7 @@ mod tests {
         ComputerTracker, PROBE_INTERVAL_IDLE, WAKE_CHECK_INTERVAL, WAKE_WAIT_MAX, WakeDecision,
     };
     use crate::{
+        boot_clock::BootInstant,
         home::{ComputerState, PhoneNetwork},
         probe::Reach,
     };
@@ -323,7 +322,7 @@ addresses = ["notebook"]
     }
 
     /// Following the list at home, with desk asleep.
-    fn at_home_with_desk_asleep(now: Instant) -> ComputerTracker {
+    fn at_home_with_desk_asleep(now: BootInstant) -> ComputerTracker {
         let mut tracker = ComputerTracker::default();
         tracker.follow(&list());
         tracker.read_networks(Some(&[wifi(HOME_GATEWAY)]));
@@ -335,7 +334,7 @@ addresses = ["notebook"]
 
     #[test]
     fn a_computer_shows_unknown_until_looked_for_then_what_the_look_found() {
-        let now = Instant::now();
+        let now = BootInstant::now();
         let mut tracker = ComputerTracker::default();
         tracker.follow(&list());
         assert_eq!(state_of(&tracker, "desk"), ComputerState::Unknown);
@@ -370,7 +369,7 @@ addresses = ["notebook"]
 
     #[test]
     fn a_wake_goes_out_only_from_the_home_network_and_only_for_a_computer_showing_wake() {
-        let now = Instant::now();
+        let now = BootInstant::now();
         let mut tracker = at_home_with_desk_asleep(now);
 
         assert!(
@@ -432,7 +431,7 @@ addresses = ["notebook"]
 
     #[test]
     fn a_waking_computer_is_looked_for_every_few_seconds_and_wakes_when_it_answers() {
-        let start = Instant::now();
+        let start = BootInstant::now();
         let mut tracker = at_home_with_desk_asleep(start);
         let sent = start + Duration::from_secs(1);
         tracker.request_wake(&name("desk"), sent);
@@ -495,7 +494,7 @@ addresses = ["notebook"]
 
     #[test]
     fn a_wake_unanswered_for_three_minutes_fails_until_the_computer_answers() {
-        let sent = Instant::now();
+        let sent = BootInstant::now();
         let mut tracker = at_home_with_desk_asleep(sent);
         tracker.request_wake(&name("desk"), sent);
 
@@ -529,7 +528,7 @@ addresses = ["notebook"]
 
     #[test]
     fn returning_to_the_front_leaves_how_a_wake_ended_behind_but_not_a_wake_in_progress() {
-        let sent = Instant::now();
+        let sent = BootInstant::now();
         let mut tracker = at_home_with_desk_asleep(sent);
         tracker.request_wake(&name("desk"), sent);
         tracker.probed(
@@ -569,7 +568,7 @@ addresses = ["notebook"]
 
     #[test]
     fn reading_the_list_again_keeps_each_unchanged_computers_state() {
-        let now = Instant::now();
+        let now = BootInstant::now();
         let mut tracker = at_home_with_desk_asleep(now);
         tracker.request_wake(&name("desk"), now);
 

@@ -5,7 +5,7 @@ use std::process::Stdio;
 
 use mimux_models::connections::PairingState;
 
-use super::{anonymous_client, pairing_state, restart_hermetic, spawn_hermetic};
+use super::{anonymous_client, host_request, pairing_state, restart_hermetic, spawn_hermetic};
 use crate::support;
 
 #[tokio::test]
@@ -18,19 +18,18 @@ async fn pairing_is_single_use_and_revocation_removes_access() {
     let origin = format!("http://127.0.0.1:{}", server.port());
     let host = mimux_infra::connections::read_host_credential(&data_home.join("mimux")).unwrap();
     let mut client = anonymous_client(server.port()).await;
-    let mut issue = tonic::Request::new(IssuePairingCredentialRequest {
-        origin: origin.clone(),
-    });
-    issue.metadata_mut().insert(
-        "authorization",
-        format!("Bearer {}", host.expose()).parse().unwrap(),
-    );
-    let grant = client
-        .issue_pairing_credential(issue)
+    let credential = client
+        .issue_pairing_credential(host_request(
+            IssuePairingCredentialRequest {
+                origin: origin.clone(),
+                passcode: None,
+            },
+            &host,
+        ))
         .await
         .unwrap()
-        .into_inner();
-    let credential = grant.credential;
+        .into_inner()
+        .credential;
     assert_eq!(credential.len(), 6);
     assert!(credential.bytes().all(|byte| byte.is_ascii_digit()));
     let exchange = || {
@@ -127,6 +126,7 @@ async fn concurrent_pairing_consumes_one_grant_and_closes_revoked_sockets() {
     let grant = host
         .issue_pairing_credential(IssuePairingCredentialRequest {
             origin: origin.clone(),
+            passcode: None,
         })
         .await
         .unwrap()
@@ -222,6 +222,7 @@ async fn expired_pairing_does_not_authorize_a_browser() {
     let grant = client
         .issue_pairing_credential(IssuePairingCredentialRequest {
             origin: origin.clone(),
+            passcode: None,
         })
         .await
         .unwrap()
@@ -381,6 +382,7 @@ async fn pairing_status_distinguishes_replaced_and_expired_codes() {
     client
         .issue_pairing_credential(IssuePairingCredentialRequest {
             origin: origin.clone(),
+            passcode: None,
         })
         .await
         .unwrap();
@@ -398,7 +400,10 @@ async fn pairing_status_distinguishes_replaced_and_expired_codes() {
         .await
         .unwrap();
     let replacement = client
-        .issue_pairing_credential(IssuePairingCredentialRequest { origin })
+        .issue_pairing_credential(IssuePairingCredentialRequest {
+            origin,
+            passcode: None,
+        })
         .await
         .unwrap()
         .into_inner();

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 anyhow = { workspace = true }
 jiff = { workspace = true }
+mimux-android = { path = "../../crates/mimux-android" }
 mimux-application = { workspace = true }
 mimux-benchmarks = { workspace = true }
 mimux-client = { workspace = true }

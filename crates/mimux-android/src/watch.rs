@@ -5,7 +5,7 @@
 use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use mimux_application::{
@@ -14,11 +14,13 @@ use mimux_application::{
 };
 use mimux_models::{
     LocalNetwork,
+    connections::HttpsConnectionOrigin,
     phone_computer_list::{PhoneComputerList, PhoneComputerName, ProbeAddresses},
 };
 use mimux_wake_on_lan::UdpWakePacketSender;
 
 use crate::{
+    boot_clock::BootInstant,
     computer_list::{ComputerListFile, ComputerListVersion},
     home::HomeState,
     phone_network::{ReadPhoneNetworksError, read_phone_networks},
@@ -84,9 +86,11 @@ struct Shared {
 #[derive(Default)]
 struct WatchState {
     tracker: ComputerTracker,
-    read_at: Option<Instant>,
+    read_at: Option<BootInstant>,
     /// The version of the list file the tracker follows.
     list_version: Option<ComputerListVersion>,
+    /// The pages the list names for the relay to admit.
+    page_origins: Option<Vec<HttpsConnectionOrigin>>,
     networks_readable: Option<bool>,
     logged_summary: String,
 }
@@ -111,9 +115,10 @@ impl ComputerWatch {
         let list = self.shared.load_list();
         let mut state = self.shared.lock();
         state.list_version = list_version;
+        state.page_origins = list.page_origins().map(<[_]>::to_vec);
         state.tracker.follow(&list);
         state.tracker.look_again();
-        state.read_at = Some(Instant::now());
+        state.read_at = Some(BootInstant::now());
     }
 
     /// What the computers are doing at `now`. It takes in the looks that finished, moves each
@@ -121,7 +126,7 @@ impl ComputerWatch {
     /// [`WATCH_READ_GAP_MAX`] since the last read, or once the list file changed, it reads the
     /// list and looks again first.
     #[must_use]
-    pub fn read(&self, now: Instant) -> HomeState {
+    pub fn read(&self, now: BootInstant) -> HomeState {
         let list_version = self.shared.list_version();
         let (returning, list_changed) = {
             let state = self.shared.lock();
@@ -153,16 +158,27 @@ impl ComputerWatch {
                 shared
                     .lock()
                     .tracker
-                    .probed(&request.name, reach, Instant::now());
+                    .probed(&request.name, reach, BootInstant::now());
             });
         }
         state
     }
 
+    /// The pages the list names for the relay to admit, or `None` when it names none. Once the
+    /// list file changed, it reads the list and looks again first, as a read does.
+    #[must_use]
+    pub fn page_origins(&self) -> Option<Vec<HttpsConnectionOrigin>> {
+        let list_version = self.shared.list_version();
+        if self.shared.lock().list_version != list_version {
+            self.look_again();
+        }
+        self.shared.lock().page_origins.clone()
+    }
+
     /// Decides a press of Wake or Try again for `name` at `now`, from the networks the phone is on
     /// now, and sends the packets on a thread of their own when it goes ahead.
     #[must_use]
-    pub fn request_wake(&self, name: &PhoneComputerName, now: Instant) -> WakeOutcome {
+    pub fn request_wake(&self, name: &PhoneComputerName, now: BootInstant) -> WakeOutcome {
         let networks = self.shared.ports.read_networks();
         let decision = {
             let mut state = self.shared.lock();

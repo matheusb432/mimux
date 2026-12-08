@@ -101,7 +101,11 @@ const AWAY_PANEL: &str = r#"[data-testid="terminal-host-away"]"#;
 const STATUS_MARK: &str = r#"[data-testid="connection-status"]"#;
 const STATUS_DETAILS: &str = ".connection-status-details";
 const WORKSPACE_BOXES: &str = r#"[data-testid="workspace-boxes"]"#;
-const WAKE_RELAY_LINK: &str = r#"[data-testid="wake-relay-link"]"#;
+const HOME_PHONE_LINK: &str = r#"[data-testid="home-phone-link"]"#;
+const HOME_PHONE: &str = r#"[data-testid="home-phone"]"#;
+const HOME_PHONE_RELAY_PAGE: &str = r#"[data-testid="home-phone-relay-page"]"#;
+/// Where the app shows the home phone's computers.
+const HOME_PHONE_PATH: &str = "/home-phone";
 /// The wake relay the first server's configuration names, on a domain that resolves nowhere.
 const WAKE_RELAY: &str = "http://home-phone.invalid:7979/";
 /// The app's `--spacing-touch-target` at the browser's default root font size.
@@ -247,8 +251,8 @@ struct Words {
     waking: &'static str,
     wake_other_network: &'static str,
     wake_relay: &'static str,
-    /// What follows the wake link, before its address.
-    wake_relay_opens: &'static str,
+    /// The home phone screen's link to the relay's own page.
+    relay_page: &'static str,
     /// The details' button that opens Connections.
     connections: &'static str,
 }
@@ -277,7 +281,7 @@ const ENGLISH: Words = Words {
     waking: "Waking notebook… usually about 30 s",
     wake_other_network: "benchmark-host isn't on notebook's home network, so it can't wake it.",
     wake_relay: "Wake through the home phone",
-    wake_relay_opens: "Opens the home phone's wake page at ",
+    relay_page: "Open the home phone's page",
     connections: "Connections",
 };
 
@@ -305,7 +309,7 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     waking: "Acordando notebook… costuma levar uns 30 s",
     wake_other_network: "benchmark-host não está na rede de casa de notebook, então não consegue acordá-lo.",
     wake_relay: "Acordar pelo celular de casa",
-    wake_relay_opens: "Abre a página de acordar do celular de casa em ",
+    relay_page: "Abrir a página do celular de casa",
     connections: "Conexões",
 };
 
@@ -1073,10 +1077,9 @@ impl Check<'_> {
             .context(
                 "Connections dates the sleep without repeating the time as the last contact",
             )?;
-        expect(page.locator(WAKE_RELAY_LINK))
-            .to_have_count(0)
+        expect_home_phone_link(page, WORKSPACE_BOXES, words)
             .await
-            .context("Connections offers no wake relay while this box answers")?;
+            .context("Connections offers the home phone while this box answers")?;
         let wake = page.locator(r#".connection-remote-host [data-testid="host-wake"]"#);
         expect(wake.clone())
             .to_have_text(words.wake)
@@ -1121,11 +1124,19 @@ impl Check<'_> {
         expect(page.locator(".connection-status-details .connection-description"))
             .to_contain_text(words.went_away_host)
             .await?;
-        expect_wake_relay(page, STATUS_DETAILS, words).await?;
+        expect_home_phone_link(page, STATUS_DETAILS, words).await?;
         self.screenshot(page, "went-away-status-details").await?;
         connections_button(page, words).click(None).await?;
-        expect_wake_relay(page, WORKSPACE_BOXES, words).await?;
-        self.screenshot(page, "went-away-connections").await
+        expect_home_phone_link(page, WORKSPACE_BOXES, words).await?;
+        self.screenshot(page, "went-away-connections").await?;
+        expect_home_phone_screen(page, words).await?;
+        self.screenshot(page, "went-away-home-phone").await?;
+        page.go_back(None).await?;
+        expect(page.locator(WORKSPACE_BOXES))
+            .to_be_visible()
+            .await
+            .context("back from the home phone screen returns to Connections")?;
+        Ok(())
     }
 
     /// Goes to settings and waits for the status mark to say `label`.
@@ -1266,19 +1277,19 @@ async fn run_without_wake_relay(artifacts: &Path, words: &Words) -> Result<()> {
             .context("with the only box silent, the mark says no computer answers")?;
         mark.click(None).await?;
         expect(page.locator(STATUS_DETAILS)).to_be_visible().await?;
-        expect(page.locator(WAKE_RELAY_LINK))
+        expect(page.locator(HOME_PHONE_LINK))
             .to_have_count(0)
             .await
-            .context("without a configured wake relay, the details offer none")?;
+            .context("without a configured wake relay, the details offer no home phone")?;
         screenshot(page, artifacts, words, "no-relay-status-details").await?;
         connections_button(page, words).click(None).await?;
         expect(page.locator(WORKSPACE_BOXES))
             .to_be_visible()
             .await?;
-        expect(page.locator(WAKE_RELAY_LINK))
+        expect(page.locator(HOME_PHONE_LINK))
             .to_have_count(0)
             .await
-            .context("without a configured wake relay, Connections offers none")?;
+            .context("without a configured wake relay, Connections offers no home phone")?;
         screenshot(page, artifacts, words, "no-relay-connections").await
     }
     .await;
@@ -1288,26 +1299,56 @@ async fn run_without_wake_relay(artifacts: &Path, words: &Words) -> Result<()> {
     outcome
 }
 
-/// Checks that the element `scope` selects links to [`WAKE_RELAY`] in a new browsing context,
-/// saying where the link goes.
-async fn expect_wake_relay(page: &Page, scope: &str, words: &Words) -> Result<()> {
-    let link = page.locator(format!("{scope} {WAKE_RELAY_LINK}"));
+/// Checks that the element `scope` selects opens the home phone screen within the app.
+async fn expect_home_phone_link(page: &Page, scope: &str, words: &Words) -> Result<()> {
+    let link = page.locator(format!("{scope} {HOME_PHONE_LINK}"));
     expect(link.clone())
         .to_have_text(words.wake_relay)
         .await
         .with_context(|| format!("{scope} offers to wake through the home phone"))?;
     expect(link.clone())
+        .to_have_attribute("href", HOME_PHONE_PATH)
+        .await
+        .with_context(|| format!("{scope} opens the home phone screen"))?;
+    ensure!(
+        link.get_attribute("target").await?.is_none(),
+        "{scope} opens the home phone screen in the app rather than in a new browsing context"
+    );
+    expect_touch_target(&link, "the home phone link").await
+}
+
+/// Follows Connections' home phone link and checks that the screen, which cannot open a session
+/// to a relay the server names only by address, links to [`WAKE_RELAY`]'s own page.
+async fn expect_home_phone_screen(page: &Page, words: &Words) -> Result<()> {
+    page.locator(format!("{WORKSPACE_BOXES} {HOME_PHONE_LINK}"))
+        .click(None)
+        .await?;
+    expect(page.locator(HOME_PHONE))
+        .to_be_visible()
+        .await
+        .context("the home phone link opens the home phone screen")?;
+    ensure!(
+        page.url().ends_with(HOME_PHONE_PATH),
+        "the home phone screen has its own address, not {}",
+        page.url()
+    );
+    let relay_page = page.locator(HOME_PHONE_RELAY_PAGE);
+    expect(relay_page.clone())
+        .to_have_text(words.relay_page)
+        .await
+        .context("the home phone screen offers the relay's own page")?;
+    expect(relay_page.clone())
         .to_have_attribute("href", WAKE_RELAY)
         .await
-        .with_context(|| format!("{scope} links to the configured wake relay"))?;
-    expect(link.clone())
+        .context("the relay page link goes to the configured wake relay")?;
+    expect(relay_page.clone())
         .to_have_attribute("target", "_blank")
         .await?;
-    expect(page.locator(format!("{scope} .wake-relay-opens")))
-        .to_have_text(&format!("{}{WAKE_RELAY}", words.wake_relay_opens))
+    expect(page.locator(".home-phone-relay-page-opens"))
+        .to_contain_text(WAKE_RELAY)
         .await
-        .with_context(|| format!("{scope} says where the wake link goes"))?;
-    expect_touch_target(&link, "the wake relay link").await
+        .context("the home phone screen says where the relay page link goes")?;
+    expect_touch_target(&relay_page, "the relay page link").await
 }
 
 /// The status details' button that opens Connections in place.

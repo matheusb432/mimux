@@ -1,0 +1,81 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .device-lock-root {
+    display: flex;
+    height: var(--spacing-app-viewport);
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .device-lock {
+    display: flex;
+    width: 100%;
+    max-width: 22rem;
+    margin: auto;
+    flex-direction: column;
+    align-items: stretch;
+    gap: ui.space(3);
+    padding: ui.space(6) ui.space(5);
+    text-align: center;
+  }
+
+  .device-lock-mark {
+    display: grid;
+    width: 3.5rem;
+    height: 3.5rem;
+    margin: 0 auto ui.space(1);
+    place-items: center;
+    border-radius: 50%;
+    background-color: var(--bg2);
+    color: var(--accent);
+  }
+
+  .device-lock-title {
+    @include ui.type(lg);
+    margin: 0;
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .device-lock-description {
+    @include ui.type(sm);
+    margin: 0;
+    color: var(--dim);
+  }
+
+  .device-lock-form {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(2);
+    margin-top: ui.space(2);
+
+    input {
+      text-align: center;
+      letter-spacing: 0.3em;
+      -webkit-text-security: disc;
+    }
+  }
+
+  .device-lock-message {
+    @include ui.type(sm);
+    margin: 0;
+    color: var(--danger);
+
+    &[data-message="unreachable"],
+    &[data-message="not-set"] {
+      color: var(--warning);
+    }
+  }
+
+  .device-lock-wake {
+    display: flex;
+    justify-content: center;
+    margin-top: ui.space(4);
+    border-top: 1px solid var(--line);
+    padding-top: ui.space(4);
+
+    > .ui-button {
+      gap: ui.space(2);
+    }
+  }
+}

@@ -64,7 +64,8 @@ async fn sleep_holds(port: ConfiguredServerPort) -> Option<SleepHolds> {
         let client = crate::rpc::connect(port).await.ok()?;
         match client.connection_authentication().await.ok()?.access {
             ConnectionAuthenticationAccess::Authenticated { sleep_holds, .. } => Some(sleep_holds),
-            ConnectionAuthenticationAccess::Unauthenticated => None,
+            ConnectionAuthenticationAccess::Locked { .. }
+            | ConnectionAuthenticationAccess::Unauthenticated => None,
         }
     };
     tokio::time::timeout(SLEEP_HOLDS_WAIT_MAX, asked)

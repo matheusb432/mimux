@@ -14,25 +14,35 @@ path = "tests/main.rs"
 
 [dependencies]
 axum = { workspace = true }
+bytes = { workspace = true }
 hyper = { version = "1.10.1", features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 if-addrs = { workspace = true }
+jiff = { workspace = true }
 log = "0.4.29"
 mimux-application = { workspace = true }
 mimux-models = { workspace = true }
-mimux-wire = { workspace = true }
+mimux-wire = { workspace = true, features = ["framing"] }
 mimux-wake-on-lan = { workspace = true }
+rustix = { workspace = true, features = ["time"] }
 serde = { workspace = true }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 toml = { workspace = true }
+# ring rather than wtransport's default aws-lc-rs, which does not build for 32-bit ARM or x86 Android.
+wtransport = { version = "0.7.2", default-features = false, features = ["quinn", "ring", "self-signed"] }
 
 # Slint's Android backend draws with Skia, whose build needs the Android NDK.
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.15.1", default-features = false }
 jni = "0.22.4"
 slint = { version = "=1.19.1", default-features = false, features = ["backend-android-activity-06"] }
+
+# Elsewhere no backend brings the image decoders the screens' generated code loads embedded images
+# with, which a host build of the library, such as the browser checks' relay, needs.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+i-slint-core = { version = "=1.19.1", default-features = false, features = ["image-decoders"] }
 
 [target.'cfg(not(target_os = "android"))'.dev-dependencies]
 anyhow = { workspace = true }

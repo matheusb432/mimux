@@ -15,6 +15,7 @@ mod connections_tour;
 pub(crate) mod connections_view;
 mod contract_reload;
 pub(crate) mod device_credential;
+pub(crate) mod device_lock;
 pub(crate) mod gateway;
 mod gateway_checks;
 mod gateway_choice;

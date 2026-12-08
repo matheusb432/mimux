@@ -9,7 +9,7 @@ use std::{
 
 use thiserror::Error;
 
-use crate::{RemoteHost, RemoteHostWakeTarget};
+use crate::{RemoteHost, RemoteHostWakeTarget, connections::HttpsConnectionOrigin};
 
 /// The longest host name DNS carries.
 const HOST_NAME_LENGTH_MAX: usize = 253;
@@ -44,9 +44,13 @@ pub struct PhoneComputer {
     pub addresses: ProbeAddresses,
 }
 
-/// The computers on a phone, in the list's order, each name once.
+/// The computers on a phone, in the list's order, each name once, and the pages whose sessions the
+/// phone's wake relay admits, when the list names them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct PhoneComputerList(Vec<PhoneComputer>);
+pub struct PhoneComputerList {
+    computers: Vec<PhoneComputer>,
+    page_origins: Option<Vec<HttpsConnectionOrigin>>,
+}
 
 #[derive(Debug, Eq, PartialEq, Error)]
 #[error("computer {position} of the list repeats the name {name}")]
@@ -166,17 +170,38 @@ impl PhoneComputerList {
                 });
             }
         }
-        Ok(Self(computers))
+        Ok(Self {
+            computers,
+            page_origins: None,
+        })
+    }
+
+    /// The list naming `page_origins` as the pages whose sessions the relay admits.
+    #[must_use]
+    pub fn with_page_origins(self, page_origins: Vec<HttpsConnectionOrigin>) -> Self {
+        Self {
+            page_origins: Some(page_origins),
+            ..self
+        }
     }
 
     #[must_use]
     pub fn computers(&self) -> &[PhoneComputer] {
-        &self.0
+        &self.computers
+    }
+
+    /// The pages whose sessions the relay admits, or `None` when the list names none, which leaves
+    /// the rule to the relay.
+    #[must_use]
+    pub fn page_origins(&self) -> Option<&[HttpsConnectionOrigin]> {
+        self.page_origins.as_deref()
     }
 
     #[must_use]
     pub fn get(&self, name: &PhoneComputerName) -> Option<&PhoneComputer> {
-        self.0.iter().find(|computer| computer.name == *name)
+        self.computers
+            .iter()
+            .find(|computer| computer.name == *name)
     }
 
     /// The list to write onto a phone whose list is `present`: the `configured` computers in their

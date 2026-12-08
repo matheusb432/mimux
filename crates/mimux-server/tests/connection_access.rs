@@ -10,6 +10,7 @@ use crate::support;
 
 mod client_events;
 mod connection_heartbeat;
+mod device_lock;
 mod feed_compression;
 mod listeners;
 mod origins;

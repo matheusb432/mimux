@@ -1,9 +1,14 @@
-use std::{io::IsTerminal as _, path::PathBuf, time::Duration};
+use std::{
+    io::{IsTerminal as _, Read as _},
+    path::PathBuf,
+    time::Duration,
+};
 
 use anyhow::Context as _;
 use clap::{Args, Subcommand, ValueEnum};
 use mimux_models::connections::{
     ConnectionOrigin, LanAccessIssue, LanStatus, PairingGrant, TailscaleAccess,
+    device_lock::DevicePasscode,
 };
 use mimux_wire::pb::{self, connection_service_client::ConnectionServiceClient};
 use tonic::{Request, transport::Endpoint};
@@ -37,6 +42,9 @@ enum ConnectionCommand {
         origin: Option<String>,
         #[arg(long)]
         json: bool,
+        /// Binds the code to the passcode `mimux pair --passcode-stdin` writes to standard input.
+        #[arg(long)]
+        passcode_stdin: bool,
     },
     Devices {
         #[command(subcommand)]
@@ -123,7 +131,7 @@ pub(crate) async fn run(arguments: ConnectionArgs) -> anyhow::Result<()> {
                 _ => None,
             };
             let grant = issue_phone_pairing(&mut client, origin, color).await?;
-            let setup = issue_pairing(&mut client, &local_origin).await?;
+            let setup = issue_pairing(&mut client, &local_origin, None).await?;
             let mut fragment = url::form_urlencoded::Serializer::new(String::new());
             fragment.append_pair("setup", setup.credential.expose());
             if let Some(grant) = grant {
@@ -145,8 +153,14 @@ pub(crate) async fn run(arguments: ConnectionArgs) -> anyhow::Result<()> {
             }
         }
         ConnectionCommand::Lan { command } => run_lan(&mut client, command).await?,
-        ConnectionCommand::Pair { via, origin, json } => {
-            run_pair(&mut client, via, origin, json, color).await?;
+        ConnectionCommand::Pair {
+            via,
+            origin,
+            json,
+            passcode_stdin,
+        } => {
+            let passcode = passcode_stdin.then(read_passcode).transpose()?;
+            run_pair(&mut client, via, origin, passcode, json, color).await?;
         }
         ConnectionCommand::Devices { command } => run_devices(&mut client, command).await?,
     }
@@ -179,13 +193,28 @@ async fn tailscale_access(client: &mut ConnectionClient) -> anyhow::Result<Tails
     Ok(TailscaleAccess::try_from(access)?)
 }
 
+/// Far beyond the longest passcode, so a mistaken pipe is not read whole.
+const PASSCODE_INPUT_BYTES_MAX: u64 = 64;
+
+/// The passcode `mimux pair --passcode-stdin` read and wrote to this command's standard input.
+fn read_passcode() -> anyhow::Result<DevicePasscode> {
+    let mut input = String::new();
+    std::io::stdin()
+        .take(PASSCODE_INPUT_BYTES_MAX)
+        .read_to_string(&mut input)
+        .context("reading the passcode from standard input")?;
+    DevicePasscode::parse(input).context("the passcode on standard input is invalid")
+}
+
 async fn issue_pairing(
     client: &mut ConnectionClient,
     origin: &ConnectionOrigin,
+    passcode: Option<&DevicePasscode>,
 ) -> anyhow::Result<PairingGrant> {
     let response = client
         .issue_pairing_credential(pb::IssuePairingCredentialRequest {
             origin: origin.as_str().to_owned(),
+            passcode: passcode.map(|passcode| passcode.expose().to_owned()),
         })
         .await?
         .into_inner();
@@ -201,8 +230,8 @@ async fn issue_phone_pairing(
         println!("Enable network access in Connections to create a phone pairing code.");
         return Ok(None);
     };
-    let grant = issue_pairing(client, &origin).await?;
-    print_pairing(&grant, color)?;
+    let grant = issue_pairing(client, &origin, None).await?;
+    print_pairing(&grant, "Pair a device", color)?;
     Ok(Some(grant))
 }
 
@@ -264,6 +293,7 @@ async fn run_pair(
     client: &mut ConnectionClient,
     via: PairRoute,
     origin: Option<String>,
+    passcode: Option<DevicePasscode>,
     json: bool,
     color: bool,
 ) -> anyhow::Result<()> {
@@ -328,20 +358,25 @@ async fn run_pair(
             https_origin.into_origin()
         }
     };
-    let grant = issue_pairing(client, &selected).await?;
+    let grant = issue_pairing(client, &selected, passcode.as_ref()).await?;
     if json {
         println!(
             "{}",
             serde_json::json!({"schema_version":1,"url":grant.url(),"expires_at_unix_seconds":grant.expires_at_unix_seconds})
         );
     } else {
-        print_pairing(&grant, color)?;
+        let title = if passcode.is_some() {
+            "Pair a device with a passcode"
+        } else {
+            "Pair a device"
+        };
+        print_pairing(&grant, title, color)?;
     }
 
     Ok(())
 }
 
-fn print_pairing(grant: &PairingGrant, color: bool) -> anyhow::Result<()> {
+fn print_pairing(grant: &PairingGrant, title: &str, color: bool) -> anyhow::Result<()> {
     let url = grant.url();
     let code = grant.credential.expose();
     let qr = qrcode::QrCode::new(url.as_bytes())?
@@ -350,9 +385,9 @@ fn print_pairing(grant: &PairingGrant, color: bool) -> anyhow::Result<()> {
         .light_color(qrcode::render::unicode::Dense1x2::Dark)
         .build();
     let title = if color {
-        "\x1b[1;38;5;208mPair a device\x1b[0m"
+        format!("\x1b[1;38;5;208m{title}\x1b[0m")
     } else {
-        "Pair a device"
+        title.to_owned()
     };
     let code = if color {
         format!("\x1b[1;36m{code}\x1b[0m")
@@ -374,7 +409,7 @@ async fn run_devices(client: &mut ConnectionClient, command: DeviceCommand) -> a
                 .into_inner()
                 .devices;
             if json {
-                let devices = devices.into_iter().map(|device| serde_json::json!({"device_id":device.device_id,"label":device.label,"origin":device.origin,"created_at_unix_seconds":device.created_at_unix_seconds})).collect::<Vec<_>>();
+                let devices = devices.into_iter().map(|device| serde_json::json!({"device_id":device.device_id,"label":device.label,"origin":device.origin,"created_at_unix_seconds":device.created_at_unix_seconds,"passcode_required":device.passcode_required})).collect::<Vec<_>>();
                 println!(
                     "{}",
                     serde_json::json!({"schema_version":1,"devices":devices})
@@ -383,7 +418,14 @@ async fn run_devices(client: &mut ConnectionClient, command: DeviceCommand) -> a
                 println!("No browsers are paired.");
             } else {
                 for device in devices {
-                    println!("{}  {}  {}", device.device_id, device.label, device.origin);
+                    let passcode = device.passcode_required.then_some("  passcode");
+                    println!(
+                        "{}  {}  {}{}",
+                        device.device_id,
+                        device.label,
+                        device.origin,
+                        passcode.unwrap_or_default()
+                    );
                 }
             }
         }

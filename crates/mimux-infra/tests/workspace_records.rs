@@ -34,6 +34,9 @@ async fn seeded_pool(root: &std::path::Path) -> sqlx::SqlitePool {
          SELECT profile_id, 'ALP', 0 FROM profile WHERE name = 'work'",
         "INSERT INTO paired_device (device_id, credential_hash, label, origin, created_at) \
          VALUES (lower(hex(randomblob(16))), randomblob(32), 'Phone', 'https://tower.example', 1)",
+        "INSERT INTO paired_device_passcode \
+             (device_id, passcode_salt, passcode_hash, unlock_key, changed_at) \
+         SELECT device_id, randomblob(16), randomblob(32), randomblob(32), 1 FROM paired_device",
     ] {
         sqlx::query(statement).execute(&pool).await.unwrap();
     }

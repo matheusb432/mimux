@@ -562,10 +562,7 @@ mod tests {
             project_path: project_path
                 .map(|path| mimux_models::apps::AppPath::normalize(path).unwrap()),
             embedding_page: None,
-            connection: crate::connections::ConnectionAccess {
-                device: None,
-                cancellation: crate::connections::ConnectionCancellation::default(),
-            },
+            connection: crate::connections::ConnectionAccess::host(),
         };
         let request = || {
             let mut request = Request::new(Body::empty());

@@ -23,6 +23,9 @@ service ConnectionService {
   rpc ReportClientStart(ReportClientStartRequest) returns (ReportClientStartResponse);
   rpc ReportClientEvents(ReportClientEventsRequest) returns (ReportClientEventsResponse);
   rpc ListClientEvents(ListClientEventsRequest) returns (ListClientEventsResponse);
+  rpc UnlockDevice(UnlockDeviceRequest) returns (UnlockDeviceResponse);
+  rpc SetPairedDevicePasscode(SetPairedDevicePasscodeRequest) returns (SetPairedDevicePasscodeResponse);
+  rpc ClearPairedDevicePasscode(ClearPairedDevicePasscodeRequest) returns (ClearPairedDevicePasscodeResponse);
 }
 
 // How a paired browser page started, which the server logs so a page the system ended can be told
@@ -316,6 +319,9 @@ message OpenStreamConnectionResponse {
   bool connection_heartbeat = 5;
 }
 
+// A caller whose paired device has a passcode and sent no unlock token the server accepts gets
+// `authenticated` with DEVICE_LOCK_LOCKED, its `device_id`, `machine_name` and the wake relay's
+// fields, and no workspace peers or sleep holds.
 message GetConnectionAuthenticationResponse {
   bool authenticated = 1;
   optional string device_id = 2;
@@ -341,7 +347,80 @@ message GetConnectionAuthenticationResponse {
   // machine's `[remote] wake_relay` names it; absent while it names none, for an unauthenticated
   // caller, and from servers that predate it.
   optional string wake_relay = 9;
+  // The wake relay's WebTransport certificates, as the serving machine last fetched them from the
+  // relay; present only with `wake_relay`, and empty from servers that predate them.
+  repeated WakeRelayCertificate wake_relay_certificates = 10;
+  // Whether the caller's paired device must unlock with its passcode; unspecified for an
+  // unauthenticated caller and from servers that predate passcodes, and never LOCKED or UNLOCKED
+  // for a caller without `device_id`.
+  DeviceLock device_lock = 11;
+  // The IPv4 address and port the wake relay listens on, as it last reported them, such as
+  // `100.64.0.9:7979`; present only with `wake_relay`.
+  optional string wake_relay_listen = 12;
+  // When the device's passcode was last cleared on the serving machine; sent only with
+  // DEVICE_LOCK_NOT_REQUIRED and `device_id`, while the machine holds a cleared passcode for it.
+  optional int64 passcode_cleared_at_unix_seconds = 13;
 }
+
+// A certificate the wake relay's WebTransport listener presents, which a page pins by its hash.
+message WakeRelayCertificate {
+  // SHA-256 of the certificate's DER encoding, 32 bytes.
+  bytes sha256 = 1;
+  int64 not_before_unix_seconds = 2;
+  // At most 14 days after `not_before_unix_seconds`, as browsers require of pinned certificates.
+  int64 not_after_unix_seconds = 3;
+}
+
+enum DeviceLock {
+  DEVICE_LOCK_UNSPECIFIED = 0;
+  // The caller's device has no passcode on the serving machine, or the caller is the host.
+  DEVICE_LOCK_NOT_REQUIRED = 1;
+  // The device has a passcode and the request carried no unlock token the serving machine accepts.
+  // Every call but GetConnectionAuthentication and UnlockDevice answers PERMISSION_DENIED with
+  // ERROR_REASON_DEVICE_LOCKED.
+  DEVICE_LOCK_LOCKED = 2;
+  // The device has a passcode and the request carried an unlock token the serving machine accepts.
+  DEVICE_LOCK_UNLOCKED = 3;
+}
+
+// Proves the calling device's passcode. The token unlocks the device on every box of the
+// workspace until it expires or the device's passcode is set or cleared; a request carries it in
+// the `Mimux-Unlock` header. INVALID_ARGUMENT for a malformed passcode; PERMISSION_DENIED with
+// ERROR_REASON_DEVICE_PASSCODE_WRONG for a passcode that is not the device's; RESOURCE_EXHAUSTED with ERROR_REASON_DEVICE_UNLOCK_ATTEMPTS_EXHAUSTED and
+// `retry_after_seconds` once the device's wrong passcodes reach the serving machine's limit;
+// FAILED_PRECONDITION with ERROR_REASON_DEVICE_PASSCODE_NOT_SET when the serving machine holds no
+// passcode for the device, so the client asks another box; FAILED_PRECONDITION without a reason
+// for a host caller, which is no device.
+message UnlockDeviceRequest {
+  // 4 to 12 ASCII digits.
+  string passcode = 1;
+}
+
+message UnlockDeviceResponse {
+  // Opaque URL-safe base64 text.
+  string unlock_token = 1;
+  int64 expires_at_unix_seconds = 2;
+}
+
+// Host only. Sets the device's passcode, replacing an earlier one, which locks the device and
+// ends its sessions and unlock tokens on every box of the workspace. INVALID_ARGUMENT for a
+// malformed device ID or passcode; NOT_FOUND for a device that is not paired.
+message SetPairedDevicePasscodeRequest {
+  string device_id = 1;
+  // 4 to 12 ASCII digits.
+  string passcode = 2;
+}
+
+message SetPairedDevicePasscodeResponse {}
+
+// Host only. Clears the device's passcode, which ends its sessions and unlock tokens on every box
+// of the workspace. INVALID_ARGUMENT for a malformed device ID; NOT_FOUND for a device that is not
+// paired.
+message ClearPairedDevicePasscodeRequest {
+  string device_id = 1;
+}
+
+message ClearPairedDevicePasscodeResponse {}
 
 // The commit a build came from, which orders builds from one history.
 message BuildIdentity {
@@ -362,6 +441,10 @@ message WorkspaceGateway {
 }
 message IssuePairingCredentialRequest {
   string origin = 1;
+  // Pairs the device with this passcode, 4 to 12 ASCII digits, so its first check already answers
+  // DEVICE_LOCK_LOCKED. Host only; PERMISSION_DENIED otherwise. A device with a passcode cannot
+  // issue pairing codes at all: PERMISSION_DENIED with ERROR_REASON_DEVICE_PASSCODE_REFUSES_PAIRING.
+  optional string passcode = 2;
 }
 message IssuePairingCredentialResponse {
   reserved 1;
@@ -401,6 +484,8 @@ message PairedDevice {
   string label = 2;
   string origin = 3;
   int64 created_at_unix_seconds = 4;
+  // Whether the device must unlock with its passcode.
+  bool passcode_required = 5;
 }
 message RevokePairedDeviceRequest {
   string device_id = 1;

@@ -192,6 +192,8 @@ pub struct AppState {
     /// What holds this machine's sleep off, and the terminal input that holds its idle suspend
     /// off.
     pub(crate) sleep_holds: crate::sleep_hold::SleepHoldState,
+    /// The wake relay's certificates as this machine last read them.
+    pub(crate) wake_relay_certificates: crate::wake_relay_certificates::WakeRelayCertificateList,
 }
 
 impl AppState {
@@ -270,6 +272,8 @@ impl AppState {
             traffic: crate::traffic::TrafficAccounting::default(),
             workspace: crate::workspace_replication::WorkspaceReplication::default(),
             sleep_holds: crate::sleep_hold::SleepHoldState::default(),
+            wake_relay_certificates:
+                crate::wake_relay_certificates::WakeRelayCertificateList::default(),
         }
     }
 

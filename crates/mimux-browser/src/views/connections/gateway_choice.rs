@@ -37,13 +37,16 @@ pub(crate) enum BoxProbe {
     Paired,
     /// The box answered without recognizing this app.
     Unpaired,
+    /// The box recognized this app but holds it locked until it unlocks, so the app does not
+    /// move there.
+    Locked,
     /// The check failed or timed out.
     Unreachable,
 }
 
 impl BoxProbe {
     pub(crate) const fn answered(self) -> bool {
-        matches!(self, Self::Paired | Self::Unpaired)
+        matches!(self, Self::Paired | Self::Unpaired | Self::Locked)
     }
 }
 
@@ -137,7 +140,10 @@ impl GatewayCandidates {
                 BoxProbe::Pending if index > 0 || !first_grace_elapsed => {
                     return GatewayChoice::Wait;
                 }
-                BoxProbe::Pending | BoxProbe::Unpaired | BoxProbe::Unreachable => {}
+                BoxProbe::Pending
+                | BoxProbe::Unpaired
+                | BoxProbe::Locked
+                | BoxProbe::Unreachable => {}
             }
         }
         if self.candidates[0].probe == BoxProbe::Pending {
@@ -269,7 +275,7 @@ mod tests {
         origin(name).as_str().to_owned()
     }
 
-    use BoxProbe::{Paired, Pending, Unpaired, Unreachable};
+    use BoxProbe::{Locked, Paired, Pending, Unpaired, Unreachable};
 
     #[test]
     fn candidates_try_the_current_then_the_page_box_then_the_others_once() {
@@ -315,6 +321,18 @@ mod tests {
             "tower",
         );
         assert_eq!(chosen(&earlier_unpaired, true), Some(named("rig")));
+    }
+
+    #[test]
+    fn a_box_that_holds_this_app_locked_is_no_place_to_move_to() {
+        let locked_other = candidates(
+            &[("tower", Unreachable), ("gus", Locked), ("rig", Paired)],
+            "tower",
+        );
+        assert_eq!(chosen(&locked_other, true), Some(named("rig")));
+        let only_locked = candidates(&[("tower", Unreachable), ("gus", Locked)], "tower");
+        assert_eq!(chosen(&only_locked, true), Some(named("tower")));
+        assert!(Locked.answered());
     }
 
     #[test]

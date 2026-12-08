@@ -6,14 +6,14 @@ use mimux_models::{
     connections::PairedDeviceId,
     terminal_controls::TerminalControlWidget,
     workspace::{
-        CmdPaletteMenuEntryValue, CmdPaletteMenuNodeValue, CmdPaletteMenuValue, PairedDeviceValue,
-        ProfileOrderValue, ProfileProjectsValue, ProfileValue, ProjectTabValue, ProjectTabsValue,
-        ProjectValue, SharedId, SystemSettingsValue, TerminalActionPayloadValue,
-        TerminalActionReference, TerminalActionValue, TerminalBuiltInActionValue,
-        TerminalControlPlacementValue, TerminalControlReference, TerminalControlsValue,
-        TerminalControlsVariantValue, TerminalKeybarValue, TerminalLayoutValue,
-        TerminalToolLayoutValue, TerminalWidgetControlValue, WorkspaceRecordId,
-        WorkspaceRecordValue,
+        CmdPaletteMenuEntryValue, CmdPaletteMenuNodeValue, CmdPaletteMenuValue,
+        PairedDevicePasscodeValue, PairedDeviceValue, ProfileOrderValue, ProfileProjectsValue,
+        ProfileValue, ProjectTabValue, ProjectTabsValue, ProjectValue, SharedId,
+        SystemSettingsValue, TerminalActionPayloadValue, TerminalActionReference,
+        TerminalActionValue, TerminalBuiltInActionValue, TerminalControlPlacementValue,
+        TerminalControlReference, TerminalControlsValue, TerminalControlsVariantValue,
+        TerminalKeybarValue, TerminalLayoutValue, TerminalToolLayoutValue,
+        TerminalWidgetControlValue, WorkspaceRecordId, WorkspaceRecordValue,
     },
 };
 use sqlx::{Row as _, SqliteConnection, sqlite::SqliteRow};
@@ -71,6 +71,9 @@ pub(crate) async fn read_value(
         WorkspaceRecordId::PairedDevice(id) => Ok(paired_device(connection, id)
             .await?
             .map(WorkspaceRecordValue::PairedDevice)),
+        WorkspaceRecordId::PairedDevicePasscode(id) => Ok(paired_device_passcode(connection, id)
+            .await?
+            .map(WorkspaceRecordValue::PairedDevicePasscode)),
     }
 }
 
@@ -654,4 +657,21 @@ async fn paired_device(
         })
     })
     .transpose()
+}
+
+async fn paired_device_passcode(
+    connection: &mut SqliteConnection,
+    id: &PairedDeviceId,
+) -> anyhow::Result<Option<PairedDevicePasscodeValue>> {
+    let row = sqlx::query_as::<_, crate::connections::PasscodeRow>(
+        "SELECT passcode_salt, passcode_hash, unlock_key, changed_at \
+         FROM paired_device_passcode WHERE device_id = ?1",
+    )
+    .bind(id.as_str())
+    .fetch_optional(connection)
+    .await
+    .context("reading a paired device's passcode")?;
+    row.map(crate::connections::decode_passcode_row)
+        .transpose()
+        .context("decoding a paired device's passcode")
 }

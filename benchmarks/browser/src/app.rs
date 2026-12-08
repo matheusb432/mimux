@@ -59,6 +59,9 @@ pub struct ServerOptions {
     /// A database the server starts from, copied into its data home, such as another server's
     /// snapshot, so both recognize one paired device.
     pub database: Option<PathBuf>,
+    /// The loopback port the server listens at, for a check whose other processes must name the
+    /// server's page before it starts; a free one without it.
+    pub port: Option<u16>,
 }
 
 impl ServerOptions {
@@ -317,6 +320,7 @@ impl ServerProcess {
             .connections()
             .issue_pairing_credential(request(mimux_wire::pb::IssuePairingCredentialRequest {
                 origin: self.origin(),
+                passcode: None,
             }))
             .await?
             .into_inner();
@@ -451,7 +455,7 @@ fn no_buses(data_home: &Path) -> [(&'static str, String); 2] {
 /// # Errors
 ///
 /// Returns an error when the loopback socket cannot be bound or queried.
-fn free_tcp_port() -> Result<u16> {
+pub fn free_tcp_port() -> Result<u16> {
     TcpListener::bind("127.0.0.1:0")
         .context("binding an ephemeral loopback port")?
         .local_addr()
@@ -486,7 +490,10 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     let migration_pool = mimux_infra::db::build_migration_pool(&database_path).await?;
     mimux_infra::db::migrate_database(&database_path, &migration_pool).await?;
     migration_pool.close().await;
-    let port = free_tcp_port()?;
+    let port = match options.port {
+        Some(port) => port,
+        None => free_tcp_port()?,
+    };
 
     let stream_network = if options.stream_network {
         Some(crate::stream_network::StreamNetwork::start(port).await?)

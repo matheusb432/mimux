@@ -123,14 +123,17 @@ pub(crate) struct SnapshotStore {
     /// The machine whose sessions a snapshot migrated from the per-origin format names with no
     /// host; unknown for the workspace snapshot, whose entries name every session's machine.
     legacy_machine: StoredValue<GatewayMachine>,
+    /// Whether the app may keep what it shows in storage now.
+    persisted: Signal<bool>,
 }
 
 impl SnapshotStore {
     /// Reads the workspace snapshot, or the first time, the per-origin snapshot of the first of
     /// `legacy_origins` that has one, with the machine its entries name with no host; the app
-    /// forgets every per-origin snapshot then.
-    pub(crate) fn load(legacy_origins: &[(&str, GatewayMachine)]) -> Self {
-        let storage = local_storage();
+    /// forgets every per-origin snapshot then. While `persisted` is false, as on a device whose
+    /// lock could not hide what storage holds, the store reads and writes nothing.
+    pub(crate) fn load(legacy_origins: &[(&str, GatewayMachine)], persisted: Signal<bool>) -> Self {
+        let storage = local_storage().filter(|_| persisted.get_untracked());
         let mut legacy_machine = None;
         let text = storage.as_ref().and_then(|storage| {
             let workspace = storage.get_item(SNAPSHOT_STORAGE_KEY).ok().flatten();
@@ -170,6 +173,7 @@ impl SnapshotStore {
             stale: RwSignal::new(saved),
             shown: RwSignal::new(SavedEntriesShown::default()),
             legacy_machine: StoredValue::new(legacy_machine.unwrap_or_default()),
+            persisted,
         }
     }
 
@@ -357,7 +361,9 @@ impl SnapshotStore {
         else {
             return;
         };
-        let Some(storage) = local_storage() else {
+        let Some(storage) =
+            local_storage().filter(|_| self.persisted.try_get_untracked() == Some(true))
+        else {
             return;
         };
         let written = storage.set_item(SNAPSHOT_STORAGE_KEY, &text);

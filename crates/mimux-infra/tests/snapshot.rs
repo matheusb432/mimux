@@ -574,6 +574,114 @@ async fn handoff_keeps_each_machines_client_events() {
     );
 }
 
+/// Each machine keeps its paired devices' passcodes and the codes that pair devices with one: a
+/// snapshot leaves them out, and an import keeps the target's.
+#[tokio::test]
+async fn handoff_keeps_each_machines_device_passcodes() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = migrated_database(&directory.path().join("source"), &["work"], None).await;
+    insert_passcode_device(&source, "aa").await;
+    let snapshot = directory.path().join("snapshot.db");
+    mimux_infra::snapshot::export_database_snapshot(&source, &snapshot)
+        .await
+        .unwrap();
+    for statement in [
+        "SELECT count(*) FROM paired_device_passcode",
+        "SELECT count(*) FROM pairing_grant",
+    ] {
+        assert_eq!(count_on(&snapshot, statement).await, 0, "{statement}");
+    }
+
+    let receiver = migrated_database(&directory.path().join("receiver"), &["work"], None).await;
+    insert_passcode_device(&receiver, "bb").await;
+    let staged = directory.path().join("staged.db");
+    mimux_infra::snapshot::stage_database_snapshot(&snapshot, &staged, &receiver)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        count_on(
+            &staged,
+            "SELECT count(*) FROM paired_device_passcode \
+             WHERE device_id = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' AND length(unlock_key) = 32"
+        )
+        .await,
+        1,
+        "the target's passcode alone stays"
+    );
+    assert_eq!(
+        count_on(
+            &staged,
+            "SELECT count(*) FROM pairing_grant WHERE length(passcode_hash) = 32"
+        )
+        .await,
+        1
+    );
+}
+
+/// A device paired on `database` with a passcode, and a code that pairs another with one, whose
+/// secrets are each [`passcode_secret`] of `byte`.
+async fn insert_passcode_device(database: &Path, byte: &str) {
+    let pool = mimux_infra::db::build_runtime_pool(database).await.unwrap();
+    let device = byte.repeat(16);
+    let secret = passcode_secret(byte).to_vec();
+    sqlx::query(
+        "INSERT INTO paired_device (device_id, credential_hash, label, origin, created_at) \
+         VALUES (?1, randomblob(32), 'Phone', 'https://tower.example', 1)",
+    )
+    .bind(&device)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO paired_device_passcode \
+             (device_id, passcode_salt, passcode_hash, unlock_key, changed_at) \
+         VALUES (?1, randomblob(16), ?2, ?2, 1)",
+    )
+    .bind(&device)
+    .bind(&secret)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO pairing_grant \
+             (credential_hash, origin, expires_at, passcode_salt, passcode_hash, unlock_key) \
+         VALUES (randomblob(32), 'https://tower.example', 1, randomblob(16), ?1, ?1)",
+    )
+    .bind(&secret)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+}
+
+/// The passcode hash and unlock key [`insert_passcode_device`] stores for `byte`, which no
+/// other value in a database repeats.
+fn passcode_secret(byte: &str) -> [u8; 32] {
+    [u8::from_str_radix(byte, 16).unwrap(); 32]
+}
+
+/// A snapshot leaves no byte of the removed passcodes in its file, whose free pages would
+/// otherwise keep the rows its export deleted.
+#[tokio::test]
+async fn a_snapshot_file_keeps_no_trace_of_the_device_passcodes() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = migrated_database(&directory.path().join("source"), &["work"], None).await;
+    insert_passcode_device(&source, "aa").await;
+    let snapshot = directory.path().join("snapshot.db");
+
+    mimux_infra::snapshot::export_database_snapshot(&source, &snapshot)
+        .await
+        .unwrap();
+
+    let secret = passcode_secret("aa");
+    let bytes = std::fs::read(&snapshot).unwrap();
+    assert!(
+        !bytes.windows(secret.len()).any(|window| window == secret),
+        "the snapshot file holds a passcode hash"
+    );
+}
+
 async fn insert_client_event(database: &Path, key: i64) {
     let pool = mimux_infra::db::build_runtime_pool(database).await.unwrap();
     sqlx::query(

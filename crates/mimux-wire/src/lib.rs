@@ -6,10 +6,12 @@ pub mod ask;
 pub mod claude_usage;
 pub mod client_event_fields;
 pub mod desktop_entry;
+pub mod device_lock;
 pub mod feed_fingerprint;
 pub mod file_preview;
 pub mod ghostty;
 pub mod phone_computer_list;
+pub mod phone_relay;
 pub mod quake;
 pub mod session_window;
 
@@ -28,7 +30,7 @@ pub mod sleep_hold;
 
 #[cfg(feature = "grpc")]
 mod stream_deflate;
-#[cfg(feature = "grpc")]
+#[cfg(feature = "framing")]
 pub mod streaming;
 pub mod task_picker;
 pub mod terminal;

@@ -9,6 +9,18 @@ pub async fn execute(
     _: ListDevices,
     pool: &sqlx::SqlitePool,
 ) -> Result<Vec<PairedDevice>, ConnectionError> {
-    sqlx::query_as::<_, (String, String, String, i64)>("SELECT device_id, label, origin, created_at FROM paired_device ORDER BY created_at, device_id LIMIT 128")
-        .fetch_all(pool).await?.into_iter().map(super::decode_device).collect()
+    sqlx::query_as::<_, (String, String, String, i64, bool)>(
+        "SELECT device.device_id, device.label, device.origin, device.created_at, \
+             passcode.passcode_salt IS NOT NULL \
+         FROM paired_device AS device \
+         LEFT JOIN paired_device_passcode AS passcode ON passcode.device_id = device.device_id \
+         ORDER BY device.created_at, device.device_id LIMIT 128",
+    )
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|(id, label, origin, created_at, passcode_required)| {
+        super::decode_device((id, label, origin, created_at), passcode_required)
+    })
+    .collect()
 }

@@ -3,6 +3,7 @@
 
 use mimux_models::{
     RemoteHostWakeTarget,
+    connections::HttpsConnectionOrigin,
     phone_computer_list::{
         PhoneComputer, PhoneComputerKind, PhoneComputerList, PhoneComputerName, ProbeAddress,
         ProbeAddresses,
@@ -20,6 +21,8 @@ pub enum PhoneComputerListTomlError {
         position: usize,
         problem: PhoneComputerTomlError,
     },
+    #[error("the list names the page origin {0:?}, which is not an HTTPS origin")]
+    PageOrigin(String),
 }
 
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
@@ -45,6 +48,8 @@ const KIND_LAPTOP: &str = "laptop";
 
 #[derive(Deserialize, Serialize)]
 struct RawComputerList {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    page_origins: Option<Vec<String>>,
     #[serde(default)]
     computers: Vec<RawComputer>,
 }
@@ -76,15 +81,34 @@ pub fn phone_computer_list_from_toml(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    PhoneComputerList::try_new(computers).map_err(|repeated| PhoneComputerListTomlError::Computer {
-        position: repeated.position,
-        problem: PhoneComputerTomlError::RepeatedName(repeated.name.as_str().to_owned()),
-    })
+    let list = PhoneComputerList::try_new(computers).map_err(|repeated| {
+        PhoneComputerListTomlError::Computer {
+            position: repeated.position,
+            problem: PhoneComputerTomlError::RepeatedName(repeated.name.as_str().to_owned()),
+        }
+    })?;
+    let Some(page_origins) = raw.page_origins else {
+        return Ok(list);
+    };
+    let page_origins = page_origins
+        .into_iter()
+        .map(|text| {
+            HttpsConnectionOrigin::try_new(&text)
+                .map_err(|_| PhoneComputerListTomlError::PageOrigin(text))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(list.with_page_origins(page_origins))
 }
 
 /// The list as the app reads it, each computer's kind spelled out.
 pub fn phone_computer_list_to_toml(list: &PhoneComputerList) -> Result<String, toml::ser::Error> {
     toml::to_string(&RawComputerList {
+        page_origins: list.page_origins().map(|origins| {
+            origins
+                .iter()
+                .map(|origin| origin.as_str().to_owned())
+                .collect()
+        }),
         computers: list.computers().iter().map(RawComputer::from).collect(),
     })
 }
@@ -212,6 +236,52 @@ written_by = "a newer installer"
 
         assert_eq!(phone_computer_list_from_toml(&written).unwrap(), list);
         assert!(written.contains("kind = \"desktop\""), "{written}");
+    }
+
+    #[test]
+    fn a_list_names_the_https_pages_its_relay_admits_and_refuses_any_other_origin() {
+        let text = format!(
+            "page_origins = [\"https://desk.example.ts.net\", \"https://notebook.example.ts.net:8443\"]\n{TWO_COMPUTERS}"
+        );
+
+        let list = phone_computer_list_from_toml(&text).unwrap();
+
+        let origins = list
+            .page_origins()
+            .unwrap()
+            .iter()
+            .map(HttpsConnectionOrigin::as_str)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            origins,
+            [
+                "https://desk.example.ts.net",
+                "https://notebook.example.ts.net:8443"
+            ]
+        );
+        assert_eq!(list.computers().len(), 2);
+        let written = phone_computer_list_to_toml(&list).unwrap();
+        assert_eq!(phone_computer_list_from_toml(&written).unwrap(), list);
+        let without = phone_computer_list_from_toml(TWO_COMPUTERS).unwrap();
+        assert_eq!(without.page_origins(), None);
+        assert!(
+            !phone_computer_list_to_toml(&without)
+                .unwrap()
+                .contains("page_origins")
+        );
+        for refused in [
+            "http://desk.example.ts.net",
+            "https://desk.example.ts.net/relay",
+            "desk",
+        ] {
+            assert!(
+                matches!(
+                    phone_computer_list_from_toml(&format!("page_origins = [\"{refused}\"]")),
+                    Err(PhoneComputerListTomlError::PageOrigin(origin)) if origin == refused
+                ),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

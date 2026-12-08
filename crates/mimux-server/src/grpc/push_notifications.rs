@@ -53,6 +53,18 @@ impl PushNotificationService for PushNotificationApi {
         &self,
         request: Request<RegisterPushSubscriptionRequest>,
     ) -> Result<Response<RegisterPushSubscriptionResponse>, Status> {
+        // Subscriptions belong to the machine, and their notifications show on a locked phone.
+        if request
+            .extensions()
+            .get::<crate::connections::ConnectionAccess>()
+            .is_some_and(|access| access.lock == crate::connections::AccessLock::Unlocked)
+        {
+            return Err(status(
+                Code::PermissionDenied,
+                "A device with a passcode cannot receive push notifications.",
+                error_detail(ErrorReason::PushRefusedForPasscodeDevice),
+            ));
+        }
         let subscription = decode_subscription(request.into_inner())?;
         let mut connection = acquire_database_connection(&self.state.database).await?;
         register_push_subscription::execute(

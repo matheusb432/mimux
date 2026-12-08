@@ -9,11 +9,9 @@ use super::{
     workspace_route::{SECTION_QUERY, TERMINAL_QUERY},
 };
 use crate::{
-    shared::{
-        browser_storage::{BrowserStorageKey, local_storage},
-        unsaved_changes::use_guarded_navigate,
-    },
+    shared::{browser_storage::BrowserStorageKey, unsaved_changes::use_guarded_navigate},
     views::{
+        connections::device_lock::passcode_marker::workspace_storage,
         profiles::api::query::use_get_active_profile,
         projects::workspace_navigation::ProjectSection,
         settings::workspace_resume_preference::WorkspaceResumePreference,
@@ -164,7 +162,7 @@ pub(super) fn provide_workspace_resume(target: Memo<Option<HostSession>>) {
         let Some(Ok(Some(profile))) = profile.get() else {
             return;
         };
-        let Some(storage) = local_storage() else {
+        let Some(storage) = workspace_storage() else {
             return;
         };
         let path = location.pathname.get();
@@ -309,6 +307,15 @@ mod tests {
                 &[(away, Some(session("mux"))), ("/", None)]
             ),
             [away, "/"]
+        );
+    }
+
+    #[test]
+    fn a_device_with_a_passcode_forgets_the_saved_location() {
+        assert!(
+            crate::views::connections::device_lock::passcode_marker::reveals_workspace(
+                WORKSPACE_RESUME_STORAGE_KEY.name()
+            )
         );
     }
 

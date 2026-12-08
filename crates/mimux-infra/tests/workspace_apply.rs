@@ -16,9 +16,10 @@ use mimux_models::{
     MachineName, ProjectId, SessionName,
     connections::PairedDeviceId,
     workspace::{
-        PairedDeviceValue, ProfileProjectsValue, ProfileValue, ProjectTabValue, ProjectTabsValue,
-        ProjectValue, SharedId, TerminalKeybarValue, TerminalLayoutValue, WorkspaceRecord,
-        WorkspaceRecordId, WorkspaceRecordKind, WorkspaceRecordValue,
+        PairedDevicePasscodeSecretsValue, PairedDevicePasscodeValue, PairedDeviceValue,
+        ProfileProjectsValue, ProfileValue, ProjectTabValue, ProjectTabsValue, ProjectValue,
+        SharedId, TerminalKeybarValue, TerminalLayoutValue, WorkspaceRecord, WorkspaceRecordId,
+        WorkspaceRecordKind, WorkspaceRecordValue,
     },
 };
 use mimux_replica_application::{
@@ -245,6 +246,7 @@ async fn memberships(database: &Database) -> Vec<(String, Option<i64>)> {
 }
 
 mod adoption;
+mod passcodes;
 mod profiles;
 mod references;
 mod retries;

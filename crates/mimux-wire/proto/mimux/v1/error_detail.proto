@@ -27,6 +27,8 @@ message ErrorDetail {
   // The machine the failure concerns, by the name its Mimux takes, such as one without a project's
   // checkout.
   optional string host = 18;
+  // Whole seconds after which the refused request may succeed, such as another unlock attempt.
+  optional uint32 retry_after_seconds = 19;
 }
 
 enum ErrorReason {
@@ -170,4 +172,17 @@ enum ErrorReason {
   // The project's directory, `path`, does not exist on `host`, the machine that would start the
   // project's session; `project_id` names the project.
   ERROR_REASON_PROJECT_CHECKOUT_MISSING = 91;
+  // The calling device has a passcode and must unlock through UnlockDevice first.
+  ERROR_REASON_DEVICE_LOCKED = 92;
+  // The passcode is not the device's.
+  ERROR_REASON_DEVICE_PASSCODE_WRONG = 93;
+  // The device's wrong passcodes reached the serving machine's limit; `retry_after_seconds` says
+  // when to try again.
+  ERROR_REASON_DEVICE_UNLOCK_ATTEMPTS_EXHAUSTED = 94;
+  // The serving machine holds no passcode for the device, as before replication brought it.
+  ERROR_REASON_DEVICE_PASSCODE_NOT_SET = 95;
+  // A device with a passcode cannot issue pairing codes; sent with PERMISSION_DENIED.
+  ERROR_REASON_DEVICE_PASSCODE_REFUSES_PAIRING = 96;
+  // A device with a passcode cannot subscribe to push notifications; sent with PERMISSION_DENIED.
+  ERROR_REASON_PUSH_REFUSED_FOR_PASSCODE_DEVICE = 97;
 }

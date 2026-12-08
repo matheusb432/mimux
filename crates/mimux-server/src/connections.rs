@@ -6,19 +6,34 @@ use axum::{
     middleware::Next,
     response::Response,
 };
-use mimux_application::connections::{ConnectionError, authenticate, revoke_device};
-use mimux_infra::connections::credential_hash;
-use mimux_models::connections::{
-    AuthenticatedDevice, ConnectionCredential, ConnectionOrigin, PairedDeviceId,
+use mimux_application::connections::{
+    ConnectionError, DevicePasscodeState,
+    authenticate::{self, AuthenticatedPairedDevice},
+    clear_device_passcode::{self, ClearDevicePasscode},
+    revoke_device,
+    set_device_passcode::{self, SetDevicePasscode},
+};
+use mimux_infra::connections::{credential_hash, verify_unlock_token};
+use mimux_models::{
+    connections::{
+        AuthenticatedDevice, ConnectionCredential, ConnectionOrigin, PairedDeviceId,
+        device_lock::UnlockToken,
+    },
+    workspace::PairedDevicePasscodeSecretsValue,
 };
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) mod app_grants;
 pub(crate) mod file_previews;
+pub(crate) mod unlock_attempts;
 
 /// The most characters of a request's authority a log line keeps: a whole host name with its port.
 const AUTHORITY_LOGGED_CHARS_MAX: usize = 260;
+
+/// The longest an unlocked access outlives its unlock token by the wall clock, which keeps
+/// counting while this box sleeps, unlike its timers.
+const UNLOCK_EXPIRY_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Clone)]
 pub(crate) struct ConnectionSecurity {
@@ -29,6 +44,7 @@ pub(crate) struct ConnectionSecurity {
     pub(crate) tailscale: mimux_infra::connections::tailscale::TailscaleCli,
     devices: Arc<Mutex<HashMap<PairedDeviceId, CancellationToken>>>,
     attempts: Arc<Mutex<(Instant, u32)>>,
+    pub(crate) unlock_attempts: Arc<unlock_attempts::UnlockAttempts>,
     previews: Arc<Mutex<file_previews::FilePreviewGrants>>,
     apps: Arc<Mutex<app_grants::AppGrants>>,
     app_grant_refusal_log: Arc<Mutex<app_grants::AppGrantRefusalLog>>,
@@ -39,6 +55,7 @@ pub(crate) struct ConnectionSecurity {
 #[derive(Clone)]
 pub(crate) struct ConnectionAccess {
     pub(crate) device: Option<AuthenticatedDevice>,
+    pub(crate) lock: AccessLock,
     pub(crate) cancellation: ConnectionCancellation,
 }
 
@@ -47,27 +64,63 @@ impl ConnectionAccess {
     pub(crate) fn host() -> Self {
         Self {
             device: None,
+            lock: AccessLock::NotRequired { cleared_at: None },
             cancellation: ConnectionCancellation::default(),
         }
     }
 }
 
+/// Whether a passcode guards an access, as its request proved.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AccessLock {
+    /// No passcode guards it: this computer's own access, or a device this box holds no passcode
+    /// for, with when its passcode was last cleared here.
+    NotRequired { cleared_at: Option<jiff::Timestamp> },
+    /// The device's passcode guards it, and the request carried an unlock token for it, whose
+    /// expiry ends the access.
+    Unlocked,
+    /// The device's passcode guards it, and the request carried no unlock token this box accepts,
+    /// so it reaches only [`LOCKED_RPC_PATHS`].
+    Locked,
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct ConnectionCancellation {
     device: CancellationToken,
+    /// When the unlock token that admitted the access stops unlocking its device.
+    unlock_expires_at: Option<jiff::Timestamp>,
     pub(crate) listener: CancellationToken,
 }
 
 impl ConnectionCancellation {
     pub(crate) fn is_cancelled(&self) -> bool {
-        self.device.is_cancelled() || self.listener.is_cancelled()
+        self.device.is_cancelled()
+            || self.listener.is_cancelled()
+            || self
+                .unlock_expires_at
+                .is_some_and(|expires_at| jiff::Timestamp::now() >= expires_at)
     }
 
     pub(crate) async fn cancelled(&self) {
         tokio::select! {
             () = self.device.cancelled() => {},
             () = self.listener.cancelled() => {},
+            () = unlock_expiry(self.unlock_expires_at) => {},
         }
+    }
+}
+
+/// Waits until `expires_at` by the wall clock, or forever without it.
+async fn unlock_expiry(expires_at: Option<jiff::Timestamp>) {
+    let Some(expires_at) = expires_at else {
+        return std::future::pending().await;
+    };
+    loop {
+        let remaining = jiff::Timestamp::now().duration_until(expires_at);
+        if !remaining.is_positive() {
+            return;
+        }
+        tokio::time::sleep(remaining.unsigned_abs().min(UNLOCK_EXPIRY_CHECK_INTERVAL)).await;
     }
 }
 
@@ -143,6 +196,7 @@ impl ConnectionSecurity {
             tailscale,
             devices: Arc::default(),
             attempts: Arc::new(Mutex::new((Instant::now(), 0))),
+            unlock_attempts: Arc::default(),
             previews: Arc::default(),
             apps: Arc::default(),
             app_grant_refusal_log: Arc::default(),
@@ -203,6 +257,10 @@ impl ConnectionSecurity {
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "));
+        let unlock = headers
+            .get(mimux_wire::device_lock::UNLOCK_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| UnlockToken::parse(value.to_owned()).ok());
         let cookie = headers
             .get(header::COOKIE)
             .and_then(|value| value.to_str().ok())
@@ -227,7 +285,9 @@ impl ConnectionSecurity {
             if carrier == CredentialCarrier::Bearer && hash == self.host_hash {
                 return Ok(Some(ConnectionAccess::host()));
             }
-            let Some(device) = authenticate::execute(hash, &self.database).await? else {
+            let Some(AuthenticatedPairedDevice { device, passcode }) =
+                authenticate::execute(hash, &self.database).await?
+            else {
                 continue;
             };
             // A cookie needs the page that paired it; a bearer credential needs it only when a
@@ -238,14 +298,38 @@ impl ConnectionSecurity {
             {
                 continue;
             }
+            // A device whose passcode this request did not prove stays locked, whatever other
+            // credential it carries.
+            let (lock, unlock_expires_at) = match &passcode {
+                DevicePasscodeState::Absent => (AccessLock::NotRequired { cleared_at: None }, None),
+                DevicePasscodeState::Cleared { at } => (
+                    AccessLock::NotRequired {
+                        cleared_at: Some(*at),
+                    },
+                    None,
+                ),
+                DevicePasscodeState::Set(secrets) => match unlock.as_ref().and_then(|token| {
+                    verify_unlock_token(
+                        token,
+                        &device.id,
+                        &secrets.unlock_key,
+                        jiff::Timestamp::now(),
+                    )
+                }) {
+                    Some(expires_at) => (AccessLock::Unlocked, Some(expires_at)),
+                    None => (AccessLock::Locked, None),
+                },
+            };
             let cancellation = devices.entry(device.id.clone()).or_default().clone();
             return Ok(Some(ConnectionAccess {
                 device: Some(AuthenticatedDevice {
                     id: device.id,
                     label: device.label,
                 }),
+                lock,
                 cancellation: ConnectionCancellation {
                     device: cancellation,
+                    unlock_expires_at,
                     listener: CancellationToken::new(),
                 },
             }));
@@ -265,9 +349,49 @@ impl ConnectionSecurity {
         Ok(())
     }
 
-    /// Ends the sessions and streams of a device whose row another writer deleted, as a revocation
-    /// replicated from a peer does. Authentication reads the row under the same lock, so a
-    /// session it admits later finds no device.
+    /// Sets the device's passcode, or clears it without `secrets`, and ends the device's sessions,
+    /// which it unlocks again under the new passcode. Authentication reads the passcode under the
+    /// same lock, so a session it admits later finds the new one.
+    pub(crate) async fn change_device_passcode(
+        &self,
+        device: PairedDeviceId,
+        secrets: Option<PairedDevicePasscodeSecretsValue>,
+        now_seconds: i64,
+    ) -> Result<(), ConnectionError> {
+        let mut devices = self.devices.lock().await;
+        match secrets {
+            Some(secrets) => {
+                set_device_passcode::execute(
+                    SetDevicePasscode {
+                        device_id: device.clone(),
+                        secrets,
+                        now_seconds,
+                    },
+                    &self.database,
+                )
+                .await?;
+            }
+            None => {
+                clear_device_passcode::execute(
+                    ClearDevicePasscode {
+                        device_id: device.clone(),
+                        now_seconds,
+                    },
+                    &self.database,
+                )
+                .await?;
+            }
+        }
+        if let Some(cancellation) = devices.remove(&device) {
+            cancellation.cancel();
+        }
+        self.pairing_changes.send_replace(());
+        Ok(())
+    }
+
+    /// Ends the sessions and streams of a device whose row another writer deleted or whose
+    /// passcode it changed, as a change replicated from a peer does. Authentication reads the
+    /// rows under the same lock, so a session it admits later finds the change.
     pub(crate) async fn end_device_sessions(&self, device: &PairedDeviceId) {
         if let Some(cancellation) = self.devices.lock().await.remove(device) {
             cancellation.cancel();
@@ -329,6 +453,14 @@ const PUBLIC_RPC_PATHS: [&str; 2] = [
     "/mimux.v1.ConnectionService/PairDevice",
 ];
 
+/// The RPCs a locked device reaches: the pairing check, which reports it locked, unlocking, and
+/// exchanging a new pairing code, which any browser may do and which reads no credential.
+const LOCKED_RPC_PATHS: [&str; 3] = [
+    "/mimux.v1.ConnectionService/GetConnectionAuthentication",
+    "/mimux.v1.ConnectionService/UnlockDevice",
+    "/mimux.v1.ConnectionService/PairDevice",
+];
+
 /// A route behind connection authentication, which decides how its rejections are encoded.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ProtectedRoute {
@@ -374,6 +506,11 @@ impl ProtectedRoute {
         })
     }
 
+    /// Whether a request of a locked device reaches the route at `path`.
+    fn admits_locked(self, path: &str) -> bool {
+        matches!(self, Self::PublicRpc | Self::Rpc) && LOCKED_RPC_PATHS.contains(&path)
+    }
+
     fn reject(self, rejection: ProtectRejection) -> Response {
         match self {
             Self::PublicRpc | Self::Rpc => rejection.into_grpc_response(),
@@ -390,6 +527,8 @@ enum ProtectRejection {
     Overloaded,
     #[error("Pair this browser to continue.")]
     Unpaired,
+    #[error("Unlock this device with its passcode to continue.")]
+    DeviceLocked,
     #[error(
         "This preview has expired or is unavailable. Restore the original file or reopen the preview."
     )]
@@ -405,6 +544,11 @@ impl ProtectRejection {
             Self::Unpaired | Self::PreviewUnavailable => {
                 tonic::Status::unauthenticated(self.to_string())
             }
+            Self::DeviceLocked => crate::grpc::connections::connection_error(
+                tonic::Code::PermissionDenied,
+                self.to_string(),
+                mimux_wire::pb::ErrorReason::DeviceLocked,
+            ),
             Self::Authentication(error) => crate::grpc::connections::connection_status(error),
         };
         status.into_http()
@@ -419,9 +563,12 @@ impl ProtectRejection {
                 StatusCode::UNAUTHORIZED
             }
             Self::PreviewUnavailable => StatusCode::GONE,
-            Self::Authentication(ConnectionError::InvalidStoredValue(_)) => {
-                StatusCode::INTERNAL_SERVER_ERROR
-            }
+            Self::DeviceLocked => StatusCode::FORBIDDEN,
+            Self::Authentication(
+                ConnectionError::InvalidStoredValue(_)
+                | ConnectionError::InvalidStoredPasscode
+                | ConnectionError::DeviceNotFound,
+            ) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Authentication(
                 error @ (ConnectionError::Database(_) | ConnectionError::Clock),
             ) => {
@@ -429,7 +576,16 @@ impl ProtectRejection {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         };
-        crate::http::file_preview::error_response(code, &self.to_string())
+        let mut response = crate::http::file_preview::error_response(code, &self.to_string());
+        if matches!(self, Self::DeviceLocked) {
+            response.headers_mut().insert(
+                mimux_wire::device_lock::ERROR_REASON_HEADER,
+                header::HeaderValue::from_static(
+                    mimux_wire::device_lock::ERROR_REASON_HEADER_DEVICE_LOCKED,
+                ),
+            );
+        }
+        response
     }
 }
 
@@ -460,6 +616,7 @@ pub(crate) fn cross_origin_layer() -> tower_http::cors::CorsLayer {
             header::HeaderName::from_static("grpc-status"),
             header::HeaderName::from_static("grpc-message"),
             header::HeaderName::from_static("grpc-status-details-bin"),
+            header::HeaderName::from_static(mimux_wire::device_lock::ERROR_REASON_HEADER),
         ])
         .max_age(std::time::Duration::from_secs(600))
 }
@@ -551,6 +708,11 @@ pub(crate) async fn protect(
         Err(error) => return route.reject(ProtectRejection::Authentication(error)),
     };
     match access {
+        Some(access)
+            if access.lock == AccessLock::Locked && !route.admits_locked(request.uri().path()) =>
+        {
+            return route.reject(ProtectRejection::DeviceLocked);
+        }
         Some(mut access) => {
             if let Some(listener) = request.extensions().get::<ListenerCancellation>() {
                 access.cancellation.listener = listener.0.clone();
@@ -797,6 +959,39 @@ mod tests {
                 route,
                 "{method} {path} {handler:?}"
             );
+        }
+    }
+
+    #[test]
+    fn locked_devices_reach_only_the_pairing_check_unlocking_and_pairing_again() {
+        use RequestHandler::Route;
+        for (method, path, admitted) in [
+            (
+                Method::POST,
+                "/mimux.v1.ConnectionService/GetConnectionAuthentication",
+                true,
+            ),
+            (
+                Method::POST,
+                "/mimux.v1.ConnectionService/UnlockDevice",
+                true,
+            ),
+            (Method::POST, "/mimux.v1.ConnectionService/PairDevice", true),
+            (
+                Method::POST,
+                "/mimux.v1.ConnectionService/IssuePairingCredential",
+                false,
+            ),
+            (
+                Method::POST,
+                "/mimux.v1.ConnectionService/OpenStreamConnection",
+                false,
+            ),
+            (Method::POST, "/mimux.v1.ProjectService/ListProjects", false),
+            (Method::GET, mimux_wire::file_preview::PATH, false),
+        ] {
+            let route = ProtectedRoute::classify(&method, path, Route).unwrap();
+            assert_eq!(route.admits_locked(path), admitted, "{method} {path}");
         }
     }
 

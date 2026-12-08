@@ -9,14 +9,15 @@ publish.workspace = true
 
 [features]
 default = []
+# Length-prefixed stream framing without Protobuf, which the phone's wake relay uses.
+framing = ["dep:bytes", "dep:tokio-util"]
 grpc = [
-    "dep:bytes",
+    "framing",
     "dep:prost",
     "dep:prost-types",
     "dep:tonic",
     "dep:tonic-prost",
     "dep:tonic-prost-build",
-    "dep:tokio-util",
     "dep:miniz_oxide",
 ]
 

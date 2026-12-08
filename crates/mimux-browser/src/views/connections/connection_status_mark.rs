@@ -17,7 +17,7 @@ use super::{
     host_wake_action::HostWakeAction,
     saved_data_age::SavedDataAge,
     version_notice::{VersionMismatch, VersionRemedy},
-    wake_relay::WakeRelayLink,
+    wake_relay::{HomePhoneLink, WakeRelayOffer},
 };
 use crate::shared::{
     device_time::device_time,
@@ -107,6 +107,8 @@ pub(crate) fn ConnectionStatusDetails(
         }
         status.with(|status| status_label(i18n.get_locale(), status))
     });
+    let home_phone_offered =
+        use_context::<WakeRelayOffer>().map_or_else(|| Signal::stored(false), |offer| offer.0);
     view! {
         <DialogRoot open>
             <DialogModal title description=String::new() close_label=t_string!(i18n, common.close)>
@@ -163,7 +165,10 @@ pub(crate) fn ConnectionStatusDetails(
                         host=Signal::derive(move || status.with(status_wake_host))
                         variant=ButtonVariant::Secondary
                     />
-                    <WakeRelayLink />
+                    <HomePhoneLink
+                        shown=home_phone_offered
+                        on_follow=Callback::new(move |()| open.set(false))
+                    />
                     <AppUpdateFailure status app_update />
                     <RetryOutcomeLine retry error />
                     <KeptAwakeBoxes boxes=kept_awake />

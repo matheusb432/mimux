@@ -9,7 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use mimux_models::phone_computer_list::{PhoneComputerKind, PhoneComputerList, ProbeAddress};
+use mimux_models::{
+    connections::HttpsConnectionOrigin,
+    phone_computer_list::{PhoneComputerKind, PhoneComputerList, ProbeAddress},
+};
 use mimux_wire::phone_computer_list::phone_computer_list_from_toml;
 
 use crate::support;
@@ -24,15 +27,20 @@ case "$2" in
 esac
 "#;
 
-/// A tailnet holding this box and `desk`.
+/// A tailnet holding this box and `desk`, each at a `MagicDNS` name.
 const FAKE_TAILSCALE: &str = r#"#!/bin/sh
 cat <<'EOF'
 {"BackendState": "Running",
- "Self": {"HostName": "test-host", "TailscaleIPs": ["100.64.0.5"], "Online": true},
+ "Self": {"HostName": "test-host", "DNSName": "test-host.example.ts.net.",
+   "TailscaleIPs": ["100.64.0.5"], "Online": true},
  "Peer": {"nodekey:aa": {"HostName": "desk", "DNSName": "desk.example.ts.net.",
    "TailscaleIPs": ["100.64.0.9"], "Online": true}}}
 EOF
 "#;
+
+/// A `tailscale` that cannot reach its daemon.
+const UNREADABLE_TAILSCALE: &str =
+    "#!/bin/sh\necho 'failed to connect to local tailscaled' >&2\nexit 1\n";
 
 const CONFIGURATION: &str = r#"[remote]
 name = "test-host"
@@ -76,11 +84,16 @@ struct Written {
 
 impl PhoneComputersFixture {
     fn new() -> Self {
+        Self::with_tailscale(FAKE_TAILSCALE)
+    }
+
+    /// The fixture whose `tailscale` runs `tailscale_script`.
+    fn with_tailscale(tailscale_script: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().to_path_buf();
         let executables = root.join("bin");
         std::fs::create_dir_all(&executables).unwrap();
-        for (name, script) in [("ssh", FAKE_SSH), ("tailscale", FAKE_TAILSCALE)] {
+        for (name, script) in [("ssh", FAKE_SSH), ("tailscale", tailscale_script)] {
             let path = executables.join(name);
             std::fs::write(&path, script).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -136,6 +149,15 @@ fn names(list: &PhoneComputerList) -> Vec<&str> {
         .collect()
 }
 
+fn page_origins(list: &PhoneComputerList) -> Option<Vec<&str>> {
+    Some(
+        list.page_origins()?
+            .iter()
+            .map(HttpsConnectionOrigin::as_str)
+            .collect(),
+    )
+}
+
 fn addresses(list: &PhoneComputerList, position: usize) -> Vec<&str> {
     list.computers()[position]
         .addresses
@@ -167,6 +189,56 @@ fn the_list_holds_this_box_and_each_host_with_a_wake_target_and_nothing_else() {
     assert!(
         report.contains("computers on the list: test-host, desk, notebook"),
         "{report}"
+    );
+}
+
+#[test]
+fn the_list_names_the_pages_tailscale_serves_on_this_box_and_its_hosts_on_the_tailnet() {
+    let fixture = PhoneComputersFixture::new();
+
+    let written = fixture.write(Some(&format!(
+        "page_origins = [\"https://old.example.ts.net\"]\n{PRESENT}"
+    )));
+
+    assert_eq!(
+        page_origins(&written.list),
+        Some(vec![
+            "https://test-host.example.ts.net",
+            "https://desk.example.ts.net"
+        ])
+    );
+    assert!(
+        written.report.contains(
+            "pages the wake relay admits, from Tailscale's names: https://test-host.example.ts.net, https://desk.example.ts.net"
+        ),
+        "{}",
+        written.report
+    );
+}
+
+#[test]
+fn while_tailscale_is_unreadable_the_list_keeps_the_pages_the_phone_had() {
+    let fixture = PhoneComputersFixture::with_tailscale(UNREADABLE_TAILSCALE);
+
+    let kept = fixture.write(Some(&format!(
+        "page_origins = [\"https://desk.example.ts.net\"]\n{PRESENT}"
+    )));
+    let fresh = fixture.write(None);
+
+    assert_eq!(
+        page_origins(&kept.list),
+        Some(vec!["https://desk.example.ts.net"])
+    );
+    assert!(
+        kept.report.contains("kept from the phone's list"),
+        "{}",
+        kept.report
+    );
+    assert_eq!(page_origins(&fresh.list), None);
+    assert!(
+        fresh.report.contains("the list names no pages"),
+        "{}",
+        fresh.report
     );
 }
 

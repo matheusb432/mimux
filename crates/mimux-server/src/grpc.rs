@@ -272,6 +272,7 @@ impl GrpcApi {
             workspace: self.state.workspace.clone(),
             remote_hosts: self.state.remote_hosts.clone(),
             sleep_holds: self.state.sleep_holds.clone(),
+            wake_relay_certificates: self.state.wake_relay_certificates.clone(),
         })
         .max_decoding_message_size(4096)
         .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE);

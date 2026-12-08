@@ -2,8 +2,9 @@
 
 use std::{
     net::{SocketAddr, SocketAddrV4},
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use axum::{
@@ -19,21 +20,29 @@ use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
 };
-use mimux_models::phone_computer_list::PhoneComputerName;
+use mimux_models::{
+    phone_computer_list::PhoneComputerName,
+    phone_relay::{PHONE_RELAY_CERTIFICATES_PATH, PhoneRelayCertificates},
+};
+use mimux_wire::phone_relay::phone_relay_certificates_to_json;
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{Semaphore, oneshot},
     time::MissedTickBehavior,
 };
+use wtransport::endpoint::IncomingSession;
 
 use super::{
-    RelaySettings, RelayStatus,
+    RelaySettings, RelayStatus, WallClock,
     access::{self, AccessRefusal},
+    certificate_store::RelayCertificates,
     page::{self, COMPUTERS_PATH, FONTS},
     wake_limit::WakeRequestLimit,
+    web_transport::{RelayShared, SharedCertificates, WebTransportListener},
     wording::{Wording, message},
 };
 use crate::{
+    boot_clock::BootInstant,
     language::Language,
     watch::{ComputerWatch, WakeOutcome},
 };
@@ -49,6 +58,9 @@ const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(250);
 /// Nothing loads from beyond the phone, and the page's own script and style are inline.
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const FONT_CACHE_CONTROL: &str = "public, max-age=604800";
+/// How often the relay brings its certificates up to the wall clock between sessions, and tries
+/// again to take WebTransport sessions after it could not.
+const CERTIFICATE_CHECK_INTERVAL: Duration = Duration::from_mins(10);
 
 /// Listens while the phone has an address to listen at, until `stop` fires.
 pub(super) async fn run(
@@ -59,7 +71,18 @@ pub(super) async fn run(
 ) {
     let mut checks = tokio::time::interval(settings.address_check_interval);
     checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut certificate_checks = tokio::time::interval(CERTIFICATE_CHECK_INTERVAL);
+    certificate_checks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    certificate_checks.reset();
     let wake_limit = Arc::new(Mutex::new(WakeRequestLimit::default()));
+    let shared = RelayShared {
+        watch: watch.clone(),
+        wake_limit: Arc::clone(&wake_limit),
+        page_origins: settings.page_origins.clone(),
+        wall_clock: settings.wall_clock.clone(),
+    };
+    let certificates =
+        open_certificates(settings.certificate_directory.clone(), &settings.wall_clock);
     loop {
         tokio::select! {
             biased;
@@ -89,8 +112,11 @@ pub(super) async fn run(
             watch: watch.clone(),
             listen,
             wake_limit: Arc::clone(&wake_limit),
+            certificates: certificates.clone(),
+            wall_clock: settings.wall_clock.clone(),
         });
         let connections = Arc::new(Semaphore::new(CONNECTIONS_MAX));
+        let mut web_transport = bind_web_transport(listen, &shared, certificates.as_ref());
         loop {
             tokio::select! {
                 biased;
@@ -102,7 +128,19 @@ pub(super) async fn run(
                         tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
                     }
                 },
+                incoming = next_session(web_transport.as_ref()) => {
+                    if let Some(web_transport) = &web_transport {
+                        web_transport.take(incoming);
+                    }
+                },
+                _ = certificate_checks.tick() => match &web_transport {
+                    Some(web_transport) => web_transport.refresh_certificates(),
+                    None => web_transport = bind_web_transport(listen, &shared, certificates.as_ref()),
+                },
                 _ = checks.tick() => {
+                    if let Some(web_transport) = &web_transport {
+                        web_transport.sweep();
+                    }
                     if (settings.listen_address)() != Some(ip) {
                         log::info!("the phone no longer has {ip}, so the wake relay stops listening there");
                         break;
@@ -110,6 +148,60 @@ pub(super) async fn run(
                 }
             }
         }
+        if let Some(web_transport) = web_transport {
+            web_transport.close();
+        }
+    }
+}
+
+/// The certificates in `directory`, or `None` without one or when it cannot be used, which leaves
+/// the relay without WebTransport.
+fn open_certificates(
+    directory: Option<PathBuf>,
+    wall_clock: &WallClock,
+) -> Option<SharedCertificates> {
+    let Some(directory) = directory else {
+        log::warn!(
+            "the wake relay has no directory for its certificates, so it takes no WebTransport sessions"
+        );
+        return None;
+    };
+    match RelayCertificates::open(directory.clone(), wall_clock.now()) {
+        Ok(certificates) => Some(Arc::new(Mutex::new(certificates))),
+        Err(error) => {
+            log::warn!(
+                "the wake relay cannot keep certificates in {}, so it takes no WebTransport sessions: {error}",
+                directory.display()
+            );
+            None
+        }
+    }
+}
+
+/// The WebTransport listener at `listen`, or `None` when the relay has no certificates or cannot
+/// listen there, which leaves the HTTP listener alone.
+fn bind_web_transport(
+    listen: SocketAddrV4,
+    shared: &RelayShared,
+    certificates: Option<&SharedCertificates>,
+) -> Option<WebTransportListener> {
+    let certificates = certificates?;
+    match WebTransportListener::bind(listen, shared.clone(), Arc::clone(certificates)) {
+        Ok(listener) => {
+            log::info!("the wake relay takes WebTransport sessions at {listen}");
+            Some(listener)
+        }
+        Err(error) => {
+            log::warn!("the wake relay takes no WebTransport sessions at {listen}: {error}");
+            None
+        }
+    }
+}
+
+async fn next_session(listener: Option<&WebTransportListener>) -> IncomingSession {
+    match listener {
+        Some(listener) => listener.next().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -147,6 +239,8 @@ struct PageState {
     watch: ComputerWatch,
     listen: SocketAddrV4,
     wake_limit: Arc<Mutex<WakeRequestLimit>>,
+    certificates: Option<SharedCertificates>,
+    wall_clock: WallClock,
 }
 
 impl PageState {
@@ -161,7 +255,8 @@ fn router(state: PageState) -> Router {
     let mut router = Router::new()
         .route("/", get(show_page))
         .route(COMPUTERS_PATH, get(show_computers))
-        .route("/computers/{name}/wake", post(wake));
+        .route("/computers/{name}/wake", post(wake))
+        .route(PHONE_RELAY_CERTIFICATES_PATH, get(show_certificates));
     for (path, font) in FONTS {
         router = router.route(
             path,
@@ -214,13 +309,35 @@ async fn check_host(State(state): State<PageState>, request: Request, next: Next
 }
 
 async fn show_page(State(state): State<PageState>, headers: HeaderMap) -> Response {
-    let home = state.watch.read(Instant::now());
+    let home = state.watch.read(BootInstant::now());
     html(page::page(&home, wording(&headers)))
 }
 
 async fn show_computers(State(state): State<PageState>, headers: HeaderMap) -> Response {
-    let home = state.watch.read(Instant::now());
+    let home = state.watch.read(BootInstant::now());
     html(page::computers(&home, wording(&headers)))
+}
+
+/// Lists the WebTransport listener's certificates and its address, for the servers that hand them
+/// to the app's pages; 404 while the relay has none.
+async fn show_certificates(State(state): State<PageState>) -> Response {
+    let Some(certificates) = &state.certificates else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let listed = PhoneRelayCertificates {
+        listen: state.listen,
+        certificates: certificates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .published(state.wall_clock.now()),
+    };
+    match phone_relay_certificates_to_json(&listed) {
+        Ok(json) => ([(header::CONTENT_TYPE, "application/json")], json).into_response(),
+        Err(error) => {
+            log::warn!("the wake relay cannot list its certificates: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 /// Wakes the computer named in the path: 202 once its packets are on their way, and a sentence
@@ -237,7 +354,7 @@ async fn wake(
     ) {
         return refused(wording, refusal);
     }
-    if let Err(wait) = state.wake_limit().take(Instant::now()) {
+    if let Err(wait) = state.wake_limit().take(BootInstant::now()) {
         let seconds = wait.as_secs().max(1).to_string();
         let mut response = text(
             StatusCode::TOO_MANY_REQUESTS,
@@ -254,7 +371,7 @@ async fn wake(
             wording.say(message::WAKE_NO_SUCH_COMPUTER, &[&name]),
         );
     };
-    match state.watch.request_wake(&computer, Instant::now()) {
+    match state.watch.request_wake(&computer, BootInstant::now()) {
         WakeOutcome::Sending => StatusCode::ACCEPTED.into_response(),
         WakeOutcome::Refused => text(
             StatusCode::CONFLICT,

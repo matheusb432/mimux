@@ -25,7 +25,8 @@ macro_rules! live_records {
          UNION ALL SELECT 'core.profile', shared_id FROM profile WHERE shared_id IS NOT NULL \
          UNION ALL SELECT 'core.profile_order', '' \
          UNION ALL SELECT 'core.profile_projects', shared_id FROM profile WHERE shared_id IS NOT NULL \
-         UNION ALL SELECT 'core.paired_device', device_id FROM paired_device"
+         UNION ALL SELECT 'core.paired_device', device_id FROM paired_device \
+         UNION ALL SELECT 'core.paired_device_passcode', device_id FROM paired_device_passcode"
     };
 }
 pub(crate) use live_records;

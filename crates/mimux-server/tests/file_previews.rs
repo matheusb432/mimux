@@ -45,6 +45,7 @@ async fn pair_from_page(port: u16, server: &str, page: &str) -> (String, String)
     let grant = host
         .issue_pairing_credential(IssuePairingCredentialRequest {
             origin: server.to_owned(),
+            passcode: None,
         })
         .await
         .unwrap()

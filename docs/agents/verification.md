@@ -37,7 +37,7 @@ The module's own crates test their SQL against the same catalog through gtl-infr
 
 [The Android guide](android.md) owns the app's build; this section owns its checks.
 `just test` covers the screens on Linux: [the screen tests](../../crates/mimux-android/tests/screens.rs) drive them through Slint's testing backend, and [the render test](../../crates/mimux-android/tests/render.rs) draws every home screen state from [sample values](../../crates/mimux-android/tests/support/samples.rs) and every other screen in both languages, and one state in each theme, with Slint's software renderer, whose pixels differ from what Skia draws on a device.
-[The wake relay's checks](android.md#wake-relay) cover its listener in `just test` and its page in headless WebKit through `just android page-check`.
+[The wake relay's checks](android.md#wake-relay) cover its listener in `just test`, its page in headless WebKit through `just android page-check`, and its WebTransport sessions from the web app through `just e2e-home-phone`, below.
 UI automation sees the app's window as one opaque view, so checks on a device read the app's log and screenshots.
 `just android check <serial>` runs [the device check](../../crates/mimux-android/tests/device.rs), which restarts the installed app, waits for its first frame in the log, and saves a screenshot of its home screen once the screen's lower band, below the cards of a few computers, shows mostly the background of one of the app's themes, which it names.
 Reach a screen other than home by tapping its button's coordinates in a screenshot with `adb shell input tap`.
@@ -57,6 +57,10 @@ Test pure client decisions on the host and validation, errors, transport, persis
 Do not test Leptos primitives or repeat model invariants already covered at their owner.
 Browser journeys and rendering contracts are not part of the automated test suite.
 Inspect focus, layout, routing, and renderer lifecycle in the running client when changing those behaviors.
+
+After changes to the home phone screen, the relay's session protocol or certificates, how a server hands them on, the device lock, unlocking, or the server's refusals of a locked device, run `just e2e-home-phone` and `just e2e-device-lock`.
+Each runs, in headless Chromium at phone size, in English with a light theme and in Brazilian Portuguese with a dark one, a hermetic server whose configuration names a wake relay that [the relay stand-in](../../benchmarks/browser/src/home_phone_relay.rs) runs from mimux-android's library on the loopback address, admitting the server's page, with stand-in computers, network, and wake packets, and writes a screenshot of each state into the directory it is given.
+[The home phone check](../../benchmarks/browser/src/bin/home_phone_check.rs) opens the screen from Connections and from the status details while no computer answers, and follows the relay's states, a wake, the phone away from the home Wi-Fi, and the relay's own page once the relay is gone or the page's clock is past its certificates; [the device lock check](../../benchmarks/browser/src/bin/device_lock_check.rs) pairs through a code bound to a made-up passcode and follows the lock screen, unlocking, the server's refusal of a request without the unlock, relocking once the page's clock moved on, the home phone within the lock screen, and too many wrong passcodes.
 
 Use `just up` for an isolated served client and `just build-client --release` for a release artifact.
 `just up`'s hermetic server has no terminal adapter, so it serves no project workspace; check workspace behavior against a non-hermetic debug server whose `HOME` and `XDG_*` directories are temporary, whose `TMUX_TMPDIR` points a private tmux at a temporary directory, with stub `systemd-run`, `systemctl` and `tailscale` first on `PATH` and an explicit `MIMUX_CONFIG`.

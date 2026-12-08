@@ -15,6 +15,7 @@ mod replica_upgrade;
 mod snapshot;
 mod tool_launchers;
 mod tool_layout_seed;
+mod wake_relay_certificates;
 mod workspace_apply;
 mod workspace_backup;
 mod workspace_capture;

@@ -1,10 +1,12 @@
-use mimux_models::connections::ConnectionOrigin;
+use mimux_models::{connections::ConnectionOrigin, workspace::PairedDevicePasscodeSecretsValue};
 
 use super::{ConnectionError, PAIRING_LIFETIME_SECONDS};
 
 pub struct IssuePairing {
     pub credential_hash: [u8; 32],
     pub origin: ConnectionOrigin,
+    /// The passcode the paired device takes, which the code keeps until it is exchanged.
+    pub passcode: Option<PairedDevicePasscodeSecretsValue>,
     pub now_seconds: i64,
 }
 
@@ -29,12 +31,20 @@ pub async fn execute(
     if count >= 128 {
         return Err(ConnectionError::Capacity);
     }
-    sqlx::query("INSERT INTO pairing_grant (credential_hash, origin, expires_at) VALUES (?, ?, ?)")
-        .bind(request.credential_hash.as_slice())
-        .bind(request.origin.as_str())
-        .bind(expires_at)
-        .execute(&mut *transaction)
-        .await?;
+    let passcode = request.passcode.as_ref();
+    sqlx::query(
+        "INSERT INTO pairing_grant \
+             (credential_hash, origin, expires_at, passcode_salt, passcode_hash, unlock_key) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(request.credential_hash.as_slice())
+    .bind(request.origin.as_str())
+    .bind(expires_at)
+    .bind(passcode.map(|secrets| secrets.passcode_salt.as_slice()))
+    .bind(passcode.map(|secrets| secrets.passcode_hash.as_slice()))
+    .bind(passcode.map(|secrets| secrets.unlock_key.as_slice()))
+    .execute(&mut *transaction)
+    .await?;
     transaction.commit().await?;
     Ok(expires_at)
 }

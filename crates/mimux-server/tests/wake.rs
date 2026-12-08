@@ -5,7 +5,8 @@
 //! network sends the magic packet there and lists the host as one it can wake, a box on another
 //! network refuses and sends nothing, a box with two cards there sends on the one it names, and a
 //! host without a wake target is refused as unconfigured.
-//! The configured wake relay reaches only the callers the server authenticates.
+//! The configured wake relay reaches only the callers the server authenticates, locked passcode
+//! devices included, with the certificates the server reads from it that have not expired.
 
 use std::{
     net::{Ipv4Addr, SocketAddrV4},
@@ -165,6 +166,137 @@ async fn the_configured_wake_relay_reaches_only_callers_the_server_authenticates
         .into_inner();
     assert!(!anonymous.authenticated);
     assert_eq!(anonymous.wake_relay, None);
+}
+
+/// Answers every request with `body` as the relay's certificate list, as the home phone's relay
+/// does, returning the port it listens on.
+async fn certificate_list_page(body: Vec<u8>) -> u16 {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut connection, _)) = listener.accept().await {
+            let mut request = [0; 4096];
+            let _ = connection.read(&mut request).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                 connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = connection.write_all(head.as_bytes()).await;
+            let _ = connection.write_all(&body).await;
+        }
+    });
+    port
+}
+
+/// Pairs a device with a passcode, made up for the test, and returns what the server answers it
+/// while it is locked.
+async fn locked_device_authentication(
+    channel: &support::Channel,
+    port: u16,
+) -> pb::GetConnectionAuthenticationResponse {
+    let origin = format!("http://127.0.0.1:{port}");
+    let mut host = pb::connection_service_client::ConnectionServiceClient::new(channel.clone());
+    let grant = host
+        .issue_pairing_credential(pb::IssuePairingCredentialRequest {
+            origin: origin.clone(),
+            passcode: Some("1234".to_owned()),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let mut exchange = tonic::Request::new(pb::PairDeviceRequest {
+        credential: grant.credential,
+        label: "Home phone".to_owned(),
+        credential_in_response: true,
+    });
+    exchange
+        .metadata_mut()
+        .insert("origin", origin.parse().unwrap());
+    let credential = host
+        .pair_device(exchange)
+        .await
+        .unwrap()
+        .into_inner()
+        .device_credential;
+    let mut request = tonic::Request::new(pb::GetConnectionAuthenticationRequest {});
+    request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {credential}").parse().unwrap(),
+    );
+    let anonymous = tonic::transport::Endpoint::from_shared(origin)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    pb::connection_service_client::ConnectionServiceClient::new(anonymous)
+        .get_connection_authentication(request)
+        .await
+        .unwrap()
+        .into_inner()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn authenticated_and_locked_callers_learn_the_relays_unexpired_certificates_and_where_it_listens()
+ {
+    use mimux_models::{
+        connections::wake_relay::{CertificateSha256, WakeRelayCertificate, WakeRelayCertificates},
+        phone_relay::PhoneRelayCertificates,
+    };
+
+    let now = jiff::Timestamp::now();
+    let certificate = |sha256: u8, not_before: jiff::Timestamp| {
+        WakeRelayCertificate::try_new(
+            CertificateSha256::new([sha256; 32]),
+            not_before,
+            not_before + jiff::SignedDuration::from_hours(13 * 24),
+        )
+        .unwrap()
+    };
+    let expired = certificate(1, now - jiff::SignedDuration::from_hours(14 * 24));
+    let current = certificate(2, now - jiff::SignedDuration::from_hours(24));
+    let list = PhoneRelayCertificates {
+        listen: SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 7), 7980),
+        certificates: WakeRelayCertificates::try_new(vec![expired, current]).unwrap(),
+    };
+    let relay_port = certificate_list_page(
+        mimux_wire::phone_relay::phone_relay_certificates_to_json(&list).unwrap(),
+    )
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let server = start_server(
+        None,
+        root.path(),
+        support::HOST_NAME,
+        &format!("hosts = [\"tower\"]\nwake_relay = \"http://127.0.0.1:{relay_port}\"\n"),
+    );
+    let channel = support::connect(server.port()).await;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let told = loop {
+        let told = authentication(&channel).await;
+        if !told.wake_relay_certificates.is_empty() || Instant::now() > deadline {
+            break told;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+
+    assert_eq!(
+        told.wake_relay_certificates,
+        [pb::WakeRelayCertificate {
+            sha256: vec![2; 32],
+            not_before_unix_seconds: current.not_before().as_second(),
+            not_after_unix_seconds: current.not_after().as_second(),
+        }]
+    );
+    assert_eq!(told.wake_relay_listen.as_deref(), Some("192.0.2.7:7980"));
+    let locked = locked_device_authentication(&channel, server.port()).await;
+    assert_eq!(locked.device_lock(), pb::DeviceLock::Locked);
+    assert_eq!(locked.wake_relay, told.wake_relay);
+    assert_eq!(locked.wake_relay_certificates, told.wake_relay_certificates);
+    assert_eq!(locked.wake_relay_listen, told.wake_relay_listen);
 }
 
 #[tokio::test(flavor = "multi_thread")]

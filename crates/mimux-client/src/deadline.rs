@@ -5,6 +5,9 @@
 //!
 //! A fetch that has not received its whole answer by its deadline aborts and fails with
 //! `DEADLINE_EXCEEDED`. A request without a deadline is left unbounded.
+//!
+//! The same transport carries the route's unlock and reports a refusal because the device is
+//! locked, which a server sends in the answer's headers since it refuses before any handler runs.
 
 use std::time::Duration;
 
@@ -35,22 +38,33 @@ fn grpc_timeout(headers: &tonic::codegen::http::HeaderMap) -> Option<Duration> {
     }
 }
 
+/// Whether an answer's headers carry a refusal because the device must unlock first.
+fn refuses_locked_device(headers: &tonic::codegen::http::HeaderMap) -> bool {
+    tonic::Status::from_header_map(headers)
+        .is_some_and(|status| crate::RpcError::from_status(&status).is_device_locked())
+}
+
 #[cfg(all(target_arch = "wasm32", feature = "grpc-web"))]
 pub use browser::Deadlines;
 
 #[cfg(all(target_arch = "wasm32", feature = "grpc-web"))]
 mod browser {
-    use std::task::{Context, Poll};
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll},
+    };
 
     use tonic::codegen::{Service, http};
     use tonic_web_wasm_client::{Client, Error, ResponseBody, options::FetchOptions};
 
-    use super::grpc_timeout;
+    use super::{grpc_timeout, refuses_locked_device};
     use crate::gateway_route::GatewayRoute;
 
     /// A browser transport whose fetches abort at their `grpc-timeout`, including while their
     /// answer's body arrives; the fetch transport reports the abort as `DEADLINE_EXCEEDED`. Each
-    /// fetch goes to its route's destination as it starts, with the destination's authorization.
+    /// fetch goes to its route's destination as it starts, with the destination's authorization
+    /// and the route's unlock, and the route hears of a refusal because the device is locked.
     #[derive(Clone, Debug)]
     pub struct Deadlines {
         route: GatewayRoute,
@@ -66,7 +80,7 @@ mod browser {
     impl Service<http::Request<tonic::body::Body>> for Deadlines {
         type Response = http::Response<ResponseBody>;
         type Error = Error;
-        type Future = <Client as Service<http::Request<tonic::body::Body>>>::Future;
+        type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Error>>>>;
 
         fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Error>> {
             Poll::Ready(Ok(()))
@@ -79,11 +93,38 @@ mod browser {
                     .headers_mut()
                     .insert(http::header::AUTHORIZATION, authorization.clone());
             }
+            if let Some(unlock) = self.route.unlock() {
+                request.headers_mut().insert(
+                    http::HeaderName::from_static(mimux_wire::device_lock::UNLOCK_HEADER),
+                    unlock,
+                );
+            }
             let options = match grpc_timeout(request.headers()) {
                 Some(timeout) => self.options.clone().timeout(timeout),
                 None => self.options.clone(),
             };
-            Client::new_with_options(destination.endpoint().to_owned(), options).call(request)
+            let endpoint = destination.endpoint().to_owned();
+            let response = Client::new_with_options(endpoint.clone(), options).call(request);
+            let route = self.route.clone();
+            Box::pin(async move {
+                let response = response.await;
+                report_locked_refusal(&route, &endpoint, &response);
+                response
+            })
+        }
+    }
+
+    /// Tells `route` when the box at `endpoint` refused a call because the device must unlock
+    /// first.
+    fn report_locked_refusal<B, E>(
+        route: &GatewayRoute,
+        endpoint: &str,
+        response: &Result<http::Response<B>, E>,
+    ) {
+        if let Ok(answer) = response
+            && refuses_locked_device(answer.headers())
+        {
+            route.report_device_locked(endpoint);
         }
     }
 }
@@ -115,6 +156,35 @@ mod tests {
             assert_eq!(timeout(malformed), None, "{malformed:?}");
         }
         assert_eq!(grpc_timeout(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn only_a_refusal_because_the_device_is_locked_reports_one() {
+        use mimux_wire::pb::{ErrorDetail, ErrorReason};
+        use prost::Message as _;
+
+        let headers_of = |reason: ErrorReason| {
+            let detail = ErrorDetail {
+                reason: reason.into(),
+                ..ErrorDetail::default()
+            };
+            let mut headers = HeaderMap::new();
+            tonic::Status::with_details(
+                tonic::Code::PermissionDenied,
+                "refused",
+                detail.encode_to_vec().into(),
+            )
+            .add_header(&mut headers)
+            .unwrap();
+            headers
+        };
+        assert!(refuses_locked_device(&headers_of(
+            ErrorReason::DeviceLocked
+        )));
+        assert!(!refuses_locked_device(&headers_of(
+            ErrorReason::AccessDenied
+        )));
+        assert!(!refuses_locked_device(&HeaderMap::new()));
     }
 
     #[test]

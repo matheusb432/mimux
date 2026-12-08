@@ -50,6 +50,7 @@ async fn pair_browser(
         .issue_pairing_credential(host_request(
             pb::IssuePairingCredentialRequest {
                 origin: origin.clone(),
+                passcode: None,
             },
             host,
         ))

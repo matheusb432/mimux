@@ -10,12 +10,13 @@ use mimux_models::{
     connections::PairedDeviceId,
     terminal_activity::TerminalTool,
     workspace::{
-        CmdPaletteMenuEntryValue, CmdPaletteMenuValue, PairedDeviceValue, ProfileOrderValue,
-        ProfileProjectsValue, ProfileValue, ProjectTabsValue, ProjectValue, SharedId,
-        SystemSettingsValue, TerminalActionPayloadValue, TerminalActionReference,
-        TerminalActionValue, TerminalBuiltInActionValue, TerminalControlReference,
-        TerminalControlsValue, TerminalKeybarValue, TerminalLayoutValue, TerminalToolLayoutValue,
-        TerminalWidgetControlValue, WorkspaceRecordId, WorkspaceRecordValue,
+        CmdPaletteMenuEntryValue, CmdPaletteMenuValue, PairedDevicePasscodeValue,
+        PairedDeviceValue, ProfileOrderValue, ProfileProjectsValue, ProfileValue, ProjectTabsValue,
+        ProjectValue, SharedId, SystemSettingsValue, TerminalActionPayloadValue,
+        TerminalActionReference, TerminalActionValue, TerminalBuiltInActionValue,
+        TerminalControlReference, TerminalControlsValue, TerminalKeybarValue, TerminalLayoutValue,
+        TerminalToolLayoutValue, TerminalWidgetControlValue, WorkspaceRecordId,
+        WorkspaceRecordValue,
     },
 };
 use mimux_replica_models::{ReplicaApplyRefusal, ReplicaVersion};
@@ -123,10 +124,7 @@ async fn apply_value(
         (WorkspaceRecordId::Project(id), WorkspaceRecordValue::Project(project)) => {
             before_project_write(tx).await;
             let profiles = put_project(tx.connection(), id, project).await?;
-            return Ok(WorkspaceApplied {
-                profiles,
-                device_removed: None,
-            });
+            return Ok(WorkspaceApplied { profiles, ..none });
         }
         (WorkspaceRecordId::ProjectTabs(id), WorkspaceRecordValue::ProjectTabs(tabs)) => {
             put_project_tabs(tx.connection(), id, tabs).await?;
@@ -144,11 +142,21 @@ async fn apply_value(
             let profile = put_profile_projects(tx.connection(), id, projects).await?;
             return Ok(WorkspaceApplied {
                 profiles: vec![profile],
-                device_removed: None,
+                ..none
             });
         }
         (WorkspaceRecordId::PairedDevice(id), WorkspaceRecordValue::PairedDevice(device)) => {
             put_paired_device(tx.connection(), id, device).await?;
+        }
+        (
+            WorkspaceRecordId::PairedDevicePasscode(id),
+            WorkspaceRecordValue::PairedDevicePasscode(passcode),
+        ) => {
+            put_paired_device_passcode(tx.connection(), id, passcode).await?;
+            return Ok(WorkspaceApplied {
+                device_passcode_changed: Some(id.clone()),
+                ..none
+            });
         }
         _ => {
             return Err(Failure::Unexpected(anyhow::anyhow!(
@@ -240,6 +248,18 @@ async fn apply_tombstone(
                 .rows_affected();
             if deleted > 0 {
                 applied.device_removed = Some(id.clone());
+            }
+        }
+        // A passcode's tombstone follows its device's; a device a later edit kept loses it here
+        // as it did on the peer.
+        WorkspaceRecordId::PairedDevicePasscode(id) => {
+            let deleted = sqlx::query("DELETE FROM paired_device_passcode WHERE device_id = ?1")
+                .bind(id.as_str())
+                .execute(tx.connection())
+                .await?
+                .rows_affected();
+            if deleted > 0 {
+                applied.device_passcode_changed = Some(id.clone());
             }
         }
         // Built-in actions, widgets, tools' layouts, and the singletons are never deleted.
@@ -1303,6 +1323,38 @@ async fn put_paired_device(
     .bind(&device.label)
     .bind(&device.origin)
     .bind(device.created_at)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// Writes a device's passcode, which waits for its device to arrive.
+async fn put_paired_device_passcode(
+    connection: &mut SqliteConnection,
+    id: &PairedDeviceId,
+    passcode: &PairedDevicePasscodeValue,
+) -> Written {
+    let device: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM paired_device WHERE device_id = ?1")
+            .bind(id.as_str())
+            .fetch_optional(&mut *connection)
+            .await?;
+    if device.is_none() {
+        return Err(missing(format!("device {}", id.as_str())));
+    }
+    let secrets = passcode.secrets.as_ref();
+    sqlx::query(
+        "INSERT INTO paired_device_passcode \
+             (device_id, passcode_salt, passcode_hash, unlock_key, changed_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (device_id) DO UPDATE SET \
+             passcode_salt = excluded.passcode_salt, passcode_hash = excluded.passcode_hash, \
+             unlock_key = excluded.unlock_key, changed_at = excluded.changed_at",
+    )
+    .bind(id.as_str())
+    .bind(secrets.map(|secrets| secrets.passcode_salt.as_slice()))
+    .bind(secrets.map(|secrets| secrets.passcode_hash.as_slice()))
+    .bind(secrets.map(|secrets| secrets.unlock_key.as_slice()))
+    .bind(passcode.changed_at)
     .execute(connection)
     .await?;
     Ok(())

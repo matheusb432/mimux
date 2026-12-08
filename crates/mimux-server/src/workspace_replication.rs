@@ -959,11 +959,16 @@ pub(crate) async fn publish_kinds(
                 changes.push(CommittedChange::ProfileSettings);
             }
             WorkspaceRecordKind::ProfileProjects => {}
-            WorkspaceRecordKind::PairedDevice => {
-                if let Some(device) = &effects.device_removed {
-                    security.end_device_sessions(device).await;
-                } else {
-                    security.pairing_changes.send_replace(());
+            WorkspaceRecordKind::PairedDevice | WorkspaceRecordKind::PairedDevicePasscode => {
+                match effects
+                    .device_removed
+                    .as_ref()
+                    .or(effects.device_passcode_changed.as_ref())
+                {
+                    Some(device) => security.end_device_sessions(device).await,
+                    None => {
+                        security.pairing_changes.send_replace(());
+                    }
                 }
             }
         }

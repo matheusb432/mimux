@@ -116,6 +116,16 @@ pub(crate) async fn disable(grpc_client: &MimuxClient) -> Result<(), PushDeviceE
     Ok(())
 }
 
+/// Ends this browser's push subscription without telling a box: the push service then refuses
+/// its endpoint, and each box drops the endpoint at its next send.
+pub(crate) async fn unsubscribe_without_box() -> Result<(), PushDeviceError> {
+    let manager = push_manager().await?;
+    if let Some(subscription) = existing_subscription(&manager).await? {
+        JsFuture::from(subscription.unsubscribe()?).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn refresh_registration(grpc_client: &MimuxClient) -> Result<(), PushDeviceError> {
     let manager = push_manager().await?;
     match existing_subscription(&manager).await? {

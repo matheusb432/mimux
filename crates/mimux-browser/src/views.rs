@@ -5,6 +5,7 @@ pub(crate) mod apps;
 pub(crate) mod details;
 pub(crate) mod files;
 pub(crate) mod git;
+pub(crate) mod home_phone;
 pub(crate) mod phone_card;
 pub(crate) mod profiles;
 pub(crate) mod projects;

@@ -8,14 +8,8 @@
     gap: ui.space(2);
 
     > .ui-button {
+      gap: ui.space(2);
       text-decoration: none;
     }
-  }
-
-  .wake-relay-opens {
-    max-width: 36ch;
-    @include ui.type(sm);
-    color: var(--dim);
-    overflow-wrap: anywhere;
   }
 }

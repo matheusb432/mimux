@@ -19,6 +19,7 @@ async fn pairing_watch_reports_expiry_and_releases_its_slot() {
     let mut client = anonymous_client(server.port()).await;
     let mut issue = tonic::Request::new(IssuePairingCredentialRequest {
         origin: format!("http://127.0.0.1:{}", server.port()),
+        passcode: None,
     });
     issue
         .metadata_mut()
@@ -102,6 +103,7 @@ async fn pairing_watch_reports_completion_and_recovers_after_restart() {
         .issue_pairing_credential(host_request(
             IssuePairingCredentialRequest {
                 origin: origin.clone(),
+                passcode: None,
             },
             &host,
         ))

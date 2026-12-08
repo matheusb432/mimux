@@ -15,7 +15,7 @@ use mimux_models::{
         build_identity::{BuildIdentity, BuildOrder},
         client_start::PageRestartReason,
         parse_pairing_url,
-        wake_relay::WakeRelayAddress,
+        wake_relay::WakeRelay,
     },
     sleep_hold::SleepHolds,
 };
@@ -30,6 +30,7 @@ use super::{
     connection_status::AuthenticationState,
     contract_reload::{reload_for_contract, reload_reaches_new_client},
     device_credential,
+    device_lock::{DeviceLock, LockAnswer},
     gateway::Gateway,
     gateway_choice::BOX_CHECK_TIMEOUT_MS,
     gateway_monitor::follow_gateway_reachability,
@@ -388,7 +389,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
                 }
             }
             Err(failure) => {
-                state.set(authentication_failed(&failure, entry, device_id));
+                state.set(authentication_failed(&failure, gateway, entry, device_id));
                 error.set(Some(super::report_connection_error(
                     "checking browser pairing failed",
                     i18n.get_locale(),
@@ -451,9 +452,11 @@ fn wire_contract_check(
     }))
 }
 
-/// Forgets a pairing the server rejected and returns the state `failure` proves.
+/// Forgets a pairing the box the app calls rejected, and the lock of a device it no longer
+/// recognizes, and returns the state `failure` proves.
 fn authentication_failed(
     failure: &RequestError,
+    gateway: Gateway,
     entry: StoredValue<Option<PairingEntry>>,
     device_id: RwSignal<Option<PairedDeviceId>>,
 ) -> AuthenticationState {
@@ -463,6 +466,9 @@ fn authentication_failed(
         entry.set_value(None);
         device_id.set(None);
         remember_pairing(false);
+        if let Some(lock) = use_context::<DeviceLock>() {
+            lock.learn(&gateway.origin_untracked(), LockAnswer::Unpaired);
+        }
         AuthenticationState::Unpaired
     } else {
         AuthenticationState::Disconnected
@@ -512,7 +518,8 @@ fn pairing_callback(
 }
 
 /// Keeps what a check of the box the app calls taught: its upload limit, the credential a setup
-/// link's pairing returned, the box's name, its workspace's other boxes, and its wake relay.
+/// link's pairing returned, the box's name, its workspace's other boxes, its wake relay, and this
+/// device's lock; a box that holds the device locked teaches only its wake relay.
 fn learn_from_check(
     gateway: Gateway,
     upload_limit: crate::views::files::upload_file::constraints::UploadLimitReport,
@@ -526,13 +533,15 @@ fn learn_from_check(
     );
     if let Ok(check) = result {
         keep_paired_credential(gateway, check.paired_credential.as_ref());
-        if let Some(machine) = &check.machine {
-            gateway.learn_workspace(
-                &check.origin,
-                machine,
-                &check.peers,
-                check.wake_relay.as_ref(),
-            );
+        gateway.learn_from_answer(
+            &check.origin,
+            check.lock,
+            check.machine.as_ref(),
+            &check.peers,
+            check.wake_relay.as_ref(),
+        );
+        if let Some(lock) = use_context::<DeviceLock>() {
+            lock.learn(&check.origin, check.lock);
         }
     }
 }
@@ -580,7 +589,9 @@ struct AuthenticationCheck {
     peers: Vec<WorkspaceGateway>,
     /// What holds the answering box's sleep off.
     sleep_holds: SleepHolds,
-    wake_relay: Option<WakeRelayAddress>,
+    wake_relay: Option<WakeRelay>,
+    /// What the box said about this device's lock.
+    lock: LockAnswer,
     /// The credential a setup link's pairing returned.
     paired_credential: Option<ConnectionCredential>,
 }
@@ -610,6 +621,7 @@ async fn authenticate(
             peers: Vec::new(),
             sleep_holds: SleepHolds::default(),
             wake_relay: None,
+            lock: LockAnswer::from_access(&access),
             paired_credential: None,
         };
         match access {
@@ -619,11 +631,21 @@ async fn authenticate(
                 workspace_peers,
                 sleep_holds,
                 wake_relay,
+                lock: _,
             } => {
                 check.device_id = Some(device.ok_or(RequestError::InvalidResponse)?);
                 check.machine = machine;
                 check.peers = workspace_peers;
                 check.sleep_holds = sleep_holds;
+                check.wake_relay = wake_relay;
+            }
+            ConnectionAuthenticationAccess::Locked {
+                device,
+                machine,
+                wake_relay,
+            } => {
+                check.device_id = Some(device);
+                check.machine = Some(machine);
                 check.wake_relay = wake_relay;
             }
             ConnectionAuthenticationAccess::Unauthenticated => {

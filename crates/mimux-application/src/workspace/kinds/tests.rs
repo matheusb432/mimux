@@ -132,14 +132,14 @@ fn core_registers_its_kinds_under_its_module_in_apply_order() {
     assert_eq!(names.len(), WorkspaceRecordKind::ALL.len());
     assert!(names.iter().all(|name| name.starts_with("core.")));
     assert_eq!(names.first(), Some(&"core.terminal_action"));
-    assert_eq!(names.last(), Some(&"core.paired_device"));
+    assert_eq!(names.last(), Some(&"core.paired_device_passcode"));
     let union: Vec<_> = kinds
         .kinds()
         .iter()
         .filter(|spec| spec.merge == RecordKindMerge::Union)
         .map(|spec| spec.name.as_str())
         .collect();
-    assert_eq!(union, ["core.paired_device"]);
+    assert_eq!(union, ["core.paired_device", "core.paired_device_passcode"]);
 }
 
 #[test]

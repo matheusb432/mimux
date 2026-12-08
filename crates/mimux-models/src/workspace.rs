@@ -6,7 +6,8 @@ mod replacement;
 mod shared_id;
 
 pub use record::{
-    CmdPaletteMenuEntryValue, CmdPaletteMenuNodeValue, CmdPaletteMenuValue, PairedDeviceValue,
+    CmdPaletteMenuEntryValue, CmdPaletteMenuNodeValue, CmdPaletteMenuValue,
+    PairedDevicePasscodeSecretsValue, PairedDevicePasscodeValue, PairedDeviceValue,
     ProfileOrderValue, ProfileProjectsValue, ProfileValue, ProjectTabValue, ProjectTabsValue,
     ProjectValue, SystemSettingsValue, TerminalActionPayloadValue, TerminalActionReference,
     TerminalActionValue, TerminalBuiltInActionValue, TerminalControlPlacementValue,

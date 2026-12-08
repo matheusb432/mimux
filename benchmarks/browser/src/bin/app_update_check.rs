@@ -221,6 +221,10 @@ fn serving_box_answer(
         }),
         sleep_holds: None,
         wake_relay: None,
+        wake_relay_certificates: Vec::new(),
+        device_lock: pb::DeviceLock::NotRequired.into(),
+        wake_relay_listen: None,
+        passcode_cleared_at_unix_seconds: None,
     }
 }
 
@@ -239,6 +243,10 @@ fn second_box_answer(
         server_build: Some(second_box_build(app_build)),
         sleep_holds: None,
         wake_relay: None,
+        wake_relay_certificates: Vec::new(),
+        device_lock: pb::DeviceLock::NotRequired.into(),
+        wake_relay_listen: None,
+        passcode_cleared_at_unix_seconds: None,
     }
 }
 

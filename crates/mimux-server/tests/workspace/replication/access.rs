@@ -7,14 +7,23 @@ use mimux_wire::pb;
 
 use super::{DEVICES, Peer, Relay, STREAM_WAIT_MAX, peers, support, tailscale_origin};
 
+mod passcodes;
+
 /// Pairs a device with `peer` the way a phone does, returning its ID and credential.
 async fn pair_device(peer: &Peer) -> (String, String) {
+    pair_device_with_passcode(peer, None).await
+}
+
+/// Pairs a device with `peer` the way a phone does, locked behind `passcode` when given,
+/// returning its ID and credential.
+async fn pair_device_with_passcode(peer: &Peer, passcode: Option<&str>) -> (String, String) {
     let origin = format!("http://127.0.0.1:{}", peer.server.port());
     let mut connections =
         pb::connection_service_client::ConnectionServiceClient::new(peer.channel().await);
     let grant = connections
         .issue_pairing_credential(pb::IssuePairingCredentialRequest {
             origin: origin.clone(),
+            passcode: passcode.map(str::to_owned),
         })
         .await
         .unwrap()

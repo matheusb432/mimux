@@ -6,7 +6,10 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
 use mimux_client::streaming::StreamConnection;
-use mimux_wire::{pb, streaming::codec::FrameCodec};
+use mimux_wire::{
+    pb,
+    streaming::{FRAME_BYTES_MAX, codec::FrameCodec},
+};
 use wtransport::{Endpoint, Identity, ServerConfig, endpoint::endpoint_side::Server};
 
 fn server() -> (Endpoint<Server>, pb::OpenStreamConnectionResponse) {
@@ -50,8 +53,10 @@ async fn the_last_stream_closes_the_connection_without_waiting_for_idle_timeout(
         drop(client);
 
         let (send, receive) = peer.accept_bi().await.unwrap();
-        let mut peer_stream =
-            tokio_util::codec::Framed::new(tokio::io::join(receive, send), FrameCodec);
+        let mut peer_stream = tokio_util::codec::Framed::new(
+            tokio::io::join(receive, send),
+            FrameCodec::new(FRAME_BYTES_MAX),
+        );
         assert!(peer_stream.next().await.unwrap().is_ok());
         let reply = Bytes::from_static(b"still attached");
         peer_stream.send(reply.clone()).await.unwrap();

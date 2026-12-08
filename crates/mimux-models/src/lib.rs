@@ -18,6 +18,7 @@ pub mod host_path;
 pub mod patch_field;
 pub mod phone_card;
 pub mod phone_computer_list;
+pub mod phone_relay;
 pub mod profile_terminal_tabs;
 pub mod profiles;
 pub mod project;

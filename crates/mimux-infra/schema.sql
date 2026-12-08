@@ -127,6 +127,22 @@ CREATE TABLE paired_device (
     created_at INTEGER NOT NULL CHECK (created_at >= 0)
 ) STRICT;
 
+CREATE TABLE paired_device_passcode (
+    device_id TEXT PRIMARY KEY NOT NULL
+    REFERENCES paired_device(device_id) ON DELETE CASCADE,
+    -- Argon2id's salt and output for the passcode.
+    passcode_salt BLOB CHECK (passcode_salt IS NULL OR LENGTH(passcode_salt) = 16),
+    passcode_hash BLOB CHECK (passcode_hash IS NULL OR LENGTH(passcode_hash) = 32),
+    -- The key that signs the device's unlock tokens, made when its passcode was set.
+    unlock_key BLOB CHECK (unlock_key IS NULL OR LENGTH(unlock_key) = 32),
+    -- Unix seconds of the latest set or clear.
+    changed_at INTEGER NOT NULL CHECK (changed_at >= 0),
+    CHECK (
+        (passcode_salt IS NULL) = (passcode_hash IS NULL)
+        AND (passcode_salt IS NULL) = (unlock_key IS NULL)
+    )
+) STRICT;
+
 CREATE TABLE pairing_grant (
     credential_hash BLOB PRIMARY KEY NOT NULL CHECK (length(credential_hash) = 32),
     origin TEXT NOT NULL CHECK (length(origin) BETWEEN 1 AND 256),
@@ -137,7 +153,14 @@ CREATE TABLE pairing_grant (
         (paired_device_id IS NULL AND paired_device_label IS NULL)
         OR (paired_device_id IS NOT NULL AND paired_device_label IS NOT NULL
             AND length(paired_device_label) BETWEEN 1 AND 80)
-    )) STRICT;
+    ), passcode_salt BLOB
+CHECK (passcode_salt IS NULL OR LENGTH(passcode_salt) = 16), passcode_hash BLOB
+CHECK (passcode_hash IS NULL OR LENGTH(passcode_hash) = 32), unlock_key BLOB
+CHECK (
+    (unlock_key IS NULL OR LENGTH(unlock_key) = 32)
+    AND (passcode_salt IS NULL) = (passcode_hash IS NULL)
+    AND (passcode_salt IS NULL) = (unlock_key IS NULL)
+)) STRICT;
 
 CREATE TABLE profile (
     profile_id INTEGER PRIMARY KEY,
@@ -711,6 +734,28 @@ WHEN NEW.shared_id IS NULL AND NEW.root_cmd_palette_menu_id = NEW.cmd_palette_me
 BEGIN
     UPDATE cmd_palette_menu SET shared_id = lower(hex(randomblob(16)))
     WHERE cmd_palette_menu_id = NEW.cmd_palette_menu_id;
+END;
+
+CREATE TRIGGER paired_device_passcode_replica_delete AFTER DELETE ON paired_device_passcode
+BEGIN
+    INSERT INTO replica_touch VALUES ('core.paired_device_passcode', old.device_id, 1);
+END;
+
+CREATE TRIGGER paired_device_passcode_replica_insert AFTER INSERT ON paired_device_passcode
+BEGIN
+    INSERT INTO replica_touch VALUES ('core.paired_device_passcode', new.device_id, 0);
+END;
+
+CREATE TRIGGER paired_device_passcode_replica_update AFTER UPDATE ON paired_device_passcode
+BEGIN
+    INSERT INTO replica_touch (kind, key, deleted)
+    SELECT
+        'core.paired_device_passcode' AS kind,
+        old.device_id AS key,
+        1 AS deleted
+    WHERE old.device_id IS NOT new.device_id;
+    INSERT INTO replica_touch (kind, key, deleted)
+    VALUES ('core.paired_device_passcode', new.device_id, 0);
 END;
 
 CREATE TRIGGER paired_device_replica_delete AFTER DELETE ON paired_device

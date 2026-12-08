@@ -360,6 +360,13 @@ opt-level = 3
 [profile.dev.package.zstd-sys]
 opt-level = 3
 
+# Unoptimized, one passcode hash takes about half a second, which each unlock attempt waits out.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
 # mimux-gui rasterizes an icon grid's cells as it scrolls; unoptimized, one takes about 1 ms.
 [profile.dev.package.resvg]
 opt-level = 3

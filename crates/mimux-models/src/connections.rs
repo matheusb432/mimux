@@ -5,6 +5,7 @@ use thiserror::Error;
 pub mod build_identity;
 pub mod client_event;
 pub mod client_start;
+pub mod device_lock;
 pub mod wake_relay;
 
 /// Names the port of the server instance a client reaches when no flag selects one.
@@ -336,8 +337,32 @@ pub enum ConnectionAuthenticationAccess {
         sleep_holds: crate::sleep_hold::SleepHolds,
         /// The page that wakes the workspace's computers while none of them answers, as the
         /// serving machine's configuration names it.
-        wake_relay: Option<wake_relay::WakeRelayAddress>,
+        wake_relay: Option<wake_relay::WakeRelay>,
+        /// Whether the paired device must unlock with its passcode; absent from servers that
+        /// predate passcodes. Only `NotRequired` without `cleared_at` comes without `device`.
+        lock: Option<DeviceLockState>,
     },
+    /// The caller's paired device has a passcode, and the request carried no unlock token the
+    /// server accepts, so the server answers nothing else until it unlocks.
+    Locked {
+        device: PairedDeviceId,
+        machine: crate::MachineName,
+        /// Also offered while locked, since waking a computer reveals nothing.
+        wake_relay: Option<wake_relay::WakeRelay>,
+    },
+}
+
+/// Whether an authenticated caller's paired device must unlock with its passcode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeviceLockState {
+    /// The serving machine holds no passcode for the device, or the caller is the host.
+    NotRequired {
+        /// When the device's passcode was last cleared on the serving machine, while it keeps
+        /// that record.
+        cleared_at: Option<jiff::Timestamp>,
+    },
+    /// The device has a passcode, and the request carried an unlock token the server accepts.
+    Unlocked,
 }
 
 /// A box that serves the same workspace as the one answering, which a client may call instead.
@@ -356,6 +381,8 @@ pub struct PairedDevice {
     pub label: ConnectionLabel,
     pub origin: ConnectionOrigin,
     pub created_at: i64,
+    /// Whether the device must unlock with its passcode.
+    pub passcode_required: bool,
 }
 
 /// URL fragment parameter that carries a pairing code to the browser.

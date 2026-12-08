@@ -2,13 +2,12 @@
 
 use std::{
     cell::{Cell, RefCell},
-    mem::DropGuard,
     rc::Rc,
 };
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use futures_util::{
-    FutureExt as _, StreamExt as _,
+    FutureExt as _,
     future::{LocalBoxFuture, Shared},
 };
 use mimux_client::MimuxClient;
@@ -18,23 +17,25 @@ use mimux_wire::{
     feed_fingerprint::FeedFingerprint,
     feed_frames::{DecodeFeedFrameError, FeedCompression, FeedFrameDecoder},
     pb,
-    streaming::{FRAME_BYTES_MAX, QUEUE_BYTES_MAX, decode_frame, encode_frame},
+    streaming::{FRAME_BYTES_MAX, QUEUE_BYTES_MAX},
 };
 use prost::Message as _;
 use tonic::Status;
-use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::ReadableStreamDefaultReader;
 
 pub(crate) use self::session_cache::{SessionGeneration, SessionSince, StreamOpener};
 use self::{
-    bindings::{WebTransport, WebTransportBidirectionalStream},
     open_session::{OpenSession, wake},
     reconnect_backoff::SessionOpenBackoff,
     session_cache::{SessionAttempt, SessionCache, StreamMiss},
 };
-use crate::shared::foreground::now_ms;
-mod bindings;
+use crate::shared::{
+    foreground::now_ms,
+    web_transport::{
+        FrameLimits, FrameSender, FramedStream, WebTransport, WebTransportBidirectionalStream,
+        WebTransportError,
+    },
+};
 pub(crate) mod going_down;
 mod heartbeat;
 pub(crate) mod held_feed;
@@ -130,10 +131,31 @@ fn mark_session_closed(generation: SessionGeneration) {
 /// Pages without WebTransport, such as plain LAN HTTP, cannot open a session, so they never ask
 /// the server for one.
 pub(crate) fn webtransport_available() -> bool {
-    web_sys::window().is_some_and(|window| {
-        window.is_secure_context()
-            && js_sys::Reflect::has(&window, &JsValue::from_str("WebTransport")).unwrap_or(false)
-    })
+    crate::shared::web_transport::available()
+}
+
+/// The caps of the servers' stream frames.
+const SERVER_FRAME_LIMITS: FrameLimits = FrameLimits {
+    frame_bytes_max: FRAME_BYTES_MAX,
+    queue_bytes_max: QUEUE_BYTES_MAX,
+};
+
+/// The status a stream reports for a failure of the WebTransport layer beneath it.
+fn transport_status(error: WebTransportError) -> Status {
+    match error {
+        WebTransportError::Network => Status::unavailable("The WebTransport connection failed."),
+        WebTransportError::TimedOut => {
+            Status::deadline_exceeded("The WebTransport connection timed out.")
+        }
+        WebTransportError::FrameTooLarge => Status::data_loss("Invalid stream frame."),
+        WebTransportError::ReceiveBufferFull => {
+            Status::resource_exhausted("The stream receive buffer is full.")
+        }
+        WebTransportError::Truncated => Status::data_loss("Truncated stream frame."),
+        WebTransportError::SendBufferFull => {
+            Status::resource_exhausted("The stream send buffer is full or closed.")
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -311,22 +333,17 @@ impl StreamConnectionAttempt {
 }
 
 fn network_error(_: impl std::fmt::Debug) -> Status {
-    Status::unavailable("The WebTransport connection failed.")
+    transport_status(WebTransportError::Network)
 }
 
 async fn bounded<T>(
     future: impl std::future::Future<Output = Result<T, Status>>,
     timeout_ms: u64,
 ) -> Result<T, Status> {
-    let timeout =
-        gloo_timers::future::TimeoutFuture::new(u32::try_from(timeout_ms).unwrap_or(u32::MAX));
-    futures_util::pin_mut!(future, timeout);
-    match futures_util::future::select(future, timeout).await {
-        futures_util::future::Either::Left((result, _)) => result,
-        futures_util::future::Either::Right(_) => Err(Status::deadline_exceeded(
-            "The WebTransport connection timed out.",
-        )),
-    }
+    crate::shared::web_transport::bounded(future, timeout_ms, || {
+        transport_status(WebTransportError::TimedOut)
+    })
+    .await
 }
 
 fn forget_session(generation: SessionGeneration) {
@@ -402,24 +419,11 @@ async fn open_session(
     crate::shared::wire_contract::report_server_contract(&bootstrap.wire_contract);
     let feed_compression = FeedCompression::offered(&bootstrap);
     let heartbeat_offered = bootstrap.connection_heartbeat;
-    let hashes = js_sys::Array::new();
-    for bytes in bootstrap.certificate_hashes {
-        let hash = js_sys::Object::new();
-        js_sys::Reflect::set(&hash, &"algorithm".into(), &"sha-256".into())
-            .map_err(network_error)?;
-        js_sys::Reflect::set(
-            &hash,
-            &"value".into(),
-            &js_sys::Uint8Array::from(bytes.as_slice()),
-        )
-        .map_err(network_error)?;
-        hashes.push(&hash);
-    }
-    let options = js_sys::Object::new();
-    js_sys::Reflect::set(&options, &"serverCertificateHashes".into(), &hashes)
-        .map_err(network_error)?;
-    let transport =
-        WebTransport::new_with_options(&bootstrap.url, &options).map_err(network_error)?;
+    let transport = crate::shared::web_transport::connect(
+        &bootstrap.url,
+        bootstrap.certificate_hashes.iter().map(Vec::as_slice),
+    )
+    .map_err(transport_status)?;
     *opening_transport.borrow_mut() = Some(transport.clone());
     let closed = transport.closed();
     wasm_bindgen_futures::spawn_local(async move {
@@ -446,39 +450,23 @@ async fn open_session(
     Ok(session)
 }
 
+/// Queues frames for one of the session's streams.
 #[derive(Clone)]
-pub(crate) struct StreamSender {
-    queue: futures_channel::mpsc::UnboundedSender<Bytes>,
-    queued_bytes: Rc<Cell<usize>>,
-    closed: Rc<Cell<bool>>,
-}
+pub(crate) struct StreamSender(FrameSender);
 
 impl StreamSender {
     pub(crate) fn send(&self, payload: &[u8]) -> Result<(), Status> {
-        let full = || Status::resource_exhausted("The stream send buffer is full or closed.");
-        let mut frame = BytesMut::new();
-        encode_frame(payload, &mut frame).map_err(|_| full())?;
-        let queued_bytes = self.queued_bytes.get().saturating_add(frame.len());
-        if self.closed.get() || queued_bytes > QUEUE_BYTES_MAX {
-            return Err(full());
-        }
-        self.queued_bytes.set(queued_bytes);
-        self.queue
-            .unbounded_send(frame.freeze())
-            .map_err(network_error)
+        self.0.send(payload).map_err(transport_status)
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        !self.closed.get()
+        self.0.is_open()
     }
 }
 
 pub(crate) struct BrowserStream {
     pub(crate) sender: StreamSender,
-    reader: ReadableStreamDefaultReader,
-    writer: web_sys::WritableStreamDefaultWriter,
-    writer_abort: futures_util::future::AbortHandle,
-    buffer: BytesMut,
+    framed: FramedStream,
     session_generation: SessionGeneration,
     gateway: GatewayMachine,
     /// Whether the stream received its first frame.
@@ -537,36 +525,10 @@ impl BrowserStream {
         request: pb::stream_open::Request,
         compression: FeedCompression,
     ) -> Result<Self, Status> {
-        let reader = stream
-            .readable()
-            .get_reader()
-            .dyn_into::<ReadableStreamDefaultReader>()
-            .map_err(network_error)?;
-        let writer = stream.writable().get_writer().map_err(network_error)?;
-        let (queue, receiver) = futures_channel::mpsc::unbounded::<Bytes>();
-        let sender = StreamSender {
-            queue,
-            queued_bytes: Rc::new(Cell::new(0)),
-            closed: Rc::new(Cell::new(false)),
-        };
-        let (writer_abort, registration) = futures_util::future::AbortHandle::new_pair();
-        let output = writer.clone();
-        let input = reader.clone();
-        let queued_bytes = sender.queued_bytes.clone();
-        let closed = sender.closed.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let _ = futures_util::future::Abortable::new(
-                write_frames(receiver, output, input, queued_bytes, closed),
-                registration,
-            )
-            .await;
-        });
+        let framed = FramedStream::start(stream, SERVER_FRAME_LIMITS).map_err(transport_status)?;
         let stream = Self {
-            sender,
-            reader,
-            writer,
-            writer_abort,
-            buffer: BytesMut::new(),
+            sender: StreamSender(framed.sender.clone()),
+            framed,
             session_generation: session.generation,
             gateway: session.gateway.clone(),
             answered: false,
@@ -587,51 +549,13 @@ impl BrowserStream {
     }
 
     pub(crate) async fn next(&mut self) -> Result<Option<Bytes>, Status> {
-        loop {
-            if let Some(payload) = decode_frame(&mut self.buffer)
-                .map_err(|_| Status::data_loss("Invalid stream frame."))?
-            {
-                let first = !std::mem::replace(&mut self.answered, true);
-                let generation = self.session_generation;
-                SESSION.with(|slot| slot.borrow_mut().received(generation, first));
-                return Ok(Some(payload));
-            }
-            let result = JsFuture::from(self.reader.read())
-                .await
-                .map_err(network_error)?;
-            if js_sys::Reflect::get(&result, &JsValue::from_str("done"))
-                .map_err(network_error)?
-                .as_bool()
-                == Some(true)
-            {
-                return stream_end(&self.buffer);
-            }
-            let chunk = js_sys::Reflect::get(&result, &JsValue::from_str("value"))
-                .map_err(network_error)?;
-            let chunk = js_sys::Uint8Array::new(&chunk);
-            let start = self.buffer.len();
-            let end = start.saturating_add(chunk.length() as usize);
-            if end > FRAME_BYTES_MAX * 2 {
-                return Err(Status::resource_exhausted(
-                    "The stream receive buffer is full.",
-                ));
-            }
-            self.buffer.resize(end, 0);
-            chunk.copy_to(&mut self.buffer[start..]);
+        let payload = self.framed.next().await.map_err(transport_status)?;
+        if payload.is_some() {
+            let first = !std::mem::replace(&mut self.answered, true);
+            let generation = self.session_generation;
+            SESSION.with(|slot| slot.borrow_mut().received(generation, first));
         }
-    }
-}
-
-impl Drop for BrowserStream {
-    fn drop(&mut self) {
-        self.sender.closed.set(true);
-        self.writer_abort.abort();
-        let cancel = self.reader.cancel();
-        let abort = self.writer.abort();
-        wasm_bindgen_futures::spawn_local(async move {
-            let _ = JsFuture::from(cancel).await;
-            let _ = JsFuture::from(abort).await;
-        });
+        Ok(payload)
     }
 }
 
@@ -741,69 +665,14 @@ impl<T: prost::Message + Default> Updates<T> {
 
 /// Creates a stream on `session`, bounded since a connection that stopped answering never does.
 async fn create_stream(session: &StreamSession) -> Result<WebTransportBidirectionalStream, Status> {
-    let creation = session.transport.create_bidirectional_stream();
-    let unclaimed = DropGuard::new(creation.clone(), close_unclaimed_stream);
-    let created = bounded(
-        async {
-            JsFuture::from(creation)
-                .await
-                .map_err(network_error)?
-                .dyn_into::<WebTransportBidirectionalStream>()
-                .map_err(network_error)
-        },
+    crate::shared::web_transport::create_stream(
+        &session.transport,
         STREAM_CONNECTION_OPEN_TIMEOUT_MS,
     )
-    .await?;
-    let _claimed = DropGuard::dismiss(unclaimed);
-    Ok(created)
-}
-
-/// Closes the stream `creation` yields once the browser hands it over, for a caller that stopped
-/// waiting, so it does not stay open on the session and count against its streams.
-fn close_unclaimed_stream(creation: js_sys::Promise) {
-    wasm_bindgen_futures::spawn_local(async move {
-        let Ok(stream) = JsFuture::from(creation)
-            .await
-            .and_then(JsValue::dyn_into::<WebTransportBidirectionalStream>)
-        else {
-            return;
-        };
-        let cancel = stream.readable().cancel();
-        let abort = stream.writable().abort();
-        let _ = JsFuture::from(cancel).await;
-        let _ = JsFuture::from(abort).await;
-    });
+    .await
+    .map_err(transport_status)
 }
 
 fn invalid_update(_: DecodeFeedFrameError) -> Status {
     Status::data_loss("Invalid stream update.")
-}
-
-async fn write_frames(
-    mut receiver: futures_channel::mpsc::UnboundedReceiver<Bytes>,
-    writer: web_sys::WritableStreamDefaultWriter,
-    reader: ReadableStreamDefaultReader,
-    queued_bytes: Rc<Cell<usize>>,
-    closed: Rc<Cell<bool>>,
-) {
-    while let Some(frame) = receiver.next().await {
-        let bytes = js_sys::Uint8Array::from(frame.as_ref());
-        if JsFuture::from(writer.write_with_chunk(&bytes))
-            .await
-            .is_err()
-        {
-            break;
-        }
-        queued_bytes.set(queued_bytes.get().saturating_sub(frame.len()));
-    }
-    closed.set(true);
-    let _ = JsFuture::from(reader.cancel()).await;
-}
-
-fn stream_end(buffer: &[u8]) -> Result<Option<Bytes>, Status> {
-    if buffer.is_empty() {
-        Ok(None)
-    } else {
-        Err(Status::data_loss("Truncated stream frame."))
-    }
 }

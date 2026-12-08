@@ -33,6 +33,7 @@ addresses = ["192.168.1.10", "desk"]
 `mac` and `home_gateway_mac` mean what they mean in [a computer's `wake` configuration](connections.md#waking-a-host): the card that listens for the wake packet, and the home router's card.
 `kind`, `desktop` or `laptop`, picks the card's icon and defaults to `desktop`.
 `addresses` are IP addresses or host names, such as a tailnet name, where the app looks for the computer.
+An optional `page_origins = ["https://desk.example.ts.net", …]` before the computers names the web app's pages whose sessions [the wake relay](#wake-relay) admits.
 The app reads the list again each time it comes to the front, and within seconds of the file changing while the home screen or [the relay's page](#wake-relay) shows the computers, so a new list shows without a reinstall; keys it does not know are ignored, and a list it cannot parse leaves the home screen without computers and logs why under the `mimux` tag.
 A box writes the list from the wake entries of [its Mimux configuration](connections.md#waking-a-host) whenever it [installs or updates the app](#installing), so nobody types a card address; [the agent guide](agents/android.md#the-computer-list) says what it writes.
 `just update` updates the phone only when the app's sources changed, so after a change to the configuration alone, write the list with `just android computers <adb serial>` on the box the phone is attached to.
@@ -59,13 +60,19 @@ Android 10 and later keep that table from apps, and give an app the Wi-Fi networ
 
 The app keeps a wake relay running, so another device on the tailnet, such as an iPhone away from home, can wake a computer through the phone while every computer is asleep.
 The relay is a small web server in the app that listens only on the phone's Tailscale address, at port 7979: with the home phone, `http://100.64.0.12:7979/` or the phone's tailnet name at that port.
-Access to it is by tailnet policy alone; the page has no login.
-The web app links to the page while none of the computers answers, once their configuration names it, as [Waking through the home phone](connections.md#waking-through-the-home-phone) describes.
+The page has no login: tailnet policy decides who reaches it, and the web app's sessions also need a page the relay admits, as below.
+The web app shows the computers on a home phone screen of its own, which reaches the relay over WebTransport as below and falls back to linking to this page, as [Waking through the home phone](connections.md#waking-through-the-home-phone) describes.
 
 The page shows a card for each computer in [the phone's computer list](#the-computer-list) with the same states, **Wake** buttons, progress, and wording as the home screen, and refreshes every few seconds while it is open.
 It follows the browser's language, English or Brazilian Portuguese, and its colour scheme, in Paper while the browser prefers light and Mimux while it prefers dark, and it loads nothing from beyond the phone.
 A wake from the page goes out as one from the home screen does: only from the computers' home network, and only for a computer that is asleep, off, or unknown.
-The phone takes a wake only from the page it served itself, and only a handful a minute, so a page from another site, or a request repeated in a loop, wakes nothing.
+Over plain HTTP the phone takes a wake only from the page it served itself, and through sessions only from the web app's pages below, and a handful of wakes a minute across both, so another site's page, or a request repeated in a loop, wakes nothing.
+
+The relay also takes WebTransport sessions at the same address and port, through which the web app shows the computers and wakes them with no Mimux server in the path, as while every computer sleeps.
+A secure page may not fetch from the plain-HTTP page, but it may open a WebTransport session to a certificate whose hash it was given, so the relay lists its certificates and its address at `http://<address>:7979/certificates`, which the servers fetch and hand to the web app.
+The relay makes a certificate for each week, valid for a little less than the two weeks browsers accept for such a certificate, about a year ahead, and keeps them in the app's private storage across restarts, reboots, and reinstalls over the app, so hashes the web app learned months earlier still reach the phone; a clock that is wrong for a while, as at a boot before the phone learns the time, adds certificates for the time it shows and leaves the others in place. Uninstalling the app deletes the certificates, and the servers learn new ones from the next list they fetch. [The schedule](../crates/mimux-android/src/relay/certificates.rs) owns the timings.
+It admits sessions only from the web app's pages that [the computer list](#the-computer-list) names, or, while it names none, from any page served over HTTPS at a name under `ts.net`, as Tailscale serves the app; a box writes them into the list from the Tailscale names of the computers.
+Each session ends once its page stops asking for the computers' state for a few seconds or after a while, when the page opens another, and a handful of sessions run at once, as [the session rules](../crates/mimux-android/src/relay/sessions.rs) bound them; wakes through sessions count towards the same limit as the page's.
 
 The relay runs in a service that Android shows as a permanent **Wake relay** notification.
 The service starts when the app opens and when the phone finishes booting, keeps running with the screen off and the app closed, and keeps the phone's Wi-Fi awake.

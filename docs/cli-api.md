@@ -232,7 +232,7 @@ Key material uses JSON byte arrays.
 [Push models](../crates/mimux-models/src/push_notifications.rs) validate endpoints, origins, and key shapes.
 The CLI manages server subscription records; browser permission and service-worker registration belong to the browser.
 
-## Connections: five database mutations
+## Connections: seven database mutations
 
 [Browser owner](../crates/mimux-browser/src/views/connections/connections_view.rs), [pairing browser owner](../crates/mimux-browser/src/views/connections/authentication_gate.rs), [RPC contract](../crates/mimux-wire/proto/mimux/v1/connection_service.proto), [CLI owner](../crates/mimux-cli/src/connections.rs).
 
@@ -240,11 +240,14 @@ The CLI manages server subscription records; browser permission and service-work
 | -- | -- | -- |
 | `EnableLanAccess` | `lan enable [--listen-port PORT]` | Starts LAN access and saves its restart preference and port. |
 | `DisableLanAccess` | `lan disable` | Stops LAN access and clears its restart preference. |
-| `IssuePairingCredential` | `pair --via local/lan/tailscale` | Creates an expiring grant and replaces unused grants for the same origin. |
-| `PairDevice` | `devices pair JSON [--origin ORIGIN]` | Consumes the grant and creates a paired-device record. |
+| `IssuePairingCredential` | `pair --via local/lan/tailscale [--passcode-stdin]` | Creates an expiring grant and replaces unused grants for the same origin; with a passcode, the grant keeps its hash for the device it pairs. |
+| `PairDevice` | `devices pair JSON [--origin ORIGIN]` | Consumes the grant and creates a paired-device record, with its passcode when the grant has one. |
 | `RevokePairedDevice` | `devices revoke ID` | Removes the device and closes its active connections. |
+| `SetPairedDevicePasscode` | `devices passcode set ID` | Stores a hash of the device's new passcode and a fresh unlock key, which replicate with the device, and closes its active connections. |
+| `ClearPairedDevicePasscode` | `devices passcode clear ID` | Records when the device's passcode was cleared, which replicates with the device, and closes its active connections. |
 
-Use `lan status --json`, `devices list --json`, and `pair --json` for the existing connection reports.
+Use `lan status --json`, `devices list --json`, and `pair --json` for the existing connection reports; `devices list --json` marks a device that needs a passcode with `passcode_required`.
+Only this computer's own clients may call `pair --passcode-stdin` and `devices passcode`; [Devices with a passcode](connections.md#devices-with-a-passcode) describes how they take the passcode and what it locks.
 For native loopback pairing, issue a local grant, extract its credential from the URL fragment, then exchange it:
 
 ```sh
@@ -276,9 +279,10 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | `MountApp` | Creates an in-memory grant for the calling device, or reuses its live one for the same app and project, and may run the app's start command; no database write. | Browser app frames; no CLI command, since a grant serves one frame. |
 | `GetProfileFileScope`, `ListDirectory`, `SearchFiles`, `ReadFile` | Reads file scope or the filesystem. | PWA RPCs; this mutation API does not add file browsing commands. |
 | `GetPairingStatus`, `GetConnectionAuthentication`, `OpenStreamConnection` | Reads pairing/authentication state or creates transient stream connection state. | Existing client/connection flows; tabs list uses stream bootstrap. |
+| `UnlockDevice` | Checks a passcode device's passcode against this box's attempt limit and answers an unlock token; no database write. | The browser's lock screen; no CLI command, since this computer's own clients are never locked. |
 | `GetWorkspaceReplication`, `SyncWorkspacePeers` | Reads this box's workspace store and how it replicates each joined host, or reconnects them; this computer's own clients only. | `workspace status [--json]` |
-| `JoinWorkspace` | Makes a configured host a copy of this box's workspace, keeping only the host's paired devices, which this box takes too, after both boxes rehearse their writes and both databases are backed up, then joins it; a dry run only reports; this computer's own clients only. | `workspace join HOST [--dry-run] [--json]` |
-| `AdoptWorkspace`, `BackUpDatabase` | Makes this box a copy of a host's workspace, keeping its paired devices, and joins the host, or only rehearses that; or copies the database into `backups`; this computer's own clients only. | `workspace adopt HOST [--rehearse]`, run by `join` on the other box; `workspace backup [--label LABEL] [--json]` |
+| `JoinWorkspace` | Makes a configured host a copy of this box's workspace, keeping only the host's paired devices and their passcodes, which this box takes too, after both boxes rehearse their writes and both databases are backed up, then joins it; a dry run only reports; this computer's own clients only. | `workspace join HOST [--dry-run] [--json]` |
+| `AdoptWorkspace`, `BackUpDatabase` | Makes this box a copy of a host's workspace, keeping its paired devices and their passcodes, and joins the host, or only rehearses that; or copies the database into `backups`; this computer's own clients only. | `workspace adopt HOST [--rehearse]`, run by `join` on the other box; `workspace backup [--label LABEL] [--json]` |
 | `LeaveWorkspace` | Stops replicating a host on this box only, keeping the workspace; this computer's own clients only. | `workspace leave HOST` |
 | Theme, hidden-files visibility, device push permission, keyboard state, terminal selection, tours, navigation | Browser storage, browser APIs, or transient UI state. | No server database mutation to expose. |
 | Terminal input, resize, activity, quick-read streams | PTY or in-memory stream state; terminal input can have shell-defined effects. | `terminal attach SESSION` on supported native platforms. |

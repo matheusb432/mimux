@@ -19,6 +19,9 @@ use mimux_replica_models::{ReplicaStoreIncarnation, ReplicaSyncRevision};
 const MIGRATIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../mimux-migrator/migrations");
 /// The last migration before launchers give way to the tools' actions.
 const TOOL_LAUNCHERS_PREVIOUS: i64 = 24;
+/// Later migrations that add tables this build's record kinds read, which the box before the
+/// upgrade needs too, since it replicates through this build's kinds.
+const REPLICATED_TABLES_LATER: [i64; 1] = [29];
 const NOW: i64 = 1_800_000_000_000;
 
 /// The custom actions the fixture adds: a gtl launcher among the first layout's floating controls,
@@ -214,7 +217,10 @@ async fn tower_before_upgrade(path: &Path) -> Replica {
     previous.migrations = previous
         .migrations
         .iter()
-        .filter(|migration| migration.version <= TOOL_LAUNCHERS_PREVIOUS)
+        .filter(|migration| {
+            migration.version <= TOOL_LAUNCHERS_PREVIOUS
+                || REPLICATED_TABLES_LATER.contains(&migration.version)
+        })
         .cloned()
         .collect::<Vec<_>>()
         .into();

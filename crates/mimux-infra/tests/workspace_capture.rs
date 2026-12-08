@@ -357,10 +357,32 @@ async fn only_shared_settings_and_device_writes_stamp_their_records() {
         record(&pool, "paired_device", &device).await.map(|r| r.1),
         Some(false)
     );
+    sqlx::query(
+        "INSERT INTO paired_device_passcode \
+             (device_id, passcode_salt, passcode_hash, unlock_key, changed_at) \
+         VALUES (?1, randomblob(16), randomblob(32), randomblob(32), 1)",
+    )
+    .bind(&device)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        record(&pool, "paired_device_passcode", &device)
+            .await
+            .map(|r| r.1),
+        Some(false)
+    );
     run_statement(&pool, "DELETE FROM paired_device").await;
     assert_eq!(
         record(&pool, "paired_device", &device).await.map(|r| r.1),
         Some(true)
+    );
+    assert_eq!(
+        record(&pool, "paired_device_passcode", &device)
+            .await
+            .map(|r| r.1),
+        Some(true),
+        "a revoked device's passcode goes with it"
     );
 }
 
@@ -436,7 +458,7 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
     let triggers = capture::stamping_triggers(&pool).await.unwrap();
-    let replicated: [(&str, &[&str]); 27] = [
+    let replicated: [(&str, &[&str]); 28] = [
         ("profile", &["insert", "update", "position", "delete"]),
         ("profile_project", &EVERY_WRITE),
         ("project", &EVERY_WRITE),
@@ -459,6 +481,7 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
         ("terminal_tool_layout", &["insert", "update"]),
         ("system_settings", &["update"]),
         ("paired_device", &EVERY_WRITE),
+        ("paired_device_passcode", &EVERY_WRITE),
         ("tasks_project_settings", &EVERY_WRITE),
         ("tasks_task_groups", &EVERY_WRITE),
         ("tasks_task_group_members", &EVERY_WRITE),

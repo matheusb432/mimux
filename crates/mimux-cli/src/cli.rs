@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use mimux_models::{ProjectId, connections::ConfiguredServerPort};
+use mimux_models::{
+    ProjectId,
+    connections::{ConfiguredServerPort, PairedDeviceId},
+};
 
 /// Manages the local Mimux service and its workspace resources.
 #[derive(Debug, Parser)]
@@ -157,6 +160,10 @@ pub struct PairArgs {
     /// Emit the pairing URL and expiry as JSON.
     #[arg(long)]
     pub json: bool,
+    /// Lock the paired device behind a passcode read from standard input, without echo on a
+    /// terminal.
+    #[arg(long)]
+    pub passcode_stdin: bool,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -180,6 +187,30 @@ pub enum DeviceCommand {
     List(StatusArgs),
     /// Revoke one browser and close its active connections.
     Revoke { device_id: String },
+    /// Set or clear the passcode a paired device needs to unlock Mimux.
+    Passcode {
+        #[command(subcommand)]
+        command: DevicePasscodeCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DevicePasscodeCommand {
+    /// Lock a device behind a passcode read from standard input, without echo on a terminal,
+    /// and end its sessions.
+    Set {
+        #[arg(value_parser = parse_device_id)]
+        device_id: PairedDeviceId,
+    },
+    /// Stop asking a device for a passcode, and end its sessions.
+    Clear {
+        #[arg(value_parser = parse_device_id)]
+        device_id: PairedDeviceId,
+    },
+}
+
+fn parse_device_id(value: &str) -> Result<PairedDeviceId, String> {
+    PairedDeviceId::parse(value.to_owned()).map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Args)]

@@ -7,6 +7,7 @@ mod screens {
     slint::include_modules!();
 }
 
+mod boot_clock;
 mod computer_list;
 mod home;
 mod language;
@@ -20,16 +21,17 @@ mod watch;
 #[cfg(target_os = "android")]
 mod android;
 
+pub use boot_clock::BootInstant;
 pub use computer_list::{ComputerListFile, LoadComputerListError};
-pub use home::{
-    Computer, ComputerState, HomeState, PhoneNetwork, TimeOfDay, WAKE_DURATION_TYPICAL,
-};
+pub use home::{Computer, ComputerState, HomeState, PhoneNetwork, TimeOfDay};
 pub use language::Language;
 pub use phone_network::{ReadPhoneNetworksError, read_phone_networks};
 pub use probe::{PROBE_PORT, PROBE_TIMEOUT, Reach, probe};
 pub use relay::{
-    LISTEN_ADDRESS_CHECK_INTERVAL, PAGE_REFRESH_INTERVAL, RELAY_PORT, Relay, RelaySettings,
-    RelayStatus, WAKE_REQUEST_WINDOW, WAKE_REQUESTS_MAX, tailnet_address,
+    CERTIFICATE_DIRECTORY_NAME, LISTEN_ADDRESS_CHECK_INTERVAL, PAGE_REFRESH_INTERVAL,
+    PageOriginRule, RELAY_PORT, Relay, RelaySettings, RelayStatus, SESSION_LIFETIME_MAX,
+    SESSION_SILENCE_MAX, SESSIONS_MAX, WAKE_REQUEST_WINDOW, WAKE_REQUESTS_MAX, WallClock,
+    tailnet_address,
 };
 pub use screens::{
     AppWindow, ComputerKind, RelayState, RelayView, Screen, Theme, ThemeColors, ThemeName,

@@ -1,6 +1,6 @@
 use std::{
-    io,
-    process::{ExitStatus, Stdio},
+    io::{self, Write as _},
+    process::{Child, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -28,12 +28,28 @@ impl CommandRunner {
         arguments: &[String],
         environment: &[(&str, String)],
     ) -> Result<CommandOutput, Error> {
+        self.run_with_input(program, arguments, environment, None)
+    }
+
+    /// Runs `program` as [`Self::run`] does, writing `input`, when given, to its standard input
+    /// and then closing it.
+    pub fn run_with_input(
+        &self,
+        program: &str,
+        arguments: &[String],
+        environment: &[(&str, String)],
+        input: Option<&[u8]>,
+    ) -> Result<CommandOutput, Error> {
         let command_display = command_display(program, arguments);
         let mut command = std::process::Command::new(program);
         command
             .args(arguments)
             .envs(environment.iter().map(|(name, value)| (name, value)))
-            .stdin(Stdio::null())
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|source| Error::Spawn {
@@ -50,6 +66,13 @@ impl CommandRunner {
         })?;
         let stdout_reader = read_in_background(stdout);
         let stderr_reader = read_in_background(stderr);
+        if let Some(input) = input
+            && let Err(error) = write_input(&mut child, input, &command_display)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
 
         let Some(status) = child
             .wait_timeout(self.deadline.saturating_duration_since(Instant::now()))
@@ -134,11 +157,33 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+    #[error("could not write stdin of `{command}`: {source}")]
+    Write {
+        command: String,
+        #[source]
+        source: io::Error,
+    },
     #[error("the {stream} reader for `{command}` stopped unexpectedly")]
     ReaderStopped {
         command: String,
         stream: &'static str,
     },
+}
+
+/// Writes `input` to the child's standard input and closes it; a child that exited or closed
+/// its input before reading it all reports its own failure.
+fn write_input(child: &mut Child, input: &[u8], command: &str) -> Result<(), Error> {
+    let mut stdin = child.stdin.take().ok_or_else(|| Error::Capture {
+        command: command.to_owned(),
+        stream: "stdin",
+    })?;
+    match stdin.write_all(input) {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(Error::Write {
+            command: command.to_owned(),
+            source: error,
+        }),
+        _ => Ok(()),
+    }
 }
 
 fn read_in_background(
@@ -187,6 +232,23 @@ mod tests {
 
         assert!(matches!(result, Err(Error::Timeout { .. })));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn input_reaches_the_command_and_then_ends() {
+        let runner = CommandRunner::new(Duration::from_secs(5));
+
+        let output = runner
+            .run_with_input(
+                "sh",
+                &["-c".to_owned(), "cat; echo end".to_owned()],
+                &[],
+                Some(b"1234"),
+            )
+            .unwrap();
+
+        assert!(output.status.success());
+        assert_eq!(output.stdout, "1234end\n");
     }
 
     #[test]

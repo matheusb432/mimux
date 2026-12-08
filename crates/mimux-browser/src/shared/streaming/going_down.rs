@@ -13,7 +13,7 @@ use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{ReadableStream, ReadableStreamDefaultReader};
 
-use super::bindings::WebTransport;
+use crate::shared::web_transport::WebTransport;
 
 /// Bounds the notice streams one connection reads, since a box sends one before it closes.
 const NOTICE_STREAMS_PER_SESSION_MAX: usize = 4;

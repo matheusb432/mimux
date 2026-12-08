@@ -95,15 +95,15 @@ pub(crate) fn provide_connection_status() -> impl IntoView {
     }
 }
 
-/// Offers the wake relay the app keeps while `status`, shown or not, as on Connections, says no
-/// box answers.
+/// Offers the home phone while the app keeps a wake relay and `status`, shown or not, as on
+/// Connections, says no box answers.
 fn wake_relay_offer(status: Memo<ConnectionStatus>) -> WakeRelayOffer {
     let gateway = expect_context::<Gateway>();
     let offered = Memo::new(move |offered_before: Option<&bool>| {
         status.with(|status| status.offers_wake_relay(offered_before.copied().unwrap_or_default()))
     });
     WakeRelayOffer(Signal::derive(move || {
-        offered.get().then(|| gateway.wake_relay()).flatten()
+        offered.get() && gateway.wake_relay().is_some()
     }))
 }
 

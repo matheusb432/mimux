@@ -7,15 +7,19 @@ use clap::Args;
 use mimux_models::connections::{
     ConfiguredServerPort, ConnectionLabel, ConnectionOrigin, PairingCredential,
 };
+use mimux_wire::pb;
 
 use crate::{
-    cli::{DeviceCommand, LanCommand, PairArgs, PairRoute},
+    app::resolved_port,
+    cli::{DeviceCommand, DevicePasscodeCommand, LanCommand, PairArgs, PairRoute},
     config::UserConfig,
     error::Error,
     json::{DecodeJson, Json},
     output::{ExitCode, Outcome},
     process::CommandRunner,
 };
+
+mod passcode;
 
 #[derive(Debug, Args)]
 #[command(after_long_help = r#"Example:
@@ -114,7 +118,22 @@ pub fn lan(port: ConfiguredServerPort, command: LanCommand) -> Result<Outcome, E
     delegate(port, arguments)
 }
 
-pub fn pair(port: ConfiguredServerPort, arguments: PairArgs) -> Result<Outcome, Error> {
+pub async fn pair(
+    port: Option<ConfiguredServerPort>,
+    arguments: PairArgs,
+) -> Result<Outcome, Error> {
+    let origin = arguments
+        .origin
+        .as_deref()
+        .map(ConnectionOrigin::parse)
+        .transpose()
+        .map_err(|_| Error::InvalidInvocation("The selected origin is invalid.".to_owned()))?;
+    let passcode = if arguments.passcode_stdin {
+        Some(passcode::read().await?)
+    } else {
+        None
+    };
+    let port = resolved_port(port)?;
     let mut delegated = vec![
         "pair".to_owned(),
         "--via".to_owned(),
@@ -125,19 +144,30 @@ pub fn pair(port: ConfiguredServerPort, arguments: PairArgs) -> Result<Outcome, 
         }
         .to_owned(),
     ];
-    if let Some(origin) = arguments.origin {
-        delegated.extend(["--origin".to_owned(), origin]);
+    if let Some(origin) = origin {
+        delegated.extend(["--origin".to_owned(), origin.as_str().to_owned()]);
     }
     if arguments.json {
         delegated.push("--json".to_owned());
     }
-    delegate(port, delegated)
+    match passcode {
+        Some(passcode) => {
+            delegated.push("--passcode-stdin".to_owned());
+            delegate_with_input(port, delegated, Some(passcode.expose().as_bytes()))
+        }
+        None => delegate(port, delegated),
+    }
 }
 
-pub async fn devices(port: ConfiguredServerPort, command: DeviceCommand) -> Result<Outcome, Error> {
+pub async fn devices(
+    port: Option<ConfiguredServerPort>,
+    command: DeviceCommand,
+) -> Result<Outcome, Error> {
     let mut arguments = vec!["devices".to_owned()];
     match command {
+        DeviceCommand::Passcode { command } => return device_passcode(port, command).await,
         DeviceCommand::Pair(arguments) => {
+            let port = resolved_port(port)?;
             // Pairing acts for a browser origin, which only the loopback listener reads.
             let client = mimux_client::local_server::connect_loopback(port).await?;
             let origin = arguments.origin.map_or_else(
@@ -179,10 +209,59 @@ pub async fn devices(port: ConfiguredServerPort, command: DeviceCommand) -> Resu
         }
         DeviceCommand::Revoke { device_id } => arguments.extend(["revoke".to_owned(), device_id]),
     }
-    delegate(port, arguments)
+    delegate(resolved_port(port)?, arguments)
+}
+
+async fn device_passcode(
+    port: Option<ConfiguredServerPort>,
+    command: DevicePasscodeCommand,
+) -> Result<Outcome, Error> {
+    match command {
+        DevicePasscodeCommand::Set { device_id } => {
+            let passcode = passcode::read().await?;
+            mimux_client::local_server::connect(resolved_port(port)?)
+                .await?
+                .connections()
+                .set_paired_device_passcode(mimux_client::request(
+                    pb::SetPairedDevicePasscodeRequest {
+                        device_id: device_id.as_str().to_owned(),
+                        passcode: passcode.expose().to_owned(),
+                    },
+                ))
+                .await
+                .map_err(|status| crate::rpc::error(&status))?;
+            Ok(Outcome::success(
+                "Passcode set. The device's sessions ended; it asks for the passcode next.",
+            ))
+        }
+        DevicePasscodeCommand::Clear { device_id } => {
+            mimux_client::local_server::connect(resolved_port(port)?)
+                .await?
+                .connections()
+                .clear_paired_device_passcode(mimux_client::request(
+                    pb::ClearPairedDevicePasscodeRequest {
+                        device_id: device_id.as_str().to_owned(),
+                    },
+                ))
+                .await
+                .map_err(|status| crate::rpc::error(&status))?;
+            Ok(Outcome::success(
+                "Passcode cleared. The device's sessions ended; it opens without a passcode next.",
+            ))
+        }
+    }
 }
 
 fn delegate(port: ConfiguredServerPort, arguments: Vec<String>) -> Result<Outcome, Error> {
+    delegate_with_input(port, arguments, None)
+}
+
+/// Runs the server's connection command, writing `input`, when given, to its standard input.
+fn delegate_with_input(
+    port: ConfiguredServerPort,
+    arguments: Vec<String>,
+    input: Option<&[u8]>,
+) -> Result<Outcome, Error> {
     let server = crate::lifecycle::installed_server()?;
     let database = crate::config::database_path()?;
     let directory = database.parent().ok_or_else(|| {
@@ -200,7 +279,7 @@ fn delegate(port: ConfiguredServerPort, arguments: Vec<String>) -> Result<Outcom
     }
     delegated.extend(arguments);
     let output = CommandRunner::new(Duration::from_secs(40))
-        .run(&server.to_string_lossy(), &delegated, &[])
+        .run_with_input(&server.to_string_lossy(), &delegated, &[], input)
         .map_err(|error| Error::Unavailable(error.to_string()))?;
     if !output.status.success() {
         return Err(Error::Unavailable(output.diagnostic()));

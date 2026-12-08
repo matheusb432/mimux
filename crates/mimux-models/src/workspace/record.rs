@@ -32,10 +32,11 @@ pub enum WorkspaceRecordKind {
     ProfileOrder,
     ProfileProjects,
     PairedDevice,
+    PairedDevicePasscode,
 }
 
 impl WorkspaceRecordKind {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::TerminalAction,
         Self::TerminalBuiltInAction,
         Self::TerminalWidgetControl,
@@ -51,6 +52,7 @@ impl WorkspaceRecordKind {
         Self::ProfileOrder,
         Self::ProfileProjects,
         Self::PairedDevice,
+        Self::PairedDevicePasscode,
     ];
 
     /// The kind's name, which core registers with the replica module.
@@ -72,6 +74,7 @@ impl WorkspaceRecordKind {
             Self::ProfileOrder => "core.profile_order",
             Self::ProfileProjects => "core.profile_projects",
             Self::PairedDevice => "core.paired_device",
+            Self::PairedDevicePasscode => "core.paired_device_passcode",
         }
     }
 
@@ -103,6 +106,7 @@ pub enum WorkspaceRecordId {
     ProfileOrder,
     ProfileProjects(SharedId),
     PairedDevice(PairedDeviceId),
+    PairedDevicePasscode(PairedDeviceId),
 }
 
 impl WorkspaceRecordId {
@@ -124,6 +128,7 @@ impl WorkspaceRecordId {
             Self::ProfileOrder => WorkspaceRecordKind::ProfileOrder,
             Self::ProfileProjects(_) => WorkspaceRecordKind::ProfileProjects,
             Self::PairedDevice(_) => WorkspaceRecordKind::PairedDevice,
+            Self::PairedDevicePasscode(_) => WorkspaceRecordKind::PairedDevicePasscode,
         }
     }
 
@@ -143,7 +148,7 @@ impl WorkspaceRecordId {
             Self::TerminalToolLayout(tool) => tool.as_str(),
             Self::SystemSettings | Self::ProfileOrder => "",
             Self::Project(id) | Self::ProjectTabs(id) => id.as_ref(),
-            Self::PairedDevice(id) => id.as_str(),
+            Self::PairedDevice(id) | Self::PairedDevicePasscode(id) => id.as_str(),
         }
     }
 
@@ -153,6 +158,7 @@ impl WorkspaceRecordId {
     ) -> Result<Self, WorkspaceRecordIdError> {
         let shared = || SharedId::try_new(key.to_owned()).map_err(|_| WorkspaceRecordIdError);
         let project = || ProjectId::try_new(key.to_owned()).map_err(|_| WorkspaceRecordIdError);
+        let device = || PairedDeviceId::parse(key.to_owned()).map_err(|_| WorkspaceRecordIdError);
         let singleton = |id| {
             if key.is_empty() {
                 Ok(id)
@@ -182,9 +188,8 @@ impl WorkspaceRecordId {
             WorkspaceRecordKind::Profile => shared().map(Self::Profile),
             WorkspaceRecordKind::ProfileOrder => singleton(Self::ProfileOrder),
             WorkspaceRecordKind::ProfileProjects => shared().map(Self::ProfileProjects),
-            WorkspaceRecordKind::PairedDevice => PairedDeviceId::parse(key.to_owned())
-                .map(Self::PairedDevice)
-                .map_err(|_| WorkspaceRecordIdError),
+            WorkspaceRecordKind::PairedDevice => device().map(Self::PairedDevice),
+            WorkspaceRecordKind::PairedDevicePasscode => device().map(Self::PairedDevicePasscode),
         }
     }
 }
@@ -301,6 +306,7 @@ pub enum WorkspaceRecordValue {
     ProfileOrder(ProfileOrderValue),
     ProfileProjects(ProfileProjectsValue),
     PairedDevice(PairedDeviceValue),
+    PairedDevicePasscode(PairedDevicePasscodeValue),
 }
 
 impl WorkspaceRecordValue {
@@ -322,6 +328,7 @@ impl WorkspaceRecordValue {
             Self::ProfileOrder(_) => WorkspaceRecordKind::ProfileOrder,
             Self::ProfileProjects(_) => WorkspaceRecordKind::ProfileProjects,
             Self::PairedDevice(_) => WorkspaceRecordKind::PairedDevice,
+            Self::PairedDevicePasscode(_) => WorkspaceRecordKind::PairedDevicePasscode,
         }
     }
 }
@@ -521,6 +528,29 @@ pub struct PairedDeviceValue {
     pub created_at: i64,
 }
 
+/// A paired device's passcode: its secrets while it is set, and none once it was cleared, which
+/// tells a cleared passcode from one a box never received.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PairedDevicePasscodeValue {
+    pub secrets: Option<PairedDevicePasscodeSecretsValue>,
+    /// Unix seconds of the latest set or clear.
+    pub changed_at: i64,
+}
+
+/// What checks a device's passcode and signs its unlock tokens.
+#[derive(Clone, Eq, PartialEq)]
+pub struct PairedDevicePasscodeSecretsValue {
+    pub passcode_salt: [u8; 16],
+    pub passcode_hash: [u8; 32],
+    pub unlock_key: [u8; 32],
+}
+
+impl std::fmt::Debug for PairedDevicePasscodeSecretsValue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PairedDevicePasscodeSecretsValue([redacted])")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mimux_replica_models::ReplicaHlc;
@@ -537,6 +567,9 @@ mod tests {
             WorkspaceRecordId::ProjectTabs(ProjectId::try_new("MUX".to_owned()).unwrap()),
             WorkspaceRecordId::ProfileOrder,
             WorkspaceRecordId::PairedDevice(PairedDeviceId::parse("ab".repeat(16)).unwrap()),
+            WorkspaceRecordId::PairedDevicePasscode(
+                PairedDeviceId::parse("ab".repeat(16)).unwrap(),
+            ),
         ];
         for id in ids {
             let kind = WorkspaceRecordKind::parse(id.kind().as_str()).unwrap();

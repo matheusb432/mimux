@@ -253,3 +253,20 @@ message WorkspacePairedDevice {
   string origin = 3;
   int64 created_at = 4;
 }
+
+// A paired device's passcode, keyed by the device's ID. A cleared passcode keeps its record without
+// secrets, so a box tells it from a passcode it never received.
+message WorkspacePairedDevicePasscode {
+  // Absent once the passcode was cleared.
+  WorkspacePairedDevicePasscodeSecrets secrets = 1;
+  // Unix seconds of the latest set or clear.
+  int64 changed_at = 2;
+}
+
+message WorkspacePairedDevicePasscodeSecrets {
+  // Argon2id's salt, 16 bytes, and output, 32 bytes, for the passcode.
+  bytes passcode_salt = 1;
+  bytes passcode_hash = 2;
+  // The 32-byte key that signs the device's unlock tokens.
+  bytes unlock_key = 3;
+}

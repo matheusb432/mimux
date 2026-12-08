@@ -35,11 +35,14 @@ pub struct CoreRecordKinds<S> {
 }
 
 /// What a join or an import does with a kind's records the boxes hold differently: paired devices
-/// are a union, so a phone paired with either box works on both; built-ins, settings, tools'
-/// layouts, and the profile order are on every box; the rest are replaced.
+/// and their passcodes are a union, so a phone paired with either box works on both and stays
+/// locked on both; built-ins, settings, tools' layouts, and the profile order are on every box;
+/// the rest are replaced.
 const fn merge(kind: WorkspaceRecordKind) -> RecordKindMerge {
     match kind {
-        WorkspaceRecordKind::PairedDevice => RecordKindMerge::Union,
+        WorkspaceRecordKind::PairedDevice | WorkspaceRecordKind::PairedDevicePasscode => {
+            RecordKindMerge::Union
+        }
         WorkspaceRecordKind::TerminalBuiltInAction
         | WorkspaceRecordKind::TerminalWidgetControl
         | WorkspaceRecordKind::SystemSettings

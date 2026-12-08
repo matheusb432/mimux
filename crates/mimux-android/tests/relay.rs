@@ -3,11 +3,8 @@
 //! would.
 
 use std::{
-    fmt::Write as _,
-    io::{Read as _, Write as _},
     net::{Ipv4Addr, SocketAddrV4, TcpStream},
     thread,
-    time::Duration,
 };
 
 use anyhow::Context as _;
@@ -18,71 +15,10 @@ use mimux_models::{
     wake_on_lan::{MagicPacket, WakePacketRoute},
 };
 
-use crate::support::relay_fixture::{
-    ADDRESS_CHECK_INTERVAL, CAFE_GATEWAY, HOME_GATEWAY, RelayFixture, settle,
+use crate::support::{
+    http_request::{Answer, IO_TIMEOUT, get, request},
+    relay_fixture::{ADDRESS_CHECK_INTERVAL, CAFE_GATEWAY, HOME_GATEWAY, RelayFixture, settle},
 };
-
-const IO_TIMEOUT: Duration = Duration::from_secs(10);
-
-struct Answer {
-    status: u16,
-    headers: String,
-    body: String,
-}
-
-impl Answer {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.lines().find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            key.eq_ignore_ascii_case(name).then(|| value.trim())
-        })
-    }
-}
-
-/// Sends one request with `Host` set to `address` unless `headers` names another, and reads the
-/// answer to its end.
-fn request(
-    address: SocketAddrV4,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-) -> anyhow::Result<Answer> {
-    let mut stream = TcpStream::connect(address)?;
-    stream.set_read_timeout(Some(IO_TIMEOUT))?;
-    let mut head =
-        format!("{method} {path} HTTP/1.1\r\nConnection: close\r\nContent-Length: 0\r\n");
-    if !headers
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
-    {
-        write!(head, "Host: {address}\r\n")?;
-    }
-    for (name, value) in headers {
-        write!(head, "{name}: {value}\r\n")?;
-    }
-    head.push_str("\r\n");
-    stream.write_all(head.as_bytes())?;
-    let mut answer = Vec::new();
-    stream.read_to_end(&mut answer)?;
-    let answer = String::from_utf8_lossy(&answer);
-    let (head, body) = answer
-        .split_once("\r\n\r\n")
-        .context("the answer has no end to its head")?;
-    let (status_line, headers) = head.split_once("\r\n").unwrap_or((head, ""));
-    Ok(Answer {
-        status: status_line
-            .split(' ')
-            .nth(1)
-            .context("the answer has no status")?
-            .parse()?,
-        headers: headers.to_owned(),
-        body: body.to_owned(),
-    })
-}
-
-fn get(address: SocketAddrV4, path: &str, headers: &[(&str, &str)]) -> anyhow::Result<Answer> {
-    request(address, "GET", path, headers)
-}
 
 /// A wake as the page sends it: a POST from the page's own origin.
 fn wake(address: SocketAddrV4, name: &str) -> anyhow::Result<Answer> {

@@ -439,6 +439,7 @@ async fn pair_device(server: &ServerProcess) -> Result<String> {
         .connections()
         .issue_pairing_credential(request(mimux_wire::pb::IssuePairingCredentialRequest {
             origin: server.origin(),
+            passcode: None,
         }))
         .await?
         .into_inner();

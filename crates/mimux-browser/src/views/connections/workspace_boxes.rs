@@ -32,6 +32,8 @@ pub(crate) enum BoxReachability {
     Answering,
     /// It answers without recognizing this app.
     Unpaired,
+    /// It recognizes this app but holds it locked until it unlocks there.
+    Locked,
     Silent,
 }
 
@@ -43,6 +45,7 @@ impl BoxReachability {
             Self::Checking => "checking",
             Self::Answering => "answering",
             Self::Unpaired => "unpaired",
+            Self::Locked => "locked",
             Self::Silent => "silent",
         }
     }

@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     rc::{Rc, Weak},
     sync::OnceLock,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use jni::{
@@ -22,8 +22,9 @@ use slint::{
 };
 
 use crate::{
-    AppWindow, ComputerListFile, ComputerWatch, FIRST_FRAME_LOG_LINE, HomeState, LOG_TAG, Language,
-    PhonePorts, Relay, RelaySettings, RelayStatus, Theme, ThemeSetting, ThemeSettingFile,
+    AppWindow, BootInstant, ComputerListFile, ComputerWatch, FIRST_FRAME_LOG_LINE, HomeState,
+    LOG_TAG, Language, PhonePorts, Relay, RelaySettings, RelayStatus, Theme, ThemeSetting,
+    ThemeSettingFile,
 };
 
 /// How often the home screen shows what the watch and the relay are doing.
@@ -38,7 +39,14 @@ fn init_logging() {
     android_logger::init_once(
         android_logger::Config::default()
             .with_tag(LOG_TAG)
-            .with_max_level(log::LevelFilter::Info),
+            .with_max_level(log::LevelFilter::Info)
+            .with_filter(
+                android_logger::FilterBuilder::new()
+                    .filter_level(log::LevelFilter::Info)
+                    // wtransport logs a line for each stream a page opens.
+                    .filter_module("wtransport", log::LevelFilter::Warn)
+                    .build(),
+            ),
     );
 }
 
@@ -64,19 +72,24 @@ fn relay_status() -> RelayStatus {
     }
 }
 
-/// Called by `RelayService.onCreate` with the app's external files directory, or null without one.
+/// Called by `RelayService.onCreate` with the app's external files directory, or null without one,
+/// and its internal files directory, where the relay keeps its certificates.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_mimux_android_RelayService_startRelay<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _class: JClass<'caller>,
     list_directory: JString<'caller>,
+    internal_directory: JString<'caller>,
 ) {
     init_logging();
     let outcome = unowned_env.with_env(|_env| -> Result<(), jni::errors::Error> {
         let list_directory =
             (!list_directory.is_null()).then(|| PathBuf::from(list_directory.to_string()));
+        let internal_directory =
+            (!internal_directory.is_null()).then(|| PathBuf::from(internal_directory.to_string()));
         let watch = watch(list_directory.as_deref()).clone();
-        RELAY.get_or_init(|| match Relay::start(watch, RelaySettings::on_tailnet()) {
+        let settings = RelaySettings::on_tailnet(internal_directory.as_deref());
+        RELAY.get_or_init(|| match Relay::start(watch, settings) {
             Ok(relay) => {
                 log::info!("the wake relay started");
                 Some(relay)
@@ -185,13 +198,13 @@ impl HomeScreen {
     }
 
     fn tick(&self) {
-        let state = (self.watch.read(Instant::now()), relay_status());
+        let state = (self.watch.read(BootInstant::now()), relay_status());
         self.show(state);
     }
 
     fn wake(&self, name: &PhoneComputerName) {
         // The card shows what came of it on the next read, and the watch logs a refusal.
-        let _ = self.watch.request_wake(name, Instant::now());
+        let _ = self.watch.request_wake(name, BootInstant::now());
         self.tick();
     }
 

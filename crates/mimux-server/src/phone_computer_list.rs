@@ -17,6 +17,7 @@ use mimux_infra::{
 };
 use mimux_models::{
     LocalNetwork, MachineName, RemoteHost, RemoteHostWakeTarget,
+    connections::HttpsConnectionOrigin,
     phone_computer_list::{ConfiguredPhoneComputer, PhoneComputerList, ProbeAddresses},
 };
 use mimux_wire::phone_computer_list::{phone_computer_list_from_toml, phone_computer_list_to_toml};
@@ -69,7 +70,34 @@ pub(crate) async fn run(
         });
     }
     let present = arguments.present.as_deref().and_then(read_present_list);
-    let list = PhoneComputerList::written_over(configured, present.as_ref())?;
+    let mut list = PhoneComputerList::written_over(configured, present.as_ref())?;
+    let (page_origins, source) = match machines.page_origins(&hosts).await {
+        Some(origins) => (Some(origins), "from Tailscale's names"),
+        None => (
+            present
+                .as_ref()
+                .and_then(PhoneComputerList::page_origins)
+                .map(<[_]>::to_vec),
+            "kept from the phone's list, as Tailscale names neither this box nor its hosts",
+        ),
+    };
+    match page_origins {
+        Some(origins) => {
+            let shown = origins
+                .iter()
+                .map(HttpsConnectionOrigin::as_str)
+                .collect::<Vec<_>>();
+            println!(
+                "pages the wake relay admits, {source}: {}",
+                shown.join(", ")
+            );
+            list = list.with_page_origins(origins);
+        }
+        None => println!(
+            "the list names no pages, so the wake relay admits any HTTPS page under ts.net: \
+             Tailscale names neither this box nor its hosts, and the phone's list names none"
+        ),
+    }
     let text = format!(
         "# Written from {this_box}'s Mimux configuration.\n{}",
         phone_computer_list_to_toml(&list)?
@@ -145,6 +173,38 @@ impl MachineAddresses {
             local_networks,
             ssh: SshRemoteHosts::default(),
         }
+    }
+
+    /// The pages whose sessions the phone's wake relay admits: the Tailscale HTTPS origin, at its
+    /// `MagicDNS` name, of this box and of each of `hosts` whose ssh configuration connects to a
+    /// machine on the tailnet; `None` when Tailscale names none of them.
+    async fn page_origins(&self, hosts: &[RemoteHost]) -> Option<Vec<HttpsConnectionOrigin>> {
+        let tailnet = self.tailnet.as_ref()?;
+        let mut names = tailnet
+            .this_box_dns_name()
+            .map(str::to_owned)
+            .into_iter()
+            .collect::<Vec<_>>();
+        for host in hosts {
+            let Ok(hostname) = self.ssh.configured_hostname(host).await else {
+                continue;
+            };
+            if let Some(name) = tailnet
+                .peer_for(&hostname)
+                .and_then(mimux_infra::tailnet_peers::TailnetPeer::dns_name)
+            {
+                names.push(name.to_owned());
+            }
+        }
+        let mut origins: Vec<HttpsConnectionOrigin> = Vec::with_capacity(names.len());
+        for name in names {
+            if let Ok(origin) = HttpsConnectionOrigin::try_new(&format!("https://{name}"))
+                && !origins.contains(&origin)
+            {
+                origins.push(origin);
+            }
+        }
+        (!origins.is_empty()).then_some(origins)
     }
 
     /// Where the phone looks for `host`'s machine: for this box, its address on the network where

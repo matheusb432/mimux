@@ -34,9 +34,11 @@ impl MimuxClient {
         let destination = self.route.destination();
         let url = format!("{}{}", destination.endpoint(), upload.method_path());
         let timeout = upload.timeout();
+        let unlock = self.route.unlock();
         let mut pending = PendingUpload::send(
             &url,
             destination.authorization(),
+            unlock.as_ref(),
             upload.prefix(),
             data,
             timeout,
@@ -58,7 +60,13 @@ impl MimuxClient {
             .response()
             .map(|buffer| Uint8Array::new(&buffer).to_vec())
             .map_err(|_| unavailable())?;
-        decode_unary_response(http_status, &header_lines, &body)
+        let response = decode_unary_response(http_status, &header_lines, &body);
+        if let Err(error) = &response
+            && error.is_device_locked()
+        {
+            self.route.report_device_locked(destination.endpoint());
+        }
+        response
     }
 }
 
@@ -74,6 +82,7 @@ impl PendingUpload {
     fn send(
         url: &str,
         authorization: Option<&http::HeaderValue>,
+        unlock: Option<&http::HeaderValue>,
         prefix: &[u8],
         data: &Blob,
         timeout: std::time::Duration,
@@ -89,6 +98,9 @@ impl PendingUpload {
         }
         if let Some(authorization) = authorization.and_then(|value| value.to_str().ok()) {
             request.set_request_header("authorization", authorization)?;
+        }
+        if let Some(unlock) = unlock.and_then(|value| value.to_str().ok()) {
+            request.set_request_header(mimux_wire::device_lock::UNLOCK_HEADER, unlock)?;
         }
         let progress = Closure::<dyn FnMut(ProgressEvent)>::new(move |event: ProgressEvent| {
             if !event.length_computable() {

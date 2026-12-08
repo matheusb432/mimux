@@ -9,6 +9,7 @@ mod device;
 mod probe;
 mod relay;
 mod relay_page;
+mod relay_web_transport;
 mod render;
 mod screens;
 mod support;

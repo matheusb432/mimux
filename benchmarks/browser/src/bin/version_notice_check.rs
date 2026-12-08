@@ -138,6 +138,10 @@ async fn answer_authentication(
         machine_name: Some(app::MACHINE_NAME.to_owned()),
         workspace_peers: Vec::new(),
         wake_relay: None,
+        wake_relay_certificates: Vec::new(),
+        device_lock: pb::DeviceLock::NotRequired.into(),
+        wake_relay_listen: None,
+        passcode_cleared_at_unix_seconds: None,
         server_build: committed_at_offset_seconds.map(|offset| pb::BuildIdentity {
             commit: SERVER_COMMIT.to_owned(),
             committed_at_unix_seconds: app_committed_at + offset,

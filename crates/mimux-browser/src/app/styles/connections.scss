@@ -6,11 +6,15 @@
 @use "../../views/connections/connection_status_mark" as connection-status-mark;
 @use "../../views/connections/host_wake_action" as host-wake-action;
 @use "../../views/connections/wake_relay" as wake-relay;
+@use "../../views/connections/device_lock/lock_screen" as lock-screen;
+@use "../../views/home_phone/home_phone_view" as home-phone-view;
 
 @layer components {
   @include connection-status-mark.styles;
   @include host-wake-action.styles;
   @include wake-relay.styles;
+  @include lock-screen.styles;
+  @include home-phone-view.styles;
   @include connections-view.styles;
   @include pairing-code.styles;
   @include connections-view.action-styles;

@@ -22,6 +22,7 @@ use crate::shared::{
     grpc::RequestError,
     ui::{
         app_bar::AppBar,
+        badge::{Badge, BadgeTone},
         button::{Button, ButtonVariant},
         card::Card,
         dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
@@ -678,6 +679,7 @@ async fn perform_action(
             let grant = client
                 .issue_pairing_credential(request(pb::IssuePairingCredentialRequest {
                     origin: origin.as_str().to_owned(),
+                    passcode: None,
                 }))
                 .await?
                 .into_inner();
@@ -779,6 +781,7 @@ fn PairedBrowser(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let current = controls.session.device_id.get_untracked().as_ref() == Some(&id);
+    let passcode_required = device.passcode_required;
     let trigger_id = format!("revoke-device-{}", id.as_str());
     let id = StoredValue::new(id);
     let open = RwSignal::new(false);
@@ -800,6 +803,21 @@ fn PairedBrowser(
         <div class="connection-device">
             <div class="connection-device-details">
                 <p class="connection-heading">{device.label}</p>
+                {passcode_required
+                    .then(|| {
+                        view! {
+                            <span
+                                class="connection-device-passcode"
+                                data-testid=mimux_ui_contracts::test_ids::PAIRED_DEVICE_PASSCODE
+                                    .value()
+                            >
+                                <Badge tone=BadgeTone::Accent>
+                                    <LucideIcon icon=icondata::LuLock size=12 />
+                                    <span>{t_string!(i18n, connections.passcode_device)}</span>
+                                </Badge>
+                            </span>
+                        }
+                    })}
                 {current
                     .then(|| {
                         view! {

@@ -1,5 +1,5 @@
 //! Isolated server and browser support for performance benchmarks and the Heron, tool companions,
-//! task session, version notice, app update, and app launch checks.
+//! task session, version notice, app update, app launch, home phone, and device lock checks.
 pub mod app;
 pub mod authentication_answer;
 pub mod browser;
@@ -7,6 +7,7 @@ pub mod console;
 pub mod fixtures;
 pub mod handles;
 pub mod herdr_project;
+pub mod home_phone_relay;
 pub mod pointer;
 pub mod profile_projects;
 pub mod terminal;

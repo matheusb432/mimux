@@ -11,12 +11,13 @@ use futures_util::{
 };
 use leptos::{prelude::*, task::spawn_local};
 use leptos_fetch::QueryClient;
-use mimux_models::{GatewayMachine, connections::ConnectionOrigin};
+use mimux_models::connections::ConnectionOrigin;
 use mimux_transport::{Millis, limits::STREAM_CONNECTION_OPEN_TIMEOUT_MS};
 
 use super::{
     authentication_gate::ConnectionSession,
     connection_status::{AnnouncedDown, AuthenticationState, GatewayAnswer, OtherBoxes},
+    device_lock::DeviceLock,
     gateway::Gateway,
     gateway_checks::{BoxCheck, check_box_at, choose_answering_box},
     gateway_choice::{
@@ -67,6 +68,7 @@ impl From<BoxProbe> for BoxReachability {
             BoxProbe::Pending => Self::Checking,
             BoxProbe::Paired => Self::Answering,
             BoxProbe::Unpaired => Self::Unpaired,
+            BoxProbe::Locked => Self::Locked,
             BoxProbe::Unreachable => Self::Silent,
         }
     }
@@ -111,6 +113,7 @@ pub(crate) struct GatewayReachabilityStatus {
     /// When the box the app calls last answered it, kept across launches.
     pub(crate) gateway_answer: RwSignal<Option<GatewayAnswer>>,
     requests: StoredValue<Option<futures_channel::mpsc::UnboundedSender<CheckRequest>>>,
+    device_lock: Option<DeviceLock>,
 }
 
 impl GatewayReachabilityStatus {
@@ -143,10 +146,17 @@ impl GatewayReachabilityStatus {
         self.boxes.try_update(|boxes| {
             boxes.insert(origin.clone(), check.probe.into());
         });
-        if let Some(answer) = &check.answer
-            && let Some(machine) = &answer.machine
-        {
-            gateway.learn_workspace(origin, machine, &answer.peers, answer.wake_relay.as_ref());
+        if let Some(answer) = &check.answer {
+            gateway.learn_from_answer(
+                origin,
+                answer.lock,
+                answer.machine.as_ref(),
+                &answer.peers,
+                answer.wake_relay.as_ref(),
+            );
+        }
+        if let (Some(lock), Some(answer)) = (self.device_lock, check.lock()) {
+            lock.learn(origin, answer);
         }
         if check.probe.answered()
             && self
@@ -230,6 +240,7 @@ pub(super) fn follow_gateway_reachability(
                 .and_then(SavedGatewayAnswer::decode),
         ),
         requests: StoredValue::new(Some(request_sender)),
+        device_lock: use_context::<DeviceLock>(),
     };
     if let Some(snapshot) = snapshot {
         let answer = status.gateway_answer;
@@ -675,12 +686,10 @@ impl ReachabilityWatcher {
     /// Moves every call to `origin`, noting `left`, the box the app leaves because it stopped
     /// answering.
     fn move_to(&self, origin: &ConnectionOrigin, left: Option<ConnectionOrigin>) {
-        let machine = self
+        if self
             .gateway
-            .boxes_untracked()
-            .get(origin)
-            .and_then(|known| known.machine.clone());
-        if self.gateway.move_to(origin, GatewayMachine::new(machine)) {
+            .move_to(origin, self.gateway.known_machine(origin))
+        {
             self.status.left.try_set(left);
         }
     }

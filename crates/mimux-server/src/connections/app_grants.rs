@@ -294,6 +294,7 @@ mod tests {
                     id,
                     label: ConnectionLabel::parse("phone".to_owned()).unwrap(),
                 }),
+                lock: crate::connections::AccessLock::NotRequired { cleared_at: None },
                 cancellation,
             },
         }
@@ -355,6 +356,44 @@ mod tests {
             grants
                 .authorize(&credential(1), Some(AUTHORITY), now)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_grant_ends_when_the_unlock_that_admitted_its_connection_expires() {
+        let now = Instant::now();
+        let unlocked_until = |expires_at| ConnectionCancellation {
+            unlock_expires_at: Some(expires_at),
+            ..ConnectionCancellation::default()
+        };
+        let mut grants = AppGrants::default();
+        grants.issue(
+            credential(1),
+            origin(),
+            access(
+                Some(device(1)),
+                unlocked_until(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)),
+            ),
+            now,
+        );
+        grants.issue(
+            credential(2),
+            origin(),
+            access(
+                Some(device(2)),
+                unlocked_until(jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
+            ),
+            now,
+        );
+
+        assert!(
+            grants
+                .authorize(&credential(1), Some(AUTHORITY), now)
+                .is_ok()
+        );
+        assert_eq!(
+            grants.authorize(&credential(2), Some(AUTHORITY), now).err(),
+            Some(AppGrantRefusal::Unknown)
         );
     }
 

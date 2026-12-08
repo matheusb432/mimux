@@ -9,13 +9,19 @@ use mimux_client::{
 };
 use mimux_models::{
     GatewayMachine, MachineName,
-    connections::{ConnectionOrigin, WorkspaceGateway, wake_relay::WakeRelayAddress},
+    connections::{
+        ConnectionOrigin, WorkspaceGateway,
+        device_lock::UnlockToken,
+        wake_relay::{WakeRelay, WakeRelayAddress},
+    },
 };
 
 use super::{
-    device_credential, wake_relay,
+    device_credential,
+    device_lock::{self, LockAnswer},
     workspace_boxes::{self, WorkspaceBox, WorkspaceBoxes},
 };
+use crate::views::home_phone::kept_relay;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum GatewayClientError {
@@ -48,8 +54,8 @@ struct LearnedAnswers {
     /// The peers each box listed in its last authentication answer, by the box's origin, with
     /// whether that box can wake each.
     peers_by_box: Vec<(ConnectionOrigin, Vec<WorkspaceGateway>)>,
-    /// The wake relay the box the app calls named in its last authentication answer, kept from
-    /// an earlier launch until it answers.
+    /// The address of the wake relay the box the app calls named in its last authentication
+    /// answer, kept from an earlier launch until it answers.
     wake_relay: Option<WakeRelayAddress>,
 }
 
@@ -71,7 +77,7 @@ impl Gateway {
             boxes: RwSignal::new(boxes),
             answers: RwSignal::new(LearnedAnswers {
                 peers_by_box: Vec::new(),
-                wake_relay: wake_relay::load_wake_relay(),
+                wake_relay: kept_relay::load_wake_relay().map(|relay| relay.address),
             }),
             route: StoredValue::new(route),
         };
@@ -150,10 +156,37 @@ impl Gateway {
         self.origin.get_untracked() == self.page.get_value()
     }
 
-    /// Whether the box the app calls recognizes it only by a bearer credential, which media
-    /// elements and other plain URL loads cannot send; the page's box also holds its cookie.
+    /// Whether calls must authorize themselves with the bearer credential, which media elements
+    /// and other plain URL loads cannot send: the page's box also holds its cookie, but a device
+    /// with a passcode must prove its unlock on every call, which only the bearer path carries.
     pub(crate) fn uses_bearer_credential(self) -> bool {
-        !self.is_page_box()
+        !self.is_page_box() || device_lock::passcode_marker::is_set()
+    }
+
+    /// Has every call prove the device unlocked with `token`, or prove nothing without one.
+    pub(crate) fn set_unlock(self, token: Option<&UnlockToken>) {
+        self.route.with_value(|route| route.set_unlock(token));
+    }
+
+    /// The `Mimux-Unlock` value calls send now, for requests sent apart from the client.
+    pub(crate) fn unlock_header(self) -> Option<String> {
+        self.route
+            .with_value(GatewayRoute::unlock)
+            .and_then(|unlock| unlock.to_str().ok().map(str::to_owned))
+    }
+
+    /// Calls `observer` with the endpoint of each box that refuses a call because the device must
+    /// unlock first.
+    pub(crate) fn observe_device_locked(self, observer: impl Fn(&str) + Send + Sync + 'static) {
+        self.route
+            .with_value(|route| route.observe_device_locked(observer));
+    }
+
+    /// Reports that the box at `origin` refused a request sent apart from the client because the
+    /// device must unlock first.
+    pub(crate) fn report_device_locked(self, origin: &ConnectionOrigin) {
+        self.route
+            .with_value(|route| route.report_device_locked(origin.as_str()));
     }
 
     /// Prefixes a server-relative `path` with the origin of the box the app calls now.
@@ -161,12 +194,20 @@ impl Gateway {
         format!("{}{path}", self.origin.get_untracked().as_str())
     }
 
-    /// A client that calls the box at `origin` only, as checks of one box do.
+    /// A client that calls the box at `origin` only, as checks of one box do, with the unlock
+    /// this tab keeps.
     pub(crate) fn client_for(origin: &ConnectionOrigin) -> Result<MimuxClient, GatewayClientError> {
-        route_client(&GatewayRoute::new(destination(
-            origin,
-            &GatewayMachine::default(),
-        )))
+        let route = GatewayRoute::new(destination(origin, &GatewayMachine::default()));
+        route.set_unlock(device_lock::kept_unlock::token().as_ref());
+        route_client(&route)
+    }
+
+    /// The box at `origin` named as the app last learned it.
+    pub(crate) fn known_machine(self, origin: &ConnectionOrigin) -> GatewayMachine {
+        GatewayMachine::new(
+            self.boxes
+                .with_untracked(|boxes| boxes.get(origin).and_then(|known| known.machine.clone())),
+        )
     }
 
     /// Moves every call to the box at `origin`, named `machine`, returning whether anything
@@ -196,27 +237,59 @@ impl Gateway {
             .update(|generation| *generation += 1);
     }
 
+    /// Learns what the box at `origin` answered a check with, as [`box_lesson`] decides.
+    pub(crate) fn learn_from_answer(
+        self,
+        origin: &ConnectionOrigin,
+        lock: LockAnswer,
+        machine: Option<&MachineName>,
+        peers: &[WorkspaceGateway],
+        relay: Option<&WakeRelay>,
+    ) {
+        match box_lesson(lock, machine) {
+            BoxLesson::Workspace(machine) => self.learn_workspace(origin, machine, peers, relay),
+            BoxLesson::WakeRelay => self.learn_locked_wake_relay(origin, relay),
+            BoxLesson::Nothing => {}
+        }
+    }
+
     /// Learns the workspace the box at `origin` serves, and, when the app calls that box, its
     /// name and the wake relay it names.
-    pub(crate) fn learn_workspace(
+    fn learn_workspace(
         self,
         origin: &ConnectionOrigin,
         machine: &MachineName,
         peers: &[WorkspaceGateway],
-        relay: Option<&WakeRelayAddress>,
+        relay: Option<&WakeRelay>,
     ) {
         self.update_boxes(|boxes| boxes.learn_workspace(origin, machine, peers));
         self.record_peers(origin, peers);
         if self.origin.get_untracked() == *origin {
             self.move_to(origin, GatewayMachine::new(Some(machine.clone())));
-            if self
-                .answers
-                .with_untracked(|answers| answers.wake_relay.as_ref() != relay)
-            {
-                wake_relay::save_wake_relay(relay);
-                self.answers
-                    .update(|answers| answers.wake_relay = relay.cloned());
-            }
+            self.learn_wake_relay(relay);
+        }
+    }
+
+    /// Learns the wake relay the box at `origin` names while it holds this device locked, which
+    /// teaches nothing else, when the app calls that box.
+    fn learn_locked_wake_relay(self, origin: &ConnectionOrigin, relay: Option<&WakeRelay>) {
+        if self.origin.get_untracked() == *origin {
+            self.learn_wake_relay(relay);
+        }
+    }
+
+    fn learn_wake_relay(self, relay: Option<&WakeRelay>) {
+        let kept = kept_relay::load_wake_relay();
+        let learned = kept_relay::learned_from_box(kept.as_ref(), relay);
+        if learned != kept {
+            kept_relay::save_wake_relay(learned.as_ref());
+        }
+        let address = learned.map(|relay| relay.address);
+        if self
+            .answers
+            .with_untracked(|answers| answers.wake_relay != address)
+        {
+            self.answers.update(|answers| answers.wake_relay = address);
         }
     }
 
@@ -242,6 +315,26 @@ impl Gateway {
             boxes.save();
             self.boxes.set(boxes);
         }
+    }
+}
+
+/// What a box's answer to a check teaches about the workspace.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BoxLesson<'a> {
+    /// The workspace the box, named `machine`, serves, with its peers and wake relay.
+    Workspace(&'a MachineName),
+    /// Only the wake relay it names, since a box that holds the device locked shows nothing else.
+    WakeRelay,
+    /// Nothing, from a box that names no machine.
+    Nothing,
+}
+
+/// What an answer that says `lock` from a box naming `machine` teaches.
+const fn box_lesson(lock: LockAnswer, machine: Option<&MachineName>) -> BoxLesson<'_> {
+    match (lock, machine) {
+        (LockAnswer::Locked, _) => BoxLesson::WakeRelay,
+        (_, Some(machine)) => BoxLesson::Workspace(machine),
+        (_, None) => BoxLesson::Nothing,
     }
 }
 
@@ -283,5 +376,31 @@ fn route_client(route: &GatewayRoute) -> Result<MimuxClient, GatewayClientError>
         Ok(MimuxClient::connect_lazy(
             route.destination().endpoint().to_owned(),
         )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_box_that_holds_the_device_locked_teaches_only_its_wake_relay() {
+        let tower = MachineName::try_new("tower".to_owned()).unwrap();
+        assert_eq!(
+            box_lesson(LockAnswer::Locked, Some(&tower)),
+            BoxLesson::WakeRelay
+        );
+        for lock in [
+            LockAnswer::Unlocked,
+            LockAnswer::NotRequired { cleared_at: None },
+            LockAnswer::Unknown,
+        ] {
+            assert_eq!(
+                box_lesson(lock, Some(&tower)),
+                BoxLesson::Workspace(&tower),
+                "{lock:?}"
+            );
+            assert_eq!(box_lesson(lock, None), BoxLesson::Nothing, "{lock:?}");
+        }
     }
 }

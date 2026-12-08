@@ -1,3 +1,4 @@
+pub mod http_request;
 pub mod relay_fixture;
 pub mod samples;
 

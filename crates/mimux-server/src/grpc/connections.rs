@@ -2,8 +2,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mimux_application::{
     connections::{
-        ConnectionError,
+        ConnectionError, DevicePasscodeState,
         exchange_pairing::{self, ExchangePairing},
+        get_device_passcode,
         issue_pairing::{self, IssuePairing},
         list_client_events::{self, ListClientEvents},
         list_devices,
@@ -12,14 +13,18 @@ use mimux_application::{
     files::get_upload_file_constraints::{self, GetUploadFileConstraints},
 };
 use mimux_infra::connections::{
-    credential_hash, generate_credential, generate_pairing_credential, pairing_credential_hash,
+    UNLOCK_TOKEN_LIFETIME, credential_hash, device_passcode_matches, device_passcode_secrets,
+    generate_credential, generate_pairing_credential, issue_unlock_token, pairing_credential_hash,
     tailscale::{SetTailscaleAccessError, TailscaleCliError},
 };
 use mimux_models::connections::{
     ConnectionAuthentication, ConnectionAuthenticationAccess, ConnectionLabel, ConnectionOrigin,
-    PairedDeviceId, PairingCredential, PairingGrant, TailscaleUnavailableReason, WorkspaceGateway,
+    DeviceLockState, PairedDeviceId, PairingCredential, PairingGrant, TailscaleUnavailableReason,
+    WorkspaceGateway,
     client_event::{ClientEventKind, ClientEventPageSize, ClientEventReport, ClientEventTime},
     client_start::ClientStart,
+    device_lock::{DevicePasscode, DeviceUnlock},
+    wake_relay::WakeRelay,
 };
 use mimux_wire::{
     client_events::{decode_client_events_page_token, encode_client_events_page_token},
@@ -29,7 +34,9 @@ use prost::Message as _;
 use tonic::{Code, Request, Response, Status};
 
 use super::error_detail;
-use crate::connections::{ConnectionAccess, ConnectionRequestOrigin, ConnectionSecurity};
+use crate::connections::{
+    AccessLock, ConnectionAccess, ConnectionRequestOrigin, ConnectionSecurity,
+};
 
 pub(crate) mod pairing_watch;
 
@@ -42,6 +49,20 @@ pub(crate) struct ConnectionApi {
     pub(crate) workspace: crate::workspace_replication::WorkspaceReplication,
     pub(crate) remote_hosts: crate::remote_hosts::RemoteHosts,
     pub(crate) sleep_holds: crate::sleep_hold::SleepHoldState,
+    pub(crate) wake_relay_certificates: crate::wake_relay_certificates::WakeRelayCertificateList,
+}
+
+impl ConnectionApi {
+    /// The configured wake relay, with the listen address and certificates it last reported.
+    fn wake_relay(&self) -> Option<WakeRelay> {
+        let address = self.remote_hosts.wake_relay()?.clone();
+        let (listen, certificates) = self.wake_relay_certificates.current(jiff::Timestamp::now());
+        Some(WakeRelay {
+            address,
+            listen,
+            certificates,
+        })
+    }
 }
 
 #[tonic::async_trait]
@@ -155,6 +176,15 @@ impl ConnectionService for ConnectionApi {
         request: Request<pb::GetConnectionAuthenticationRequest>,
     ) -> Result<Response<pb::GetConnectionAuthenticationResponse>, Status> {
         let access = match request.extensions().get::<ConnectionAccess>() {
+            Some(ConnectionAccess {
+                device: Some(device),
+                lock: AccessLock::Locked,
+                ..
+            }) => ConnectionAuthenticationAccess::Locked {
+                device: device.id.clone(),
+                machine: self.local_machine.clone(),
+                wake_relay: self.wake_relay(),
+            },
             Some(access) => ConnectionAuthenticationAccess::Authenticated {
                 device: access.device.as_ref().map(|device| device.id.clone()),
                 machine: Some(self.local_machine.clone()),
@@ -169,7 +199,15 @@ impl ConnectionService for ConnectionApi {
                     })
                     .collect(),
                 sleep_holds: self.sleep_holds.current(),
-                wake_relay: self.remote_hosts.wake_relay().cloned(),
+                wake_relay: self.wake_relay(),
+                lock: Some(match access.lock {
+                    AccessLock::Unlocked => DeviceLockState::Unlocked,
+                    AccessLock::NotRequired { cleared_at } => {
+                        DeviceLockState::NotRequired { cleared_at }
+                    }
+                    // Only a device's access is locked; the host's never is.
+                    AccessLock::Locked => DeviceLockState::NotRequired { cleared_at: None },
+                }),
             },
             None => ConnectionAuthenticationAccess::Unauthenticated,
         };
@@ -190,7 +228,27 @@ impl ConnectionService for ConnectionApi {
         &self,
         request: Request<pb::IssuePairingCredentialRequest>,
     ) -> Result<Response<pb::IssuePairingCredentialResponse>, Status> {
-        let origin = ConnectionOrigin::parse(&request.into_inner().origin).map_err(|_| {
+        // A device with a passcode could pair a fresh device of its own without one.
+        if request
+            .extensions()
+            .get::<ConnectionAccess>()
+            .is_some_and(|access| access.lock == AccessLock::Unlocked)
+        {
+            return Err(connection_error(
+                Code::PermissionDenied,
+                "A device with a passcode cannot pair other devices.",
+                ErrorReason::DevicePasscodeRefusesPairing,
+            ));
+        }
+        if request.get_ref().passcode.is_some() {
+            super::require_host(
+                &request,
+                "Only this computer pairs a device with a passcode.",
+            )?;
+        }
+        let request = request.into_inner();
+        let passcode = request.passcode.map(parse_passcode).transpose()?;
+        let origin = ConnectionOrigin::parse(&request.origin).map_err(|_| {
             connection_error(
                 Code::InvalidArgument,
                 "The pairing origin is invalid.",
@@ -208,12 +266,17 @@ impl ConnectionService for ConnectionApi {
                 ));
             }
         }
+        let passcode = match passcode {
+            Some(passcode) => Some(passcode_secrets(passcode).await?),
+            None => None,
+        };
         let credential = generate_pairing_credential()
             .map_err(|_| unexpected("A pairing credential could not be generated."))?;
         let expires_at = issue_pairing::execute(
             IssuePairing {
                 credential_hash: pairing_credential_hash(&credential),
                 origin: origin.clone(),
+                passcode,
                 now_seconds: now_seconds()?,
             },
             &self.security.database,
@@ -351,6 +414,7 @@ impl ConnectionService for ConnectionApi {
                 label: device.label.as_str().to_owned(),
                 origin: device.origin.as_str().to_owned(),
                 created_at_unix_seconds: device.created_at,
+                passcode_required: device.passcode_required,
             })
             .collect();
         Ok(Response::new(pb::ListPairedDevicesResponse { devices }))
@@ -360,13 +424,7 @@ impl ConnectionService for ConnectionApi {
         &self,
         request: Request<pb::RevokePairedDeviceRequest>,
     ) -> Result<Response<pb::RevokePairedDeviceResponse>, Status> {
-        let device_id = PairedDeviceId::parse(request.into_inner().device_id).map_err(|_| {
-            connection_error(
-                Code::InvalidArgument,
-                "The device ID is invalid.",
-                ErrorReason::InvalidArgument,
-            )
-        })?;
+        let device_id = parse_device_id(request.into_inner().device_id)?;
         self.security.revoke(device_id).await?;
         Ok(Response::new(pb::RevokePairedDeviceResponse {}))
     }
@@ -476,6 +534,145 @@ impl ConnectionService for ConnectionApi {
             unreadable: page.unreadable,
         }))
     }
+
+    async fn unlock_device(
+        &self,
+        request: Request<pb::UnlockDeviceRequest>,
+    ) -> Result<Response<pb::UnlockDeviceResponse>, Status> {
+        let Some(device) = request_device(&request) else {
+            return Err(Status::failed_precondition(
+                "This computer's own access has no passcode to unlock.",
+            ));
+        };
+        let passcode = parse_passcode(request.into_inner().passcode)?;
+        let DevicePasscodeState::Set(secrets) =
+            get_device_passcode::execute(&device, &self.security.database)
+                .await
+                .map_err(|error| connection_status(&error))?
+        else {
+            return Err(connection_error(
+                Code::FailedPrecondition,
+                "This computer holds no passcode for this device yet.",
+                ErrorReason::DevicePasscodeNotSet,
+            ));
+        };
+        let attempt =
+            self.security
+                .unlock_attempts
+                .begin(&device)
+                .await
+                .map_err(|retry_after| {
+                    let retry_after_seconds = u32::try_from(retry_after.as_secs())
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(u32::from(retry_after.subsec_nanos() > 0))
+                        .max(1);
+                    detailed_status(
+                        Code::ResourceExhausted,
+                        format!(
+                            "Too many wrong passcodes. Try again in {} minutes.",
+                            retry_after_seconds.div_ceil(60)
+                        ),
+                        &ErrorDetail {
+                            retry_after_seconds: Some(retry_after_seconds),
+                            ..error_detail(ErrorReason::DeviceUnlockAttemptsExhausted)
+                        },
+                    )
+                })?;
+        let unlock_key = secrets.unlock_key;
+        let matches =
+            tokio::task::spawn_blocking(move || device_passcode_matches(&passcode, &secrets))
+                .await
+                .map_err(|_| unexpected("The passcode could not be checked."))?
+                .map_err(|error| {
+                    tracing::warn!(error = format!("{error:#}"), "checking a passcode failed");
+                    unexpected("The passcode could not be checked.")
+                })?;
+        if !matches {
+            return Err(connection_error(
+                Code::PermissionDenied,
+                "That passcode is wrong.",
+                ErrorReason::DevicePasscodeWrong,
+            ));
+        }
+        attempt.succeeded();
+        let expires_at = now_seconds()?
+            .checked_add(UNLOCK_TOKEN_LIFETIME.as_secs())
+            .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+            .ok_or_else(|| connection_status(&ConnectionError::Clock))?;
+        let token = issue_unlock_token(&device, &unlock_key, expires_at).map_err(|error| {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "issuing an unlock token failed"
+            );
+            unexpected("The device could not be unlocked.")
+        })?;
+        Ok(Response::new(DeviceUnlock { token, expires_at }.into()))
+    }
+
+    async fn set_paired_device_passcode(
+        &self,
+        request: Request<pb::SetPairedDevicePasscodeRequest>,
+    ) -> Result<Response<pb::SetPairedDevicePasscodeResponse>, Status> {
+        super::require_host(&request, "Only this computer sets a device's passcode.")?;
+        let request = request.into_inner();
+        let device = parse_device_id(request.device_id)?;
+        let secrets = passcode_secrets(parse_passcode(request.passcode)?).await?;
+        self.security
+            .change_device_passcode(device, Some(secrets), now_seconds()?)
+            .await
+            .map_err(|error| connection_status(&error))?;
+        Ok(Response::new(pb::SetPairedDevicePasscodeResponse {}))
+    }
+
+    async fn clear_paired_device_passcode(
+        &self,
+        request: Request<pb::ClearPairedDevicePasscodeRequest>,
+    ) -> Result<Response<pb::ClearPairedDevicePasscodeResponse>, Status> {
+        super::require_host(&request, "Only this computer clears a device's passcode.")?;
+        let device = parse_device_id(request.into_inner().device_id)?;
+        self.security
+            .change_device_passcode(device, None, now_seconds()?)
+            .await
+            .map_err(|error| connection_status(&error))?;
+        Ok(Response::new(pb::ClearPairedDevicePasscodeResponse {}))
+    }
+}
+
+fn parse_passcode(value: String) -> Result<DevicePasscode, Status> {
+    DevicePasscode::parse(value).map_err(|_| {
+        connection_error(
+            Code::InvalidArgument,
+            format!(
+                "Use a passcode of {} to {} digits.",
+                DevicePasscode::DIGITS_MIN,
+                DevicePasscode::DIGITS_MAX
+            ),
+            ErrorReason::InvalidArgument,
+        )
+    })
+}
+
+fn parse_device_id(value: String) -> Result<PairedDeviceId, Status> {
+    PairedDeviceId::parse(value).map_err(|_| {
+        connection_error(
+            Code::InvalidArgument,
+            "The device ID is invalid.",
+            ErrorReason::InvalidArgument,
+        )
+    })
+}
+
+/// Hashes `passcode` off the asynchronous workers, since Argon2 takes tens of milliseconds.
+async fn passcode_secrets(
+    passcode: DevicePasscode,
+) -> Result<mimux_models::workspace::PairedDevicePasscodeSecretsValue, Status> {
+    tokio::task::spawn_blocking(move || device_passcode_secrets(&passcode))
+        .await
+        .map_err(|_| unexpected("The passcode could not be hashed."))?
+        .map_err(|error| {
+            tracing::warn!(error = format!("{error:#}"), "hashing a passcode failed");
+            unexpected("The passcode could not be hashed.")
+        })
 }
 
 /// The paired device whose credential `request` carried.
@@ -524,7 +721,10 @@ pub(crate) fn connection_status(error: &ConnectionError) -> Status {
     let (code, reason) = match error {
         ConnectionError::InvalidPairing => (Code::Unauthenticated, ErrorReason::PairingInvalid),
         ConnectionError::Capacity => (Code::ResourceExhausted, ErrorReason::PairingCapacityReached),
-        ConnectionError::InvalidStoredValue(_) => (Code::DataLoss, ErrorReason::Unexpected),
+        ConnectionError::DeviceNotFound => (Code::NotFound, ErrorReason::NotFound),
+        ConnectionError::InvalidStoredValue(_) | ConnectionError::InvalidStoredPasscode => {
+            (Code::DataLoss, ErrorReason::Unexpected)
+        }
         ConnectionError::Database(_) | ConnectionError::Clock => {
             (Code::Internal, ErrorReason::Unexpected)
         }

@@ -77,6 +77,7 @@ pub(super) enum AppRoute {
     ProfileSettings,
     ProjectSettings,
     ProjectCreate,
+    HomePhone,
 }
 
 impl AppRoute {
@@ -107,6 +108,7 @@ impl AppRoute {
             Self::CommandPaletteMenus => "/settings/terminal/layout/menus",
             Self::CommandPaletteMenuCreate => "/settings/terminal/layout/menus/new",
             Self::ProjectCreate => "/settings/projects/new",
+            Self::HomePhone => crate::views::home_phone::HOME_PHONE_PATH,
         }
     }
 
@@ -160,6 +162,22 @@ impl AsPath for AppRoute {
     }
 }
 
+/// The home phone screen, whose back returns to the screen that opened it, or Home.
+#[component]
+fn HomePhoneRouteView() -> impl IntoView {
+    let navigation = super::application_navigation::use_app_navigation();
+    let opened_over_another =
+        crate::views::home_phone::home_phone_view::opened_over_another_screen();
+    let on_back = Callback::new(move |()| {
+        if opened_over_another {
+            let _ = window().history().and_then(|history| history.back());
+        } else {
+            navigation.terminal.picker();
+        }
+    });
+    view! { <crate::views::home_phone::home_phone_view::HomePhoneView on_back /> }
+}
+
 #[component]
 fn HomeRedirectView() -> impl IntoView {
     view! {
@@ -187,6 +205,7 @@ pub(super) fn AppRoutes() -> impl IntoView {
                     view=AppScreenView
                 />
                 <Route path=StaticSegment(AppRoute::Files) view=FilesRouteView />
+                <Route path=StaticSegment(AppRoute::HomePhone) view=HomePhoneRouteView />
                 <Route
                     path=(
                         StaticSegment(AppRoute::Files),

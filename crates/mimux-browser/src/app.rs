@@ -36,7 +36,10 @@ use crate::{
         },
     },
     views::{
-        connections::gateway::{Gateway, GatewayClientError},
+        connections::{
+            device_lock::{DeviceLock, DeviceLockGate},
+            gateway::{Gateway, GatewayClientError},
+        },
         files::files_view_state::{provide_file_listing_generation, provide_files_state},
         profiles::api::query::provide_active_profile,
         projects::api::query::provide_project_catalog,
@@ -79,8 +82,17 @@ pub(crate) fn App() -> impl IntoView {
 fn AppShell() -> impl IntoView {
     let i18n = use_i18n();
     Effect::new(move || crate::shared::panic_notice::follow_locale(i18n.get_locale()));
+    provide_theme();
     match gateway_from_browser() {
-        Ok((gateway, client)) => view! { <GatewayShell gateway client /> }.into_any(),
+        Ok((gateway, client)) => {
+            let client = StoredValue::new_local(client);
+            view! {
+                <DeviceLockGate gateway>
+                    <GatewayShell gateway client=client.get_value() />
+                </DeviceLockGate>
+            }
+            .into_any()
+        }
         Err(error) => {
             log_error("Mimux gRPC client initialization failed", error);
             view! { <StartupFailed /> }.into_any()
@@ -113,7 +125,7 @@ fn StartupFailed() -> impl IntoView {
 }
 
 /// Provides the application's client, which follows the box the app calls, and the snapshot of
-/// what the app last showed of the workspace.
+/// what the app last showed of the workspace, which a device with a passcode does not keep.
 #[component]
 fn GatewayShell(gateway: Gateway, client: MimuxClient) -> impl IntoView {
     QueryClient::new().provide();
@@ -127,17 +139,18 @@ fn GatewayShell(gateway: Gateway, client: MimuxClient) -> impl IntoView {
             (origin, GatewayMachine::new(machine))
         })
         .collect::<Vec<_>>();
+    let lock = expect_context::<DeviceLock>();
     SnapshotStore::load(
         &legacy_origins
             .iter()
             .map(|(origin, machine)| (origin.as_str(), machine.clone()))
             .collect::<Vec<_>>(),
+        Signal::derive(move || !lock.has_passcode()),
     )
     .provide();
     provide_context(gateway);
     provide_context(client);
     on_cleanup(crate::shared::streaming::shutdown);
-    provide_theme();
     view! {
         <crate::shared::unsaved_changes::UnsavedChangesDialog />
         <crate::views::connections::authentication_gate::AuthenticationGate>
@@ -163,7 +176,9 @@ fn AuthenticatedAppShell() -> impl IntoView {
     crate::views::phone_card::phone_card_feed::provide_phone_card();
     provide_file_listing_generation();
     let system_settings = provide_system_settings(&grpc_client);
-    crate::views::settings::push_device::provide_registration_refresh(&grpc_client);
+    if !expect_context::<DeviceLock>().has_passcode_untracked() {
+        crate::views::settings::push_device::provide_registration_refresh(&grpc_client);
+    }
     provide_file_icon_assets(system_settings.file_icon_theme());
     provide_toasts();
     provide_terminal_settings();

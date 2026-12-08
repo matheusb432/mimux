@@ -665,6 +665,7 @@ async fn issue_pairing_code(
         .connections()
         .issue_pairing_credential(request(pb::IssuePairingCredentialRequest {
             origin: origin.as_str().to_owned(),
+            passcode: None,
         }))
         .await
         .map_err(RequestError::from)?

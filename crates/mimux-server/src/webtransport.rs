@@ -22,7 +22,7 @@ use mimux_wire::{
     feed_frames::{FeedCompression, FeedFrameEncoder},
     host_power::StreamConnectionNotice,
     pb,
-    streaming::codec::FrameCodec,
+    streaming::{FRAME_BYTES_MAX, codec::FrameCodec},
 };
 use prost::Message as _;
 use tokio::sync::{Mutex, Semaphore, watch};
@@ -495,8 +495,8 @@ impl TransportRuntime {
                     streams_opened += 1;
                     let counters = Arc::new(ByteCounters::default());
                     let socket = StreamSocket {
-                        reader: StreamReader::new(CountedRecvStream::new(receive, Arc::clone(&counters)), FrameCodec),
-                        writer: StreamWriter::new(CountedSendStream::new(send, Arc::clone(&counters)), FrameCodec),
+                        reader: StreamReader::new(CountedRecvStream::new(receive, Arc::clone(&counters)), FrameCodec::new(FRAME_BYTES_MAX)),
+                        writer: StreamWriter::new(CountedSendStream::new(send, Arc::clone(&counters)), FrameCodec::new(FRAME_BYTES_MAX)),
                     };
                     let state = state.clone();
                     let security = security.clone();

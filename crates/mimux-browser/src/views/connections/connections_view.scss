@@ -35,6 +35,16 @@
     color: var(--dim);
   }
 
+  .connection-device-passcode {
+    display: flex;
+
+    > .ui-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: ui.space(1);
+    }
+  }
+
   .connection-address {
     border-radius: var(--radius-lg);
     background-color: var(--bg2);

@@ -26,8 +26,11 @@ public final class RelayService extends Service {
 
     private WifiManager.WifiLock wifiLock;
 
-    /** Starts the relay once per process, reading the computer list in listDirectory, or none. */
-    private static native void startRelay(String listDirectory);
+    /**
+     * Starts the relay once per process, reading the computer list in listDirectory, or none, and
+     * keeping its certificates in internalDirectory.
+     */
+    private static native void startRelay(String listDirectory, String internalDirectory);
 
     @Override
     public void onCreate() {
@@ -41,7 +44,9 @@ public final class RelayService extends Service {
         }
         holdWifi();
         File listDirectory = getExternalFilesDir(null);
-        startRelay(listDirectory == null ? null : listDirectory.getAbsolutePath());
+        startRelay(
+                listDirectory == null ? null : listDirectory.getAbsolutePath(),
+                getFilesDir().getAbsolutePath());
     }
 
     @Override

@@ -478,6 +478,20 @@ e2e-host-unavailable output='.artifacts/host-unavailable-check':
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin host_unavailable_check -- "{{ output }}"
 
+# Check, in headless Chromium at phone size, the home phone screen against the wake relay mimux-android runs, on the loopback address with stand-in computers and network, and a server whose configuration names it: opening from Connections and from the status details while no computer answers, the computers' states, Wake and its progress, the phone away from the home Wi-Fi, and the relay's own page once the relay is gone or its certificates are out of date, in English and Brazilian Portuguese, writing a screenshot of each into `output`.
+[group('quality')]
+e2e-home-phone output='.artifacts/home-phone-check':
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin home_phone_check -- "{{ output }}"
+
+# Check, in headless Chromium at phone size, a browser paired through a code bound to a made-up passcode against a server and the wake relay mimux-android runs: the lock screen before any saved workspace, a wrong passcode, unlocking, a reload that stays unlocked, the server refusing the device without its unlock, relocking once the page's clock moved past the hidden time allowed, the home phone within the lock screen, and too many wrong passcodes, in English and Brazilian Portuguese, writing a screenshot of each into `output`.
+[group('quality')]
+e2e-device-lock output='.artifacts/device-lock-check':
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin device_lock_check -- "{{ output }}"
+
 # Check, in headless Chromium at phone size, that the app leaves a box that announces its sleep at once and says why, offers to wake it from the other box and says it is waking it, and names the sleep when the other box is asleep too, against two isolated servers, one with a stand-in logind, in English and Brazilian Portuguese, writing screenshots under `output`.
 [group('quality')]
 e2e-box-sleep output='.artifacts/box-sleep-check':

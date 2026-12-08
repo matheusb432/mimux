@@ -6,7 +6,8 @@ use mimux_models::{
     MachineName, ProjectBuildDelivery, ProjectId, SessionName, TerminalBuiltInAction,
     terminal_controls::TerminalControlWidget,
     workspace::{
-        CmdPaletteMenuEntryValue, CmdPaletteMenuNodeValue, CmdPaletteMenuValue, PairedDeviceValue,
+        CmdPaletteMenuEntryValue, CmdPaletteMenuNodeValue, CmdPaletteMenuValue,
+        PairedDevicePasscodeSecretsValue, PairedDevicePasscodeValue, PairedDeviceValue,
         ProfileOrderValue, ProfileProjectsValue, ProfileValue, ProjectTabValue, ProjectTabsValue,
         ProjectValue, SharedId, SystemSettingsValue, TerminalActionPayloadValue,
         TerminalActionReference, TerminalActionValue, TerminalBuiltInActionValue,
@@ -295,6 +296,7 @@ pub fn encode_workspace_record_value(value: &WorkspaceRecordValue) -> EncodedRec
         CoreValue::ProfileOrder(message) => message.encode_to_vec(),
         CoreValue::ProfileProjects(message) => message.encode_to_vec(),
         CoreValue::PairedDevice(message) => message.encode_to_vec(),
+        CoreValue::PairedDevicePasscode(message) => message.encode_to_vec(),
     })
 }
 
@@ -351,6 +353,9 @@ pub fn decode_workspace_record_value(
         WorkspaceRecordKind::PairedDevice => {
             CoreValue::PairedDevice(pb::WorkspacePairedDevice::decode(bytes).map_err(invalid)?)
         }
+        WorkspaceRecordKind::PairedDevicePasscode => CoreValue::PairedDevicePasscode(
+            pb::WorkspacePairedDevicePasscode::decode(bytes).map_err(invalid)?,
+        ),
     };
     decode_value(message)
 }
@@ -372,6 +377,7 @@ enum CoreValue {
     ProfileOrder(pb::WorkspaceProfileOrder),
     ProfileProjects(pb::WorkspaceProfileProjects),
     PairedDevice(pb::WorkspacePairedDevice),
+    PairedDevicePasscode(pb::WorkspacePairedDevicePasscode),
 }
 
 fn encode_value(value: &WorkspaceRecordValue) -> CoreValue {
@@ -467,6 +473,22 @@ fn encode_value(value: &WorkspaceRecordValue) -> CoreValue {
                 created_at: device.created_at,
             })
         }
+        WorkspaceRecordValue::PairedDevicePasscode(passcode) => {
+            CoreValue::PairedDevicePasscode(encode_passcode(passcode))
+        }
+    }
+}
+
+fn encode_passcode(passcode: &PairedDevicePasscodeValue) -> pb::WorkspacePairedDevicePasscode {
+    pb::WorkspacePairedDevicePasscode {
+        secrets: passcode.secrets.as_ref().map(|secrets| {
+            pb::WorkspacePairedDevicePasscodeSecrets {
+                passcode_salt: secrets.passcode_salt.to_vec(),
+                passcode_hash: secrets.passcode_hash.to_vec(),
+                unlock_key: secrets.unlock_key.to_vec(),
+            }
+        }),
+        changed_at: passcode.changed_at,
     }
 }
 
@@ -661,15 +683,49 @@ fn decode_value(value: CoreValue) -> Result<WorkspaceRecordValue, DecodeWorkspac
                 paused: project_ids(projects.paused)?,
             })
         }
-        CoreValue::PairedDevice(device) => WorkspaceRecordValue::PairedDevice(PairedDeviceValue {
-            credential_hash: device
-                .credential_hash
-                .try_into()
-                .map_err(|_| DecodeModelError::InvalidField("device.credential_hash"))?,
-            label: device.label,
-            origin: device.origin,
-            created_at: device.created_at,
-        }),
+        CoreValue::PairedDevice(device) => {
+            WorkspaceRecordValue::PairedDevice(decode_paired_device(device)?)
+        }
+        CoreValue::PairedDevicePasscode(passcode) => {
+            WorkspaceRecordValue::PairedDevicePasscode(decode_passcode(passcode)?)
+        }
+    })
+}
+
+fn decode_paired_device(
+    device: pb::WorkspacePairedDevice,
+) -> Result<PairedDeviceValue, DecodeModelError> {
+    Ok(PairedDeviceValue {
+        credential_hash: device
+            .credential_hash
+            .try_into()
+            .map_err(|_| DecodeModelError::InvalidField("device.credential_hash"))?,
+        label: device.label,
+        origin: device.origin,
+        created_at: device.created_at,
+    })
+}
+
+fn decode_passcode(
+    passcode: pb::WorkspacePairedDevicePasscode,
+) -> Result<PairedDevicePasscodeValue, DecodeModelError> {
+    let secrets = passcode
+        .secrets
+        .map(|secrets| {
+            let invalid = DecodeModelError::InvalidField;
+            Ok::<_, DecodeModelError>(PairedDevicePasscodeSecretsValue {
+                passcode_salt: (secrets.passcode_salt.try_into())
+                    .map_err(|_| invalid("passcode.secrets.passcode_salt"))?,
+                passcode_hash: (secrets.passcode_hash.try_into())
+                    .map_err(|_| invalid("passcode.secrets.passcode_hash"))?,
+                unlock_key: (secrets.unlock_key.try_into())
+                    .map_err(|_| invalid("passcode.secrets.unlock_key"))?,
+            })
+        })
+        .transpose()?;
+    Ok(PairedDevicePasscodeValue {
+        secrets,
+        changed_at: passcode.changed_at,
     })
 }
 
@@ -1031,7 +1087,38 @@ mod tests {
         ]
         .into_iter()
         .chain(tool_layout_values())
+        .chain(passcode_values())
         .collect()
+    }
+
+    fn passcode_values() -> [WorkspaceRecord; 2] {
+        let device = || PairedDeviceId::parse("ab".repeat(16)).unwrap();
+        [
+            record(
+                10,
+                WorkspaceRecordId::PairedDevicePasscode(device()),
+                Some(WorkspaceRecordValue::PairedDevicePasscode(
+                    PairedDevicePasscodeValue {
+                        secrets: Some(PairedDevicePasscodeSecretsValue {
+                            passcode_salt: [1; 16],
+                            passcode_hash: [2; 32],
+                            unlock_key: [3; 32],
+                        }),
+                        changed_at: 2,
+                    },
+                )),
+            ),
+            record(
+                11,
+                WorkspaceRecordId::PairedDevicePasscode(device()),
+                Some(WorkspaceRecordValue::PairedDevicePasscode(
+                    PairedDevicePasscodeValue {
+                        secrets: None,
+                        changed_at: 3,
+                    },
+                )),
+            ),
+        ]
     }
 
     fn tool_layout_values() -> [WorkspaceRecord; 2] {
@@ -1067,8 +1154,9 @@ mod tests {
     #[test]
     fn core_records_round_trip_through_envelopes_with_their_references_and_tombstones() {
         let records = values();
-        let page = RecordPage::try_new(envelopes(&records), ReplicaSyncRevision::new(9)).unwrap();
-        let responses = workspace_records_responses(&page, ReplicaSyncRevision::new(9));
+        let through = ReplicaSyncRevision::new(11);
+        let page = RecordPage::try_new(envelopes(&records), through).unwrap();
+        let responses = workspace_records_responses(&page, through);
         assert_eq!(responses.len(), 1);
         let decoded = records_of(responses.into_iter().next().unwrap()).unwrap();
         assert!(!decoded.more);
@@ -1106,6 +1194,41 @@ mod tests {
             ),
             "{decoded:?}"
         );
+    }
+
+    #[test]
+    fn a_passcode_record_refuses_secrets_of_the_wrong_length() {
+        let secrets = pb::WorkspacePairedDevicePasscodeSecrets {
+            passcode_salt: vec![1; 16],
+            passcode_hash: vec![2; 32],
+            unlock_key: vec![3; 32],
+        };
+        for wrong in [
+            pb::WorkspacePairedDevicePasscodeSecrets {
+                passcode_salt: vec![1; 32],
+                ..secrets.clone()
+            },
+            pb::WorkspacePairedDevicePasscodeSecrets {
+                passcode_hash: vec![2; 16],
+                ..secrets.clone()
+            },
+            pb::WorkspacePairedDevicePasscodeSecrets {
+                unlock_key: Vec::new(),
+                ..secrets.clone()
+            },
+        ] {
+            let message = pb::WorkspacePairedDevicePasscode {
+                secrets: Some(wrong),
+                changed_at: 1,
+            };
+            assert!(matches!(
+                decode_workspace_record_value(
+                    WorkspaceRecordKind::PairedDevicePasscode,
+                    &EncodedRecordValue::new(message.encode_to_vec()),
+                ),
+                Err(DecodeWorkspaceRecordError::Invalid(_))
+            ));
+        }
     }
 
     #[test]

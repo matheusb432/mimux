@@ -496,6 +496,7 @@ async fn pair_for_credential(server: &ServerProcess, client: &MimuxClient) -> Re
         .connections()
         .issue_pairing_credential(request(pb::IssuePairingCredentialRequest {
             origin: server.origin(),
+            passcode: None,
         }))
         .await?
         .into_inner();

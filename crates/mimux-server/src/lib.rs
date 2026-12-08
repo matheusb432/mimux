@@ -38,6 +38,7 @@ pub mod tasks_module;
 mod terminal_activity;
 mod traffic;
 mod usage_display;
+mod wake_relay_certificates;
 mod webtransport;
 mod workspace_replication;
 

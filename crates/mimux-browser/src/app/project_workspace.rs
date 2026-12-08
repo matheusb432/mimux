@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     shared::{
-        browser_storage::{BrowserStorageKey, local_storage},
+        browser_storage::BrowserStorageKey,
         ui::app_bar::{AppBar, RoutedAppBarController},
         unsaved_changes::{use_guarded_navigate, use_switching_navigate},
         view_transition::SwitchAnimation,
@@ -31,7 +31,7 @@ use crate::{
             app_frame_status::{AppFrameNotice, AppFrameStatus},
             app_frames::{AppFrameKey, AppFrames},
         },
-        connections::gateway::Gateway,
+        connections::{device_lock::passcode_marker::workspace_storage, gateway::Gateway},
         files::{
             files_route::{FilesDirectory, FilesRoute, FilesRouteContext},
             files_view::FilesView,
@@ -344,7 +344,7 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
             saved.insert(0, route);
             saved.truncate(CONTEXTS_MAX);
         });
-        if let Some(storage) = local_storage() {
+        if let Some(storage) = workspace_storage() {
             routes.saved.with_untracked(|saved| {
                 let _ = CONTEXTS_STORAGE_KEY
                     .write(&storage, &SavedWorkspaceContexts::from_routes(saved));
@@ -947,10 +947,7 @@ fn ProjectSettings(project_id: ProjectId) -> impl IntoView {
 /// Reads the contexts this browser remembers, a context saved without its machine as on
 /// `gateway`.
 fn restore_contexts(gateway: &GatewayMachine) -> Vec<WorkspaceRoute> {
-    window()
-        .local_storage()
-        .ok()
-        .flatten()
+    workspace_storage()
         .and_then(|storage| CONTEXTS_STORAGE_KEY.read(&storage).ok().flatten())
         .map_or_default(|saved| {
             saved
@@ -1131,6 +1128,15 @@ mod tests {
                 app: heron.clone(),
                 link: link.clone()
             }
+        );
+    }
+
+    #[test]
+    fn a_device_with_a_passcode_forgets_the_saved_contexts() {
+        assert!(
+            crate::views::connections::device_lock::passcode_marker::reveals_workspace(
+                CONTEXTS_STORAGE_KEY.name()
+            )
         );
     }
 

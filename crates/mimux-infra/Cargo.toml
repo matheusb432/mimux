@@ -15,7 +15,10 @@ path = "tests/main.rs"
 [dependencies]
 if-addrs = { workspace = true }
 anyhow = { workspace = true }
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+base64 = { workspace = true }
 getrandom = { workspace = true }
+hmac = "0.13"
 sha2 = { workspace = true }
 mimux-application = { workspace = true }
 mimux-replica-application = { workspace = true }

@@ -14,7 +14,7 @@ use mimux_models::RecentFiles;
 use mimux_wire::{
     feed_frames::FeedCompression,
     pb,
-    streaming::codec::FrameCodec,
+    streaming::{FRAME_BYTES_MAX, codec::FrameCodec},
     terminal::{TerminalServerFrame, TerminalServerFrameDecoder, encode_terminal_server_frame},
 };
 use prost::Message as _;
@@ -146,7 +146,10 @@ impl StreamConnection {
         .await
         .map_err(|_| Status::deadline_exceeded("Opening a stream timed out."))??;
         Ok(ClientStream {
-            framed: tokio_util::codec::Framed::new(tokio::io::join(receive, send), FrameCodec),
+            framed: tokio_util::codec::Framed::new(
+                tokio::io::join(receive, send),
+                FrameCodec::new(FRAME_BYTES_MAX),
+            ),
             _session: self.0.clone(),
         })
     }

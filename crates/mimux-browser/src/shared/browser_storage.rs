@@ -74,6 +74,11 @@ impl<T> BrowserStorageKey<T> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) const fn name(&self) -> &'static str {
+        self.name
+    }
+
     pub(crate) fn read(&self, storage: &web_sys::Storage) -> Result<Option<T>, JsValue>
     where
         T: FromStr,

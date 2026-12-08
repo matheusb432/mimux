@@ -33,6 +33,12 @@ pub(crate) async fn open(
     }
 }
 
+/// Whether a box that answered `status` with the error reason header `reason` refused the mount
+/// because this device must unlock first.
+fn refuses_locked_device(status: u16, reason: Option<&str>) -> bool {
+    status == 403 && reason == Some(mimux_wire::device_lock::ERROR_REASON_HEADER_DEVICE_LOCKED)
+}
+
 async fn mount(
     gateway: Gateway,
     path: String,
@@ -41,16 +47,25 @@ async fn mount(
     let request = web_sys::RequestInit::new();
     request.set_referrer_policy(web_sys::ReferrerPolicy::Origin);
     request.set_credentials(web_sys::RequestCredentials::Include);
-    if let Some(credential) =
-        crate::views::connections::device_credential::credential_for(&gateway.origin_untracked())
+    let headers = web_sys::Headers::new().map_err(|_| RequestError::Transport)?;
+    let origin = gateway.origin_untracked();
+    if let Some(credential) = crate::views::connections::device_credential::credential_for(&origin)
     {
-        let headers = web_sys::Headers::new().map_err(|_| RequestError::Transport)?;
         headers
             .set("authorization", &format!("Bearer {}", credential.expose()))
             .map_err(|_| RequestError::Transport)?;
-        request.set_headers(&headers);
     }
-    let url = gateway.url(&FilePreviewRequest { path: path.clone() }.mount_url());
+    if let Some(unlock) = gateway.unlock_header() {
+        headers
+            .set(mimux_wire::device_lock::UNLOCK_HEADER, &unlock)
+            .map_err(|_| RequestError::Transport)?;
+    }
+    request.set_headers(&headers);
+    let url = format!(
+        "{}{}",
+        origin.as_str(),
+        FilePreviewRequest { path: path.clone() }.mount_url()
+    );
     let response = JsFuture::from(window.fetch_with_str_and_init(&url, &request))
         .await
         .map_err(|_| RequestError::Transport)?
@@ -59,6 +74,14 @@ async fn mount(
     if !response.ok() {
         if response.status() == 401 {
             return Err(RequestError::Unauthenticated);
+        }
+        let reason = response
+            .headers()
+            .get(mimux_wire::device_lock::ERROR_REASON_HEADER)
+            .ok()
+            .flatten();
+        if refuses_locked_device(response.status(), reason.as_deref()) {
+            gateway.report_device_locked(&origin);
         }
         let reason = match response.status() {
             400 => ErrorReason::NotFile,
@@ -82,4 +105,25 @@ async fn mount(
         .as_string()
         .ok_or(RequestError::InvalidResponse)?;
     file_preview::decode_mounted_url(&body).ok_or(RequestError::InvalidResponse)
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_wire::device_lock::ERROR_REASON_HEADER_DEVICE_LOCKED;
+
+    use super::*;
+
+    #[test]
+    fn only_a_forbidden_mount_that_names_the_locked_device_relocks() {
+        assert!(refuses_locked_device(
+            403,
+            Some(ERROR_REASON_HEADER_DEVICE_LOCKED)
+        ));
+        assert!(!refuses_locked_device(403, None));
+        assert!(!refuses_locked_device(403, Some("access_denied")));
+        assert!(!refuses_locked_device(
+            401,
+            Some(ERROR_REASON_HEADER_DEVICE_LOCKED)
+        ));
+    }
 }

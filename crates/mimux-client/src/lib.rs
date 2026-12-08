@@ -151,6 +151,13 @@ impl RpcError {
             .filter(|reason| *reason != ErrorReason::Unspecified)
     }
 
+    /// Whether the server refused the call because the device must unlock with its passcode
+    /// first.
+    #[must_use]
+    pub fn is_device_locked(&self) -> bool {
+        self.reason() == Some(ErrorReason::DeviceLocked)
+    }
+
     /// Classifies the failure by the server's reason, or by its status code when it sent none.
     #[must_use]
     pub fn kind(&self) -> RpcErrorKind {

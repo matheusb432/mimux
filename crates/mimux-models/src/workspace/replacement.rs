@@ -517,6 +517,9 @@ fn record_label(
             )
         }
         (_, WorkspaceRecordValue::PairedDevice(device)) => format!("device {}", device.label),
+        (_, WorkspaceRecordValue::PairedDevicePasscode(_)) => {
+            format!("passcode of device {}", id.key())
+        }
         (_, WorkspaceRecordValue::TerminalBuiltInAction(_)) => {
             format!("built-in action {}", id.key())
         }

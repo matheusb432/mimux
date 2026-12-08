@@ -188,6 +188,8 @@ pub struct TailnetStatus {
     this_box_link_unwarned: bool,
     /// This box's own Tailscale address: its first IPv4 one, else its first.
     this_box_address: Option<IpAddr>,
+    /// This box's `MagicDNS` name, without its final dot.
+    this_box_dns_name: Option<String>,
     peers: Vec<TailnetPeer>,
 }
 
@@ -258,10 +260,12 @@ impl TailnetStatus {
                 .this_box
                 .as_ref()
                 .is_some_and(|this_box| this_box.online);
-        let this_box_address = status
-            .this_box
-            .map(TailnetPeer::from_json)
-            .and_then(|this_box| this_box.ping_address());
+        let this_box = status.this_box.map(TailnetPeer::from_json);
+        let this_box_address = this_box.as_ref().and_then(TailnetPeer::ping_address);
+        let this_box_dns_name = this_box
+            .as_ref()
+            .and_then(TailnetPeer::dns_name)
+            .map(str::to_owned);
         let this_box_link_unwarned = status
             .health
             .unwrap_or_default()
@@ -277,6 +281,7 @@ impl TailnetStatus {
             this_box_online,
             this_box_link_unwarned,
             this_box_address,
+            this_box_dns_name,
             peers,
         })
     }
@@ -299,6 +304,12 @@ impl TailnetStatus {
     #[must_use]
     pub const fn this_box_address(&self) -> Option<IpAddr> {
         self.this_box_address
+    }
+
+    /// This box's `MagicDNS` name, such as `desk.example-tailnet.ts.net`.
+    #[must_use]
+    pub fn this_box_dns_name(&self) -> Option<&str> {
+        self.this_box_dns_name.as_deref()
     }
 
     /// The machine an `ssh` alias reaches when its configuration resolves it to `hostname`: the one
@@ -361,6 +372,13 @@ impl TailnetPeer {
     #[must_use]
     pub const fn path(&self) -> TailnetPeerPath {
         self.path
+    }
+
+    /// The machine's `MagicDNS` name without its final dot, unless Tailscale gives none.
+    #[must_use]
+    pub fn dns_name(&self) -> Option<&str> {
+        let name = self.dns_name.trim_end_matches('.');
+        (!name.is_empty()).then_some(name)
     }
 
     /// The machine's Tailscale address to ping: its first IPv4 one, else its first.
@@ -466,6 +484,14 @@ mod tests {
             );
         }
         assert_eq!(status.peer_for("laptop").unwrap().host_name, "notebook");
+        assert_eq!(
+            status.this_box_dns_name(),
+            Some("desk.example-tailnet.ts.net")
+        );
+        assert_eq!(
+            status.peer_for("laptop").unwrap().dns_name(),
+            Some("laptop.example-tailnet.ts.net")
+        );
         assert_eq!(status.peer_for("192.168.1.9"), None);
         assert_eq!(status.peer_for("desk"), None, "this box is no peer");
         assert_eq!(status.peer_for("example-tailnet"), None);

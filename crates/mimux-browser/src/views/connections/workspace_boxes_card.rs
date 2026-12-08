@@ -7,12 +7,12 @@ use super::{
     authentication_gate::ConnectionSession,
     gateway::Gateway,
     gateway_monitor::GatewayReachabilityStatus,
-    wake_relay::WakeRelayLink,
+    wake_relay::HomePhoneLink,
     workspace_boxes_list::{WorkspaceBoxList, WorkspaceBoxRow},
 };
 
 /// Lists the known boxes, checking every one when it opens and on request, moves the app to one
-/// the user picks, and links to the wake relay while none answers.
+/// the user picks, and opens the home phone screen whenever the app keeps a wake relay.
 #[component]
 pub(super) fn WorkspaceBoxesCard() -> impl IntoView {
     let gateway = expect_context::<Gateway>();
@@ -40,7 +40,7 @@ pub(super) fn WorkspaceBoxesCard() -> impl IntoView {
             on_check=Callback::new(move |()| reachability.check_every_box())
             on_use=Callback::new(move |origin| reachability.use_box(origin))
         >
-            <WakeRelayLink />
+            <HomePhoneLink shown=Signal::derive(move || gateway.wake_relay().is_some()) />
         </WorkspaceBoxList>
     }
 }

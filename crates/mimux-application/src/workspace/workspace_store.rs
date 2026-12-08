@@ -15,6 +15,8 @@ pub struct WorkspaceApplied {
     pub profiles: Vec<ProfileId>,
     /// The device a tombstone removed, whose sessions end here too.
     pub device_removed: Option<PairedDeviceId>,
+    /// The device whose passcode was set or cleared, whose sessions end here too.
+    pub device_passcode_changed: Option<PairedDeviceId>,
 }
 
 #[allow(async_fn_in_trait)]
