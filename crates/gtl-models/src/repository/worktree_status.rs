@@ -7,6 +7,7 @@ use crate::{
     diffs::CommitId,
     git::{AheadBehind, BranchName, CommitCount, GitHead, GitRefName, RemoteName},
     paths::RepositoryRoot,
+    projects::comparison::ComparisonRef,
     repository::status::StatusChanges,
 };
 
@@ -23,10 +24,11 @@ pub enum WorktreeBase {
         primary: RepositoryRoot,
         commit: CommitId,
     },
-    /// The comparison branch, when no primary checkout holds a commit, as in a bare repository.
-    Comparison { branch: BranchName },
-    /// Nothing, when no primary checkout holds a commit and the repository has no local branch
-    /// named after the comparison branch.
+    /// What the comparison branch resolved to, when no primary checkout holds a commit, as in a
+    /// bare repository.
+    Comparison { reference: ComparisonRef },
+    /// Nothing, when no primary checkout holds a commit and the comparison branch resolves to no
+    /// branch.
     MissingComparison { branch: BranchName },
 }
 
@@ -43,9 +45,8 @@ impl WorktreeBase {
     #[must_use]
     pub fn label(&self) -> String {
         match self {
-            Self::Branch { branch, .. }
-            | Self::Comparison { branch }
-            | Self::MissingComparison { branch } => branch.to_string(),
+            Self::Branch { branch, .. } | Self::MissingComparison { branch } => branch.to_string(),
+            Self::Comparison { reference } => reference.to_string(),
             Self::Detached { .. } => GitHead::Detached.to_string(),
         }
     }
@@ -68,9 +69,9 @@ impl Serialize for WorktreeBase {
                 state.serialize_entry("Primary", primary)?;
                 state.serialize_entry("Commit", commit)?;
             }
-            Self::Comparison { branch } => {
+            Self::Comparison { reference } => {
                 state.serialize_entry("Kind", "Comparison")?;
-                state.serialize_entry("Branch", branch)?;
+                state.serialize_entry("Branch", &reference.to_string())?;
             }
             Self::MissingComparison { branch } => {
                 state.serialize_entry("Kind", "MissingComparison")?;
@@ -87,8 +88,8 @@ impl Serialize for WorktreeBase {
 pub enum BaseDivergence {
     Counted(AheadBehind),
     /// Nothing to count against: the primary checkout of a repository without a registered
-    /// project or without a local branch named after its comparison branch, and every worktree
-    /// whose base is [`WorktreeBase::MissingComparison`].
+    /// project or whose comparison branch resolves to no branch, and every worktree whose base is
+    /// [`WorktreeBase::MissingComparison`].
     NoBase,
     Unavailable,
 }
@@ -117,9 +118,9 @@ impl Serialize for BaseDivergence {
 pub enum PrimaryComparison {
     /// No registered project owns the repository, so it has no comparison branch.
     Unregistered,
-    /// The project's comparison branch.
-    Branch(BranchName),
-    /// The project's comparison branch, which the repository has no local branch for.
+    /// What the project's comparison branch resolved to.
+    Branch(ComparisonRef),
+    /// The project's comparison branch, which resolves to no branch in the repository.
     Missing(BranchName),
 }
 
@@ -131,9 +132,9 @@ impl Serialize for PrimaryComparison {
         let mut state = serializer.serialize_map(None)?;
         match self {
             Self::Unregistered => state.serialize_entry("State", "Unregistered")?,
-            Self::Branch(branch) => {
+            Self::Branch(reference) => {
                 state.serialize_entry("State", "Branch")?;
-                state.serialize_entry("Branch", branch)?;
+                state.serialize_entry("Branch", &reference.to_string())?;
             }
             Self::Missing(branch) => {
                 state.serialize_entry("State", "Missing")?;

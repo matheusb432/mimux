@@ -536,6 +536,13 @@ impl GitClient for FakeGitClient {
             |script| script.verify_ref,
         ))
     }
+    fn remote_default_branch(
+        &self,
+        _repo_path: &RepositoryRoot,
+        _remote: &RemoteName,
+    ) -> anyhow::Result<Option<BranchName>> {
+        Ok(None)
+    }
     fn commit_count(
         &self,
         _repo: &RepositoryRoot,
@@ -1171,6 +1178,24 @@ impl GitClient for ScriptedGitClient {
             repo_path,
             &["rev-parse", "--verify", revision.as_ref()],
         )
+    }
+    fn remote_default_branch(
+        &self,
+        repo_path: &RepositoryRoot,
+        remote: &RemoteName,
+    ) -> anyhow::Result<Option<BranchName>> {
+        let prefix = format!("{remote}/");
+        Ok(scripted_capture(
+            self,
+            repo_path,
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                &format!("refs/remotes/{remote}/HEAD"),
+            ],
+        )?
+        .and_then(|target| BranchName::try_new(target.strip_prefix(&prefix)?).ok()))
     }
     fn commit_count(
         &self,

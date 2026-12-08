@@ -184,9 +184,11 @@ impl ProjectRow {
 
     fn apply_comparison(&mut self, status: &ViewerProjectStatus) {
         match &status.branch_comparison {
-            ViewerProjectBranchComparison::Branch { commits_ahead } => {
+            ViewerProjectBranchComparison::Branch {
+                commits_ahead,
+                compared_with: base,
+            } => {
                 self.ahead_count = commits_ahead.into_inner();
-                let base = status.comparison_branch.to_string();
                 self.ahead_text = Some(match self.ahead_count {
                     0 => format!("Nothing ahead of {base}"),
                     1 => format!("1 commit ahead of {base}"),
@@ -326,12 +328,19 @@ mod tests {
             StatusChanges::Clean,
             ViewerProjectBranchComparison::Branch {
                 commits_ahead: CommitCount::new(1),
+                compared_with: gtl_models::projects::comparison::ComparisonRef::RemoteTracking {
+                    remote: gtl_models::git::RemoteName::origin(),
+                    branch: gtl_models::git::BranchName::main(),
+                },
             },
         );
 
         let row = ProjectRow::new(&project(), Some(&record(status, false)));
 
-        assert_eq!(row.ahead_text.as_deref(), Some("1 commit ahead of main"));
+        assert_eq!(
+            row.ahead_text.as_deref(),
+            Some("1 commit ahead of origin/main")
+        );
         assert_eq!(row.review, ProjectReview::Pending);
         assert!(!row.can_push);
         assert_eq!(row.warning, None);

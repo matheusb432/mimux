@@ -157,6 +157,8 @@ mod tests {
             ScriptedGitClient::applied("0\n"),
             ScriptedGitClient::rejected("no upstream"),
             ScriptedGitClient::rejected("missing comparison branch"),
+            ScriptedGitClient::rejected("missing origin copy"),
+            ScriptedGitClient::rejected("no origin default branch"),
             ScriptedGitClient::applied("origin/main\n"),
             ScriptedGitClient::applied("invalid\n"),
         ]);

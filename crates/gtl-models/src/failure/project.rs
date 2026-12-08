@@ -3,7 +3,10 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::{ErrorClass, ExternalDiagnostic, Failure, PublicFailure};
-use crate::{paths::RepositoryRoot, projects::comparison::ComparisonBranch};
+use crate::{
+    paths::RepositoryRoot,
+    projects::comparison::{ComparisonBranch, ComparisonRef, describe_resolution},
+};
 
 /// Why a project catalogue, import, or comparison operation cannot proceed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,7 +26,7 @@ pub enum ProjectFailure {
     HomeUnavailable,
     /// The folder contains more repositories than one import accepts.
     TooManyRepositories { repositories_max: u32 },
-    /// The project's local comparison branch does not exist in this repository.
+    /// The project's comparison branch resolves to no branch in this repository.
     ComparisonBranchMissing {
         path: RepositoryRoot,
         branch: ComparisonBranch,
@@ -36,6 +39,8 @@ pub enum ProjectFailure {
     NoCommonAncestor {
         path: RepositoryRoot,
         branch: ComparisonBranch,
+        /// What `branch` resolved to, boxed to keep failures small.
+        compared_with: Box<ComparisonRef>,
         /// The catalogued project whose setting names `branch`; `None` when the default applies.
         project: Option<RepositoryRoot>,
     },
@@ -152,7 +157,7 @@ impl fmt::Display for ProjectFailure {
             ),
             Self::ComparisonBranchMissing { path, branch, .. } => write!(
                 formatter,
-                "Local comparison branch '{branch}' is missing in {path}."
+                "Comparison branch '{branch}' is missing in {path}, locally and on origin."
             ),
             Self::RepositoryUnborn { path } => {
                 write!(
@@ -160,9 +165,15 @@ impl fmt::Display for ProjectFailure {
                     "The repository at {path} has no commits to compare."
                 )
             }
-            Self::NoCommonAncestor { path, branch, .. } => write!(
+            Self::NoCommonAncestor {
+                path,
+                branch,
+                compared_with,
+                ..
+            } => write!(
                 formatter,
-                "Local comparison branch '{branch}' and HEAD have no common ancestor in {path}."
+                "Comparison branch {} and HEAD have no common ancestor in {path}.",
+                describe_resolution(branch, compared_with)
             ),
             Self::ScanStale => {
                 formatter.write_str("This folder changed since the scan. Scan again.")

@@ -64,7 +64,7 @@ pub async fn record(
     };
     let ahead = status
         .and_then(|status| match &status.branch_comparison {
-            ViewerProjectBranchComparison::Branch { commits_ahead } => {
+            ViewerProjectBranchComparison::Branch { commits_ahead, .. } => {
                 Some(commits_ahead.into_inner())
             }
             ViewerProjectBranchComparison::Upstream => match &status.status {

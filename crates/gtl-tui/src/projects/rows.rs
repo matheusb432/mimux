@@ -185,8 +185,10 @@ fn describe_comparison(
     describe_failure: DescribeFailure,
 ) {
     match &status.branch_comparison {
-        ViewerProjectBranchComparison::Branch { commits_ahead } => {
-            let base = &status.comparison_branch;
+        ViewerProjectBranchComparison::Branch {
+            commits_ahead,
+            compared_with: base,
+        } => {
             row.ahead = match commits_ahead.into_inner() {
                 0 => format!("Nothing ahead of {base}"),
                 1 => format!("1 commit ahead of {base}"),
@@ -297,10 +299,14 @@ mod tests {
             StatusChanges::Clean,
             ViewerProjectBranchComparison::Branch {
                 commits_ahead: CommitCount::new(1),
+                compared_with: gtl_models::projects::comparison::ComparisonRef::RemoteTracking {
+                    remote: gtl_models::git::RemoteName::origin(),
+                    branch: gtl_models::git::BranchName::main(),
+                },
             },
         );
         let described = row(Some(&branch), describe);
-        assert_eq!(described.ahead, "1 commit ahead of main");
+        assert_eq!(described.ahead, "1 commit ahead of origin/main");
         assert!(described.can_open && !described.can_push);
 
         let mut stale = status(

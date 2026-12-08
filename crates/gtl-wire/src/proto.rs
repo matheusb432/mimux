@@ -1,5 +1,6 @@
 //! Protobuf codecs for process-neutral wire contracts.
 
+pub mod comparison_ref;
 pub mod diff_review;
 pub mod diff_target;
 pub mod failure;

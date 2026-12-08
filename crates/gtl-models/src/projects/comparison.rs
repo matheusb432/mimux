@@ -1,4 +1,7 @@
 use nutype::nutype;
+use serde::{Deserialize, Serialize};
+
+use crate::git::{BranchName, GitRevision, RemoteName};
 
 #[nutype(
     validate(predicate = valid_comparison_branch),
@@ -29,14 +32,56 @@ fn valid_comparison_branch(value: &str) -> bool {
 
 impl ComparisonBranch {
     #[must_use]
-    pub fn revision(&self) -> crate::git::GitRevision {
-        crate::git::GitRevision::comparison_branch(self)
+    pub fn revision(&self) -> GitRevision {
+        GitRevision::comparison_branch(self)
     }
 
     /// The local branch it names.
     #[must_use]
-    pub fn branch_name(&self) -> crate::git::BranchName {
-        crate::git::known_valid(crate::git::BranchName::try_new(self.to_string()))
+    pub fn branch_name(&self) -> BranchName {
+        crate::git::known_valid(BranchName::try_new(self.to_string()))
+    }
+}
+
+/// The branch a comparison branch setting resolved to in one repository.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ComparisonRef {
+    Local(BranchName),
+    /// A remote's branch as the last fetch recorded it.
+    RemoteTracking {
+        remote: RemoteName,
+        branch: BranchName,
+    },
+}
+
+impl ComparisonRef {
+    #[must_use]
+    pub fn revision(&self) -> GitRevision {
+        match self {
+            Self::Local(branch) => GitRevision::local_branch(branch),
+            Self::RemoteTracking { remote, branch } => GitRevision::remote_branch(remote, branch),
+        }
+    }
+}
+
+/// Names a comparison branch setting and, when it resolved to a branch of another name, that
+/// branch, such as `'main'` or `'main' (resolved to origin/trunk)`.
+#[must_use]
+pub fn describe_resolution(branch: &ComparisonBranch, reference: &ComparisonRef) -> String {
+    if reference.to_string() == branch.to_string() {
+        format!("'{branch}'")
+    } else {
+        format!("'{branch}' (resolved to {reference})")
+    }
+}
+
+/// The branch as a user writes it, such as `main` or `origin/main`.
+impl std::fmt::Display for ComparisonRef {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local(branch) => write!(formatter, "{branch}"),
+            Self::RemoteTracking { remote, branch } => write!(formatter, "{remote}/{branch}"),
+        }
     }
 }
 

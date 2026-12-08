@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package gtl.v1;
 
+import "gtl/v1/common.proto";
+
 // A typed failure reason. RPC errors carry it as the only detail of a
 // google.rpc.Status; in-band outcomes embed it directly. Clients branch on the
 // reason and render their own text; the status message is English diagnostics.
@@ -290,6 +292,8 @@ message ProjectFailureNoCommonAncestor {
   string branch = 2;
   // The catalogued project whose setting names the branch; absent when the default applies.
   optional string project = 3;
+  // What the branch resolved to.
+  ComparisonRef compared_with = 4;
 }
 
 message ProjectFailureScanStale {}

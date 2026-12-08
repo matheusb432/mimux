@@ -18,10 +18,11 @@ use gtl_application::{
 };
 use gtl_infra::{app_state::SqliteAppState, git_client::HybridGitClient, testing::TestRepository};
 use gtl_models::{
+    git::{BranchName, RemoteName},
     paths::RepositoryRoot,
     projects::{
         catalogue::{ProjectGroups, ProjectMetadata},
-        comparison::ComparisonBranch,
+        comparison::{ComparisonBranch, ComparisonRef},
     },
     recipes::RecipeBatchId,
     viewer::ViewerTabId,
@@ -199,6 +200,45 @@ async fn persisted_settings_inherit_across_worktrees_and_explicit_registration_w
     assert_eq!(
         reopened.comparison_branch(&root).unwrap().unwrap().as_ref(),
         "develop"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_local_branch_falls_back_to_origins_copy_then_to_origins_default_branch() {
+    let fixture = Fixture::new().await;
+    let repository = &fixture.repository;
+    let root = repository.root();
+    fixture.register("PRJ", "project", &root).await;
+    let _origin = repository.add_bare_origin(fixture.directory.path().join("origin.git"));
+    repository.git(&["push", "-q", "origin", "feature:release"]);
+    repository.git(&["branch", "-D", "main"]);
+    let resolved = || {
+        comparison::resolve(&root, &HybridGitClient, &fixture.database).map(|resolved| {
+            match resolved {
+                comparison::ResolvedComparison::Branch { reference, .. } => Some(reference),
+                comparison::ResolvedComparison::Upstream { .. } => None,
+            }
+        })
+    };
+    let origin_branch = |branch: &str| ComparisonRef::RemoteTracking {
+        remote: RemoteName::origin(),
+        branch: BranchName::try_new(branch).unwrap(),
+    };
+    assert_eq!(resolved().unwrap(), Some(origin_branch("main")));
+
+    fixture.set_branch("PRJ", "main", "develop").await;
+    assert!(matches!(
+        resolved(),
+        Err(comparison::ComparisonError::MissingBranch { .. })
+    ));
+    repository.git(&["remote", "set-head", "origin", "release"]);
+    assert_eq!(resolved().unwrap(), Some(origin_branch("release")));
+    repository.git(&["branch", "develop", "feature"]);
+    assert_eq!(
+        resolved().unwrap(),
+        Some(ComparisonRef::Local(
+            BranchName::try_new("develop").unwrap()
+        ))
     );
 }
 

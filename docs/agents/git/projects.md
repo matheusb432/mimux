@@ -70,8 +70,8 @@ Failed rows remain available for correction.
 ## Comparisons
 
 Default comparisons use the current branch's upstream when present.
-Otherwise they compare committed changes since the common ancestor with the configured local comparison branch, initially `main`.
-The setting resolves only local branches under `refs/heads/`, not tags or remote references.
+Otherwise they compare committed changes since the common ancestor with the configured comparison branch, initially `main`.
+The setting names a branch, not a tag: it resolves to the local branch of that name, else `origin`'s copy of it as last fetched, else the branch `refs/remotes/origin/HEAD` names, which records `origin`'s default branch when a clone or `git remote set-head` sets it; results name the branch it resolved to, such as `origin/main`.
 Working-tree edits are a separate Local changes view.
 Explicit revisions and ranges keep their requested meaning.
 

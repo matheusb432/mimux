@@ -123,7 +123,9 @@ fn header(statuses: &WorktreeStatuses) -> String {
                 compared(primary)
             )
         }
-        WorktreeBase::Comparison { branch } => format!("Base: {branch} (no primary checkout)"),
+        WorktreeBase::Comparison { reference } => {
+            format!("Base: {reference} (no primary checkout)")
+        }
         WorktreeBase::MissingComparison { branch } => {
             format!("Base: none, comparison branch {branch} is missing (no primary checkout)")
         }
@@ -253,6 +255,7 @@ mod tests {
     use gtl_models::{
         git::{BranchName, GitHead, GitRefName, RemoteName},
         paths::RepositoryRoot,
+        projects::comparison::ComparisonRef,
         repository::{PathCount, worktree_status::UpstreamBranch},
     };
 
@@ -358,7 +361,7 @@ mod tests {
             format_table(
                 &statuses(
                     base,
-                    PrimaryComparison::Branch(BranchName::try_new("main").unwrap())
+                    PrimaryComparison::Branch(ComparisonRef::Local(BranchName::main()))
                 ),
                 None
             ),
@@ -399,12 +402,23 @@ mod tests {
             header(&statuses(detached, PrimaryComparison::Unregistered)),
             "Base: acme's detached HEAD at bf38816; acme has no comparison branch"
         );
-        let bare = WorktreeBase::Comparison {
+        let origin_main = || ComparisonRef::RemoteTracking {
+            remote: RemoteName::origin(),
             branch: BranchName::main(),
         };
         assert_eq!(
+            header(&statuses(
+                primary(),
+                PrimaryComparison::Branch(origin_main())
+            )),
+            "Base: feat/base, checked out in acme; acme is compared with origin/main"
+        );
+        let bare = WorktreeBase::Comparison {
+            reference: origin_main(),
+        };
+        assert_eq!(
             header(&statuses(bare, PrimaryComparison::Unregistered)),
-            "Base: main (no primary checkout)"
+            "Base: origin/main (no primary checkout)"
         );
         let bare_without_comparison = WorktreeBase::MissingComparison {
             branch: BranchName::main(),

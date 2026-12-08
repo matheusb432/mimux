@@ -58,14 +58,17 @@ fn branch_comparison(
         Ok(super::comparison::ResolvedComparison::Upstream { .. }) => {
             ViewerProjectBranchComparison::Upstream
         }
-        Ok(comparison @ super::comparison::ResolvedComparison::Branch { .. }) => {
-            match git.commit_count(path, &comparison.commit_range())? {
-                Some(commits_ahead) => ViewerProjectBranchComparison::Branch { commits_ahead },
-                None => ViewerProjectBranchComparison::Unavailable {
-                    failure: ProjectFailure::CommitCountUnavailable.into(),
-                },
-            }
-        }
+        Ok(
+            ref comparison @ super::comparison::ResolvedComparison::Branch { ref reference, .. },
+        ) => match git.commit_count(path, &comparison.commit_range())? {
+            Some(commits_ahead) => ViewerProjectBranchComparison::Branch {
+                commits_ahead,
+                compared_with: reference.clone(),
+            },
+            None => ViewerProjectBranchComparison::Unavailable {
+                failure: ProjectFailure::CommitCountUnavailable.into(),
+            },
+        },
         Err(error) if error.is_unavailable() => ViewerProjectBranchComparison::Unavailable {
             failure: error.classify().into_failure(),
         },

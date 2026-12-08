@@ -1208,13 +1208,18 @@ message GetViewerProjectStatusResponse {
   ViewerProjectBranchComparison branch_comparison = 5;
 }
 message ViewerProjectBranchComparison {
-  reserved 3;
-  reserved "unavailable_reason";
+  reserved 2, 3;
+  reserved "commits_ahead", "unavailable_reason";
   oneof state {
     Empty upstream = 1;
-    uint64 commits_ahead = 2;
+    ViewerProjectBranchAhead branch = 5;
     Failure unavailable = 4;
   }
+}
+message ViewerProjectBranchAhead {
+  uint64 commits_ahead = 1;
+  // What the project's comparison branch resolved to.
+  ComparisonRef compared_with = 2;
 }
 message ComparisonBranchFieldUpdate {
   oneof operation {

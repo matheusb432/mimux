@@ -14,7 +14,8 @@ gtl diff HEAD # staged, unstaged and untracked changes since HEAD
 
 The default comparison uses the current branch's upstream. When there is no upstream, it shows
 committed changes since the common ancestor with the project's comparison branch, initially
-local `main`. Change that branch through the project's Edit action in the git window.
+`main`. Without a local branch of that name it uses `origin`'s copy, then `origin`'s default
+branch. Change that branch through the project's Edit action in the git window.
 
 Local changes are a separate comparison. Use `HEAD` as above, or open Local changes from the
 Projects dashboard.

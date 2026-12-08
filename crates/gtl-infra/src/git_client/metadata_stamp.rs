@@ -150,7 +150,8 @@ impl RepositoryMetadataStamp {
         stamp
     }
 
-    /// Reads the stamp of the worktree at `root`; `references` are paths such as `refs/heads/main`.
+    /// Reads the stamp of the worktree at `root`; `references` are paths such as `refs/heads/main`,
+    /// and a symbolic one, such as `refs/remotes/origin/HEAD`, also stamps the reference it names.
     #[must_use]
     pub fn read<'reference>(
         root: &Path,
@@ -185,7 +186,11 @@ impl RepositoryMetadataStamp {
                 references
                     .into_iter()
                     .filter(|reference| reference.starts_with("refs/") && !reference.contains(".."))
-                    .map(|reference| common_dir.join(reference)),
+                    .flat_map(|reference| {
+                        let path = common_dir.join(reference);
+                        let target = symbolic_target(&path).map(|target| common_dir.join(target));
+                        std::iter::once(path).chain(target)
+                    }),
             ),
         )
     }
@@ -257,8 +262,13 @@ fn git_directories(root: &Path, dot_git: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn head_reference(git_dir: &Path) -> Option<String> {
-    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
-    let reference = head.strip_prefix("ref:")?.trim();
+    symbolic_target(&git_dir.join("HEAD"))
+}
+
+/// The reference a loose symbolic reference file names; packed references are never symbolic.
+fn symbolic_target(path: &Path) -> Option<String> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let reference = content.strip_prefix("ref:")?.trim();
     (reference.starts_with("refs/") && !reference.contains("..")).then(|| reference.to_owned())
 }
 
@@ -350,6 +360,22 @@ mod tests {
             assert!(!stamp.is_current(), "{relative} removal");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_symbolic_reference_also_stamps_the_branch_it_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = TestRepository::init(directory.path().join("repository"));
+        repository.write("file", "initial");
+        repository.commit_all("initial");
+        repository.add_bare_origin(directory.path().join("origin.git"));
+        repository.git(&["remote", "set-head", "origin", "main"]);
+        repository.write("file", "ahead");
+        repository.commit_all("ahead");
+        let stamp = RepositoryMetadataStamp::read(repository.path(), ["refs/remotes/origin/HEAD"]);
+        assert!(stamp.is_current());
+        repository.git(&["push", "-q"]);
+        assert!(!stamp.is_current());
     }
 
     #[test]

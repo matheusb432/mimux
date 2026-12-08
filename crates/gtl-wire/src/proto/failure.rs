@@ -16,7 +16,10 @@ use gtl_models::{
 #[cfg(feature = "grpc")]
 pub use status::{StatusFailure, class_code, code_class, decode_status, encode_status};
 
-use crate::v1;
+use crate::{
+    proto::comparison_ref::{decode_comparison_ref, encode_comparison_ref},
+    v1,
+};
 
 #[must_use]
 pub fn encode_failure(failure: &Failure) -> v1::Failure {
@@ -417,11 +420,13 @@ pub fn encode_project_failure(failure: &ProjectFailure) -> v1::ProjectFailure {
         ProjectFailure::NoCommonAncestor {
             path,
             branch,
+            compared_with,
             project,
         } => Reason::NoCommonAncestor(v1::ProjectFailureNoCommonAncestor {
             path: path.to_string(),
             branch: branch.to_string(),
             project: project.as_ref().map(ToString::to_string),
+            compared_with: Some(encode_comparison_ref(compared_with)),
         }),
         ProjectFailure::ScanStale => Reason::ScanStale(v1::ProjectFailureScanStale {}),
         ProjectFailure::CommitCountUnavailable => {
@@ -475,6 +480,7 @@ pub fn decode_project_failure(failure: v1::ProjectFailure) -> Option<ProjectFail
         Reason::NoCommonAncestor(value) => ProjectFailure::NoCommonAncestor {
             path: path(value.path)?,
             branch: value.branch.try_into().ok()?,
+            compared_with: Box::new(decode_comparison_ref(value.compared_with?)?),
             project: optional_path(value.project)?,
         },
         Reason::ScanStale(_) => ProjectFailure::ScanStale,
@@ -716,6 +722,12 @@ mod tests {
                 path: RepositoryRoot::try_new("//fixture.invalid/repositories/work/repo".into())
                     .unwrap(),
                 branch: "main".to_owned().try_into().unwrap(),
+                compared_with: Box::new(
+                    gtl_models::projects::comparison::ComparisonRef::RemoteTracking {
+                        remote: gtl_models::git::RemoteName::origin(),
+                        branch: gtl_models::git::BranchName::try_new("trunk").unwrap(),
+                    },
+                ),
                 project: None,
             }),
             Failure::Project(ProjectFailure::ComparisonBranchMissing {

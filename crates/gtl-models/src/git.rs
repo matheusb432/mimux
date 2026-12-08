@@ -336,6 +336,12 @@ impl GitRevision {
         known_valid(Self::try_new(format!("refs/remotes/{remote}/{branch}")))
     }
 
+    /// Returns `refs/remotes/<remote>/HEAD`, which points at `remote`'s default branch.
+    #[must_use]
+    pub fn remote_head(remote: &RemoteName) -> Self {
+        known_valid(Self::try_new(format!("refs/remotes/{remote}/HEAD")))
+    }
+
     /// Returns the abbreviated remote-tracking revision for `branch`.
     #[must_use]
     pub fn remote_tracking(remote: &RemoteName, branch: &BranchName) -> Self {

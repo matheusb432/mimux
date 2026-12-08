@@ -845,6 +845,9 @@ async fn register_project_status_combinations(
             },
             branch_comparison: ViewerProjectBranchComparison::Branch {
                 commits_ahead: gtl_models::git::CommitCount::new(ahead),
+                compared_with: gtl_models::projects::comparison::ComparisonRef::Local(
+                    gtl_models::git::BranchName::main(),
+                ),
             },
         };
         status_index::record(&project, Some(&status), &catalogue.projects(), connection).await?;

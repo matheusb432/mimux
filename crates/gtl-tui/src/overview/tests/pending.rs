@@ -84,6 +84,9 @@ fn status(id: &str, ahead: u64, dirty: bool) -> ViewerProjectStatus {
         comparison_branch: "main".to_owned().try_into().unwrap(),
         branch_comparison: ViewerProjectBranchComparison::Branch {
             commits_ahead: CommitCount::new(ahead),
+            compared_with: gtl_models::projects::comparison::ComparisonRef::Local(
+                gtl_models::git::BranchName::main(),
+            ),
         },
     }
 }

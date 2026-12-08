@@ -213,6 +213,36 @@ impl GitClient for HybridGitClient {
         })
         .or_else(|_| succeeds(repo_path, &["rev-parse", "--verify", revision.as_ref()]))
     }
+    fn remote_default_branch(
+        &self,
+        repo_path: &RepositoryRoot,
+        remote: &RemoteName,
+    ) -> anyhow::Result<Option<BranchName>> {
+        let pointer = GitRevision::remote_head(remote);
+        let prefix = format!("refs/remotes/{remote}/");
+        let branch = |target: &str| {
+            target
+                .strip_prefix(prefix.as_str())
+                .and_then(|branch| BranchName::try_new(branch).ok())
+        };
+        status_context::with_repository(repo_path.as_ref(), |repository| {
+            let Some(reference) = repository.try_find_reference(pointer.as_ref())? else {
+                return Ok(None);
+            };
+            Ok(reference
+                .target()
+                .try_name()
+                .and_then(|target| target.as_bstr().to_str().ok())
+                .and_then(&branch))
+        })
+        .or_else(|_| {
+            Ok(
+                capture(repo_path, &["symbolic-ref", "--quiet", pointer.as_ref()])?
+                    .as_deref()
+                    .and_then(&branch),
+            )
+        })
+    }
     fn commit_count(
         &self,
         repo_path: &RepositoryRoot,

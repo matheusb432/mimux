@@ -511,6 +511,7 @@ mod tests {
     use gtl_models::{
         diffs::CommitId,
         git::{AheadBehind, BranchName, GitHead},
+        projects::comparison::ComparisonRef,
         repository::{
             PathCount,
             worktree_status::{BaseDivergence, PrimaryComparison, WorktreeBase},
@@ -541,7 +542,7 @@ mod tests {
     fn statuses(worktree: PreparedWorktree) -> PreparedWorktreeStatuses {
         PreparedWorktreeStatuses {
             base: WorktreeBase::Comparison {
-                branch: BranchName::main(),
+                reference: ComparisonRef::Local(BranchName::main()),
             },
             primary_comparison: PrimaryComparison::Unregistered,
             worktrees: vec![worktree],

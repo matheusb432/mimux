@@ -222,7 +222,11 @@ mod tests {
 
         let result = result.unwrap();
         assert!(result.placement.is_none());
-        assert!(result.notes[0].text.contains("Local comparison branch"));
+        assert!(
+            result.notes[0]
+                .text
+                .contains("Comparison branch 'main' is missing")
+        );
     }
 
     #[test]

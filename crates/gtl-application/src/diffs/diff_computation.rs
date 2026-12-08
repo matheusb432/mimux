@@ -218,9 +218,10 @@ pub(super) fn resolve_target_ranges(
                 crate::projects::comparison::ResolvedComparison::Upstream { .. } => {
                     (DiffRanges::unpushed(&base), false)
                 }
-                crate::projects::comparison::ResolvedComparison::Branch { branch, .. } => {
+                crate::projects::comparison::ResolvedComparison::Branch { .. } => {
                     notes.push(Note::info(format!(
-                        "no upstream; comparing branch changes against {branch}"
+                        "no upstream; comparing branch changes against {}",
+                        comparison.name()
                     )));
                     (DiffRanges::merge(&base), true)
                 }

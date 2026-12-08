@@ -596,7 +596,8 @@ pub struct DiffTuiArgs {
 #[derive(Debug, Args)]
 pub struct DiffRevisionArgs {
     /// Diff unpushed commits, or committed branch changes against the project comparison
-    /// branch (default: local main) when no upstream exists. This is the default target.
+    /// branch (default: main, or origin's copy of it or origin's default branch without a local
+    /// one) when no upstream exists. This is the default target.
     #[arg(long, conflicts_with_all = ["target", "last"])]
     pub unpushed: bool,
     /// Base commit (including staged, unstaged, and untracked changes), a
@@ -652,8 +653,7 @@ pub struct StatusArgs {
     pub recursive: bool,
     /// Show every worktree of this repository with two counts: commits ahead of and behind the
     /// base, which is the branch checked out in the primary checkout (the primary checkout itself
-    /// is compared with the project's comparison branch when it has a local branch of that
-    /// name), and commits ahead of and behind its
+    /// is compared with the project's comparison branch), and commits ahead of and behind its
     /// upstream as last fetched, or, without one, commits on no remote. The primary checkout
     /// comes first, then worktrees with unpushed commits, then the rest, alphabetically.
     #[arg(short = 'w', long, conflicts_with = "recursive")]

@@ -26,3 +26,10 @@ message Artifact {
 }
 
 message Empty {}
+
+// A branch a comparison branch setting resolved to.
+message ComparisonRef {
+  string branch = 1;
+  // The remote whose branch it is as last fetched; absent for a local branch.
+  optional string remote = 2;
+}

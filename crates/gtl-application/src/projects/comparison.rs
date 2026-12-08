@@ -1,9 +1,9 @@
 use gtl_models::{
     diffs::{CommitId, PinnedRange},
     failure::{Classification, Classified, ErrorClass, ProjectFailure},
-    git::{GitRange, GitRevision},
+    git::{GitRange, GitRevision, RemoteName},
     paths::RepositoryRoot,
-    projects::comparison::ComparisonBranch,
+    projects::comparison::{ComparisonBranch, ComparisonRef, describe_resolution},
 };
 
 use crate::ports::{GitClient, GitEffect, ProjectComparisonReader};
@@ -14,7 +14,7 @@ pub enum ResolvedComparison {
         reference: GitRevision,
     },
     Branch {
-        branch: ComparisonBranch,
+        reference: ComparisonRef,
         tip: CommitId,
         ancestor: CommitId,
     },
@@ -25,17 +25,17 @@ impl ResolvedComparison {
     pub fn reference(&self) -> GitRevision {
         match self {
             Self::Upstream { reference } => reference.clone(),
-            Self::Branch { branch, .. } => branch.revision(),
+            Self::Branch { reference, .. } => reference.revision(),
         }
     }
 
-    /// Names the compared upstream or local branch as a user writes it.
+    /// Names the compared upstream or branch as a user writes it.
     #[must_use]
     pub fn name(&self) -> GitRevision {
         match self {
             Self::Upstream { reference } => reference.clone(),
-            Self::Branch { branch, .. } => {
-                GitRevision::try_new(branch.to_string()).unwrap_or_else(|_| branch.revision())
+            Self::Branch { reference, .. } => {
+                GitRevision::try_new(reference.to_string()).unwrap_or_else(|_| reference.revision())
             }
         }
     }
@@ -59,7 +59,7 @@ impl ResolvedComparison {
 #[derive(Debug, thiserror::Error)]
 pub enum ComparisonError {
     #[error(
-        "Local comparison branch '{branch}' is missing in {path}. Change the project's comparison branch in Projects."
+        "Comparison branch '{branch}' is missing in {path}, locally and on origin. Change the project's comparison branch in Projects."
     )]
     MissingBranch {
         path: RepositoryRoot,
@@ -69,11 +69,14 @@ pub enum ComparisonError {
     #[error("The repository at {path} has no commits to compare.")]
     Unborn { path: RepositoryRoot },
     #[error(
-        "Local comparison branch '{branch}' and HEAD have no common ancestor in {path}. Change the project's comparison branch in Projects."
+        "Comparison branch {} and HEAD have no common ancestor in {path}. Change the project's comparison branch in Projects.",
+        describe_resolution(.branch, .reference)
     )]
     NoCommonAncestor {
         path: RepositoryRoot,
         branch: ComparisonBranch,
+        /// What `branch` resolved to, boxed to keep comparison errors small.
+        reference: Box<ComparisonRef>,
         project: Option<RepositoryRoot>,
     },
     #[error(transparent)]
@@ -96,10 +99,12 @@ impl Classified for ComparisonError {
             Self::NoCommonAncestor {
                 path,
                 branch,
+                reference,
                 project,
             } => ProjectFailure::NoCommonAncestor {
                 path: path.clone(),
                 branch: branch.clone(),
+                compared_with: reference.clone(),
                 project: project.clone(),
             },
             Self::Unexpected(_) => return Classification::Private(ErrorClass::Internal),
@@ -169,28 +174,72 @@ pub(super) fn resolve_local(
     comparisons: &impl ProjectComparisonReader,
 ) -> Result<ResolvedComparison, ComparisonError> {
     let ConfiguredComparison { branch, project } = configured_comparison(path, git, comparisons)?;
-    let reference = branch.revision();
-    if !git.revision_exists(path, &reference)? {
+    let Some(reference) = resolve_comparison_ref(path, &branch, git)? else {
         return Err(ComparisonError::MissingBranch {
             path: path.clone(),
             branch,
             project,
         });
-    }
+    };
     if !git.revision_exists(path, &GitRevision::head())? {
         return Err(ComparisonError::Unborn { path: path.clone() });
     }
-    let tip = git.resolve_commit_id(path, &reference)?;
+    let revision = reference.revision();
+    let tip = git.resolve_commit_id(path, &revision)?;
     let ancestor = git
-        .find_merge_base(path, &reference, &GitRevision::head())?
+        .find_merge_base(path, &revision, &GitRevision::head())?
         .ok_or_else(|| ComparisonError::NoCommonAncestor {
             path: path.clone(),
-            branch: branch.clone(),
+            branch,
+            reference: Box::new(reference.clone()),
             project,
         })?;
     Ok(ResolvedComparison::Branch {
-        branch,
+        reference,
         tip,
         ancestor,
     })
+}
+
+/// The first branch the repository has among the local branch `branch` names, `origin`'s copy of
+/// it, and `origin`'s default branch.
+pub fn resolve_comparison_ref(
+    path: &RepositoryRoot,
+    branch: &ComparisonBranch,
+    git: &impl GitClient,
+) -> anyhow::Result<Option<ComparisonRef>> {
+    let origin = RemoteName::origin();
+    let local = ComparisonRef::Local(branch.branch_name());
+    if git.revision_exists(path, &local.revision())? {
+        return Ok(Some(local));
+    }
+    let copy = ComparisonRef::RemoteTracking {
+        remote: origin.clone(),
+        branch: branch.branch_name(),
+    };
+    if git.revision_exists(path, &copy.revision())? {
+        return Ok(Some(copy));
+    }
+    let Some(default_branch) = git.remote_default_branch(path, &origin)? else {
+        return Ok(None);
+    };
+    let default = ComparisonRef::RemoteTracking {
+        remote: origin,
+        branch: default_branch,
+    };
+    Ok(git
+        .revision_exists(path, &default.revision())?
+        .then_some(default))
+}
+
+/// The refs whose changes can change what [`resolve_comparison_ref`] returns for `branch`, apart
+/// from the target of `origin`'s default-branch pointer.
+#[must_use]
+pub fn comparison_candidate_revisions(branch: &ComparisonBranch) -> [GitRevision; 3] {
+    let origin = RemoteName::origin();
+    [
+        branch.revision(),
+        GitRevision::remote_branch(&origin, &branch.branch_name()),
+        GitRevision::remote_head(&origin),
+    ]
 }

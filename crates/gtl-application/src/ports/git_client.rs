@@ -283,6 +283,14 @@ pub trait GitClient: Clone + Send + Sync + 'static {
         revision: &GitRevision,
     ) -> anyhow::Result<bool>;
 
+    /// The branch `refs/remotes/<remote>/HEAD` names, which records `remote`'s default branch when
+    /// a clone or `git remote set-head` sets it; none without that symbolic ref.
+    fn remote_default_branch(
+        &self,
+        repo_path: &RepositoryRoot,
+        remote: &RemoteName,
+    ) -> anyhow::Result<Option<BranchName>>;
+
     fn commit_count(
         &self,
         repo_path: &RepositoryRoot,

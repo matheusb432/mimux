@@ -9,7 +9,7 @@ use std::{
 };
 
 use gtl_application::{
-    projects::{get_viewer_project_status, list_viewer_projects, status_index},
+    projects::{comparison, get_viewer_project_status, list_viewer_projects, status_index},
     repositories::get_repository_statuses,
 };
 use gtl_infra::{
@@ -108,11 +108,23 @@ impl ProjectStatusCheck {
             } => Some(format!("refs/remotes/{reference}")),
             _ => None,
         };
-        upstream
-            .into_iter()
-            .chain([format!("refs/heads/{}", project.comparison_branch)])
-            .collect()
+        let mut references = Vec::new();
+        for reference in upstream.into_iter().chain(comparison_references(project)) {
+            if !references.contains(&reference) {
+                references.push(reference);
+            }
+        }
+        references
     }
+}
+
+/// The refs that decide what the project's comparison branch resolves to; stamping
+/// `origin`'s default-branch pointer also stamps the branch it names.
+fn comparison_references(project: &ViewerProject) -> Vec<String> {
+    comparison::comparison_candidate_revisions(&project.comparison_branch)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn status_result(name: ProjectName, status: &RepositoryStatus) -> StatusResult {
@@ -755,7 +767,7 @@ impl Monitor {
             .iter()
             .map(|project| {
                 let references = self.entries.get(&project.id).map_or_else(
-                    || vec![format!("refs/heads/{}", project.comparison_branch)],
+                    || comparison_references(project),
                     |entry| entry.check.references(project),
                 );
                 let stamp = RepositoryMetadataStamp::read(
@@ -917,7 +929,13 @@ mod tests {
         };
         let first_references = vec!["refs/heads/main".to_owned()];
         let references = check.references(&project);
-        assert!(references.contains(&"refs/heads/main".to_owned()));
+        for candidate in [
+            "refs/heads/main",
+            "refs/remotes/origin/main",
+            "refs/remotes/origin/HEAD",
+        ] {
+            assert!(references.contains(&candidate.to_owned()), "{candidate}");
+        }
         std::fs::create_dir_all(temporary.path().join(".git/refs/remotes/origin")).unwrap();
         std::fs::write(temporary.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         let stamp =

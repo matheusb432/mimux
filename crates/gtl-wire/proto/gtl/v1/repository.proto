@@ -184,11 +184,13 @@ message GetWorktreeStatusesResponse {
   reserved 1;
   reserved "comparison";
   WorktreeBase base = 3;
+  reserved 4;
+  reserved "primary_comparison_branch";
   // What the primary checkout is compared with; neither is set without a registered project.
   oneof primary_comparison {
-    // The project's comparison branch.
-    string primary_comparison_branch = 4;
-    // The project's comparison branch, which the repository has no local branch for.
+    // What the project's comparison branch resolved to.
+    ComparisonRef primary_comparison_ref = 6;
+    // The project's comparison branch, which resolves to no branch in the repository.
     string primary_comparison_missing = 5;
   }
   // The primary checkout first, then worktrees with unpushed commits, then the rest.
@@ -197,13 +199,15 @@ message GetWorktreeStatusesResponse {
 
 // What linked worktrees are compared with to count their own commits.
 message WorktreeBase {
+  reserved 3;
+  reserved "comparison";
   oneof base {
     WorktreePrimaryBranch primary_branch = 1;
     WorktreePrimaryDetached primary_detached = 2;
-    // The comparison branch, when no primary checkout holds a commit.
-    string comparison = 3;
-    // The comparison branch, when no primary checkout holds a commit and the repository has no
-    // local branch of that name, so nothing is counted against it.
+    // What the comparison branch resolved to, when no primary checkout holds a commit.
+    ComparisonRef comparison_ref = 5;
+    // The comparison branch, when no primary checkout holds a commit and it resolves to no
+    // branch, so nothing is counted against it.
     string missing_comparison = 4;
   }
 }

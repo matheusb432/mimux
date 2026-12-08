@@ -10,6 +10,7 @@ use gtl_models::{
 use super::{ViewerCodecError, required};
 use crate::{
     proto::{
+        comparison_ref::{decode_comparison_ref, encode_comparison_ref},
         failure::{decode_failure, encode_failure},
         project_scope::{decode_scope_filter, encode_scope_filter},
         repository_status::encode_changes,
@@ -531,9 +532,13 @@ fn encode_branch_comparison(
     v1::ViewerProjectBranchComparison {
         state: Some(match comparison {
             ViewerProjectBranchComparison::Upstream => State::Upstream(v1::Empty {}),
-            ViewerProjectBranchComparison::Branch { commits_ahead } => {
-                State::CommitsAhead(commits_ahead.into_inner())
-            }
+            ViewerProjectBranchComparison::Branch {
+                commits_ahead,
+                compared_with,
+            } => State::Branch(v1::ViewerProjectBranchAhead {
+                commits_ahead: commits_ahead.into_inner(),
+                compared_with: Some(encode_comparison_ref(&compared_with)),
+            }),
             ViewerProjectBranchComparison::Unavailable { failure } => {
                 State::Unavailable(encode_failure(&failure))
             }
@@ -548,8 +553,10 @@ fn decode_branch_comparison(
 
     Ok(match required(comparison.state)? {
         State::Upstream(_) => ViewerProjectBranchComparison::Upstream,
-        State::CommitsAhead(count) => ViewerProjectBranchComparison::Branch {
-            commits_ahead: CommitCount::new(count),
+        State::Branch(ahead) => ViewerProjectBranchComparison::Branch {
+            commits_ahead: CommitCount::new(ahead.commits_ahead),
+            compared_with: decode_comparison_ref(required(ahead.compared_with)?)
+                .ok_or(ViewerCodecError::InvalidMessage)?,
         },
         State::Unavailable(failure) => ViewerProjectBranchComparison::Unavailable {
             failure: decode_failure(failure).ok_or(ViewerCodecError::InvalidMessage)?,

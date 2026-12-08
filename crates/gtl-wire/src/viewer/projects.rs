@@ -202,6 +202,8 @@ pub enum ViewerProjectBranchComparison {
     Upstream,
     Branch {
         commits_ahead: gtl_models::git::CommitCount,
+        /// What the project's comparison branch resolved to.
+        compared_with: gtl_models::projects::comparison::ComparisonRef,
     },
     Unavailable {
         failure: gtl_models::failure::Failure,
@@ -249,7 +251,7 @@ impl ViewerProjectStatus {
             | (_, ViewerProjectBranchComparison::Unavailable { .. }) => StatusClass::Warn,
             (
                 RepositoryStatus::Present { changes, .. },
-                ViewerProjectBranchComparison::Branch { commits_ahead },
+                ViewerProjectBranchComparison::Branch { commits_ahead, .. },
             ) => {
                 if changes.is_dirty() || commits_ahead.into_inner() > 0 {
                     StatusClass::Pending

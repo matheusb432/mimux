@@ -5,6 +5,7 @@ use gtl_models::{
     failure::ErrorMeta,
     git::{BranchName, GitHead, GitRange, GitRevision},
     paths::RepositoryRoot,
+    projects::comparison::ComparisonRef,
     repository::{
         status::StatusChanges,
         worktree_status::{
@@ -165,9 +166,7 @@ pub fn prepare(
         .into_iter()
         .map(|worktree| PreparedWorktree {
             base_tip: if worktree.is_primary {
-                primary_comparison
-                    .as_ref()
-                    .and_then(|comparison| comparison.tip.clone())
+                primary_comparison.as_ref().and_then(ComparisonTip::tip)
             } else {
                 base_tip.clone()
             },
@@ -185,17 +184,21 @@ pub fn prepare(
     })
 }
 
-/// The comparison branch, with its tip when the repository has a local branch of that name.
+/// The comparison branch setting, with what it resolved to and that branch's tip.
 #[derive(Clone)]
 struct ComparisonTip {
     branch: BranchName,
-    tip: Option<CommitId>,
+    resolved: Option<(ComparisonRef, CommitId)>,
 }
 
 impl ComparisonTip {
+    fn tip(&self) -> Option<CommitId> {
+        self.resolved.as_ref().map(|(_, tip)| tip.clone())
+    }
+
     fn into_primary_comparison(self) -> PrimaryComparison {
-        match self.tip {
-            Some(_) => PrimaryComparison::Branch(self.branch),
+        match self.resolved {
+            Some((reference, _)) => PrimaryComparison::Branch(reference),
             None => PrimaryComparison::Missing(self.branch),
         }
     }
@@ -231,15 +234,19 @@ fn comparison_base(
     primary_comparison: Option<&ComparisonTip>,
     git: &impl GitClient,
 ) -> anyhow::Result<(WorktreeBase, Option<CommitId>)> {
-    let ComparisonTip { branch, tip } = match primary_comparison {
+    let comparison = match primary_comparison {
         Some(comparison) => comparison.clone(),
         None => comparison_tip(root, setting, git)?,
     };
-    let base = match tip {
-        Some(_) => WorktreeBase::Comparison { branch },
-        None => WorktreeBase::MissingComparison { branch },
-    };
-    Ok((base, tip))
+    Ok(match comparison.resolved {
+        Some((reference, tip)) => (WorktreeBase::Comparison { reference }, Some(tip)),
+        None => (
+            WorktreeBase::MissingComparison {
+                branch: comparison.branch,
+            },
+            None,
+        ),
+    })
 }
 
 fn comparison_tip(
@@ -247,15 +254,16 @@ fn comparison_tip(
     setting: &ConfiguredComparison,
     git: &impl GitClient,
 ) -> anyhow::Result<ComparisonTip> {
-    let revision = setting.branch.revision();
-    let tip = if git.revision_exists(root, &revision)? {
-        Some(git.resolve_commit_id(root, &revision)?)
-    } else {
-        None
+    let resolved = match comparison::resolve_comparison_ref(root, &setting.branch, git)? {
+        Some(reference) => {
+            let tip = git.resolve_commit_id(root, &reference.revision())?;
+            Some((reference, tip))
+        }
+        None => None,
     };
     Ok(ComparisonTip {
         branch: setting.branch.branch_name(),
-        tip,
+        resolved,
     })
 }
 
@@ -366,7 +374,7 @@ mod tests {
         assert_eq!(status, worktree.unavailable());
         let prepared = PreparedWorktreeStatuses {
             base: WorktreeBase::Comparison {
-                branch: branch_name("main"),
+                reference: ComparisonRef::Local(branch_name("main")),
             },
             primary_comparison: PrimaryComparison::Unregistered,
             worktrees: Vec::new(),

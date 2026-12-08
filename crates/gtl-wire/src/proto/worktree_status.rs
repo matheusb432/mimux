@@ -8,7 +8,10 @@ use gtl_models::{
     },
 };
 
-use super::repository_status::{decode_changes, encode_changes};
+use super::{
+    comparison_ref::{decode_comparison_ref, encode_comparison_ref},
+    repository_status::{decode_changes, encode_changes},
+};
 use crate::v1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -30,9 +33,9 @@ fn encode_primary_comparison(
     use v1::get_worktree_statuses_response;
     match comparison {
         PrimaryComparison::Unregistered => None,
-        PrimaryComparison::Branch(branch) => Some(
-            get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonBranch(
-                branch.to_string(),
+        PrimaryComparison::Branch(reference) => Some(
+            get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonRef(
+                encode_comparison_ref(reference),
             ),
         ),
         PrimaryComparison::Missing(branch) => Some(
@@ -50,9 +53,11 @@ fn decode_primary_comparison(
     let branch = |name: String| BranchName::try_new(name).map_err(|_| WorktreeStatusCodecError);
     Ok(match comparison {
         None => PrimaryComparison::Unregistered,
-        Some(get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonBranch(name)) => {
-            PrimaryComparison::Branch(branch(name)?)
-        }
+        Some(get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonRef(
+            reference,
+        )) => PrimaryComparison::Branch(
+            decode_comparison_ref(reference).ok_or(WorktreeStatusCodecError)?,
+        ),
         Some(get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonMissing(name)) => {
             PrimaryComparison::Missing(branch(name)?)
         }
@@ -89,7 +94,9 @@ pub fn encode_base(base: &WorktreeBase) -> v1::WorktreeBase {
                     commit: commit.to_string(),
                 })
             }
-            WorktreeBase::Comparison { branch } => Base::Comparison(branch.to_string()),
+            WorktreeBase::Comparison { reference } => {
+                Base::ComparisonRef(encode_comparison_ref(reference))
+            }
             WorktreeBase::MissingComparison { branch } => {
                 Base::MissingComparison(branch.to_string())
             }
@@ -111,8 +118,8 @@ pub fn decode_base(base: v1::WorktreeBase) -> Result<WorktreeBase, WorktreeStatu
             primary: root(base.primary)?,
             commit: CommitId::try_new(base.commit).map_err(|_| WorktreeStatusCodecError)?,
         },
-        Base::Comparison(name) => WorktreeBase::Comparison {
-            branch: branch(name)?,
+        Base::ComparisonRef(reference) => WorktreeBase::Comparison {
+            reference: decode_comparison_ref(reference).ok_or(WorktreeStatusCodecError)?,
         },
         Base::MissingComparison(name) => WorktreeBase::MissingComparison {
             branch: branch(name)?,
@@ -295,8 +302,11 @@ mod tests {
                 )),
             }),
             primary_comparison: Some(
-                get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonBranch(
-                    "trunk".into(),
+                get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonRef(
+                    v1::ComparisonRef {
+                        branch: "main".into(),
+                        remote: Some("origin".into()),
+                    },
                 ),
             ),
             worktrees: vec![
@@ -392,8 +402,11 @@ mod tests {
             },
             |response| {
                 response.primary_comparison = Some(
-                    get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonBranch(
-                        " ".into(),
+                    get_worktree_statuses_response::PrimaryComparison::PrimaryComparisonRef(
+                        v1::ComparisonRef {
+                            branch: " ".into(),
+                            remote: None,
+                        },
                     ),
                 );
             },
