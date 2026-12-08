@@ -43,10 +43,12 @@ Inside a project's workspace, the drawer under the tab rail lists each app after
 The app stays open, and keeps its place and playback, while you switch to Terminal, Files or another project and back, so going back and forth is instant; Mimux keeps up to four app pages open at once and closes the one you looked at longest ago.
 Without a project, an app opens on its own screen, with Back to leave it.
 If the app was not running, Mimux shows Starting with its start command until it serves; a reload, or reopening the installed app, returns to where the app's page last said it was.
+When an app cannot open for a reason that may pass, such as the app restarting or the network dropping, Mimux tries again by itself while you look at it, and at once when you come back to it or the network returns; Retry tries at once.
+Mimux tells each open app page whether you are looking at it, so the app can pause what you cannot see while you are in Terminal, Files, another project or another app, or the phone is locked.
 
 ## What Mimux runs, and when
 
-Mimux runs an app's `start` command only when you open the app and its socket is missing or refuses connections; it never starts one in the background, not even to read the items Details shows.
+Mimux runs an app's `start` command only when you open the app, or an app page you are looking at tries opening again by itself, and its socket is missing or refuses connections; it never starts one in the background, not even to read the items Details shows.
 It runs at most one start per app at a time and at most one a minute, in your home directory with Mimux's own environment, and on Linux in its own systemd user scope, so the app keeps running when Mimux restarts.
 The command must return once the app serves, and succeed when the app already runs; Mimux then waits briefly for the socket to answer.
 Its output goes to Mimux's standard error, which the service's journal keeps.

@@ -1,6 +1,12 @@
 //! An app in its sandboxed frame, shared by a workspace's app tab and the app's own screen.
 
-use leptos::{prelude::*, task::spawn_local};
+use std::time::Duration;
+
+use leptos::{
+    leptos_dom::helpers::{TimeoutHandle, set_timeout_with_handle},
+    prelude::*,
+    task::spawn_local,
+};
 use leptos_fetch::QueryClient;
 use leptos_i18n::td_string;
 use leptos_use_event_listener::use_event_listener;
@@ -24,14 +30,30 @@ use super::{
     app_frames::{AppFrameKey, AppFrames},
 };
 use crate::{
-    shared::{foreground::ForegroundContext, grpc::report_request_error},
+    shared::{
+        foreground::{ForegroundContext, ForegroundGeneration},
+        grpc::report_request_error,
+    },
     views::connections::gateway::Gateway,
 };
 
+/// The field naming the kind of each message mimux and its frames exchange.
+const MESSAGE_KIND_FIELD: &str = "mimux";
 /// The message kind apps post to their parent to say where their frame is.
 const LOCATION_REPORT_KIND: &str = "location";
 /// The message kind apps post to their parent once a request answers `410`, their grant gone.
 const EXPIRY_REPORT_KIND: &str = "expired";
+/// The message kind mimux posts to its frame's window to say whether the user sees the frame.
+const VISIBILITY_MESSAGE_KIND: &str = "visibility";
+/// The field of a visibility message that says whether the user sees the frame.
+const VISIBILITY_FIELD: &str = "visible";
+/// The first wait before a frame that failed for a transient reason mounts again by itself; each
+/// later one doubles, up to [`APP_FRAME_RETRY_DELAY_MAX`].
+const APP_FRAME_RETRY_DELAY_FIRST: Duration = Duration::from_secs(2);
+const APP_FRAME_RETRY_DELAY_MAX: Duration = Duration::from_mins(1);
+/// Automatic mounts in a row, after which the frame waits for Retry, a return to the page, the
+/// network coming back, or being shown again.
+const APP_FRAME_RETRIES_MAX: u8 = 8;
 /// Remounts this much before a grant could lapse, since the frame's own requests are unseen.
 const APP_GRANT_REMOUNT_MARGIN_MS: f64 = 5.0 * 60.0 * 1000.0;
 /// An expiry report this soon after the one that last remounted the frame shows it expired, with
@@ -69,6 +91,129 @@ fn frame_report(
 /// Whether an expiry report at `now_ms` remounts the frame, given when one last did.
 fn expiry_remounts(remounted_at_ms: Option<f64>, now_ms: f64) -> bool {
     remounted_at_ms.is_none_or(|at_ms| now_ms - at_ms >= APP_EXPIRY_REMOUNT_INTERVAL_MS)
+}
+
+/// Where a frame's mount stands, as its automatic mounts see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppFrameMountStage {
+    Mounting,
+    Ready,
+    /// Failed for a reason that may pass by itself.
+    FailedTransiently,
+    /// Failed for a reason only the user can act on.
+    FailedLastingly,
+}
+
+impl AppFrameMountStage {
+    fn from_state(state: &AppFrameState) -> Self {
+        match state {
+            AppFrameState::Mounting { .. } => Self::Mounting,
+            AppFrameState::Ready { .. } => Self::Ready,
+            AppFrameState::Failed(notice) if notice.is_transient() => Self::FailedTransiently,
+            AppFrameState::Failed(_) => Self::FailedLastingly,
+        }
+    }
+}
+
+/// What a frame's automatic mounts see each time something about the frame changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AppFrameRetryObservation {
+    stage: AppFrameMountStage,
+    /// Whether the frame is the one on screen and the page is visible.
+    on_screen: bool,
+    /// Whether the page returned, the network came back, or a reconnect was asked for since the
+    /// last observation.
+    foreground_resumed: bool,
+}
+
+/// A frame's automatic mounts: those made since it last mounted or was prompted to mount at once,
+/// and whether a prompt arrived while a mount was in flight.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AppFrameRetries {
+    attempts: u8,
+    prompt_pending: bool,
+    /// Whether the frame was on screen at the last observation, `None` before the first.
+    was_on_screen: Option<bool>,
+}
+
+impl AppFrameRetries {
+    /// The wait before the next automatic mount, or `None` once the series is spent.
+    fn delay(self) -> Option<Duration> {
+        (self.attempts < APP_FRAME_RETRIES_MAX).then(|| {
+            APP_FRAME_RETRY_DELAY_FIRST
+                .saturating_mul(1_u32 << self.attempts.min(16))
+                .min(APP_FRAME_RETRY_DELAY_MAX)
+        })
+    }
+
+    /// Notes an automatic mount made after a wait.
+    const fn attempted(&mut self) {
+        self.attempts = self.attempts.saturating_add(1);
+    }
+
+    /// Starts a new series, as Retry does.
+    const fn restart(&mut self) {
+        self.attempts = 0;
+        self.prompt_pending = false;
+    }
+
+    /// The frame's next step on what changed. A page return, the network coming back or the frame
+    /// coming on screen prompts a failed frame to mount at once in a new series; one that arrives
+    /// while a mount is in flight does so if that mount fails.
+    fn observe(&mut self, observation: AppFrameRetryObservation) -> AppFrameRetryStep {
+        let came_on_screen = self.was_on_screen == Some(false) && observation.on_screen;
+        self.was_on_screen = Some(observation.on_screen);
+        let prompted = observation.foreground_resumed || came_on_screen;
+        match observation.stage {
+            AppFrameMountStage::Mounting => {
+                self.prompt_pending |= prompted;
+                AppFrameRetryStep::Wait
+            }
+            AppFrameMountStage::Ready | AppFrameMountStage::FailedLastingly => {
+                self.restart();
+                AppFrameRetryStep::Wait
+            }
+            AppFrameMountStage::FailedTransiently if !observation.on_screen => {
+                AppFrameRetryStep::Wait
+            }
+            AppFrameMountStage::FailedTransiently if prompted || self.prompt_pending => {
+                self.restart();
+                AppFrameRetryStep::MountNow
+            }
+            AppFrameMountStage::FailedTransiently => self
+                .delay()
+                .map_or(AppFrameRetryStep::Wait, AppFrameRetryStep::MountAfter),
+        }
+    }
+}
+
+/// What a frame does about a failure next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppFrameRetryStep {
+    /// Leaves the frame as it is.
+    Wait,
+    /// Mounts at once, the series already started anew.
+    MountNow,
+    /// Mounts after this wait unless something changes first.
+    MountAfter(Duration),
+}
+
+/// A value in a message mimux posts to its frame's page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppFrameMessageValue {
+    Text(&'static str),
+    Flag(bool),
+}
+
+/// The fields of the message that tells the frame's page whether the user sees the frame.
+const fn visibility_message_fields(visible: bool) -> [(&'static str, AppFrameMessageValue); 2] {
+    [
+        (
+            MESSAGE_KIND_FIELD,
+            AppFrameMessageValue::Text(VISIBILITY_MESSAGE_KIND),
+        ),
+        (VISIBILITY_FIELD, AppFrameMessageValue::Flag(visible)),
+    ]
 }
 
 /// When a frame's grant was issued and when the user last saw the frame, in milliseconds since
@@ -248,12 +393,11 @@ fn follow_link(frame: AppFrameSignals, link: Signal<Option<AppLink>>) {
 /// Remounts at the frame's last link when it shows again after its grant may have lapsed.
 fn remount_when_seen_late(
     frame: AppFrameSignals,
-    shown: Signal<bool>,
+    on_screen: Memo<bool>,
     mount: Callback<(AppLink, bool)>,
 ) {
-    let foreground = expect_context::<ForegroundContext>();
     Effect::new(move |was_seen: Option<bool>| {
-        let seen = shown.get() && foreground.is_visible();
+        let seen = on_screen.get();
         let now = js_sys::Date::now();
         if was_seen == Some(true) && !seen {
             frame.clock.update_value(|clock| clock.seen_at_ms = now);
@@ -267,6 +411,79 @@ fn remount_when_seen_late(
         }
         seen
     });
+}
+
+/// Mounts a frame that failed for a transient reason again while the user sees it: after a
+/// growing wait, or at once when the page returns, the network comes back or the frame shows
+/// again. Returns Retry's action, which mounts at once and starts a new series.
+fn retry_transient_failures(
+    frame: AppFrameSignals,
+    on_screen: Memo<bool>,
+    mount: Callback<(AppLink, bool)>,
+) -> Callback<()> {
+    let foreground = expect_context::<ForegroundContext>();
+    let retries = StoredValue::new(AppFrameRetries::default());
+    let pending = StoredValue::new(None::<TimeoutHandle>);
+    let cancel = move || {
+        pending.try_update_value(|pending| {
+            if let Some(timer) = pending.take() {
+                timer.clear();
+            }
+        });
+    };
+    on_cleanup(cancel);
+    Effect::new(move |previous_generation: Option<ForegroundGeneration>| {
+        let generation = foreground.generation();
+        let observation = AppFrameRetryObservation {
+            stage: frame.state.with(AppFrameMountStage::from_state),
+            on_screen: on_screen.get(),
+            foreground_resumed: previous_generation.is_some_and(|previous| previous != generation),
+        };
+        cancel();
+        let step = retries
+            .try_update_value(|retries| retries.observe(observation))
+            .unwrap_or(AppFrameRetryStep::Wait);
+        match step {
+            AppFrameRetryStep::Wait => {}
+            AppFrameRetryStep::MountNow => mount.run((frame.link.get_value(), false)),
+            AppFrameRetryStep::MountAfter(delay) => pending.set_value(
+                set_timeout_with_handle(
+                    move || {
+                        pending.try_set_value(None);
+                        retries.try_update_value(AppFrameRetries::attempted);
+                        mount.run((frame.link.get_value(), false));
+                    },
+                    delay,
+                )
+                .ok(),
+            ),
+        }
+        generation
+    });
+    Callback::new(move |()| {
+        retries.update_value(AppFrameRetries::restart);
+        mount.run((frame.link.get_value(), false));
+    })
+}
+
+/// Tells the frame's page whether the user sees it, which the page may use to pause its work.
+fn post_visibility(frame_ref: NodeRef<leptos::html::Iframe>, visible: bool) {
+    let Some(window) = frame_ref
+        .get_untracked()
+        .and_then(|element| element.content_window())
+    else {
+        return;
+    };
+    let message = js_sys::Object::new();
+    for (field, value) in visibility_message_fields(visible) {
+        let value = match value {
+            AppFrameMessageValue::Text(text) => JsValue::from_str(text),
+            AppFrameMessageValue::Flag(flag) => JsValue::from_bool(flag),
+        };
+        let _ = js_sys::Reflect::set(&message, &JsValue::from_str(field), &value);
+    }
+    // The frame's origin is opaque, which only the wildcard target reaches.
+    let _ = window.post_message(&message, "*");
 }
 
 /// Remounts at the frame's last link on the box the app moved to, or with the credential it
@@ -330,7 +547,7 @@ fn listen_for_frame_reports(
         };
         match frame_report(
             from_frame,
-            field("mimux").as_deref(),
+            field(MESSAGE_KIND_FIELD).as_deref(),
             field("link").as_deref(),
         ) {
             Some(AppFrameReport::Location(reported)) => {
@@ -401,14 +618,17 @@ pub(crate) fn AppFrame(
         .unwrap_or_default();
     let frame = AppFrameSignals::new(key, initial_link.clone());
     let frame_ref = NodeRef::<leptos::html::Iframe>::new();
+    let foreground = expect_context::<ForegroundContext>();
+    let on_screen = Memo::new(move |_| shown.get() && foreground.is_visible());
     let mount = mount_callback(frame, app, project);
     mount.run((initial_link, false));
     follow_link(frame, link);
-    remount_when_seen_late(frame, shown, mount);
+    remount_when_seen_late(frame, on_screen, mount);
     remount_after_gateway_changes(frame, mount);
+    let retry = retry_transient_failures(frame, on_screen, mount);
     listen_for_frame_reports(frame, frame_ref, on_location, mount);
+    Effect::new(move |_| post_visibility(frame_ref, on_screen.get()));
     let notice = frame_notice(frame, listed);
-    let retry = Callback::new(move |()| mount.run((frame.link.get_value(), false)));
 
     view! {
         <div class="app-frame" data-testid=test_ids::APP_FRAME.value()>
@@ -433,6 +653,9 @@ pub(crate) fn AppFrame(
                                 allow=file_preview::FRAME_PERMISSIONS
                                 referrerpolicy="no-referrer"
                                 title=move || app_name.get()
+                                on:load=move |_| {
+                                    post_visibility(frame_ref, on_screen.get_untracked());
+                                }
                             ></iframe>
                         }
                     })
@@ -494,6 +717,182 @@ mod tests {
             "half a minute after the last remount"
         );
         assert!(expiry_remounts(Some(10.0 * minute), 11.0 * minute));
+    }
+
+    fn observed(stage: AppFrameMountStage, on_screen: bool) -> AppFrameRetryObservation {
+        AppFrameRetryObservation {
+            stage,
+            on_screen,
+            foreground_resumed: false,
+        }
+    }
+
+    fn resumed(stage: AppFrameMountStage) -> AppFrameRetryObservation {
+        AppFrameRetryObservation {
+            foreground_resumed: true,
+            ..observed(stage, true)
+        }
+    }
+
+    /// A frame on screen whose first mount failed for a transient reason and whose automatic
+    /// mounts all failed the same way until the series was spent.
+    fn spent_series() -> AppFrameRetries {
+        let mut retries = AppFrameRetries::default();
+        retries.observe(observed(AppFrameMountStage::Mounting, true));
+        for _ in 0..64 {
+            let step = retries.observe(observed(AppFrameMountStage::FailedTransiently, true));
+            if step == AppFrameRetryStep::Wait {
+                break;
+            }
+            assert!(matches!(step, AppFrameRetryStep::MountAfter(_)), "{step:?}");
+            retries.attempted();
+            retries.observe(observed(AppFrameMountStage::Mounting, true));
+        }
+        assert_eq!(
+            retries.observe(observed(AppFrameMountStage::FailedTransiently, true)),
+            AppFrameRetryStep::Wait,
+            "the series ends"
+        );
+        retries
+    }
+
+    #[test]
+    fn automatic_mounts_wait_longer_each_time_up_to_a_bound_then_stop() {
+        let mut retries = AppFrameRetries::default();
+        assert_eq!(
+            retries.observe(observed(AppFrameMountStage::Mounting, true)),
+            AppFrameRetryStep::Wait
+        );
+        let mut delays = Vec::new();
+        for _ in 0..64 {
+            let step = retries.observe(observed(AppFrameMountStage::FailedTransiently, true));
+            let AppFrameRetryStep::MountAfter(delay) = step else {
+                assert_eq!(step, AppFrameRetryStep::Wait, "nothing prompted the frame");
+                break;
+            };
+            delays.push(delay.as_secs());
+            assert_eq!(
+                retries.observe(observed(AppFrameMountStage::FailedTransiently, true)),
+                AppFrameRetryStep::MountAfter(delay),
+                "a rerun with nothing new keeps the series"
+            );
+            retries.attempted();
+            retries.observe(observed(AppFrameMountStage::Mounting, true));
+        }
+        assert_eq!(delays, [2, 4, 8, 16, 32, 60, 60, 60]);
+    }
+
+    #[test]
+    fn a_return_mounts_a_failed_frame_at_once_and_starts_a_new_series() {
+        let mut retries = spent_series();
+        assert_eq!(
+            retries.observe(resumed(AppFrameMountStage::FailedTransiently)),
+            AppFrameRetryStep::MountNow
+        );
+        retries.observe(observed(AppFrameMountStage::Mounting, true));
+        assert_eq!(
+            retries.observe(observed(AppFrameMountStage::FailedTransiently, true)),
+            AppFrameRetryStep::MountAfter(APP_FRAME_RETRY_DELAY_FIRST)
+        );
+    }
+
+    #[test]
+    fn a_return_during_a_mount_mounts_again_at_once_if_that_mount_fails() {
+        let mut retries = spent_series();
+        retries.observe(observed(AppFrameMountStage::Mounting, true));
+        assert_eq!(
+            retries.observe(resumed(AppFrameMountStage::Mounting)),
+            AppFrameRetryStep::Wait
+        );
+        assert_eq!(
+            retries.observe(observed(AppFrameMountStage::FailedTransiently, true)),
+            AppFrameRetryStep::MountNow
+        );
+        retries.observe(observed(AppFrameMountStage::Mounting, true));
+        assert_eq!(
+            retries.observe(observed(AppFrameMountStage::FailedTransiently, true)),
+            AppFrameRetryStep::MountAfter(APP_FRAME_RETRY_DELAY_FIRST),
+            "the prompt is spent"
+        );
+    }
+
+    #[test]
+    fn a_return_during_a_mount_that_succeeds_is_forgotten() {
+        let mut retries = AppFrameRetries::default();
+        retries.observe(observed(AppFrameMountStage::Mounting, true));
+        retries.observe(resumed(AppFrameMountStage::Mounting));
+        retries.observe(observed(AppFrameMountStage::Ready, true));
+        retries.observe(observed(AppFrameMountStage::Mounting, true));
+        assert_eq!(
+            retries.observe(observed(AppFrameMountStage::FailedTransiently, true)),
+            AppFrameRetryStep::MountAfter(APP_FRAME_RETRY_DELAY_FIRST)
+        );
+    }
+
+    #[test]
+    fn coming_on_screen_mounts_a_failed_frame_at_once_but_the_first_look_does_not() {
+        let mut retries = AppFrameRetries::default();
+        retries.observe(observed(AppFrameMountStage::Mounting, true));
+        assert_eq!(
+            retries.observe(observed(AppFrameMountStage::FailedTransiently, true)),
+            AppFrameRetryStep::MountAfter(APP_FRAME_RETRY_DELAY_FIRST)
+        );
+        assert_eq!(
+            retries.observe(observed(AppFrameMountStage::FailedTransiently, false)),
+            AppFrameRetryStep::Wait
+        );
+        assert_eq!(
+            retries.observe(observed(AppFrameMountStage::FailedTransiently, true)),
+            AppFrameRetryStep::MountNow
+        );
+    }
+
+    #[test]
+    fn reaching_ready_starts_a_new_series() {
+        let mut retries = spent_series();
+        retries.observe(observed(AppFrameMountStage::Ready, true));
+        retries.observe(observed(AppFrameMountStage::Mounting, true));
+        assert_eq!(
+            retries.observe(observed(AppFrameMountStage::FailedTransiently, true)),
+            AppFrameRetryStep::MountAfter(APP_FRAME_RETRY_DELAY_FIRST)
+        );
+    }
+
+    #[test]
+    fn frames_off_screen_or_failed_for_lasting_reasons_wait_even_when_prompted() {
+        let mut retries = AppFrameRetries::default();
+        retries.observe(observed(AppFrameMountStage::Mounting, false));
+        for observation in [
+            observed(AppFrameMountStage::FailedTransiently, false),
+            AppFrameRetryObservation {
+                foreground_resumed: true,
+                ..observed(AppFrameMountStage::FailedTransiently, false)
+            },
+            observed(AppFrameMountStage::FailedLastingly, true),
+            resumed(AppFrameMountStage::FailedLastingly),
+            resumed(AppFrameMountStage::Ready),
+        ] {
+            assert_eq!(
+                retries.observe(observation),
+                AppFrameRetryStep::Wait,
+                "{observation:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_visibility_message_keeps_the_shape_apps_read() {
+        assert_eq!(
+            visibility_message_fields(true),
+            [
+                ("mimux", AppFrameMessageValue::Text("visibility")),
+                ("visible", AppFrameMessageValue::Flag(true)),
+            ]
+        );
+        assert_eq!(
+            visibility_message_fields(false)[1],
+            ("visible", AppFrameMessageValue::Flag(false))
+        );
     }
 
     #[test]

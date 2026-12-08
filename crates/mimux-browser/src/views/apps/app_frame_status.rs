@@ -40,6 +40,20 @@ impl AppFrameNotice {
             Self::Opening | Self::Starting { .. } | Self::Reopening
         )
     }
+
+    /// Whether the failure may pass by itself, as a network loss or an app's restart does, so the
+    /// frame mounts again without waiting for Retry.
+    pub(crate) const fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            Self::StartFailed | Self::Stopped | Self::Unreachable | Self::RequestFailed { .. }
+        )
+    }
+
+    /// Whether Retry can help.
+    const fn offers_retry(&self) -> bool {
+        self.is_transient() || matches!(self, Self::ExpiredAgain)
+    }
 }
 
 /// The notice's message and its optional detail in `locale`.
@@ -98,16 +112,7 @@ pub(crate) fn AppFrameStatus(
     let i18n = use_i18n();
     let pending = notice.is_pending();
     let command = matches!(notice, AppFrameNotice::Starting { .. });
-    let retry = on_retry.filter(|_| {
-        matches!(
-            notice,
-            AppFrameNotice::ExpiredAgain
-                | AppFrameNotice::StartFailed
-                | AppFrameNotice::Stopped
-                | AppFrameNotice::Unreachable
-                | AppFrameNotice::RequestFailed { .. }
-        )
-    });
+    let retry = on_retry.filter(|_| notice.offers_retry());
     let text = Memo::new(move |_| notice_text(i18n.get_locale(), &notice, &app_name.get()));
     view! {
         <div
@@ -143,5 +148,40 @@ pub(crate) fn AppFrameStatus(
                     }
                 })}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_failures_that_may_pass_by_themselves_mount_again_without_retry() {
+        for notice in [
+            AppFrameNotice::StartFailed,
+            AppFrameNotice::Stopped,
+            AppFrameNotice::Unreachable,
+            AppFrameNotice::RequestFailed {
+                message: "The network is offline.".to_owned(),
+            },
+        ] {
+            assert!(notice.is_transient(), "{notice:?}");
+            assert!(notice.offers_retry(), "{notice:?}");
+        }
+        assert!(
+            !AppFrameNotice::ExpiredAgain.is_transient(),
+            "a page that keeps expiring waits for Retry"
+        );
+        assert!(AppFrameNotice::ExpiredAgain.offers_retry());
+        for notice in [
+            AppFrameNotice::NotConfigured,
+            AppFrameNotice::ProjectUnavailable,
+            AppFrameNotice::ProjectPathUnusable,
+            AppFrameNotice::Opening,
+            AppFrameNotice::Reopening,
+        ] {
+            assert!(!notice.is_transient(), "{notice:?}");
+            assert!(!notice.offers_retry(), "{notice:?}");
+        }
     }
 }

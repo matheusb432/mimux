@@ -63,9 +63,9 @@ Both take a `link` query, where the frame opens.
 
 [The frame](../../crates/mimux-browser/src/views/apps/app_frame.rs) mounts through `MountApp`, shows Starting with the app's start command while the listing says the app is not ready, then loads the grant URL in an iframe with the previews' sandbox tokens and permissions; the outer page's audio-session setup covers it, as it covers previews.
 A failed mount says why (not running, failed to start, unreachable, not configured, a paused project or one whose folder cannot scope an app) and offers Retry where retrying can help.
-The frame follows its place's `link`: a different one loads it under the same grant, and a location report, accepted only from that frame's own window with a link that passes the link rules, becomes the place's link by replacing the route, so a reload or a resumed PWA opens there.
+A failure that may pass by itself (not running, failed to start, unreachable, or a failed request) mounts again by itself while the frame is shown and the page visible: after waits that grow up to a bound, for a bounded series that the frame's [retry schedule](../../crates/mimux-browser/src/views/apps/app_frame.rs) sets, and at once when the page returns, the network comes back, or the frame shows again, or when a mount in flight at that moment then fails; Retry mounts at once and starts a new series.
+The frame follows its place's `link`: a different one loads it under the same grant, and its page's [location reports](#frame-messages) become the place's link.
 Mimux cannot see the frame's own requests, so a frame shown again, or brought back to the foreground, after it went unseen for nearly the grant's idle lifetime, or nearly its absolute lifetime after the grant's issue, which the mount's grant age gives, remounts at its last link.
-An app posts `{"mimux": "expired"}` once a request answers `410`, as every request does after a server restart drops the grants it holds in memory; that report, accepted only from the frame's own window, remounts the frame at its last link, and one within a minute of the last remount it caused shows that the page keeps expiring, with Retry, rather than remounting in a loop.
 
 A workspace's app frame mounts on its section's first visit in a context and stays mounted, hidden, across section, context and route changes, as Files does, so going back and forth keeps the app's page, scroll and playback.
 [The page-wide owner](../../crates/mimux-browser/src/views/apps/app_frames.rs) keeps at most a few frames mounted, counting the screen's, and unmounts the least recently shown; it remembers each frame's last link, so selecting the section again, or remounting after an eviction, opens there.
@@ -73,6 +73,14 @@ Closing a context's session or leaving the screen unmounts its frames; [the list
 
 Opening an item matched to a project shows that project's most recently shown context, or else its first session, on the app's section at the item's link; an unmatched item opens the screen at its link.
 [Project workspace](../../crates/mimux-browser/src/app/project_workspace.rs) decides the destination and the app navigation opens it.
+
+## Frame messages
+
+Mimux and an app's page exchange `postMessage` objects whose `mimux` field names their kind; [the frame](../../crates/mimux-browser/src/views/apps/app_frame.rs) accepts the page's only from that frame's own window, and an app that sends or reads none keeps working.
+
+- `{"mimux": "location", "link": <link>}` from the page says where it is; a link that passes the link rules becomes the place's link by replacing the route, so a reload or a resumed PWA opens there.
+- `{"mimux": "expired"}` from the page says a request answered `410`, as every request does after a server restart drops the grants it holds in memory; it remounts the frame at its last link, and one within a minute of the last remount it caused shows that the page keeps expiring, with Retry, rather than remounting in a loop.
+- `{"mimux": "visibility", "visible": <bool>}` from mimux says whether the user sees the frame: `true` only while the frame is the one on screen, its section in the shown context or the app's screen, and the page is visible. Mimux posts it to the frame's window with the target origin `*`, since the frame's origin is opaque, after each load of its document and whenever that changes. A mounted frame mimux hides stays visible to its page's `document.visibilityState`, since mimux hides it with CSS, so this message is how the page learns it can pause its work.
 
 ## Items feeds
 
