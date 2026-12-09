@@ -83,26 +83,12 @@
 
 ## Registration
 
-The config repos own the user's real registration: agentctl's Codex overlay and a harbor dotfiles script for each Claude home.
-For a disposable setup, register the installed command once per box:
-
-```sh
-claude mcp add --scope user mimux -- mimux mcp
-```
+`mimux agents install` registers the installed `mimux mcp` and `pwf-mcp` for Claude Code and Codex beside [the agent hooks](terminal/agents.md#agent-status), and `mimux agents uninstall` removes them; both print their changes, and `--dry-run` prints them without writing.
+For Claude Code it writes the user-scope entry `claude mcp add --scope user` writes, in the `.claude.json` Claude Code reads with that home: the home directory's for the default `~/.claude`, and the home's own for any other home or one `CLAUDE_CONFIG_DIR` names; for Codex it writes an `mcp_servers` table in the home's `config.toml`.
+An entry that already runs `mimux mcp` or `pwf-mcp`, under any name, counts as registered, so an entry the user's own configuration wrote stays as written, and `uninstall` removes such entries too; [the registered entries](../../crates/mimux-cli/src/agents/install/registered.rs) own the commands and how they are recognized.
 
 Claude Code passes its own environment to MCP servers.
-Codex forwards only allowlisted environment variables, so its entry forwards what selects the CLI's server, its files, the session bus, and the caller's pane and pwf session:
-
-```toml
-[mcp_servers.mimux]
-command = "mimux"
-args = ["mcp"]
-env_vars = [
-  "MIMUX_PORT", "MIMUX_CONFIG", "MIMUX_DATABASE_PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-  "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "TMUX", "TMUX_PANE",
-  "PWF_SESSION",
-]
-```
+Codex forwards only allowlisted environment variables, so each Codex entry forwards those its registration lists: for mimux, what selects the CLI's server, its files, the session bus, and the caller's pane and pwf session.
 
 Restart the agent session after changing a registration and verify it through a real `status` call; a CLI check does not exercise the MCP child's environment.
 

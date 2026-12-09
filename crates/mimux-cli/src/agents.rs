@@ -121,13 +121,17 @@ enum AgentsCommand {
     /// as `ErrorReason`'s Protobuf name, for that host to report.
     #[command(hide = true)]
     Answer(AnswerArguments),
-    /// Register the hooks that report a Claude Code home's agents in its `settings.json`, keeping
-    /// every other setting; running it again changes nothing.
-    Install {
-        /// The Claude Code home; defaults to an absolute `CLAUDE_CONFIG_DIR`, else `~/.claude`.
-        #[arg(long)]
-        home: Option<PathBuf>,
-    },
+    /// Register the hooks that report a Claude Code and a Codex home's agents to mimux, and the
+    /// mimux and pwf MCP servers for both, keeping every other setting.
+    ///
+    /// An entry that already runs the same command, such as one the user's own configuration
+    /// wrote, counts as registered, so running it again changes nothing. A home that defaults to
+    /// a directory that does not exist is skipped.
+    Install(install::Arguments),
+    /// Remove the hooks and MCP server entries that run mimux's report command, `mimux mcp`, or
+    /// `pwf-mcp` from a Claude Code and a Codex home, whoever wrote them, keeping every other
+    /// setting.
+    Uninstall(install::Arguments),
 }
 
 #[derive(Debug, Args)]
@@ -213,14 +217,16 @@ pub(crate) async fn run(
         AgentsCommand::Transcripts(arguments) => transcripts::run(port, arguments).await,
         AgentsCommand::Wait(arguments) => wait::wait(port, arguments).await,
         AgentsCommand::Quiet(arguments) => quiet::quiet(port, arguments).await,
-        AgentsCommand::Install { home } => {
-            let installed = install::install(&install::settings_path(home)?)?;
-            Ok(Outcome {
-                code: ExitCode::Success,
-                stdout: installed.to_string(),
-                stderr: String::new(),
-            })
-        }
+        AgentsCommand::Install(arguments) => Ok(Outcome {
+            code: ExitCode::Success,
+            stdout: install::run(install::Direction::Install, arguments)?,
+            stderr: String::new(),
+        }),
+        AgentsCommand::Uninstall(arguments) => Ok(Outcome {
+            code: ExitCode::Success,
+            stdout: install::run(install::Direction::Uninstall, arguments)?,
+            stderr: String::new(),
+        }),
         AgentsCommand::Answer(arguments) => {
             let client = rpc::connect(port).await?;
             let answer = AgentAnswerRequest {

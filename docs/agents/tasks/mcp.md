@@ -73,26 +73,13 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
 
 ## Registration
 
-Follow the [root installation policy](../../AGENTS.md#repository-rules).
+Follow the [root installation policy](../../../AGENTS.md#rules).
 mimux's `just update` installs matching `pwf`, `pwf-mcp`, and mimux-server executables from this checkout.
-Register the executable once per box:
+`mimux agents install` registers `pwf-mcp` for Claude Code and Codex as [MCP registration](../mcp.md#registration) describes.
 
-```sh
-claude mcp add --scope user pwf -- pwf-mcp
-codex mcp add pwf -- pwf-mcp
-```
-
-Codex forwards only allowlisted environment variables to MCP servers.
-In `~/.codex/config.toml`, forward the runtime and client-configuration locations along with the session context so `pwf-mcp` reaches the same server as the CLI:
-
-```toml
-[mcp_servers.pwf]
-command = "pwf-mcp"
-env_vars = ["PWF_SESSION", "MIMUX_PORT", "MIMUX_RUNTIME_DIR", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME"]
-```
-
+Codex forwards only allowlisted environment variables to MCP servers, so its entry forwards those [the registered entries](../../../crates/mimux-cli/src/agents/install/registered.rs) list: the caller's `PWF_SESSION` and the variables that let `pwf-mcp` reach the same server as the CLI.
 On Linux, dropping `XDG_RUNTIME_DIR` makes the child use the temporary-directory fallback instead of the running server's socket, so MCP calls fail even when `pwf doctor` succeeds in the shell.
-`MIMUX_PORT` preserves the server instance the session selected, `MIMUX_RUNTIME_DIR` preserves explicit endpoint overrides, and `XDG_CONFIG_HOME` preserves the locations of `pwf/client.toml`, including forwarded sockets, and of Mimux's configuration, whose `server.port` selects the instance otherwise.
+`MIMUX_PORT` preserves the server instance the session selected, `MIMUX_RUNTIME_DIR` preserves explicit endpoint overrides, `MIMUX_CONFIG` preserves an explicit location of Mimux's configuration, and `XDG_CONFIG_HOME` preserves the locations of `pwf/client.toml`, including forwarded sockets, and of Mimux's configuration otherwise, whose `server.port` selects the instance when no variable does.
 Restart the Codex session after changing the registration and verify a read through the `project` or `task_get` MCP tool; a CLI check does not exercise the MCP child's environment.
 
 Claude Code passes its own environment to MCP servers and needs no extra configuration.

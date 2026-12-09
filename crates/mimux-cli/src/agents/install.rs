@@ -1,378 +1,409 @@
-//! Registers the hooks that report a Claude Code home's agents in its `settings.json`, keeping
-//! every other setting as written.
+//! Registers, and with `uninstall` removes, what connects a Claude Code and a Codex home to
+//! mimux: the hooks that report their agents and the mimux and pwf MCP servers, keeping every
+//! other setting as written.
+//!
+//! Entries the user's own configuration wrote count as registered when they run the same
+//! commands, so registering again changes nothing.
+
+mod claude_mcp;
+mod codex_config;
+mod hooks;
+mod ordered_object;
+mod registered;
 
 use std::{
-    fmt,
+    ffi::OsString,
     path::{Path, PathBuf},
 };
 
-use serde::{
-    Deserialize, Deserializer, Serialize, Serializer,
-    de::{MapAccess, Visitor},
-    ser::SerializeMap as _,
-};
-use serde_json::{Value, value::RawValue};
+use clap::Args;
 
+use self::registered::ReportHarness;
 use crate::error::Error;
 
-/// The hooks Claude Code runs `mimux agents report` for, which the agent status specification
-/// maps to reports.
-const REPORTED_HOOK_EVENTS: [&str; 13] = [
-    "SessionStart",
-    "UserPromptSubmit",
-    "PreToolUse",
-    "PermissionRequest",
-    "PostToolUse",
-    "PostToolUseFailure",
-    "MessageDisplay",
-    "SubagentStart",
-    "SubagentStop",
-    "Notification",
-    "Stop",
-    "StopFailure",
-    "SessionEnd",
-];
-const REPORT_COMMAND: &str = "mimux agents report";
-const STATUS_LINE_REPORT_COMMAND: &str = "mimux agents report --status-line";
-const SETTINGS_FILE_NAME: &str = "settings.json";
-const DEFAULT_HOME_NAME: &str = ".claude";
+const CLAUDE_SETTINGS_FILE_NAME: &str = "settings.json";
+const CLAUDE_STATE_FILE_NAME: &str = ".claude.json";
+const CODEX_HOOKS_FILE_NAME: &str = "hooks.json";
+const CODEX_CONFIG_FILE_NAME: &str = "config.toml";
 
-/// What installing changed in a home's settings.
-#[derive(Debug, Eq, PartialEq)]
-pub(super) struct Installed {
-    pub(super) settings_path: PathBuf,
-    pub(super) added_events: Vec<&'static str>,
-    /// Whether the status line reports, which only its owner can change.
-    pub(super) status_line_reports: bool,
+#[derive(Debug, Args)]
+pub(super) struct Arguments {
+    /// The Claude Code home; defaults to an absolute `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+    #[arg(long, visible_alias = "home")]
+    claude_home: Option<PathBuf>,
+    /// The Codex home; defaults to an absolute `CODEX_HOME`, else `~/.codex`.
+    #[arg(long)]
+    codex_home: Option<PathBuf>,
+    /// Print what would change without writing anything.
+    #[arg(long)]
+    dry_run: bool,
 }
 
-impl fmt::Display for Installed {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let path = self.settings_path.display();
-        if self.added_events.is_empty() {
-            writeln!(formatter, "{path} already reports every hook to mimux.")?;
-        } else {
-            writeln!(
-                formatter,
-                "Added mimux's {} hooks to {path}.",
-                self.added_events.join(", ")
-            )?;
-        }
-        if !self.status_line_reports {
-            writeln!(
-                formatter,
-                "Its status line does not report to mimux: pipe the status line command's input to `{STATUS_LINE_REPORT_COMMAND}`."
-            )?;
-        }
-        Ok(())
-    }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Direction {
+    Install,
+    Uninstall,
 }
 
-/// The settings of `home`, else `CLAUDE_CONFIG_DIR`'s when absolute, else `~/.claude`'s.
-pub(super) fn settings_path(home: Option<PathBuf>) -> Result<PathBuf, Error> {
-    let home = match home {
-        Some(home) => home,
-        None => match std::env::var_os("CLAUDE_CONFIG_DIR")
+/// What an edit adds to or removes from one file's MCP servers.
+#[derive(Debug, Default)]
+struct McpServersEdit {
+    contents: Option<String>,
+    /// The entries added or removed, by name.
+    changed: Vec<String>,
+    /// The names of the entries that already run a server `install` would add.
+    present: Vec<String>,
+    /// The names `install` left to the entries that run something else under them.
+    taken: Vec<&'static str>,
+}
+
+/// A harness whose home the command edits.
+struct Harness {
+    name: &'static str,
+    flag: &'static str,
+    variable: &'static str,
+    default_home_name: &'static str,
+}
+
+const CLAUDE_CODE: Harness = Harness {
+    name: "Claude Code",
+    flag: "--claude-home",
+    variable: "CLAUDE_CONFIG_DIR",
+    default_home_name: ".claude",
+};
+
+const CODEX: Harness = Harness {
+    name: "Codex",
+    flag: "--codex-home",
+    variable: "CODEX_HOME",
+    default_home_name: ".codex",
+};
+
+/// What named a harness's home.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HomeSource {
+    /// The harness's flag, such as `--claude-home`.
+    Flag,
+    /// The harness's variable, such as `CLAUDE_CONFIG_DIR`.
+    Variable,
+    /// The default home under the home directory.
+    Default,
+}
+
+/// A harness's home, which the command edits unless it defaulted to one that does not exist.
+enum Home {
+    Edited(PathBuf, HomeSource),
+    Missing(PathBuf),
+}
+
+impl Harness {
+    /// The home `named` gives, else `variable`'s when absolute, else the default under the home
+    /// directory, with what named it.
+    fn chosen_home(
+        &self,
+        named: Option<PathBuf>,
+        variable: Option<OsString>,
+        home_directory: Option<&Path>,
+    ) -> Result<(PathBuf, HomeSource), Error> {
+        if let Some(home) = named {
+            return Ok((home, HomeSource::Flag));
+        }
+        if let Some(home) = variable
             .map(PathBuf::from)
-            .filter(|directory| directory.is_absolute())
+            .filter(|home| home.is_absolute())
         {
-            Some(directory) => directory,
-            None => std::env::home_dir()
-                .ok_or_else(|| {
-                    Error::Unavailable("no home directory is known; pass --home".to_owned())
-                })?
-                .join(DEFAULT_HOME_NAME),
-        },
+            return Ok((home, HomeSource::Variable));
+        }
+        let directory = home_directory.ok_or_else(|| {
+            Error::Unavailable(format!("no home directory is known; pass {}", self.flag))
+        })?;
+        Ok((directory.join(self.default_home_name), HomeSource::Default))
+    }
+
+    /// The home to edit, created when a flag named it, or the one that does not exist.
+    fn home(&self, named: Option<PathBuf>, home_directory: Option<&Path>) -> Result<Home, Error> {
+        let (home, source) =
+            self.chosen_home(named, std::env::var_os(self.variable), home_directory)?;
+        Ok(if source == HomeSource::Flag || home.is_dir() {
+            Home::Edited(home, source)
+        } else {
+            Home::Missing(home)
+        })
+    }
+}
+
+/// The files an invocation writes, all planned before any is written, and its report.
+#[derive(Default)]
+struct Plan {
+    writes: Vec<(PathBuf, String)>,
+    lines: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+struct Wording {
+    direction: Direction,
+    dry_run: bool,
+}
+
+impl Wording {
+    const fn change(self) -> (&'static str, &'static str) {
+        match (self.direction, self.dry_run) {
+            (Direction::Install, false) => ("Added", "to"),
+            (Direction::Install, true) => ("Would add", "to"),
+            (Direction::Uninstall, false) => ("Removed", "from"),
+            (Direction::Uninstall, true) => ("Would remove", "from"),
+        }
+    }
+}
+
+pub(super) fn run(direction: Direction, arguments: Arguments) -> Result<String, Error> {
+    let home_directory = std::env::home_dir();
+    let wording = Wording {
+        direction,
+        dry_run: arguments.dry_run,
     };
-    Ok(home.join(SETTINGS_FILE_NAME))
-}
-
-pub(super) fn install(settings_path: &Path) -> Result<Installed, Error> {
-    let text = match std::fs::read_to_string(settings_path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".to_owned(),
-        Err(error) => {
-            return Err(Error::Unavailable(format!(
-                "reading `{}` failed: {error}",
-                settings_path.display()
-            )));
+    let mut plan = Plan::default();
+    match CLAUDE_CODE.home(arguments.claude_home, home_directory.as_deref())? {
+        Home::Edited(home, source) => {
+            let state_path = claude_state_path(&home, source, home_directory.as_deref());
+            plan_claude_code(&mut plan, &home, &state_path, wording)?;
         }
-    };
-    let invalid = |error: serde_json::Error| {
-        Error::InvalidInvocation(format!(
-            "`{}` is not a JSON object: {error}",
-            settings_path.display()
-        ))
-    };
-    let settings: OrderedObject<Box<RawValue>> = serde_json::from_str(&text).map_err(invalid)?;
-    let hooks: OrderedObject<Box<RawValue>> = match settings.get("hooks") {
-        Some(hooks) => serde_json::from_str(hooks.get()).map_err(invalid)?,
-        None => OrderedObject::default(),
-    };
-    let mut hooks = hooks.map(Member::Raw);
-    let mut added_events = Vec::new();
-    for event in REPORTED_HOOK_EVENTS {
-        let groups: Vec<Box<RawValue>> = match hooks.get(event) {
-            Some(Member::Raw(groups)) => serde_json::from_str(groups.get()).map_err(invalid)?,
-            Some(Member::Edited(_)) | None => Vec::new(),
-        };
-        if groups.iter().any(|group| {
-            serde_json::from_str::<Value>(group.get()).is_ok_and(|group| reports_every_call(&group))
-        }) {
-            continue;
+        Home::Missing(home) => plan.skip(&CLAUDE_CODE, &home),
+    }
+    match CODEX.home(arguments.codex_home, home_directory.as_deref())? {
+        Home::Edited(home, _) => plan_codex(&mut plan, &home, wording)?,
+        Home::Missing(home) => plan.skip(&CODEX, &home),
+    }
+    if !arguments.dry_run && !plan.writes.is_empty() {
+        for (path, contents) in &plan.writes {
+            crate::config::persist(path, contents)?;
         }
-        let mut groups: Vec<_> = groups.into_iter().map(Group::Raw).collect();
-        groups.push(Group::Report(ReportGroup::default()));
-        hooks.insert(event, Member::Edited(groups));
-        added_events.push(event);
+        plan.lines
+            .push("Restart running agent sessions to load the changes.".to_owned());
     }
-    let status_line_reports = settings.get("statusLine").is_some_and(|status_line| {
-        serde_json::from_str::<Value>(status_line.get())
-            .ok()
-            .and_then(|status_line| {
-                status_line
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .map(|command| command.contains(STATUS_LINE_REPORT_COMMAND))
-            })
-            .unwrap_or(false)
-    });
-    if !added_events.is_empty() {
-        let mut settings = settings.map(SettingsMember::Raw);
-        settings.insert("hooks", SettingsMember::Hooks(hooks));
-        let mut contents = serde_json::to_string_pretty(&settings)
-            .map_err(|error| Error::Unexpected(error.to_string()))?;
-        contents.push('\n');
-        crate::config::persist(settings_path, &contents)?;
+    let mut report = plan.lines.join("\n");
+    report.push('\n');
+    Ok(report)
+}
+
+fn plan_claude_code(
+    plan: &mut Plan,
+    home: &Path,
+    state_path: &Path,
+    wording: Wording,
+) -> Result<(), Error> {
+    let settings_path = home.join(CLAUDE_SETTINGS_FILE_NAME);
+    let settings = read(&settings_path)?;
+    let edit = match wording.direction {
+        Direction::Install => hooks::install(settings.as_deref(), &hooks::CLAUDE_CODE),
+        Direction::Uninstall => hooks::uninstall(settings.as_deref(), ReportHarness::ClaudeCode),
     }
-    Ok(Installed {
-        settings_path: settings_path.to_owned(),
-        added_events,
-        status_line_reports,
-    })
-}
-
-/// Whether a hook group runs the report command for every call, with no matcher narrowing it.
-fn reports_every_call(group: &Value) -> bool {
-    let unmatched = group
-        .get("matcher")
-        .is_none_or(|matcher| matches!(matcher.as_str(), Some("" | "*")));
-    unmatched
-        && group
-            .get("hooks")
-            .and_then(Value::as_array)
-            .is_some_and(|hooks| {
-                hooks
-                    .iter()
-                    .any(|hook| hook.get("command").and_then(Value::as_str) == Some(REPORT_COMMAND))
-            })
-}
-
-/// A member as written, or one this command rewrote.
-#[derive(Serialize)]
-#[serde(untagged)]
-enum Member {
-    Raw(Box<RawValue>),
-    Edited(Vec<Group>),
-}
-
-/// A hook group as written, or the one this command adds.
-#[derive(Serialize)]
-#[serde(untagged)]
-enum Group {
-    Raw(Box<RawValue>),
-    Report(ReportGroup),
-}
-
-#[derive(Default, Serialize)]
-struct ReportGroup {
-    hooks: [ReportHook; 1],
-}
-
-#[derive(Serialize)]
-struct ReportHook {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    command: &'static str,
-    #[serde(rename = "async")]
-    runs_async: bool,
-}
-
-impl Default for ReportHook {
-    fn default() -> Self {
-        Self {
-            kind: "command",
-            command: REPORT_COMMAND,
-            runs_async: true,
-        }
+    .map_err(|error| uneditable(&settings_path, &error))?;
+    plan.hooks(&settings_path, edit, wording);
+    match (wording.direction, hooks::status_line_reports(settings.as_deref())) {
+        (Direction::Install, false) => plan.lines.push(format!(
+            "Its status line does not report to mimux: pipe the status line command's input to `{}`.",
+            hooks::STATUS_LINE_REPORT_COMMAND
+        )),
+        (Direction::Uninstall, true) => plan.lines.push(format!(
+            "Its status line still pipes its input to `{}`: take that out of the status line command.",
+            hooks::STATUS_LINE_REPORT_COMMAND
+        )),
+        _ => {}
     }
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum SettingsMember {
-    Raw(Box<RawValue>),
-    Hooks(OrderedObject<Member>),
-}
-
-/// A JSON object whose members keep their order; raw members keep their text as written.
-struct OrderedObject<V>(Vec<(String, V)>);
-
-impl<V> Default for OrderedObject<V> {
-    fn default() -> Self {
-        Self(Vec::new())
+    let state = read(state_path)?;
+    let edit = match wording.direction {
+        Direction::Install => claude_mcp::install(state.as_deref()),
+        Direction::Uninstall => claude_mcp::uninstall(state.as_deref()),
     }
+    .map_err(|error| uneditable(state_path, &error))?;
+    plan.mcp_servers(state_path, edit, wording);
+    Ok(())
 }
 
-impl<V> OrderedObject<V> {
-    fn get(&self, key: &str) -> Option<&V> {
-        self.0
-            .iter()
-            .find(|(member, _)| member == key)
-            .map(|(_, value)| value)
+fn plan_codex(plan: &mut Plan, home: &Path, wording: Wording) -> Result<(), Error> {
+    let hooks_path = home.join(CODEX_HOOKS_FILE_NAME);
+    let hooks_text = read(&hooks_path)?;
+    let edit = match wording.direction {
+        Direction::Install => hooks::install(hooks_text.as_deref(), &hooks::CODEX),
+        Direction::Uninstall => hooks::uninstall(hooks_text.as_deref(), ReportHarness::Codex),
+    }
+    .map_err(|error| uneditable(&hooks_path, &error))?;
+    let trust_needed = wording.direction == Direction::Install && !edit.events.is_empty();
+    plan.hooks(&hooks_path, edit, wording);
+    if trust_needed {
+        plan.lines
+            .push("Codex runs new hooks once you trust them in its hooks review.".to_owned());
+    }
+    let config_path = home.join(CODEX_CONFIG_FILE_NAME);
+    let config = read(&config_path)?;
+    if wording.direction == Direction::Install && codex_config::hooks_disabled(config.as_deref()) {
+        plan.lines.push(format!(
+            "{} turns Codex's hooks off with `features.hooks = false`, so Codex runs none of them.",
+            config_path.display()
+        ));
+    }
+    let edit = match wording.direction {
+        Direction::Install => codex_config::install(config.as_deref()),
+        Direction::Uninstall => codex_config::uninstall(config.as_deref()),
+    }
+    .map_err(|error| uneditable(&config_path, &error))?;
+    plan.mcp_servers(&config_path, edit, wording);
+    Ok(())
+}
+
+impl Plan {
+    fn skip(&mut self, harness: &Harness, home: &Path) {
+        self.lines.push(format!(
+            "Skipped {}: {} does not exist; pass {} to name its home.",
+            harness.name,
+            home.display(),
+            harness.flag
+        ));
     }
 
-    fn insert(&mut self, key: &str, value: V) {
-        match self.0.iter_mut().find(|(member, _)| member == key) {
-            Some((_, existing)) => *existing = value,
-            None => self.0.push((key.to_owned(), value)),
+    fn hooks(&mut self, path: &Path, edit: hooks::HooksEdit, wording: Wording) {
+        let path_text = path.display();
+        let (verb, preposition) = wording.change();
+        self.lines.push(if !edit.events.is_empty() {
+            format!(
+                "{verb} mimux's {} hooks {preposition} {path_text}.",
+                edit.events.join(", ")
+            )
+        } else if wording.direction == Direction::Install {
+            format!("{path_text} already reports every hook to mimux.")
+        } else {
+            format!("{path_text} has no mimux hooks.")
+        });
+        if let Some(contents) = edit.contents {
+            self.writes.push((path.to_owned(), contents));
         }
     }
 
-    fn map<W>(self, convert: impl Fn(V) -> W) -> OrderedObject<W> {
-        OrderedObject(
-            self.0
-                .into_iter()
-                .map(|(key, value)| (key, convert(value)))
-                .collect(),
-        )
-    }
-}
-
-impl<'de> Deserialize<'de> for OrderedObject<Box<RawValue>> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_map(ObjectVisitor)
-    }
-}
-
-struct ObjectVisitor;
-
-impl<'de> Visitor<'de> for ObjectVisitor {
-    type Value = OrderedObject<Box<RawValue>>;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("a JSON object")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
-        let mut members = Vec::new();
-        while let Some(member) = access.next_entry()? {
-            members.push(member);
+    fn mcp_servers(&mut self, path: &Path, edit: McpServersEdit, wording: Wording) {
+        let path_text = path.display();
+        let (verb, preposition) = wording.change();
+        if !edit.present.is_empty() {
+            self.lines.push(format!(
+                "{path_text} already registers the {} MCP {}.",
+                quoted_list(&edit.present),
+                servers_noun(edit.present.len())
+            ));
         }
-        Ok(OrderedObject(members))
+        for name in edit.taken {
+            self.lines.push(format!(
+                "{path_text} has an MCP server named `{name}` that runs another command, so mimux leaves it and adds no `{name}` server there."
+            ));
+        }
+        if !edit.changed.is_empty() {
+            self.lines.push(format!(
+                "{verb} the {} MCP {} {preposition} {path_text}.",
+                quoted_list(&edit.changed),
+                servers_noun(edit.changed.len())
+            ));
+        } else if wording.direction == Direction::Uninstall {
+            self.lines.push(format!(
+                "{path_text} registers neither the mimux nor the pwf MCP server."
+            ));
+        }
+        if let Some(contents) = edit.contents {
+            self.writes.push((path.to_owned(), contents));
+        }
     }
 }
 
-impl<V: Serialize> Serialize for OrderedObject<V> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (key, value) in &self.0 {
-            map.serialize_entry(key, value)?;
+/// Where Claude Code keeps a home's user-scope MCP servers: in the home directory for the default
+/// home, defaulted to or named by the flag, which Claude Code reads while `CLAUDE_CONFIG_DIR` is
+/// unset, and inside any other home or one that variable names, since Claude Code then reads the
+/// file there even when the variable names the default.
+fn claude_state_path(home: &Path, source: HomeSource, home_directory: Option<&Path>) -> PathBuf {
+    match (source, home_directory) {
+        (HomeSource::Default, Some(directory)) => directory.join(CLAUDE_STATE_FILE_NAME),
+        (HomeSource::Flag, Some(directory))
+            if names_same_directory(home, &directory.join(CLAUDE_CODE.default_home_name)) =>
+        {
+            directory.join(CLAUDE_STATE_FILE_NAME)
         }
-        map.end()
+        _ => home.join(CLAUDE_STATE_FILE_NAME),
     }
+}
+
+/// Whether two paths name one directory, resolving a relative path from the working directory
+/// and following the symbolic links of a path that exists.
+fn names_same_directory(left: &Path, right: &Path) -> bool {
+    let resolved = |path: &Path| std::fs::canonicalize(path).or_else(|_| std::path::absolute(path));
+    matches!((resolved(left), resolved(right)), (Ok(left), Ok(right)) if left == right)
+}
+
+fn read(path: &Path) -> Result<Option<String>, Error> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Error::Unavailable(format!(
+            "reading `{}` failed: {error}",
+            path.display()
+        ))),
+    }
+}
+
+fn uneditable(path: &Path, error: &dyn std::error::Error) -> Error {
+    Error::InvalidInvocation(format!(
+        "`{}` cannot be edited, so nothing was changed: {error}",
+        path.display()
+    ))
+}
+
+fn quoted_list(names: &[impl AsRef<str>]) -> String {
+    let quoted: Vec<String> = names
+        .iter()
+        .map(|name| format!("`{}`", name.as_ref()))
+        .collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+    }
+}
+
+const fn servers_noun(count: usize) -> &'static str {
+    if count == 1 { "server" } else { "servers" }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const SETTINGS: &str = r#"{
-  "model": "opus",
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "mimux agents report",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "guard" }]
-      },
-      {
-        "matcher": "Read",
-        "hooks": [{ "type": "command", "command": "mimux agents report", "async": true }]
-      }
-    ]
-  },
-  "statusLine": { "type": "command", "command": "cat | mimux agents report --status-line" },
-  "env": { "B": "2", "A": "1" }
-}
-"#;
-
     #[test]
-    fn installing_adds_the_missing_report_hooks_once_and_keeps_every_other_setting() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(&path, SETTINGS).unwrap();
-
-        let installed = install(&path).unwrap();
-        assert!(!installed.added_events.contains(&"Stop"));
-        assert!(installed.added_events.contains(&"PreToolUse"));
-        assert_eq!(installed.added_events.len(), REPORTED_HOOK_EVENTS.len() - 1);
-        assert!(installed.status_line_reports);
-        let written = std::fs::read_to_string(&path).unwrap();
-        let settings: Value = serde_json::from_str(&written).unwrap();
-        assert!(
-            written.contains(r#""hooks": [{ "type": "command", "command": "guard" }]"#),
-            "{written}"
+    fn claude_codes_state_lies_in_the_home_directory_only_for_a_home_claude_code_reads_from_there()
+    {
+        let directory = std::env::current_dir().unwrap();
+        let state_path = |named: Option<&str>, variable: Option<&Path>| {
+            let (home, source) = CLAUDE_CODE
+                .chosen_home(
+                    named.map(PathBuf::from),
+                    variable.map(OsString::from),
+                    Some(&directory),
+                )
+                .unwrap();
+            claude_state_path(&home, source, Some(&directory))
+        };
+        let default_home = directory.join(".claude");
+        let beside_default_home = directory.join(".claude.json");
+        assert_eq!(state_path(None, None), beside_default_home);
+        assert_eq!(state_path(Some(".claude"), None), beside_default_home);
+        assert_eq!(
+            state_path(None, Some(Path::new(".claude"))),
+            beside_default_home,
+            "a relative variable names no home"
         );
-        assert!(!reports_every_call(&settings["hooks"]["PreToolUse"][1]));
-        assert!(reports_every_call(&settings["hooks"]["PreToolUse"][2]));
-        assert!(reports_every_call(&settings["hooks"]["MessageDisplay"][0]));
-        let order = [
-            "\"model\"",
-            "\"hooks\"",
-            "\"statusLine\"",
-            "\"env\"",
-            "\"B\"",
-            "\"A\"",
-        ]
-        .map(|key| written.find(key).unwrap());
-        assert!(order.is_sorted(), "{written}");
-
-        assert_eq!(install(&path).unwrap().added_events, Vec::<&str>::new());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
-    }
-
-    #[test]
-    fn a_missing_settings_file_gets_only_the_hooks_and_a_status_line_notice() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join(SETTINGS_FILE_NAME);
-
-        let installed = install(&path).unwrap();
-        assert_eq!(installed.added_events, REPORTED_HOOK_EVENTS);
-        assert!(!installed.status_line_reports);
-        assert!(installed.to_string().contains(STATUS_LINE_REPORT_COMMAND));
-        let settings: Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(settings.as_object().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn settings_that_are_not_an_object_are_left_alone() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join(SETTINGS_FILE_NAME);
-        std::fs::write(&path, "[]").unwrap();
-
-        assert!(matches!(install(&path), Err(Error::InvalidInvocation(_))));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[]");
+        assert_eq!(
+            state_path(None, Some(&default_home)),
+            default_home.join(".claude.json")
+        );
+        assert_eq!(
+            state_path(Some("work"), Some(&default_home)),
+            Path::new("work/.claude.json")
+        );
     }
 }

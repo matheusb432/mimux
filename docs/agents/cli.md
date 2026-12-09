@@ -33,7 +33,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | Closing and reopening agent threads, syncing hosts, and listing threads and closed history with their resume commands | [Thread commands](../../crates/mimux-cli/src/agents/threads.rs); [Agent status](terminal/agents.md#agent-status) owns the contract |
 | Waiting until an agent of named sessions needs its owner, is done, or ends, as a background process | [Agent waits](../../crates/mimux-cli/src/agents/wait.rs); [Agent status](terminal/agents.md#agent-status) owns the contract |
 | Listing, searching, and showing past Claude Code and Codex sessions, as text or `--json` | [Transcript commands](../../crates/mimux-cli/src/agents/transcripts.rs); [Agent transcripts](terminal/transcripts.md) owns the contract |
-| Hook registration in a Claude home's `settings.json` | [Hook installation](../../crates/mimux-cli/src/agents/install.rs), which owns the hook list and keeps other settings as written |
+| Registering and removing the agent hooks and the mimux and pwf MCP servers in Claude Code and Codex homes | [Agent installation](../../crates/mimux-cli/src/agents/install.rs), which keeps other settings as written; [Agent status](terminal/agents.md#agent-status) and [MCP](mcp.md#registration) own the contract |
 | The Ask conversations' `UserPromptSubmit` hook, `mimux ask context` | [Ask commands](../../crates/mimux-cli/src/ask.rs), over [the context pointer](../../crates/mimux-wire/src/ask.rs) the Ask window writes |
 | Machine output and exit status | [Output](../../crates/mimux-cli/src/output.rs) and [errors](../../crates/mimux-cli/src/error.rs) |
 | Local app listing | [App commands](../../crates/mimux-cli/src/apps.rs); [Apps](apps.md) owns the contract |

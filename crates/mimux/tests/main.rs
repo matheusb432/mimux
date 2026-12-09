@@ -4,6 +4,7 @@
 
 mod agent_transcripts;
 mod agents;
+mod agents_install;
 mod installation;
 mod mcp;
 mod support;
