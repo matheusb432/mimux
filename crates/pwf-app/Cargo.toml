@@ -22,14 +22,10 @@ required-features = ["mcp"]
 
 [dependencies]
 anyhow = { workspace = true }
-clap = { workspace = true }
 pwf-cli = { workspace = true }
 pwf-mcp = { workspace = true, optional = true }
 pwf-nvim = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-
-[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
-libc = { workspace = true }
 
 [features]
 # Builds the `pwf-nvim` child process that the Neovim plugin starts.

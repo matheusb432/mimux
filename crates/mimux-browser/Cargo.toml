@@ -21,7 +21,6 @@ mimux-i18n = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 mimux-transport = { workspace = true }
 mimux-ui-contracts = { workspace = true }
-nutype = { workspace = true }
 leptos = { workspace = true }
 leptos-fetch = { workspace = true }
 leptos_router = { workspace = true }

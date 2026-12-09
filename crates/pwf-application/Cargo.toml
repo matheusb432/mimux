@@ -28,7 +28,6 @@ serde_json = { workspace = true }
 cqrsy = { workspace = true }
 futures = { workspace = true }
 lazy-regex = { workspace = true }
-nutype = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 

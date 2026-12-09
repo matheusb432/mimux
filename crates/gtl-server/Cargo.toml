@@ -27,7 +27,6 @@ gtl-infra.workspace = true
 gtl-models.workspace = true
 gtl-stage-trace.workspace = true
 gtl-wire = { workspace = true, features = ["grpc"] }
-libc.workspace = true
 mimux-local-transport = { workspace = true, optional = true }
 prost.workspace = true
 serde_json.workspace = true

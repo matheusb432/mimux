@@ -9,7 +9,6 @@ publish.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
-atomic-write-file = { workspace = true }
 directories = { workspace = true }
 futures = { workspace = true }
 http-body = { workspace = true }
@@ -19,10 +18,7 @@ pwf-application = { workspace = true }
 pwf-infra = { workspace = true }
 pwf-models = { workspace = true }
 pwf-wire = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 sqlx = { workspace = true }
-thiserror = { workspace = true }
 tokio = { workspace = true, features = [
     "macros",
     "net",

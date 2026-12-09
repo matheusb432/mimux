@@ -1,6 +1,10 @@
 //! Mimux's Android app: its Slint screens, their state, and, on Android, the process root that
 //! shows them.
 
+// Only turns on image decoders, as the dependency's comment in Cargo.toml explains.
+#[cfg(not(target_os = "android"))]
+use i_slint_core as _;
+
 // Clippy holds Slint's generated code to Slint's own conventions, not this workspace's lints.
 #[allow(clippy::all, clippy::pedantic, clippy::restriction)]
 mod screens {

@@ -22,7 +22,6 @@ anyhow = { workspace = true }
 atomic-write-file = { workspace = true }
 blake3 = { workspace = true }
 jiff = { workspace = true }
-lazy-regex = { workspace = true }
 notify = { workspace = true }
 directories = { workspace = true }
 pwf-application = { workspace = true }
