@@ -8,10 +8,7 @@ use pwf_models::{project::Project, task::TaskId};
 use super::{ObsidianStore, ObsidianStoreError, task_record::task_status};
 use crate::{
     file_transaction::content_revision,
-    obsidian::{
-        MarkdownFile, identity::parse_task_metadata, project_snapshot_backup_path,
-        project_snapshot_path, sync_artifact::is_sync_artifact, task_folder::read_task_folders,
-    },
+    obsidian::{MarkdownFile, identity::parse_task_metadata, task_folder::read_task_file_paths},
 };
 
 const TASK_FILE_BYTES_MAX: u64 = 4 * 1024 * 1024;
@@ -24,26 +21,15 @@ impl TaskFileObserver for ObsidianStore {
     /// incomplete so that callers do not mistake them for deletions.
     fn observe_task_files(&self, project: &Project) -> Result<ObservedTaskFiles, Self::Error> {
         let directory = self.tasks_path(project)?;
-        let excluded = [
-            project_snapshot_path(&directory),
-            project_snapshot_backup_path(&directory),
-        ];
         let mut observed = ObservedTaskFiles {
             files: std::collections::BTreeMap::new(),
             complete: true,
         };
         let mut duplicates = Vec::new();
-        for entry in read_task_folders(&directory)
+        for path in read_task_file_paths(&directory)
             .map_err(|source| ObsidianStoreError::ReadTaskFile { source })?
         {
-            let entry = entry.map_err(|source| ObsidianStoreError::ReadTaskFile { source })?;
-            let path = entry.path();
-            if path.extension().and_then(|extension| extension.to_str()) != Some("md")
-                || excluded.iter().flatten().any(|excluded| path == *excluded)
-                || is_sync_artifact(&path)
-            {
-                continue;
-            }
+            let path = path.map_err(|source| ObsidianStoreError::ReadTaskFile { source })?;
             if observed.files.len() == TASK_FILES_MAX {
                 observed.complete = false;
                 break;

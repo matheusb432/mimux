@@ -9,7 +9,10 @@ use std::{
 
 use pwf_models::task::{TaskId, TaskStatus};
 
-use super::sync_artifact::SyncConflictName;
+use super::{
+    project_snapshot_backup_path, project_snapshot_path,
+    sync_artifact::{SyncConflictName, is_markdown_note},
+};
 use crate::file_transaction::rename_without_replacing;
 
 const DONE_FOLDER_NAME: &str = "done";
@@ -56,6 +59,59 @@ impl TaskFolder {
         let done = Self::Done.path(task_directory);
         path == done || path.parent() == Some(done.as_path())
     }
+}
+
+/// Selects the entries of one task folder that can be task files: Markdown notes other than the
+/// generated project snapshot and its backup, which sit at the top level.
+pub(crate) struct TaskFileFilter {
+    excluded: [Option<PathBuf>; 2],
+}
+
+impl TaskFileFilter {
+    /// Takes the folder's own path, which for [`TaskFolder::Open`] is the task directory.
+    pub(crate) fn new(folder_path: &Path, folder: TaskFolder) -> Self {
+        let excluded = match folder {
+            TaskFolder::Open => [
+                project_snapshot_path(folder_path),
+                project_snapshot_backup_path(folder_path),
+            ],
+            TaskFolder::Done => [None, None],
+        };
+        Self { excluded }
+    }
+
+    fn admits(&self, path: &Path) -> bool {
+        is_markdown_note(path)
+            && !self
+                .excluded
+                .iter()
+                .flatten()
+                .any(|excluded| excluded == path)
+    }
+
+    /// Yields the paths of the admitted entries of the folder's listing, and its read errors.
+    pub(crate) fn paths(self, entries: fs::ReadDir) -> impl Iterator<Item = io::Result<PathBuf>> {
+        entries.filter_map(move |entry| match entry {
+            Ok(entry) => {
+                let path = entry.path();
+                self.admits(&path).then_some(Ok(path))
+            }
+            Err(error) => Some(Err(error)),
+        })
+    }
+}
+
+/// Reads the paths of every task folder's entries that can be task files, top level first; a
+/// missing `done/` has none.
+pub(crate) fn read_task_file_paths(
+    task_directory: &Path,
+) -> io::Result<impl Iterator<Item = io::Result<PathBuf>>> {
+    let open = fs::read_dir(task_directory)?;
+    let done_path = TaskFolder::Done.path(task_directory);
+    let done = read_folder_if_present(&done_path)?;
+    let open_paths = TaskFileFilter::new(task_directory, TaskFolder::Open).paths(open);
+    let done_paths = done.map(|done| TaskFileFilter::new(&done_path, TaskFolder::Done).paths(done));
+    Ok(open_paths.chain(done_paths.into_iter().flatten()))
 }
 
 /// Reads the entries of every task folder, top level first; a missing `done/` has none.
@@ -236,6 +292,24 @@ mod tests {
         status: TaskStatus,
     ) -> TaskPlacement<'task> {
         TaskPlacement { id, file, status }
+    }
+
+    #[test]
+    fn only_the_top_level_task_folder_excludes_the_project_snapshot() {
+        let root = Path::new("/tasks/FOO");
+        let open = TaskFileFilter::new(root, TaskFolder::Open);
+        let done_path = TaskFolder::Done.path(root);
+        let done = TaskFileFilter::new(&done_path, TaskFolder::Done);
+        let conflict_copy = "FOO-0001.sync-conflict-20261024-153012-ABCDEF7.md";
+
+        assert!(open.admits(&root.join("FOO-0001.md")));
+        for name in ["FOO.md", "FOO.backup.md", conflict_copy, "FOO-0001.txt"] {
+            assert!(!open.admits(&root.join(name)), "{name}");
+        }
+        for name in ["done.md", "done.backup.md", "FOO.md", "FOO-0001.md"] {
+            assert!(done.admits(&done_path.join(name)), "{name}");
+        }
+        assert!(!done.admits(&done_path.join(conflict_copy)));
     }
 
     #[test]

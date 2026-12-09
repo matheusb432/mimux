@@ -9,8 +9,7 @@ use serde::Deserialize;
 
 use super::{
     FrontmatterView, MarkdownFile, MarkdownFileError, ObsidianStoreError,
-    project_snapshot_backup_path, project_snapshot_path, sync_artifact::is_sync_artifact,
-    task_folder::read_task_folders,
+    task_folder::read_task_file_paths,
 };
 
 #[cfg(test)]
@@ -172,24 +171,10 @@ pub(super) fn map_project_task_files<T>(
     #[cfg(test)]
     TASK_DIRECTORY_SCAN_COUNT.set(TASK_DIRECTORY_SCAN_COUNT.get() + 1);
     let mut tasks = Vec::new();
-    let excluded_paths = [
-        project_snapshot_path(project_dir),
-        project_snapshot_backup_path(project_dir),
-    ];
-    for entry in read_task_folders(project_dir)
+    for path in read_task_file_paths(project_dir)
         .map_err(|source| ObsidianStoreError::ReadTaskFile { source })?
     {
-        let entry = entry.map_err(|source| ObsidianStoreError::ReadTaskFile { source })?;
-        let path = entry.path();
-        if excluded_paths
-            .iter()
-            .flatten()
-            .any(|excluded| path == *excluded)
-            || path.extension().and_then(|extension| extension.to_str()) != Some("md")
-            || is_sync_artifact(&path)
-        {
-            continue;
-        }
+        let path = path.map_err(|source| ObsidianStoreError::ReadTaskFile { source })?;
         let file = read
             .read(&path)
             .map_err(|source| ObsidianStoreError::ReadTaskFile {

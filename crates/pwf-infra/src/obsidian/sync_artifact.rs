@@ -52,8 +52,13 @@ impl<'name> SyncConflictName<'name> {
     }
 }
 
+/// Reports Markdown files other than sync artifacts, which task, note, and search scans read.
+pub(crate) fn is_markdown_note(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "md") && !is_sync_artifact(path)
+}
+
 /// Reports conflict copies and in-progress downloads, which are never task or note files.
-pub(crate) fn is_sync_artifact(path: &Path) -> bool {
+fn is_sync_artifact(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| is_sync_temporary(name) || name.contains(CONFLICT_MARKER))

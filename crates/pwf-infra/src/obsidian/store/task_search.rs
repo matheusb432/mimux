@@ -12,8 +12,9 @@ use pwf_models::project::Project;
 
 use super::{ObsidianStore, ObsidianStoreError, task_record::task_summary_metadata};
 use crate::obsidian::{
-    MarkdownFile, MarkdownFileError, identity::parse_task_metadata, project_snapshot_backup_path,
-    project_snapshot_path, sync_artifact::is_sync_artifact, task_folder::TaskFolder,
+    MarkdownFile, MarkdownFileError,
+    identity::parse_task_metadata,
+    task_folder::{TaskFileFilter, TaskFolder},
 };
 
 const SEARCH_BYTES_MAX: usize = 64 * 1024 * 1024;
@@ -373,16 +374,8 @@ fn scan(
     let stamp = directory_stamp(path);
     let mut previous = previous.map_or_default(|directory| directory.files);
     let mut files = HashMap::new();
-    // The generated snapshot sits only at the top level of the task directory.
-    let excluded = match folder {
-        TaskFolder::Open => [
-            project_snapshot_path(path),
-            project_snapshot_backup_path(path),
-        ],
-        TaskFolder::Done => [None, None],
-    };
     let entries = match fs::read_dir(path) {
-        Ok(entries) => Some(entries),
+        Ok(entries) => Some(TaskFileFilter::new(path, folder).paths(entries)),
         Err(error)
             if matches!(
                 error.kind(),
@@ -397,15 +390,8 @@ fn scan(
     let mut vanished = false;
     let mut changed = None;
     let metadata = MetadataReader::new(path);
-    for entry in entries.into_iter().flatten() {
-        let entry = entry.map_err(read_error)?;
-        let path = entry.path();
-        if path.extension().is_none_or(|extension| extension != "md")
-            || excluded.iter().flatten().any(|excluded| excluded == &path)
-            || is_sync_artifact(&path)
-        {
-            continue;
-        }
+    for path in entries.into_iter().flatten() {
+        let path = path.map_err(read_error)?;
         #[cfg(test)]
         tests::observe(tests::ReadStep::File(&path));
         let Some(stamp) = metadata.read(&path)? else {

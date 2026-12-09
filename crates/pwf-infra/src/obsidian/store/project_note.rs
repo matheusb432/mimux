@@ -22,7 +22,7 @@ use crate::{
     },
     obsidian::{
         MarkdownFile, MarkdownFileError, markdown_line, project_snapshot_path,
-        sync_artifact::is_sync_artifact,
+        sync_artifact::is_markdown_note,
     },
 };
 
@@ -176,8 +176,7 @@ fn list_notes(
         })?;
         let path = entry.path();
         if project_snapshot_path.is_some_and(|snapshot_path| path == snapshot_path)
-            || path.extension().and_then(|extension| extension.to_str()) != Some("md")
-            || is_sync_artifact(&path)
+            || !is_markdown_note(&path)
         {
             continue;
         }
