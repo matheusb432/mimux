@@ -5,17 +5,18 @@ set positional-arguments
 gradle_project := 'crates/mimux-android/android'
 # 32-bit ARM phones, and the x86 and x86_64 of the api27 and api37 emulators.
 abis_supported := 'armeabi-v7a x86 x86_64'
-signing_properties := env('MIMUX_ANDROID_SIGNING', env('HOME') + '/.config/mimux/android-signing/mimux-release.properties')
+signing_properties := env('MIMUX_ANDROID_SIGNING', '')
 
 _default:
     @just --list android
 
-# Build the release APKs for the given ABIs, all of them by default, signed with the release key that MIMUX_ANDROID_SIGNING names or ~/.config/mimux/android-signing/mimux-release.properties, into the Gradle project's app/build/outputs/apk/release/, with the fingerprint of their sources after a + in their version name.
+# Build the release APKs for the given ABIs, all of them by default, signed with the release key whose properties file MIMUX_ANDROID_SIGNING names, into the Gradle project's app/build/outputs/apk/release/, with the fingerprint of their sources after a + in their version name.
 [script('bash')]
 build *abis:
     set -Eeuo pipefail
     just android _require-toolchain
-    [[ -f {{ quote(signing_properties) }} ]] || { echo "no release key at {{ signing_properties }}; set MIMUX_ANDROID_SIGNING to its properties file" >&2; exit 1; }
+    [[ -n {{ quote(signing_properties) }} ]] || { echo "release builds need MIMUX_ANDROID_SIGNING set to the release key's properties file" >&2; exit 1; }
+    [[ -f {{ quote(signing_properties) }} ]] || { echo "no release key properties file at {{ signing_properties }}, which MIMUX_ANDROID_SIGNING names" >&2; exit 1; }
     abis=("$@")
     ((${#abis[@]})) || abis=({{ abis_supported }})
     source_fingerprint=$(cargo run --quiet -p xtask -- android source-fingerprint)

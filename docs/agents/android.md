@@ -110,7 +110,7 @@ Checks:
 
 ## Release key
 
-Gradle signs the release build with the key whose properties file the `mimux.signing` Gradle property names; the recipes pass `MIMUX_ANDROID_SIGNING`, or `~/.config/mimux/android-signing/mimux-release.properties` when it is unset.
+Gradle signs the release build with the key whose properties file the `mimux.signing` Gradle property names; the recipes pass `MIMUX_ANDROID_SIGNING`, and [`just android build`](../../just/android.justfile), which `install` and `update` run, stops when it is unset or names no file.
 That file holds `storeFile`, relative to the file, `storePassword`, `keyAlias`, and `keyPassword`; the key and its passwords stay out of the repository.
 Android installs an update only when its key matches the installed app's.
 
