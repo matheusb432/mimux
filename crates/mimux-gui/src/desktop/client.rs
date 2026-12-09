@@ -830,11 +830,11 @@ mod tests {
     fn a_box_without_the_projects_checkout_says_so_when_a_session_would_start() {
         let refused = tonic::Status::with_details(
             tonic::Code::FailedPrecondition,
-            "project ACME has no checkout at /work/acme on gus",
+            "project ACME has no checkout at /projects/acme on gus",
             pb::ErrorDetail {
                 reason: pb::ErrorReason::ProjectCheckoutMissing.into(),
                 project_id: Some("ACME".to_owned()),
-                path: Some("/work/acme".to_owned()),
+                path: Some("/projects/acme".to_owned()),
                 host: Some("gus".to_owned()),
                 ..pb::ErrorDetail::default()
             }
