@@ -631,3 +631,37 @@ async fn turning_on_again_does_not_forget_calls_the_service_has_yet_to_count() {
     fixture.taken();
     assert_eq!(fixture.turn_on().await.budget(), Some(left(95)));
 }
+
+/// A `config.toml` in `directory` that holds `text`, and an empty home beside it.
+fn configuration(directory: &Path, text: &str) -> (ServerConfigPath, std::path::PathBuf) {
+    let config_path = directory.join("config/config.toml");
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    std::fs::write(&config_path, text).unwrap();
+    let config_path = ServerConfigPath::from_override(false, Some(config_path.into())).unwrap();
+    (config_path, directory.join("home"))
+}
+
+#[tokio::test]
+async fn the_publisher_reads_the_key_file_the_configuration_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let (config_path, home) = configuration(
+        directory.path(),
+        "[phone_card]\nkey_file = \"~/keys/pushward\"\n",
+    );
+    let publisher = compose_publisher(false, &config_path, &home).unwrap();
+    assert!(!publisher.is_configured().await);
+
+    std::fs::create_dir_all(home.join("keys")).unwrap();
+    std::fs::write(home.join("keys/pushward"), "hlk_unused").unwrap();
+    assert!(publisher.is_configured().await);
+}
+
+#[test]
+fn a_malformed_phone_card_table_leaves_the_server_without_a_publisher() {
+    let directory = tempfile::tempdir().unwrap();
+    let (config_path, home) = configuration(
+        directory.path(),
+        "[phone_card]\nkeyfile = \"~/keys/pushward\"\n",
+    );
+    assert!(compose_publisher(false, &config_path, &home).is_none());
+}

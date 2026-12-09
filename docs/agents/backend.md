@@ -70,7 +70,7 @@ Turning it on is refused while a rate limit's wait lasts or the hour's sends, st
 A failure that may pass is retried with growing waits, any other ends the card, and both keep their reason in the state clients read; agent tracking does not depend on either.
 An end that did not arrive, or that of a start that may have, stays pending after its request is answered: the worker retries it, whatever the hour's sends, until it arrives, cannot arrive, or the card goes stale, and a card turned on meanwhile replaces it.
 
-[The port](../../crates/mimux-application/src/ports/phone_card_publisher.rs) takes a provider-neutral card, and [its adapter](../../crates/mimux-infra/src/pushward.rs) publishes through PushWard with [the key](../../crates/mimux-infra/src/pushward/key.rs) in `~/.config/mimux/pushward-api-key`, which each request reads again and which must be readable by its owner alone.
+[The port](../../crates/mimux-application/src/ports/phone_card_publisher.rs) takes a provider-neutral card, and [its adapter](../../crates/mimux-infra/src/pushward.rs) publishes through PushWard, an optional integration [the phone card guide](../phone-card.md) sets up, with [the key](../../crates/mimux-infra/src/pushward/key.rs) in the file [`[phone_card] key_file`](../../crates/mimux-infra/src/pushward/key_file.rs) names, which each request reads again and which must be readable by its owner alone.
 PushWard ends a card that its server stopped updating.
 Without the key file the state is unconfigured, clients hide the card, and nothing is contacted; opening the stream or reading the state looks for the file again.
 Hermetic servers have no publisher, and tests use a stand-in HTTP server.

@@ -343,7 +343,7 @@ mimux monitor report a1b2c3d4 --top 5
 ## Phone card
 
 [Browser owner](../crates/mimux-browser/src/views/phone_card/phone_card_switch.rs), [RPC contract](../crates/mimux-wire/proto/mimux/v1/phone_card_service.proto), [CLI owner](../crates/mimux-cli/src/phone_card.rs).
-None writes the database, and they act on the machine whose server answers; [Backend](agents/backend.md#phone-card) owns what the card shows, when it ends, and its key file.
+None writes the database, and they act on the machine whose server answers; [the phone card guide](phone-card.md) sets up its optional PushWard key, and [Backend](agents/backend.md#phone-card) owns what the card shows, when it ends, and its key file.
 
 | RPC | CLI action | Effect |
 | -- | -- | -- |

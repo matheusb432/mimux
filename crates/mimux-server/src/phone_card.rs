@@ -3,34 +3,46 @@
 
 use std::{
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use mimux_application::ports::PhoneCardPublisher;
-use mimux_infra::pushward::PushWard;
+use mimux_infra::pushward::{PushWard, PushWardKeyFile};
 use mimux_models::{agents::AgentTime, phone_card::PhoneCardState};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::agents::AgentMonitor;
+use crate::{agents::AgentMonitor, config_file::ServerConfigPath};
 
 mod worker;
 
 pub(crate) use worker::{FollowedAgents, PhoneCardAgents};
 use worker::{PhoneCardCommand, PhoneCardWorker};
 
-const KEY_PATH_IN_HOME: &str = ".config/mimux/pushward-api-key";
 const COMMANDS_PENDING_MAX: usize = 8;
 /// How long reading the state waits for the worker to look for the key file.
 const READ_DURATION_MAX: Duration = Duration::from_secs(2);
 
-/// The publisher whose key file is under `home`: none in hermetic mode, which contacts nothing.
-pub(crate) fn compose_publisher(hermetic: bool, home: &Path) -> Option<PushWard> {
+/// The publisher whose key file `config_path` names, where `~/` stands for `home`: none in
+/// hermetic mode, which contacts nothing.
+pub(crate) fn compose_publisher(
+    hermetic: bool,
+    config_path: &ServerConfigPath,
+    home: &Path,
+) -> Option<PushWard> {
     if hermetic {
         return None;
     }
-    PushWard::new(home.join(KEY_PATH_IN_HOME))
+    PushWardKeyFile::from_config(config_path.as_path(), home)
+        .map_err(anyhow::Error::new)
+        .inspect(|key_file| {
+            tracing::info!(
+                key_file = %key_file.as_path().display(),
+                "the phone card reads its key from this file"
+            );
+        })
+        .and_then(PushWard::new)
         .inspect_err(|error| {
             tracing::error!(
                 error = format!("{error:#}"),
@@ -40,9 +52,17 @@ pub(crate) fn compose_publisher(hermetic: bool, home: &Path) -> Option<PushWard>
         .ok()
 }
 
+pub(crate) static PHONE_CARD_UNCONFIGURED_MESSAGE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "this machine holds no key for the phone card; save a PushWard API key in the file \
+         `[phone_card] key_file` names in config.toml, by default `{}` beside it",
+        PushWardKeyFile::NAME_DEFAULT
+    )
+});
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum PhoneCardSwitchError {
-    #[error("this machine holds no key for the phone card")]
+    #[error("{}", PHONE_CARD_UNCONFIGURED_MESSAGE.as_str())]
     Unconfigured,
     #[error("too many phone card requests are pending")]
     Busy,

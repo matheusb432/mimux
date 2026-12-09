@@ -1035,7 +1035,7 @@
         "unexpected": "A solicitação de conexão falhou. Tente novamente."
       },
       "phone_card": {
-        "unconfigured": "Este computador não tem a chave dele.",
+        "unconfigured": "Este computador não tem a chave dele (veja [phone_card] key_file no config.toml dele).",
         "busy": "Há pedidos demais pendentes. Tente de novo.",
         "unexpected": "O servidor não conseguiu mudá-lo. Tente de novo."
       }

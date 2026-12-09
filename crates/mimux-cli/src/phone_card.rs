@@ -111,7 +111,9 @@ const fn turned_on_code(state: PhoneCardState) -> ExitCode {
 fn state_text(state: PhoneCardState, zone: &TimeZone) -> String {
     let mut text = match state {
         PhoneCardState::Unconfigured => {
-            "Phone card: not set up; the server's machine holds no key".to_owned()
+            "Phone card: not set up; the server's machine holds no key (see `[phone_card] key_file` \
+             in its config.toml)"
+                .to_owned()
         }
         PhoneCardState::Off { .. } => "Phone card: off".to_owned(),
         PhoneCardState::On { until, .. } => {
@@ -260,7 +262,8 @@ mod tests {
         );
         assert_eq!(
             state_text(PhoneCardState::Unconfigured, &TimeZone::UTC),
-            "Phone card: not set up; the server's machine holds no key"
+            "Phone card: not set up; the server's machine holds no key (see `[phone_card] key_file` \
+             in its config.toml)"
         );
         let unlimited = PhoneCardState::Off {
             last_failure: None,

@@ -281,14 +281,15 @@ fn compose_remote_hosts(
     )
 }
 
-/// Fronts the local apps and publishes the phone card, which keeps its key, from `home`.
+/// Fronts the local apps from `home` and publishes the phone card with the key file `config_path`
+/// names.
 fn compose_home(
     state: AppState,
     hermetic: bool,
     config_path: &ServerConfigPath,
     home: PathBuf,
 ) -> AppState {
-    let publisher = crate::phone_card::compose_publisher(hermetic, &home);
+    let publisher = crate::phone_card::compose_publisher(hermetic, config_path, &home);
     state.with_phone_card(publisher).with_apps(
         crate::apps::configured_apps(config_path),
         crate::apps::compose_starter(hermetic, home),
@@ -1433,7 +1434,10 @@ mod tests {
 
     #[tokio::test]
     async fn no_phone_card_runs_without_a_publisher() {
-        let publisher = crate::phone_card::compose_publisher(true, Path::new("/nonexistent"));
+        let config_path =
+            ServerConfigPath::from_override(true, Some("/nonexistent/config.toml".into())).unwrap();
+        let publisher =
+            crate::phone_card::compose_publisher(true, &config_path, Path::new("/nonexistent"));
         let worker = spawn_phone_card(
             &PhoneCardMonitor::new(None),
             publisher,

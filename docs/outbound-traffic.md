@@ -20,9 +20,9 @@ The server reads the settings below from Mimux's `config.toml` when it starts, a
 ### Phone card
 
 - **To:** PushWard, which shows the card as a Live Activity on the owner's iPhone.
-- **Carries:** the PushWard key, and the counts of agent threads to review, waiting, and failed; no names or agent text.
+- **Carries:** the PushWard key, Mimux's version, and the counts of agent threads to review, waiting, and failed; no names or agent text.
 - **Switch:** a PushWard key file, then turning the card on with `mimux phone-card on` or the app's switch; without the key file nothing is contacted.
-  [Phone card](cli-api.md#phone-card) lists the commands, and [the backend guide](agents/backend.md#phone-card) names the key file.
+  [The phone card guide](phone-card.md) sets up the key file and lists each request PushWard receives, and [Phone card](cli-api.md#phone-card) lists the commands.
 
 ### Claude and Codex usage
 

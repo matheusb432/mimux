@@ -15,7 +15,10 @@ impl ServerConfigPath {
         Self::from_override(hermetic, std::env::var_os("MIMUX_CONFIG"))
     }
 
-    fn from_override(hermetic: bool, override_path: Option<OsString>) -> anyhow::Result<Self> {
+    pub(crate) fn from_override(
+        hermetic: bool,
+        override_path: Option<OsString>,
+    ) -> anyhow::Result<Self> {
         let override_path = override_path.filter(|path| !path.is_empty());
         if hermetic && override_path.is_none() {
             anyhow::bail!(

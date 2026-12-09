@@ -1035,7 +1035,7 @@
         "unexpected": "The connection request failed. Try again."
       },
       "phone_card": {
-        "unconfigured": "This computer holds no key for it.",
+        "unconfigured": "This computer holds no key for it (see [phone_card] key_file in its config.toml).",
         "busy": "Too many requests are pending. Try again.",
         "unexpected": "The server could not switch it. Try again."
       }

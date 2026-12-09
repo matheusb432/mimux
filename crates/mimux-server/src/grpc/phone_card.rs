@@ -7,7 +7,7 @@ use tonic::{Code, Request, Response, Status};
 
 use crate::{
     grpc::{error_detail, status},
-    phone_card::PhoneCardSwitchError,
+    phone_card::{PHONE_CARD_UNCONFIGURED_MESSAGE, PhoneCardSwitchError},
     state::AppState,
 };
 
@@ -58,7 +58,7 @@ fn refusal(error: PhoneCardSwitchError) -> Status {
     match error {
         PhoneCardSwitchError::Unconfigured => status(
             Code::FailedPrecondition,
-            "this machine holds no key for the phone card",
+            PHONE_CARD_UNCONFIGURED_MESSAGE.as_str(),
             error_detail(ErrorReason::PhoneCardUnconfigured),
         ),
         PhoneCardSwitchError::Busy => status(

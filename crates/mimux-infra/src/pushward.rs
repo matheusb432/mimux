@@ -2,11 +2,13 @@
 //! [activities API](https://pushward.app/docs/api/activities).
 
 mod key;
+mod key_file;
 
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::Context as _;
 use key::PushWardKey;
+pub use key_file::{PushWardKeyFile, PushWardKeyFileConfigError};
 use mimux_application::{
     phone_card::send_policy::PHONE_CARD_STALE_AFTER,
     ports::{PhoneCardAttempts, PhoneCardPublishError, PhoneCardPublisher},
@@ -40,11 +42,11 @@ pub struct PushWard {
 }
 
 impl PushWard {
-    /// Publishes with the key in the file at `key_path`, which each request reads again.
-    pub fn new(key_path: PathBuf) -> anyhow::Result<Self> {
+    /// Publishes with the key in `key_file`, which each request reads again.
+    pub fn new(key_file: PushWardKeyFile) -> anyhow::Result<Self> {
         Self::at(
             BASE_URL.to_owned(),
-            key_path,
+            key_file.into_path(),
             RETRY_WAIT_FIRST,
             reqwest::Client::builder(),
         )

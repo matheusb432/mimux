@@ -253,7 +253,10 @@ mod tests {
         };
         assert_eq!(
             message(PhoneCardRequest::TurnOn, &Err(unconfigured), None).as_deref(),
-            Some("Couldn't show the phone card. This computer holds no key for it.")
+            Some(
+                "Couldn't show the phone card. This computer holds no key for it \
+                 (see [phone_card] key_file in its config.toml)."
+            )
         );
     }
 
