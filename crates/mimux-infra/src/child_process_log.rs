@@ -1,15 +1,15 @@
 use std::{
     ffi::OsStr,
     io::{self, Read, Write as _},
-    process::{Command, ExitStatus, Output, Stdio},
-    thread::JoinHandle,
+    process::{Child, Command, ExitStatus, Output, Stdio},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
+use wait_timeout::ChildExt as _;
+
 const TARGET: &str = "mimux_infra::child_process";
 const BOUNDED_OUTPUT_BYTES_MAX: u64 = 1024 * 1024;
-const BOUNDED_OUTPUT_POLL_INTERVAL_MIN: Duration = Duration::from_millis(1);
-const BOUNDED_OUTPUT_POLL_INTERVAL_MAX: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ChildProcessVerbosity {
@@ -246,52 +246,29 @@ fn run_output_within(
         // pipe once written closes the child's input.
         std::thread::spawn(move || stdin.write_all(&input));
     }
-    let stdout = read_bounded_in_background(child.stdout.take(), BOUNDED_OUTPUT_BYTES_MAX);
-    let stderr = read_bounded_in_background(child.stderr.take(), BOUNDED_OUTPUT_BYTES_MAX);
+    let stdout = OutputReader::spawn(child.stdout.take(), BOUNDED_OUTPUT_BYTES_MAX);
+    let stderr = OutputReader::spawn(child.stderr.take(), BOUNDED_OUTPUT_BYTES_MAX);
     let deadline = Instant::now() + duration_max;
-    // Most multiplexer commands exit within a few milliseconds, so polling starts fast.
-    let mut poll_interval = BOUNDED_OUTPUT_POLL_INTERVAL_MIN;
-    let status = loop {
-        if let Some(status) = child
-            .try_wait()
-            .inspect_err(|error| log.wait_failed(pid, error))?
-        {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            log.signaled(pid, "SIGKILL");
-            child.kill()?;
-            let status = child
-                .wait()
-                .inspect_err(|error| log.wait_failed(pid, error))?;
-            log.exited(pid, &ChildExit::from(status));
-            // A descendant may still hold the pipes, so the readers are left to finish alone.
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("child process exceeded {duration_max:?}"),
-            ));
-        }
-        std::thread::sleep(poll_interval);
-        poll_interval = (poll_interval * 2).min(BOUNDED_OUTPUT_POLL_INTERVAL_MAX);
+    let Some(status) = wait_logged_until(&mut child, &log, pid, deadline)? else {
+        // A descendant may still hold the pipes, so the readers are left to finish alone.
+        return Err(child_exceeded(duration_max));
     };
     let exit = ChildExit::from(status);
     match unsuccessful_exit {
         UnsuccessfulExit::Answer if !exit.success => log.exited_with_expected_failure(pid, &exit),
         UnsuccessfulExit::Failure | UnsuccessfulExit::Answer => log.exited(pid, &exit),
     }
-    while !stdout.is_finished() || !stderr.is_finished() {
-        if Instant::now() >= deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("child process output exceeded {duration_max:?}"),
-            ));
-        }
-        std::thread::sleep(poll_interval);
-    }
+    let (Some(stdout), Some(stderr)) = (stdout.finish_by(deadline), stderr.finish_by(deadline))
+    else {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("child process output exceeded {duration_max:?}"),
+        ));
+    };
     Ok(Output {
         status,
-        stdout: join_reader(stdout)?,
-        stderr: join_reader(stderr)?,
+        stdout: stdout?,
+        stderr: stderr?,
     })
 }
 
@@ -322,25 +299,13 @@ pub(crate) fn run_logged_stdout_within(
         .inspect_err(|error| log.spawn_failed(error))?;
     let pid = Some(child.id());
     log.spawned(pid);
-    let stdout =
-        read_bounded_in_background(child.stdout.take(), stdout_bytes_max.saturating_add(1));
+    let stdout = OutputReader::spawn(child.stdout.take(), stdout_bytes_max.saturating_add(1));
     let deadline = Instant::now() + duration_max;
-    let timed_out = || {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            format!("child process exceeded {duration_max:?}"),
-        )
+    let Some(stdout) = stdout.finish_by(deadline) else {
+        kill_logged(&mut child, &log, pid)?;
+        return Err(child_exceeded(duration_max));
     };
-    let mut poll_interval = BOUNDED_OUTPUT_POLL_INTERVAL_MIN;
-    while !stdout.is_finished() {
-        if Instant::now() >= deadline {
-            kill_logged(&mut child, &log, pid)?;
-            return Err(timed_out());
-        }
-        std::thread::sleep(poll_interval);
-        poll_interval = (poll_interval * 2).min(BOUNDED_OUTPUT_POLL_INTERVAL_MAX);
-    }
-    let mut stdout = join_reader(stdout)?;
+    let mut stdout = stdout?;
     let is_truncated = u64::try_from(stdout.len()).unwrap_or(u64::MAX) > stdout_bytes_max;
     if is_truncated {
         stdout.truncate(usize::try_from(stdout_bytes_max).unwrap_or(usize::MAX));
@@ -351,18 +316,8 @@ pub(crate) fn run_logged_stdout_within(
             success: status.success(),
         });
     }
-    let status = loop {
-        if let Some(status) = child
-            .try_wait()
-            .inspect_err(|error| log.wait_failed(pid, error))?
-        {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            kill_logged(&mut child, &log, pid)?;
-            return Err(timed_out());
-        }
-        std::thread::sleep(poll_interval);
+    let Some(status) = wait_logged_until(&mut child, &log, pid, deadline)? else {
+        return Err(child_exceeded(duration_max));
     };
     let exit = ChildExit::from(status);
     if exit.success {
@@ -377,8 +332,33 @@ pub(crate) fn run_logged_stdout_within(
     })
 }
 
+fn child_exceeded(duration_max: Duration) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        format!("child process exceeded {duration_max:?}"),
+    )
+}
+
+/// The child's status, or `None` once it outlived `deadline` and was killed.
+fn wait_logged_until(
+    child: &mut Child,
+    log: &ChildProcessLog,
+    pid: Option<u32>,
+    deadline: Instant,
+) -> io::Result<Option<ExitStatus>> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if let Some(status) = child
+        .wait_timeout(remaining)
+        .inspect_err(|error| log.wait_failed(pid, error))?
+    {
+        return Ok(Some(status));
+    }
+    kill_logged(child, log, pid)?;
+    Ok(None)
+}
+
 fn kill_logged(
-    child: &mut std::process::Child,
+    child: &mut Child,
     log: &ChildProcessLog,
     pid: Option<u32>,
 ) -> io::Result<ExitStatus> {
@@ -391,23 +371,41 @@ fn kill_logged(
     Ok(status)
 }
 
-fn read_bounded_in_background(
-    stream: Option<impl Read + Send + 'static>,
-    bytes_max: u64,
-) -> JoinHandle<io::Result<Vec<u8>>> {
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(stream) = stream {
-            stream.take(bytes_max).read_to_end(&mut bytes)?;
-        }
-        Ok(bytes)
-    })
+/// A child's output stream, read to its end or its byte bound on a thread of its own.
+struct OutputReader {
+    read: mpsc::Receiver<io::Result<Vec<u8>>>,
 }
 
-fn join_reader(reader: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<u8>> {
-    reader
-        .join()
-        .map_err(|_| io::Error::other("child process output reader panicked"))?
+impl OutputReader {
+    fn spawn(stream: Option<impl Read + Send + 'static>, bytes_max: u64) -> Self {
+        let (sender, read) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(read_bounded(stream, bytes_max));
+        });
+        Self { read }
+    }
+
+    /// What the read produced, or `None` while the stream is still open at `deadline`.
+    fn finish_by(self, deadline: Instant) -> Option<io::Result<Vec<u8>>> {
+        match self
+            .read
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            Ok(read) => Some(read),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(io::Error::other(
+                "child process output reader panicked",
+            ))),
+        }
+    }
+}
+
+fn read_bounded(stream: Option<impl Read>, bytes_max: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(stream) = stream {
+        stream.take(bytes_max).read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn run_logged_status(
@@ -539,6 +537,56 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[cfg(target_os = "linux")]
+    const BOUNDED_RUN_WAKE_UPS_MAX: u64 = 10;
+
+    #[cfg(target_os = "linux")]
+    fn thread_wake_up_count() -> u64 {
+        std::fs::read_to_string("/proc/thread-self/status")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bounded_output_wakes_the_thread_when_the_child_ends_rather_than_polling_it() {
+        let woken_before = thread_wake_up_count();
+
+        let output = run_logged_output_within(
+            Command::new("sh").args(["-c", "sleep 0.3; printf done"]),
+            ChildProcessVerbosity::Debug,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+
+        let wake_ups = thread_wake_up_count() - woken_before;
+        assert_eq!(output.stdout, b"done");
+        assert!(wake_ups <= BOUNDED_RUN_WAKE_UPS_MAX, "{wake_ups} wake-ups");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bounded_stdout_wakes_the_thread_when_the_child_ends_rather_than_polling_it() {
+        let woken_before = thread_wake_up_count();
+
+        let output = run_logged_stdout_within(
+            Command::new("sh").args(["-c", "printf do; sleep 0.3; printf ne"]),
+            ChildProcessVerbosity::Debug,
+            Duration::from_secs(5),
+            1024,
+        )
+        .unwrap();
+
+        let wake_ups = thread_wake_up_count() - woken_before;
+        assert_eq!(output.stdout, b"done");
+        assert!(wake_ups <= BOUNDED_RUN_WAKE_UPS_MAX, "{wake_ups} wake-ups");
     }
 
     #[test]
