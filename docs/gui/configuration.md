@@ -109,7 +109,7 @@ Editing picks the main, quake, or Ask window whose values the groups below it ed
 Font and Theme expand into searchable full lists, and themes carry color swatches.
 The Shaders group's heading carries the stack's `custom ↺`, and a row for each role follows: Landscape, Cursor, Trail, Typing, and Overlays, each saying what its shaders do and showing the picture and name of the shader the window keeps for it, or None; shaders the stack runs outside the catalog follow with a remove action.
 A shader's name is its file stem in words, without a leading `cursor`.
-A role's row opens the shader strip, a glass card over the bottom of the terminal, after the MUX-0387 Filmstrip pick: a tab per role with its count, the open role's cards, and the highlighted card's name and description.
+A role's row opens the shader strip, a glass card over the bottom of the terminal: a tab per role with its count, the open role's cards, and the highlighted card's name and description.
 An exclusive role's cards start with None, then its shaders by name; overlays list theirs alone.
 Each card shows the shader drawn over invented terminal text, as [shader pictures](#shader-pictures) describes.
 Left and Right highlight the previous or next card, and the highlighted shader of a landscape, cursor, trail, or typing role previews in place of the one kept; Up and Down show the previous or next role.

@@ -2,7 +2,7 @@
 
 The quake window is a drop-down terminal docked to a screen edge, the right one unless [configured](#docking).
 It is a second window role with its own process, application id `io.github.mimux.Gui.Quake.p<port>`, launcher entry, and log, so GNOME places, raises, and tracks it apart from the session window; [window roles](../../crates/mimux-gui/src/window_role.rs) own the names.
-Under Wayland, GNOME 46 lets no application place its own window or bind a global shortcut, and GNOME 49 and 50 retire the X11 sessions where an application could, as the [options report](../reports/MUX-0268-native-terminal-options.md#upstream-facts) records, so Mimux's GNOME Shell extension, [Mimux Shell](#mimux-shell), docks, shows, and hides it.
+Under Wayland, GNOME 46 lets no application place its own window or bind a global shortcut, and GNOME 49 and 50 retire the X11 sessions where an application could, so Mimux's GNOME Shell extension, [Mimux Shell](#mimux-shell), docks, shows, and hides it.
 The quake decides where it docks, and asks the extension to show it whenever it is raised, as by `mimux-gui quake`.
 The quake uses the same server as the session window, starts and stays up [without it](#without-a-server), and takes no `--profile`.
 

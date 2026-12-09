@@ -26,6 +26,7 @@ Keep the static document styles beside [the HTML shell](index.scss).
 Colocated styles expose explicit Sass mixins, which the assembly modules include in cascade order within the owning layer.
 Use semantic component and element classes in Rust markup, with data or ARIA attributes for states.
 Keep related declarations together and nest state selectors and media queries in their owning component rule.
+Anchor `:has()` to the component it styles rather than to `html`, `body`, or `#app`: the browser rechecks a relational selector on every DOM change beneath its subject, so one on `body` makes every terminal write recalculate style for the whole page, which multiplies the page's CPU use while terminals stream.
 Use [shared mixins](src/shared/styles/_mixins.scss) for repeated styling behavior; do not add utility class catalogs or utility-string interpreters.
 These are ordinary SCSS modules; reserve `.module.scss` for a build that implements CSS Modules.
 The `components` layer owns shared controls; `compositions` owns their feature-specific layout and presentation overrides.

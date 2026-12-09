@@ -92,7 +92,7 @@ A fresh multiplexer stream resets the renderer through its write queue, so outpu
 
 ## Renderer sizing and repaint
 
-Browser terminals use xterm's built-in DOM renderer.
+Browser terminals use xterm's built-in DOM renderer: a comparison with xterm's WebGL addon found no repeatable latency gain, since animation-frame scheduling dominated the spread of write-to-frame times, and [the PWA asset tests](../../../crates/mimux-browser/src/pwa_assets.rs) keep the addon out of the page and its offline shell.
 Every session shares the terminal viewport, so [the visible renderer](../../../crates/mimux-browser/src/views/terminal/terminal_runtime/terminal_session_runtime.rs) publishes its fitted grid per font size.
 A hidden session attaches at that grid, so switching tabs does not resize the program.
 [The browser remembers the grid](../../../crates/mimux-browser/src/views/terminal/terminal_grid.rs) across launches, so sessions restored behind Home connect without waiting for a terminal to be shown; with no grid for the font size, a hidden session attaches at the renderer default.

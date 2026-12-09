@@ -10,6 +10,16 @@ Holding a path selects it once the session's machine confirms it, as [terminal p
 Show Open while the selection stays within that path; files open in the preview shelf and folders in its tree.
 When xterm drops its selection, such as on input or a row-count resize, [the selection interaction](../../../crates/mimux-browser/src/views/terminal/ui/terminal_selection_interaction.rs) selects xterm's last range again.
 
+## Software keyboard
+
+The terminal takes keyboard input through xterm's focused helper textarea, which keeps the system keyboard's layouts, dictation, dead keys, and IME composition.
+[The textarea adapter](../../../crates/mimux-browser/src/views/terminal/terminal_runtime/terminal_renderer/xterm_renderer/textarea_input.rs) keeps a zero-width space in the textarea, so a software keyboard always has a character to delete, and sends one Backspace for each backward deletion outside composition; the keyboard owns repeat timing, so holding Delete repeats for as long as it produces deletion events.
+It restores the placeholder before xterm's delayed keyCode 229 reader could send the same deletion again, leaves an unmodified Backspace keydown to native editing so it is not sent twice, and leaves deletions during composition to the IME; Backspace with a modifier stays with xterm.
+
+On an iPhone, Safari and the installed PWA show WebKit's Previous, Next, and Done bar above the software keyboard while the textarea has focus.
+WebKit chooses it from the focused element's type, outside the page, and no HTML, CSS, JavaScript, manifest, or iPhone setting hides it alone; `inputmode="none"`, a `contenteditable` element, or an in-page keyboard would also give up the native input path, so the client accepts the bar.
+A native iOS shell could remove it by returning `nil` from a `WKWebView` subclass's `inputAccessoryView`, which removes it for every field in that view.
+
 ## Shared terminal actions
 
 [Action editing](../../../crates/mimux-browser/src/views/terminal/ui/action_form.rs), [updating](../../../crates/mimux-application/src/terminal_actions/update_terminal_action.rs), and [presentation](../../../crates/mimux-browser/src/views/terminal/terminal_actions.rs) are shared by palettes, keybars, catalogs, and pickers.

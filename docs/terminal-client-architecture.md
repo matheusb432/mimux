@@ -75,7 +75,7 @@ Keep file selection, hit testing, viewer presentation, and input insertion in th
 [VT input encoding](../crates/mimux-wire/src/terminal/input.rs) and [attention notices](../crates/mimux-models/src/terminal_activity/notices.rs) are reusable pure capabilities.
 mimux-gui translates [GTK input](../crates/mimux-gui/src/terminal_input.rs) into [terminal input](../crates/mimux-gui/src/tab_terminal/user_input.rs), which the engine encodes under the program's modes.
 Browser layout, touch input, picker search, and workspace projection remain local; native palette search uses [session ranking](../crates/mimux-models/src/terminal_catalog/search.rs).
-The [client-boundary audit](reports/MUX-0268-terminal-client-boundaries.md) records the original comparison and its limitations.
+The browser keeps [its own project session projection](../crates/mimux-browser/src/views/terminal/terminal_model/project_sessions.rs) rather than the catalog's rows: the two order remote hosts, own saved remote tabs, treat paused projects, and keep unreachable hosts' sessions differently, so sharing one projection is a product decision; both take session names and free indexes from [session indexes](../crates/mimux-models/src/project/session_index.rs).
 
 ## Verification boundaries
 
