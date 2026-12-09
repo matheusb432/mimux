@@ -16,7 +16,7 @@ use mimux_wire::{
 
 use super::{
     terminal_runtime::terminal_connection::{TerminalConnection, TerminalConnectionConfig},
-    terminal_state::{TerminalSessions, TerminalSessionsContext, TerminalStatus},
+    terminal_state::{TerminalSessionsContext, TerminalStatus},
 };
 
 #[derive(Clone, Copy)]
@@ -86,11 +86,10 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
             })
         })
     });
+    let open_names = sessions.open_names();
     let subscriptions = Memo::new(move |_| {
-        TerminalActivitySubscriptions::from_sessions(
-            &sessions.sessions.with(TerminalSessions::names),
-            viewed.get().as_ref(),
-        )
+        open_names
+            .with(|open| TerminalActivitySubscriptions::from_sessions(open, viewed.get().as_ref()))
     });
     let snapshot = RwSignal::new(TerminalActivitySnapshot::Unsupported);
     let context = TerminalActivityContext {

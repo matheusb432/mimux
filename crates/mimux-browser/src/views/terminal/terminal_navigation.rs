@@ -5,7 +5,7 @@ use super::{
     available_terminal_sessions::AvailableTerminalSessionsContext,
     terminal_model::terminal_tabs::{TerminalRail, TerminalTabDirection},
     terminal_rail_gesture::TerminalRailGesture,
-    terminal_state::{TerminalSessions, TerminalSessionsContext},
+    terminal_state::TerminalSessionsContext,
 };
 
 #[derive(Clone, Copy)]
@@ -36,9 +36,12 @@ impl TerminalNavigation {
             .and_then(Result::ok)
             .unwrap_or_else(|| {
                 let away = self.available.away_hosts();
-                let mut open = self.terminals.sessions.with(TerminalSessions::names);
-                open.retain(|name| !away.runs(name));
-                open
+                self.terminals.open_names().with(|open| {
+                    open.iter()
+                        .filter(|name| !away.runs(name))
+                        .cloned()
+                        .collect()
+                })
             });
         self.rail
             .with(|rail| rail.step_session(&running, &current, direction))

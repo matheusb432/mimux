@@ -722,6 +722,8 @@ pub(crate) struct TerminalSessionsContext {
         RwSignal<HashMap<SessionGeneration, MountedTerminalCapabilities>, LocalStorage>,
     /// Lets readers such as keybar keys skip session updates that leave the answer unchanged.
     active_interactive: Memo<bool>,
+    /// Lets readers of the open tabs' names skip session updates that leave them unchanged.
+    open_names: Memo<Vec<HostSession>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -886,6 +888,10 @@ impl TerminalSessionsContext {
         self.active_interactive.get()
     }
 
+    pub(in crate::views::terminal) fn open_names(self) -> Memo<Vec<HostSession>> {
+        self.open_names
+    }
+
     pub(in crate::views::terminal) fn active_terminal_is_interactive_untracked(self) -> bool {
         self.active_terminal.with_untracked(|active| {
             self.sessions
@@ -1026,12 +1032,20 @@ fn terminal_sessions_context() -> TerminalSessionsContext {
                 sessions.with(|sessions| session_is_interactive(sessions, active.as_ref()))
             })
         }),
+        open_names: Memo::new(move |_| sessions.with(TerminalSessions::names)),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::RefCell,
+        rc::Rc,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
     use mimux_transport::client::ConnState;
 
@@ -1353,6 +1367,71 @@ mod tests {
                 sessions.set_connection(&name("b"), second, ConnState::Paused);
             });
             assert!(!interactive());
+        });
+    }
+
+    fn counted_reader(
+        open_names: Memo<Vec<HostSession>>,
+    ) -> (Memo<Vec<HostSession>>, Arc<AtomicUsize>) {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let reader_runs = Arc::clone(&runs);
+        let reader = Memo::new(move |_| {
+            reader_runs.fetch_add(1, Ordering::Relaxed);
+            open_names.get()
+        });
+        (reader, runs)
+    }
+
+    #[test]
+    fn open_names_rerun_their_readers_only_when_a_tab_opens_or_closes() {
+        with_terminal_sessions_context(|terminal_sessions_ctx| {
+            let work = name("work");
+            terminal_sessions_ctx
+                .sessions
+                .update(|sessions| sessions.open(work.clone()).unwrap());
+            let generation = terminal_sessions_ctx
+                .sessions
+                .with_untracked(|sessions| sessions.find(&work).unwrap().generation);
+            let (reader, reader_runs) = counted_reader(terminal_sessions_ctx.open_names());
+            assert_eq!(reader.get(), names(&["work"]));
+            assert_eq!(reader_runs.load(Ordering::Relaxed), 1);
+
+            let recent_files = RecentFiles::try_new(vec![
+                mimux_models::RecentFilePath::try_new("/srv/a.md".into()).unwrap(),
+            ])
+            .unwrap();
+            let updates: [&dyn Fn(&mut TerminalSessions) -> bool; 4] = [
+                &|sessions| {
+                    sessions.update_recent_files(
+                        &work,
+                        generation,
+                        TerminalRecentFilesUpdate::Replaced(recent_files.clone()),
+                    )
+                },
+                &|sessions| sessions.set_connection(&work, generation, ConnState::Connected),
+                &|sessions| sessions.set_attached(&work, generation, AttachedTerminal::SCRATCH),
+                &|sessions| {
+                    sessions.set_failure(&work, generation, TerminalFailure::ConnectionLost)
+                },
+            ];
+            for update in updates {
+                assert_eq!(
+                    terminal_sessions_ctx.sessions.try_update(update),
+                    Some(true)
+                );
+                assert_eq!(reader.get(), names(&["work"]));
+            }
+            assert_eq!(
+                reader_runs.load(Ordering::Relaxed),
+                1,
+                "updates within open tabs leave their names unchanged"
+            );
+
+            terminal_sessions_ctx
+                .sessions
+                .update(|sessions| sessions.open(name("logs")).unwrap());
+            assert_eq!(reader.get(), names(&["work", "logs"]));
+            assert_eq!(reader_runs.load(Ordering::Relaxed), 2);
         });
     }
 

@@ -9,7 +9,7 @@ use super::{
         away_hosts::AwayHosts,
         terminal_tabs::{TerminalRail, TerminalRailSources, terminal_rail},
     },
-    terminal_state::{TerminalSessions, TerminalSessionsContext},
+    terminal_state::TerminalSessionsContext,
 };
 use crate::views::{
     profiles::api::query::use_get_active_profile,
@@ -28,7 +28,7 @@ pub(crate) fn use_terminal_rail() -> Memo<TerminalRail> {
 /// the away hosts; a reactive caller tracks what it reads.
 pub(in crate::views::terminal) fn terminal_rail_reader()
 -> impl Fn(&AwayHosts) -> TerminalRail + Copy {
-    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
+    let open_names = expect_context::<TerminalSessionsContext>().open_names();
     let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
     let active_profile_resource = use_get_active_profile();
     let projects_resource = use_list_projects();
@@ -46,16 +46,17 @@ pub(in crate::views::terminal) fn terminal_rail_reader()
         // tucked away while the host is away.
         let mut available_session_names = available_terminal_sessions.session_names_or_empty();
         available_session_names.extend(available_terminal_sessions.unavailable_sessions());
-        let open = terminal_sessions.with(TerminalSessions::names);
-        terminal_rail(&TerminalRailSources {
-            profile_projects: active_profile.as_ref().map(mimux_models::Profile::projects),
-            profile_tabs: profile_tabs.tabs().as_ref(),
-            project_selections: Some(&profile_tabs.project_selections()),
-            projects: &projects,
-            available_terminal_sessions: &available_session_names,
-            open: &open,
-            gateway: &gateway.machine(),
-            away,
+        open_names.with(|open| {
+            terminal_rail(&TerminalRailSources {
+                profile_projects: active_profile.as_ref().map(mimux_models::Profile::projects),
+                profile_tabs: profile_tabs.tabs().as_ref(),
+                project_selections: Some(&profile_tabs.project_selections()),
+                projects: &projects,
+                available_terminal_sessions: &available_session_names,
+                open,
+                gateway: &gateway.machine(),
+                away,
+            })
         })
     }
 }

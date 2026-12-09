@@ -15,7 +15,7 @@ use super::{
     available_terminal_sessions::AvailableTerminalSessionsContext,
     profile_terminal_tabs::ProfileTerminalTabsContext,
     terminal_model::terminal_tabs::{TerminalRailSources, VisibleTerminalTab, terminal_rail},
-    terminal_state::{TerminalSessions, TerminalSessionsContext},
+    terminal_state::TerminalSessionsContext,
     ui::terminal_status::TerminalSessionStatusGlyph,
 };
 use crate::{
@@ -162,7 +162,7 @@ pub(super) fn HomeProjectList() -> impl IntoView {
 fn use_home_project_tabs(groups: Memo<Vec<DetailsProjectGroup>>) -> Memo<Vec<VisibleTerminalTab>> {
     let available = expect_context::<AvailableTerminalSessionsContext>();
     let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
-    let sessions = expect_context::<TerminalSessionsContext>().sessions;
+    let open_names = expect_context::<TerminalSessionsContext>().open_names();
     let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     Memo::new(move |_| {
         let projects = groups.with(|groups| {
@@ -175,20 +175,23 @@ fn use_home_project_tabs(groups: Memo<Vec<DetailsProjectGroup>>) -> Memo<Vec<Vis
             .iter()
             .map(|project| mimux_models::ProfileProject::new(project.id().clone()))
             .collect::<Vec<_>>();
-        terminal_rail(&TerminalRailSources {
-            profile_projects: Some(&order),
-            profile_tabs: profile_tabs.tabs().as_ref(),
-            project_selections: Some(&profile_tabs.project_selections()),
-            projects: &projects,
-            available_terminal_sessions: &available.session_names_or_empty(),
-            open: &sessions.with(TerminalSessions::names),
-            gateway: &gateway.machine(),
-            away: &available.away_hosts(),
-        })
-        .tabs
-        .into_iter()
-        .filter(|tab| tab.project_id.is_some())
-        .collect()
+        open_names
+            .with(|open| {
+                terminal_rail(&TerminalRailSources {
+                    profile_projects: Some(&order),
+                    profile_tabs: profile_tabs.tabs().as_ref(),
+                    project_selections: Some(&profile_tabs.project_selections()),
+                    projects: &projects,
+                    available_terminal_sessions: &available.session_names_or_empty(),
+                    open,
+                    gateway: &gateway.machine(),
+                    away: &available.away_hosts(),
+                })
+            })
+            .tabs
+            .into_iter()
+            .filter(|tab| tab.project_id.is_some())
+            .collect()
     })
 }
 

@@ -15,8 +15,7 @@ use mimux_wire::pb::{
 };
 
 use super::{
-    terminal_model::project_sessions::project_for_session,
-    terminal_state::{TerminalSessions, TerminalSessionsContext},
+    terminal_model::project_sessions::project_for_session, terminal_state::TerminalSessionsContext,
 };
 use crate::{
     shared::{
@@ -68,7 +67,7 @@ impl ProfileTerminalTabsContext {
             {
                 return;
             }
-            let open = terminal_sessions.sessions.with(TerminalSessions::names);
+            let open = terminal_sessions.open_names().get();
             let active = terminal_sessions
                 .active_terminal
                 .get()

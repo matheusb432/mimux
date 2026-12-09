@@ -12,7 +12,7 @@ use super::{
     profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
     terminal_activity::TerminalActivityContext,
     terminal_model::project_sessions::project_for_session,
-    terminal_state::{TerminalSessions, TerminalSessionsContext, TerminalStatus},
+    terminal_state::{TerminalSessionsContext, TerminalStatus},
     ui::{manage_projects_action::ManageProjectsAction, profile_switcher::ProfileSwitcher},
 };
 use crate::{
@@ -378,7 +378,9 @@ pub(crate) fn OtherSessionsView() -> impl IntoView {
     let names = Memo::new(move |_| {
         let projects = projects.get().and_then(Result::ok).unwrap_or_default();
         let mut names = available.session_names_or_empty();
-        names.extend(sessions.sessions.with(TerminalSessions::names));
+        sessions
+            .open_names()
+            .with(|open| names.extend_from_slice(open));
         let gateway = gateway.machine();
         names.retain(|name| gateway.runs(name.host()));
         names.sort_by(|a, b| a.name().as_ref().cmp(b.name().as_ref()));
