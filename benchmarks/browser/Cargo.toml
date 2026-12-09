@@ -18,7 +18,7 @@ mimux-models = { workspace = true }
 mimux-ui-contracts = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 parking_lot = { workspace = true }
-playwright-rs = { version = "=0.18.0", default-features = false, features = ["native-tls", "ring"] }
+playwright-rs = { version = "=0.18.0", default-features = false, features = ["ring"] }
 prost = { workspace = true }
 pwf-wire = { workspace = true }
 serde = { workspace = true }
