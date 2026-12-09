@@ -1,4 +1,4 @@
-//! The home phone's wake relay, as mimux-android runs it, on the loopback address in front of
+//! A home phone's wake relay, as mimux-android runs it, on the loopback address in front of
 //! stand-in surroundings: the Wi-Fi network the phone is on, what a look at each of its computers
 //! finds, and the wake packets it sends, which go nowhere. Its WebTransport listener admits one
 //! page, the check's server, and keeps its certificates in a directory of its own.

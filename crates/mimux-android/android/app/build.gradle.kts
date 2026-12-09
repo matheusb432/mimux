@@ -64,7 +64,7 @@ android {
         // Lint cannot read the ABI list from the Gradle property; every build but a device's
         // includes x86 and x86_64.
         disable += "ChromeOsAbiSupport"
-        // Themed icons start at Android 13; the home phone runs 8.1.
+        // The launcher icon has no monochrome layer, so Android 13 and newer show it unthemed.
         disable += "MonochromeLauncherIcon"
     }
 }

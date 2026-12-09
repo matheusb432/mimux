@@ -17,7 +17,7 @@ install *args:
     just share-zig-cc
     cargo install --locked --path crates/mimux-pet --root "$HOME/.local" --force --target-dir target/install "$@"
 
-# Install the pet and restart a running Clawd on it, on this box only; gus gets it with the next root `just update`.
+# Install the pet and restart a running Clawd on it, on this box only; other boxes get it with the next root `just update`.
 [linux]
 update:
     just pet _install-and-restart

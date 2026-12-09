@@ -32,7 +32,7 @@ struct Renderer {
 
 impl Renderer {
     fn open() -> anyhow::Result<Self> {
-        // The home phone's screen: 1080 by 1920 pixels at 480 dpi, three to a logical pixel.
+        // A common phone screen: 1080 by 1920 pixels at 480 dpi, three to a logical pixel.
         let screen = SoftwareScreen::install(PhysicalSize::new(1080, 1920), 3.0)?;
         let window = AppWindow::new()?;
         window.show()?;

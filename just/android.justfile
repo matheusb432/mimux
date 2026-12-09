@@ -3,7 +3,7 @@ set working-directory := '..'
 set positional-arguments
 
 gradle_project := 'crates/mimux-android/android'
-# The phone's 32-bit ARM, and the x86 and x86_64 of the api27 and api37 emulators.
+# 32-bit ARM phones, and the x86 and x86_64 of the api27 and api37 emulators.
 abis_supported := 'armeabi-v7a x86 x86_64'
 signing_properties := env('MIMUX_ANDROID_SIGNING', env('HOME') + '/.config/mimux/android-signing/mimux-release.properties')
 

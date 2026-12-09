@@ -1,9 +1,9 @@
 # Mimux for Android
 
-Mimux's Android app runs on the home phone beside the PWA, which stays the terminal client.
-It opens on a home screen of the computers it wakes, in the look and themes of Mimux's web app.
+Mimux's Android app runs on the home phone: a phone that stays on your home network and wakes your computers there.
+It runs beside the PWA, which stays the terminal client, and opens on a home screen of the computers it wakes, in the look and themes of Mimux's web app.
 
-![The home screen with tower asleep in the Paper and Mimux themes, and the theme setting](android/home.png)
+![The home screen with a computer asleep in the Paper and Mimux themes, and the theme setting](android/home.png)
 
 ## Screens
 
@@ -48,7 +48,7 @@ The card then fills a bar towards the half minute a wake usually takes while the
 After three minutes without an answer, it says what to check and offers **Try again**.
 Only Wake and Try again send a packet; [the tracker](../crates/mimux-android/src/tracker.rs) owns the timings.
 
-Measured on the home phone with gus, a laptop suspended to sleep and woken through its wired card: the home screen showed it **Asleep or off** about 16 s after it suspended and **Awake** within 7 s of a press of Wake, and [the relay's page](#wake-relay) showed it asleep 14 s after it suspended and awake 10 s after a click of Wake.
+Measured with a laptop suspended to sleep and woken through its wired card: the home screen showed it **Asleep or off** about 16 s after it suspended and **Awake** within 7 s of a press of Wake, and [the relay's page](#wake-relay) showed it asleep 14 s after it suspended and awake 10 s after a click of Wake.
 SSH reached the laptop over the tailnet 19 to 29 s after the press.
 A wake of a computer that was shut down has not been measured.
 
@@ -59,7 +59,7 @@ Android 10 and later keep that table from apps, and give an app the Wi-Fi networ
 ## Wake relay
 
 The app keeps a wake relay running, so another device on the tailnet, such as an iPhone away from home, can wake a computer through the phone while every computer is asleep.
-The relay is a small web server in the app that listens only on the phone's Tailscale address, at port 7979: with the home phone, `http://100.64.0.12:7979/` or the phone's tailnet name at that port.
+The relay is a small web server in the app that listens only on the phone's Tailscale address, at port 7979: `http://<address>:7979/`, with the phone's Tailscale address or its tailnet name as the address.
 The page has no login: tailnet policy decides who reaches it, and the web app's sessions also need a page the relay admits, as below.
 The web app shows the computers on a home phone screen of its own, which reaches the relay over WebTransport as below and falls back to linking to this page, as [Waking through the home phone](connections.md#waking-through-the-home-phone) describes.
 
@@ -82,7 +82,7 @@ The line at the bottom of the home screen says whether the relay runs and at whi
 
 The app carries the web app's five themes: Mimux, Clay, Paper, Nocturne, and Fjord.
 Its theme setting starts on **Follow the phone**, which shows Paper while the phone is set to light and Mimux while it is set to dark.
-Android 8.1, which the home phone runs, has no dark setting, so following the phone shows Paper there.
+The [oldest Android the app runs on](#devices) has no dark setting, so following the phone shows Paper there.
 Choosing a theme in Settings shows it at once, and the app keeps the choice across restarts until it is uninstalled.
 
 ## Language
@@ -92,13 +92,13 @@ It reads the phone's language each time it starts.
 
 ## Devices
 
-The app runs on Android 8.1 and newer.
+The app runs on Android 8.1 (API level 27) and newer, the minimum [the build's properties](../crates/mimux-android/android/gradle.properties) set.
 For the relay to stay reachable with the screen off, the app is exempt from Android's battery optimisation, which [the agent guide](agents/android.md#wake-relay) sets over adb.
-It builds for the home phone's 32-bit ARM and for the x86 and x86_64 of the tower's emulators.
+It builds for 32-bit ARM phones (`armeabi-v7a`) and for x86 and x86_64, which Android's emulators run; a phone that runs only 64-bit apps cannot install it.
 
 ## Installing
 
-A box with Harbor's Android toolchain, which the tower has, builds and installs the app over adb:
+A box with [the Android toolchain](agents/android.md#what-builds-where) builds and installs the app over adb:
 
 ```sh
 just android install <adb serial>

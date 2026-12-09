@@ -78,7 +78,7 @@ It reads the setting from the running server, so it fails while the server is un
 
 Each other box fetches this box's `HEAD` through the SSH alias named after this box, fast-forwards its checkout, receives each `--artifact` file, given relative to the checkout root, at the same path through `rsync`, runs the install command there, `just update` or the words after `--`, and records the commit as `mimux.installedcommit` in the checkout's Git configuration.
 The install command runs with `MIMUX_BUILD_DELIVERY_PREBUILT=1` when this box's files are in place, with `MIMUX_BUILD_DELIVERY_SOURCE` naming this box, which makes a `project deliver` it runs change no other box, and with `XDG_RUNTIME_DIR` set for user services; its output streams to this terminal.
-The other box runs it under coreutils `timeout`, which stops it there before this box stops waiting for it; [the adapter](../crates/mimux-infra/src/build_delivery.rs) owns both bounds.
+Each box runs it under coreutils `timeout`, which stops it there before this box stops waiting for it; [the adapter](../crates/mimux-infra/src/build_delivery.rs) owns both bounds.
 A box that already installed this commit is left alone, and a listed file missing here fails before any box changes.
 
 A box receives the files only when it can run them, whatever its distribution or glibc release: this box reads each file's ELF program interpreter, `NEEDED` libraries, and the symbol versions it requires of them, and asks the box in one SSH command for its kernel and architecture and whether its linker cache has those libraries with those versions.

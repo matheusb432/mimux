@@ -1,4 +1,4 @@
-//! Checks, in headless Chromium at phone size, the app's home phone screen against the home
+//! Checks, in headless Chromium at phone size, the app's home phone screen against a home
 //! phone's wake relay as mimux-android runs it, on the loopback address in front of stand-in
 //! surroundings ([`home_phone_relay`]), with an isolated server whose configuration names that
 //! relay and whose answers carry the certificates it read from the relay.

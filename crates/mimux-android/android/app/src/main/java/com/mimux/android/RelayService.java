@@ -67,7 +67,8 @@ public final class RelayService extends Service {
         super.onDestroy();
     }
 
-    // Android 14 deprecates the high-performance lock; the home phone runs Android 8.1.
+    // Android 14 deprecates the high-performance lock, which keeps Wi-Fi awake on the older
+    // Androids the app also runs on; gradle.properties sets the app's minimum.
     @SuppressWarnings("deprecation")
     private void holdWifi() {
         WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);

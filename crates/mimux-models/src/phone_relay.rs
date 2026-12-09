@@ -1,4 +1,4 @@
-//! What a page and the home phone's wake relay say over a WebTransport session: the
+//! What a page and a home phone's wake relay say over a WebTransport session: the
 //! computers the phone wakes and what each is doing, and how a wake the page asked for went.
 //!
 //! A page opens a session at [`PHONE_RELAY_SESSION_PATH`] and drives it. On a watch stream it

@@ -8,8 +8,8 @@
 //! drivers, NVIDIA's among them, need not attach such a fence, so there the thread waits for the
 //! GPU to finish. Where the EGL display has `EGL_ANDROID_native_fence_sync`, it sleeps in `poll`
 //! on the fence's sync file: NVIDIA's `glClientWaitSync` keeps a CPU core busy for the whole
-//! wait, about a millisecond a frame on the tower. Without the extension, or once a native fence
-//! fails, it waits in `glClientWaitSync`.
+//! wait, about a millisecond a frame on the desktop where it was measured. Without the extension,
+//! or once a native fence fails, it waits in `glClientWaitSync`.
 
 use std::{
     os::fd::{FromRawFd as _, OwnedFd},

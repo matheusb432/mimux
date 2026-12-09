@@ -1,4 +1,4 @@
-//! A wake relay: a page another device serves, such as the home phone's, that wakes the
+//! A wake relay: a page another device serves, such as a home phone's, that wakes the
 //! computers on their home network while none of them answers, and the WebTransport certificates a
 //! page pins to reach it directly.
 

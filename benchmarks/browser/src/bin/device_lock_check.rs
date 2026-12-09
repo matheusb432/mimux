@@ -1,5 +1,5 @@
 //! Checks, in headless Chromium at phone size, a browser paired with a passcode against an
-//! isolated server whose configuration names the home phone's wake relay, which mimux-android
+//! isolated server whose configuration names a home phone's wake relay, which mimux-android
 //! runs on the loopback address in front of stand-in computers ([`home_phone_relay`]).
 //!
 //! The browser opens a pairing link whose code the server bound to a made-up passcode and pairs
