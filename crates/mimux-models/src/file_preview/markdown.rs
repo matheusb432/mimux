@@ -36,16 +36,29 @@ impl MarkdownLink {
         match destination.strip_prefix('#') {
             Some("") => None,
             Some(fragment) => Some(Self::Anchor(fragment.to_owned())),
-            None => absolute_url(destination, &LINK_SCHEMES)
+            None => Self::parse_web(destination)
                 .map(Self::Web)
                 .or_else(|| resolve_relative_file(document_path, destination).map(Self::File)),
         }
     }
 
+    /// Resolves a link's destination in a document without a location, such as a task body,
+    /// where only web destinations lead anywhere; `None` for every other destination.
+    #[must_use]
+    pub fn parse_web(destination: &str) -> Option<Url> {
+        absolute_url(destination, &LINK_SCHEMES)
+    }
+
     /// The destination of an email autolink such as `<me@example.com>`.
     #[must_use]
     pub fn email(address: &str) -> Option<Self> {
-        Url::parse(&format!("mailto:{address}")).ok().map(Self::Web)
+        Self::parse_email(address).map(Self::Web)
+    }
+
+    /// The `mailto:` URL of an email autolink's address.
+    #[must_use]
+    pub fn parse_email(address: &str) -> Option<Url> {
+        Url::parse(&format!("mailto:{address}")).ok()
     }
 }
 
@@ -61,9 +74,16 @@ impl MarkdownImageSource {
     /// Resolves an image's destination; `None` for sources a preview must not load.
     #[must_use]
     pub fn parse(destination: &str, document_path: &str) -> Option<Self> {
-        absolute_url(destination, &IMAGE_SCHEMES)
+        Self::parse_web(destination)
             .map(Self::Web)
             .or_else(|| resolve_relative_file(document_path, destination).map(Self::File))
+    }
+
+    /// Resolves an image's destination in a document without a location, such as a task body,
+    /// where only web sources load; `None` for every other destination.
+    #[must_use]
+    pub fn parse_web(destination: &str) -> Option<Url> {
+        absolute_url(destination, &IMAGE_SCHEMES)
     }
 }
 
