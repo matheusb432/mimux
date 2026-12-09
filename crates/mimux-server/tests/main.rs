@@ -7,6 +7,8 @@ mod apps;
 mod build_delivery;
 mod claude_usage;
 mod connection_access;
+#[cfg(unix)]
+mod demo;
 mod file_previews;
 mod git_module;
 mod grpc_endpoints;

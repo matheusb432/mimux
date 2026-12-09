@@ -514,6 +514,13 @@ up *args:
 [group('development')]
 down *args: (server::down args)
 
+# Write the README's screenshots of `mimux demo`, in headless Chromium at phone and desktop sizes, into `output`: Home with the sample agents, a project's terminal, a file preview, and a terminal on the desktop.
+[group('development')]
+demo-screenshots output='.artifacts/demo':
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin demo_screenshots -- "{{ output }}"
+
 # Tile pictures, each shrunk to fit 1200 pixels and labelled with its file name, two to a row into the one picture `output`, so a set of scene pictures is one image to look at.
 [group('development')]
 contact-sheet output +pictures:

@@ -6,7 +6,7 @@
 use std::net::IpAddr;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use mimux_models::TerminalMultiplexer;
+use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
 
 /// Selects the terminal multiplexer adapter.
 ///
@@ -74,6 +74,10 @@ pub struct ServeArgs {
     /// Uses `.run/dev-state/` configuration and null multiplexer and project adapters.
     #[arg(long, global = true)]
     pub hermetic: bool,
+    /// Serves the sample workspace `demo` prepared in the working directory: hermetic, but with
+    /// direct shells for terminals and no push notifications, until standard input ends.
+    #[arg(long, hide = true, conflicts_with_all = ["mux", "hermetic"])]
+    pub demo: bool,
     /// Divides the waits between attempts at configured hosts, so tests can wait out a host's
     /// listings and retries in a fraction of their usual time.
     #[arg(long, hide = true, default_value = "1")]
@@ -83,6 +87,85 @@ pub struct ServeArgs {
     /// home network of a host they wake.
     #[arg(long, hide = true)]
     pub local_networks_file: Option<std::path::PathBuf>,
+}
+
+impl ServeArgs {
+    /// What this serving process keeps away from.
+    #[must_use]
+    pub const fn isolation(&self) -> ServeIsolation {
+        if self.demo {
+            ServeIsolation::Demo
+        } else if self.hermetic {
+            ServeIsolation::Hermetic
+        } else {
+            ServeIsolation::Installed
+        }
+    }
+}
+
+/// What a serving process keeps away from.
+///
+/// # Examples
+///
+/// ```
+/// use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
+/// use mimux_server::cli::ServeIsolation;
+///
+/// let tmux = TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux);
+/// assert_eq!(
+///     ServeIsolation::Hermetic.terminal_adapter_lifecycle(tmux),
+///     None
+/// );
+/// assert_eq!(
+///     ServeIsolation::Demo.terminal_adapter_lifecycle(tmux),
+///     Some(TerminalShellLifecycle::Shell)
+/// );
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServeIsolation {
+    /// Nothing: the installed server uses this machine's state, services, and terminals.
+    Installed,
+    /// This machine's state and services, with no terminals, for development and tests.
+    Hermetic,
+    /// This machine's state and services, with direct shells for terminals and no push
+    /// notifications, for `demo`, which holds the server's standard input until it stops.
+    Demo,
+}
+
+impl ServeIsolation {
+    /// Whether the server keeps its state under the working directory and uses null adapters in
+    /// place of this machine's services.
+    #[must_use]
+    pub const fn is_hermetic(self) -> bool {
+        !matches!(self, Self::Installed)
+    }
+
+    /// The lifecycle whose adapter runs terminals, given the `configured` one that the saved
+    /// setting and `--mux` select; none without terminals.
+    #[must_use]
+    pub const fn terminal_adapter_lifecycle(
+        self,
+        configured: TerminalShellLifecycle,
+    ) -> Option<TerminalShellLifecycle> {
+        match self {
+            Self::Installed => Some(configured),
+            Self::Hermetic => None,
+            Self::Demo => Some(TerminalShellLifecycle::Shell),
+        }
+    }
+
+    /// Whether push notifications reach the subscriptions' push services.
+    #[must_use]
+    pub const fn sends_push(self) -> bool {
+        !matches!(self, Self::Demo)
+    }
+
+    /// Whether the server stops once its standard input ends, as it does when the `demo` that
+    /// started it ends, however that ends.
+    #[must_use]
+    pub const fn stops_when_input_ends(self) -> bool {
+        matches!(self, Self::Demo)
+    }
 }
 
 /// Selects a detached-server operation.
@@ -101,6 +184,9 @@ pub enum Cmd {
     },
     /// Runs the interactive multiplexer session picker.
     Pick(PickArgs),
+    /// Serves a disposable Mimux with sample data on loopback until interrupted, for trying it
+    /// without a service, configuration, or pairing.
+    Demo(crate::demo::DemoArgs),
     #[command(
         subcommand,
         about = "Runs a one-shot data snapshot operation for `mimux data`."
@@ -162,6 +248,54 @@ mod tests {
     #[test]
     fn up_parses_with_the_mimux_executable_name() {
         assert!(Cli::try_parse_from(["mimux-server", "up", "--port", "7777"]).is_ok());
+    }
+
+    #[test]
+    fn demo_runs_shells_without_push_until_its_input_ends_and_refuses_other_terminal_adapters() {
+        let cli = Cli::try_parse_from(["mimux-server", "--demo", "--port", "0"]).unwrap();
+        let isolation = cli.serve.isolation();
+        let tmux = TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux);
+
+        assert_eq!(isolation, ServeIsolation::Demo);
+        assert!(isolation.is_hermetic());
+        assert!(!isolation.sends_push());
+        assert!(isolation.stops_when_input_ends());
+        assert_eq!(
+            isolation.terminal_adapter_lifecycle(tmux),
+            Some(TerminalShellLifecycle::Shell)
+        );
+        for conflicting in [["--demo", "--hermetic"], ["--demo", "--mux=tmux"]] {
+            assert!(Cli::try_parse_from(["mimux-server"].into_iter().chain(conflicting)).is_err());
+        }
+    }
+
+    #[test]
+    fn an_installed_server_runs_the_configured_terminals_sends_push_and_outlives_its_input() {
+        let isolation = Cli::try_parse_from(["mimux-server"])
+            .unwrap()
+            .serve
+            .isolation();
+        let tmux = TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux);
+
+        assert_eq!(isolation, ServeIsolation::Installed);
+        assert!(!isolation.is_hermetic());
+        assert!(isolation.sends_push());
+        assert!(!isolation.stops_when_input_ends());
+        assert_eq!(isolation.terminal_adapter_lifecycle(tmux), Some(tmux));
+    }
+
+    #[test]
+    fn demo_parses_with_its_own_port() {
+        let port = |arguments: &[&str]| match Cli::try_parse_from(arguments).unwrap().cmd {
+            Some(Cmd::Demo(demo)) => Some(demo.port),
+            _ => None,
+        };
+
+        assert_eq!(
+            port(&["mimux-server", "demo"]),
+            Some(crate::demo::DEMO_PORT_DEFAULT)
+        );
+        assert_eq!(port(&["mimux-server", "demo", "--port", "0"]), Some(0));
     }
 
     #[test]

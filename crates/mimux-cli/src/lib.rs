@@ -12,6 +12,7 @@ mod cli;
 mod config;
 mod connections;
 mod data;
+mod demo;
 mod error;
 mod file;
 mod forward;

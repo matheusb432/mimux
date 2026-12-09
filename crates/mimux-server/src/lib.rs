@@ -12,6 +12,7 @@ mod config_file;
 mod connections;
 mod data;
 mod demand;
+mod demo;
 mod file_operations;
 mod git_module;
 pub mod grpc;

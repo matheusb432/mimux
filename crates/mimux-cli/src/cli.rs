@@ -10,7 +10,8 @@ use mimux_models::{
 #[derive(Debug, Parser)]
 #[command(name = "mimux", version, about = "Install and manage Mimux", styles = clap_cargo::style::CLAP_STYLING)]
 pub struct Cli {
-    /// Loopback port used by mimux-server. Defaults to `MIMUX_PORT`, config, then 7681.
+    /// Loopback port used by mimux-server. Defaults to `MIMUX_PORT`, config, then 7681; `demo`
+    /// defaults to a port of its own.
     #[arg(long, global = true, value_parser = parse_port)]
     pub port: Option<ConfiguredServerPort>,
     #[command(subcommand)]
@@ -40,6 +41,10 @@ pub enum Command {
     Monitor(crate::monitor::Arguments),
     /// Prepare Mimux, start it when needed, and open Connections.
     Connect(ConnectArgs),
+    /// Try a disposable Mimux with sample data on loopback, apart from the installed one, until
+    /// Ctrl-C deletes it. `--port` chooses its port, which defaults to the demo's own rather than
+    /// `MIMUX_PORT` or the config.
+    Demo,
     /// Manage local network access without restarting terminals.
     Lan(LanArgs),
     /// Print a 15-minute pairing code, link, and QR for another device.

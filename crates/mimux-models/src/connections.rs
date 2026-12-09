@@ -388,6 +388,10 @@ pub struct PairedDevice {
 /// URL fragment parameter that carries a pairing code to the browser.
 pub const PAIRING_URL_FRAGMENT_PARAMETER: &str = "pair";
 
+/// URL fragment parameter that carries a pairing code the page spends at once to pair its own
+/// browser, as the links `mimux connect` and `mimux demo` open do.
+pub const SETUP_URL_FRAGMENT_PARAMETER: &str = "setup";
+
 /// One-use pairing code issued for one connection origin.
 #[derive(Clone, Debug)]
 pub struct PairingGrant {

@@ -17,6 +17,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | Configuration document and settings | [Configuration](../../crates/mimux-cli/src/config.rs) |
 | Setup, start/stop, and autostart | [Lifecycle](../../crates/mimux-cli/src/lifecycle.rs) and [native service](../../crates/mimux-native-service/src/lib.rs) |
 | Process and listener health | [Server inspection](../../crates/mimux-cli/src/server.rs) |
+| The disposable demo, `mimux demo` | [CLI command](../../crates/mimux-cli/src/demo.rs), which runs the sibling [`mimux-server demo`](../../crates/mimux-server/src/demo.rs); [Demo](#demo) owns the contract |
 | Tailscale state and handler classification | [Tailscale adapter](../../crates/mimux-cli/src/tailscale.rs) |
 | Connection and device commands | [CLI adapter](../../crates/mimux-cli/src/connections.rs) and [server command](../../crates/mimux-server/src/connections/command.rs) |
 | Project JSON input and shared defaults | [ProjectAddJson](../../crates/mimux-cli/src/project/add.rs) and [NewProject](../../crates/mimux-models/src/project/new_project.rs) |
@@ -79,6 +80,19 @@ Platform service mechanics remain in `mimux-native-service`: systemd-user on Lin
 Windows uses the interactive user's least-privilege token without an administrator requirement or SCM service.
 Native lifecycle state and process/listener health are separate.
 Status requires one `mimux-server` process to own every listener on the configured port.
+
+## Demo
+
+`mimux demo` runs the sibling `mimux-server demo` in place of itself, so Ctrl-C reaches the demo alone.
+The demo listens on loopback at [its own default port](../../crates/mimux-server/src/demo.rs), apart from the installed server's, or at the one the global `--port` names; it reads neither `MIMUX_PORT` nor the configuration, and `mimux-server demo --port 0` lets its server take a free port, which the demo learns from the server's ready line.
+It keeps everything in one `mimux-demo-*` folder under the system's temporary directory: [the sample](../../crates/mimux-server/src/demo/sample.rs) home and projects, the configuration, and its server's database, state, and log.
+Ctrl-C, a termination request, or a hangup of its terminal stops its server and deletes that folder, also while the demo starts.
+Its server is the same executable run with `--demo`, a hermetic server that runs direct shells, sends no push, and stops once its standard input, which the demo holds, ends, so it stops with the demo even when the demo is killed outright, which leaves the folder behind.
+The server runs in [an environment built from scratch](../../crates/mimux-server/src/demo/environment.rs) that points every home, data, configuration, state, runtime, and temporary folder into the demo's folder and keeps the tool path, locale, and time zone from outside.
+A `tailscale` stand-in first on `PATH` and a bus address that leads nowhere keep it off the tailnet and the desktop session, and its configuration names no hosts, apps, or accounts.
+The sample holds a profile with projects, sessions, and agent activity, and the demo prints a link whose page spends a one-use pairing code to pair the browser that opens it.
+The demo serves at the installed server's loopback address on another port, and a browser keeps one cookie per host whatever the port, so pairing the demo replaces the cookie that admits that browser's media and other plain URL loads from an installed Mimux at that address; the demo suggests a private window for this.
+[`just demo-screenshots`](../../benchmarks/browser/src/bin/demo_screenshots.rs) writes the README's screenshots of it, and [its integration tests](../../crates/mimux-server/tests/demo.rs) run it under a disposable home.
 
 ## RPC and portable-data boundaries
 

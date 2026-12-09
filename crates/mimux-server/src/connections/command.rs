@@ -133,7 +133,10 @@ pub(crate) async fn run(arguments: ConnectionArgs) -> anyhow::Result<()> {
             let grant = issue_phone_pairing(&mut client, origin, color).await?;
             let setup = issue_pairing(&mut client, &local_origin, None).await?;
             let mut fragment = url::form_urlencoded::Serializer::new(String::new());
-            fragment.append_pair("setup", setup.credential.expose());
+            fragment.append_pair(
+                mimux_models::connections::SETUP_URL_FRAGMENT_PARAMETER,
+                setup.credential.expose(),
+            );
             if let Some(grant) = grant {
                 fragment.append_pair("grant_url", &grant.url());
                 fragment.append_pair("grant_expires", &grant.expires_at_unix_seconds.to_string());

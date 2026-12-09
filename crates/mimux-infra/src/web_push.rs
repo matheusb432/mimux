@@ -21,13 +21,49 @@ const RESPONSE_REASON_BYTES_MAX: usize = 512;
 
 #[derive(Clone, Debug)]
 pub struct WebPushGateway {
-    http: reqwest::Client,
+    delivery: PushDelivery,
+}
+
+/// Where a gateway's notifications go.
+#[derive(Clone, Debug)]
+enum PushDelivery {
+    /// To each subscription's push service, naming one of `contacts`.
+    Network {
+        http: reqwest::Client,
+        contacts: PushContacts,
+    },
+    /// Nowhere: sending fails without contacting a push service.
+    Withheld,
+}
+
+/// The contacts a push can name to its push service.
+#[derive(Clone, Debug)]
+struct PushContacts {
     /// The contact every push names; without one, each push names the origin its subscriber
-    /// loaded the app from, which is this install, or else `fallback_contact`.
-    contact: Option<PushVapidContact>,
+    /// loaded the app from, which is this install, or else `fallback`.
+    configured: Option<PushVapidContact>,
     /// The package's repository URL, for a subscriber whose app origin is no contact, such as one
     /// on `http://localhost`.
-    fallback_contact: PushVapidContact,
+    fallback: PushVapidContact,
+}
+
+impl PushContacts {
+    fn new(configured: Option<PushVapidContact>) -> anyhow::Result<Self> {
+        let fallback = PushVapidContact::try_new(env!("CARGO_PKG_REPOSITORY").to_owned())
+            .context("reading the package's repository URL as the fallback push contact")?;
+        Ok(Self {
+            configured,
+            fallback,
+        })
+    }
+
+    fn contact_for(&self, subscription: &PushSubscription) -> Cow<'_, PushVapidContact> {
+        match &self.configured {
+            Some(contact) => Cow::Borrowed(contact),
+            None => PushVapidContact::from_app_origin(subscription.app_origin())
+                .map_or(Cow::Borrowed(&self.fallback), Cow::Owned),
+        }
+    }
 }
 
 impl WebPushGateway {
@@ -43,21 +79,20 @@ impl WebPushGateway {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .context("building the web push HTTP client")?;
-        let fallback_contact =
-            PushVapidContact::try_new(env!("CARGO_PKG_REPOSITORY").to_owned())
-                .context("reading the package's repository URL as the fallback push contact")?;
         Ok(Self {
-            http,
-            contact,
-            fallback_contact,
+            delivery: PushDelivery::Network {
+                http,
+                contacts: PushContacts::new(contact)?,
+            },
         })
     }
 
-    fn contact_for(&self, subscription: &PushSubscription) -> Cow<'_, PushVapidContact> {
-        match &self.contact {
-            Some(contact) => Cow::Borrowed(contact),
-            None => PushVapidContact::from_app_origin(subscription.app_origin())
-                .map_or(Cow::Borrowed(&self.fallback_contact), Cow::Owned),
+    /// A gateway that makes keys but sends no notification, for a server that contacts no push
+    /// service.
+    #[must_use]
+    pub const fn withholding() -> Self {
+        Self {
+            delivery: PushDelivery::Withheld,
         }
     }
 }
@@ -76,18 +111,22 @@ impl PushGateway for WebPushGateway {
         subscription: &PushSubscription,
         notification: &PushNotification,
     ) -> Result<(), PushGatewayError> {
+        let PushDelivery::Network { http, contacts } = &self.delivery else {
+            return Err(PushGatewayError::Delivery(anyhow!(
+                "this server sends no push notifications"
+            )));
+        };
         let request = build_request(
             key_pair,
             subscription,
             notification,
-            &self.contact_for(subscription),
+            &contacts.contact_for(subscription),
         )
         .map_err(PushGatewayError::Delivery)?;
         let request = reqwest::Request::try_from(request)
             .context("converting the web push request")
             .map_err(PushGatewayError::Delivery)?;
-        let response = self
-            .http
+        let response = http
             .execute(request)
             .await
             .context("sending the web push request")
@@ -283,7 +322,7 @@ mod tests {
             &key_pair,
             &subscription,
             &notification(),
-            &gateway.contact_for(&subscription),
+            &PushContacts::new(None).unwrap().contact_for(&subscription),
         )
         .unwrap();
 
@@ -325,14 +364,16 @@ mod tests {
                 "mailto:push@example.org",
             ),
         ] {
-            let gateway = WebPushGateway::new(contact).unwrap();
-            let key_pair = gateway.generate_vapid_key_pair().unwrap();
+            let contacts = PushContacts::new(contact).unwrap();
+            let key_pair = WebPushGateway::withholding()
+                .generate_vapid_key_pair()
+                .unwrap();
             let subscription = subscription(ENDPOINT, app_origin, &device_secret);
             let request = build_request(
                 &key_pair,
                 &subscription,
                 &notification(),
-                &gateway.contact_for(&subscription),
+                &contacts.contact_for(&subscription),
             )
             .unwrap();
 
@@ -368,6 +409,29 @@ mod tests {
                         == "push service answered 403 Forbidden: {\"reason\":\"BadJwtToken\"}"
             ),
             "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_withholding_gateway_contacts_no_push_service() {
+        let push_service = TcpListener::bind("127.0.0.1:0").unwrap();
+        push_service.set_nonblocking(true).unwrap();
+        let gateway = WebPushGateway::withholding();
+        let key_pair = gateway.generate_vapid_key_pair().unwrap();
+        let subscription = subscription(
+            &format!("https://{}/device", push_service.local_addr().unwrap()),
+            APP_ORIGIN,
+            &SecretKey::random(&mut OsRng),
+        );
+
+        let sent = gateway
+            .send(&key_pair, &subscription, &notification())
+            .await;
+
+        assert!(matches!(sent, Err(PushGatewayError::Delivery(_))));
+        assert_eq!(
+            push_service.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
         );
     }
 }

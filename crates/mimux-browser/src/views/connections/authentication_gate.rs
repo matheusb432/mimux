@@ -11,7 +11,7 @@ use mimux_models::{
     connections::{
         ConnectionAuthentication, ConnectionAuthenticationAccess, ConnectionCredential,
         ConnectionLabel, ConnectionOrigin, PAIRING_URL_FRAGMENT_PARAMETER, PairedDeviceId,
-        PairingCredential, PairingGrant, WorkspaceGateway,
+        PairingCredential, PairingGrant, SETUP_URL_FRAGMENT_PARAMETER, WorkspaceGateway,
         build_identity::{BuildIdentity, BuildOrder},
         client_start::PageRestartReason,
         parse_pairing_url,
@@ -140,7 +140,7 @@ fn take_connection_entry() -> (Option<PairingEntry>, Option<PairingGrant>) {
     let parameters = url::form_urlencoded::parse(fragment.trim_start_matches('#').as_bytes())
         .collect::<std::collections::HashMap<_, _>>();
     let entry = parameters
-        .get("setup")
+        .get(SETUP_URL_FRAGMENT_PARAMETER)
         .map(|credential| PairingEntry {
             credential: credential.to_string(),
             setup: true,

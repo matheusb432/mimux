@@ -2,7 +2,7 @@
 
 use std::{fs, net::TcpListener, thread, time::Duration};
 
-use support::{CliFixture, MimuxServerFixture, TestResult, enabled_config};
+use support::{CliBesideServer, CliFixture, MimuxServerFixture, TestResult, enabled_config};
 
 use crate::support;
 
@@ -28,6 +28,7 @@ fn help_exposes_the_installation_and_access_commands() -> TestResult {
         "autostart",
         "tailscale",
         "connect",
+        "demo",
         "lan",
         "pair",
         "devices",
@@ -820,6 +821,24 @@ fn server_status_rejects_a_foreign_loopback_listener() -> TestResult {
             .as_str()
             .is_some_and(|reason| reason.contains("not owned by mimux-server"))
     );
+    Ok(())
+}
+
+#[test]
+fn demo_runs_the_sibling_server_on_the_port_its_command_line_names_alone() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let installed = CliBesideServer::new()?;
+
+    for arguments in [&["--port", "7777", "demo"][..], &["demo"][..]] {
+        let output = fixture
+            .command_of(&installed.cli())?
+            .env("MIMUX_PORT", "7000")
+            .args(arguments)
+            .output()?;
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+    }
+
+    assert_eq!(fixture.command_log(), "demo --port 7777\ndemo\n");
     Ok(())
 }
 

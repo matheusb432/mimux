@@ -49,7 +49,12 @@ impl CliFixture {
     }
 
     pub fn command(&self) -> TestResult<Command> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_mimux-cli"));
+        self.command_of(Path::new(env!("CARGO_BIN_EXE_mimux-cli")))
+    }
+
+    /// Runs `program`, a copy of the CLI such as [`CliBesideServer`] holds, in this fixture.
+    pub fn command_of(&self, program: &Path) -> TestResult<Command> {
+        let mut command = Command::new(program);
         command
             .env("PATH", path_with(&self.bin_directory)?)
             .env("MIMUX_CONFIG", &self.configuration)
@@ -115,6 +120,41 @@ impl CliFixture {
         let path = self.bin_directory.join(name);
         fs::write(&path, body)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+    }
+}
+
+/// The CLI in a directory of its own beside a `mimux-server` stand-in, which answers the CLI's
+/// version check and otherwise appends its arguments to `MIMUX_TEST_LOG` and exits.
+pub struct CliBesideServer {
+    directory: tempfile::TempDir,
+}
+
+impl CliBesideServer {
+    pub fn new() -> TestResult<Self> {
+        let directory = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))?;
+        let cli = directory.path().join("mimux");
+        // The CLI finds its server beside the file it runs from, so a symbolic link, which the
+        // system resolves to the build's own file, would find the build's server.
+        if fs::hard_link(env!("CARGO_BIN_EXE_mimux-cli"), &cli).is_err() {
+            fs::copy(env!("CARGO_BIN_EXE_mimux-cli"), &cli)?;
+        }
+        let server = directory.path().join("mimux-server");
+        fs::write(
+            &server,
+            format!(
+                r#"#!/bin/sh
+if [ "$*" = --version ]; then echo 'mimux-server {}'; exit 0; fi
+printf '%s\n' "$*" >> "$MIMUX_TEST_LOG"
+"#,
+                env!("CARGO_PKG_VERSION")
+            ),
+        )?;
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o755))?;
+        Ok(Self { directory })
+    }
+
+    pub fn cli(&self) -> PathBuf {
+        self.directory.path().join("mimux")
     }
 }
 

@@ -13,7 +13,7 @@ use mimux_replica_application::open_replica_store;
 
 use crate::{
     build_picker_child,
-    cli::{Cli, Cmd, MultiplexerKind, ServeArgs},
+    cli::{Cli, Cmd, MultiplexerKind, ServeArgs, ServeIsolation},
     config_file::ServerConfigPath,
     is_loopback,
     mux::{
@@ -63,6 +63,7 @@ pub async fn run(client: crate::EmbeddedClient) -> anyhow::Result<()> {
             );
             crate::picker::run_pick(multiplexer.as_ref(), arguments.attach.as_ref())
         }
+        Some(Cmd::Demo(arguments)) => crate::demo::run(arguments).await,
         Some(Cmd::Deliver(arguments)) => crate::build_delivery::run(arguments),
         Some(Cmd::PhoneComputers(arguments)) => {
             let state_directory = crate::paths::resolve_state_directory(
@@ -189,7 +190,7 @@ async fn run_serve(arguments: ServeArgs) -> anyhow::Result<()> {
     let working_directory = std::env::current_dir()?;
     let debug_build = cfg!(debug_assertions);
     let state_directory = crate::paths::resolve_state_directory(
-        arguments.hermetic,
+        arguments.isolation().is_hermetic(),
         xdg_home_for_platform(
             std::env::var("XDG_STATE_HOME").ok(),
             cfg!(target_os = "linux"),
@@ -337,10 +338,12 @@ async fn serve(
 ) -> anyhow::Result<()> {
     let port = crate::ops::resolve_port(arguments.port, |key| std::env::var(key).ok());
     let self_executable = std::env::current_exe()?.to_string_lossy().into_owned();
-    let config_path = ServerConfigPath::from_environment(arguments.hermetic)?;
+    let isolation = arguments.isolation();
+    let hermetic = isolation.is_hermetic();
+    let config_path = ServerConfigPath::from_environment(hermetic)?;
     let local_machine = crate::remote_hosts::configured_machine_name(&config_path)?;
 
-    let data_root = application_data_root(arguments.hermetic, working_directory, debug_build);
+    let data_root = application_data_root(hermetic, working_directory, debug_build);
     let database_path = mimux_infra::db::database_path_in(data_root.as_path());
     let pool = mimux_infra::db::build_runtime_pool(&database_path)
         .await
@@ -353,14 +356,15 @@ async fn serve(
     adopt_local_machine_name(&pool, &local_machine).await?;
     open_replica_store(&mimux_infra::app_db::SqliteAppDb::new(pool.clone())).await?;
     let configured_lifecycle = saved_startup_lifecycle(&pool).await?;
-    let active_lifecycle = resolve_terminal_shell_lifecycle(arguments.mux, configured_lifecycle);
-    let terminal_adapter_lifecycle = (!arguments.hermetic).then_some(active_lifecycle);
+    let resolved_lifecycle = resolve_terminal_shell_lifecycle(arguments.mux, configured_lifecycle);
+    let terminal_adapter_lifecycle = isolation.terminal_adapter_lifecycle(resolved_lifecycle);
+    let active_lifecycle = terminal_adapter_lifecycle.unwrap_or(resolved_lifecycle);
     let multiplexer = terminal_adapter_lifecycle.and_then(TerminalShellLifecycle::multiplexer);
     let home = resolved_home()?;
     let executables = MultiplexerExecutables::from_environment()?;
     let (listener, bound_address) =
         bind_application_listener(SocketAddr::new(arguments.interface, port)).await?;
-    let instance_port = if arguments.hermetic {
+    let instance_port = if hermetic {
         TerminalInstancePort::default()
     } else {
         terminal_instance_port(bound_address.port())
@@ -380,8 +384,8 @@ async fn serve(
         (multiplexer == Some(TerminalMultiplexer::Tmux)).then_some(executables.tmux);
 
     let picker = build_picker_child(&self_executable, multiplexer, instance_port);
-    let autostart = compose_autostart_manager(arguments.hermetic, &self_executable, port);
-    let push = mimux_infra::web_push::WebPushGateway::new(configured_push_contact(&config_path))?;
+    let autostart = compose_autostart_manager(hermetic, &self_executable, port);
+    let push = compose_push_gateway(isolation, &config_path)?;
     let upload_staging_path = data_root.as_path().join("uploads");
     let upload_staging =
         mimux_infra::fs::UploadStagingDirectory::open_cleared(upload_staging_path.clone())
@@ -411,10 +415,10 @@ async fn serve(
         compose_agents(state, local_machine.into(), &database_path, homes, detector).await?;
     let transcripts =
         compose_agent_transcripts(state_directory, claude_accounts.clone(), home.clone()).await;
-    let state = compose_usage(state, arguments.hermetic, claude_accounts)
+    let state = compose_usage(state, hermetic, claude_accounts)
         .with_agent_transcripts(transcripts)
         .with_resource_monitors(state_directory.resource_monitors());
-    let state = compose_home(state, arguments.hermetic, &config_path, home);
+    let state = compose_home(state, hermetic, &config_path, home);
     let transport = bind_stream_listener(&arguments, port).await?;
     serve_connections(
         state,
@@ -423,7 +427,7 @@ async fn serve(
             bound_address,
             transport,
         },
-        arguments.hermetic,
+        isolation,
         &data_root,
         &database_path,
     )
@@ -477,10 +481,11 @@ struct Listeners {
 async fn serve_connections(
     state: AppState,
     listeners: Listeners,
-    hermetic: bool,
+    isolation: ServeIsolation,
     data_root: &crate::paths::DataRoot,
     database_path: &std::path::Path,
 ) -> anyhow::Result<()> {
+    let hermetic = isolation.is_hermetic();
     let shutdown = tokio_util::sync::CancellationToken::new();
     let peers = gtl_server::GitPeers::from_box_names(
         state
@@ -551,6 +556,7 @@ async fn serve_connections(
         listeners.tcp,
         loopback_application,
         grpc_health,
+        isolation.stops_when_input_ends(),
         &shutdown,
     )
     .await;
@@ -582,19 +588,24 @@ async fn serve_connections(
         .and(database_closed)
 }
 
-/// Serves until a shutdown signal arrives or serving fails, and cancels `shutdown` either way so
-/// the local socket stops with the loopback listener.
+/// Serves until a shutdown signal arrives, or standard input ends when `stops_when_input_ends`, or
+/// serving fails, and cancels `shutdown` either way so the local socket stops with the loopback
+/// listener.
 async fn serve_until_signal(
     state: AppState,
     listener: tokio::net::TcpListener,
     application: axum::Router,
     grpc_health: crate::grpc::GrpcHealth,
+    stops_when_input_ends: bool,
     shutdown: &tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<()> {
     let signal = tokio::spawn({
         let shutdown = shutdown.clone();
         async move {
-            shutdown_signal().await;
+            tokio::select! {
+                () = shutdown_signal() => {}
+                () = input_ended(), if stops_when_input_ends => {}
+            }
             shutdown.cancel();
         }
     });
@@ -928,8 +939,20 @@ async fn compose_agents(
     Ok(state)
 }
 
+/// What the line on standard output that reports the server ready starts with, before its address.
+const READY_LINE_PREFIX: &str = "mimux-server up: http://";
+
+/// The address a server's ready line reports it listening at, which `demo` reads from its server.
+pub(crate) fn ready_line_address(line: &str) -> Option<SocketAddr> {
+    line.strip_prefix(READY_LINE_PREFIX)?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
 fn report_ready(bound_address: SocketAddr, data_root: &std::path::Path, hermetic: bool) {
-    println!("mimux-server up: http://{bound_address} (session picker)");
+    println!("{READY_LINE_PREFIX}{bound_address} (session picker)");
     if hermetic {
         eprintln!(
             "mimux-server hermetic: data={} port={}",
@@ -1331,6 +1354,17 @@ async fn join_workers(
     joined
 }
 
+fn compose_push_gateway(
+    isolation: ServeIsolation,
+    config_path: &ServerConfigPath,
+) -> anyhow::Result<mimux_infra::web_push::WebPushGateway> {
+    Ok(if isolation.sends_push() {
+        mimux_infra::web_push::WebPushGateway::new(configured_push_contact(config_path))?
+    } else {
+        mimux_infra::web_push::WebPushGateway::withholding()
+    })
+}
+
 fn compose_autostart_manager(
     hermetic: bool,
     server: &str,
@@ -1380,6 +1414,28 @@ async fn shutdown_signal() {
     {
         let _ = tokio::signal::ctrl_c().await;
     }
+}
+
+/// Resolves once standard input ends or fails to read. The read blocks a thread of its own, since a
+/// blocking task would hold up the runtime's shutdown until it returned.
+async fn input_ended() {
+    let (ended, ended_receiver) = tokio::sync::oneshot::channel::<()>();
+    let reader = std::thread::Builder::new()
+        .name("input-end".to_owned())
+        .spawn(move || {
+            match std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()) {
+                Ok(_) => tracing::info!("standard input ended, so mimux-server stops"),
+                Err(error) => {
+                    tracing::warn!(%error, "reading standard input failed, so mimux-server stops");
+                }
+            }
+            let _ = ended.send(());
+        });
+    if let Err(error) = reader {
+        tracing::warn!(%error, "failed to watch standard input for its end");
+        std::future::pending::<()>().await;
+    }
+    let _ = ended_receiver.await;
 }
 
 #[cfg(test)]
