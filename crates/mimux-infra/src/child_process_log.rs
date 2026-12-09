@@ -162,6 +162,17 @@ impl ChildProcessLog {
             "child process wait failed"
         );
     }
+
+    fn kill_failed(&self, pid: Option<u32>, error: &io::Error) {
+        tracing::warn!(
+            target: TARGET,
+            program = %self.program,
+            args = %self.args,
+            pid,
+            %error,
+            "child process kill failed"
+        );
+    }
 }
 
 /// Runs a short-lived command, killing it when it outlives `duration_max`.
@@ -339,7 +350,8 @@ fn child_exceeded(duration_max: Duration) -> io::Error {
     )
 }
 
-/// The child's status, or `None` once it outlived `deadline` and was killed.
+/// The child's status, or `None` once it outlived `deadline` and was killed. A child whose wait
+/// fails is killed as well, and the wait's error returned.
 fn wait_logged_until(
     child: &mut Child,
     log: &ChildProcessLog,
@@ -347,14 +359,20 @@ fn wait_logged_until(
     deadline: Instant,
 ) -> io::Result<Option<ExitStatus>> {
     let remaining = deadline.saturating_duration_since(Instant::now());
-    if let Some(status) = child
-        .wait_timeout(remaining)
-        .inspect_err(|error| log.wait_failed(pid, error))?
-    {
-        return Ok(Some(status));
+    match child.wait_timeout(remaining) {
+        Ok(Some(status)) => Ok(Some(status)),
+        Ok(None) => {
+            kill_logged(child, log, pid)?;
+            Ok(None)
+        }
+        Err(wait_error) => {
+            log.wait_failed(pid, &wait_error);
+            if let Err(kill_error) = kill_logged(child, log, pid) {
+                log.kill_failed(pid, &kill_error);
+            }
+            Err(wait_error)
+        }
     }
-    kill_logged(child, log, pid)?;
-    Ok(None)
 }
 
 fn kill_logged(
