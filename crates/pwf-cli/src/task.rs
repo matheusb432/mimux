@@ -1,9 +1,5 @@
 use clap::{Args, FromArgMatches, Subcommand};
-use pwf_client::{
-    pb::TaskStatusFilter,
-    project::ProjectClient,
-    task::{TaskClient, TaskDag},
-};
+use pwf_client::{pb::TaskStatusFilter, project::ProjectClient, task::TaskClient};
 use pwf_models::{
     change::RequestId,
     settings::UserSettings,
@@ -33,19 +29,6 @@ pub mod route;
 mod sections;
 pub mod session;
 mod watch;
-
-/// Renders the default task-DAG view for the Criterion benchmark.
-#[doc(hidden)]
-#[must_use]
-pub fn benchmark_dag_render(task_dag: TaskDag, color_on: bool) -> String {
-    dag::render(task_dag, color_on)
-}
-
-/// Prepares the default task-DAG view for allocation measurement.
-#[doc(hidden)]
-pub fn benchmark_dag_render_prepare(task_dag: TaskDag, color_on: bool) {
-    dag::benchmark_prepare(task_dag, color_on);
-}
 
 #[derive(Args, Debug)]
 #[group(required = true)]

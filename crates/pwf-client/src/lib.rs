@@ -44,12 +44,6 @@ pub fn generate_request_id() -> Result<RequestId, change::AttributionValueError>
     RequestId::try_new(uuid::Uuid::new_v4().simple().to_string())
 }
 
-/// Resolves the endpoint of the instance this process selects on this box, ignoring a configured
-/// `socket_path`.
-pub fn resident_endpoint_path() -> Result<std::path::PathBuf, ConnectError> {
-    Ok(resident_endpoint()?.path().to_path_buf())
-}
-
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 // Bounds unary calls and stream setup; stream bodies are not limited by it.

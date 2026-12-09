@@ -45,7 +45,7 @@ fn render_graph(graph: &Graph) -> String {
     mermaid_text::render::render(graph, &positions, &subgraph_bounds)
 }
 
-pub(super) fn prepare_colored(
+fn prepare_colored(
     task_dag: TaskDag,
     node_field: Option<NodeFieldChoice>,
     task_status_colors: TaskStatusColors,
@@ -55,7 +55,7 @@ pub(super) fn prepare_colored(
     (graph, coloring)
 }
 
-pub(super) fn prepare(task_dag: TaskDag, node_field: Option<NodeFieldChoice>) -> Graph {
+fn prepare(task_dag: TaskDag, node_field: Option<NodeFieldChoice>) -> Graph {
     let (root_id, nodes, edges) = task_dag.into_parts();
     let task_dag_node_count = nodes.len();
     let mut graph = Graph::new(Direction::LeftToRight);

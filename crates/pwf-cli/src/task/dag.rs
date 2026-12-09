@@ -12,22 +12,6 @@ mod artifact;
 mod label;
 mod output;
 
-pub(super) fn render(task_dag: pwf_client::task::TaskDag, color_on: bool) -> String {
-    output::render(task_dag, None, TaskStatusColors::default(), color_on)
-}
-
-pub(super) fn benchmark_prepare(task_dag: pwf_client::task::TaskDag, color_on: bool) {
-    if color_on {
-        drop(std::hint::black_box(output::prepare_colored(
-            task_dag,
-            None,
-            TaskStatusColors::default(),
-        )));
-    } else {
-        drop(std::hint::black_box(output::prepare(task_dag, None)));
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
 enum ModeChoice {
     #[default]
