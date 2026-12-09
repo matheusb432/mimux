@@ -1,5 +1,4 @@
-# error-meta, vendored for gtl-models, with its workspace-inherited fields written out and syn
-# accepting the 3.0.3 the workspace locks.
+# error-meta, vendored for gtl-models; MIMUX-PATCH.md records how this manifest differs from upstream's.
 
 [package]
 name = "error-meta"

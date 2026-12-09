@@ -60,6 +60,7 @@ members = [
     "crates/pwf-tests",
     "xtask",
 ]
+# Patched upstream crates; docs/agents/vendored-forks.md indexes them.
 exclude = [
     "vendor/error-meta",
     "vendor/libghostty-vt",

@@ -69,6 +69,7 @@ Read the guide for the affected behavior and implementation boundary.
 - [Android](docs/agents/android.md): the Android app's crate, its screens and languages, its Gradle packaging and release key, and the `just android` recipes.
 - [GNOME Shell](docs/agents/gnome-shell.md): Mimux Shell, the extension that docks the quake, its contract with mimux-gui, and its checks.
 - [Verification](docs/agents/verification.md): test targets, hermetic server and browser checks, native platform isolation, and benchmarks.
+- [Vendored forks](docs/agents/vendored-forks.md): the patched upstream crates under `vendor/`, their bases, and their patches.
 
 ## Maintaining agent docs
 

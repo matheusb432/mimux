@@ -40,10 +40,6 @@ enum RawClassification {
 }
 
 impl<'a> ErrorMetaInput<'a> {
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "keep the vendored parser in sync with upstream"
-    )]
     pub(super) fn parse(input: &'a DeriveInput) -> Result<Self> {
         let mut errors = None;
         let mut facade_override = None;

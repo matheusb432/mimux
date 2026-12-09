@@ -12,10 +12,6 @@ const ERROR_CLASSES: [&str; 5] = [
 ];
 
 impl RawMetadata {
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "keep the vendored attribute parser in sync with upstream"
-    )]
     pub(super) fn parse(attribute: &Attribute) -> Result<Self> {
         let mut class = None;
         let mut reason = None;
