@@ -216,6 +216,20 @@ impl RemoteHostListing {
         }
     }
 
+    /// The sessions [`Self::sessions_last_known`] holds, to count changes made since the latest
+    /// listing; `None` before any listing finished.
+    #[must_use]
+    pub fn sessions_last_known_mut(&mut self) -> Option<&mut Vec<SessionName>> {
+        match self {
+            Self::Pending => None,
+            Self::Running(sessions)
+            | Self::Unreachable {
+                last_known_sessions: sessions,
+                ..
+            } => Some(sessions),
+        }
+    }
+
     #[must_use]
     pub fn runs(&self, session: &SessionName) -> bool {
         matches!(self, Self::Running(sessions) if sessions.contains(session))

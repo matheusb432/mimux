@@ -15,7 +15,7 @@ use mimux_wake_on_lan::UdpWakePacketSender;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::RemoteHosts;
+use super::{RemoteHosts, listed};
 
 /// Follows this box moving between networks, as a laptop does, at the cost of reading two small
 /// kernel tables.
@@ -56,11 +56,7 @@ impl RemoteHosts {
 
     /// Whether this box can wake `host`, as its latest listing says.
     pub(crate) fn wake_of(&self, host: &RemoteHost) -> RemoteHostWake {
-        self.listings
-            .borrow()
-            .iter()
-            .find(|state| &state.host == host)
-            .map_or_default(|state| state.wake)
+        listed(&self.listings.borrow(), host).map_or_default(|state| state.wake)
     }
 
     /// Sends `host`'s wake packet when this box is on its home network, and lists what that

@@ -395,11 +395,7 @@ impl RemoteHosts {
                 probes,
             );
         }
-        self.listings
-            .borrow()
-            .iter()
-            .find(|state| &state.host == host)
-            .and_then(RemoteHostSessions::unavailable)
+        listed(&self.listings.borrow(), host).and_then(RemoteHostSessions::unavailable)
     }
 
     /// Records that `host` answered an attempt other than a scan, without publishing: clients
@@ -410,10 +406,8 @@ impl RemoteHosts {
         if let Some(scans) = self.scans.get(host) {
             scans.tailnet_pings.forget();
         }
-        self.listings.send_if_modified(|listings| {
-            if let Some(state) = listings.iter_mut().find(|state| &state.host == host)
-                && !matches!(state.listing, RemoteHostListing::Unreachable { .. })
-            {
+        self.modify_listing(host, |state| {
+            if !matches!(state.listing, RemoteHostListing::Unreachable { .. }) {
                 state.connection.observe_success(answered_at);
             }
             false
@@ -471,8 +465,11 @@ impl RemoteHosts {
             }
             RemoteHostPowerChangeKind::Woke => {
                 scans.announced.send_replace(None);
-                self.listings
-                    .send_if_modified(|listings| observe_woke(listings, host, change));
+                self.modify_listing(host, |state| {
+                    let previous = state.connection;
+                    state.connection.observe_power_change(change);
+                    state.connection.differs_visibly_from(previous)
+                });
                 self.observe_sign_of_life(host, RemoteHostSignOfLife::PowerAnnouncedAwake);
             }
         }
@@ -481,29 +478,19 @@ impl RemoteHosts {
     /// Records the hosts `host` says it can wake now, which clients name when this box cannot wake
     /// one of them.
     pub(crate) fn record_wakeable_hosts(&self, host: &RemoteHost, wakeable: Vec<RemoteHost>) {
-        self.listings.send_if_modified(|listings| {
-            listings
-                .iter_mut()
-                .find(|state| &state.host == host)
-                .is_some_and(|state| {
-                    let changed = state.wakeable_hosts != wakeable;
-                    state.wakeable_hosts = wakeable;
-                    changed
-                })
+        self.modify_listing(host, |state| {
+            let changed = state.wakeable_hosts != wakeable;
+            state.wakeable_hosts = wakeable;
+            changed
         });
     }
 
     /// Records what `host` says holds its sleep off, which clients show beside its sessions.
     pub(crate) fn record_sleep_holds(&self, host: &RemoteHost, holds: SleepHolds) {
-        self.listings.send_if_modified(|listings| {
-            listings
-                .iter_mut()
-                .find(|state| &state.host == host)
-                .is_some_and(|state| {
-                    let recorded = state.connection.sleep_holds();
-                    state.connection = state.connection.with_sleep_holds(holds);
-                    recorded != holds
-                })
+        self.modify_listing(host, |state| {
+            let recorded = state.connection.sleep_holds();
+            state.connection = state.connection.with_sleep_holds(holds);
+            recorded != holds
         });
     }
 
@@ -524,11 +511,19 @@ impl RemoteHosts {
         }
     }
 
-    fn sessions_last_known(&self, host: &RemoteHost) -> Vec<SessionName> {
+    /// Changes `host`'s listing with `modify`, publishing it when `modify` says clients see the
+    /// change; a host that is not configured has no listing to change.
+    fn modify_listing(
+        &self,
+        host: &RemoteHost,
+        modify: impl FnOnce(&mut RemoteHostSessions) -> bool,
+    ) {
         self.listings
-            .borrow()
-            .iter()
-            .find(|state| &state.host == host)
+            .send_if_modified(|listings| listed_mut(listings, host).is_some_and(modify));
+    }
+
+    fn sessions_last_known(&self, host: &RemoteHost) -> Vec<SessionName> {
+        listed(&self.listings.borrow(), host)
             .map_or_default(|state| state.listing.sessions_last_known().to_vec())
     }
 
@@ -538,10 +533,7 @@ impl RemoteHosts {
     pub(crate) async fn answers_again(&self, host: &RemoteHost) {
         let mut listings = self.listings.subscribe();
         let listing_of = |listings: &[RemoteHostSessions]| {
-            listings
-                .iter()
-                .find(|state| &state.host == host)
-                .map(|state| state.listing.clone())
+            listed(listings, host).map(|state| state.listing.clone())
         };
         let Some(mut previous) = listing_of(&listings.borrow_and_update()) else {
             return std::future::pending().await;
@@ -561,16 +553,14 @@ impl RemoteHosts {
     /// Whether `host` answered its last contact, whatever made it: the latest listing holds it as
     /// answering.
     fn answered_last_contact(&self, host: &RemoteHost) -> bool {
-        self.listings.borrow().iter().any(|state| {
-            &state.host == host && matches!(state.listing, RemoteHostListing::Running(_))
-        })
+        listed(&self.listings.borrow(), host)
+            .is_some_and(|state| matches!(state.listing, RemoteHostListing::Running(_)))
     }
 
     /// Whether the latest listing holds `host` as not answering.
     pub(crate) fn holds_unavailable(&self, host: &RemoteHost) -> bool {
-        self.listings.borrow().iter().any(|state| {
-            &state.host == host && matches!(state.listing, RemoteHostListing::Unreachable { .. })
-        })
+        listed(&self.listings.borrow(), host)
+            .is_some_and(|state| matches!(state.listing, RemoteHostListing::Unreachable { .. }))
     }
 
     /// Lists every host again soon, whatever its wait, except a host Tailscale holds as gone.
@@ -592,19 +582,8 @@ impl RemoteHosts {
 
     /// Counts sessions created on a host as running until its next listing.
     pub(crate) fn record_created(&self, host: &RemoteHost, sessions: &[SessionName]) {
-        self.listings.send_if_modified(|listings| {
-            let running = listings
-                .iter_mut()
-                .find(|state| &state.host == host)
-                .and_then(|state| match &mut state.listing {
-                    RemoteHostListing::Running(running)
-                    | RemoteHostListing::Unreachable {
-                        last_known_sessions: running,
-                        ..
-                    } => Some(running),
-                    RemoteHostListing::Pending => None,
-                });
-            let Some(running) = running else {
+        self.modify_listing(host, |state| {
+            let Some(running) = state.listing.sessions_last_known_mut() else {
                 return false;
             };
             let previous_count = running.len();
@@ -621,19 +600,8 @@ impl RemoteHosts {
 
     /// Counts a session deleted on a host as ended until its next listing.
     pub(crate) fn record_deleted(&self, host: &RemoteHost, session: &SessionName) {
-        self.listings.send_if_modified(|listings| {
-            let running = listings
-                .iter_mut()
-                .find(|state| &state.host == host)
-                .and_then(|state| match &mut state.listing {
-                    RemoteHostListing::Running(running)
-                    | RemoteHostListing::Unreachable {
-                        last_known_sessions: running,
-                        ..
-                    } => Some(running),
-                    RemoteHostListing::Pending => None,
-                });
-            let Some(running) = running else {
+        self.modify_listing(host, |state| {
+            let Some(running) = state.listing.sessions_last_known_mut() else {
                 return false;
             };
             let previous_count = running.len();
@@ -1014,10 +982,7 @@ impl RemoteHosts {
         let mut transition = None;
         let mut stored = false;
         let scans = self.scans.get(host);
-        self.listings.send_if_modified(|listings| {
-            let Some(state) = listings.iter_mut().find(|state| &state.host == host) else {
-                return false;
-            };
+        self.modify_listing(host, |state| {
             // Under the listings' lock, so an announcement never comes between this and the
             // listing it decides.
             stored = scans.is_none_or(|scans| scans.take_effect(effect));
@@ -1221,18 +1186,19 @@ fn hold_sign_of_life(
     }
 }
 
-/// Ends `host`'s sleep record as `change` announces, returning whether clients see it.
-fn observe_woke(
-    listings: &mut [RemoteHostSessions],
+/// `host`'s entry in `listings`, or `None` for a host that is not configured.
+fn listed<'listings>(
+    listings: &'listings [RemoteHostSessions],
     host: &RemoteHost,
-    change: RemoteHostPowerChange,
-) -> bool {
-    let Some(state) = listings.iter_mut().find(|state| &state.host == host) else {
-        return false;
-    };
-    let previous = state.connection;
-    state.connection.observe_power_change(change);
-    state.connection.differs_visibly_from(previous)
+) -> Option<&'listings RemoteHostSessions> {
+    listings.iter().find(|state| &state.host == host)
+}
+
+fn listed_mut<'listings>(
+    listings: &'listings mut [RemoteHostSessions],
+    host: &RemoteHost,
+) -> Option<&'listings mut RemoteHostSessions> {
+    listings.iter_mut().find(|state| &state.host == host)
 }
 
 /// The diagnostic a host's announcement leaves as its reason.
