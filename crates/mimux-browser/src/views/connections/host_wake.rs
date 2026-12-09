@@ -113,7 +113,7 @@ impl HostWakes {
     }
 
     /// The wake of `host` the app asked for, while its outcome still describes the host.
-    pub(crate) fn of(self, host: &RemoteHost) -> Option<HostWake> {
+    pub(crate) fn get_by_host(self, host: &RemoteHost) -> Option<HostWake> {
         self.wakes
             .with(|wakes| wakes.iter().find(|wake| &wake.host == host).cloned())
     }

@@ -20,7 +20,7 @@ pub struct Estimate {
 /// Returns `None` for fewer than two values, which have no sample variance.
 #[must_use]
 pub fn estimate(values: &[f64]) -> Option<Estimate> {
-    let moments = Moments::of(values)?;
+    let moments = Moments::from_values(values)?;
     let margin = student_t_quantile(moments.count - 1.0)? * moments.standard_error();
     let relative_margin_percent = if margin == 0.0 {
         Some(0.0)
@@ -40,7 +40,7 @@ pub fn estimate(values: &[f64]) -> Option<Estimate> {
 /// Returns `None` when either series has fewer than two values.
 #[must_use]
 pub fn welch_p_value(first: &[f64], second: &[f64]) -> Option<f64> {
-    let (first, second) = (Moments::of(first)?, Moments::of(second)?);
+    let (first, second) = (Moments::from_values(first)?, Moments::from_values(second)?);
     let (first_term, second_term) = (first.variance / first.count, second.variance / second.count);
     let standard_error_squared = first_term + second_term;
     let difference = first.mean - second.mean;
@@ -132,7 +132,7 @@ struct Moments {
 }
 
 impl Moments {
-    fn of(values: &[f64]) -> Option<Self> {
+    fn from_values(values: &[f64]) -> Option<Self> {
         if values.len() < 2 {
             return None;
         }

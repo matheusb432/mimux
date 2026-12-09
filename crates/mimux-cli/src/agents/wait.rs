@@ -223,7 +223,7 @@ impl WaitState {
         Self::Ended,
     ];
 
-    const fn of(agent: &AgentStatus) -> Self {
+    const fn from_agent(agent: &AgentStatus) -> Self {
         match &agent.activity {
             _ if agent.silent_since.is_some() => Self::Silent,
             AgentActivity::Working => Self::Working,
@@ -362,7 +362,7 @@ impl SessionWatch {
             .filter(|agent| self.sessions.contains(&agent.session))
             .map(|agent| WatchedAgent {
                 status: agent.clone(),
-                state: WaitState::of(agent),
+                state: WaitState::from_agent(agent),
             })
             .collect();
         let settled = watched

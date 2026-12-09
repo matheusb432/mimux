@@ -138,7 +138,7 @@ pub(super) enum SampleState {
 }
 
 impl SampleState {
-    fn of(usage: &ClaudeUsage) -> Self {
+    fn from_usage(usage: &ClaudeUsage) -> Self {
         match usage {
             ClaudeUsage::Sampled { .. } => Self::Current,
             ClaudeUsage::Pending => Self::Pending,
@@ -269,7 +269,7 @@ impl UsageSection {
                     .choices
                     .accounts_shown
                     .visibility(&account.account.name),
-                sample: SampleState::of(&account.usage),
+                sample: SampleState::from_usage(&account.usage),
             })
         });
         [agent_rows, subagent_mark, sidebar]

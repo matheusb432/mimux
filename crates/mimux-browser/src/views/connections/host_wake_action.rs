@@ -51,7 +51,7 @@ pub(crate) fn HostWakeAction(
             .find(|listed| listed.host == host)?
             .wake_offer()
     });
-    let requested = Memo::new(move |_| host.get().and_then(|host| host_wakes.of(&host)));
+    let requested = Memo::new(move |_| host.get().and_then(|host| host_wakes.get_by_host(&host)));
     let able_box = Memo::new(move |_| {
         let host = host.get()?;
         let origin = reachability.boxes.with(|boxes| {

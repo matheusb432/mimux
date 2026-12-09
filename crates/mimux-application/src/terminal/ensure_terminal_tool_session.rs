@@ -230,7 +230,7 @@ enum ShownPane {
 }
 
 impl ShownPane {
-    fn of(pane: &TerminalPane, tool: TerminalTool) -> Self {
+    fn from_pane(pane: &TerminalPane, tool: TerminalTool) -> Self {
         if TerminalTool::from_process_name(&pane.foreground_command) == Some(tool) {
             Self::Tool
         } else if pane.runs_shell() {
@@ -249,7 +249,7 @@ async fn start_in_shown_pane(
     session_name: SessionName,
     shown: &TerminalPane,
 ) -> Result<EnsureTerminalToolSessionOk, EnsureTerminalToolSessionError> {
-    let start = match ShownPane::of(shown, tool) {
+    let start = match ShownPane::from_pane(shown, tool) {
         ShownPane::Tool => TerminalToolStart::Running,
         ShownPane::OtherProgram => TerminalToolStart::OtherProgramInFront,
         ShownPane::Shell(pane) => {

@@ -126,7 +126,7 @@ enum SessionStatus {
 }
 
 impl SessionStatus {
-    fn of(entry: &SessionEntry, state: &State) -> Self {
+    fn from_entry(entry: &SessionEntry, state: &State) -> Self {
         let offline = super::offline_host(state, entry).is_some();
         if !entry.in_profile {
             Self::Available
@@ -629,7 +629,7 @@ impl Picker {
             let Some(entry) = state.catalog.sessions.get(matched.catalog_row) else {
                 continue;
             };
-            let status = SessionStatus::of(entry, state);
+            let status = SessionStatus::from_entry(entry, state);
             if !entry.in_profile {
                 frame.buffer_mut().set_style(row_area, Style::new().dim());
             }
