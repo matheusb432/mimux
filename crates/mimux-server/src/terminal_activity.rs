@@ -129,9 +129,9 @@ struct AttentionEvent {
 struct WorkerReports {
     /// Pushes cover this machine's sessions only, so other hosts' workers report no events.
     attention_events: Option<mpsc::Sender<AttentionEvent>>,
-    /// Observed panes report their title updates here, so their host is rescanned soon instead of
-    /// waiting for the periodic scan.
-    title_updates: Arc<Notify>,
+    /// This machine's panes report title updates here, so its scan publishes them soon; other
+    /// hosts' titles come from their streams.
+    title_updates: Option<Arc<Notify>>,
     /// Workers report each change of their attention version here, so the monitor publishes it.
     activity_changes: Arc<Notify>,
 }
@@ -298,9 +298,10 @@ impl TerminalActivityMonitor {
         let mut sends = JoinSet::<(SessionName, Result<(), String>)>::new();
         let (attention_events, mut attention_inbox) =
             mpsc::channel::<AttentionEvent>(ATTENTION_EVENTS_QUEUE_MAX);
+        let title_updates = Arc::new(Notify::new());
         let reports = WorkerReports {
             attention_events: Some(attention_events),
-            title_updates: Arc::new(Notify::new()),
+            title_updates: Some(Arc::clone(&title_updates)),
             activity_changes,
         };
         let mut titles_stale = false;
@@ -393,7 +394,7 @@ impl TerminalActivityMonitor {
                     }
                     continue;
                 }
-                () = reports.title_updates.notified() => {
+                () = title_updates.notified() => {
                     titles_stale = true;
                     publishing.changed(tokio::time::Instant::now());
                     continue;
@@ -678,7 +679,7 @@ fn sync_workers<F, R>(
                             foregrounds.clone(),
                             WorkerReports {
                                 attention_events: None,
-                                title_updates: scanner.title_updates.clone(),
+                                title_updates: None,
                                 activity_changes: Arc::clone(&reports.activity_changes),
                             },
                             ObserverPolicy::REMOTE,
@@ -870,7 +871,9 @@ async fn track_attention(
                     vec![Some(TerminalAttentionReason::Notification(notice))]
                 }
                 Ok(TerminalOutputEvent::TitleSet) => {
-                    reports.title_updates.notify_one();
+                    if let Some(title_updates) = &reports.title_updates {
+                        title_updates.notify_one();
+                    }
                     Vec::new()
                 }
                 Ok(TerminalOutputEvent::Ready) | Err(_) => break,

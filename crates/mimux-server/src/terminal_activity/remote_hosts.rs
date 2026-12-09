@@ -32,8 +32,6 @@ pub(crate) struct RemoteActivitySources<F> {
 pub(super) struct RemoteHostScanner {
     pub(super) client: Arc<RemoteSessionClient>,
     feed: HostFeed,
-    /// Observers report title updates here, so the host is rescanned soon after.
-    pub(super) title_updates: Arc<Notify>,
     follower: HostScanFollower,
     /// Wakes the monitor for each of the host's scans.
     forwarding: JoinHandle<()>,
@@ -243,7 +241,6 @@ fn start_scanner<R: HostActivityClient>(
     Some(RemoteHostScanner {
         client: Arc::new(feed.session_client()),
         feed,
-        title_updates: Arc::clone(&follower.rescans),
         follower,
         forwarding,
         latest: None,

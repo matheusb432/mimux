@@ -36,7 +36,7 @@ use mimux_models::{
     sleep_hold::SleepHolds,
 };
 use mimux_wire::terminal::pane_listing::TERMINAL_PANES_REQUEST_WAIT_MAX;
-use tokio::sync::{Mutex, MutexGuard, Notify, watch};
+use tokio::sync::{Mutex, MutexGuard, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -72,8 +72,6 @@ const _: () =
 const LISTING_DELAY_MAX: Duration = Duration::from_mins(2);
 /// Spaces requested listings so frequent session lists cannot flood a host with connections.
 const REQUESTED_LISTING_SPACING_MIN: Duration = Duration::from_secs(3);
-/// Spaces the rescans that observed title changes request, since a program may animate its title.
-const TITLE_SCAN_SPACING_MIN: Duration = Duration::from_secs(1);
 /// How long after a host announced it goes down its answers say nothing of its return: logind holds
 /// a sleep for what delays it, up to 5 s unless configured longer, and the machine answers until it
 /// suspends.
@@ -108,7 +106,6 @@ pub(crate) type HostPanes = Arc<[TerminalPaneInspection]>;
 struct HostScans {
     panes: watch::Sender<Option<HostPanes>>,
     demand: Demand,
-    rescans: Arc<Notify>,
     tailnet: watch::Sender<HostTailnet>,
     lan_probes: HostLanProbes,
     tailnet_pings: HostTailnetPings,
@@ -210,8 +207,6 @@ pub(crate) struct ListingRequests {
 pub(crate) struct HostScanFollower {
     /// The host's latest successful scan, or `None` before its first.
     pub(crate) panes: watch::Receiver<Option<HostPanes>>,
-    /// Asks for a rescan soon, as when an observed pane set its title.
-    pub(crate) rescans: Arc<Notify>,
     _interest: Interest,
 }
 
@@ -264,7 +259,6 @@ impl RemoteHosts {
                 let scans = HostScans {
                     panes: watch::Sender::new(None),
                     demand: Demand::default(),
-                    rescans: Arc::new(Notify::new()),
                     tailnet: watch::Sender::new(HostTailnet::default()),
                     lan_probes: HostLanProbes::default(),
                     tailnet_pings: HostTailnetPings::default(),
@@ -358,7 +352,6 @@ impl RemoteHosts {
         let scans = self.scans.get(host)?;
         Some(HostScanFollower {
             panes: scans.panes.subscribe(),
-            rescans: Arc::clone(&scans.rescans),
             _interest: scans.demand.register(),
         })
     }
@@ -748,9 +741,6 @@ impl RemoteHosts {
                     () = tokio::time::sleep(wait.saturating_sub(started.elapsed())) => None,
                     Ok(()) = requests.changed() => {
                         Some(timers.divide(REQUESTED_LISTING_SPACING_MIN))
-                    }
-                    () = scans.rescans.notified(), if running && followed => {
-                        Some(timers.divide(TITLE_SCAN_SPACING_MIN))
                     }
                     () = tailnet_turned(&mut tailnet, offline) => {
                         Some(timers.divide(REQUESTED_LISTING_SPACING_MIN))
