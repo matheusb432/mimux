@@ -260,7 +260,7 @@ mod tests {
 List of devices attached
 0123456789abcdef       device usb:1-1.4 product:demo_phone model:Demo_Phone device:demo transport_id:8
 emulator-5554          device product:sdk_gphone_x86 model:Android_SDK_built_for_x86 device:generic_x86 transport_id:1
-192.168.1.20:5555      device product:a52q model:SM_A525M device:a52q transport_id:3
+192.0.2.20:5555        device product:spare_phone model:Spare_Phone device:spare transport_id:3
 R58M123ABC             unauthorized usb:1-2 transport_id:4
 
 ";

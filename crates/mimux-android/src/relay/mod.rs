@@ -58,7 +58,7 @@ pub enum RelayStatus {
 }
 
 impl RelayStatus {
-    /// The page's address while the relay serves it: `http://100.64.0.12:7979/`.
+    /// The page's address while the relay serves it, such as `http://100.64.0.12:7979/`.
     #[must_use]
     pub fn page_address(self) -> Option<String> {
         match self {
@@ -225,7 +225,7 @@ mod tests {
         for address in [
             Ipv4Addr::new(100, 63, 255, 255),
             Ipv4Addr::new(100, 128, 0, 1),
-            Ipv4Addr::new(192, 0, 2, 146),
+            Ipv4Addr::new(192, 0, 2, 10),
             Ipv4Addr::LOCALHOST,
         ] {
             assert!(!is_tailnet_address(address), "{address}");

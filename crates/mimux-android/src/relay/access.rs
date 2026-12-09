@@ -114,7 +114,7 @@ mod tests {
         for host in [
             "100.64.0.12",
             "100.64.0.12:80",
-            "192.0.2.146:7979",
+            "192.0.2.10:7979",
             "evil.example:7979",
             "home-phone.evil.example:7979",
             "ts.net.evil.example:7979",
@@ -140,10 +140,7 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            check_wake_origin(
-                Some("home-phone:7979"),
-                Some("http://Home-Phone:7979")
-            ),
+            check_wake_origin(Some("home-phone:7979"), Some("http://Home-Phone:7979")),
             Ok(())
         );
         for origin in [

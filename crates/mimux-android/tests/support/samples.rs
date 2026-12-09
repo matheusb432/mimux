@@ -12,7 +12,7 @@ use mimux_android::{
 };
 use mimux_models::phone_computer_list::PhoneComputerName;
 
-/// The phone's tailnet address the samples show, and the relay's port.
+/// A sample tailnet address for the phone, and the relay's port.
 const RELAY_ADDRESS: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(100, 64, 0, 12), RELAY_PORT);
 
 /// The relay serving its page, as the home screen's samples show it.

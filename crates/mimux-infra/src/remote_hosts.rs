@@ -477,8 +477,7 @@ mod tests {
         assert_eq!(relay("").unwrap(), None);
         assert_eq!(relay("[remote]\nhosts = [\"gus\"]\n").unwrap(), None);
         assert_eq!(
-            relay("[remote]\nname = \"tower\"\nwake_relay = \"http://home-phone:7979\"\n")
-                .unwrap(),
+            relay("[remote]\nname = \"tower\"\nwake_relay = \"http://home-phone:7979\"\n").unwrap(),
             Some("http://home-phone:7979/".to_owned())
         );
         for (text, detail) in [
