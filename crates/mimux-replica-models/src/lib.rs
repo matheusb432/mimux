@@ -11,7 +11,7 @@ mod record;
 mod refusal;
 mod sequence;
 
-pub use clock::{REPLICA_CLOCK_LEAD_MAX, ReplicaHlc, ReplicaVersion};
+pub use clock::{REPLICA_CLOCK_LEAD_MAX, ReplicaHlc, ReplicaVersion, ReplicaWallTime};
 pub use kind::{RecordKindMerge, RecordKindSpec};
 pub use machine::{MachineName, RemoteHost, RemoteHostError};
 pub use peer::ReplicaPeerState;

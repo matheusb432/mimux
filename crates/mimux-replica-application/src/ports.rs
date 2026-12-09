@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use mimux_replica_models::{
     EncodedRecordValue, MachineName, RecordEnvelope, RecordKey, RecordKindName, RecordKindSpec,
     RecordName, ReplicaApplyRefusal, ReplicaCursor, ReplicaHlc, ReplicaStoreIncarnation,
-    ReplicaSyncRevision, ReplicaVersion,
+    ReplicaSyncRevision, ReplicaVersion, ReplicaWallTime,
 };
 
 /// A connection or transaction to the one database every module's tables share.
@@ -97,8 +97,8 @@ pub struct ReplicaPeer {
     pub machine: MachineName,
     /// `None` until the first page from the peer applied.
     pub cursor: Option<ReplicaCursor>,
-    pub joined_at_unix_millis: i64,
-    pub synced_at_unix_millis: Option<i64>,
+    pub joined_at: ReplicaWallTime,
+    pub synced_at: Option<ReplicaWallTime>,
 }
 
 /// A record that waits to apply, as it arrived, and why.
@@ -212,7 +212,7 @@ pub trait ReplicaStore: Send + Sync {
     async fn join_peer<C: ReplicaConnection>(
         &self,
         peer: &MachineName,
-        now_unix_millis: i64,
+        now: ReplicaWallTime,
         connection: &mut C,
     ) -> anyhow::Result<()>;
     /// Stops replicating `peer`; returns whether this box had joined it.
@@ -227,7 +227,7 @@ pub trait ReplicaStore: Send + Sync {
         &self,
         peer: &MachineName,
         cursor: ReplicaCursor,
-        now_unix_millis: i64,
+        now: ReplicaWallTime,
         connection: &mut C,
     ) -> anyhow::Result<bool>;
     /// Keeps a record that cannot apply yet, as it arrived, replacing what it parked for the
@@ -235,7 +235,7 @@ pub trait ReplicaStore: Send + Sync {
     async fn park<C: ReplicaConnection>(
         &self,
         record: &ParkedRecord,
-        now_unix_millis: i64,
+        now: ReplicaWallTime,
         connection: &mut C,
     ) -> anyhow::Result<()>;
     /// The records parked here, oldest first.

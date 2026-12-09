@@ -220,7 +220,7 @@ async fn sleep_until_some(at: Option<Instant>) {
 fn wake(announcer: &impl PowerAnnouncer) -> Announced {
     announcer.back_up(HostPowerAnnouncement {
         kind: RemoteHostPowerChangeKind::Woke,
-        sent_at_unix_millis: crate::workspace_replication::now_unix_millis(),
+        sent_at_unix_millis: crate::workspace_replication::now_replica_wall_time().unix_millis(),
     });
     tracing::info!("this machine is back up, which the other boxes hear as they follow it again");
     Announced::Up
@@ -236,7 +236,7 @@ async fn go_down<Hold>(
     announcer: &impl PowerAnnouncer,
     cancellation: &CancellationToken,
 ) {
-    let sent_at_unix_millis = crate::workspace_replication::now_unix_millis();
+    let sent_at_unix_millis = crate::workspace_replication::now_replica_wall_time().unix_millis();
     let mut parting = announcer.part(HostPowerAnnouncement {
         kind: RemoteHostPowerChangeKind::Down(down),
         sent_at_unix_millis,

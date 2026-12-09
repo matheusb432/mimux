@@ -36,7 +36,7 @@ use mimux_replica_application::{
 };
 use mimux_replica_models::{
     PresenceList, REPLICA_FORMAT, RecordName, ReplicaAnnouncement, ReplicaPeerState,
-    ReplicaSyncRevision,
+    ReplicaSyncRevision, ReplicaWallTime,
 };
 use mimux_wire::pb;
 use prost::Message as _;
@@ -153,12 +153,14 @@ pub(crate) fn record_kinds(db: &SqliteAppDb) -> anyhow::Result<ModuleRecordKinds
     )
 }
 
-pub(crate) fn now_unix_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-        })
+pub(crate) fn now_replica_wall_time() -> ReplicaWallTime {
+    ReplicaWallTime::from_unix_millis(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+            }),
+    )
 }
 
 impl WorkspaceReplication {
@@ -385,7 +387,7 @@ impl WorkspaceReplication {
         let retried = async {
             retry_parked_replica_records::execute(
                 RetryParkedReplicaRecords {
-                    now_unix_millis: now_unix_millis(),
+                    now: now_replica_wall_time(),
                 },
                 &state.db,
                 &record_kinds(&state.db)?,
@@ -789,7 +791,7 @@ impl WorkspaceReplication {
                 incarnation: announcement.incarnation,
                 page,
                 caught_up,
-                now_unix_millis: now_unix_millis(),
+                now: now_replica_wall_time(),
             },
             &state.db,
             &kinds,

@@ -14,7 +14,7 @@ use mimux_replica_application::{
     list_replica_records::{self, ListReplicaRecords},
     open_replica_store::{self, OpenReplicaStore},
 };
-use mimux_replica_models::{ReplicaStoreIncarnation, ReplicaSyncRevision};
+use mimux_replica_models::{ReplicaStoreIncarnation, ReplicaSyncRevision, ReplicaWallTime};
 
 const MIGRATIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../mimux-migrator/migrations");
 /// The last migration before launchers give way to the tools' actions.
@@ -22,7 +22,7 @@ const TOOL_LAUNCHERS_PREVIOUS: i64 = 24;
 /// Later migrations that add tables this build's record kinds read, which the box before the
 /// upgrade needs too, since it replicates through this build's kinds.
 const REPLICATED_TABLES_LATER: [i64; 1] = [29];
-const NOW: i64 = 1_800_000_000_000;
+const NOW: ReplicaWallTime = ReplicaWallTime::from_unix_millis(1_800_000_000_000);
 
 /// The custom actions the fixture adds: a gtl launcher among the first layout's floating controls,
 /// a pwf launcher in its keybar and menu, an unplaced launcher, and a pwf action that only types.
@@ -135,7 +135,7 @@ impl Replica {
                     incarnation: identity.incarnation,
                     page,
                     caught_up: after == identity.sync_rev,
-                    now_unix_millis: NOW,
+                    now: NOW,
                 },
                 &self.db,
                 &self.kinds(),

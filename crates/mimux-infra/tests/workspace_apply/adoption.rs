@@ -37,7 +37,7 @@ async fn adopt(copy: &Database, source: &Database, rehearse: bool) -> Adopted {
             peer_records: all_records(source).await,
             held_records: all_records(copy).await,
             rehearse,
-            now_unix_millis: NOW,
+            now: NOW,
         },
         &copy.db,
         &kinds(&copy.db),

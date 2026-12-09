@@ -9,9 +9,9 @@ async fn parked_reasons(database: &Database) -> Vec<(String, String)> {
         .unwrap()
 }
 
-async fn retry(database: &Database, now_unix_millis: i64) -> usize {
+async fn retry(database: &Database, now: ReplicaWallTime) -> usize {
     retry_parked_replica_records::execute(
-        RetryParkedReplicaRecords { now_unix_millis },
+        RetryParkedReplicaRecords { now },
         &database.db,
         &kinds(&database.db),
     )
@@ -28,7 +28,7 @@ async fn retry(database: &Database, now_unix_millis: i64) -> usize {
 async fn a_record_ahead_of_the_clock_or_unreadable_waits_alone_while_its_page_applies() {
     let database = database().await;
     let ahead = ReplicaVersion {
-        hlc: ReplicaHlc::default().tick(NOW + 10 * 60 * 1000),
+        hlc: ReplicaHlc::default().tick(after_now(10 * 60 * 1000)),
         machine: MachineName::try_new("gus".to_owned()).unwrap(),
     };
     let unknown = RecordEnvelope {
@@ -73,7 +73,7 @@ async fn a_record_ahead_of_the_clock_or_unreadable_waits_alone_while_its_page_ap
         .await
         .unwrap();
     assert!(
-        clock < ReplicaHlc::default().tick(NOW + 60 * 1000).get(),
+        clock < ReplicaHlc::default().tick(after_now(60 * 1000)).get(),
         "the clock stays near now"
     );
 
@@ -82,7 +82,7 @@ async fn a_record_ahead_of_the_clock_or_unreadable_waits_alone_while_its_page_ap
         0,
         "the clock has not caught up"
     );
-    assert_eq!(retry(&database, NOW + 11 * 60 * 1000).await, 1);
+    assert_eq!(retry(&database, after_now(11 * 60 * 1000)).await, 1);
     assert_eq!(
         parked_reasons(&database)
             .await

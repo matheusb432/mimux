@@ -4,7 +4,7 @@ use mimux_replica_application::ports::{
 };
 use mimux_replica_models::{
     EncodedRecordValue, MachineName, RecordName, ReplicaCursor, ReplicaHlc,
-    ReplicaStoreIncarnation, ReplicaSyncRevision, ReplicaVersion,
+    ReplicaStoreIncarnation, ReplicaSyncRevision, ReplicaVersion, ReplicaWallTime,
 };
 use sqlx::{Row as _, SqliteConnection, sqlite::SqliteRow};
 
@@ -333,8 +333,10 @@ impl ReplicaStore for SqliteReplicaStore {
                         })
                     })
                     .transpose()?,
-                joined_at_unix_millis: row.try_get("joined_at")?,
-                synced_at_unix_millis: row.try_get("synced_at")?,
+                joined_at: ReplicaWallTime::from_unix_millis(row.try_get("joined_at")?),
+                synced_at: row
+                    .try_get::<Option<i64>, _>("synced_at")?
+                    .map(ReplicaWallTime::from_unix_millis),
             })
         })
         .collect()
@@ -343,7 +345,7 @@ impl ReplicaStore for SqliteReplicaStore {
     async fn join_peer<C: ReplicaConnection>(
         &self,
         peer: &MachineName,
-        now_unix_millis: i64,
+        now: ReplicaWallTime,
         connection: &mut C,
     ) -> anyhow::Result<()> {
         sqlx::query(
@@ -351,7 +353,7 @@ impl ReplicaStore for SqliteReplicaStore {
              ON CONFLICT (peer_machine) DO NOTHING",
         )
         .bind(peer.as_ref())
-        .bind(now_unix_millis)
+        .bind(now.unix_millis())
         .execute(connection.sqlite())
         .await
         .context("joining a replica peer")?;
@@ -376,7 +378,7 @@ impl ReplicaStore for SqliteReplicaStore {
         &self,
         peer: &MachineName,
         cursor: ReplicaCursor,
-        now_unix_millis: i64,
+        now: ReplicaWallTime,
         connection: &mut C,
     ) -> anyhow::Result<bool> {
         let updated = sqlx::query(
@@ -386,7 +388,7 @@ impl ReplicaStore for SqliteReplicaStore {
         .bind(peer.as_ref())
         .bind(encode_incarnation(cursor.incarnation))
         .bind(encode_sync_rev(cursor.sync_rev)?)
-        .bind(now_unix_millis)
+        .bind(now.unix_millis())
         .execute(connection.sqlite())
         .await
         .context("storing a replica peer's cursor")?
@@ -397,7 +399,7 @@ impl ReplicaStore for SqliteReplicaStore {
     async fn park<C: ReplicaConnection>(
         &self,
         record: &ParkedRecord,
-        now_unix_millis: i64,
+        now: ReplicaWallTime,
         connection: &mut C,
     ) -> anyhow::Result<()> {
         sqlx::query(
@@ -417,7 +419,7 @@ impl ReplicaStore for SqliteReplicaStore {
         .bind(record.version.machine.as_ref())
         .bind(record.value.as_ref().map(EncodedRecordValue::as_bytes))
         .bind(&record.reason)
-        .bind(now_unix_millis)
+        .bind(now.unix_millis())
         .execute(connection.sqlite())
         .await
         .context("parking a replica record")?;

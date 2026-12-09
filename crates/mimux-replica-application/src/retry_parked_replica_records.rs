@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use mimux_replica_models::{RecordName, ReplicaApplyRefusal, ReplicaSyncRevision};
+use mimux_replica_models::{RecordName, ReplicaApplyRefusal, ReplicaSyncRevision, ReplicaWallTime};
 
 use crate::{
     apply_replica_records::{AppliedReplicaRecords, Applier},
@@ -9,7 +9,7 @@ use crate::{
 
 #[derive(Debug)]
 pub struct RetryParkedReplicaRecords {
-    pub now_unix_millis: i64,
+    pub now: ReplicaWallTime,
 }
 
 #[derive(Debug)]
@@ -45,7 +45,7 @@ pub async fn execute<D: ReplicaDb, K: RecordKindWrites<D::Transaction>>(
         kinds,
         order: &order,
         caught_up: false,
-        now_unix_millis: command.now_unix_millis,
+        now: command.now,
     }
     .retry_parked(&mut tx, &mut retried)
     .await?;

@@ -2,6 +2,7 @@ use anyhow::Context as _;
 use mimux_replica_models::{
     MachineName, REPLICA_CLOCK_LEAD_MAX, RecordEnvelope, RecordName, RecordPage,
     ReplicaApplyRefusal, ReplicaCursor, ReplicaStoreIncarnation, ReplicaSyncRevision,
+    ReplicaWallTime,
 };
 
 use crate::{
@@ -19,7 +20,7 @@ pub struct ApplyReplicaRecords {
     /// decides whether a tombstone of a record something here references may wait for the
     /// records that drop the reference.
     pub caught_up: bool,
-    pub now_unix_millis: i64,
+    pub now: ReplicaWallTime,
 }
 
 #[derive(Debug)]
@@ -106,7 +107,7 @@ pub async fn execute<D: ReplicaDb, K: RecordKindWrites<D::Transaction>>(
         kinds,
         order: &order,
         caught_up: command.caught_up,
-        now_unix_millis: command.now_unix_millis,
+        now: command.now,
     };
     for record in values.into_iter().chain(tombstones) {
         let name = record.name.clone();
@@ -122,7 +123,7 @@ pub async fn execute<D: ReplicaDb, K: RecordKindWrites<D::Transaction>>(
                 incarnation: command.incarnation,
                 sync_rev: through,
             },
-            command.now_unix_millis,
+            command.now,
             &mut tx,
         )
         .await?;
@@ -150,7 +151,7 @@ pub(crate) struct Applier<'apply, S, K> {
     pub(crate) kinds: &'apply K,
     pub(crate) order: &'apply KindOrder<'apply>,
     pub(crate) caught_up: bool,
-    pub(crate) now_unix_millis: i64,
+    pub(crate) now: ReplicaWallTime,
 }
 
 impl<S: ReplicaStore, K> Applier<'_, S, K> {
@@ -167,11 +168,7 @@ impl<S: ReplicaStore, K> Applier<'_, S, K> {
             return self.park(tx, &record, refusal).await;
         }
         // A reading this far ahead would carry into every version this box stamps after it.
-        if record
-            .version
-            .hlc
-            .leads(self.now_unix_millis, REPLICA_CLOCK_LEAD_MAX)
-        {
+        if record.version.hlc.leads(self.now, REPLICA_CLOCK_LEAD_MAX) {
             return self
                 .park(tx, &record, ReplicaApplyRefusal::ClockAhead)
                 .await;
@@ -233,7 +230,7 @@ impl<S: ReplicaStore, K> Applier<'_, S, K> {
             value: record.value.clone(),
             reason: refusal.to_string(),
         };
-        self.store.park(&parked, self.now_unix_millis, tx).await?;
+        self.store.park(&parked, self.now, tx).await?;
         Ok(Outcome::Parked(refusal))
     }
 

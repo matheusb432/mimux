@@ -26,7 +26,7 @@ use mimux_replica_models::{
 use mimux_wire::pb;
 use prost::Message as _;
 
-use super::{WorkspaceReplication, now_unix_millis, publish_kinds, record_kinds};
+use super::{WorkspaceReplication, now_replica_wall_time, publish_kinds, record_kinds};
 use crate::{connections::ConnectionSecurity, state::AppState};
 
 /// Bounds pulling a peer's whole workspace.
@@ -206,7 +206,7 @@ async fn pulled_records(
 }
 
 async fn backup(state: &AppState, label: &str) -> anyhow::Result<String> {
-    let seconds = now_unix_millis() / 1000;
+    let seconds = now_replica_wall_time().unix_millis() / 1000;
     mimux_infra::workspace::backup_database(&state.database, label, seconds)
         .await
         .map(|path| path.display().to_string())
@@ -298,7 +298,7 @@ impl WorkspaceReplication {
         join_replica_peer::execute(
             JoinReplicaPeer {
                 peer,
-                now_unix_millis: now_unix_millis(),
+                now: now_replica_wall_time(),
             },
             &state.db,
         )
@@ -326,7 +326,7 @@ impl WorkspaceReplication {
                 peer_records,
                 held_records: held,
                 rehearse,
-                now_unix_millis: now_unix_millis(),
+                now: now_replica_wall_time(),
             },
             &state.db,
             &record_kinds(&state.db)?,

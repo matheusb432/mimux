@@ -6,6 +6,7 @@ use mimux_replica_application::{
 };
 use mimux_replica_models::{
     REPLICA_FORMAT, RecordName, ReplicaAnnouncement, ReplicaApplyRefusal, ReplicaPeerState,
+    ReplicaWallTime,
 };
 use mimux_wire::pb::{self, workspace_service_server::WorkspaceService};
 use tonic::{Code, Request, Response, Status};
@@ -77,8 +78,8 @@ impl WorkspaceService for WorkspaceApi {
                         machine: peer.machine.to_string(),
                         state: Some(encode_state(state)),
                         cursor: peer.cursor.as_ref().map(Into::into),
-                        joined_at_unix_millis: Some(peer.joined_at_unix_millis),
-                        synced_at_unix_millis: peer.synced_at_unix_millis,
+                        joined_at_unix_millis: Some(peer.joined_at.unix_millis()),
+                        synced_at_unix_millis: peer.synced_at.map(ReplicaWallTime::unix_millis),
                         presence: presence
                             .get(&peer.machine)
                             .into_iter()

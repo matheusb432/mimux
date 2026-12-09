@@ -1,6 +1,7 @@
 use anyhow::Context as _;
 use mimux_replica_models::{
     MachineName, RecordEnvelope, RecordName, ReplicaApplyRefusal, ReplicaSyncRevision,
+    ReplicaWallTime,
 };
 
 use crate::{
@@ -19,7 +20,7 @@ pub struct AdoptReplicaRecords {
     pub held_records: Vec<RecordEnvelope>,
     /// Takes the records only to find what this box refuses, then undoes it.
     pub rehearse: bool,
-    pub now_unix_millis: i64,
+    pub now: ReplicaWallTime,
 }
 
 #[derive(Debug)]
@@ -144,9 +145,7 @@ pub async fn execute<D: ReplicaDb, K: RecordKindWrites<D::Transaction>>(
         return Ok(result);
     }
     store.end_applying(&mut tx).await?;
-    store
-        .join_peer(&command.peer, command.now_unix_millis, &mut tx)
-        .await?;
+    store.join_peer(&command.peer, command.now, &mut tx).await?;
     result.sync_rev = store.sync_rev(&mut tx).await?;
     tx.commit()
         .await

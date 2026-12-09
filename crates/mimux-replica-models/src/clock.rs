@@ -9,6 +9,22 @@ const HLC_COUNTER_BITS: u32 = 16;
 /// later edit here older than it until the wall clock caught up.
 pub const REPLICA_CLOCK_LEAD_MAX: Duration = Duration::from_mins(5);
 
+/// A wall clock reading in Unix milliseconds, which an HLC reading carries in its high bits.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ReplicaWallTime(i64);
+
+impl ReplicaWallTime {
+    #[must_use]
+    pub const fn from_unix_millis(millis: i64) -> Self {
+        Self(millis)
+    }
+
+    #[must_use]
+    pub const fn unix_millis(self) -> i64 {
+        self.0
+    }
+}
+
 /// A hybrid logical clock reading: Unix milliseconds in the high bits and a counter in the low
 /// 16, so readings follow the wall clock and still advance when it stands still or steps back.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -25,13 +41,13 @@ impl ReplicaHlc {
         self.0
     }
 
-    /// The reading a clock at this one takes at `now_unix_millis`.
+    /// The reading a clock at this one takes when the wall clock reads `now`.
     #[must_use]
-    pub fn tick(self, now_unix_millis: i64) -> Self {
+    pub fn tick(self, now: ReplicaWallTime) -> Self {
         Self(
             self.0
                 .saturating_add(1)
-                .max(now_unix_millis.saturating_mul(1 << HLC_COUNTER_BITS)),
+                .max(now.unix_millis().saturating_mul(1 << HLC_COUNTER_BITS)),
         )
     }
 
@@ -42,12 +58,11 @@ impl ReplicaHlc {
         self.max(received)
     }
 
-    /// Whether this reading runs more than `lead_max` ahead of a wall clock at
-    /// `now_unix_millis`.
+    /// Whether this reading runs more than `lead_max` ahead of the wall clock at `now`.
     #[must_use]
-    pub fn leads(self, now_unix_millis: i64, lead_max: Duration) -> bool {
+    pub fn leads(self, now: ReplicaWallTime, lead_max: Duration) -> bool {
         let lead_millis = i64::try_from(lead_max.as_millis()).unwrap_or(i64::MAX);
-        (self.0 >> HLC_COUNTER_BITS) > now_unix_millis.saturating_add(lead_millis)
+        (self.0 >> HLC_COUNTER_BITS) > now.unix_millis().saturating_add(lead_millis)
     }
 }
 
@@ -92,20 +107,24 @@ mod tests {
         MachineName::try_new(name.to_owned()).unwrap()
     }
 
+    const fn at(millis: i64) -> ReplicaWallTime {
+        ReplicaWallTime::from_unix_millis(millis)
+    }
+
     #[test]
     fn a_clock_follows_the_wall_clock_and_advances_when_it_stands_still_or_steps_back() {
-        let start = ReplicaHlc::default().tick(1_000);
+        let start = ReplicaHlc::default().tick(at(1_000));
         assert_eq!(start.get(), 1_000 << 16);
-        assert_eq!(start.tick(1_000).get(), (1_000 << 16) + 1);
-        assert_eq!(start.tick(999).get(), (1_000 << 16) + 1);
-        assert_eq!(start.tick(1_001).get(), 1_001 << 16);
+        assert_eq!(start.tick(at(1_000)).get(), (1_000 << 16) + 1);
+        assert_eq!(start.tick(at(999)).get(), (1_000 << 16) + 1);
+        assert_eq!(start.tick(at(1_001)).get(), 1_001 << 16);
     }
 
     #[test]
     fn a_clock_outranks_what_it_received() {
-        let held = ReplicaHlc::default().tick(1_000);
-        let received = ReplicaHlc::default().tick(5_000);
-        let after = held.receive(received).tick(1_000);
+        let held = ReplicaHlc::default().tick(at(1_000));
+        let received = ReplicaHlc::default().tick(at(5_000));
+        let after = held.receive(received).tick(at(1_000));
         assert!(after > received);
         assert_eq!(received.receive(held), received);
     }
@@ -134,9 +153,9 @@ mod tests {
     #[test]
     fn readings_far_ahead_of_the_wall_clock_lead_it() {
         let lead_max = Duration::from_secs(60);
-        let reading = ReplicaHlc::default().tick(100_000);
-        assert!(!reading.leads(100_000, lead_max));
-        assert!(!reading.leads(40_000, lead_max));
-        assert!(reading.leads(39_999, lead_max));
+        let reading = ReplicaHlc::default().tick(at(100_000));
+        assert!(!reading.leads(at(100_000), lead_max));
+        assert!(!reading.leads(at(40_000), lead_max));
+        assert!(reading.leads(at(39_999), lead_max));
     }
 }

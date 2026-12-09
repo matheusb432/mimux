@@ -33,10 +33,14 @@ use mimux_replica_application::{
 };
 use mimux_replica_models::{
     EncodedRecordValue, RecordEnvelope, RecordName, RecordPage, ReplicaApplyRefusal, ReplicaHlc,
-    ReplicaStoreIncarnation, ReplicaSyncRevision, ReplicaVersion,
+    ReplicaStoreIncarnation, ReplicaSyncRevision, ReplicaVersion, ReplicaWallTime,
 };
 
-const NOW: i64 = 1_800_000_000_000;
+const NOW: ReplicaWallTime = ReplicaWallTime::from_unix_millis(1_800_000_000_000);
+
+const fn after_now(offset_millis: i64) -> ReplicaWallTime {
+    ReplicaWallTime::from_unix_millis(NOW.unix_millis() + offset_millis)
+}
 
 struct Database {
     db: SqliteAppDb,
@@ -131,7 +135,7 @@ async fn apply_envelopes(
             incarnation: ReplicaStoreIncarnation::new(9),
             page: RecordPage::try_new(records, through).unwrap(),
             caught_up,
-            now_unix_millis: NOW,
+            now: NOW,
         },
         &database.db,
         &kinds(&database.db),
@@ -144,7 +148,7 @@ async fn apply_envelopes(
 /// A version from the peer later than anything this box stamped.
 fn version(offset: i64) -> ReplicaVersion {
     ReplicaVersion {
-        hlc: ReplicaHlc::default().tick(NOW + offset),
+        hlc: ReplicaHlc::default().tick(after_now(offset)),
         machine: MachineName::try_new("gus".to_owned()).unwrap(),
     }
 }
