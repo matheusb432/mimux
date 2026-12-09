@@ -2,7 +2,7 @@
 //! prepares the push, the window asks to confirm it unless the user turned confirmation off, and
 //! the module runs it while the window follows its progress.
 
-use std::{rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gtl_client::ViewerClientError;
 use gtl_models::{failure::Failure, paths::RepositoryRoot};
@@ -17,7 +17,11 @@ use gtl_wire::viewer::{
 use libadwaita::prelude::*;
 use mimux_gui::git_viewer::labels::{error_text, plural, short_commit};
 
-use super::{controller::Controller, diff_page::DiffPage};
+use super::{
+    controller::Controller,
+    diff_page::DiffPage,
+    push_claims::{PushClaim, PushSourceKey},
+};
 
 /// Bounds how long the window follows a push it started.
 const PUSH_FOLLOW_MAX: Duration = Duration::from_mins(30);
@@ -32,10 +36,10 @@ pub(super) enum PushSource {
 }
 
 impl PushSource {
-    fn key(&self) -> String {
+    fn claim_key(&self) -> PushSourceKey {
         match self {
-            Self::Project(path) => format!("project:{path}"),
-            Self::View(identity) => format!("tab:{}", identity.tab_id),
+            Self::Project(path) => PushSourceKey::Project(path.clone()),
+            Self::View(identity) => PushSourceKey::Tab(identity.tab_id),
         }
     }
 
@@ -60,7 +64,7 @@ pub(super) fn button_for_project(
     let source = PushSource::Project(project.path.clone());
     let pushing = controller
         .upgrade()
-        .is_some_and(|controller| controller.is_pushing(&source.key()));
+        .is_some_and(|controller| controller.is_pushing(&source.claim_key()));
     button.set_sensitive(enabled && !pushing);
     button.set_tooltip_text(Some(if pushing {
         "Pushing commits…"
@@ -113,10 +117,9 @@ pub(super) fn check_availability(
 
 /// Prepares a push from `source` and asks to confirm it.
 pub(super) fn start(controller: &Rc<Controller>, source: &PushSource) {
-    let key = source.key();
-    if !controller.begin_push(&key) {
+    let Some(claim) = controller.claim_push(source.claim_key()) else {
         return;
-    }
+    };
     let request = source.request();
     controller.request(
         move |mut client| async move {
@@ -127,17 +130,17 @@ pub(super) fn start(controller: &Rc<Controller>, source: &PushSource) {
         move |controller, result| match result {
             Ok((push, ViewerPushStatus::Review(preview))) => {
                 if preview.no_confirmation {
-                    run(controller, key, push);
+                    run(controller, claim, push);
                 } else {
-                    confirm(controller, key, push, &preview);
+                    confirm(controller, claim, push, &preview);
                 }
             }
             Ok((push, ViewerPushStatus::Queued | ViewerPushStatus::Running)) => {
-                follow(controller, key, push, false);
+                follow(controller, claim, push, false);
             }
-            Ok((_, status)) => finish(controller, &key, Ok(status), false),
+            Ok((_, status)) => finish(controller, claim, Ok(status), false),
             Err(error) => {
-                controller.end_push(&key);
+                drop(claim);
                 controller.error(&error);
             }
         },
@@ -146,7 +149,7 @@ pub(super) fn start(controller: &Rc<Controller>, source: &PushSource) {
 
 fn confirm(
     controller: &Rc<Controller>,
-    key: String,
+    claim: PushClaim,
     push: ViewerPushRequest,
     preview: &ViewerPushPreview,
 ) {
@@ -174,14 +177,18 @@ fn confirm(
     dialog.set_close_response("cancel");
     dialog.set_extra_child(Some(&details(preview)));
     let weak = Rc::downgrade(controller);
+    let claim = RefCell::new(Some(claim));
     dialog.connect_response(None, move |_, response| {
         let Some(controller) = weak.upgrade() else {
             return;
         };
+        let Some(claim) = claim.take() else {
+            return;
+        };
         if response == "push" {
-            run(&controller, key.clone(), push);
+            run(&controller, claim, push);
         } else {
-            controller.end_push(&key);
+            drop(claim);
         }
     });
     dialog.present(Some(controller.window_widget()));
@@ -243,12 +250,12 @@ fn details(preview: &ViewerPushPreview) -> gtk4::Expander {
     expander
 }
 
-fn run(controller: &Rc<Controller>, key: String, push: ViewerPushRequest) {
-    follow(controller, key, push, true);
+fn run(controller: &Rc<Controller>, claim: PushClaim, push: ViewerPushRequest) {
+    follow(controller, claim, push, true);
 }
 
 /// Starts the push when `start`, then reads its status until it ends.
-fn follow(controller: &Rc<Controller>, key: String, push: ViewerPushRequest, start: bool) {
+fn follow(controller: &Rc<Controller>, claim: PushClaim, push: ViewerPushRequest, start: bool) {
     controller.request_for(
         PUSH_FOLLOW_MAX,
         move |mut client| async move {
@@ -269,24 +276,24 @@ fn follow(controller: &Rc<Controller>, key: String, push: ViewerPushRequest, sta
         move |controller, result| match result {
             Ok((status, started)) => {
                 if let (ViewerPushStatus::Review(_), Some(error)) = (&status, started) {
-                    controller.end_push(&key);
+                    drop(claim);
                     controller.error(&error);
                     return;
                 }
-                finish(controller, &key, Ok(status), start);
+                finish(controller, claim, Ok(status), start);
             }
-            Err(error) => finish(controller, &key, Err(error), start),
+            Err(error) => finish(controller, claim, Err(error), start),
         },
     );
 }
 
 fn finish(
     controller: &Rc<Controller>,
-    key: &str,
+    claim: PushClaim,
     result: Result<ViewerPushStatus, ViewerClientError>,
     started: bool,
 ) {
-    controller.end_push(key);
+    drop(claim);
     match result {
         Ok(ViewerPushStatus::Succeeded) => controller.toast("Push completed."),
         Ok(ViewerPushStatus::Failed { failure }) => controller.toast(&failure.to_string()),

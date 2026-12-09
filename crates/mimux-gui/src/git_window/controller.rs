@@ -24,7 +24,11 @@ use libadwaita::prelude::*;
 use mimux_gui::{git_viewer::labels::error_text, server_access::ServerAccess};
 use mimux_models::connections::ConfiguredServerPort;
 
-use super::{diff_page::DiffPage, projects_page::ProjectsPage};
+use super::{
+    diff_page::DiffPage,
+    projects_page::ProjectsPage,
+    push_claims::{PushClaim, PushClaims, PushSourceKey},
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -69,8 +73,7 @@ pub(super) struct Controller {
     closed: Cell<bool>,
     /// Whether the last shell read found gtl's settings invalid.
     settings_invalid: Cell<bool>,
-    /// Pushes the window prepared or follows, by source, so one source runs one push at a time.
-    pushes: RefCell<std::collections::HashSet<String>>,
+    push_claims: PushClaims,
     window: OnceCell<gtk4::Widget>,
 }
 
@@ -93,7 +96,7 @@ impl Controller {
             window_visible: Cell::new(true),
             closed: Cell::new(false),
             settings_invalid: Cell::new(false),
-            pushes: RefCell::default(),
+            push_claims: PushClaims::default(),
             window: OnceCell::new(),
         })
     }
@@ -137,21 +140,18 @@ impl Controller {
         }
     }
 
-    pub(super) fn is_pushing(&self, key: &str) -> bool {
-        self.pushes.borrow().contains(key)
+    pub(super) fn is_pushing(&self, key: &PushSourceKey) -> bool {
+        self.push_claims.is_claimed(key)
     }
 
-    /// Records a push from `key`, refusing a second one while the first runs.
-    pub(super) fn begin_push(&self, key: &str) -> bool {
-        let began = self.pushes.borrow_mut().insert(key.to_owned());
-        if !began {
+    /// Claims `key` for a push, refusing a second one while the first runs.
+    #[must_use = "dropping the claim releases its source"]
+    pub(super) fn claim_push(&self, key: PushSourceKey) -> Option<PushClaim> {
+        let claim = self.push_claims.claim(key);
+        if claim.is_none() {
             self.toast("A push from here is already running.");
         }
-        began
-    }
-
-    pub(super) fn end_push(&self, key: &str) {
-        self.pushes.borrow_mut().remove(key);
+        claim
     }
 
     pub(super) fn close(&self) {

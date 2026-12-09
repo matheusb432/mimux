@@ -11,6 +11,7 @@ mod edit_project;
 mod files_sidebar;
 mod projects_page;
 mod push;
+mod push_claims;
 mod rename_tab;
 mod scene;
 mod segmented;
