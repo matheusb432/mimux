@@ -2,9 +2,6 @@
 
 mod agent_transcripts;
 mod agents;
-// Cargo requires integration tests to belong to a package; their source stays workspace-owned.
-#[cfg(test)]
-#[path = "../../../tests/application/mod.rs"]
 mod application;
 mod apps;
 mod build_delivery;
