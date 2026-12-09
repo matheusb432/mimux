@@ -297,7 +297,7 @@ mod tests {
         let mut projects = catalogue();
         projects.push(project(
             "AFF",
-            "/home/u/projects/aff",
+            "/home/u/clients/aff",
             ProjectStatus::Paused {
                 by: ProjectPauseSelector::Affiliation,
             },
@@ -316,7 +316,10 @@ mod tests {
         };
 
         assert_eq!(found("/home/u/projects/act/src"), Some("ACT".to_owned()));
-        assert_eq!(found("/home/u/projects/act/nested/src"), Some("NST".to_owned()));
+        assert_eq!(
+            found("/home/u/projects/act/nested/src"),
+            Some("NST".to_owned())
+        );
         assert_eq!(found("/home/u/projects/active"), None);
         assert_eq!(found("/home/u/projects/off"), None);
     }
@@ -335,13 +338,22 @@ mod tests {
                 .map(|project| project.id().to_string())
         };
 
-        assert_eq!(found("/home/u/projects/act.mux-12/src"), Some("ACT".to_owned()));
+        assert_eq!(
+            found("/home/u/projects/act.mux-12/src"),
+            Some("ACT".to_owned())
+        );
         assert_eq!(
             found("/home/u/projects/act.mux-12/nested/src"),
             Some("NST".to_owned())
         );
-        assert_eq!(found("/home/u/projects/act.web/src"), Some("DOT".to_owned()));
-        assert_eq!(found("/home/u/projects/act.web.mux-3"), Some("DOT".to_owned()));
+        assert_eq!(
+            found("/home/u/projects/act.web/src"),
+            Some("DOT".to_owned())
+        );
+        assert_eq!(
+            found("/home/u/projects/act.web.mux-3"),
+            Some("DOT".to_owned())
+        );
         assert_eq!(found("/home/u/projects/off.mux-1"), None);
         assert_eq!(found("/home/u/other.mux-1"), None);
     }

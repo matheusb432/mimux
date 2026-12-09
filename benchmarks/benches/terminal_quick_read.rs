@@ -12,7 +12,7 @@ const PATH_FREE_BYTES: usize = 4 * 1024;
 const PATH_FREE_PATTERN: &[u8] = b"build complete\r\n\x1b[32mok\x1b[0m\r\n";
 const ANSI_PATH_OUTPUT: &[u8] = b"\
 \x1b[32medited\x1b[0m \
-/home/developer/projects/mimux/crates/mimux-application/src/terminal/quick_read.rs:36\r\n";
+/tmp/benchmarks/checkout/crates/mimux-application/src/terminal/quick_read.rs:36\r\n";
 
 fn repeated_bytes(pattern: &[u8], byte_count: usize) -> Vec<u8> {
     let mut bytes = pattern.repeat(byte_count.div_ceil(pattern.len()));

@@ -82,7 +82,7 @@ fn listed_ids(response: &pb::ListAgentTranscriptsResponse) -> Vec<&str> {
 async fn transcripts_are_listed_searched_and_shown_by_project() {
     let workspace = tempfile::tempdir().unwrap();
     let home = workspace.path().join("home");
-    let project = home.join("work").join("app");
+    let project = home.join("projects").join("app");
     std::fs::create_dir_all(&project).unwrap();
     write_transcripts(&home, &project);
     let server = support::spawn_on_free_port(|port| spawn_hermetic_server(port, workspace.path()));

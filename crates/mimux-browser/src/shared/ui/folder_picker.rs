@@ -357,7 +357,7 @@ mod tests {
         let directory = FolderPickerDirectory::new(
             "/home/developer",
             Some("/home".to_owned()),
-            ["projects", "tools"],
+            ["notes", "projects"],
         );
 
         assert_eq!(
@@ -367,11 +367,11 @@ mod tests {
                 parent: Some("/home".to_owned()),
                 directories: vec![
                     FolderPickerEntry {
-                        name: "projects".to_owned(),
-                        path: "/home/developer/projects".to_owned(),
+                        name: "notes".to_owned(),
+                        path: "/home/developer/notes".to_owned(),
                     },
                     FolderPickerEntry {
-                        name: "tools".to_owned(),
+                        name: "projects".to_owned(),
                         path: "/home/developer/projects".to_owned(),
                     },
                 ],

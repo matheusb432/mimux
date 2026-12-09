@@ -83,13 +83,13 @@ fn project_clone_restores_missing_managed_checkouts_and_reports_each_outcome() -
     let server = fixture.start_server()?;
     let remote = upstream.to_str().ok_or("origin path is not UTF-8")?;
     for (id, directory, git_remote) in [
-        ("NEW", home.join("tools/new"), Some(remote)),
-        ("DSH", home.join("tools/dashed"), Some("-dashed")),
-        ("PAU", home.join("tools/paused"), Some(remote)),
+        ("NEW", home.join("code/new"), Some(remote)),
+        ("DSH", home.join("code/dashed"), Some("-dashed")),
+        ("PAU", home.join("code/paused"), Some(remote)),
         ("PRE", present.clone(), Some(remote)),
-        ("NOR", home.join("tools/none"), None),
-        ("BAD", home.join("tools/bad"), Some("/missing")),
-        ("OFF", home.join("tools/off"), Some(remote)),
+        ("NOR", home.join("code/none"), None),
+        ("BAD", home.join("code/bad"), Some("/missing")),
+        ("OFF", home.join("code/off"), Some(remote)),
     ] {
         add_project(&fixture, server.port, id, &directory, git_remote, true)?;
     }
@@ -123,7 +123,7 @@ fn project_clone_restores_missing_managed_checkouts_and_reports_each_outcome() -
         clone_outcomes(&outcomes),
         expected("would_clone", "would_clone")
     );
-    assert!(!home.join("tools").exists());
+    assert!(!home.join("code").exists());
 
     let cloned = clone(&["--all"])?;
     assert_eq!(cloned.status.code(), Some(1), "{}", stderr(&cloned));
@@ -135,10 +135,10 @@ fn project_clone_restores_missing_managed_checkouts_and_reports_each_outcome() -
         "{report}"
     );
     for directory in ["new", "dashed", "paused"] {
-        let readme = home.join("tools").join(directory).join("README.md");
+        let readme = home.join("code").join(directory).join("README.md");
         assert_eq!(fs::read_to_string(readme)?, "# origin\n");
     }
-    assert!(!home.join("tools/off").exists());
+    assert!(!home.join("code/off").exists());
 
     let again = clone(&["NEW", "--json"])?;
     assert!(again.status.success(), "{}", stderr(&again));
@@ -219,7 +219,7 @@ fn project_export_archives_one_checkout_within_its_size_limit() -> TestResult {
 fn project_export_all_packs_active_included_checkouts_into_one_tar() -> TestResult {
     let fixture = Fixture::new()?;
     let home = fixture.directory.path().join("home");
-    for directory in ["projects/first", "work/second", "projects/excluded", "projects/paused"] {
+    for directory in ["code/first", "team/second", "code/excluded", "code/paused"] {
         fs::create_dir_all(home.join(directory))?;
         fs::write(home.join(directory).join("file.txt"), directory)?;
     }
@@ -228,7 +228,7 @@ fn project_export_all_packs_active_included_checkouts_into_one_tar() -> TestResu
         &fixture,
         server.port,
         "ONE",
-        &home.join("projects/first"),
+        &home.join("code/first"),
         None,
         true,
     )?;
@@ -236,7 +236,7 @@ fn project_export_all_packs_active_included_checkouts_into_one_tar() -> TestResu
         &fixture,
         server.port,
         "TWO",
-        &home.join("work/second"),
+        &home.join("team/second"),
         None,
         true,
     )?;
@@ -244,7 +244,7 @@ fn project_export_all_packs_active_included_checkouts_into_one_tar() -> TestResu
         &fixture,
         server.port,
         "EXC",
-        &home.join("projects/excluded"),
+        &home.join("code/excluded"),
         None,
         false,
     )?;
@@ -252,7 +252,7 @@ fn project_export_all_packs_active_included_checkouts_into_one_tar() -> TestResu
         &fixture,
         server.port,
         "PAU",
-        &home.join("projects/paused"),
+        &home.join("code/paused"),
         None,
         true,
     )?;
@@ -260,7 +260,7 @@ fn project_export_all_packs_active_included_checkouts_into_one_tar() -> TestResu
         &fixture,
         server.port,
         "GON",
-        &home.join("projects/missing"),
+        &home.join("code/missing"),
         None,
         true,
     )?;
@@ -299,9 +299,9 @@ fn project_export_all_packs_active_included_checkouts_into_one_tar() -> TestResu
     assert_eq!(
         members,
         [
-            ("projects/first.tar.zst".to_owned(), vec!["file.txt".to_owned()]),
+            ("code/first.tar.zst".to_owned(), vec!["file.txt".to_owned()]),
             (
-                "work/second.tar.zst".to_owned(),
+                "team/second.tar.zst".to_owned(),
                 vec!["file.txt".to_owned()]
             ),
         ]

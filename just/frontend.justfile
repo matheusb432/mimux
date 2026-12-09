@@ -8,7 +8,7 @@ set positional-arguments
 build *args:
     @cargo run --quiet -p xtask -- build-client -- "$@"
 
-# Regenerate the embedded Maple Mono font assets.
+# Regenerate the embedded Maple Mono font assets from the TTF files in the folder `MIMUX_FONT_SRC_DIR` names.
 [group('frontend')]
 update-fonts *args:
     @cargo run --quiet -p xtask -- update-fonts {{ args }}

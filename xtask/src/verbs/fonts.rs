@@ -1,6 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail};
+
+const FONT_SOURCE_DIRECTORY_VARIABLE: &str = "MIMUX_FONT_SRC_DIR";
 
 const UNICODES: &str = "U+0020-007E,U+00A0-00FF,U+2000-206F,U+2190-21FF,U+2212,U+2500-25FF,U+2600-26FF,U+2713-2717,U+FB00-FB06";
 
@@ -98,7 +103,8 @@ fn subset_with_uvx(src_dir: &Path, face: &Face) -> Result<Vec<u8>> {
     let ttf = src_dir.join(face.source_file_name);
     if !ttf.is_file() {
         bail!(
-            "font source not found: {} - provision Maple Mono via loom",
+            "font source not found: {}; {FONT_SOURCE_DIRECTORY_VARIABLE} names the folder holding \
+             Maple Mono's TTF files",
             ttf.display()
         );
     }
@@ -127,12 +133,21 @@ fn subset_with_uvx(src_dir: &Path, face: &Face) -> Result<Vec<u8>> {
         .with_context(|| format!("reading subset woff2 for {}", face.source_file_name))
 }
 
-fn font_src_dir() -> Result<PathBuf> {
-    if let Ok(dir) = std::env::var("MIMUX_FONT_SRC_DIR") {
-        return Ok(PathBuf::from(dir));
+fn font_source_directory(variable: Option<OsString>) -> Result<PathBuf> {
+    match variable {
+        Some(directory) if !directory.is_empty() => Ok(PathBuf::from(directory)),
+        _ => {
+            let file_names = FACES
+                .iter()
+                .map(|face| face.source_file_name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!(
+                "set {FONT_SOURCE_DIRECTORY_VARIABLE} to the folder holding Maple Mono's \
+                 {file_names} from https://github.com/subframe7536/maple-font"
+            )
+        }
     }
-    let home = std::env::var("HOME").context("HOME not set; cannot locate the font source dir")?;
-    Ok(PathBuf::from(home).join(".local/share/fonts/loom"))
 }
 
 pub fn exec(root: &Path) -> Result<()> {
@@ -141,8 +156,8 @@ pub fn exec(root: &Path) -> Result<()> {
             "uvx not found - install uv (https://docs.astral.sh/uv/); it fetches fonttools on demand"
         );
     }
-    let src_dir = font_src_dir()?;
-    let assets = build_assets(FACES, &|face| subset_with_uvx(&src_dir, face))?;
+    let source_directory = font_source_directory(std::env::var_os(FONT_SOURCE_DIRECTORY_VARIABLE))?;
+    let assets = build_assets(FACES, &|face| subset_with_uvx(&source_directory, face))?;
     let client_dir = root.join("crates/mimux-browser/src/app");
     let asset_dir = client_dir.join("assets/fonts");
     std::fs::create_dir_all(&asset_dir)
@@ -221,6 +236,26 @@ mod tests {
             err.to_string().contains("did not produce WOFF2"),
             "must identify invalid subset output; got: {err:#}"
         );
+    }
+
+    #[test]
+    fn the_font_source_directory_is_the_one_the_variable_names() {
+        assert_eq!(
+            font_source_directory(Some(OsString::from("/fonts/maple"))).unwrap(),
+            PathBuf::from("/fonts/maple")
+        );
+    }
+
+    #[test]
+    fn a_missing_or_empty_font_source_variable_names_the_variable_and_the_files() {
+        for variable in [None, Some(OsString::new())] {
+            let message = font_source_directory(variable).unwrap_err().to_string();
+            assert!(
+                message.contains(FONT_SOURCE_DIRECTORY_VARIABLE),
+                "{message}"
+            );
+            assert!(message.contains("MapleMonoNormal-Bold.ttf"), "{message}");
+        }
     }
 
     #[test]

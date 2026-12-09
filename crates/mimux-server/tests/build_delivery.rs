@@ -104,9 +104,9 @@ impl DeliveryFixture {
             fs::write(&path, script).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let desktop_checkout = home.join("tools/acme");
+        let desktop_checkout = home.join("projects/acme");
         let gus_home = root.join("gus-home");
-        let gus_checkout = gus_home.join("tools/acme");
+        let gus_checkout = gus_home.join("projects/acme");
         let fixture = Self {
             config: root.join("config.toml"),
             _directory: directory,

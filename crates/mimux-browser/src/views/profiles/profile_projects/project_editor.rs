@@ -448,7 +448,7 @@ mod tests {
 
         assert_eq!(project_entries(&projects, &[], "MOBILE").1.len(), 1);
         assert_eq!(project_entries(&projects, &[], "mux").1.len(), 1);
-        assert_eq!(project_entries(&projects, &[], "SELF").1.len(), 1);
+        assert_eq!(project_entries(&projects, &[], "PROJECTS").1.len(), 1);
         assert_eq!(
             project_entries(&projects, &[], "notes").1,
             Vec::<ProfileProjectEntry>::new()

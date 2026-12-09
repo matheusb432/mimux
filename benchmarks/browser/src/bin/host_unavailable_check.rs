@@ -159,7 +159,7 @@ case "$remote" in
     printf '[{"session_name":"work","panes":[{"pane_id":"%%1","active":true,"foreground_command":"zsh","title":null}]},{"session_name":"notes","panes":[{"pane_id":"%%2","active":true,"foreground_command":"zsh","title":null}]}]' ;;
   *"'terminal' 'activity' 'watch'"*) echo 'mimux: the server is not running' >&2; exit 5 ;;
   *"'project' 'sessions' 'WRK'"*)
-    echo 'mimux: project WRK has no checkout at /home/notebook/projects on notebook' >&2
+    echo 'mimux: project WRK has no checkout at /home/notebook/projects/work on notebook' >&2
     exit 6 ;;
   *"'project' 'sessions'"*)
     echo "$remote" >> "$directory/notebook-creations"

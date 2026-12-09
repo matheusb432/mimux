@@ -208,7 +208,7 @@
     "display_name": "Nome de exibição",
     "display_name_placeholder": "Mimux",
     "directory": "Diretório",
-    "directory_placeholder": "/home/eu/projects/mimux",
+    "directory_placeholder": "/home/eu/projetos/mimux",
     "mux_session_name": "Nome da sessão do multiplexador",
     "mux_session_name_hint": "letras minúsculas, números, hífens ou sublinhados",
     "mux_session_name_placeholder": "mimux",

@@ -99,10 +99,10 @@ mod tests {
     #[tokio::test]
     async fn returns_ordered_active_project_directories() {
         let home = tempfile::tempdir().unwrap();
-        let work = home.path().join("work");
+        let clients = home.path().join("clients");
         let personal = home.path().join("personal");
         let file = home.path().join("file");
-        std::fs::create_dir(&work).unwrap();
+        std::fs::create_dir(&clients).unwrap();
         std::fs::create_dir(&personal).unwrap();
         std::fs::write(&file, "fixture").unwrap();
         let database = TestDatabase::new().await;
@@ -110,11 +110,11 @@ mod tests {
             .create_profile("phone", ProfileFileFilter::ProfileProjects)
             .await;
         database
-            .seed_projects("phone", &["PERS", "MISS", "FILE", "WORK"])
+            .seed_projects("phone", &["PERS", "MISS", "FILE", "CLNT"])
             .await;
         database
             .store_projects(&[
-                project(&work, "WORK"),
+                project(&clients, "CLNT"),
                 project(&file, "FILE"),
                 project(home.path().join("missing"), "MISS"),
                 project(&personal, "PERS"),
@@ -141,8 +141,8 @@ mod tests {
                         path: personal.canonicalize().unwrap(),
                     },
                     ProfileFileRoot {
-                        project_id: ProjectId::try_new("WORK".to_owned()).unwrap(),
-                        path: work.canonicalize().unwrap(),
+                        project_id: ProjectId::try_new("CLNT".to_owned()).unwrap(),
+                        path: clients.canonicalize().unwrap(),
                     },
                 ],
             }

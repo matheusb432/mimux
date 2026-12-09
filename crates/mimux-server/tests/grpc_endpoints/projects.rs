@@ -11,10 +11,10 @@ async fn create_persisted_projects(home: &Path, workspace: &Path) {
             "ZED",
             "zed-config",
             "/h/projects/zed-cfg",
-            "zed_work",
+            "zed_cfg",
             Some("#123456"),
         ),
-        ("LOM", "loom", "/h/projects/loom", "loom_tools", None),
+        ("LOM", "loom", "/h/projects/loom", "loom_main", None),
     ] {
         let project = mimux_models::NewProject {
             color: color.map(|color| mimux_models::ProjectColor::try_new(color).unwrap()),
@@ -63,7 +63,10 @@ async fn session_and_directory_changes_require_acknowledged_warnings() {
             i32::from(ProjectUpdateWarning::DirectoryRenamed)
         ]
     );
-    assert_eq!(catalog(&mut projects).await[0].directory, "/h/projects/loom");
+    assert_eq!(
+        catalog(&mut projects).await[0].directory,
+        "/h/projects/loom"
+    );
 
     let partially_acknowledged = projects
         .update_project(rename(vec![i32::from(

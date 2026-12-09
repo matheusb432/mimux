@@ -454,7 +454,7 @@ Lists then fold groups and blocked tasks into rows as [`group.md`](group.md) des
 Snapshot sections do not hide, group, or order tasks, and there is no completion queue.
 Detailed entries point directly to their task-file paths.
 
-Projects opt into a generated `<task-directory-name>.md` through `pwf project edit <project> --snapshot-enabled true`; for example, `/tools/pwf` produces `/tools/pwf/pwf.md`.
+Projects opt into a generated `<task-directory-name>.md` through `pwf project edit <project> --snapshot-enabled true`; for example, `/projects/pwf` produces `/projects/pwf/pwf.md`.
 Snapshot generation defaults to disabled; omitting this setting during an update preserves its value.
 Disabling refresh leaves the last snapshot file in place.
 The snapshot contains task checkbox links and a `### Notes` list, ordered by descending ID with every authoritative record included.

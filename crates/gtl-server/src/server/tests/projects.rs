@@ -620,7 +620,7 @@ fn creation(id: &str, title: &str) -> v1::CreateProjectRequest {
             source: Some(v1::ProjectSource {
                 source: Some(v1::project_source::Source::Directory(v1::DirectorySource {
                     path: std::env::temp_dir()
-                        .join("tools")
+                        .join("projects")
                         .join(id)
                         .to_string_lossy()
                         .into_owned(),
@@ -926,7 +926,7 @@ async fn resolves_managed_project_sources_including_paused_projects() -> TestRes
         project_id: "DEMO".into(),
     };
     let expected = std::env::temp_dir()
-        .join("tools")
+        .join("projects")
         .join("DEMO")
         .to_string_lossy()
         .into_owned();
@@ -1206,7 +1206,7 @@ async fn viewer_projects_require_id_cursors_and_fetch_status_independently() -> 
     viewer
         .update_viewer_project(v1::UpdateViewerProjectRequest {
             path: std::env::temp_dir()
-                .join("tools")
+                .join("projects")
                 .join("CC")
                 .to_string_lossy()
                 .into_owned(),
