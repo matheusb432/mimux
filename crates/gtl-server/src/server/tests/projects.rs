@@ -286,6 +286,7 @@ async fn warm_statuses_skip_unchanged_reads_and_watch_paused_projects_only_while
         .into_inner();
     next_status_update(&mut stream).await?;
     wait_for_registrations(&server, |registrations| registrations > 0).await?;
+    wait_for_settled_checks(&server).await?;
     drop(stream);
     wait_for_registrations(&server, |registrations| registrations == 0).await?;
     server.stop().await?;
@@ -334,16 +335,7 @@ async fn idle_monitor_ticks_only_at_due_deadlines_and_events_still_wake_it() -> 
     let server = ServerHarness::start(data.path(), None).await?;
     register(&server, "TST", &repository).await?;
     wait_for_registrations(&server, |registrations| registrations > 0).await?;
-    let settled = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let checks = server.project_status_observations().0;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            if checks > 0 && server.project_status_observations().0 == checks {
-                return checks;
-            }
-        }
-    })
-    .await?;
+    let settled = wait_for_settled_checks(&server).await?;
     let ticks = server.project_status_monitor_ticks();
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let idle_ticks = server.project_status_monitor_ticks() - ticks;
@@ -357,6 +349,56 @@ async fn idle_monitor_ticks_only_at_due_deadlines_and_events_still_wake_it() -> 
     .await?;
     server.stop().await?;
     Ok(())
+}
+
+#[tokio::test]
+#[serial(server_tracing)]
+async fn subscribed_monitor_ticks_only_at_due_deadlines_and_edits_still_reach_the_stream()
+-> TestResult {
+    let (_directory, repository) = watched_repository()?;
+    let data = tempfile::tempdir()?;
+    let server = ServerHarness::start(data.path(), None).await?;
+    register(&server, "TST", &repository).await?;
+    let mut viewer = v1::viewer_service_client::ViewerServiceClient::new(server.native_channel());
+    let mut stream = viewer
+        .watch_viewer(watch_request("TST"))
+        .await?
+        .into_inner();
+    let ViewerProjectStatusUpdate::Status(initial) = next_status_update(&mut stream).await? else {
+        return Err("initial status unavailable".into());
+    };
+    wait_for_settled_checks(&server).await?;
+    let ticks = server.project_status_monitor_ticks();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let subscribed_ticks = server.project_status_monitor_ticks() - ticks;
+    assert!(
+        subscribed_ticks <= 1,
+        "subscribed monitor ticked {subscribed_ticks} times"
+    );
+    repository.write("file", "edited\n");
+    let ViewerProjectStatusUpdate::Status(edited) = next_status_update(&mut stream).await? else {
+        return Err("edited status unavailable".into());
+    };
+    assert_ne!(initial.status, edited.status);
+    drop(stream);
+    server.stop().await?;
+    Ok(())
+}
+
+/// Waits until status reads stop for 300 ms, and returns how many ran.
+async fn wait_for_settled_checks(
+    server: &ServerHarness,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    Ok(tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let checks = server.project_status_observations().0;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if checks > 0 && server.project_status_observations().0 == checks {
+                return checks;
+            }
+        }
+    })
+    .await?)
 }
 
 #[tokio::test]

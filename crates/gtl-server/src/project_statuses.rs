@@ -161,6 +161,7 @@ pub(crate) enum ProjectStatusMonitorError {
 #[derive(Clone)]
 pub(crate) struct ProjectStatusMonitor {
     requests: Arc<mpsc::SyncSender<Request>>,
+    wake: MonitorWake,
     cached: CachedStatuses,
     #[cfg(any(test, feature = "testing"))]
     observations: Observations,
@@ -182,6 +183,7 @@ enum Request {
     Subscribe {
         ids: Vec<ProjectId>,
         updates: tokio::sync::mpsc::Sender<ViewerProjectStatusUpdate>,
+        closed_wake_stop: oneshot::Sender<()>,
     },
     Wake,
 }
@@ -195,6 +197,13 @@ struct MonitorWake {
 }
 
 impl MonitorWake {
+    fn new(requests: &Arc<mpsc::SyncSender<Request>>) -> Self {
+        Self {
+            requests: Arc::downgrade(requests),
+            queued: Arc::default(),
+        }
+    }
+
     fn send(&self) {
         if self.queued.swap(true, Ordering::AcqRel) {
             return;
@@ -250,10 +259,7 @@ impl ProjectStatusMonitor {
         // The extra slot belongs to the single queued wake.
         let (requests, receiver) = mpsc::sync_channel(REQUESTS_MAX + 1);
         let requests = Arc::new(requests);
-        let wake = MonitorWake {
-            requests: Arc::downgrade(&requests),
-            queued: Arc::default(),
-        };
+        let wake = MonitorWake::new(&requests);
         let catalogue_stale = Arc::new(AtomicBool::new(false));
         database.on_project_catalogue_write({
             let catalogue_stale = catalogue_stale.clone();
@@ -281,7 +287,7 @@ impl ProjectStatusMonitor {
                 let wake = wake.clone();
                 ProjectStatusWatch::with_wake(0, Arc::new(move || wake.send()))
             },
-            wake,
+            wake: wake.clone(),
             watch_cancellation: AtomicBool::new(false),
             catalogue: BTreeMap::new(),
             catalogue_read_at: None,
@@ -298,6 +304,7 @@ impl ProjectStatusMonitor {
             .spawn(move || monitor.run(&receiver))?;
         Ok(Self {
             requests,
+            wake,
             cached,
             #[cfg(any(test, feature = "testing"))]
             observations,
@@ -337,12 +344,28 @@ impl ProjectStatusMonitor {
     }
 
     /// Streams status updates for `ids` until `updates` closes, starting with cached values.
+    /// Spawns a task that wakes the monitor when `updates` closes, so call it inside a Tokio
+    /// runtime.
     pub(crate) fn subscribe(
         &self,
         ids: Vec<ProjectId>,
         updates: tokio::sync::mpsc::Sender<ViewerProjectStatusUpdate>,
     ) -> Result<(), ProjectStatusMonitorError> {
-        self.send(Request::Subscribe { ids, updates })
+        let watched = updates.clone();
+        let (closed_wake_stop, stopped) = oneshot::channel();
+        self.send(Request::Subscribe {
+            ids,
+            updates,
+            closed_wake_stop,
+        })?;
+        let wake = self.wake.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = watched.closed() => wake.send(),
+                _ = stopped => {}
+            }
+        });
+        Ok(())
     }
 
     /// Completed status reads and registered directory watches.
@@ -473,6 +496,9 @@ struct Subscriber {
     updates: tokio::sync::mpsc::Sender<ViewerProjectStatusUpdate>,
     published: BTreeMap<ProjectId, ViewerProjectStatusUpdate>,
     retry: bool,
+    /// Dropping it ends the task that wakes the monitor when `updates` closes, and with it that
+    /// task's clone of `updates`, so the stream ends once the monitor drops this subscriber.
+    _closed_wake_stop: oneshot::Sender<()>,
 }
 
 impl Monitor {
@@ -488,7 +514,11 @@ impl Monitor {
                 Ok(Request::Fresh { projects, reply }) => {
                     let _ = reply.send(self.fresh(&projects));
                 }
-                Ok(Request::Subscribe { ids, updates }) => self.subscribe(&ids, updates),
+                Ok(Request::Subscribe {
+                    ids,
+                    updates,
+                    closed_wake_stop,
+                }) => self.subscribe(&ids, updates, closed_wake_stop),
                 Ok(Request::Wake) => self.wake.received(),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -501,11 +531,14 @@ impl Monitor {
         }
     }
 
-    /// When the next tick has work. Subscribers keep the minimum spacing because only ticks notice
-    /// closed streams and retry updates that found a full channel.
+    /// When the next tick has work. A subscriber makes it due while an update waits for room in
+    /// its channel, and once its stream closes, which wakes the monitor.
     fn next_due_at(&self, now: Instant) -> Instant {
         if self.retrack
-            || !self.subscribers.is_empty()
+            || self
+                .subscribers
+                .iter()
+                .any(|subscriber| subscriber.retry || subscriber.updates.is_closed())
             || self.catalogue_stale.load(Ordering::Acquire)
         {
             return now;
@@ -587,12 +620,14 @@ impl Monitor {
         &mut self,
         ids: &[ProjectId],
         updates: tokio::sync::mpsc::Sender<ViewerProjectStatusUpdate>,
+        closed_wake_stop: oneshot::Sender<()>,
     ) {
         self.subscribers.push(Subscriber {
             ids: ids.to_vec(),
             updates,
             published: BTreeMap::new(),
             retry: false,
+            _closed_wake_stop: closed_wake_stop,
         });
         self.retrack = true;
         self.publish(ids, false);
@@ -1004,10 +1039,12 @@ mod tests {
                 .try_send(Request::Subscribe {
                     ids: vec![],
                     updates,
+                    closed_wake_stop: oneshot::channel().0,
                 })
                 .is_ok()
         );
         let monitor = ProjectStatusMonitor {
+            wake: MonitorWake::new(&requests),
             requests,
             cached,
             observations: Observations::default(),
@@ -1196,14 +1233,31 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn subscriptions_end_when_the_monitor_stops() -> anyhow::Result<()> {
+        let data = tempfile::tempdir()?;
+        let (monitor, _database) = monitor_with_catalogue_recovery(
+            data.path(),
+            &Arc::default(),
+            Duration::from_secs(3600),
+        )
+        .await?;
+        let (updates, mut received) = tokio::sync::mpsc::channel(2);
+        monitor.subscribe(vec![ProjectId::try_new("TST")?], updates)?;
+        drop(monitor);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::timeout_at(deadline, received.recv())
+            .await?
+            .is_some()
+        {}
+        Ok(())
+    }
+
     #[test]
     fn wakes_coalesce_and_never_keep_the_monitor_running() {
         let (requests, receiver) = mpsc::sync_channel(4);
         let requests = Arc::new(requests);
-        let wake = MonitorWake {
-            requests: Arc::downgrade(&requests),
-            queued: Arc::default(),
-        };
+        let wake = MonitorWake::new(&requests);
         wake.send();
         wake.send();
         assert!(matches!(receiver.try_recv(), Ok(Request::Wake)));

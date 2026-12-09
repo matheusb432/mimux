@@ -10,7 +10,7 @@ Changing sort or a favorite starts at the first page.
 Keep project-ID tie breaking deterministic.
 
 From startup, `crates/gtl-server/src/project_statuses.rs` keeps every active project's status warm behind filesystem watches; reconciliation covers missed or unavailable watches.
-Its monitor sleeps until the next reconciliation, debounced change, or catalogue refresh is due; watch events, settings writes on the server's own connection, changes to core's projects and profiles, which the catalogue port's subscription reports, and foreground requests wake it early, and a 60-second catalogue refresh recovers settings writes from any other connection, such as a peer's replicated settings.
+Its monitor sleeps until the next reconciliation, debounced change, or catalogue refresh is due; watch events, settings writes on the server's own connection, changes to core's projects and profiles, which the catalogue port's subscription reports, foreground requests, and a status subscriber's stream closing wake it early, and a 60-second catalogue refresh recovers settings writes from any other connection, such as a peer's replicated settings.
 `gtl ls`, the dashboards, and status sorting read that cache and recompute only projects with pending watch events, changed Git metadata stamps, missing watches, or changed catalogue entries.
 `gtl s` and `gtl prompt` resolve their directory's repository and read that cache when it holds a project at the repository's top level, matched by exact path; other repositories, including linked worktrees, get a fresh read, as do requests the monitor rejects.
 The stamps cover `HEAD`, the index, configuration, packed refs, and the branch, upstream, and comparison refs, so Git operations are seen before their events arrive.
