@@ -54,20 +54,18 @@ impl Plan {
         // Each rejected sibling runs this under the plan lock that setup also needs for every
         // directory, so its cost must not grow with the size of the worktree.
         if self.provisional_entries.contains(path)
-            || path
-                .ancestors()
-                .any(|ancestor| self.provisional_trees.contains(ancestor))
+            || contains_ancestor_of(&self.provisional_trees, path)
         {
             return true;
         }
         if self.files.contains(path) {
             return true;
         }
-        if self.metadata.iter().any(|root| path.starts_with(root)) {
+        if contains_ancestor_of(&self.metadata, path) {
             return path.extension().is_none_or(|extension| extension != "lock");
         }
         self.worktrees.iter().any(|root| path.starts_with(root))
-            && !self.ignored.iter().any(|ignored| path.starts_with(ignored))
+            && !contains_ancestor_of(&self.ignored, path)
     }
 
     pub(super) fn status_metadata(&self, path: &Path) -> bool {
@@ -78,7 +76,7 @@ impl Plan {
                     Some("HEAD" | "index" | "packed-refs" | "shallow")
                 )
             })
-            || self.metadata.iter().any(|root| path.starts_with(root))
+            || contains_ancestor_of(&self.metadata, path)
                 && !self.directories.contains(path)
                 && !path.is_dir()
     }
@@ -185,6 +183,10 @@ impl Plan {
         }
         self.insert_file(path)
     }
+}
+
+fn contains_ancestor_of(paths: &BTreeSet<PathBuf>, path: &Path) -> bool {
+    path.ancestors().any(|ancestor| paths.contains(ancestor))
 }
 
 #[cfg(test)]
@@ -519,6 +521,38 @@ mod tests {
         let branch_directory = refs.join("heads");
         std::fs::create_dir(&branch_directory).unwrap();
         assert!(!plan.status_metadata(&branch_directory));
+    }
+
+    #[test]
+    fn ignored_entries_reject_their_descendants_but_not_siblings_sharing_a_name_prefix() {
+        let root = Path::new("/r");
+        let plan = Plan {
+            worktrees: vec![root.to_path_buf()],
+            ignored: BTreeSet::from([
+                root.join("target"),
+                root.join("debug.log"),
+                root.join("sub/.git"),
+            ]),
+            metadata: BTreeSet::from([root.join(".git/refs")]),
+            ..Plan::default()
+        };
+        for rejected in [
+            "target",
+            "target/a/b",
+            "debug.log",
+            "sub/.git/x",
+            ".git/refs/heads/main.lock",
+        ] {
+            assert!(!plan.accepts(&root.join(rejected)), "{rejected}");
+        }
+        for accepted in [
+            "target2/x",
+            "debug.log.bak",
+            "src/x",
+            ".git/refs/heads/main",
+        ] {
+            assert!(plan.accepts(&root.join(accepted)), "{accepted}");
+        }
     }
 
     #[test]
