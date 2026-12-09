@@ -275,7 +275,7 @@ impl GrpcApi {
             wake_relay_certificates: self.state.wake_relay_certificates.clone(),
         })
         .max_decoding_message_size(4096)
-        .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE);
+        .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
         let connections =
             tonic::service::Routes::new(tonic_web::GrpcWebLayer::new().named_layer(service))
                 .into_axum_router()

@@ -204,3 +204,33 @@ fn monitor_clients_lists_what_browsers_reported_by_device_with_a_tally() -> Test
     );
     Ok(())
 }
+
+#[test]
+fn monitor_clients_lists_a_full_page_of_the_longest_logged_events() -> TestResult {
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis();
+    let message = "x".repeat(256);
+    fixture.execute_sql(&format!(
+        "WITH RECURSIVE counter(value) AS ( \
+             SELECT 1 UNION ALL SELECT value + 1 FROM counter WHERE value < 500 \
+         ) \
+         INSERT INTO client_event \
+         (event_key, occurred_at_unix_ms, received_at_unix_ms, page_visible, kind, detail) \
+         SELECT value, {now}, {now}, 1, 'logged', \
+         '{{\"severity\":\"error\",\"message\":\"{message}\",\"repeats\":0}}' \
+         FROM counter"
+    ))?;
+
+    let report = fixture.api_json(
+        server.port,
+        &["monitor", "clients", "--since", "1h", "--json"],
+    )?;
+
+    let device = &report["devices"][0];
+    assert_eq!(device["tally"]["events"], 500, "{}", device["tally"]);
+    assert_eq!(device["events"][0]["fields"]["message"], message.as_str());
+    Ok(())
+}

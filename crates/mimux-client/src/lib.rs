@@ -640,7 +640,7 @@ impl MimuxClient {
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             connections: ConnectionServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
-                .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE),
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             files: FileServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_FILE_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_FILE_MESSAGE_SIZE),
