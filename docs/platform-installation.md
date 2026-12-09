@@ -1,6 +1,8 @@
 # Platform installation and lifecycle
 
-Mimux installs matching `mimux` and `mimux-server` executables. `mimux setup` locates the server beside the CLI, validates its version, saves the selected port, and registers a stopped current-user service. The first server start creates and migrates the database before binding its loopback listener.
+Mimux installs matching `mimux` and `mimux-server` executables. `mimux setup` locates the server beside the CLI, validates its version, saves the selected port, names this machine, and registers a stopped current-user service. The first server start creates and migrates the database before binding its loopback listener.
+
+Setup prints the name it gives this machine, `remote.name` in the configuration, which [Sessions on other hosts](connections.md#sessions-on-other-hosts) describes: `--name NAME` sets it, a configured name otherwise stays, and a missing one comes from the computer's host name, such as `desk` for `Desk.example.com`. While `remote.hosts` lists other machines, whose SSH aliases must match the name, setup asks for `--name` rather than use the host name. `mimux connect` names the machine the same way before it starts a stopped service.
 
 Setup leaves autostart disabled. Enable or disable it explicitly with `mimux autostart enable` and `mimux autostart disable`, or use Settings > System after the server has started. These actions change the native login-start definition and the matching `system_settings` row. They do not start or stop the current server process.
 

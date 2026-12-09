@@ -1336,8 +1336,8 @@ pub(crate) fn configured_machine_name(
     let path = config_path.as_path();
     mimux_infra::remote_hosts::read_name(path)?.ok_or_else(|| {
         anyhow::anyhow!(
-            "`remote.name` is missing from `{}`; name this machine under `[remote]` as its \
-             peers' SSH aliases call it, such as `name = \"tower\"`",
+            "`remote.name` is missing from `{}`; run `mimux setup` to name this machine, or name \
+             it under `[remote]` as its peers' SSH aliases call it, such as `name = \"desk\"`",
             path.display()
         )
     })

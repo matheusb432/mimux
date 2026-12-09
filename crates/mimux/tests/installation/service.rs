@@ -20,14 +20,15 @@ fn setup_is_repeatable_and_registers_a_stopped_service_without_tailscale() -> Te
     fixture.write_executable("tmux", "#!/bin/sh\nexit 64\n")?;
     let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
 
-    for _ in 0..2 {
-        let output = fixture.run(mimux, &["setup"])?;
+    for arguments in [&["setup", "--name", "desk"][..], &["setup"][..]] {
+        let output = fixture.run(mimux, arguments)?;
         assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(printed_machine_name(&output)?, "desk");
     }
 
     assert_eq!(
         fs::read_to_string(&fixture.config)?,
-        "[server]\nport = 7681\n"
+        "[server]\nport = 7681\n\n[remote]\nname = \"desk\"\n"
     );
     assert!(!fixture.data_home.join("mimux/mimux.db").exists());
     let unit = fs::read_to_string(fixture.unit_path())?;
@@ -36,6 +37,102 @@ fn setup_is_repeatable_and_registers_a_stopped_service_without_tailscale() -> Te
     assert!(!unit.contains("WantedBy="), "{unit}");
     assert!(!unit.contains("tailscale"), "{unit}");
     assert!(!fixture.service_state.exists());
+    Ok(())
+}
+
+#[test]
+fn setup_names_the_machine_so_the_service_it_registers_starts_healthy() -> TestResult {
+    let fixture = Fixture::new()?;
+    let service = fixture.run_service_units()?;
+    let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
+    let port = unused_port()?.to_string();
+
+    let set_up = fixture.run(mimux, &["--port", &port, "setup"])?;
+    assert!(set_up.status.success(), "{}", stderr(&set_up));
+    let up = fixture.run(mimux, &["up"])?;
+    assert!(up.status.success(), "{}", stderr(&up));
+
+    let report = wait_for_status(&fixture, &service, 0)?;
+    assert_eq!(report["state"], "healthy");
+    assert_eq!(report["port"].to_string(), port);
+    assert!(fixture.run(mimux, &["down"])?.status.success());
+    wait_for_status(&fixture, &service, 3)?;
+    Ok(())
+}
+
+#[test]
+fn connect_starts_a_server_named_as_requested_and_prints_the_name() -> TestResult {
+    let fixture = Fixture::new()?;
+    let _service = fixture.run_service_units()?;
+    let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
+    let port = unused_port()?.to_string();
+
+    let connected = fixture.run(
+        mimux,
+        &["--port", &port, "connect", "--no-open", "--name", "desk"],
+    )?;
+
+    assert!(connected.status.success(), "{}", stderr(&connected));
+    let printed = String::from_utf8(connected.stdout)?;
+    assert!(printed.starts_with("Machine name: desk\n"), "{printed}");
+    assert!(
+        printed.contains("/settings/connections#setup="),
+        "{printed}"
+    );
+    assert!(fs::read_to_string(&fixture.config)?.contains("[remote]\nname = \"desk\"\n"));
+    let renamed = fixture.run(mimux, &["connect", "--no-open", "--name", "studio"])?;
+    assert_eq!(renamed.status.code(), Some(4), "{}", stderr(&renamed));
+    assert!(stderr(&renamed).contains("mimux setup --name studio"));
+    Ok(())
+}
+
+#[test]
+fn setup_needs_a_name_while_other_machines_are_listed() -> TestResult {
+    let fixture = Fixture::new()?;
+    fs::create_dir_all(fixture.config.parent().ok_or("config has no parent")?)?;
+    fs::write(&fixture.config, "[remote]\nhosts = [\"notebook\"]\n")?;
+    let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
+
+    let unnamed = fixture.run(mimux, &["setup"])?;
+    assert_eq!(unnamed.status.code(), Some(2), "{}", stderr(&unnamed));
+    assert!(stderr(&unnamed).contains("--name"));
+    assert!(!fixture.systemctl_log.exists());
+
+    let named = fixture.run(mimux, &["setup", "--name", "desk"])?;
+    assert!(named.status.success(), "{}", stderr(&named));
+    assert_eq!(printed_machine_name(&named)?, "desk");
+    assert_eq!(
+        fs::read_to_string(&fixture.config)?,
+        "[remote]\nhosts = [\"notebook\"]\nname = \"desk\"\n\n[server]\nport = 7681\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn setup_replaces_a_malformed_machine_name_only_when_given_one() -> TestResult {
+    let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
+    for malformed in ["name = \"my desk\"", "name = 7"] {
+        let fixture = Fixture::new()?;
+        fs::create_dir_all(fixture.config.parent().ok_or("config has no parent")?)?;
+        fs::write(&fixture.config, format!("[remote]\n{malformed}\n"))?;
+
+        let unnamed = fixture.run(mimux, &["setup"])?;
+        assert_eq!(unnamed.status.code(), Some(2), "{}", stderr(&unnamed));
+        assert!(
+            stderr(&unnamed).contains("--name NAME"),
+            "{}",
+            stderr(&unnamed)
+        );
+        assert!(!fixture.systemctl_log.exists());
+
+        let named = fixture.run(mimux, &["setup", "--name", "desk"])?;
+        assert!(named.status.success(), "{}", stderr(&named));
+        assert_eq!(
+            fs::read_to_string(&fixture.config)?,
+            "[remote]\nname = \"desk\"\n\n[server]\nport = 7681\n",
+            "{malformed}"
+        );
+    }
     Ok(())
 }
 
@@ -155,6 +252,54 @@ fn database_preflight_failure_leaves_an_existing_service_running_and_unchanged()
     assert!(!fixture.config.exists());
     assert!(!fixture.systemctl_log.exists());
     Ok(())
+}
+
+/// The name setup reports giving this machine.
+fn printed_machine_name(output: &Output) -> TestResult<String> {
+    let stdout = String::from_utf8(output.stdout.clone())?;
+    let line = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("Machine name: "))
+        .ok_or_else(|| format!("setup printed no machine name: {stdout}"))?;
+    Ok(line
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_owned())
+}
+
+fn unused_port() -> TestResult<u16> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port())
+}
+
+/// Polls `mimux status --json` until it exits with `exit_code`, which the service needs some
+/// seconds to reach while the server creates its database.
+fn wait_for_status(
+    fixture: &Fixture,
+    service: &ServiceProcess,
+    exit_code: i32,
+) -> TestResult<serde_json::Value> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let status = fixture.run(
+            Path::new(env!("CARGO_BIN_EXE_mimux")),
+            &["status", "--json"],
+        )?;
+        if status.status.code() == Some(exit_code) {
+            return Ok(serde_json::from_slice(&status.stdout)?);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "status did not exit {exit_code} within a minute: {}\nserver log:\n{}",
+                String::from_utf8_lossy(&status.stdout),
+                service.log()
+            )
+            .into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 fn matching_binary(name: &str, succeeds: bool) -> String {

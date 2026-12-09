@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use mimux_models::{
-    ProjectId,
+    MachineName, ProjectId,
     connections::{ConfiguredServerPort, PairedDeviceId},
 };
 
@@ -61,8 +61,8 @@ pub enum Command {
     Forward(crate::forward::Arguments),
     #[command(about = "Export or import portable Mimux data for cross-machine handoff.")]
     Data(DataArgs),
-    /// Validate prerequisites and register the stopped user service.
-    Setup,
+    /// Validate prerequisites, name this machine, and register the stopped user service.
+    Setup(SetupArgs),
     /// Start the registered Mimux user service.
     Up,
     /// Stop the registered Mimux user service.
@@ -124,10 +124,23 @@ pub struct TailscaleActionArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct SetupArgs {
+    /// Name this machine, as `remote.name` in the configuration. Without it, a configured name
+    /// stays, and a missing one comes from this computer's host name while `remote.hosts` lists
+    /// no other machine.
+    #[arg(long, value_name = "NAME", value_parser = crate::machine_name::parse)]
+    pub name: Option<MachineName>,
+}
+
+#[derive(Debug, Args)]
 pub struct ConnectArgs {
     /// Print pairing and computer management links without opening a browser.
     #[arg(long)]
     pub no_open: bool,
+    /// Name this machine as `mimux setup --name` does before starting Mimux. A running server
+    /// keeps the name it started with, so another name is refused while it runs.
+    #[arg(long, value_name = "NAME", value_parser = crate::machine_name::parse)]
+    pub name: Option<MachineName>,
 }
 
 #[derive(Debug, Args)]
@@ -439,8 +452,9 @@ mod tests {
     fn parses_setup_lifecycle_and_autostart_commands() {
         assert!(matches!(
             Cli::try_parse_from(["mimux", "setup"]).unwrap().command,
-            Command::Setup
+            Command::Setup(SetupArgs { name: None })
         ));
+        assert!(Cli::try_parse_from(["mimux", "setup", "--name", "my desk"]).is_err());
         assert!(matches!(
             Cli::try_parse_from(["mimux", "up"]).unwrap().command,
             Command::Up

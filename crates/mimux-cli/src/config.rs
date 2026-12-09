@@ -9,7 +9,7 @@ use mimux_client::local_server;
 use mimux_client::local_server::gui_settings::{
     ConfigurationKey, GuiSettingTableError, find_gui_setting,
 };
-use mimux_models::connections::ConfiguredServerPort;
+use mimux_models::{MachineName, connections::ConfiguredServerPort};
 use toml_edit::{DocumentMut, Item, value};
 
 use crate::error::Error;
@@ -66,6 +66,55 @@ impl UserConfig {
         persist(&self.path, &self.document.to_string())?;
         self.server_port = Some(port);
         Ok(())
+    }
+
+    /// `remote.name`, this machine's name among the machines that share its workspace. It accepts
+    /// what the server's reader, `mimux_infra::remote_hosts::read_name`, accepts; the architecture
+    /// gate keeps the CLI from calling it.
+    pub fn machine_name(&self) -> Result<Option<MachineName>, Error> {
+        let Some(name) = self.remote_key("name") else {
+            return Ok(None);
+        };
+        let invalid = |problem: String| {
+            Error::InvalidInvocation(format!(
+                "`remote.name` in `{}` {problem}; correct it, or replace it with `--name NAME`",
+                self.path.display()
+            ))
+        };
+        let name = name
+            .as_str()
+            .ok_or_else(|| invalid("is not a string".to_owned()))?;
+        MachineName::try_new(name.to_owned())
+            .map(Some)
+            .map_err(|error| invalid(format!("is `{name}`, but {error}")))
+    }
+
+    /// Whether `remote.hosts` names other machines, whose SSH aliases for this one must match its
+    /// name; a malformed list counts, so it never lets a guessed name through.
+    pub fn lists_remote_hosts(&self) -> bool {
+        self.remote_key("hosts")
+            .is_some_and(|hosts| hosts.as_array().is_none_or(|hosts| !hosts.is_empty()))
+    }
+
+    pub fn save_machine_name(&mut self, name: &MachineName) -> Result<(), Error> {
+        match self.document.get("remote") {
+            None => self.document["remote"] = Item::Table(toml_edit::Table::new()),
+            Some(remote) if remote.is_table_like() => {}
+            Some(_) => {
+                return Err(Error::InvalidInvocation(format!(
+                    "`remote` in `{}` must be a table",
+                    self.path.display()
+                )));
+            }
+        }
+        self.document["remote"]["name"] = value(name.as_ref());
+        persist(&self.path, &self.document.to_string())
+    }
+
+    fn remote_key(&self, key: &str) -> Option<&Item> {
+        self.document
+            .get("remote")
+            .and_then(|remote| remote.get(key))
     }
 
     pub fn path(&self) -> &Path {
@@ -203,6 +252,89 @@ mod tests {
             .unwrap();
 
         assert_eq!(fs::read_to_string(path).unwrap(), "[server]\nport = 7681\n");
+    }
+
+    #[test]
+    fn names_the_machine_after_the_server_port_without_discarding_other_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mimux/config.toml");
+        let mut configuration = UserConfig::load_from(path.clone()).unwrap();
+        let desk = MachineName::try_new("desk".to_owned()).unwrap();
+
+        configuration
+            .save_server_port(ConfiguredServerPort::try_new(7681).unwrap())
+            .unwrap();
+        configuration.save_machine_name(&desk).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[server]\nport = 7681\n\n[remote]\nname = \"desk\"\n"
+        );
+        assert_eq!(
+            UserConfig::load_from(path).unwrap().machine_name().unwrap(),
+            Some(desk)
+        );
+    }
+
+    #[test]
+    fn names_the_machine_inside_an_existing_remote_table() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[remote]\n# Laptop\nhosts = ['notebook']\n").unwrap();
+        let mut configuration = UserConfig::load_from(path.clone()).unwrap();
+
+        configuration
+            .save_machine_name(&MachineName::try_new("desk".to_owned()).unwrap())
+            .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            "[remote]\n# Laptop\nhosts = ['notebook']\nname = \"desk\"\n"
+        );
+    }
+
+    #[test]
+    fn reads_whether_remote_hosts_name_other_machines() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        let lists_hosts = |contents: &str| {
+            fs::write(&path, contents).unwrap();
+            UserConfig::load_from(path.clone())
+                .unwrap()
+                .lists_remote_hosts()
+        };
+
+        assert!(!lists_hosts(""));
+        assert!(!lists_hosts("[remote]\nhosts = []\n"));
+        assert!(lists_hosts("[remote]\nhosts = ['notebook']\n"));
+        assert!(lists_hosts("[remote]\nhosts = 'notebook'\n"));
+    }
+
+    #[test]
+    fn rejects_a_machine_name_that_is_no_ssh_alias() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[remote]\nname = \"my desk\"\n").unwrap();
+
+        let error = UserConfig::load_from(path).unwrap().machine_name();
+
+        assert!(matches!(error, Err(Error::InvalidInvocation(_))));
+    }
+
+    #[test]
+    fn refuses_to_name_the_machine_inside_a_remote_value_that_is_no_table() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "remote = 3\n").unwrap();
+        let mut configuration = UserConfig::load_from(path.clone()).unwrap();
+
+        let error = configuration
+            .save_machine_name(&MachineName::try_new("desk".to_owned()).unwrap())
+            .err()
+            .unwrap();
+
+        assert!(matches!(error, Error::InvalidInvocation(_)));
+        assert_eq!(fs::read_to_string(path).unwrap(), "remote = 3\n");
     }
 
     #[test]

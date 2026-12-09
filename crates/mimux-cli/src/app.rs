@@ -45,7 +45,8 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
         Command::Connect(arguments) => {
             let mut configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;
-            crate::connections::open(port, &mut configuration, arguments.no_open).await
+            crate::connections::open(port, &mut configuration, arguments.no_open, arguments.name)
+                .await
         }
         Command::Lan(arguments) => {
             crate::connections::lan(resolved_port(cli.port)?, arguments.command)
@@ -79,10 +80,10 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
             crate::forward::run(resolved_port(cli.port)?, arguments).await
         }
         Command::Data(arguments) => crate::data::dispatch(cli.port, arguments.command),
-        Command::Setup => {
+        Command::Setup(arguments) => {
             let mut configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;
-            crate::lifecycle::setup(port, &mut configuration).await
+            crate::lifecycle::setup(port, &mut configuration, arguments.name).await
         }
         Command::Up => crate::lifecycle::up(),
         Command::Down => crate::lifecycle::down(),

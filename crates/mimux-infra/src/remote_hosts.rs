@@ -149,13 +149,15 @@ fn read_document(path: &Path) -> Result<Option<toml_edit::DocumentMut>, RemoteHo
         })
 }
 
+/// mimux-cli's `UserConfig::machine_name` accepts the same values for `mimux setup` and
+/// `mimux connect`.
 fn parse_name(document: &toml_edit::DocumentMut) -> Result<Option<MachineName>, String> {
     let Some(name) = document.get("remote").and_then(|remote| remote.get("name")) else {
         return Ok(None);
     };
     let name = name
         .as_str()
-        .ok_or_else(|| "must be this machine's name as a string, such as \"tower\"".to_owned())?;
+        .ok_or_else(|| "must be this machine's name as a string, such as \"desk\"".to_owned())?;
     MachineName::try_new(name.to_owned())
         .map(Some)
         .map_err(|error| format!("is `{name}`, but {error}"))

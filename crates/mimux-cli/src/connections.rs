@@ -4,8 +4,9 @@ use std::{
 };
 
 use clap::Args;
-use mimux_models::connections::{
-    ConfiguredServerPort, ConnectionLabel, ConnectionOrigin, PairingCredential,
+use mimux_models::{
+    MachineName,
+    connections::{ConfiguredServerPort, ConnectionLabel, ConnectionOrigin, PairingCredential},
 };
 use mimux_wire::pb;
 
@@ -20,6 +21,10 @@ use crate::{
 };
 
 mod passcode;
+
+/// How long `connect` waits for a server it started, which creates and migrates its database on
+/// a first start.
+const SERVER_READY_WAIT_MAX: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Args)]
 #[command(after_long_help = r#"Example:
@@ -63,30 +68,52 @@ impl DecodeJson for PairDevicePayload {
     }
 }
 
+/// Prepares and starts Mimux unless it runs, naming this machine first, since the server does not
+/// start without a name; a running server keeps the name it started with.
 pub async fn open(
     port: ConfiguredServerPort,
     configuration: &mut UserConfig,
     no_open: bool,
+    requested_name: Option<MachineName>,
 ) -> Result<Outcome, Error> {
     crate::lifecycle::installed_server()?;
     let health = crate::server::status(port, false)?;
-    if health.code != ExitCode::Success {
+    let mut machine_name = None;
+    if health.code == ExitCode::Success {
+        if let Some(requested) = requested_name
+            && !crate::machine_name::is_configured(configuration, &requested)
+        {
+            return Err(Error::Conflict(format!(
+                "Mimux is already running; rename this machine with `mimux setup --name {requested}`, then `mimux up`"
+            )));
+        }
+    } else {
         if health.code != ExitCode::Inactive {
             return Ok(health);
         }
+        let choice = crate::machine_name::choose_for(configuration, requested_name)?;
+        crate::machine_name::save(configuration, &choice)?;
+        machine_name = Some(choice);
         let service = mimux_native_service::MimuxService::status()
             .map_err(|error| Error::Unavailable(error.to_string()))?;
         if service == mimux_native_service::ServiceStatus::NotInstalled {
-            crate::lifecycle::setup(port, configuration).await?;
+            crate::lifecycle::setup(port, configuration, None).await?;
         }
         crate::lifecycle::up()?;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + SERVER_READY_WAIT_MAX;
         loop {
-            if crate::server::status(port, false)?.code == ExitCode::Success {
+            // The listener binds before the server writes the host credential that the
+            // delegated command reads; the local socket opens once it has.
+            if crate::server::status(port, false)?.code == ExitCode::Success
+                && crate::rpc::connect(port).await.is_ok()
+            {
                 break;
             }
             if Instant::now() >= deadline {
-                return Err(Error::Unavailable("Mimux did not become healthy within 10 seconds. Run `mimux status` and inspect the service logs.".to_owned()));
+                return Err(Error::Unavailable(format!(
+                    "Mimux did not become ready within {} seconds. Run `mimux status` and inspect the service logs.",
+                    SERVER_READY_WAIT_MAX.as_secs()
+                )));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -95,7 +122,11 @@ pub async fn open(
     if no_open {
         arguments.push("--no-open".to_owned());
     }
-    delegate(port, arguments)
+    let mut outcome = delegate(port, arguments)?;
+    if let Some(machine_name) = machine_name {
+        outcome.stdout.insert_str(0, &format!("{machine_name}\n"));
+    }
+    Ok(outcome)
 }
 
 pub fn lan(port: ConfiguredServerPort, command: LanCommand) -> Result<Outcome, Error> {

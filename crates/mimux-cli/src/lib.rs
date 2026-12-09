@@ -19,6 +19,7 @@ mod forward;
 mod gui;
 mod json;
 mod lifecycle;
+mod machine_name;
 mod monitor;
 mod output;
 mod phone_card;

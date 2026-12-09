@@ -9,6 +9,8 @@ use thiserror::Error;
 
 /// DNS names stop at 253 bytes, and SSH aliases are rarely longer than host names.
 const REMOTE_HOST_BYTES_MAX: usize = 253;
+/// A DNS label stops at 63 bytes, so a name made from a host name's first label keeps no more.
+const HOST_NAME_LABEL_BYTES_MAX: usize = 63;
 
 /// An SSH destination, normally a `Host` alias from this machine's SSH configuration.
 ///
@@ -69,6 +71,29 @@ impl MachineName {
         RemoteHost::try_new(value).map(Self)
     }
 
+    /// Names a machine after its host name, as peers' SSH aliases often do: the host name's
+    /// first DNS label, lowercased, with each run of other characters as one `-`, so
+    /// `Desk.example.com` names `desk` and `My Laptop` names `my-laptop`. A label with no ASCII
+    /// letter, digit, or `_` names none.
+    #[must_use]
+    pub fn from_host_name(host_name: &str) -> Option<Self> {
+        let label = host_name
+            .split_once('.')
+            .map_or(host_name, |(label, _)| label);
+        let mut name = String::with_capacity(label.len().min(HOST_NAME_LABEL_BYTES_MAX));
+        for character in label.chars() {
+            let character = character.to_ascii_lowercase();
+            if character.is_ascii_alphanumeric() || character == '_' {
+                name.push(character);
+            } else if !name.is_empty() && !name.ends_with('-') {
+                name.push('-');
+            }
+        }
+        name.truncate(HOST_NAME_LABEL_BYTES_MAX);
+        let name = name.trim_end_matches('-');
+        Self::try_new(name.to_owned()).ok()
+    }
+
     /// The alias other machines reach this machine by.
     #[must_use]
     pub const fn as_remote_host(&self) -> &RemoteHost {
@@ -93,5 +118,44 @@ impl FromStr for MachineName {
 impl Display for MachineName {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named_after(host_name: &str) -> Option<String> {
+        MachineName::from_host_name(host_name).map(|name| name.to_string())
+    }
+
+    #[test]
+    fn a_host_name_names_the_machine_by_its_first_label_in_lowercase() {
+        assert_eq!(named_after("Desk.example.com").as_deref(), Some("desk"));
+        assert_eq!(
+            named_after("DESKTOP-AB12CD").as_deref(),
+            Some("desktop-ab12cd")
+        );
+        assert_eq!(named_after("build_box").as_deref(), Some("build_box"));
+    }
+
+    #[test]
+    fn a_host_name_folds_each_run_of_other_characters_into_one_hyphen() {
+        assert_eq!(named_after("My  Laptop").as_deref(), Some("my-laptop"));
+        assert_eq!(named_after("--café box--").as_deref(), Some("caf-box"));
+    }
+
+    #[test]
+    fn a_host_name_keeps_at_most_one_dns_label_of_characters() {
+        let name = named_after(&"a".repeat(100)).unwrap();
+
+        assert_eq!(name, "a".repeat(HOST_NAME_LABEL_BYTES_MAX));
+    }
+
+    #[test]
+    fn a_host_name_without_a_usable_character_names_no_machine() {
+        for host_name in ["", ".example.com", "ñ", "--"] {
+            assert_eq!(named_after(host_name), None, "{host_name:?}");
+        }
     }
 }

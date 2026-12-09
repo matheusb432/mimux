@@ -58,17 +58,6 @@ smoke bin_directory port='7681':
 
     "$mimux" --version
     "$server" --version
-    # The server refuses to start without this machine's name.
-    case "$(uname -s)" in
-      Darwin) config_directory="$HOME/Library/Application Support/mimux" ;;
-      MINGW* | MSYS* | CYGWIN*) config_directory="$APPDATA/mimux" ;;
-      *) config_directory="${XDG_CONFIG_HOME:-$HOME/.config}/mimux" ;;
-    esac
-    config="${MIMUX_CONFIG:-$config_directory/config.toml}"
-    mkdir -p "$(dirname "$config")"
-    if ! grep -qs '^\[remote\]' "$config"; then
-      printf '\n[remote]\nname = "smoke-host"\n' >>"$config"
-    fi
     "$mimux" setup
     wait_for_status 3
     "$mimux" up

@@ -66,7 +66,7 @@ The terminal session verbs take `--host` for a configured host, which the server
 
 ## Configuration and lifecycle
 
-Setup validates the matching sibling `mimux-server` and prerequisites before stopping an existing service.
+Setup validates the matching sibling `mimux-server` and prerequisites, and chooses this machine's name through [the machine name choice](../../crates/mimux-cli/src/machine_name.rs), before stopping an existing service.
 Validate tmux, or herdr-core's `hc`, only when the database selects that lifecycle; missing settings use shell.
 Setup registers the service without starting it and preserves persisted autostart; autostart is opt-in.
 On Linux, [the unit](../../crates/mimux-native-service/src/platform/linux.rs) sends the initial stop signal to the server, so its terminal streams end as lost before the attachments it started exit, and clients reattach once it returns.
@@ -87,7 +87,7 @@ The server owns uniqueness, referenced profiles/layouts, and atomic profile memb
 All project JSON identifies the project with `id`; preserve terminal-aware ID colors and `NO_COLOR` precedence.
 
 Connection commands invoke the validated sibling `mimux-server connections` command with its private host credential.
-`connect` skips setup and lifecycle calls when the server is healthy.
+`connect` skips setup and lifecycle calls when the server is healthy, and then refuses a `--name` other than the configured one, which the running server would not use; otherwise it writes the chosen name before setup or start.
 
 For data handoff, the server owns the consistent database snapshot and manifest; the CLI adds portable TOML and sequences the service without opening the database.
 Exclude host credentials, machine/device identity, the active profile, LAN access, the workspace store with its records, peers, and parked records, `server.port`, `remote.name`, `remote.hosts`, `remote.upstream`, `apps`, and saved tabs on other hosts from snapshots and retain the target's values on import.

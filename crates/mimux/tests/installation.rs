@@ -314,6 +314,70 @@ case "$*" in
 esac
 "#;
 
+/// Runs the registered unit's `ExecStart` as `systemctl` would, in a directory beside the service
+/// state, with no session or system bus, display, runtime directory, or tmux of the user's.
+const SYSTEMCTL_SERVICE_FIXTURE: &str = r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$MIMUX_TEST_SYSTEMCTL_LOG"
+unit="$XDG_CONFIG_HOME/systemd/user/mimux.service"
+service="$(dirname "$MIMUX_TEST_SERVICE_STATE")/service"
+pid_file="$service/server.pid"
+running() { [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null; }
+case "$*" in
+  '--user status mimux')
+    [ -f "$unit" ] || exit 4
+    running && exit 0
+    exit 3
+    ;;
+  '--user start mimux')
+    running && exit 0
+    mkdir -p "$service/cache" "$service/tmux"
+    mkdir -p -m 700 "$service/runtime"
+    eval "set -- $(sed -n 's/^ExecStart=//p' "$unit")"
+    env -u DISPLAY -u WAYLAND_DISPLAY \
+      DBUS_SESSION_BUS_ADDRESS="unix:path=$service/no-bus" \
+      DBUS_SYSTEM_BUS_ADDRESS="unix:path=$service/no-bus" \
+      XDG_RUNTIME_DIR="$service/runtime" XDG_CACHE_HOME="$service/cache" \
+      TMUX_TMPDIR="$service/tmux" \
+      "$@" >>"$service/server.log" 2>&1 </dev/null &
+    printf '%s\n' "$!" > "$pid_file"
+    ;;
+  '--user stop mimux')
+    if running; then
+      pid="$(cat "$pid_file")"
+      kill "$pid"
+      for attempt in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+      # systemd kills a unit that outlives its stop timeout.
+      if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; fi
+    fi
+    rm -f "$pid_file"
+    ;;
+  '--user disable '*) ;;
+  '--user enable '*) ;;
+  '--user daemon-reload') ;;
+  *) printf 'unexpected systemctl arguments: %s\n' "$*" >&2; exit 64 ;;
+esac
+"#;
+
+/// The server the stand-in service started, which dropping kills.
+struct ServiceProcess {
+    directory: PathBuf,
+}
+
+impl ServiceProcess {
+    fn log(&self) -> String {
+        fs::read_to_string(self.directory.join("server.log")).unwrap_or_default()
+    }
+}
+
+impl Drop for ServiceProcess {
+    fn drop(&mut self) {
+        if let Ok(pid) = fs::read_to_string(self.directory.join("server.pid")) {
+            let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+        }
+    }
+}
+
 struct RunningServer {
     child: std::process::Child,
     port: u16,
@@ -327,6 +391,14 @@ impl Drop for RunningServer {
 }
 
 impl Fixture {
+    /// Has the stand-in `systemctl` run the server the registered unit names.
+    fn run_service_units(&self) -> TestResult<ServiceProcess> {
+        self.write_executable("systemctl", SYSTEMCTL_SERVICE_FIXTURE)?;
+        Ok(ServiceProcess {
+            directory: self.directory.path().join("service"),
+        })
+    }
+
     /// Names the machine under `[remote]`, which the server refuses to start without.
     fn name_machine(&self) -> TestResult {
         let config = match fs::read_to_string(&self.config) {

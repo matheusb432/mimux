@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use mimux_models::connections::ConfiguredServerPort;
+use mimux_models::{MachineName, connections::ConfiguredServerPort};
 use mimux_native_service::{MimuxService, ServiceStatus};
 use sqlx::{
     Connection as _, SqliteConnection,
@@ -28,9 +28,11 @@ const SERVER_FILE_NAME: &str = SERVER_BINARY;
 pub async fn setup(
     port: ConfiguredServerPort,
     configuration: &mut UserConfig,
+    requested_name: Option<MachineName>,
 ) -> Result<Outcome, Error> {
     let runtime = Runtime::locate()?;
     runtime.validate()?;
+    let machine_name = crate::machine_name::choose_for(configuration, requested_name)?;
     let database_path = database_path()?;
     let settings = setup_settings(&database_path).await?;
     match settings.terminal_shell_lifecycle.as_str() {
@@ -47,6 +49,7 @@ pub async fn setup(
     }
 
     configuration.save_server_port(port)?;
+    crate::machine_name::save(configuration, &machine_name)?;
     if status != ServiceStatus::NotInstalled {
         MimuxService::unregister().map_err(|error| native_service_error(&error))?;
     }
@@ -61,7 +64,7 @@ pub async fn setup(
     };
 
     Ok(Outcome::success(format!(
-        "Mimux setup complete.\nConfiguration: {}\nService: registered and stopped\nAutostart: {autostart}\nNext: mimux up",
+        "Mimux setup complete.\nConfiguration: {}\n{machine_name}\nService: registered and stopped\nAutostart: {autostart}\nNext: mimux up",
         configuration.path().display(),
     )))
 }
