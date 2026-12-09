@@ -92,11 +92,7 @@ pub fn save_sidebar_windows_in(
     state: &PetStateDirectory,
     sidebar_windows: SidebarUsageWindows,
 ) -> Result<UsageDisplayChoices, SaveUsageWidgetError> {
-    update(state, |fields| {
-        let saved = serde_json::to_value(sidebar_windows).map_err(SaveUsageWidgetError::Encode)?;
-        fields.insert(SIDEBAR_WINDOWS_FIELD.to_owned(), saved);
-        Ok(())
-    })
+    save_shared_field_in(state, SIDEBAR_WINDOWS_FIELD, sidebar_windows)
 }
 
 /// Saves how much the Agents sidebar's rows show in `state`, keeping every other saved field, and
@@ -105,11 +101,7 @@ pub fn save_agent_rows_in(
     state: &PetStateDirectory,
     agent_rows: SidebarAgentRows,
 ) -> Result<UsageDisplayChoices, SaveUsageWidgetError> {
-    update(state, |fields| {
-        let saved = serde_json::to_value(agent_rows).map_err(SaveUsageWidgetError::Encode)?;
-        fields.insert(AGENT_ROWS_FIELD.to_owned(), saved);
-        Ok(())
-    })
+    save_shared_field_in(state, AGENT_ROWS_FIELD, agent_rows)
 }
 
 /// Saves how the Agents sidebar's rows mark their running subagents in `state`, keeping every
@@ -118,9 +110,17 @@ pub fn save_subagent_mark_in(
     state: &PetStateDirectory,
     subagent_mark: SidebarSubagentMark,
 ) -> Result<UsageDisplayChoices, SaveUsageWidgetError> {
+    save_shared_field_in(state, SUBAGENT_MARK_FIELD, subagent_mark)
+}
+
+fn save_shared_field_in(
+    state: &PetStateDirectory,
+    field: &'static str,
+    value: impl Serialize,
+) -> Result<UsageDisplayChoices, SaveUsageWidgetError> {
     update(state, |fields| {
-        let saved = serde_json::to_value(subagent_mark).map_err(SaveUsageWidgetError::Encode)?;
-        fields.insert(SUBAGENT_MARK_FIELD.to_owned(), saved);
+        let saved = serde_json::to_value(value).map_err(SaveUsageWidgetError::Encode)?;
+        fields.insert(field.to_owned(), saved);
         Ok(())
     })
 }
@@ -347,13 +347,16 @@ mod tests {
         let (_home, state) = state()?;
         save_account_visibility_in(&state, name("work"), AccountVisibility::OnlyWhenCurrent)?;
         save_sidebar_windows_in(&state, SidebarUsageWindows::WeekWithFiveHour)?;
-        let saved_choices = save_agent_rows_in(&state, SidebarAgentRows::Compact)?;
+        save_agent_rows_in(&state, SidebarAgentRows::Compact)?;
+        let saved_choices = save_subagent_mark_in(&state, SidebarSubagentMark::Trail)?;
         assert_eq!(saved_choices.agent_rows, SidebarAgentRows::Compact);
+        assert_eq!(saved_choices.subagent_mark, SidebarSubagentMark::Trail);
         let outdated_placement = serde_json::json!({
             "position": {"x": 1, "y": 2},
             "accounts_shown": {"mode_default": "hide", "accounts": {}},
             "sidebar_windows": "fuller",
-            "agent_rows": "detailed"
+            "agent_rows": "detailed",
+            "subagent_mark": "orbit"
         });
 
         let shown = save_placement(&state, &outdated_placement)?;
@@ -371,7 +374,8 @@ mod tests {
                     "accounts": {"work": "only-when-current"}
                 },
                 "sidebar_windows": "week-with-five-hour",
-                "agent_rows": "compact"
+                "agent_rows": "compact",
+                "subagent_mark": "trail"
             })
         );
         assert!(matches!(
