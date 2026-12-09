@@ -65,24 +65,6 @@ pub enum ScanFolderProblem {
 }
 
 impl ProjectFailure {
-    /// The project comparison setting that would resolve this failure, with its current branch.
-    #[must_use]
-    pub const fn comparison_setting(&self) -> Option<(&RepositoryRoot, &ComparisonBranch)> {
-        match self {
-            Self::ComparisonBranchMissing {
-                branch,
-                project: Some(project),
-                ..
-            }
-            | Self::NoCommonAncestor {
-                branch,
-                project: Some(project),
-                ..
-            } => Some((project, branch)),
-            _ => None,
-        }
-    }
-
     /// Verbatim filesystem output that explains the failure.
     #[must_use]
     pub const fn diagnostic(&self) -> Option<&ExternalDiagnostic> {

@@ -1,16 +1,13 @@
 //! Projects the server-owned viewer session into its client-facing shell.
 
-use std::sync::Arc;
-
 use gtl_models::{
     failure::ErrorMeta,
-    paths::RepositoryRelativePath,
     settings::UserSettings,
     viewer::{self, RenderOptions},
 };
 use gtl_wire::viewer::{
-    ViewerActiveState, ViewerActiveView, ViewerCommitSelection, ViewerDiffFileId, ViewerFeedback,
-    ViewerPreferences, ViewerShell, ViewerTab, ViewerTabState, ViewerViewIdentity,
+    ViewerActiveState, ViewerActiveView, ViewerCommitSelection, ViewerFeedback, ViewerPreferences,
+    ViewerShell, ViewerTab, ViewerTabState, ViewerViewIdentity,
 };
 
 use super::{
@@ -236,32 +233,6 @@ pub fn commit_source_for_identity(
         session
             .cached_view_snapshot(identity.tab_id)
             .map(|cached| cached.view)
-    })
-}
-
-pub fn diff_file_for_identity(
-    state: &ViewerState,
-    identity: ViewerViewIdentity,
-    options: RenderOptions,
-    file_id: &ViewerDiffFileId,
-) -> Result<Option<(Arc<crate::diffs::View>, RepositoryRelativePath)>, ViewerStateError> {
-    Ok(
-        content_snapshot_for_identity(state, identity, options)?.and_then(|snapshot| {
-            super::diff_view::file_by_id(snapshot.view(), file_id)
-                .map(|file| (snapshot.shared_view(), file.path.clone()))
-        }),
-    )
-}
-
-pub fn identity_is_current(
-    state: &ViewerState,
-    identity: ViewerViewIdentity,
-    options: RenderOptions,
-) -> Result<bool, ViewerStateError> {
-    state.inspect(|session| {
-        session
-            .active_content_identity()
-            .is_some_and(|current| identity_matches(identity, current, options))
     })
 }
 

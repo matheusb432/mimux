@@ -122,14 +122,6 @@ impl ServerHarness {
         &self.endpoint
     }
 
-    #[cfg(feature = "testing")]
-    pub fn open_viewer_recipe_batch(
-        &self,
-        batch: gtl_application::recipes::RecipeBatch,
-    ) -> anyhow::Result<()> {
-        crate::viewer_runtime::open_recipe_batch(&self.state, batch).map_err(anyhow::Error::from)
-    }
-
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn project_status_observations(&self) -> (u64, usize) {

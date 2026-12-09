@@ -318,12 +318,6 @@ impl GitRevision {
         known_valid(Self::try_new(format!("refs/heads/{branch}")))
     }
 
-    /// Returns the previous reflog position of `branch`.
-    #[must_use]
-    pub fn previous_position(branch: &BranchName) -> Self {
-        known_valid(Self::try_new(format!("{branch}@{{1}}")))
-    }
-
     /// Returns the first parent of this revision.
     #[must_use]
     pub fn first_parent(&self) -> Self {

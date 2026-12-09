@@ -160,7 +160,7 @@ impl Layout {
         }
     }
 
-    #[cfg(any(test, feature = "benchmark-support"))]
+    #[cfg(test)]
     pub const fn len(&self) -> usize {
         self.count
     }

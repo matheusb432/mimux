@@ -2,8 +2,6 @@
 
 mod app;
 mod backend;
-#[cfg(feature = "benchmark-support")]
-pub mod benchmark;
 mod browser;
 mod chrome;
 mod clipboard;
