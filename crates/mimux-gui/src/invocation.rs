@@ -41,7 +41,8 @@ pub(crate) enum Command {
     /// Opens the Settings tab in the main window.
     Settings,
     /// Opens the quake window for the port, a drop-down terminal with its own sessions that
-    /// Mimux's GNOME Shell extension docks and toggles, or raises the one already open.
+    /// Mimux's GNOME Shell extension docks and toggles, or raises the one already open. Without
+    /// the extension it is an ordinary window, which a desktop keybinding can raise.
     Quake(QuakeArguments),
     /// Opens the Ask window for the port, which holds a Claude Code conversation for each project
     /// and a plain one, or raises the one already open.

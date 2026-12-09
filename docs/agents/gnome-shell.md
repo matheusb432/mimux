@@ -22,7 +22,7 @@ The quake serves `io.github.mimux.Quake1` on its `GApplication` name at its obje
 Those two files hold the interface descriptions and [the dock](../../crates/mimux-gui/src/quake/dock.rs) the `Placement` keys; change them together with [the stand-in quake](../../gnome-shell/harness/stand-in-quake.js).
 
 - `just update` replaces the quake while GNOME Shell keeps the extension it loaded until the next login, so both sides tolerate the other's age: add keys and methods rather than changing them, remove a method only when an older caller handles its failure as the newer side behaves, read missing keys as defaults, and ignore unknown ones. Bump `DOCK_CONTRACT_VERSION` and the extension's `CONTRACT_VERSION` together only for a change an older peer cannot ignore.
-- The quake presents itself when no `Shell1` answers, so it works without the extension.
+- The quake presents itself when no `Shell1` answers, so it works without the extension, and says what it lacks as [the quake's guide](../gui/quake.md#without-mimux-shell) describes; to learn whether the extension runs, the quake after it first shows itself, and the quake or Ask window after a failed `Show`, read `Shell1`'s properties with `GetAll`, so keep `Shell1` serving them.
 - `Shell1.Show` given an Ask window's `application-id` raises and focuses that window, which [the Ask window](../../crates/mimux-gui/src/session_window/lifecycle.rs) asks for whenever it shows after mapping, since GNOME raises no window for its own request without an activation token. An extension that predates this, or one with no such window, fails the call, and the window presents itself.
 - The extension docks a window only once the quake's `WindowPath` names it, which keeps dialogs undocked; it keeps a candidate transparent while it waits, so the quake reports its window before presenting it.
 - Build every D-Bus argument tuple with `glib::Variant::tuple_from_iter` when it holds a `Variant`: a Rust tuple boxes it as `v`, which callers reject.
@@ -43,7 +43,7 @@ A nested shell cannot stand in for Wayland from GNOME 49 on; the headless shell 
 
 ## Install and GNOME upgrades
 
-`just gui shell-install`, which `just update` runs on each box, copies the extension into `~/.local/share/gnome-shell/extensions/`, compiles its schema, and stamps a `mimux-build` hash into its metadata, which `Shell1.Build` reports, so the recipe can say when GNOME Shell still runs an older build.
+`just gui shell-install`, which `just install` runs where GNOME Shell is installed or when named, copies the extension into `~/.local/share/gnome-shell/extensions/`, compiles its schema, and stamps a `mimux-build` hash into its metadata, which `Shell1.Build` reports, so the recipe can say when GNOME Shell still runs an older build.
 Enabling it, disabling quake-terminal, and changing either's settings on a box need the owner's permission at the time.
 
 `metadata.json` lists the GNOME Shell versions `just gui shell-check` passed on.

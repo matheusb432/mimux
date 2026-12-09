@@ -15,7 +15,7 @@ Each page below describes one area of its behavior; open the one a task touches.
 | The Agents sidebar, its rows and answers, and Claude and Codex usage | [Agents panel](gui/agents.md) |
 | The Branches panel: every checked-out project's branch state, Push, and Push all | [Branches panel](gui/branches.md) |
 | Overlay panels, their glass, the glass's light and the header's buttons, and window motion | [Panels and motion](gui/panels.md) |
-| The quake window, its session list, its local shells while the server is down, needs-you inbox and jump to waiting agents, startup projects, docking, and Mimux Shell with its top bar count and notifications | [Quake window](gui/quake.md) |
+| The quake window, its session list, its local shells while the server is down, needs-you inbox and jump to waiting agents, startup projects, docking, Mimux Shell with its top bar count and notifications, use without Mimux Shell, and keybindings on other desktops | [Quake window](gui/quake.md) |
 | The Ask window and its Claude Code conversations | [Ask window](gui/ask.md) |
 | The git window: projects dashboard, diff tabs, review marks, commit search, and pushes | [Git window](gui/git.md) |
 | Ghostty configuration, the Settings tab and picker, the Appearance panel, saved appearance, and custom shaders | [Configuration](gui/configuration.md) |

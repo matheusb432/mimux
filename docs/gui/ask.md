@@ -47,6 +47,7 @@ sh -lc 'exec mimux-gui ask toggle'
 ```
 
 The login shell finds `mimux-gui` on the `PATH` your profile sets, which GNOME's own environment may lack.
+On Hyprland, Sway, and KDE Plasma, bind it as [the quake's guide](quake.md#keybindings-on-other-desktops) shows.
 
 The first conversation in a fresh Ask home shows Claude Code's workspace trust dialog with "No, exit" preselected: choose Yes, once on each box, since Enter exits Claude Code, which ends the conversation and minimizes the window.
 On an account whose Claude Code settings lack `skipDangerousModePermissionPrompt`, Claude Code may also ask you to acknowledge running without permission prompts.
@@ -54,5 +55,6 @@ On an account whose Claude Code settings lack `skipDangerousModePermissionPrompt
 `just update` stops the quake and Ask windows but leaves the session window running; once the server runs the new build, it starts an Ask window that ran in GNOME again minimized, in that window's desktop session.
 A session or quake window from a build older than the `context` action answers no context, so Ask shows the plain conversation for it until that window restarts; the Ask window's log names each window whose context it did not read.
 A corrupt `gui/<port>/ask.json` stops the Ask window from starting, as a corrupt `quake.json` stops the quake, and the launch's notification names the file.
-Under Wayland, a window raises itself only with an activation token, and GNOME hands a custom keybinding's command none, so a running Ask window asks [Mimux Shell](quake.md#mimux-shell) to raise it, and presents itself with the launcher's token when no extension does, as on other desktops or under an extension older than that request; the Ask window's log says whether each raise had a token and names a raise Mimux Shell refused.
+Under Wayland, a window raises itself only with an activation token, and GNOME hands a custom keybinding's command none, so a running Ask window asks [Mimux Shell](quake.md#mimux-shell) to raise it, and presents itself with the launcher's token when no extension does, as on other desktops or under an extension older than that request; on GNOME, when Mimux Shell then does not answer at all, it says once a launch, over its terminal, that Mimux Shell is not running, as [the quake does](quake.md#without-mimux-shell).
+The Ask window's log says whether each raise had a token and names a raise Mimux Shell refused.
 The log also names how long each summon took: reading the project and this machine's sessions, starting or reusing the conversation, and showing its tab.

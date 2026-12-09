@@ -143,7 +143,7 @@ gdbus call --session --dest org.gnome.Shell --object-path /io/github/mimux/Shell
 
 To set it up on a box:
 
-1. `just update`, or `just gui shell-install` alone, installs it into `~/.local/share/gnome-shell/extensions/` and says whether the running GNOME Shell loaded this build.
+1. [`just install`](../platform-installation.md#installing) on a machine with GNOME Shell, or `just install gnome-shell`, installs it into `~/.local/share/gnome-shell/extensions/` and says whether the running GNOME Shell loaded this build.
 2. Replace `quake-terminal` with it, then log out and back in, since GNOME Shell loads extension code at login:
 
    ```sh
@@ -151,9 +151,38 @@ To set it up on a box:
    gnome-extensions enable mimux-shell@mimux.github.io
    ```
 
-3. After a later `just update` reports that GNOME Shell keeps running an older build, log out and back in to load the new one.
+3. After a later install reports that GNOME Shell keeps running an older build, log out and back in to load the new one.
 
 To go back, disable `mimux-shell@mimux.github.io` and enable `quake-terminal@diegodario88.github.io` again; its settings stay as they were.
 [The extension's guide](../agents/gnome-shell.md) owns its contract with the quake and its checks, and [the attention policy](../../gnome-shell/mimux-shell@mimux.github.io/policy/attention.js) the top bar's and notifications' rules.
 
 While Mimux Shell shows the quake's waiting agents, the quake also tells its server whether you sit at the desk, so the phone's [Web Push for a waiting agent waits](../terminal-notifications.md#desk-first) while these alert you.
+
+## Without Mimux Shell
+
+Mimux Shell runs only in GNOME Shell, so on other desktops, and on GNOME while it is not installed or enabled, the quake is an ordinary window: it does not dock to its edge, slide, or hide on its own, the toggle and waiting-agent shortcuts do not exist, and waiting agents show in its [needs-you pill](#needs-you-inbox) but in no top bar or notification.
+The quake asks GNOME Shell whether Mimux Shell runs when it first shows in a launch, and when Mimux Shell does not show it on a later summon.
+When none answers, it says what it lacks, once a launch, over its terminal for [a while](../../crates/mimux-gui/src/shell_absence.rs) and in `quake.log` with the reason the question failed.
+A Mimux Shell that answers but did not show the quake, as one past its call timeout does, brings no such notice.
+Its [application id](#quake-window) still names its role, so a compositor's window rules can float, size, or place it.
+
+### Keybindings on other desktops
+
+Bind keys to `mimux-gui quake`, which starts the quake or raises the running one, and to `mimux-gui ask toggle`, which shows and hides the [Ask window](ask.md#ask-window).
+A compositor that starts commands without your login shell's `PATH` needs the full path of `mimux-gui` where it was [installed](../platform-installation.md#installing).
+
+Hyprland, in `~/.config/hypr/hyprland.conf`:
+
+```ini
+bind = CTRL, SPACE, exec, mimux-gui quake
+bind = SUPER, A, exec, mimux-gui ask toggle
+```
+
+Sway, in `~/.config/sway/config`:
+
+```text
+bindsym Ctrl+space exec mimux-gui quake
+bindsym Mod4+a exec mimux-gui ask toggle
+```
+
+KDE Plasma: in System Settings, Keyboard, Shortcuts, choose Add New, then Command or Script, enter `mimux-gui quake`, and assign its shortcut; add `mimux-gui ask toggle` the same way.

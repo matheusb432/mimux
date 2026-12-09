@@ -31,10 +31,13 @@ impl SessionWindow {
 
     /// Redraws from the shell, lays out a newly shown surface, and applies the shell's effects.
     pub(super) fn refresh(&self) {
-        let (effects, view) = {
+        let (effects, mut view) = {
             let mut shell = self.shell.borrow_mut();
             (shell.take_effects(), self.read_view(&shell))
         };
+        if let Some(notice) = self.shell_absence.shown() {
+            view.frame.add_notice(notice);
+        }
         self.actions.profile.set_state(
             &view
                 .profile_id

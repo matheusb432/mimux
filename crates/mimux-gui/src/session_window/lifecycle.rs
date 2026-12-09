@@ -29,24 +29,33 @@ impl SessionWindow {
 
     /// Shows the window with `token`. A quake or Ask window that already mapped asks Mimux Shell,
     /// which slides the quake in from its edge and raises the Ask window without a token, and
-    /// presents itself only when no extension shows it.
+    /// presents itself only when no extension shows it, then checks whether the extension runs. A
+    /// quake that shows itself for the first time checks too, since the extension docks its window
+    /// without being asked.
     pub(crate) fn present(self: &Rc<Self>, token: Option<&ActivationToken>) {
-        let Some(shown) = self
-            .window
-            .is_mapped()
-            .then(|| self.show_through_shell())
-            .flatten()
-        else {
+        if !self.window.is_mapped() {
+            self.present_window(token);
+            if self.quake_bus.borrow().is_some() {
+                self.check_shell();
+            }
+            return;
+        }
+        let Some(shown) = self.show_through_shell() else {
             self.present_window(token);
             return;
         };
         let session = Rc::downgrade(self);
         let token = token.cloned();
         glib::spawn_future_local(async move {
-            if !shown.await
-                && let Some(session) = session.upgrade()
-            {
+            let shown = shown.await;
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            if shown {
+                session.clear_shell_absence_on_answer();
+            } else {
                 session.present_window(token.as_ref());
+                session.check_shell();
             }
         });
     }

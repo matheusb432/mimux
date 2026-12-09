@@ -40,6 +40,7 @@ mod path_peeks;
 mod quake_dock;
 mod redraw;
 mod session_list;
+mod shell_absence;
 mod side_panels;
 mod stage;
 #[cfg(test)]
@@ -76,6 +77,7 @@ use self::{
     lost_server::lost_server_handler,
     path_peeks::PathPeeks,
     session_list::SessionList,
+    shell_absence::ShellAbsence,
     side_panels::add_appearance_panel,
     stage::{stage_and_layer, stage_cards},
     top_bar_frame::TopBarFrame,
@@ -364,6 +366,8 @@ pub(crate) struct SessionWindow {
     launch: RefCell<Option<LaunchTiming>>,
     /// The quake's dock in the GNOME Shell extension; other windows have none.
     quake_bus: RefCell<Option<Rc<QuakeDockBus>>>,
+    /// What the quake or the Ask window says it lacks while Mimux Shell does not answer it.
+    shell_absence: ShellAbsence,
 }
 
 impl SessionWindow {
@@ -463,6 +467,7 @@ impl SessionWindow {
                 port,
                 launch: RefCell::new(launch),
                 quake_bus: RefCell::default(),
+                shell_absence: ShellAbsence::new(),
             }
         });
         session.install_actions();

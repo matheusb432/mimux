@@ -145,6 +145,8 @@ mod shader_pictures;
 #[cfg(target_os = "linux")]
 mod shader_workshop;
 #[cfg(target_os = "linux")]
+mod shell_absence;
+#[cfg(target_os = "linux")]
 mod side_panel_view;
 #[cfg(target_os = "linux")]
 mod snapshot_area;

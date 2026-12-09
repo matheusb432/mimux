@@ -268,6 +268,20 @@ impl WindowView {
 }
 
 impl FrameView {
+    /// Adds `notice` after the status message of a frame that shows one, as the quake's and the
+    /// Ask window's do, so neither hides the other.
+    pub(crate) fn add_notice(&mut self, notice: &str) {
+        let message = match self {
+            Self::BottomTabs(view) => &mut view.status_message,
+            Self::ConversationHeader(view) => &mut view.status_message,
+            Self::TopBar(_) => return,
+        };
+        if !message.is_empty() {
+            message.push_str("\n\n");
+        }
+        message.push_str(notice);
+    }
+
     fn new(shell: &WindowShell, layout: WindowLayout) -> Self {
         match layout {
             WindowLayout::TopBar => Self::TopBar(TopBarView {
@@ -339,5 +353,30 @@ mod tests {
         );
         assert_eq!(connection_problem(&status(true, "Connected")), None);
         assert_eq!(connection_problem(&status(false, "")), None);
+    }
+
+    #[test]
+    fn an_added_notice_follows_the_status_message_and_stands_alone_without_one() {
+        let quake = |status_message: &str| {
+            FrameView::BottomTabs(BottomTabsView {
+                status_message: status_message.to_owned(),
+                inbox_strip: None,
+            })
+        };
+        let message = |frame: &FrameView| match frame {
+            FrameView::BottomTabs(view) => Some(view.status_message.clone()),
+            FrameView::TopBar(_) | FrameView::ConversationHeader(_) => None,
+        };
+
+        let mut alone = quake("");
+        alone.add_notice("No extension");
+        assert_eq!(message(&alone).as_deref(), Some("No extension"));
+
+        let mut after = quake("Server lost");
+        after.add_notice("No extension");
+        assert_eq!(
+            message(&after).as_deref(),
+            Some("Server lost\n\nNo extension")
+        );
     }
 }

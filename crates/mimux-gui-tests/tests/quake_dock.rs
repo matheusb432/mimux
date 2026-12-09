@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 //! The quake's `io.github.mimux.Quake1` on a private session bus, called as Mimux's GNOME Shell
-//! extension calls it, and its request that the extension's `Shell1` show the quake.
+//! extension calls it, its request that the extension's `Shell1` show the quake, and its probe of
+//! whether the extension runs.
 
 use std::{cell::RefCell, future::Future, path::Path, rc::Rc, time::Duration};
 
@@ -15,6 +16,7 @@ use mimux_gui::{
         dock::{QuakeDock, SummonReason},
         dock_bus::{QuakeDockBus, QuakeWindowLink},
     },
+    shell_bus,
     window_shell::agents::desk_attention::{DeskAttentionId, DeskAttentionRefusal},
 };
 use mimux_models::{
@@ -353,6 +355,26 @@ fn showing_asks_the_extension_and_says_when_none_answers() {
             shows[0].lookup::<String>("reason").unwrap().as_deref(),
             Some("request")
         );
+    });
+}
+
+#[test]
+fn probing_mimux_shell_succeeds_only_while_gnome_shell_serves_its_interface() {
+    run(|| async {
+        let bus = Bus::start().await;
+        assert!(
+            shell_bus::probe_shell(&bus.quake).await.is_err(),
+            "no GNOME Shell runs"
+        );
+
+        own_name(&bus.shell, "org.gnome.Shell").await;
+        assert!(
+            shell_bus::probe_shell(&bus.quake).await.is_err(),
+            "GNOME Shell runs without the extension"
+        );
+
+        let _registration = serve_shell_attention(&bus.shell, Rc::default()).await;
+        shell_bus::probe_shell(&bus.quake).await.unwrap();
     });
 }
 
