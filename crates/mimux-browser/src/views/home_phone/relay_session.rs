@@ -40,6 +40,7 @@ use super::{
     kept_relay::{learned_from_relay, load_wake_relay, pinned_hashes, save_wake_relay},
 };
 use crate::shared::{
+    deadline,
     foreground::now_ms,
     streaming::reconnect_backoff::ReconnectBackoff,
     wall_clock,
@@ -439,7 +440,7 @@ impl RelaySession {
         };
         self.transport
             .with_value(|slot| *slot.borrow_mut() = Some(transport.clone()));
-        let ready = web_transport::bounded(
+        let ready = deadline::bounded(
             async {
                 JsFuture::from(transport.ready())
                     .await
@@ -534,7 +535,7 @@ async fn ask_to_wake(
         computer: computer.clone(),
     })
     .ok_or(WebTransportError::Network)?;
-    web_transport::bounded(
+    deadline::bounded(
         async {
             let stream = web_transport::create_stream(transport, OPEN_TIMEOUT_MS).await?;
             let mut framed = FramedStream::start(&stream, RELAY_FRAME_LIMITS)?;

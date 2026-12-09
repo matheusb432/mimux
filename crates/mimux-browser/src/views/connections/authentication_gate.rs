@@ -45,6 +45,7 @@ use crate::{
         app_shell,
         browser_storage::{BrowserStorageKey, local_storage},
         clipboard,
+        deadline::{TimedOut, within},
         foreground::ForegroundContext,
         grpc::RequestError,
         snapshot_store::SnapshotStore,
@@ -671,11 +672,9 @@ async fn authenticate(
         }
         Ok(check)
     };
-    let timeout = gloo_timers::future::TimeoutFuture::new(BOX_CHECK_TIMEOUT_MS);
-    futures_util::pin_mut!(operation, timeout);
-    match futures_util::future::select(operation, timeout).await {
-        futures_util::future::Either::Left((result, _)) => result,
-        futures_util::future::Either::Right(_) => Err(RequestError::Timeout),
+    match within(BOX_CHECK_TIMEOUT_MS, operation).await {
+        Ok(result) => result,
+        Err(TimedOut) => Err(RequestError::Timeout),
     }
 }
 

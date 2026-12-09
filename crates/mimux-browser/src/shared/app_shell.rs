@@ -2,13 +2,14 @@
 //! workspace now serves, with the build assets that shell loads, under the page's own address, and
 //! for the times it started the page from its held shell.
 
-use futures_util::future::{Either, select};
 use mimux_models::connections::{
     ConnectionOrigin,
     client_event::{ClientEventTime, ServiceWorkerFallbackCause},
 };
 use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
+
+use crate::shared::deadline::{TimedOut, within};
 
 /// The type of the message [the service worker](../../pwa/sw.js) answers on the port sent with
 /// it, with whether it holds a shell at least as new as the named box's.
@@ -52,9 +53,8 @@ pub(crate) async fn take_shell_fallbacks() -> Vec<(ClientEventTime, ServiceWorke
     {
         return Vec::new();
     }
-    let timeout = gloo_timers::future::TimeoutFuture::new(TAKE_SHELL_FALLBACKS_TIMEOUT_MS);
-    let fallbacks = match select(JsFuture::from(reply), timeout).await {
-        Either::Left((Ok(fallbacks), _)) => js_sys::Array::from(&fallbacks)
+    let fallbacks = match within(TAKE_SHELL_FALLBACKS_TIMEOUT_MS, JsFuture::from(reply)).await {
+        Ok(Ok(fallbacks)) => js_sys::Array::from(&fallbacks)
             .iter()
             .filter_map(|fallback| {
                 let at = js_sys::Reflect::get(&fallback, &JsValue::from_str("at"))
@@ -70,7 +70,7 @@ pub(crate) async fn take_shell_fallbacks() -> Vec<(ClientEventTime, ServiceWorke
                 ))
             })
             .collect(),
-        Either::Left(_) | Either::Right(_) => Vec::new(),
+        Ok(Err(_)) | Err(TimedOut) => Vec::new(),
     };
     channel.port1().close();
     fallbacks
@@ -126,11 +126,9 @@ pub(crate) async fn cache_newest(source: &ConnectionOrigin) -> AppShellCache {
     {
         return AppShellCache::Failed;
     }
-    let reply = JsFuture::from(reply);
-    let timeout = gloo_timers::future::TimeoutFuture::new(CACHE_NEWEST_SHELL_TIMEOUT_MS);
-    let cache = match select(reply, timeout).await {
-        Either::Left((Ok(cached), _)) if cached.as_bool() == Some(true) => AppShellCache::Cached,
-        Either::Left(_) | Either::Right(_) => AppShellCache::Failed,
+    let cache = match within(CACHE_NEWEST_SHELL_TIMEOUT_MS, JsFuture::from(reply)).await {
+        Ok(Ok(cached)) if cached.as_bool() == Some(true) => AppShellCache::Cached,
+        Ok(_) | Err(TimedOut) => AppShellCache::Failed,
     };
     channel.port1().close();
     cache

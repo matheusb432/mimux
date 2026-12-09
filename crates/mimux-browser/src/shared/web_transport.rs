@@ -1,7 +1,7 @@
 //! WebTransport without a protocol: the browser bindings, opening a session whose certificates
-//! the caller pins, bounded waits, and streams of length-prefixed frames under the caps the
-//! caller's protocol sets. It keeps no state of its own, so the main session to the box the app
-//! calls and the home phone's session stay apart.
+//! the caller pins, and streams of length-prefixed frames under the caps the caller's protocol
+//! sets. It keeps no state of its own, so the main session to the box the app calls and the home
+//! phone's session stay apart.
 
 use std::{cell::Cell, mem::DropGuard, rc::Rc};
 
@@ -13,6 +13,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::ReadableStreamDefaultReader;
 
 pub(crate) use self::bindings::{WebTransport, WebTransportBidirectionalStream};
+use crate::shared::deadline;
 
 mod bindings;
 
@@ -74,21 +75,6 @@ pub(crate) fn connect<'hash>(
     WebTransport::new_with_options(url, &options).map_err(network_error)
 }
 
-/// Waits for `future` at most `timeout_ms`, failing with `timed_out` after that.
-pub(crate) async fn bounded<T, E>(
-    future: impl std::future::Future<Output = Result<T, E>>,
-    timeout_ms: u64,
-    timed_out: impl FnOnce() -> E,
-) -> Result<T, E> {
-    let timeout =
-        gloo_timers::future::TimeoutFuture::new(u32::try_from(timeout_ms).unwrap_or(u32::MAX));
-    futures_util::pin_mut!(future, timeout);
-    match futures_util::future::select(future, timeout).await {
-        futures_util::future::Either::Left((result, _)) => result,
-        futures_util::future::Either::Right(_) => Err(timed_out()),
-    }
-}
-
 /// Creates a stream on `transport`, bounded since a connection that stopped answering never does.
 pub(crate) async fn create_stream(
     transport: &WebTransport,
@@ -96,7 +82,7 @@ pub(crate) async fn create_stream(
 ) -> Result<WebTransportBidirectionalStream, WebTransportError> {
     let creation = transport.create_bidirectional_stream();
     let unclaimed = DropGuard::new(creation.clone(), close_unclaimed_stream);
-    let created = bounded(
+    let created = deadline::bounded(
         async {
             JsFuture::from(creation)
                 .await

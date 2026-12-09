@@ -4,8 +4,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures_util::future::{join_all, select};
-use gloo_timers::future::TimeoutFuture;
+use futures_util::future::join_all;
 use js_sys::Uint8Array;
 use leptos::prelude::*;
 use leptos_i18n::I18nContext;
@@ -56,6 +55,7 @@ use super::{
 };
 use crate::{
     shared::{
+        deadline::within,
         error::opaque_diagnostic,
         foreground::ForegroundContext,
         keyboard_viewport::{SoftwareKeyboardContext, SoftwareKeyboardShowing},
@@ -82,10 +82,7 @@ pub(in crate::views::terminal) async fn await_terminal_font(
             .font_face_load_descriptors()
             .map(|descriptor| wasm_bindgen_futures::JsFuture::from(fonts.load(&descriptor))),
     );
-    let timeout = TimeoutFuture::new(FONT_LOAD_TIMEOUT_MS);
-    futures_util::pin_mut!(font_load);
-    futures_util::pin_mut!(timeout);
-    let _ = select(font_load, timeout).await;
+    let _ = within(FONT_LOAD_TIMEOUT_MS, font_load).await;
 }
 
 fn browser_is_visible() -> bool {

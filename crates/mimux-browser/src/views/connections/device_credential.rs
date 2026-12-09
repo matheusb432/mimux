@@ -27,6 +27,7 @@ use super::{
 };
 use crate::shared::{
     browser_storage::{BrowserStorageKey, local_storage},
+    deadline::within,
     error::{log_error, opaque_diagnostic},
     grpc::RequestError,
     streaming::stream_hold::{StreamHold, hold_streams},
@@ -485,10 +486,7 @@ async fn revoke_unused_pairing(
 /// Whether `lock` settled while a window's held streams could still wait for it. A window that the
 /// browser grants no lock proceeds as if alone.
 async fn settled_in_time(lock: &WindowLock) -> bool {
-    let settled = lock.settled();
-    let timeout = TimeoutFuture::new(STREAM_HOLD_TIMEOUT_MS);
-    futures_util::pin_mut!(settled);
-    matches!(select(settled, timeout).await, Either::Left(_))
+    within(STREAM_HOLD_TIMEOUT_MS, lock.settled()).await.is_ok()
 }
 
 /// Abandons `preparing` once the streams that wait for it waited for too long.

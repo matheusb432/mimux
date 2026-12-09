@@ -30,6 +30,7 @@ use self::{
     session_cache::{SessionAttempt, SessionCache, StreamMiss},
 };
 use crate::shared::{
+    deadline::{self, TimedOut, within},
     foreground::now_ms,
     web_transport::{
         FrameLimits, FrameSender, FramedStream, WebTransport, WebTransportBidirectionalStream,
@@ -340,7 +341,7 @@ async fn bounded<T>(
     future: impl std::future::Future<Output = Result<T, Status>>,
     timeout_ms: u64,
 ) -> Result<T, Status> {
-    crate::shared::web_transport::bounded(future, timeout_ms, || {
+    deadline::bounded(future, timeout_ms, || {
         transport_status(WebTransportError::TimedOut)
     })
     .await
@@ -626,18 +627,14 @@ impl<T: prost::Message + Default> Updates<T> {
                 first_message: Some(first_message),
             })
         };
-        let timeout =
-            gloo_timers::future::TimeoutFuture::new(u32::try_from(timeout_ms).unwrap_or(u32::MAX));
-        futures_util::pin_mut!(opening, timeout);
-        match futures_util::future::select(opening, timeout).await {
-            futures_util::future::Either::Left((outcome, _)) => outcome,
-            futures_util::future::Either::Right(_) => {
+        within(timeout_ms, opening)
+            .await
+            .unwrap_or_else(|TimedOut| {
                 connection.report_stream_unanswered();
                 Err(Status::deadline_exceeded(
                     "The subscription did not answer in time.",
                 ))
-            }
-        }
+            })
     }
     /// The box whose own sessions the updates name with no host.
     pub(crate) const fn gateway(&self) -> &GatewayMachine {

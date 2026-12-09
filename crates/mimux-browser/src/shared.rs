@@ -5,6 +5,7 @@ pub(crate) mod app_shell;
 pub(crate) mod browser_storage;
 pub(crate) mod client_events;
 pub(crate) mod clipboard;
+pub(crate) mod deadline;
 pub(crate) mod device_time;
 pub(crate) mod error;
 pub(crate) mod field_errors;

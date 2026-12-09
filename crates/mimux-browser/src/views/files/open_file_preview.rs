@@ -1,7 +1,3 @@
-use std::pin::pin;
-
-use futures_util::future::{Either, select};
-use gloo_timers::future::TimeoutFuture;
 use mimux_models::{connections::ConnectionCredential, files::FilePreviewPath};
 use mimux_wire::{
     file_preview::{self, FilePreviewRequest},
@@ -10,7 +6,13 @@ use mimux_wire::{
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::{shared::grpc::RequestError, views::connections::gateway::Gateway};
+use crate::{
+    shared::{
+        deadline::{TimedOut, within},
+        grpc::RequestError,
+    },
+    views::connections::gateway::Gateway,
+};
 
 /// A mount authorizes the path without reading the file, so it gets an ordinary request's
 /// deadline; without one, a dead mobile link leaves the preview loading until the browser gives up.
@@ -22,14 +24,9 @@ pub(crate) async fn open(
     gateway: Gateway,
     path: String,
 ) -> Result<(ConnectionCredential, FilePreviewPath), RequestError> {
-    match select(
-        pin!(mount(gateway, path)),
-        TimeoutFuture::new(PREVIEW_MOUNT_TIMEOUT_MS),
-    )
-    .await
-    {
-        Either::Left((mounted, _)) => mounted,
-        Either::Right(((), _)) => Err(RequestError::Timeout),
+    match within(PREVIEW_MOUNT_TIMEOUT_MS, mount(gateway, path)).await {
+        Ok(mounted) => mounted,
+        Err(TimedOut) => Err(RequestError::Timeout),
     }
 }
 

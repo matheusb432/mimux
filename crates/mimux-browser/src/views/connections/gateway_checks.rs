@@ -20,7 +20,10 @@ use super::{
     gateway::Gateway,
     gateway_choice::{BOX_CHECK_TIMEOUT_MS, BoxProbe, GatewayCandidates, GatewayChoice},
 };
-use crate::shared::grpc::RequestError;
+use crate::shared::{
+    deadline::{TimedOut, within},
+    grpc::RequestError,
+};
 
 /// What a box that answered said about this app and its workspace.
 #[derive(Clone, Debug)]
@@ -57,11 +60,8 @@ impl BoxCheck {
 
 /// Asks the box `client` calls whether it recognizes this app, within the check deadline.
 pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
-    let operation = client.connection_authentication();
-    let timeout = gloo_timers::future::TimeoutFuture::new(BOX_CHECK_TIMEOUT_MS);
-    futures_util::pin_mut!(operation, timeout);
-    match select(operation, timeout).await {
-        Either::Left((Ok(authentication), _)) => {
+    match within(BOX_CHECK_TIMEOUT_MS, client.connection_authentication()).await {
+        Ok(Ok(authentication)) => {
             let wire_contract = authentication.wire_contract.unwrap_or_default();
             let lock = LockAnswer::from_access(&authentication.access);
             let answer = match authentication.access {
@@ -112,7 +112,7 @@ pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
                 answer: Some(answer),
             }
         }
-        Either::Left((Err(error), _)) => {
+        Ok(Err(error)) => {
             let error = RequestError::from(error);
             let probe = if error == RequestError::Unauthenticated
                 || error.has_api_reason(ErrorReason::PairingInvalid)
@@ -126,7 +126,7 @@ pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
                 answer: None,
             }
         }
-        Either::Right(_) => BoxCheck {
+        Err(TimedOut) => BoxCheck {
             probe: BoxProbe::Unreachable,
             answer: None,
         },

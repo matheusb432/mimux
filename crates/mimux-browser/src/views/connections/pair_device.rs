@@ -2,7 +2,10 @@ use mimux_client::{MimuxClient, request};
 use mimux_models::connections::{ConnectionCredential, ConnectionLabel, PairingCredential};
 use mimux_wire::pb;
 
-use crate::shared::grpc::RequestError;
+use crate::shared::{
+    deadline::{TimedOut, within},
+    grpc::RequestError,
+};
 
 const PAIRING_TIMEOUT_MS: u32 = 8_000;
 /// Bounds a pairing nobody waits for, far past the slowest answer: a call given up earlier can
@@ -51,12 +54,10 @@ async fn send(
         label: label.as_str().to_owned(),
         credential_in_response: true,
     }));
-    let timeout = gloo_timers::future::TimeoutFuture::new(timeout_ms);
-    futures_util::pin_mut!(operation, timeout);
-    match futures_util::future::select(operation, timeout).await {
-        futures_util::future::Either::Left((result, _)) => result
+    match within(timeout_ms, operation).await {
+        Ok(result) => result
             .map(tonic::Response::into_inner)
             .map_err(RequestError::from),
-        futures_util::future::Either::Right(_) => Err(RequestError::Timeout),
+        Err(TimedOut) => Err(RequestError::Timeout),
     }
 }

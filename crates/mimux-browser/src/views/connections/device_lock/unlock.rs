@@ -11,7 +11,10 @@ use mimux_models::connections::{
 use mimux_wire::pb::{self, ErrorReason};
 
 use crate::{
-    shared::grpc::RequestError,
+    shared::{
+        deadline::{TimedOut, within},
+        grpc::RequestError,
+    },
     views::connections::{gateway::Gateway, gateway_choice::BOX_CHECK_TIMEOUT_MS},
 };
 
@@ -161,21 +164,13 @@ async fn ask(
     let operation = connections.unlock_device(request(pb::UnlockDeviceRequest {
         passcode: passcode.expose().to_owned(),
     }));
-    let timeout = gloo_timers::future::TimeoutFuture::new(BOX_CHECK_TIMEOUT_MS);
-    futures_util::pin_mut!(operation, timeout);
-    match futures_util::future::select(operation, timeout).await {
-        futures_util::future::Either::Left((Ok(response), _)) => Ok(response.into_inner()),
-        futures_util::future::Either::Left((Err(status), _))
-            if status.code() == tonic::Code::Unimplemented =>
-        {
+    match within(BOX_CHECK_TIMEOUT_MS, operation).await {
+        Ok(Ok(response)) => Ok(response.into_inner()),
+        Ok(Err(status)) if status.code() == tonic::Code::Unimplemented => {
             Err(UnlockFailure::Unsupported)
         }
-        futures_util::future::Either::Left((Err(status), _)) => {
-            Err(UnlockFailure::Request(RequestError::from(status)))
-        }
-        futures_util::future::Either::Right(_) => {
-            Err(UnlockFailure::Request(RequestError::Timeout))
-        }
+        Ok(Err(status)) => Err(UnlockFailure::Request(RequestError::from(status))),
+        Err(TimedOut) => Err(UnlockFailure::Request(RequestError::Timeout)),
     }
 }
 

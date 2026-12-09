@@ -3,11 +3,11 @@
 //! Requests start synchronously so they run within the caller's user activation,
 //! which iOS requires for clipboard access.
 
-use futures_util::future::{Either, select};
-use gloo_timers::future::TimeoutFuture;
 use thiserror::Error;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
+
+use crate::shared::deadline::{TimedOut, within};
 
 /// Bounds how long a clipboard request may wait for the browser, including permission prompts.
 const CLIPBOARD_REQUEST_TIMEOUT_MS: u32 = 5_000;
@@ -72,12 +72,9 @@ fn request_clipboard_write(text: &str) -> Result<js_sys::Promise, ClipboardError
 }
 
 async fn resolve_within_timeout(promise: js_sys::Promise) -> Result<JsValue, ClipboardError> {
-    let request = JsFuture::from(promise);
-    let timeout = TimeoutFuture::new(CLIPBOARD_REQUEST_TIMEOUT_MS);
-    futures_util::pin_mut!(request, timeout);
-    match select(request, timeout).await {
-        Either::Left((result, _)) => result.map_err(|_| ClipboardError::Rejected),
-        Either::Right(((), _)) => Err(ClipboardError::TimedOut),
+    match within(CLIPBOARD_REQUEST_TIMEOUT_MS, JsFuture::from(promise)).await {
+        Ok(result) => result.map_err(|_| ClipboardError::Rejected),
+        Err(TimedOut) => Err(ClipboardError::TimedOut),
     }
 }
 

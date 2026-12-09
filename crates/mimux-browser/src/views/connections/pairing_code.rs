@@ -7,6 +7,8 @@ use mimux_models::connections::{ConnectionLabel, PairingCredential, PairingGrant
 use mimux_wire::pb;
 use num_traits::ToPrimitive as _;
 
+use crate::shared::deadline::{TimedOut, within};
+
 #[component]
 pub(super) fn PairingCode(grant: PairingGrant, on_paired: Callback<()>) -> impl IntoView {
     let i18n = use_i18n();
@@ -173,12 +175,7 @@ async fn watch_pairing(
         }
         poll_pairing(client, credential, progress, on_paired).await;
     };
-    let timeout = gloo_timers::future::TimeoutFuture::new(remaining_ms);
-    futures_util::pin_mut!(operation, timeout);
-    if matches!(
-        futures_util::future::select(operation, timeout).await,
-        futures_util::future::Either::Right(_)
-    ) {
+    if let Err(TimedOut) = Box::pin(within(remaining_ms, operation)).await {
         progress.set(PairingProgress::Expired);
     }
 }
@@ -194,15 +191,11 @@ async fn poll_pairing(
         let operation = client.get_pairing_status(request(pb::GetPairingStatusRequest {
             credential: credential.expose().to_owned(),
         }));
-        let timeout = gloo_timers::future::TimeoutFuture::new(5_000);
-        futures_util::pin_mut!(operation, timeout);
-        let next = match futures_util::future::select(operation, timeout).await {
-            futures_util::future::Either::Left((Ok(response), _)) => {
-                PairingProgress::decode(response.into_inner().status)
-                    .unwrap_or(PairingProgress::Disconnected)
-            }
+        let next = match within(5_000_u32, operation).await {
+            Ok(Ok(response)) => PairingProgress::decode(response.into_inner().status)
+                .unwrap_or(PairingProgress::Disconnected),
             // Retrying cannot succeed once the server rejected the code or this browser.
-            futures_util::future::Either::Left((Err(status), _))
+            Ok(Err(status))
                 if matches!(
                     status.code(),
                     tonic::Code::InvalidArgument
@@ -212,7 +205,7 @@ async fn poll_pairing(
             {
                 PairingProgress::Unavailable
             }
-            _ => PairingProgress::Disconnected,
+            Ok(Err(_)) | Err(TimedOut) => PairingProgress::Disconnected,
         };
         if update_progress(next, progress, on_paired) {
             return;
