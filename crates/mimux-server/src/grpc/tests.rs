@@ -86,7 +86,7 @@ impl TestServer {
             pool,
             mimux_models::MachineName::try_new("tower".to_owned())?,
             ConfiguredAutostartManager::None(mimux_infra::hermetic::NullAutostartManager),
-            mimux_infra::web_push::WebPushGateway::new()?,
+            mimux_infra::web_push::WebPushGateway::new(None)?,
             StreamState::new(
                 crate::build_picker_child(
                     "mimux-server",

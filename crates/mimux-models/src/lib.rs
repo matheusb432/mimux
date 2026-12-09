@@ -96,7 +96,7 @@ pub use project::{
 pub use push_notifications::{
     PUSH_SUBSCRIPTIONS_MAX, PushAppOrigin, PushAppOriginError, PushKeyError, PushNotification,
     PushSubscription, PushSubscriptionEndpoint, PushSubscriptionEndpointError, PushTarget,
-    PushTargets, PushVapidKeyPair,
+    PushTargets, PushVapidContact, PushVapidContactError, PushVapidKeyPair,
 };
 pub use set_field::SetField;
 pub use system_settings::{

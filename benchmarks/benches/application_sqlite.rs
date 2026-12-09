@@ -215,7 +215,7 @@ fn bench_connections_push(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
         async |(), fixture| Ok(get_lan_configuration::execute(&fixture.pool).await?),
         |configuration| assert!(!configuration.enabled),
     )?;
-    let gateway = WebPushGateway::new()?;
+    let gateway = WebPushGateway::new(None)?;
     bench_operation(
         c,
         "sqlite/push/vapid-existing",

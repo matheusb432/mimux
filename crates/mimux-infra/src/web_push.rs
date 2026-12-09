@@ -1,8 +1,10 @@
-use std::time::Duration;
+pub mod config;
+
+use std::{borrow::Cow, time::Duration};
 
 use anyhow::{Context as _, anyhow};
 use mimux_application::ports::{PushGateway, PushGatewayError};
-use mimux_models::{PushNotification, PushSubscription, PushVapidKeyPair};
+use mimux_models::{PushNotification, PushSubscription, PushVapidContact, PushVapidKeyPair};
 use web_push_native::{
     Auth, WebPushBuilder,
     jwt_simple::algorithms::ES256KeyPair,
@@ -12,23 +14,51 @@ use web_push_native::{
     },
 };
 
-const VAPID_CONTACT: &str = "https://github.com/mimux/mimux";
 const DECLARATIVE_WEB_PUSH_VERSION: u32 = 8030;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const NOTIFICATION_TIME_TO_LIVE: Duration = Duration::from_hours(1);
+const RESPONSE_REASON_BYTES_MAX: usize = 512;
 
 #[derive(Clone, Debug)]
 pub struct WebPushGateway {
     http: reqwest::Client,
+    /// The contact every push names; without one, each push names the origin its subscriber
+    /// loaded the app from, which is this install, or else `fallback_contact`.
+    contact: Option<PushVapidContact>,
+    /// The package's repository URL, for a subscriber whose app origin is no contact, such as one
+    /// on `http://localhost`.
+    fallback_contact: PushVapidContact,
 }
 
 impl WebPushGateway {
-    pub fn new() -> anyhow::Result<Self> {
-        let http = reqwest::Client::builder()
+    pub fn new(contact: Option<PushVapidContact>) -> anyhow::Result<Self> {
+        Self::with_http(reqwest::Client::builder(), contact)
+    }
+
+    fn with_http(
+        http: reqwest::ClientBuilder,
+        contact: Option<PushVapidContact>,
+    ) -> anyhow::Result<Self> {
+        let http = http
             .timeout(REQUEST_TIMEOUT)
             .build()
             .context("building the web push HTTP client")?;
-        Ok(Self { http })
+        let fallback_contact =
+            PushVapidContact::try_new(env!("CARGO_PKG_REPOSITORY").to_owned())
+                .context("reading the package's repository URL as the fallback push contact")?;
+        Ok(Self {
+            http,
+            contact,
+            fallback_contact,
+        })
+    }
+
+    fn contact_for(&self, subscription: &PushSubscription) -> Cow<'_, PushVapidContact> {
+        match &self.contact {
+            Some(contact) => Cow::Borrowed(contact),
+            None => PushVapidContact::from_app_origin(subscription.app_origin())
+                .map_or(Cow::Borrowed(&self.fallback_contact), Cow::Owned),
+        }
     }
 }
 
@@ -46,8 +76,13 @@ impl PushGateway for WebPushGateway {
         subscription: &PushSubscription,
         notification: &PushNotification,
     ) -> Result<(), PushGatewayError> {
-        let request = build_request(key_pair, subscription, notification)
-            .map_err(PushGatewayError::Delivery)?;
+        let request = build_request(
+            key_pair,
+            subscription,
+            notification,
+            &self.contact_for(subscription),
+        )
+        .map_err(PushGatewayError::Delivery)?;
         let request = reqwest::Request::try_from(request)
             .context("converting the web push request")
             .map_err(PushGatewayError::Delivery)?;
@@ -62,17 +97,38 @@ impl PushGateway for WebPushGateway {
             reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE => {
                 Err(PushGatewayError::SubscriptionGone)
             }
-            status => Err(PushGatewayError::Delivery(anyhow!(
-                "push service answered {status}"
-            ))),
+            status => {
+                let reason = response_reason(response).await;
+                tracing::warn!(%status, reason, "a push service refused a push");
+                Err(PushGatewayError::Delivery(if reason.is_empty() {
+                    anyhow!("push service answered {status}")
+                } else {
+                    anyhow!("push service answered {status}: {reason}")
+                }))
+            }
         }
     }
+}
+
+/// The start of a refusal's body, where push services give the reason, such as Apple's
+/// `BadJwtToken`.
+async fn response_reason(mut response: reqwest::Response) -> String {
+    let mut body = Vec::new();
+    while body.len() < RESPONSE_REASON_BYTES_MAX {
+        match response.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) | Err(_) => break,
+        }
+    }
+    body.truncate(RESPONSE_REASON_BYTES_MAX);
+    String::from_utf8_lossy(&body).trim().to_owned()
 }
 
 fn build_request(
     key_pair: &PushVapidKeyPair,
     subscription: &PushSubscription,
     notification: &PushNotification,
+    contact: &PushVapidContact,
 ) -> anyhow::Result<http::Request<Vec<u8>>> {
     let vapid = ES256KeyPair::from_bytes(key_pair.private_key())
         .context("loading the push VAPID private key")?;
@@ -89,7 +145,7 @@ fn build_request(
         Auth::clone_from_slice(subscription.auth()),
     )
     .with_valid_duration(NOTIFICATION_TIME_TO_LIVE)
-    .with_vapid(&vapid, VAPID_CONTACT)
+    .with_vapid(&vapid, contact.as_ref())
     .build(declarative_payload(subscription, notification))
     .context("encrypting the push payload")?;
     request
@@ -117,28 +173,48 @@ fn declarative_payload(
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::{BufReader, Read as _, Write as _},
+        net::TcpListener,
+        thread::JoinHandle,
+    };
+
     use mimux_models::{
         ProjectMuxSessionName, ProjectName, PushAppOrigin, PushSubscriptionEndpoint, PushTarget,
         SessionName, terminal_activity::TerminalAttentionReason,
     };
-    use web_push_native::decrypt;
+    use web_push_native::{
+        decrypt,
+        jwt_simple::{
+            algorithms::{ECDSAP256PublicKeyLike as _, ES256PublicKey},
+            claims::NoCustomClaims,
+        },
+    };
 
     use super::*;
 
-    #[test]
-    fn generated_keys_sign_requests_that_the_subscriber_can_decrypt() {
-        let gateway = WebPushGateway::new().unwrap();
-        let key_pair = gateway.generate_vapid_key_pair().unwrap();
-        let device_secret = SecretKey::random(&mut OsRng);
-        let device_public = device_secret.public_key().to_encoded_point(false);
-        let subscription = PushSubscription::try_new(
-            PushSubscriptionEndpoint::try_new("https://push.example/device".to_owned()).unwrap(),
-            PushAppOrigin::try_new("https://mimux.example".to_owned()).unwrap(),
-            device_public.as_bytes(),
+    const APP_ORIGIN: &str = "https://mimux.example";
+    const ENDPOINT: &str = "https://push.example/device";
+
+    fn subscription(
+        endpoint: &str,
+        app_origin: &str,
+        device_secret: &SecretKey,
+    ) -> PushSubscription {
+        PushSubscription::try_new(
+            PushSubscriptionEndpoint::try_new(endpoint.to_owned()).unwrap(),
+            PushAppOrigin::try_new(app_origin.to_owned()).unwrap(),
+            device_secret
+                .public_key()
+                .to_encoded_point(false)
+                .as_bytes(),
             &[9; 16],
         )
-        .unwrap();
-        let notification = PushNotification::for_attention(
+        .unwrap()
+    }
+
+    fn notification() -> PushNotification {
+        PushNotification::for_attention(
             &PushTarget::new(
                 ProjectName::try_new("Mimux".to_owned()).unwrap(),
                 ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
@@ -146,9 +222,70 @@ mod tests {
             &mimux_models::MachineName::try_new("tower".to_owned()).unwrap(),
             &SessionName::try_new("mimux".to_owned()).unwrap(),
             &TerminalAttentionReason::Bell,
-        );
+        )
+    }
 
-        let request = build_request(&key_pair, &subscription, &notification).unwrap();
+    /// The `sub` claim of the request's VAPID token, once the server's public key verifies it.
+    fn signed_contact(request: &http::Request<Vec<u8>>, key_pair: &PushVapidKeyPair) -> String {
+        let authorization = request.headers()["authorization"].to_str().unwrap();
+        let (token, _) = authorization
+            .strip_prefix("vapid t=")
+            .unwrap()
+            .split_once(", k=")
+            .unwrap();
+        ES256PublicKey::from_bytes(key_pair.public_key())
+            .unwrap()
+            .verify_token::<NoCustomClaims>(token, None)
+            .unwrap()
+            .subject
+            .unwrap()
+    }
+
+    /// A push service that reads one request and sends `reply`; its endpoint is the address.
+    fn push_service_answering(reply: &'static str) -> (String, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/device", listener.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream);
+            let content_length = read_head_content_length(&mut reader);
+            reader.read_exact(&mut vec![0; content_length]).unwrap();
+            reader.into_inner().write_all(reply.as_bytes()).unwrap();
+        });
+        (endpoint, worker)
+    }
+
+    fn read_head_content_length(reader: &mut impl std::io::BufRead) -> usize {
+        let mut content_length = 0;
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                content_length = value.trim().parse().unwrap();
+            }
+            line.clear();
+        }
+        content_length
+    }
+
+    #[test]
+    fn generated_keys_sign_requests_that_the_subscriber_can_decrypt() {
+        let gateway = WebPushGateway::new(None).unwrap();
+        let key_pair = gateway.generate_vapid_key_pair().unwrap();
+        let device_secret = SecretKey::random(&mut OsRng);
+        let subscription = subscription(ENDPOINT, APP_ORIGIN, &device_secret);
+
+        let request = build_request(
+            &key_pair,
+            &subscription,
+            &notification(),
+            &gateway.contact_for(&subscription),
+        )
+        .unwrap();
 
         let authorization = request.headers()["authorization"].to_str().unwrap();
         assert!(authorization.starts_with("vapid t="));
@@ -168,5 +305,69 @@ mod tests {
             "https://mimux.example/terminal?term=tower:mimux"
         );
         assert_eq!(payload["notification"]["tag"], "mimux");
+    }
+
+    #[test]
+    fn pushes_name_the_configured_contact_or_else_an_https_app_origin_or_the_repository() {
+        let configured = || PushVapidContact::try_new("mailto:push@example.org".to_owned()).ok();
+        let repository = env!("CARGO_PKG_REPOSITORY");
+        let device_secret = SecretKey::random(&mut OsRng);
+
+        for (contact, app_origin, expected) in [
+            (None, APP_ORIGIN, APP_ORIGIN),
+            (None, "http://localhost:3000", repository),
+            (None, "http://127.0.0.1:3000", repository),
+            (None, "https://localhost:8443", repository),
+            (configured(), APP_ORIGIN, "mailto:push@example.org"),
+            (
+                configured(),
+                "http://localhost:3000",
+                "mailto:push@example.org",
+            ),
+        ] {
+            let gateway = WebPushGateway::new(contact).unwrap();
+            let key_pair = gateway.generate_vapid_key_pair().unwrap();
+            let subscription = subscription(ENDPOINT, app_origin, &device_secret);
+            let request = build_request(
+                &key_pair,
+                &subscription,
+                &notification(),
+                &gateway.contact_for(&subscription),
+            )
+            .unwrap();
+
+            assert_eq!(
+                signed_contact(&request, &key_pair),
+                expected,
+                "{app_origin}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_push_reports_the_reason_the_push_service_gave() {
+        let (endpoint, push_service) = push_service_answering(
+            "HTTP/1.1 403 Forbidden\r\ncontent-length: 24\r\nconnection: close\r\n\r\n{\"reason\":\"BadJwtToken\"}",
+        );
+        let gateway =
+            WebPushGateway::with_http(reqwest::Client::builder().no_proxy(), None).unwrap();
+        let key_pair = gateway.generate_vapid_key_pair().unwrap();
+        let subscription = subscription(&endpoint, APP_ORIGIN, &SecretKey::random(&mut OsRng));
+
+        let error = gateway
+            .send(&key_pair, &subscription, &notification())
+            .await
+            .unwrap_err();
+
+        push_service.join().unwrap();
+        assert!(
+            matches!(
+                &error,
+                PushGatewayError::Delivery(error)
+                    if error.to_string()
+                        == "push service answered 403 Forbidden: {\"reason\":\"BadJwtToken\"}"
+            ),
+            "{error:?}"
+        );
     }
 }

@@ -11,6 +11,7 @@ use crate::{
 pub const PUSH_SUBSCRIPTIONS_MAX: usize = 16;
 pub const PUSH_SUBSCRIPTION_ENDPOINT_BYTES_MAX: usize = 2048;
 pub const PUSH_APP_ORIGIN_BYTES_MAX: usize = 256;
+pub const PUSH_VAPID_CONTACT_BYTES_MAX: usize = 256;
 pub const PUSH_VAPID_PRIVATE_KEY_BYTES: usize = 32;
 pub const PUSH_P256_PUBLIC_KEY_BYTES: usize = 65;
 pub const PUSH_AUTH_SECRET_BYTES: usize = 16;
@@ -132,6 +133,99 @@ pub enum PushAppOriginError {
     Length,
     #[error("push app origin must be an http or https origin without a path")]
     Shape,
+}
+
+/// The operator a push service can reach about this server's pushes, which VAPID's `sub` claim
+/// names: a `mailto:` address or an `https:` URL, the forms RFC 8292 gives, on a host other than
+/// `localhost` or a loopback address.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PushVapidContact(String);
+
+impl PushVapidContact {
+    pub fn try_new(raw: String) -> Result<Self, PushVapidContactError> {
+        if raw.is_empty() || raw.len() > PUSH_VAPID_CONTACT_BYTES_MAX {
+            return Err(PushVapidContactError::Length);
+        }
+        if raw
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return Err(PushVapidContactError::Shape);
+        }
+        let host = if let Some(address) = raw.strip_prefix("mailto:") {
+            address
+                .rsplit_once('@')
+                .filter(|(user, _)| !user.is_empty())
+                .map(|(_, domain)| mail_domain_host(domain))
+        } else if let Some(location) = raw.strip_prefix("https://") {
+            location.split(['/', '?', '#']).next().map(authority_host)
+        } else {
+            return Err(PushVapidContactError::Scheme);
+        };
+        let host = host
+            .filter(|host| !host.is_empty())
+            .ok_or(PushVapidContactError::Shape)?;
+        if names_this_machine(host) {
+            return Err(PushVapidContactError::Loopback);
+        }
+        Ok(Self(raw))
+    }
+
+    /// The origin a subscriber loaded the app from, when it is a contact: an `https:` origin on
+    /// a host other than this machine's own names.
+    #[must_use]
+    pub fn from_app_origin(origin: &PushAppOrigin) -> Option<Self> {
+        Self::try_new(origin.as_ref().to_owned()).ok()
+    }
+}
+
+impl AsRef<str> for PushVapidContact {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+fn mail_domain_host(domain: &str) -> &str {
+    let domain = domain.split('?').next().unwrap_or_default();
+    domain
+        .strip_prefix('[')
+        .and_then(|literal| literal.strip_suffix(']'))
+        .unwrap_or(domain)
+}
+
+fn authority_host(authority: &str) -> &str {
+    let host_and_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host_and_port)| host_and_port);
+    if let Some(bracketed) = host_and_port.strip_prefix('[') {
+        return bracketed.split_once(']').map_or("", |(host, _)| host);
+    }
+    host_and_port
+        .split_once(':')
+        .map_or(host_and_port, |(host, _)| host)
+}
+
+fn names_this_machine(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback() || address.is_unspecified())
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum PushVapidContactError {
+    #[error("push contact must be 1 to {PUSH_VAPID_CONTACT_BYTES_MAX} bytes")]
+    Length,
+    #[error("push contact must start with `mailto:` or `https://`")]
+    Scheme,
+    #[error(
+        "push contact must be an email address after `mailto:` or a host after `https://`, without spaces"
+    )]
+    Shape,
+    #[error("push contact must name a host other than `localhost` or a loopback address")]
+    Loopback,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -393,5 +487,73 @@ mod tests {
             PushSubscriptionEndpoint::try_new(String::new()),
             Err(PushSubscriptionEndpointError::Length)
         );
+    }
+
+    #[test]
+    fn vapid_contacts_are_mailto_addresses_or_https_urls_off_this_machine() {
+        for contact in [
+            "mailto:push@example.org",
+            "https://example.org",
+            "https://example.org/contact",
+            "https://mimux.example:8443",
+        ] {
+            assert_eq!(
+                PushVapidContact::try_new(contact.to_owned())
+                    .unwrap()
+                    .as_ref(),
+                contact
+            );
+        }
+        for (contact, error) in [
+            ("", PushVapidContactError::Length),
+            ("http://example.org", PushVapidContactError::Scheme),
+            ("push@example.org", PushVapidContactError::Scheme),
+            ("mailto:", PushVapidContactError::Shape),
+            ("mailto:push", PushVapidContactError::Shape),
+            ("mailto:@example.org", PushVapidContactError::Shape),
+            ("https://", PushVapidContactError::Shape),
+            ("https:///contact", PushVapidContactError::Shape),
+            ("https://:8443", PushVapidContactError::Shape),
+            ("mailto:push @example.org", PushVapidContactError::Shape),
+            ("mailto:push@localhost", PushVapidContactError::Loopback),
+            ("mailto:push@[127.0.0.1]", PushVapidContactError::Loopback),
+            ("https://localhost", PushVapidContactError::Loopback),
+            (
+                "https://LOCALHOST:8443/contact",
+                PushVapidContactError::Loopback,
+            ),
+            ("https://mimux.localhost", PushVapidContactError::Loopback),
+            ("https://push@localhost", PushVapidContactError::Loopback),
+            ("https://127.0.0.1:8443", PushVapidContactError::Loopback),
+            ("https://[::1]:8443", PushVapidContactError::Loopback),
+        ] {
+            assert_eq!(
+                PushVapidContact::try_new(contact.to_owned()),
+                Err(error),
+                "{contact}"
+            );
+        }
+        assert_eq!(
+            PushVapidContact::try_new(format!(
+                "https://{}",
+                "a".repeat(PUSH_VAPID_CONTACT_BYTES_MAX)
+            )),
+            Err(PushVapidContactError::Length)
+        );
+    }
+
+    #[test]
+    fn only_https_app_origins_off_this_machine_serve_as_contacts() {
+        let contact = |origin: &str| {
+            PushVapidContact::from_app_origin(&PushAppOrigin::try_new(origin.to_owned()).unwrap())
+                .map(|contact| contact.as_ref().to_owned())
+        };
+        assert_eq!(
+            contact("https://mimux.example").as_deref(),
+            Some("https://mimux.example")
+        );
+        assert_eq!(contact("http://mimux.example"), None);
+        assert_eq!(contact("http://localhost:3000"), None);
+        assert_eq!(contact("https://localhost:8443"), None);
     }
 }

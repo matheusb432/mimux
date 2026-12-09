@@ -314,6 +314,20 @@ fn compose_usage(
         .with_usage_display(display_file)
 }
 
+/// The configured `[push] vapid_contact`; an unreadable or invalid one is logged and leaves each
+/// push naming its subscriber's app origin.
+fn configured_push_contact(
+    config_path: &ServerConfigPath,
+) -> Option<mimux_models::PushVapidContact> {
+    mimux_infra::web_push::config::read(config_path.as_path()).unwrap_or_else(|error| {
+        tracing::error!(
+            error = format!("{:#}", anyhow::Error::new(error)),
+            "ignoring the configured push contact"
+        );
+        None
+    })
+}
+
 async fn serve(
     arguments: ServeArgs,
     working_directory: &std::path::Path,
@@ -366,7 +380,7 @@ async fn serve(
 
     let picker = build_picker_child(&self_executable, multiplexer, instance_port);
     let autostart = compose_autostart_manager(arguments.hermetic, &self_executable, port);
-    let push = mimux_infra::web_push::WebPushGateway::new()?;
+    let push = mimux_infra::web_push::WebPushGateway::new(configured_push_contact(&config_path))?;
     let upload_staging_path = data_root.as_path().join("uploads");
     let upload_staging =
         mimux_infra::fs::UploadStagingDirectory::open_cleared(upload_staging_path.clone())

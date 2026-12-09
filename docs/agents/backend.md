@@ -6,6 +6,7 @@ This guide covers adapters and shared runtime contracts.
 ## Server and adapter boundaries
 
 [Server instructions](../../crates/mimux-server/AGENTS.md) own endpoint, event, and lifecycle rules; [infrastructure instructions](../../crates/mimux-infra/AGENTS.md) own adapters and store coordination.
+[Outbound traffic](../outbound-traffic.md) lists each flow that leaves the machine, what it carries, and its switch; update it with a change that adds a flow or changes one's payload, destination, or switch.
 [The client build](../../xtask/src/verbs/client.rs) precompresses [eligible files](../../xtask/src/verbs/client/precompress.rs) to brotli and zstd; [the asset handler](../../crates/mimux-server/src/http/assets.rs) serves and negotiates them without runtime compression.
 An optimized server binary embeds them, and a debug one reads its checkout's client build at each request, from the directory its `main` names with [`embedded_client!`](../../crates/mimux-server/src/lib.rs).
 

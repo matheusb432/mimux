@@ -26,6 +26,24 @@ A machine without a desk reporter, such as one running Hyprland, pushes as befor
 Agents on other hosts push from their own servers, which follow their own desks, so the quake's alert for one of them holds nothing.
 [The push gate](../crates/mimux-server/src/terminal_activity/push_gate.rs) and [the presence](../crates/mimux-models/src/push_notifications/desk_presence.rs) own the hold and the expiry.
 
+## Push services
+
+Each push goes from the server to the push service of the browser that subscribed, such as Google's for Chrome, Mozilla's for Firefox, or Apple's for Safari and iPhone web apps.
+The notification is encrypted for its device; the service sees the server's signature, which names a contact the service can reach about the pushes.
+Name yours, a `mailto:` address or an `https:` URL, in Mimux's `config.toml`, then restart the server:
+
+```toml
+[push]
+vapid_contact = "mailto:push@example.org"
+```
+
+Without it, a push names the `https:` address its device loaded the app from, such as the computer's Tailscale HTTPS address.
+A device that loaded the app from an `http:` address, `localhost`, or a loopback address gets pushes that name [the project's repository](../Cargo.toml) instead.
+A contact on `localhost` or a loopback address reaches no one, and Apple's push service has been reported to refuse such contacts.
+[The configuration reader](../crates/mimux-infra/src/web_push/config.rs) rejects those and any form other than the two above, and the server then logs why and keeps the default.
+When a push service refuses a push, the server's log gives the status and the reason the service answered, such as Apple's `BadJwtToken`.
+[Outbound traffic](outbound-traffic.md) lists what else Mimux sends off the machine.
+
 ## herdr-core sessions
 
 On the herdr-core lifecycle, only a program's own status reports through OSC 7501, herdr's Program Status Protocol, raise a notice: a turn that ends `done`, `blocked` (asking permission, a question, or a sign-in), or `error`, and a `blocked` or `error` status reached outside a turn. A turn interrupted back to `idle` raises nothing. Bells, OSC 9 and OSC 777 requests, and long commands raise no notice there.
