@@ -1,6 +1,6 @@
 # Installation and updates
 
-mimux's `just update` installs `pwf`, its Neovim child `pwf-nvim`, and the `pwf-mcp` server beside mimux-server, which hosts pwf's server as its tasks module; `mimux up` and `mimux down` start and stop it.
+`pwf`, its Neovim child `pwf-nvim`, and the `pwf-mcp` server install beside mimux-server, as [installing Mimux](../platform-installation.md#installing) describes; mimux-server hosts pwf's server as its tasks module, and `mimux up` and `mimux down` start and stop it.
 
 > [!TIP]
 > Use `pwf {noun/verb} -h/--help` to get usage help on any command.

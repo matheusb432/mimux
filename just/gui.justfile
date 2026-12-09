@@ -13,13 +13,6 @@ _default:
 build *args:
     cargo build -p mimux-gui {{ args }}
 
-# Share the C compiler wrapper and cache the pinned libghostty-vt source, then install the native terminal application; arguments reach `cargo install`.
-[linux]
-install *args:
-    just share-zig-cc
-    just fetch-ghostty-vt
-    cargo install --path crates/mimux-gui --locked --force --target-dir target/install {{ args }}
-
 # Run mimux-gui's tests that need GTK, which `just test` skips as ignored, each in its own process in one private headless GNOME Shell, failing when one fails or outlasts a minute; arguments filter them by name as a test binary's do.
 [linux]
 [script('bash')]
@@ -457,7 +450,7 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
     column -t -s $'\t' "$output/summary.tsv"
     exit "$status"
 
-# Install Mimux Shell, the GNOME Shell extension that docks and toggles the quake, into the user's GNOME Shell extensions with its schema compiled, and say whether the running GNOME Shell needs a re-login to load it; enabling it is left to the user.
+# Install Mimux Shell, the GNOME Shell extension that docks and toggles the quake, into the user's GNOME Shell extensions with its schema compiled, and say whether the running GNOME Shell needs a re-login to load it; enabling it is left to the user. `just install` runs it where GNOME Shell is installed.
 [linux]
 [script('bash')]
 shell-install:

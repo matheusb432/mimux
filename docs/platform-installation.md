@@ -1,5 +1,24 @@
 # Platform installation and lifecycle
 
+## Installing
+
+Prebuilt builds come from the Releases page of Mimux's GitHub repository, for the components and platforms each release lists.
+From a source checkout, `just install` builds any of the components you name and installs them on this machine only:
+
+| Component | Installs | Platforms |
+| -- | -- | -- |
+| `cli` | `mimux` and `mimux-server` | Linux, macOS, Windows |
+| `gui` | `mimux-gui`, the [native terminal](gui.md) | Linux |
+| `gnome-shell` | [Mimux Shell](gui/quake.md#mimux-shell), the GNOME Shell extension that docks the quake | Linux |
+| `pet` | `mimux-pet`, the [desktop pet](pet.md) | Linux |
+| `gtl` | `gtl` and `git-tools`, the [git module's CLI](git/installation-and-update.md) | Linux |
+| `pwf` | `pwf`, `pwf-nvim`, and `pwf-mcp`, the [tasks module's CLI](tasks/installation-and-update.md) and its children | Linux |
+
+Without names, as plain `just install`, it installs every component the platform builds, and `gnome-shell` only where GNOME Shell is installed; `just install gui gnome-shell` installs those two.
+`--prefix DIR` puts every executable in `DIR/bin`; `just --list` describes where they go otherwise and the other options.
+
+## Setup
+
 Mimux installs matching `mimux` and `mimux-server` executables. `mimux setup` locates the server beside the CLI, validates its version, saves the selected port, names this machine, and registers a stopped current-user service. The first server start creates and migrates the database before binding its loopback listener.
 
 Setup prints the name it gives this machine, `remote.name` in the configuration, which [Sessions on other hosts](connections.md#sessions-on-other-hosts) describes: `--name NAME` sets it, a configured name otherwise stays, and a missing one comes from the computer's host name, such as `desk` for `Desk.example.com`. While `remote.hosts` lists other machines, whose SSH aliases must match the name, setup asks for `--name` rather than use the host name. `mimux connect` names the machine the same way before it starts a stopped service.

@@ -265,7 +265,130 @@ fetch-ghostty-vt:
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, the desktop pet, gtl, and pwf with its Neovim and MCP children on Linux, retiring gtl-server and pwf-server, whose git and tasks modules the server now hosts, and gtl-viewer, whose diffs the native terminal's git window shows, restarting a running server on its new build and a running Clawd, stopping a running quake and Ask window, and starting an Ask window that ran in GNOME again minimized, then, while the server runs, on the other box, gus or the tower, through `mimux project deliver`, which installs this box's built files there without compiling when that box fast-forwards to this commit and can run them, and last `just android update`, which updates the Android app on an attached phone whose build is of other sources, failing the update once the rest is done when it fails; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
+# Build and install the named components on this machine only, without SSH or adb: `cli` (mimux and mimux-server), and on Linux `gui` (mimux-gui), `gnome-shell` (Mimux Shell, the GNOME Shell extension that docks the quake), `pet` (mimux-pet), `gtl` (gtl and git-tools), and `pwf` (pwf, pwf-nvim, and pwf-mcp). Without names it installs every component the platform builds, `gnome-shell` only where GNOME Shell is installed. Executables go where `cargo install` puts them, the pet and gtl into `~/.local/bin`, or all into `DIR/bin` with `--prefix DIR`; `--no-build` installs the files `target/install/release` holds, and arguments after `--` reach the Cargo build.
+[group('release')]
+install *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    components=()
+    prefix=
+    build=yes
+    cargo_arguments=()
+    while (($#)); do
+        case $1 in
+            --prefix) prefix=${2:?--prefix takes a directory}; shift 2 ;;
+            --prefix=*) prefix=${1#--prefix=}; shift ;;
+            --no-build) build=; shift ;;
+            --) shift; cargo_arguments=("$@"); break ;;
+            -*) echo "install: unknown option $1; arguments after \`--\` reach the Cargo build" >&2; exit 2 ;;
+            *) components+=("$1"); shift ;;
+        esac
+    done
+    if [[ -n $prefix && $prefix != /* && $prefix != [A-Za-z]:* ]]; then
+        prefix={{ quote(invocation_directory()) }}/$prefix
+    fi
+    linux=
+    if [[ $(uname -s) == Linux ]]; then linux=yes; fi
+    if ((${#components[@]} == 0)); then
+        if [[ -z $linux ]]; then
+            components=(cli)
+        elif command -v gnome-shell >/dev/null || [[ :${XDG_CURRENT_DESKTOP:-}: == *:GNOME:* ]]; then
+            components=(cli gui gnome-shell pet gtl pwf)
+        else
+            components=(cli gui pet gtl pwf)
+            echo "Leaving out Mimux Shell, the GNOME Shell extension, since GNOME Shell is not installed; \`just install gnome-shell\` installs it anyway."
+        fi
+    fi
+    for component in "${components[@]}"; do
+        case $component in
+            cli) ;;
+            gui | gnome-shell | pet | gtl | pwf)
+                if [[ -z $linux ]]; then
+                    echo "install: $component installs on Linux only" >&2
+                    exit 2
+                fi
+                ;;
+            *)
+                echo "install: unknown component $component; choose cli, gui, gnome-shell, pet, gtl, or pwf" >&2
+                exit 2
+                ;;
+        esac
+    done
+    chosen() {
+        local component
+        for component in "${components[@]}"; do
+            if [[ $component == "$1" ]]; then return 0; fi
+        done
+        return 1
+    }
+    # The server and the client it embeds report the commit they were built from, which orders
+    # them against another computer's build when their wire contracts differ.
+    if [[ -n $build && -z ${MIMUX_BUILD_COMMIT:-} ]] && git rev-parse --verify --quiet HEAD >/dev/null; then
+        MIMUX_BUILD_COMMIT=$(git rev-parse --short=8 HEAD)
+        MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=$(git log -1 --format=%ct)
+        export MIMUX_BUILD_COMMIT MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS
+    fi
+    output=target/install/release
+    if [[ -n $linux ]]; then
+        packages=()
+        if chosen cli; then packages+=(-p mimux); fi
+        if chosen gui; then packages+=(-p mimux-gui); fi
+        if chosen pet; then packages+=(-p mimux-pet); fi
+        if chosen gtl; then packages+=(-p gtl-cli); fi
+        if chosen pwf; then packages+=(-p pwf-app --features pwf-app/nvim,pwf-app/mcp); fi
+        if [[ -n $build ]] && ((${#packages[@]})); then
+            just share-zig-cc
+            # mimux and mimux-gui compile their SQL against the development database.
+            if chosen cli || chosen gui; then just infra migrate-dev; fi
+            if chosen cli; then just frontend build --release; fi
+            if chosen gui; then just fetch-ghostty-vt; fi
+            # One build links the binaries in parallel, where an install per package links them in turn.
+            cargo build --release --locked --target-dir target/install "${packages[@]}" "${cargo_arguments[@]}"
+        fi
+    else
+        if [[ -z $build ]]; then
+            echo "install: --no-build installs on Linux only" >&2
+            exit 2
+        fi
+        # `cargo install` replaces an executable that is running, which macOS and Windows need.
+        root=()
+        if [[ -n $prefix ]]; then root=(--root "$prefix"); fi
+        just cli update ${root[@]+"${root[@]}"} ${cargo_arguments[@]+"${cargo_arguments[@]}"}
+        exit 0
+    fi
+    if [[ -n $prefix ]]; then
+        cargo_bin=$prefix/bin
+        local_bin=$prefix/bin
+    else
+        cargo_bin=${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin
+        local_bin=$HOME/.local/bin
+    fi
+    directories=()
+    # `install` replaces each file rather than writing into a running executable.
+    place() {
+        local directory=$1 file
+        shift
+        for file in "$@"; do
+            if [[ ! -f $output/$file ]]; then
+                echo "install: $output/$file is missing; \`just install\` without --no-build builds it" >&2
+                exit 1
+            fi
+            install -D -m 0755 "$output/$file" "$directory/$file"
+        done
+        if [[ " ${directories[*]-} " != *" $directory "* ]]; then directories+=("$directory"); fi
+    }
+    if chosen cli; then place "$cargo_bin" mimux mimux-server; fi
+    if chosen gui; then place "$cargo_bin" mimux-gui; fi
+    if chosen pwf; then place "$cargo_bin" pwf pwf-nvim pwf-mcp; fi
+    if chosen pet; then place "$local_bin" mimux-pet; fi
+    if chosen gtl; then place "$local_bin" git-tools; install -D -m 0755 "$output/git-tools" "$local_bin/gtl"; fi
+    for directory in ${directories[@]+"${directories[@]}"}; do
+        echo "Installed into $directory."
+        if [[ :$PATH: != *:"$directory":* ]]; then echo "$directory is not on PATH; add it to run what it holds by name."; fi
+    done
+    if chosen gnome-shell; then just gui shell-install; fi
+
+# Run `just install`, then the maintainer's steps across boxes: retire gtl-server and pwf-server, whose git and tasks modules the server now hosts, and gtl-viewer, whose diffs the native terminal's git window shows; restart a running server on its new build and a running Clawd, stop a running quake and Ask window, and start an Ask window that ran in GNOME again minimized; then, while the server runs, deliver to the other box, gus or the tower, through `mimux project deliver`, which installs this box's built files there without compiling when that box fast-forwards to this commit and can run them; and last `just android update`, which updates the Android app on an attached phone whose build is of other sources, failing the update once the rest is done when it fails. `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -276,32 +399,21 @@ update *args:
         if [[ $argument == --force ]]; then box_arguments+=(--force); else cargo_arguments+=("$argument"); fi
     done
     build=target/install/release
-    # The server and the client it embeds report the commit they were built from, which orders
-    # them against another computer's build when their wire contracts differ.
+    # Set before `just install` reads it, so the Android step below stamps the same commit.
     MIMUX_BUILD_COMMIT=$(git rev-parse --short=8 HEAD)
     MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=$(git log -1 --format=%ct)
     export MIMUX_BUILD_COMMIT MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS
     if [[ -n ${MIMUX_BUILD_DELIVERY_PREBUILT:-} ]]; then
-        # `mimux project deliver` on the other box copied its build of this commit here.
-        :
-    elif [[ $(uname -s) == Linux ]]; then
-        just share-zig-cc
-        just infra migrate-dev
-        just frontend build --release
-        just fetch-ghostty-vt
-        # One build links the binaries in parallel, where an install per package links them in turn.
-        cargo build --release --locked --target-dir target/install -p mimux -p mimux-gui -p mimux-pet -p gtl-cli \
-            -p pwf-app --features pwf-app/nvim,pwf-app/mcp "${cargo_arguments[@]}"
+        # `mimux project deliver` on the other box copied its build of this commit here, which only
+        # Linux boxes deliver.
+        if [[ $(uname -s) == Linux ]]; then
+            just install --no-build
+        fi
     else
-        just cli update "${cargo_arguments[@]}"
+        just install -- "${cargo_arguments[@]}"
     fi
     if [[ $(uname -s) == Linux ]]; then
-        # `install` puts each file where `cargo install` would, replacing it rather than writing
-        # into a running binary. The other box's step below runs this recipe there, which updates its pet too.
-        install -D -m 0755 -t "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin" "$build/mimux" "$build/mimux-server" "$build/mimux-gui" \
-            "$build/pwf" "$build/pwf-nvim" "$build/pwf-mcp"
-        install -D -m 0755 -t "$HOME/.local/bin" "$build/mimux-pet" "$build/git-tools"
-        install -D -m 0755 "$build/git-tools" "$HOME/.local/bin/gtl"
+        # The other box's step below runs this recipe there, which updates its pet too.
         "$HOME/.local/bin/mimux-pet" restart
         # mimux-server hosts gtl's server role as its git module, so the gtl-server it replaces stops
         # and leaves before the server restarts below.
@@ -338,7 +450,6 @@ update *args:
     gui="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/mimux-gui"
     ask_environment=()
     if [[ $(uname -s) == Linux ]]; then
-        just gui shell-install
         "$gui" quake stop \
             || echo "The quake window did not stop; it keeps its old build until it closes." >&2
         # The Ask window's environment names its desktop session, which this recipe may run

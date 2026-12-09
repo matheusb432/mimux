@@ -62,7 +62,7 @@ async fn inspect() -> DoctorReport {
                 },
                 env!("CARGO_PKG_VERSION")
             ),
-            "Install matching gtl and mimux-server builds with mimux's `just update`.",
+            "Install matching gtl and mimux-server builds, such as with mimux's `just install`.",
         ),
         Err(error) => Check::fail(
             "git module",

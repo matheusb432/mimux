@@ -2,7 +2,7 @@
 
 `mimux-pet` runs Clawd, a pixel-art desktop pet that reacts to Claude Code and Codex sessions, with a usage widget beside him.
 It runs on Linux under X11 or XWayland and draws in Maple Mono; without Maple Mono, text falls back to a built-in bitmap font.
-`just pet install` installs it as `~/.local/bin/mimux-pet`, and on Linux `just update` installs it and restarts a running Clawd on the new build.
+It installs with Mimux into `~/.local/bin/mimux-pet`, as [installing Mimux](platform-installation.md#installing) describes; `just pet update` installs it alone and restarts a running Clawd on the new build.
 
 ## Launch
 

@@ -199,12 +199,10 @@ fn a_removed_shared_copy_fails_the_check_until_shared_again() {
 
 #[test]
 fn recipes_that_set_up_build_or_install_share_the_wrapper_before_anything_compiles() {
-    let recipes: [&[&str]; 6] = [
+    let recipes: [&[&str]; 4] = [
         &["prepare-build"],
         &["build"],
-        &["update"],
-        &["gui", "install"],
-        &["pet", "install"],
+        &["install"],
         &["cli", "update"],
     ];
     for recipe in recipes {
@@ -212,6 +210,15 @@ fn recipes_that_set_up_build_or_install_share_the_wrapper_before_anything_compil
             recipe_commands(recipe).first().map(String::as_str),
             Some("just share-zig-cc"),
             "just {recipe:?}"
+        );
+    }
+    let installing: [&[&str]; 2] = [&["update"], &["pet", "install"]];
+    for recipe in installing {
+        assert!(
+            recipe_commands(recipe)
+                .first()
+                .is_some_and(|command| command.starts_with("just install")),
+            "just {recipe:?} installs through `just install`"
         );
     }
     assert_eq!(

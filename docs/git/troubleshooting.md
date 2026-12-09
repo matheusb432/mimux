@@ -33,8 +33,8 @@ selects, else the configured one, and reports which port has no server.
 ## Git window and settings
 
 The [git window](../gui/git.md) opens while the server is unavailable and retries until it
-answers. If it reports that it and mimux-server are different builds, update both with Mimux's
-`just update`.
+answers. If it reports that it and mimux-server are different builds, install matching builds of
+both, as [installing Mimux](../platform-installation.md#installing) describes.
 
 Invalid settings stop the git window's diffs and name the problem; repair `config.toml`, or reset
 it through the terminal UI's recovery screen, which saves a backup of the original file before

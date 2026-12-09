@@ -5,7 +5,7 @@ set working-directory := '..'
 _default:
     @just --list cli
 
-# Build the embedded client and update all installed Mimux executables.
+# Build the embedded client and install mimux and mimux-server through `cargo install`, as `just install` does on macOS and Windows; arguments reach `cargo install`.
 # A path install otherwise builds in `target/release`, replacing the server that `just ship` deployed.
 [group('cli')]
 update *args:
