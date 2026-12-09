@@ -1561,19 +1561,23 @@ fn start_announcing_box_server(
         logind.address().to_owned(),
         idle_monitor.address().to_owned(),
     );
-    lab_box.run(|| {
-        support::spawn_on_free_port(|port| {
-            support::server_command(root, &[&executables])
-                .args(["--hermetic", "--port", &port.to_string()])
-                .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
-                .env("MIMUX_CONFIG", &configuration)
-                .env("DBUS_SYSTEM_BUS_ADDRESS", &system_bus)
-                .env("DBUS_SESSION_BUS_ADDRESS", &session_bus)
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap()
+    let installation = lab_box.tailscale_installation();
+    lab_box
+        .run(|| {
+            support::spawn_on_free_port(|port| {
+                installation
+                    .server_command(root, &[&executables])
+                    .args(["--hermetic", "--port", &port.to_string()])
+                    .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
+                    .env("MIMUX_CONFIG", &configuration)
+                    .env("DBUS_SYSTEM_BUS_ADDRESS", &system_bus)
+                    .env("DBUS_SESSION_BUS_ADDRESS", &session_bus)
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
         })
-    })
+        .running_from(installation)
 }
 
 /// Relays each `mimux workspace watch` that reaches notebook to its server's record stream, as
@@ -1895,16 +1899,20 @@ async fn ssh_true(lab: &NetworkLab, host: &str) -> std::process::Output {
 /// Starts a hermetic server on `lab_box`, listening on the box's loopback.
 fn start_box_server(lab_box: &LabBox, root: &Path) -> support::ServerProcess {
     support::migrate_data_home(&root.join(".run/dev-state/data"));
-    lab_box.run(|| {
-        support::spawn_on_free_port(|port| {
-            support::server_command(root, &[])
-                .args(["--hermetic", "--port", &port.to_string()])
-                .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap()
+    let installation = lab_box.tailscale_installation();
+    lab_box
+        .run(|| {
+            support::spawn_on_free_port(|port| {
+                installation
+                    .server_command(root, &[])
+                    .args(["--hermetic", "--port", &port.to_string()])
+                    .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
         })
-    })
+        .running_from(installation)
 }
 
 /// Answers `tailscale status --json` with `tailscale-status.json` beside it, and as a box whose

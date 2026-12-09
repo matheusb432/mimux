@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tonic::Code;
 
-use super::ListenerCancellation;
+use super::{ListenerCancellation, pairing_attempts::PairingClient};
 use crate::grpc::connections::connection_error;
 
 pub(crate) struct LanRuntime {
@@ -242,5 +242,8 @@ async fn admit_lan(
     request
         .extensions_mut()
         .insert(ListenerCancellation(cancellation));
+    request
+        .extensions_mut()
+        .insert(PairingClient::from_device_address(peer.ip()));
     next.run(request).await
 }

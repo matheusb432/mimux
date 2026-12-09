@@ -26,6 +26,8 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) mod app_grants;
 pub(crate) mod file_previews;
+pub(crate) mod loopback_hosts;
+pub(crate) mod pairing_attempts;
 pub(crate) mod unlock_attempts;
 
 /// The most characters of a request's authority a log line keeps: a whole host name with its port.
@@ -41,9 +43,10 @@ pub(crate) struct ConnectionSecurity {
     admission: Arc<tokio::sync::Semaphore>,
     pub(crate) database: sqlx::SqlitePool,
     pub(crate) local_origin: ConnectionOrigin,
-    pub(crate) tailscale: mimux_infra::connections::tailscale::TailscaleCli,
+    tailscale: mimux_infra::connections::tailscale::TailscaleCli,
+    loopback_hosts: Arc<loopback_hosts::LoopbackHosts>,
     devices: Arc<Mutex<HashMap<PairedDeviceId, CancellationToken>>>,
-    attempts: Arc<Mutex<(Instant, u32)>>,
+    pairing_attempts: Arc<Mutex<pairing_attempts::PairingAttempts>>,
     pub(crate) unlock_attempts: Arc<unlock_attempts::UnlockAttempts>,
     previews: Arc<Mutex<file_previews::FilePreviewGrants>>,
     apps: Arc<Mutex<app_grants::AppGrants>>,
@@ -194,8 +197,9 @@ impl ConnectionSecurity {
             database,
             local_origin,
             tailscale,
+            loopback_hosts: Arc::default(),
             devices: Arc::default(),
-            attempts: Arc::new(Mutex::new((Instant::now(), 0))),
+            pairing_attempts: Arc::default(),
             unlock_attempts: Arc::default(),
             previews: Arc::default(),
             apps: Arc::default(),
@@ -399,20 +403,44 @@ impl ConnectionSecurity {
         self.pairing_changes.send_replace(());
     }
 
-    pub(crate) async fn admit_pairing(&self) -> Result<(), tonic::Status> {
-        let mut attempts = self.attempts.lock().await;
-        if attempts.0.elapsed().as_secs() >= 60 {
-            *attempts = (Instant::now(), 0);
-        }
-        if attempts.1 >= 5 {
-            return Err(crate::grpc::connections::connection_error(
-                tonic::Code::ResourceExhausted,
-                "Too many pairing attempts. Try again in one minute.",
-                mimux_wire::pb::ErrorReason::PairingAttemptsExhausted,
-            ));
-        }
-        attempts.1 += 1;
-        Ok(())
+    /// Takes a pairing attempt for `client`, unless its own or every client's attempts are used up.
+    pub(crate) async fn admit_pairing(
+        &self,
+        client: pairing_attempts::PairingClient,
+    ) -> Result<(), tonic::Status> {
+        self.pairing_attempts
+            .lock()
+            .await
+            .take(client, Instant::now())
+            .map_err(|pairing_attempts::PairingAttemptsExhausted| {
+                crate::grpc::connections::connection_error(
+                    tonic::Code::ResourceExhausted,
+                    "Too many pairing attempts. Try again in one minute.",
+                    mimux_wire::pb::ErrorReason::PairingAttemptsExhausted,
+                )
+            })
+    }
+
+    /// Reads this box's Tailscale access through the CLI, noting its name for the loopback
+    /// listener.
+    pub(crate) async fn tailscale_access(&self) -> mimux_models::connections::TailscaleAccess {
+        let access = self.tailscale.status().await;
+        self.loopback_hosts.note_tailscale_access(&access);
+        access
+    }
+
+    /// Enables or disables the Mimux Serve mapping through the CLI, noting the resulting name for
+    /// the loopback listener.
+    pub(crate) async fn set_tailscale_access(
+        &self,
+        enabled: bool,
+    ) -> Result<
+        mimux_models::connections::TailscaleAccess,
+        mimux_infra::connections::tailscale::SetTailscaleAccessError,
+    > {
+        let access = self.tailscale.set_enabled(enabled).await?;
+        self.loopback_hosts.note_tailscale_access(&access);
+        Ok(access)
     }
 }
 

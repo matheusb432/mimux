@@ -52,8 +52,9 @@ fn write_executable(path: &Path, content: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// Starts a hermetic server, inside `lab_box` when given, whose configuration names it `name`
-/// with `[remote]` lines `remote` beside, and whose `ssh` refuses every host.
+/// Starts a hermetic server, inside `lab_box` when given and from the box's Tailscale installation
+/// there, whose configuration names it `name` with `[remote]` lines `remote` beside, and whose
+/// `ssh` refuses every host.
 fn start_server(
     lab_box: Option<&LabBox>,
     root: &Path,
@@ -70,9 +71,14 @@ fn start_server(
     )
     .unwrap();
     support::migrate_data_home(&root.join(".run/dev-state/data"));
+    let installation = lab_box.map(LabBox::tailscale_installation);
     let spawn = || {
         support::spawn_on_free_port(|port| {
-            support::server_command(root, &[&executables])
+            let mut command = match &installation {
+                Some(installation) => installation.server_command(root, &[&executables]),
+                None => support::server_command(root, &[&executables]),
+            };
+            command
                 .args(["--hermetic", "--port", &port.to_string()])
                 .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
                 .env("MIMUX_CONFIG", &configuration)
@@ -81,9 +87,13 @@ fn start_server(
                 .unwrap()
         })
     };
-    match lab_box {
+    let server = match lab_box {
         Some(lab_box) => lab_box.run(spawn),
         None => spawn(),
+    };
+    match installation {
+        Some(installation) => server.running_from(installation),
+        None => server,
     }
 }
 

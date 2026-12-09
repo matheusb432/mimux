@@ -39,6 +39,8 @@ use std::{
 use anyhow::Context as _;
 use nix::sched::CloneFlags;
 
+use super::tailscale_installation::TailscaleInstallation;
+
 /// Names the file a rerun test creates once it runs inside the lab, which also tells the rerun
 /// that it is inside.
 const LAB_MARKER_VARIABLE: &str = "MIMUX_NETWORK_LAB_MARKER";
@@ -677,9 +679,16 @@ impl LabBox {
 
     /// Accepts connections at this box's address on `port` and forwards each to the box's
     /// loopback on the same port, as Tailscale Serve fronts a server that listens only on
-    /// loopback; forwarding ends when the returned guard drops.
+    /// loopback; forwarding ends when the returned guard drops. Requests it forwards name the
+    /// box's address, which a server answers when it runs from [`Self::tailscale_installation`].
     pub fn forward_to_loopback(&self, port: u16) -> LoopbackForward {
         LoopbackForward::start(&self.namespace, self.socket_address(port), port)
+    }
+
+    /// An installation whose Tailscale access is on at this box's address, which stands in for
+    /// the box's Tailscale name, as [`Self::forward_to_loopback`] stands in for Tailscale Serve.
+    pub fn tailscale_installation(&self) -> TailscaleInstallation {
+        TailscaleInstallation::enabled_at(&format!("https://{}", self.address()))
     }
 
     /// Makes the box's link drop every packet in both directions until [`Self::resume`].

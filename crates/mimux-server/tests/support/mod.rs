@@ -256,11 +256,24 @@ impl RemoteHostTimerDivisor {
 pub struct ServerProcess {
     child: Option<Child>,
     port: u16,
+    /// The installation the server runs from, which outlives it.
+    #[cfg(unix)]
+    installation: Option<tailscale_installation::TailscaleInstallation>,
 }
 
 impl ServerProcess {
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Keeps `installation`, which the server runs from, until the server is dropped.
+    #[cfg(unix)]
+    pub fn running_from(
+        mut self,
+        installation: tailscale_installation::TailscaleInstallation,
+    ) -> Self {
+        self.installation = Some(installation);
+        self
     }
 
     /// Returns the server PID for `/proc` child-process assertions.
@@ -301,6 +314,8 @@ impl ServerProcess {
         let mut restarted = Self {
             child: Some(spawn(self.port)),
             port: self.port,
+            #[cfg(unix)]
+            installation: self.installation.take(),
         };
         assert_eq!(
             wait_for_bound_port(restarted.child.as_mut().unwrap()).unwrap(),
@@ -326,6 +341,8 @@ pub fn spawn_on_free_port(spawn: impl FnOnce(u16) -> Child) -> ServerProcess {
     let mut server = ServerProcess {
         child: Some(spawn(0)),
         port: 0,
+        #[cfg(unix)]
+        installation: None,
     };
     server.port = wait_for_bound_port(server.child.as_mut().unwrap()).unwrap();
     wait_until_listening(server.port, server.child.as_mut().unwrap());
@@ -549,3 +566,5 @@ pub mod fake_logind;
 pub mod network_lab;
 pub mod push;
 pub mod streaming;
+#[cfg(unix)]
+pub mod tailscale_installation;

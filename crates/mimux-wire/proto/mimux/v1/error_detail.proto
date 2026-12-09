@@ -86,7 +86,8 @@ enum ErrorReason {
   ERROR_REASON_PAIRING_INVALID = 48;
   // Paired devices or pending pairing codes reached their limit.
   ERROR_REASON_PAIRING_CAPACITY_REACHED = 49;
-  // Pairing attempts across clients reached their per-minute limit.
+  // A client's pairing attempts, or those of every client together, reached their per-minute
+  // limit.
   ERROR_REASON_PAIRING_ATTEMPTS_EXHAUSTED = 50;
   // Pairing requires a browser Origin that matches the requested address.
   ERROR_REASON_PAIRING_ORIGIN_REQUIRED = 51;

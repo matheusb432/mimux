@@ -244,7 +244,7 @@ impl WorkspaceReplication {
     /// Reads where this box serves the app, so its record streams announce it.
     async fn check_announced_origin(&self, security: &ConnectionSecurity) {
         if let Ok(access) =
-            tokio::time::timeout(ANNOUNCED_ORIGIN_CHECK_TIMEOUT, security.tailscale.status()).await
+            tokio::time::timeout(ANNOUNCED_ORIGIN_CHECK_TIMEOUT, security.tailscale_access()).await
         {
             self.note_tailscale_access(&access);
         } else {

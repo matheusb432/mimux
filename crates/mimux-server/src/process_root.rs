@@ -492,6 +492,15 @@ async fn serve_connections(
         },
     )
     .await?;
+    // The LAN listener serves `application` too, and admits its peers by their address instead.
+    // Both admissions sit outside the application's traffic counting, so what they refuse is not
+    // counted as traffic.
+    let loopback_application = (*application)
+        .clone()
+        .layer(axum::middleware::from_fn_with_state(
+            security.clone(),
+            crate::connections::loopback_hosts::admit_loopback,
+        ));
     let connections_shutdown = tokio_util::sync::CancellationToken::new();
     let power_worker =
         spawn_power_announcement(&state, &listeners.transport, &connections_shutdown);
@@ -504,7 +513,7 @@ async fn serve_connections(
     let result = serve_until_signal(
         state,
         listeners.tcp,
-        (*application).clone(),
+        loopback_application,
         grpc_health,
         &shutdown,
     )

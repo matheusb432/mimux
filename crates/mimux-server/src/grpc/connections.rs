@@ -36,6 +36,7 @@ use tonic::{Code, Request, Response, Status};
 use super::error_detail;
 use crate::connections::{
     AccessLock, ConnectionAccess, ConnectionRequestOrigin, ConnectionSecurity,
+    pairing_attempts::PairingClient,
 };
 
 pub(crate) mod pairing_watch;
@@ -94,7 +95,7 @@ impl ConnectionService for ConnectionApi {
         &self,
         _: Request<pb::GetTailscaleAccessRequest>,
     ) -> Result<Response<pb::GetTailscaleAccessResponse>, Status> {
-        let access = self.security.tailscale.status().await;
+        let access = self.security.tailscale_access().await;
         self.workspace.note_tailscale_access(&access);
         Ok(Response::new(pb::GetTailscaleAccessResponse {
             access: Some(access.into()),
@@ -106,8 +107,7 @@ impl ConnectionService for ConnectionApi {
     ) -> Result<Response<pb::EnableTailscaleAccessResponse>, Status> {
         let access = self
             .security
-            .tailscale
-            .set_enabled(true)
+            .set_tailscale_access(true)
             .await
             .map_err(|error| tailscale_status(&error))?;
         self.workspace.note_tailscale_access(&access);
@@ -121,8 +121,7 @@ impl ConnectionService for ConnectionApi {
     ) -> Result<Response<pb::DisableTailscaleAccessResponse>, Status> {
         let access = self
             .security
-            .tailscale
-            .set_enabled(false)
+            .set_tailscale_access(false)
             .await
             .map_err(|error| tailscale_status(&error))?;
         self.workspace.note_tailscale_access(&access);
@@ -256,7 +255,7 @@ impl ConnectionService for ConnectionApi {
             )
         })?;
         if origin != self.security.local_origin && !self.lan.permits_origin(&origin).await {
-            let tailscale = self.security.tailscale.status().await;
+            let tailscale = self.security.tailscale_access().await;
             if !matches!(tailscale, mimux_models::connections::TailscaleAccess::Enabled(ref allowed) if allowed.as_origin() == &origin)
             {
                 return Err(connection_error(
@@ -298,7 +297,13 @@ impl ConnectionService for ConnectionApi {
         &self,
         request: Request<pb::PairDeviceRequest>,
     ) -> Result<Response<pb::PairDeviceResponse>, Status> {
-        self.security.admit_pairing().await?;
+        // The local socket's requests name no client: only this computer reaches it.
+        let client = request
+            .extensions()
+            .get::<PairingClient>()
+            .copied()
+            .unwrap_or(PairingClient::ThisComputer);
+        self.security.admit_pairing(client).await?;
         let origin = request
             .extensions()
             .get::<ConnectionRequestOrigin>()

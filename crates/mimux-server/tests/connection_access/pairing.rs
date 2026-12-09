@@ -1,5 +1,5 @@
-//! Pairing codes and grants: single use, revocation, expiry, guess limits, persisted phone codes,
-//! and replaced codes.
+//! Pairing codes and grants: single use, revocation, expiry, guess limits per client, persisted
+//! phone codes, and replaced codes.
 
 use std::process::Stdio;
 
@@ -284,6 +284,67 @@ async fn short_pairing_codes_limit_online_guesses() {
             expected
         );
     }
+}
+
+// A client binds another loopback address only on Linux, which routes all of 127.0.0.0/8 to the
+// loopback interface.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn each_lan_device_spends_its_own_pairing_attempts() {
+    use mimux_wire::pb::{connection_service_client::ConnectionServiceClient, *};
+    let workspace = tempfile::tempdir().unwrap();
+    support::migrate_data_home(&workspace.path().join(".run/dev-state/data"));
+    let server = spawn_hermetic(workspace.path());
+    let lan_port = std::net::TcpListener::bind("0.0.0.0:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    ConnectionServiceClient::new(support::connect(server.port()).await)
+        .enable_lan_access(EnableLanAccessRequest {
+            port: Some(u32::from(lan_port)),
+        })
+        .await
+        .unwrap();
+    let lan = format!("http://127.0.0.1:{lan_port}");
+    let device = async |address: [u8; 4]| {
+        ConnectionServiceClient::new(
+            tonic::transport::Endpoint::from_shared(lan.clone())
+                .unwrap()
+                .local_address(Some(std::net::IpAddr::from(address)))
+                .connect()
+                .await
+                .unwrap(),
+        )
+    };
+    let guess = || {
+        let mut request = tonic::Request::new(PairDeviceRequest {
+            credential: "000000".to_owned(),
+            label: "Guess".to_owned(),
+            credential_in_response: false,
+        });
+        request
+            .metadata_mut()
+            .insert("origin", lan.parse().unwrap());
+        request
+    };
+    let mut first = device([127, 0, 0, 2]).await;
+    for _ in 0..5 {
+        assert_eq!(
+            first.pair_device(guess()).await.unwrap_err().code(),
+            tonic::Code::Unauthenticated
+        );
+    }
+    assert_eq!(
+        first.pair_device(guess()).await.unwrap_err().code(),
+        tonic::Code::ResourceExhausted
+    );
+    let mut second = device([127, 0, 0, 3]).await;
+    assert_eq!(
+        second.pair_device(guess()).await.unwrap_err().code(),
+        tonic::Code::Unauthenticated,
+        "another LAN device keeps its own attempts"
+    );
 }
 
 #[tokio::test]

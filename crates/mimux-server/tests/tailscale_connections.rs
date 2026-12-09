@@ -1,12 +1,12 @@
 #![cfg(test)]
 #![cfg(unix)]
 
-use std::{os::unix::fs::PermissionsExt as _, path::Path, process::Stdio};
+use std::{path::Path, process::Stdio};
 
 use mimux_wire::pb::{connection_service_client::ConnectionServiceClient, *};
 use prost::Message as _;
 
-use crate::support;
+use crate::support::{self, tailscale_installation::TailscaleInstallation};
 
 #[tokio::test]
 async fn tailscale_rpcs_configure_and_pair_an_existing_https_connection() {
@@ -302,6 +302,193 @@ async fn tailscale_status_preserves_reason_codes_and_diagnostics_through_the_rpc
     }
 }
 
+const TAILSCALE_ORIGIN: &str = "https://fixture.test.ts.net";
+// The server's pairing attempts module names its limits the same.
+const PAIRING_ATTEMPTS_PER_CLIENT_MAX: u8 = 5;
+const PAIRING_ATTEMPTS_MAX: u8 = 20;
+
+#[tokio::test]
+async fn the_loopback_listener_answers_loopback_names_and_the_enabled_tailscale_name_only() {
+    let installation = enabled_installation();
+    let server = spawn(installation.path());
+    let port = server.port();
+    assert_eq!(
+        installation.status_reads(),
+        0,
+        "nothing has told the server its Tailscale name yet"
+    );
+    assert_eq!(
+        manifest_status(port, tailscale_host()).await,
+        reqwest::StatusCode::OK,
+        "the first request Tailscale Serve forwards has the server read its Tailscale name"
+    );
+    assert_eq!(installation.status_reads(), 1);
+    for host in [
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("[::1]:{port}"),
+    ] {
+        assert_eq!(
+            manifest_status(port, &host).await,
+            reqwest::StatusCode::OK,
+            "{host}"
+        );
+    }
+    let rebound = format!("rebound.example:{port}");
+    assert_eq!(
+        manifest_status(port, &rebound).await,
+        reqwest::StatusCode::MISDIRECTED_REQUEST
+    );
+    let rebound_rpc = reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{port}/mimux.v1.ConnectionService/GetConnectionAuthentication"
+        ))
+        .header(reqwest::header::HOST, &rebound)
+        .header("content-type", "application/grpc-web+proto")
+        .body(vec![0_u8; 5])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        rebound_rpc.status(),
+        reqwest::StatusCode::MISDIRECTED_REQUEST
+    );
+    ConnectionServiceClient::new(support::connect(port).await)
+        .disable_tailscale_access(DisableTailscaleAccessRequest {})
+        .await
+        .unwrap();
+    assert_eq!(
+        manifest_status(port, tailscale_host()).await,
+        reqwest::StatusCode::MISDIRECTED_REQUEST,
+        "a disabled mapping leaves no Tailscale name to answer"
+    );
+}
+
+#[tokio::test]
+async fn tailnet_devices_and_this_computer_spend_their_own_pairing_attempts_under_a_cap_for_all() {
+    let installation = enabled_installation();
+    let server = spawn(installation.path());
+    let endpoint =
+        tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
+            .unwrap();
+    let mut tailnet = ConnectionServiceClient::new(
+        endpoint
+            .clone()
+            .origin(TAILSCALE_ORIGIN.parse().unwrap())
+            .connect()
+            .await
+            .unwrap(),
+    );
+    let localhost = format!("http://localhost:{}", server.port());
+    let mut local = ConnectionServiceClient::new(
+        endpoint
+            .origin(localhost.parse().unwrap())
+            .connect()
+            .await
+            .unwrap(),
+    );
+    for _ in 0..PAIRING_ATTEMPTS_PER_CLIENT_MAX {
+        assert_eq!(
+            guess_pairing_code(&mut tailnet, TAILSCALE_ORIGIN, Some("100.64.0.1")).await,
+            tonic::Code::Unauthenticated
+        );
+    }
+    assert_eq!(
+        guess_pairing_code(&mut tailnet, TAILSCALE_ORIGIN, Some("100.64.0.1")).await,
+        tonic::Code::ResourceExhausted
+    );
+    assert_eq!(
+        guess_pairing_code(
+            &mut tailnet,
+            TAILSCALE_ORIGIN,
+            Some("198.51.100.1, 100.64.0.1")
+        )
+        .await,
+        tonic::Code::ResourceExhausted,
+        "Tailscale Serve writes the last address, so one the device adds ahead of it changes nothing"
+    );
+    assert_eq!(
+        guess_pairing_code(&mut tailnet, TAILSCALE_ORIGIN, Some("100.64.0.2")).await,
+        tonic::Code::Unauthenticated,
+        "another tailnet device keeps its own attempts"
+    );
+    // Tailscale Serve passes on the Host a tailnet device sends and adds X-Forwarded-For, so a
+    // device can name localhost; such requests share one client's attempts, whatever address
+    // they carry.
+    for device in 0..PAIRING_ATTEMPTS_PER_CLIENT_MAX {
+        assert_eq!(
+            guess_pairing_code(&mut local, &localhost, Some(&format!("100.64.1.{device}"))).await,
+            tonic::Code::Unauthenticated
+        );
+    }
+    assert_eq!(
+        guess_pairing_code(&mut local, &localhost, Some("100.64.1.99")).await,
+        tonic::Code::ResourceExhausted
+    );
+    assert_eq!(
+        guess_pairing_code(&mut local, &localhost, None).await,
+        tonic::Code::Unauthenticated,
+        "forwarded requests naming localhost leave this computer's attempts alone"
+    );
+    let attempts_taken = 2 * PAIRING_ATTEMPTS_PER_CLIENT_MAX + 2;
+    for device in attempts_taken..PAIRING_ATTEMPTS_MAX {
+        assert_eq!(
+            guess_pairing_code(
+                &mut tailnet,
+                TAILSCALE_ORIGIN,
+                Some(&format!("100.64.2.{device}"))
+            )
+            .await,
+            tonic::Code::Unauthenticated
+        );
+    }
+    assert_eq!(
+        guess_pairing_code(&mut tailnet, TAILSCALE_ORIGIN, Some("100.64.3.1")).await,
+        tonic::Code::ResourceExhausted,
+        "every client together stops at the cap"
+    );
+    assert_eq!(
+        guess_pairing_code(&mut local, &localhost, None).await,
+        tonic::Code::ResourceExhausted,
+        "the cap holds this computer too"
+    );
+}
+
+/// The status of the client's manifest on the loopback listener for a request naming `host`.
+async fn manifest_status(port: u16, host: &str) -> reqwest::StatusCode {
+    reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{port}/manifest.webmanifest"))
+        .header(reqwest::header::HOST, host)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+/// Guesses a pairing code from `page`, with `X-Forwarded-For` naming `forwarded_for` as
+/// Tailscale Serve names the device whose request it forwards, or without it as this computer's
+/// programs send.
+async fn guess_pairing_code(
+    client: &mut ConnectionServiceClient<tonic::transport::Channel>,
+    page: &str,
+    forwarded_for: Option<&str>,
+) -> tonic::Code {
+    let mut request = tonic::Request::new(PairDeviceRequest {
+        credential: "000000".to_owned(),
+        label: "Guess".to_owned(),
+        credential_in_response: false,
+    });
+    request
+        .metadata_mut()
+        .insert("origin", page.parse().unwrap());
+    if let Some(forwarded_for) = forwarded_for {
+        request
+            .metadata_mut()
+            .insert("x-forwarded-for", forwarded_for.parse().unwrap());
+    }
+    client.pair_device(request).await.unwrap_err().code()
+}
+
 /// Reads the typed classification a client presents, never the status message.
 fn failure(
     status: &tonic::Status,
@@ -328,49 +515,22 @@ async fn status(client: &mut ConnectionServiceClient<support::Channel>) -> tails
         .unwrap()
 }
 
-fn installation() -> tempfile::TempDir {
-    let binary = Path::new(env!("CARGO_BIN_EXE_mimux-dev"));
-    let installation = tempfile::tempdir_in(binary.parent().unwrap()).unwrap();
-    std::fs::hard_link(binary, installation.path().join("mimux-server")).unwrap();
-    let cli = installation.path().join("mimux");
-    std::fs::write(&cli, r#"#!/bin/sh
-directory=$(dirname "$0")
-printf '%s\n' "$*" >> "$directory/calls"
-if [ "$4" != status ] && [ -f "$directory/mutation-exit" ]; then
-  printf '%s\n' 'not installed offline MagicDNS too old' >&2
-  exit "$(cat "$directory/mutation-exit")"
-fi
-case "$4" in
-  status)
-    cat "$directory/state"
-    if [ -f "$directory/status-exit" ]; then exit "$(cat "$directory/status-exit")"; fi
-    if grep -q '"state":"disabled"' "$directory/state"; then exit 3; fi
-    if grep -q '"state":"conflict"' "$directory/state"; then exit 4; fi
-    if grep -q '"state":"unavailable"' "$directory/state"; then exit 5; fi
-    ;;
-  enable)
-    [ "$5" = --json ] || exit 2
-    if grep -q '"state":"conflict"' "$directory/state"; then cat "$directory/state"; exit 4; fi
-    if grep -q '"state":"unavailable"' "$directory/state"; then cat "$directory/state"; exit 5; fi
-    printf '%s' '{"schema_version":1,"state":"enabled","url":"https://fixture.test.ts.net"}' > "$directory/state"
-    cat "$directory/state"
-    ;;
-  disable)
-    [ "$5" = --json ] || exit 2
-    printf '%s' '{"schema_version":1,"state":"disabled"}' > "$directory/state"
-    cat "$directory/state"
-    ;;
-  *) exit 2 ;;
-esac
-"#).unwrap();
-    std::fs::set_permissions(cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::write(
-        installation.path().join("state"),
-        r#"{"schema_version":1,"state":"disabled"}"#,
-    )
-    .unwrap();
+fn installation() -> TailscaleInstallation {
+    with_migrated_data_home(TailscaleInstallation::disabled())
+}
+
+/// An installation whose Tailscale access is on at [`TAILSCALE_ORIGIN`].
+fn enabled_installation() -> TailscaleInstallation {
+    with_migrated_data_home(TailscaleInstallation::enabled_at(TAILSCALE_ORIGIN))
+}
+
+fn with_migrated_data_home(installation: TailscaleInstallation) -> TailscaleInstallation {
     support::migrate_data_home(&installation.path().join(".run/dev-state/data"));
     installation
+}
+
+fn tailscale_host() -> &'static str {
+    TAILSCALE_ORIGIN.strip_prefix("https://").unwrap()
 }
 
 fn spawn(directory: &Path) -> support::ServerProcess {
