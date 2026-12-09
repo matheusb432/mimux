@@ -5,7 +5,9 @@ use std::{
 };
 
 use libghostty_vt::{
-    RenderState, Terminal, focus, key,
+    RenderState, Terminal,
+    alloc::Bytes,
+    focus, key,
     kitty::graphics::{RustPngDecoder, set_png_decoder},
     mouse, paste,
     render::{self, CellIterator, ImageIterator, RowIteration, RowIterator},
@@ -181,19 +183,20 @@ impl TerminalEngine {
         Ok(engine)
     }
 
-    /// Parses program output and returns the events it raised, in order.
-    ///
-    /// Output that changes the selected text, as `clear` and a prompt drawn over it do, drops the
-    /// selection, so no highlight stays over cells it no longer describes; a selection whose text
-    /// scrolls into history keeps it and stays, and one that cannot be read stays.
+    /// Parses program output and returns the events it raised, in order, as an [`OutputBatch`] of
+    /// one chunk.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<TerminalEvent> {
-        let selected = self.selection_text().ok().flatten();
-        self.terminal.vt_write(bytes);
-        if selected.is_some() && self.selection_text().ok().flatten() != selected {
-            // Clearing fails only as reading it would, which keeps the selection as before.
-            let _ = self.clear_selection();
+        self.output_batch().feed(bytes)
+    }
+
+    /// Starts feeding program output in chunks that no frame separates.
+    #[must_use]
+    pub fn output_batch(&mut self) -> OutputBatch<'_> {
+        let selected = self.selection_bytes().ok().flatten();
+        OutputBatch {
+            engine: self,
+            selected,
         }
-        self.take_events()
     }
 
     /// Applies a new surface layout; the primary screen reflows to the new width.
@@ -602,6 +605,40 @@ impl TerminalEngine {
 
     fn take_events(&mut self) -> Vec<TerminalEvent> {
         std::mem::take(&mut *self.events.borrow_mut())
+    }
+}
+
+/// Program output fed to a [`TerminalEngine`] in chunks, which no frame can show between since
+/// the batch borrows the engine.
+///
+/// When the batch drops, output that changed the selected text, as `clear` and a prompt drawn
+/// over it do, drops the selection, so no highlight stays over cells it no longer describes; a
+/// selection whose text scrolls into history keeps it and stays, and one that cannot be read
+/// stays. The batch reads the selected text once at its start and once as it drops, so text that
+/// changes and changes back within it keeps the selection.
+#[derive(Debug)]
+pub struct OutputBatch<'engine> {
+    engine: &'engine mut TerminalEngine,
+    selected: Option<Bytes<'static>>,
+}
+
+impl OutputBatch<'_> {
+    /// Parses one chunk of program output and returns the events it raised, in order.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<TerminalEvent> {
+        self.engine.terminal.vt_write(bytes);
+        self.engine.take_events()
+    }
+}
+
+impl Drop for OutputBatch<'_> {
+    fn drop(&mut self) {
+        let Some(selected) = self.selected.as_deref() else {
+            return;
+        };
+        if self.engine.selection_bytes().ok().flatten().as_deref() != Some(selected) {
+            // Clearing fails only as reading it would, which keeps the selection as before.
+            let _ = self.engine.clear_selection();
+        }
     }
 }
 

@@ -6,7 +6,8 @@ use std::{sync::TryLockError, time::Duration};
 
 use mimux_models::terminal::TerminalVisibility;
 use mimux_terminal_engine::{
-    EngineError, EngineOptions, FrameDamage, SurfaceLayout, TerminalEngine, TerminalEvent,
+    EngineError, EngineOptions, FrameDamage, OutputBatch, SurfaceLayout, TerminalEngine,
+    TerminalEvent,
 };
 use mimux_wire::terminal::{TERMINAL_DATA_BYTES_MAX, TerminalData, TerminalDimensions};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -136,7 +137,7 @@ impl TerminalThread {
                     let reset = effects.reset;
                     self.deliver(effects).await;
                     if reset {
-                        self.apply(engine, EngineInput::Reset);
+                        self.handle_events(engine.feed(FULL_RESET));
                     }
                     autoscroll_at = next_autoscroll(&surface, autoscroll_at);
                     frame_pending = true;
@@ -145,17 +146,7 @@ impl TerminalThread {
                     let Some(input) = input else {
                         return Ok(());
                     };
-                    if self.apply(engine, input) {
-                        output.applied();
-                    }
-                    for _ in 1..OUTPUT_BATCH_MAX {
-                        let Ok(input) = self.output.try_recv() else {
-                            break;
-                        };
-                        if self.apply(engine, input) {
-                            output.applied();
-                        }
-                    }
+                    self.apply_output_batch(engine, input, &mut output);
                     frame_pending = true;
                 }
                 changed = self.settings.changed(), if settings_open => {
@@ -234,11 +225,33 @@ impl TerminalThread {
         }
     }
 
-    /// Feeds `input` to the engine; returns whether it was the program's output.
-    fn apply(&self, engine: &mut TerminalEngine, input: EngineInput) -> bool {
+    /// Feeds `first` and the inputs queued behind it, up to [`OUTPUT_BATCH_MAX`], to the engine
+    /// as one batch.
+    fn apply_output_batch(
+        &mut self,
+        engine: &mut TerminalEngine,
+        first: EngineInput,
+        output: &mut AppliedOutput,
+    ) {
+        let mut batch = engine.output_batch();
+        if self.apply(&mut batch, first) {
+            output.applied();
+        }
+        for _ in 1..OUTPUT_BATCH_MAX {
+            let Ok(input) = self.output.try_recv() else {
+                break;
+            };
+            if self.apply(&mut batch, input) {
+                output.applied();
+            }
+        }
+    }
+
+    /// Feeds `input` to the batch; returns whether it was the program's output.
+    fn apply(&self, batch: &mut OutputBatch<'_>, input: EngineInput) -> bool {
         let (events, output) = match input {
-            EngineInput::Output(data) => (engine.feed(data.as_bytes()), true),
-            EngineInput::Reset => (engine.feed(FULL_RESET), false),
+            EngineInput::Output(data) => (batch.feed(data.as_bytes()), true),
+            EngineInput::Reset => (batch.feed(FULL_RESET), false),
         };
         self.handle_events(events);
         output

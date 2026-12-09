@@ -35,7 +35,7 @@ mod search;
 mod selection;
 mod selection_gesture;
 
-pub use engine::{EngineOptions, TerminalDefaults, TerminalEngine};
+pub use engine::{EngineOptions, OutputBatch, TerminalDefaults, TerminalEngine};
 pub use error::EngineError;
 pub use events::{ClipboardDestination, ClipboardWrite, TerminalEvent};
 pub use frame::{

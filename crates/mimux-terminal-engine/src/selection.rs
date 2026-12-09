@@ -1,4 +1,5 @@
 use libghostty_vt::{
+    alloc::Bytes,
     fmt::Format,
     screen::GridRef,
     selection::{FormatOptions, SelectLineOptions, SelectWordOptions, Selection},
@@ -90,15 +91,19 @@ impl TerminalEngine {
     /// The selected text with soft wraps joined and trailing blanks trimmed, if anything is
     /// selected.
     pub fn selection_text(&self) -> Result<Option<String>, EngineError> {
+        let bytes = self.selection_bytes()?;
+        Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    /// The formatted bytes [`Self::selection_text`] decodes.
+    pub(crate) fn selection_bytes(&self) -> Result<Option<Bytes<'static>>, EngineError> {
         let options = FormatOptions::new()
             .with_emit_format(Format::Plain)
             .with_unwrap(true)
             .with_trim(true);
-        let bytes = self
-            .terminal
+        self.terminal
             .format_selection_alloc(None, options)
-            .during("copy the selection")?;
-        Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+            .during("copy the selection")
     }
 
     fn install_selection(&self, selection: Option<&Selection<'_>>) -> Result<bool, EngineError> {
