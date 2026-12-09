@@ -18,7 +18,7 @@ use super::super::{
     api::create_project_terminal_sessions::{self, create_project_terminal_sessions},
     available_terminal_sessions::AvailableTerminalSessionsContext,
     terminal_model::{
-        away_hosts::AwayHosts,
+        away_hosts::{AwayHosts, host_away_elapsed},
         project_sessions::{project_for_session, project_session_names},
     },
 };
@@ -29,6 +29,7 @@ use crate::{
         error::log_error,
         toast::toast_context::ToastContext,
         ui::button::{Button, ButtonSize, ButtonVariant},
+        wall_clock,
     },
     views::{
         connections::host_wake_action::HostWakeAction,
@@ -112,31 +113,10 @@ impl HostAwayCheck {
     }
 }
 
-/// The current time as the host listing dates it.
-fn host_time_now() -> RemoteHostTime {
-    RemoteHostTime::from_unix_millis(js_sys::Date::now().to_i64().unwrap_or_default())
-}
-
-fn host_away_elapsed(since: RemoteHostTime, now: RemoteHostTime) -> Duration {
-    Duration::from_millis(
-        u64::try_from(now.unix_millis().saturating_sub(since.unix_millis())).unwrap_or_default(),
-    )
-}
-
-/// The current time, advancing while the calling view lives.
-fn use_host_time_clock() -> ReadSignal<RemoteHostTime> {
-    let now = RwSignal::new(host_time_now());
-    let timer = set_interval_with_handle(
-        move || now.set(host_time_now()),
-        HOST_AWAY_CLOCK_TICK_DURATION,
-    )
-    .ok();
-    on_cleanup(move || {
-        if let Some(timer) = timer {
-            timer.clear();
-        }
-    });
-    now.read_only()
+/// The current time as the host listing dates it, advancing while the calling view lives.
+fn use_host_time_clock() -> Signal<RemoteHostTime> {
+    let clock = wall_clock::use_wall_clock(HOST_AWAY_CLOCK_TICK_DURATION);
+    Signal::derive(move || RemoteHostTime::from_unix_millis(clock.get().as_millisecond()))
 }
 
 /// Covers the terminal area for `session`, whose host refused its terminal as away.

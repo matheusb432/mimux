@@ -24,6 +24,7 @@ use crate::shared::{
         eyebrow::Eyebrow,
         loading_ping::LoadingPing,
     },
+    wall_clock,
 };
 
 const LOG_WINDOW: Duration = Duration::from_hours(24);
@@ -222,7 +223,5 @@ fn LogContent(reading: LogReading, unsent: RwSignal<usize>) -> impl IntoView {
 }
 
 fn unix_now() -> ClientEventTime {
-    ClientEventTime::from_unix_millis(
-        num_traits::ToPrimitive::to_i64(&js_sys::Date::now()).unwrap_or_default(),
-    )
+    ClientEventTime::from_unix_millis(wall_clock::now_unix_ms())
 }

@@ -430,9 +430,7 @@ fn storage() -> Option<web_sys::Storage> {
 
 #[cfg(target_arch = "wasm32")]
 fn unix_now() -> ClientEventTime {
-    ClientEventTime::from_unix_millis(
-        num_traits::ToPrimitive::to_i64(&js_sys::Date::now()).unwrap_or_default(),
-    )
+    ClientEventTime::from_unix_millis(crate::shared::wall_clock::now_unix_ms())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

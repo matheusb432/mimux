@@ -3,11 +3,7 @@
 use std::time::Duration;
 
 use gloo_timers::future::TimeoutFuture;
-use leptos::{
-    leptos_dom::helpers::{IntervalHandle, set_interval_with_handle},
-    prelude::*,
-    task::spawn_local,
-};
+use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::{t_string, td_string};
 use mimux_client::{MimuxClient, request};
 use mimux_i18n::{host_away_since, host_away_title, use_i18n};
@@ -21,7 +17,7 @@ use super::super::{
     host_away_landing::AwaySessionsOpenedOnPurpose,
     terminal_activity::TerminalActivityContext,
     terminal_model::{
-        away_hosts::AwayHosts,
+        away_hosts::{AwayHosts, host_away_elapsed},
         terminal_tabs::{HostShelf, TerminalRail, TuckedTerminalTab},
     },
 };
@@ -38,6 +34,7 @@ use crate::{
             icon_button::IconButton,
             lucide_icon::LucideIcon,
         },
+        wall_clock,
     },
     views::{
         connections::host_wake_action::HostWakeAction, projects::api::query::use_list_projects,
@@ -268,48 +265,10 @@ fn use_shown_shelf(sheet: HostShelfSheet, rail: Memo<TerminalRail>) -> Memo<Opti
     })
 }
 
-/// The device's clock in Unix milliseconds, refreshed while the sheet is open.
-fn use_open_sheet_clock(sheet: HostShelfSheet) -> RwSignal<i64> {
-    let now = RwSignal::new(device_now_millis());
-    let interval = StoredValue::new(None::<IntervalHandle>);
-    let stop = move || {
-        if let Some(handle) = interval.try_get_value().flatten() {
-            handle.clear();
-        }
-        interval.try_set_value(None);
-    };
-    Effect::new(move |_| {
-        stop();
-        if !sheet.open.get() {
-            return;
-        }
-        now.set(device_now_millis());
-        interval.set_value(
-            set_interval_with_handle(
-                move || {
-                    now.try_set(device_now_millis());
-                },
-                HOST_SHELF_CLOCK_INTERVAL,
-            )
-            .ok(),
-        );
-    });
-    on_cleanup(stop);
-    now
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the clock's milliseconds fit an i64 for millions of years"
-)]
-fn device_now_millis() -> i64 {
-    js_sys::Date::now() as i64
-}
-
-fn elapsed_since(since: RemoteHostTime, now_millis: i64) -> Duration {
-    Duration::from_millis(
-        u64::try_from(now_millis.saturating_sub(since.unix_millis())).unwrap_or_default(),
-    )
+/// The device's clock as the host listing dates it, refreshed while the sheet is open.
+fn use_open_sheet_clock(sheet: HostShelfSheet) -> Signal<RemoteHostTime> {
+    let clock = wall_clock::use_wall_clock_while(HOST_SHELF_CLOCK_INTERVAL, sheet.open.into());
+    Signal::derive(move || RemoteHostTime::from_unix_millis(clock.get().as_millisecond()))
 }
 
 /// The sheet of the away host whose mark opened it: its state, since when, its tucked tabs by
@@ -335,7 +294,7 @@ pub(in crate::views::terminal) fn HostShelfSheetView(rail: Memo<TerminalRail>) -
         Some(host_away_since(
             locale,
             &device_time(locale)(since),
-            elapsed_since(since, now.get()),
+            host_away_elapsed(since, now.get()),
         ))
     };
     let host_name = Signal::derive(move || {
@@ -633,12 +592,5 @@ mod tests {
             ),
             None
         );
-    }
-
-    #[test]
-    fn elapsed_time_counts_from_the_outage_and_never_runs_backwards() {
-        let since = RemoteHostTime::from_unix_millis(60_000);
-        assert_eq!(elapsed_since(since, 180_000), Duration::from_mins(2));
-        assert_eq!(elapsed_since(since, 0), Duration::ZERO);
     }
 }

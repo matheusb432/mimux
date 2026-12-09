@@ -58,7 +58,7 @@ impl ListedAgent {
 /// What every row reads and asks of the screen that lists it.
 #[derive(Clone, Copy)]
 pub(crate) struct AgentRowActions {
-    pub(crate) now: ReadSignal<AgentTime>,
+    pub(crate) now: Signal<AgentTime>,
     /// Agents whose answer is on its way.
     pub(crate) answering: Signal<HashSet<AgentKey>>,
     /// Opens an agent's session, as the feed names it: with no host on the box it came from.
@@ -199,7 +199,7 @@ fn AgentRowMeta(
     since: AgentTime,
     closed: bool,
     activity: AgentActivity,
-    now: ReadSignal<AgentTime>,
+    now: Signal<AgentTime>,
     context: Option<u8>,
 ) -> impl IntoView {
     let i18n = use_i18n();

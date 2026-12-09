@@ -30,6 +30,7 @@ use crate::shared::{
     foreground::{ForegroundContext, ForegroundEvent, now_ms},
     snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
     streaming::{SessionGeneration, SessionSince, going_down::GoingDown},
+    wall_clock,
 };
 
 const SESSION_OPEN_POLL_MS: u32 = 250;
@@ -188,9 +189,7 @@ impl GatewayReachabilityStatus {
 
     /// Records that the box the app calls answered, at most once within the spacing.
     fn record_gateway_answer(self, gateway: Gateway) {
-        let at = mimux_models::RemoteHostTime::from_unix_millis(
-            num_traits::ToPrimitive::to_i64(&js_sys::Date::now()).unwrap_or_default(),
-        );
+        let at = mimux_models::RemoteHostTime::from_unix_millis(wall_clock::now_unix_ms());
         let machine = gateway.name_untracked();
         let recent = self
             .gateway_answer
@@ -465,7 +464,7 @@ impl ReachabilityWatcher {
             .get_untracked()
             .filter(|announced| left.as_ref() == Some(&announced.origin))
             .is_some_and(|announced| {
-                let now = num_traits::ToPrimitive::to_i64(&js_sys::Date::now()).unwrap_or_default();
+                let now = wall_clock::now_unix_ms();
                 now.saturating_sub(announced.down.at.unix_millis())
                     < i64::try_from(LEFT_BOX_CHECK_INTERVAL_MS).unwrap_or(i64::MAX)
             });

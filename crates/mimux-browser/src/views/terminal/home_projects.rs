@@ -80,7 +80,7 @@ struct HomeProjects {
     resume_open: RwSignal<bool>,
 }
 
-pub(super) fn provide_home_projects() -> ReadSignal<AgentTime> {
+pub(super) fn provide_home_projects() -> Signal<AgentTime> {
     let agents = expect_context::<AgentsContext>();
     agents.show_details();
     let app_items = expect_context::<AppItemsContext>();
@@ -261,7 +261,7 @@ fn use_details_blocks(
     groups: Memo<Vec<DetailsProjectGroup>>,
     threads: Memo<Vec<ListedThread>>,
     apps_feed: ReadSignal<AppItemsFeed>,
-    now: ReadSignal<AgentTime>,
+    now: Signal<AgentTime>,
     review: ThreadReviewActions,
     resume: Callback<ListedThread>,
 ) -> DetailsBlocks {

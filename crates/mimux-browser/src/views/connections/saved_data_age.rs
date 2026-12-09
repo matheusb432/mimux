@@ -4,9 +4,8 @@ use std::time::Duration;
 
 use leptos::prelude::*;
 use mimux_models::RemoteHostTime;
-use num_traits::ToPrimitive as _;
 
-use crate::shared::snapshot_store::snapshot_format::SnapshotSavedAt;
+use crate::shared::{snapshot_store::snapshot_format::SnapshotSavedAt, wall_clock};
 
 /// How often the age is read again while saved data shows, so its "how long ago" stays within a
 /// minute.
@@ -40,37 +39,13 @@ impl SavedDataAge {
 pub(crate) fn follow_saved_data_age(
     since: Signal<Option<SnapshotSavedAt>>,
 ) -> Signal<Option<SavedDataAge>> {
-    let now = RwSignal::new(device_now_unix_ms());
-    let timer = StoredValue::new(None::<IntervalHandle>);
-    let stop = move || {
-        if let Some(timer) = timer.try_update_value(Option::take).flatten() {
-            timer.clear();
-        }
-    };
-    Effect::new(move |_| {
-        let showing = since.with(Option::is_some);
-        stop();
-        if showing {
-            now.set(device_now_unix_ms());
-            timer.set_value(
-                set_interval_with_handle(
-                    move || now.set(device_now_unix_ms()),
-                    SAVED_DATA_AGE_TICK_DURATION,
-                )
-                .ok(),
-            );
-        }
-    });
-    on_cleanup(stop);
+    let showing = Signal::derive(move || since.with(Option::is_some));
+    let clock = wall_clock::use_wall_clock_while(SAVED_DATA_AGE_TICK_DURATION, showing);
     Signal::derive(move || {
         since
             .get()
-            .map(|saved_at| SavedDataAge::new(saved_at, now.get()))
+            .map(|saved_at| SavedDataAge::new(saved_at, clock.get().as_millisecond()))
     })
-}
-
-fn device_now_unix_ms() -> i64 {
-    js_sys::Date::now().to_i64().unwrap_or_default()
 }
 
 #[cfg(test)]

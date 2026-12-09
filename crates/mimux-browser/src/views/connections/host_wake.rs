@@ -18,7 +18,7 @@ use num_traits::ToPrimitive as _;
 
 use super::{gateway::Gateway, workspace_boxes::BoxReachability};
 use crate::{
-    shared::{error::log_error, grpc::RequestError},
+    shared::{error::log_error, grpc::RequestError, wall_clock},
     views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext,
 };
 
@@ -41,11 +41,6 @@ pub(crate) struct HostWakes {
     hosts: StoredValue<Vec<RemoteHostSessions>>,
     client: StoredValue<MimuxClient>,
     gateway: Gateway,
-}
-
-/// The device's clock as host listings date things.
-fn device_now() -> RemoteHostTime {
-    RemoteHostTime::from_unix_millis(js_sys::Date::now().to_i64().unwrap_or_default())
 }
 
 /// Each wake in `wakes` once the box the app calls lists its host as `hosts` says at `now`, without
@@ -101,14 +96,17 @@ impl HostWakes {
         let available = expect_context::<AvailableTerminalSessionsContext>();
         let wakes = Self {
             wakes: RwSignal::new(Vec::new()),
-            now: RwSignal::new(device_now()),
+            now: RwSignal::new(RemoteHostTime::from_unix_millis(wall_clock::now_unix_ms())),
             hosts: StoredValue::new(Vec::new()),
             client: StoredValue::new(expect_context::<MimuxClient>()),
             gateway: expect_context::<Gateway>(),
         };
         Effect::new(move |_| {
             let hosts = available.remote_hosts();
-            wakes.follow(&hosts, device_now());
+            wakes.follow(
+                &hosts,
+                RemoteHostTime::from_unix_millis(wall_clock::now_unix_ms()),
+            );
             wakes.hosts.set_value(hosts);
         });
         provide_context(wakes);
@@ -184,7 +182,7 @@ impl HostWakes {
             .await;
         let error = match result {
             Ok(_) => {
-                let now = device_now();
+                let now = RemoteHostTime::from_unix_millis(wall_clock::now_unix_ms());
                 self.update_progress(&host, |progress| progress.sent(now));
                 return self.wait_for(&client, &host).await;
             }
@@ -221,7 +219,10 @@ impl HostWakes {
             let Some(hosts) = self.hosts.try_get_value() else {
                 return;
             };
-            self.follow(&hosts, device_now());
+            self.follow(
+                &hosts,
+                RemoteHostTime::from_unix_millis(wall_clock::now_unix_ms()),
+            );
         }
     }
 }

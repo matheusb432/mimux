@@ -16,7 +16,6 @@ use mimux_models::{
     agents::{AgentActivityRevision, AgentAnswer, AgentKey, AgentTime},
 };
 use mimux_wire::agents::AgentAnswerRequest;
-use num_traits::ToPrimitive as _;
 
 use super::{
     agents_feed::AgentsFeed,
@@ -24,10 +23,11 @@ use super::{
 };
 use crate::shared::{
     grpc::report_request_error, toast::toast_context::ToastContext, ui::lucide_icon::LucideIcon,
+    wall_clock,
 };
 
 /// How often elapsed times advance while a list shows.
-const CLOCK_TICK_SECONDS: u64 = 15;
+const AGENT_CLOCK_TICK_DURATION: Duration = Duration::from_secs(15);
 
 /// Answers an agent once at a time per agent, and says why an answer failed; `answering` holds the
 /// agents whose answer is on its way.
@@ -84,7 +84,7 @@ fn answer_error_message(locale: Locale, error: &AnswerAgentError) -> String {
 #[component]
 pub(crate) fn ReconnectingHosts(feed: ReadSignal<AgentsFeed>) -> impl IntoView {
     let i18n = use_i18n();
-    let now = RwSignal::new(remote_host_now());
+    let now = RwSignal::new(RemoteHostTime::from_unix_millis(wall_clock::now_unix_ms()));
     let timer = StoredValue::new(None::<TimeoutHandle>);
     let notices_enabled = RwSignal::new(true);
     let hosts = Memo::new(move |_| {
@@ -92,7 +92,7 @@ pub(crate) fn ReconnectingHosts(feed: ReadSignal<AgentsFeed>) -> impl IntoView {
             return Vec::new();
         }
         now.get();
-        let now = remote_host_now();
+        let now = RemoteHostTime::from_unix_millis(wall_clock::now_unix_ms());
         feed.with(|feed| match feed {
             AgentsFeed::Known { snapshot, .. } => snapshot
                 .remote_hosts
@@ -111,7 +111,7 @@ pub(crate) fn ReconnectingHosts(feed: ReadSignal<AgentsFeed>) -> impl IntoView {
         if !hosts.with(Vec::is_empty) {
             match set_timeout_with_handle(
                 move || {
-                    now.try_set(remote_host_now());
+                    now.try_set(RemoteHostTime::from_unix_millis(wall_clock::now_unix_ms()));
                 },
                 Duration::from_secs(1),
             ) {
@@ -139,29 +139,9 @@ pub(crate) fn ReconnectingHosts(feed: ReadSignal<AgentsFeed>) -> impl IntoView {
     }
 }
 
-fn remote_host_now() -> RemoteHostTime {
-    RemoteHostTime::from_unix_millis(js_sys::Date::now().to_i64().unwrap_or_default())
-}
-
-/// The current time, advancing while the calling view lives.
-pub(crate) fn use_agent_clock() -> ReadSignal<AgentTime> {
-    let now = RwSignal::new(current_agent_time());
-    let timer = set_interval_with_handle(
-        move || now.set(current_agent_time()),
-        Duration::from_secs(CLOCK_TICK_SECONDS),
-    )
-    .ok();
-    on_cleanup(move || {
-        if let Some(timer) = timer {
-            timer.clear();
-        }
-    });
-    now.read_only()
-}
-
 /// This device's clock, which the agents' and apps' machines share closely enough for elapsed
-/// minutes.
-fn current_agent_time() -> AgentTime {
-    let micros = (js_sys::Date::now() * 1_000.0).to_i64().unwrap_or(0);
-    AgentTime::from_unix_micros(micros)
+/// minutes, advancing while the calling view lives.
+pub(crate) fn use_agent_clock() -> Signal<AgentTime> {
+    let clock = wall_clock::use_wall_clock(AGENT_CLOCK_TICK_DURATION);
+    Signal::derive(move || AgentTime::from_unix_micros(clock.get().as_microsecond()))
 }

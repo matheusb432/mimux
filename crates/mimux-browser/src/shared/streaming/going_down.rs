@@ -8,12 +8,11 @@ use mimux_models::{GatewayMachine, RemoteHostPowerDown, RemoteHostTime};
 use mimux_wire::host_power::{
     STREAM_CONNECTION_NOTICE_BYTES_MAX, StreamConnectionNotice, decode_stream_connection_notice,
 };
-use num_traits::ToPrimitive as _;
 use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{ReadableStream, ReadableStreamDefaultReader};
 
-use crate::shared::web_transport::WebTransport;
+use crate::shared::{wall_clock, web_transport::WebTransport};
 
 /// Bounds the notice streams one connection reads, since a box sends one before it closes.
 const NOTICE_STREAMS_PER_SESSION_MAX: usize = 4;
@@ -70,9 +69,7 @@ pub(super) async fn follow_notices(transport: WebTransport, gateway: GatewayMach
             announce(&GoingDown {
                 gateway: gateway.clone(),
                 down,
-                at: RemoteHostTime::from_unix_millis(
-                    js_sys::Date::now().to_i64().unwrap_or_default(),
-                ),
+                at: RemoteHostTime::from_unix_millis(wall_clock::now_unix_ms()),
             });
         }
     }

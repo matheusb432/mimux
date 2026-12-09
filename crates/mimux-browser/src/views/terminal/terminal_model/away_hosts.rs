@@ -1,6 +1,10 @@
 //! The configured hosts that are away, whose tabs the rail tucks into one shelf each.
 
-use mimux_models::{HostSession, RemoteHost, RemoteHostSessions, RemoteHostUnavailable};
+use std::time::Duration;
+
+use mimux_models::{
+    HostSession, RemoteHost, RemoteHostSessions, RemoteHostTime, RemoteHostUnavailable,
+};
 
 /// A configured host the serving box holds as away, as
 /// [`mimux_models::RemoteHostUnavailableCause::is_away`] decides, with why and since when.
@@ -25,6 +29,13 @@ impl AwayHost {
     pub(crate) fn runs(&self, session: &HostSession) -> bool {
         session.host() == Some(self.host())
     }
+}
+
+/// How long a host has been away at `now` since `since`, zero while the clock reads earlier.
+pub(crate) fn host_away_elapsed(since: RemoteHostTime, now: RemoteHostTime) -> Duration {
+    Duration::from_millis(
+        u64::try_from(now.unix_millis().saturating_sub(since.unix_millis())).unwrap_or_default(),
+    )
 }
 
 /// The away hosts among the configured hosts, in configuration order.
@@ -80,8 +91,8 @@ impl AwayHosts {
 #[cfg(test)]
 mod tests {
     use mimux_models::{
-        RemoteHostConnection, RemoteHostListing, RemoteHostSleepReason, RemoteHostTime,
-        RemoteHostUnavailableCause, SessionName,
+        RemoteHostConnection, RemoteHostListing, RemoteHostSleepReason, RemoteHostUnavailableCause,
+        SessionName,
     };
 
     use super::*;
@@ -207,5 +218,15 @@ mod tests {
             )),
             listed
         );
+    }
+
+    #[test]
+    fn elapsed_time_counts_from_the_outage_and_never_runs_backwards() {
+        let at = RemoteHostTime::from_unix_millis;
+        assert_eq!(
+            host_away_elapsed(at(60_000), at(180_000)),
+            Duration::from_mins(2)
+        );
+        assert_eq!(host_away_elapsed(at(60_000), at(0)), Duration::ZERO);
     }
 }

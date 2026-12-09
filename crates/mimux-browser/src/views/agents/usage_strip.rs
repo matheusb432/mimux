@@ -24,7 +24,7 @@ use crate::shared::ui::{
 };
 
 #[component]
-pub(crate) fn UsageStrip(now: ReadSignal<AgentTime>) -> impl IntoView {
+pub(crate) fn UsageStrip(now: Signal<AgentTime>) -> impl IntoView {
     let i18n = use_i18n();
     let usage = use_usage_feed();
     let unfolded = RwSignal::new(false);
@@ -166,7 +166,7 @@ fn UsageChip(account: ClaudeAccountUsage, named: bool) -> impl IntoView {
 fn UsageRows(
     accounts: Memo<Vec<ClaudeAccountUsage>>,
     named: Memo<bool>,
-    now: ReadSignal<AgentTime>,
+    now: Signal<AgentTime>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     view! {
@@ -224,7 +224,7 @@ fn UsageRows(
 }
 
 #[component]
-fn UsageCell(window: Option<UsageWindow>, now: ReadSignal<AgentTime>) -> impl IntoView {
+fn UsageCell(window: Option<UsageWindow>, now: Signal<AgentTime>) -> impl IntoView {
     let i18n = use_i18n();
     let Some((used, resets_at)) = window.and_then(|window| Some((window.used?, window.resets_at)))
     else {

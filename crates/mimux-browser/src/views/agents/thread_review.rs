@@ -19,7 +19,7 @@ use crate::shared::grpc::report_request_error;
 
 pub(crate) fn use_threads(
     feed: ReadSignal<AgentsFeed>,
-    now: ReadSignal<AgentTime>,
+    now: Signal<AgentTime>,
 ) -> (Memo<Vec<ListedThread>>, ThreadReviewActions) {
     let reviews = RwSignal::new(LocalReviews::default());
     Effect::new(move |_| {

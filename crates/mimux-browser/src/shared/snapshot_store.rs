@@ -19,7 +19,6 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use leptos::prelude::*;
 use mimux_models::GatewayMachine;
-use num_traits::ToPrimitive as _;
 use send_wrapper::SendWrapper;
 
 use self::snapshot_format::{
@@ -30,6 +29,7 @@ use crate::shared::{
     browser_storage::local_storage,
     error::{log_warning, opaque_diagnostic},
     foreground::{ForegroundContext, ForegroundEvent, ForegroundSubscription},
+    wall_clock,
 };
 
 const SNAPSHOT_STORAGE_KEY: &str = "mimux.snapshot.workspace";
@@ -337,7 +337,7 @@ impl SnapshotStore {
     /// Writes the followed values over the kept ones, when any changed since the last write.
     fn write(self) {
         let shown = self.shown.try_get_untracked().unwrap_or_default();
-        let now = SnapshotSavedAt::from_unix_ms(js_sys::Date::now().to_i64().unwrap_or_default());
+        let now = SnapshotSavedAt::from_unix_ms(wall_clock::now_unix_ms());
         let Some(text) = self
             .with_state(|state| {
                 state.write_scheduled = false;
