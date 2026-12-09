@@ -92,7 +92,7 @@ impl SettingsProgram {
         }
     }
 
-    /// `mimux --port <port> ghostty settings --section appearance`, reading the window's
+    /// `mimux --port <port> gui settings --section appearance`, reading the window's
     /// configuration.
     pub fn command(&self) -> Result<ProgramCommand, SettingsProgramError> {
         let program = self
@@ -103,7 +103,7 @@ impl SettingsProgram {
         let arguments = [
             "--port",
             port.as_str(),
-            "ghostty",
+            "gui",
             "settings",
             "--section",
             "appearance",

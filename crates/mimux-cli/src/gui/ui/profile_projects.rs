@@ -281,7 +281,7 @@ pub(super) mod tests {
         )
     }
 
-    pub(in crate::ghostty::ui) fn editor() -> ProfileProjectsEditor {
+    pub(in crate::gui::ui) fn editor() -> ProfileProjectsEditor {
         let profile = Profile::try_new(
             ProfileId::try_new(1).unwrap(),
             ProfileName::try_new("Work".to_owned()).unwrap(),

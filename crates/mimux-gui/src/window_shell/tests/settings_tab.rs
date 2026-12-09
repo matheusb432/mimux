@@ -17,7 +17,7 @@ fn the_settings_tab_runs_the_picker_after_the_session_tabs_and_out_of_the_deskto
         [
             "--port",
             "7681",
-            "ghostty",
+            "gui",
             "settings",
             "--section",
             "appearance",

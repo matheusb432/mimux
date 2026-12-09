@@ -1,5 +1,5 @@
 //! The settings picker's session-bus endpoint, `io.github.mimux.Desktop1`, served on the
-//! application's connection, so `mimux ghostty settings` drives the session window's desktop.
+//! application's connection, so `mimux gui settings` drives the session window's desktop.
 //!
 //! GIO dispatches calls on the GTK main thread, which queues each for the desktop task and
 //! answers once the desktop replies or [`REPLY_TIMEOUT`] passes; the desktop emits

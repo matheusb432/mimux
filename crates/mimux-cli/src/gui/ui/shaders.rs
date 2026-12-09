@@ -150,13 +150,13 @@ pub(super) mod tests {
     use super::*;
 
     /// The file of [`catalog`]'s shader `name`.
-    pub(in crate::ghostty::ui) fn shader_path(name: &str) -> ShaderPath {
+    pub(in crate::gui::ui) fn shader_path(name: &str) -> ShaderPath {
         ShaderPath::try_new(PathBuf::from(format!("/shaders/{name}.glsl"))).unwrap()
     }
 
     /// Trails `tail` (rendered last) and `stardust`, overlays `fireflies` and `aurora`, and the
     /// cursor `glow`.
-    pub(in crate::ghostty::ui) fn catalog() -> ShaderCatalog {
+    pub(in crate::gui::ui) fn catalog() -> ShaderCatalog {
         let entry = |name: &str, role, render_last| ShaderCatalogEntry {
             name: name.to_owned(),
             role,

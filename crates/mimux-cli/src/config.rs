@@ -5,10 +5,21 @@ use std::{
 };
 
 use mimux_client::local_server;
+#[cfg(target_os = "linux")]
+use mimux_client::local_server::gui_settings::{
+    ConfigurationKey, GuiSettingTableError, find_gui_setting,
+};
 use mimux_models::connections::ConfiguredServerPort;
 use toml_edit::{DocumentMut, Item, value};
 
 use crate::error::Error;
+
+/// The picker's key table and the key the configuration sets it at.
+#[cfg(target_os = "linux")]
+pub(crate) struct GuiSettingsKeys<'document> {
+    pub(crate) key: ConfigurationKey,
+    pub(crate) table: &'document dyn toml_edit::TableLike,
+}
 
 pub struct UserConfig {
     path: PathBuf,
@@ -25,26 +36,26 @@ impl UserConfig {
         self.server_port
     }
 
-    /// Reads `ghostty.settings.keys` on demand so a malformed picker keymap cannot block other
-    /// commands.
+    /// Reads `gui.settings.keys`, or `ghostty.settings.keys` when `[gui]` leaves it out, on demand
+    /// so a malformed picker keymap cannot block other commands.
     #[cfg(target_os = "linux")]
-    pub(crate) fn ghostty_settings_keys(&self) -> Result<Option<&dyn toml_edit::TableLike>, Error> {
-        const KEYS_PATH: [&str; 3] = ["ghostty", "settings", "keys"];
-        let mut item = self.document.as_item();
-        for (depth, name) in KEYS_PATH.into_iter().enumerate() {
-            let Some(child) = item.get(name) else {
-                return Ok(None);
-            };
-            if child.as_table_like().is_none() {
-                return Err(Error::InvalidInvocation(format!(
-                    "`{}` in `{}` must be a table",
-                    KEYS_PATH[..=depth].join("."),
-                    self.path.display()
-                )));
-            }
-            item = child;
-        }
-        Ok(item.as_table_like())
+    pub(crate) fn gui_settings_keys(&self) -> Result<Option<GuiSettingsKeys<'_>>, Error> {
+        let invalid = |error: GuiSettingTableError| Error::InvalidInvocation(error.to_string());
+        let Some(setting) =
+            find_gui_setting(&self.document, &self.path, &["settings", "keys"]).map_err(invalid)?
+        else {
+            return Ok(None);
+        };
+        let Some(table) = setting.item.as_table_like() else {
+            return Err(invalid(GuiSettingTableError {
+                key: setting.key,
+                configuration: self.path.clone(),
+            }));
+        };
+        Ok(Some(GuiSettingsKeys {
+            key: setting.key,
+            table,
+        }))
     }
 
     pub fn save_server_port(&mut self, port: ConfiguredServerPort) -> Result<(), Error> {
@@ -216,22 +227,36 @@ mod tests {
         };
 
         assert!(
-            load("[ghostty]\nshader_catalog = 'shaders.toml'\n")
-                .ghostty_settings_keys()
+            load("[gui]\nshader_catalog = 'shaders.toml'\n")
+                .gui_settings_keys()
                 .unwrap()
                 .is_none()
         );
-        let configuration = load("[ghostty.settings.keys]\nsave = 'ctrl+w'\n");
-        let keys = configuration.ghostty_settings_keys().unwrap().unwrap();
+        let saved_keys = |configuration: &UserConfig| {
+            let keys = configuration.gui_settings_keys().unwrap().unwrap();
+            let save = keys.table.get("save").and_then(toml_edit::Item::as_str);
+            (keys.key.to_string(), save.map(str::to_owned))
+        };
         assert_eq!(
-            keys.get("save").and_then(toml_edit::Item::as_str),
-            Some("ctrl+w")
+            saved_keys(&load("[gui.settings.keys]\nsave = 'ctrl+w'\n")),
+            ("gui.settings.keys".to_owned(), Some("ctrl+w".to_owned()))
         );
-        let configuration = load("[ghostty]\nsettings = { keys = 'q' }\n");
-        let error = configuration.ghostty_settings_keys().err().unwrap();
-        assert!(
-            error.to_string().starts_with("`ghostty.settings.keys` in"),
-            "{error}"
+        assert_eq!(
+            saved_keys(&load("[ghostty.settings.keys]\nsave = 'ctrl+e'\n")),
+            (
+                "ghostty.settings.keys".to_owned(),
+                Some("ctrl+e".to_owned())
+            )
         );
+        for (contents, key) in [
+            ("[gui]\nsettings = { keys = 'q' }\n", "gui.settings.keys"),
+            ("[ghostty]\nsettings = 'q'\n", "ghostty.settings"),
+        ] {
+            let error = load(contents).gui_settings_keys().err().unwrap();
+            assert!(
+                error.to_string().starts_with(&format!("`{key}` in")),
+                "{error}"
+            );
+        }
     }
 }

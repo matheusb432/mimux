@@ -21,6 +21,7 @@ use toml_edit::DocumentMut;
 use crate::MimuxClient;
 
 pub mod ask;
+pub mod gui_settings;
 #[cfg(target_os = "linux")]
 pub mod pet_control;
 #[cfg(target_os = "linux")]

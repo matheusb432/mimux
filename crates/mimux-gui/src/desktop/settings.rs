@@ -19,7 +19,7 @@ use tokio::runtime::RuntimeFlavor;
 use crate::{atomic_write, port_directory, port_state_file::PortStateFile};
 
 const APPEARANCE_CONFIG_HEADER: &str =
-    "# Managed by mimux-gui and `mimux ghostty settings`; loads after the Ghostty configuration.\n";
+    "# Managed by mimux-gui and `mimux gui settings`; loads after the Ghostty configuration.\n";
 
 #[derive(Clone)]
 pub struct DesktopSettingsFile {

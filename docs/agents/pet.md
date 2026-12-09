@@ -8,7 +8,7 @@ The [click policy](../../crates/mimux-pet/src/desk/click.rs) chooses a waiting s
 [GUI launch](../../crates/mimux-pet/src/desk/gui_launch.rs) owns executable discovery, detached launches, and the input’s startup notification.
 The pet’s Sessions and Settings entry points forward into mimux-gui.
 
-The GUI’s [Pet section](../../crates/mimux-cli/src/ghostty/ui/pet.rs) edits the running pet through the [shared client boundary](../../crates/mimux-client/src/local_server/pet_control.rs).
+The GUI’s [Pet section](../../crates/mimux-cli/src/gui/ui/pet.rs) edits the running pet through the [shared client boundary](../../crates/mimux-client/src/local_server/pet_control.rs).
 [The wire contract](../../crates/mimux-wire/src/pet.rs) owns its choices, requests, and published settings; the pet’s [control socket](../../crates/mimux-pet/src/desk/control.rs) receives and applies them.
 Account visibility remains in the picker’s Usage section.
 
@@ -49,7 +49,7 @@ Account visibility lives in `accounts_shown`, mimux-gui's sidebar windows in `si
 [The wire contract](../../crates/mimux-wire/src/usage_display.rs) owns the shared fields, Show, Hide, Only when current, the sidebar windows, the agent rows, and legacy decoding; a missing or invalid field takes its default without resetting the others.
 [The server's follower](../../crates/mimux-server/src/usage_display.rs) rereads `accounts_shown` through [its adapter](../../crates/mimux-infra/src/usage_display.rs) and `WatchUsage` carries it, so the browser applies the same choice.
 [The shared file boundary](../../crates/mimux-client/src/local_server/usage_display.rs) owns reading the choices for native surfaces and every write to the file: each writer copies the legacy state first, then takes the file's lock, rereads it, changes only its own fields, and replaces it whole, so no writer saves a stale copy of another's fields.
-The pet saves its placement and appearance fields through it and keeps the shared fields; the settings picker’s [Usage section](../../crates/mimux-cli/src/ghostty/ui/usage.rs) saves one account's choice, the sidebar windows, or the agent rows whether or not the pet runs, and older pet binaries may drop fields they do not know; update the pet when adding a shared field.
+The pet saves its placement and appearance fields through it and keeps the shared fields; the settings picker’s [Usage section](../../crates/mimux-cli/src/gui/ui/usage.rs) saves one account's choice, the sidebar windows, or the agent rows whether or not the pet runs, and older pet binaries may drop fields they do not know; update the pet when adding a shared field.
 The running pet rereads the choices on its loop, as [the desk](../../crates/mimux-pet/src/desk.rs) times it, and redraws the widget.
 mimux-gui watches the file and redraws an open Agents sidebar when it changes, and still rereads it on its periodic redraw.
 Readers use legacy state only before the current state directory exists, matching the migration boundary.

@@ -243,8 +243,8 @@ mod tests {
     #[test]
     fn exported_configuration_omits_the_machines_port_name_hosts_and_apps_only() {
         let mut exported = document(
-            "[server]\nport = 7700\n\n[ghostty]\nshader_catalog = \"shaders.toml\"\n\n\
-             [ghostty.settings.keys]\nsave = \"f2\"\n\n[remote]\nname = \"tower\"\n\
+            "[server]\nport = 7700\n\n[gui]\nshader_catalog = \"shaders.toml\"\n\n\
+             [gui.settings.keys]\nsave = \"f2\"\n\n[remote]\nname = \"tower\"\n\
              hosts = [\"notebook\"]\nupstream = \"notebook\"\n\n\
              [[apps]]\nid = \"heron\"\nname = \"Heron\"\nsocket = \"/run/heron.sock\"\n",
         );
@@ -257,18 +257,18 @@ mod tests {
         assert!(exported["remote"].get("upstream").is_none());
         assert!(exported.get("apps").is_none());
         assert_eq!(
-            exported["ghostty"]["shader_catalog"].as_str(),
+            exported["gui"]["shader_catalog"].as_str(),
             Some("shaders.toml")
         );
         assert_eq!(
-            exported["ghostty"]["settings"]["keys"]["save"].as_str(),
+            exported["gui"]["settings"]["keys"]["save"].as_str(),
             Some("f2")
         );
     }
 
     #[test]
     fn imported_configuration_keeps_this_machines_name_and_hosts() {
-        let imported_text = "[ghostty]\nshader_catalog = \"a.toml\"\n\n[remote]\nname = \"desk\"\n\
+        let imported_text = "[gui]\nshader_catalog = \"a.toml\"\n\n[remote]\nname = \"desk\"\n\
                              hosts = [\"desk\"]\n";
         let mut imported = document(imported_text);
         let local = document("[remote]\nname = \"gus\"\nhosts = [\"notebook\", \"rig\"]\n");
@@ -278,10 +278,7 @@ mod tests {
             imported["remote"]["hosts"].to_string().trim(),
             "[\"notebook\", \"rig\"]"
         );
-        assert_eq!(
-            imported["ghostty"]["shader_catalog"].as_str(),
-            Some("a.toml")
-        );
+        assert_eq!(imported["gui"]["shader_catalog"].as_str(), Some("a.toml"));
 
         let mut imported = document(imported_text);
         keep_machine_local_config(&mut imported, Some(&document("[server]\nport = 7700\n")));
@@ -301,14 +298,11 @@ mod tests {
 
     #[test]
     fn imported_configuration_keeps_this_machines_port() {
-        let imported_text = "[server]\nport = 7700\n\n[ghostty]\nshader_catalog = \"a.toml\"\n";
+        let imported_text = "[server]\nport = 7700\n\n[gui]\nshader_catalog = \"a.toml\"\n";
         let mut imported = document(imported_text);
         keep_machine_local_config(&mut imported, Some(&document("[server]\nport = 7681\n")));
         assert_eq!(imported["server"]["port"].as_integer(), Some(7681));
-        assert_eq!(
-            imported["ghostty"]["shader_catalog"].as_str(),
-            Some("a.toml")
-        );
+        assert_eq!(imported["gui"]["shader_catalog"].as_str(), Some("a.toml"));
 
         let mut imported = document(imported_text);
         keep_machine_local_config(&mut imported, Some(&document("[remote]\nname = \"gus\"\n")));

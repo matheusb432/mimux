@@ -4,13 +4,13 @@
 use clap::{Args, Subcommand, ValueEnum};
 use mimux_models::connections::ConfiguredServerPort;
 
-mod gui;
+mod launcher;
 mod ui;
 
 #[derive(Debug, Args)]
-pub(crate) struct GhosttyArgs {
+pub(crate) struct Arguments {
     #[command(subcommand)]
-    command: GhosttyCommand,
+    command: GuiCommand,
 }
 
 #[derive(Debug, Args)]
@@ -31,34 +31,31 @@ pub(crate) enum PickerSection {
 }
 
 #[derive(Debug, Subcommand)]
-enum GhosttyCommand {
+enum GuiCommand {
     /// Open the session, profile, appearance, usage, pet, and Ask picker for mimux-gui in this
     /// terminal.
     #[command(
-        after_help = "Rebind picker keys under [ghostty.settings.keys] in Mimux's config.toml (override its location with MIMUX_CONFIG)."
+        after_help = "Rebind picker keys under [gui.settings.keys] in Mimux's config.toml (override its location with MIMUX_CONFIG)."
     )]
     Settings(SettingsArgs),
 }
 
 pub(crate) async fn run(
     port: ConfiguredServerPort,
-    args: GhosttyArgs,
+    args: Arguments,
     configuration: &crate::config::UserConfig,
 ) -> Result<crate::output::Outcome, crate::error::Error> {
     match args.command {
-        GhosttyCommand::Settings(arguments) => {
+        GuiCommand::Settings(arguments) => {
             use std::io::IsTerminal as _;
 
             if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
                 return Err(crate::error::Error::InvalidInvocation(
-                    "ghostty settings requires an interactive terminal on stdin and stdout"
-                        .to_owned(),
+                    "gui settings requires an interactive terminal on stdin and stdout".to_owned(),
                 ));
             }
-            let keymap = ui::Keymap::from_config(
-                configuration.ghostty_settings_keys()?,
-                configuration.path(),
-            )?;
+            let keys = configuration.gui_settings_keys()?;
+            let keymap = ui::Keymap::from_config(keys.as_ref(), configuration.path())?;
             ui::run(port, keymap, configuration, arguments.section)
                 .await
                 .map(|()| crate::output::Outcome::success(""))

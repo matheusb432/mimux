@@ -32,16 +32,17 @@ The GTK theme still draws stock widgets, such as file dialogs, while the panels,
 
 ## Settings
 
-The session window's Settings tab runs the [settings picker](#settings-picker), `mimux ghostty settings --section appearance`, on a pseudo-terminal, with the window's port and Mimux configuration.
+The session window's Settings tab runs the [settings picker](#settings-picker), `mimux gui settings --section appearance`, on a pseudo-terminal, with the window's port and Mimux configuration.
 Ctrl+Comma, Ghostty's `open_config` binding, or the palette's Settings command opens it after the session tabs, or selects it when open; it is never saved, and the desktop's tab changes leave it alone.
 Quitting the picker closes the tab, and closing the tab ends the picker; a picker that fails to start or exits with an error leaves the tab stopped, with its output and Reopen.
 [The settings program](../../crates/mimux-gui/src/window_shell/settings_program.rs) finds `mimux` beside `mimux-gui`, then on `PATH`.
 
 ## Settings picker
 
-`mimux ghostty settings` opens the picker in any terminal, on the section its `--section` names.
+`mimux gui settings` opens the picker in any terminal, on the section its `--section` names.
+`mimux ghostty settings` is a hidden alias of it, and a `[ghostty]` table in Mimux's `config.toml` supplies each `gui` setting below that the `[gui]` table leaves out, as [the settings reader](../../crates/mimux-client/src/local_server/gui_settings.rs) finds them.
 It reaches the session window through [the settings bus](../../crates/mimux-gui/src/desktop_bus.rs), which the window serves on the session bus unless another process already owns its name, and changes server-owned resources, such as profile membership, through the server as the PWA does.
-When mimux-gui is not running, the picker offers to open it and connects once the window answers, including a window started elsewhere; [the launcher](../../crates/mimux-cli/src/ghostty/gui.rs) finds `mimux-gui` beside `mimux`, then on `PATH`.
+When mimux-gui is not running, the picker offers to open it and connects once the window answers, including a window started elsewhere; [the launcher](../../crates/mimux-cli/src/gui/launcher.rs) finds `mimux-gui` beside `mimux`, then on `PATH`.
 Search, navigation, and resizing remain available while a request is pending.
 Changes run one at a time; quitting waits for a change already being applied.
 
@@ -90,9 +91,9 @@ Trail, landscape, typing, and cursor roles hold one shader each and preview the 
 A cursor preview moves the terminal cursor so cursor shaders have motion to draw.
 The selected stack joins the appearance draft and previews with it; Enter and Esc return to Appearance and keep the selected stack.
 
-The `[ghostty.settings.keys]` table in Mimux's `config.toml` rebinds picker keys.
+The `[gui.settings.keys]` table in Mimux's `config.toml` rebinds picker keys.
 Each entry names a picker command and replaces its default keys with one key or a list, such as `save = ["ctrl+s", "f2"]`; an empty list unbinds the command.
-[The keymap](../../crates/mimux-cli/src/ghostty/ui/keymap.rs) owns command names, default keys, and key syntax.
+[The keymap](../../crates/mimux-cli/src/gui/ui/keymap.rs) owns command names, default keys, and key syntax.
 The picker refuses to start when one key reaches two commands on the same screen.
 Ctrl+C always quits.
 
@@ -146,7 +147,7 @@ A preview file that holds no preview counts as none, and the next transaction re
 [The appearance editor](../../crates/mimux-gui/src/desktop/appearance.rs) runs these transactions in-process, and [the desktop task](../../crates/mimux-gui/src/desktop.rs) runs them for the settings bus. [The panel's choice lists](../../crates/mimux-gui/src/appearance_choices.rs) include the configuration's theme directories with swatches, monospace fontconfig families, and the shader catalog the picker offers too.
 
 Shader files come from Ghostty's shader directory, `$XDG_CONFIG_HOME/ghostty/shaders`, which the window only reads.
-Set `ghostty.shader_catalog` in Mimux's `config.toml` to a catalog that assigns each file a role and description; a relative path resolves beside the configuration file.
+Set `gui.shader_catalog` in Mimux's `config.toml` to a catalog that assigns each file a role and description; a relative path resolves beside the configuration file.
 Without a catalog, every shader is an overlay.
 [The catalog reader](../../crates/mimux-client/src/local_server/shader_catalog.rs) owns the format, the shader directory scan, and their bounds, and [the catalog model](../../crates/mimux-models/src/ghostty/shader_catalog.rs) owns roles and selection rules.
 

@@ -1,11 +1,12 @@
 use std::{fmt, path::Path};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use toml_edit::TableLike;
+use mimux_client::local_server::gui_settings::ConfigurationKey;
 
-use crate::error::Error;
+use crate::{config::GuiSettingsKeys, error::Error};
 
-const CONFIG_TABLE: &str = "ghostty.settings.keys";
+/// The key table's place in Mimux's configuration, for errors that no configured table names.
+const CONFIG_TABLE: [&str; 3] = ["gui", "settings", "keys"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Screen {
@@ -426,35 +427,44 @@ fn named_key(name: &str) -> Option<KeyCode> {
 }
 
 /// Picker key bindings in which no key reaches two commands offered on the same screen.
-pub(in crate::ghostty) struct Keymap {
+pub(in crate::gui) struct Keymap {
     keys_by_command: [Vec<KeyChord>; PickerCommand::ALL.len()],
 }
 
 impl Keymap {
-    /// Applies `ghostty.settings.keys` overrides; each listed command replaces its default keys.
-    pub(in crate::ghostty) fn from_config(
-        overrides: Option<&dyn TableLike>,
+    /// Applies the configuration's `gui.settings.keys` overrides; each listed command replaces
+    /// its default keys.
+    pub(in crate::gui) fn from_config(
+        overrides: Option<&GuiSettingsKeys<'_>>,
         config: &Path,
     ) -> Result<Self, Error> {
         let invalid = |message: String| {
             Error::InvalidInvocation(format!("{message} in `{}`", config.display()))
         };
+        let table_key = overrides.map_or_else(
+            || ConfigurationKey::from_names(&CONFIG_TABLE),
+            |overrides| overrides.key.clone(),
+        );
         let mut keys_by_command = PickerCommand::ALL.map(PickerCommand::default_keys);
-        for (name, value) in overrides.into_iter().flat_map(TableLike::iter) {
+        for (name, value) in overrides
+            .into_iter()
+            .flat_map(|overrides| overrides.table.iter())
+        {
+            let key = table_key.child(name);
             let command = PickerCommand::from_config_name(name).ok_or_else(|| {
                 let names = PickerCommand::ALL
                     .map(PickerCommand::config_name)
                     .join(", ");
                 invalid(format!(
-                    "`{CONFIG_TABLE}.{name}` is not a picker command; use one of {names}"
+                    "`{key}` is not a picker command; use one of {names}"
                 ))
             })?;
-            keys_by_command[command as usize] = parse_keys(name, value).map_err(invalid)?;
+            keys_by_command[command as usize] = parse_keys(&key, value).map_err(invalid)?;
         }
         let keymap = Self { keys_by_command };
         if let Some((key, first, second)) = keymap.first_conflict() {
             return Err(invalid(format!(
-                "`{CONFIG_TABLE}` binds {key} to both `{}` and `{}`",
+                "`{table_key}` binds {key} to both `{}` and `{}`",
                 first.config_name(),
                 second.config_name()
             )));
@@ -500,25 +510,25 @@ impl Keymap {
     }
 }
 
-fn parse_keys(name: &str, value: &toml_edit::Item) -> Result<Vec<KeyChord>, String> {
+/// Reads the keys `value` binds, naming its configuration `key` in errors.
+fn parse_keys(key: &ConfigurationKey, value: &toml_edit::Item) -> Result<Vec<KeyChord>, String> {
     let texts = match (value.as_str(), value.as_array()) {
         (Some(text), _) => vec![text],
         (None, Some(array)) => array
             .iter()
             .map(toml_edit::Value::as_str)
             .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| format!("`{CONFIG_TABLE}.{name}` must list key strings"))?,
+            .ok_or_else(|| format!("`{key}` must list key strings"))?,
         (None, None) => {
             return Err(format!(
-                "`{CONFIG_TABLE}.{name}` must be a key such as \"ctrl+s\" or a list of keys"
+                "`{key}` must be a key such as \"ctrl+s\" or a list of keys"
             ));
         }
     };
     texts
         .into_iter()
         .map(|text| {
-            KeyChord::parse(text)
-                .ok_or_else(|| format!("`{CONFIG_TABLE}.{name}` names unknown key \"{text}\""))
+            KeyChord::parse(text).ok_or_else(|| format!("`{key}` names unknown key \"{text}\""))
         })
         .collect()
 }
@@ -530,14 +540,21 @@ mod tests {
     use super::*;
 
     fn keymap(toml: &str) -> Result<Keymap, Error> {
+        keymap_at(&CONFIG_TABLE, toml)
+    }
+
+    /// The keymap of the `[keys]` table in `toml`, as if the configuration set it at `key`.
+    fn keymap_at(key: &[&str], toml: &str) -> Result<Keymap, Error> {
         let document: DocumentMut = toml.parse().unwrap();
-        Keymap::from_config(
-            document
-                .as_table()
-                .get("keys")
-                .and_then(|keys| keys.as_table_like()),
-            Path::new("config.toml"),
-        )
+        let overrides = document
+            .as_table()
+            .get("keys")
+            .and_then(|keys| keys.as_table_like())
+            .map(|table| GuiSettingsKeys {
+                key: ConfigurationKey::from_names(key),
+                table,
+            });
+        Keymap::from_config(overrides.as_ref(), Path::new("config.toml"))
     }
 
     fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
@@ -758,7 +775,7 @@ mod tests {
         for (toml, expected) in [
             (
                 "[keys]\nsav = \"s\"",
-                "`ghostty.settings.keys.sav` is not a picker command",
+                "`gui.settings.keys.sav` is not a picker command",
             ),
             ("[keys]\nsave = 1", "must be a key such as"),
             ("[keys]\nsave = [\"s\", 1]", "must list key strings"),
@@ -785,5 +802,22 @@ mod tests {
         );
 
         keymap_ok("[keys]\nclose-session = \"p\"");
+    }
+
+    #[test]
+    fn errors_name_the_table_the_configuration_set_the_keys_in() {
+        for (toml, expected) in [
+            (
+                "[keys]\nsave = 1",
+                "`ghostty.settings.keys.save` must be a key such as",
+            ),
+            ("[keys]\nsave = \"q\"", "`ghostty.settings.keys` binds q"),
+        ] {
+            let error = keymap_at(&["ghostty", "settings", "keys"], toml)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(error.contains(expected), "{toml}: {error}");
+        }
     }
 }

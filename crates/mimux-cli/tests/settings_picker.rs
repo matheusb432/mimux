@@ -87,7 +87,7 @@ impl Picker {
         )?;
         let slave = File::from(pty.slave);
         let process = Command::new(env!("CARGO_BIN_EXE_mimux-cli"))
-            .args(["ghostty", "settings"])
+            .args(["gui", "settings"])
             .args(arguments)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -231,7 +231,7 @@ async fn next(calls: &mut mpsc::UnboundedReceiver<Call>) -> anyhow::Result<Call>
 }
 
 #[tokio::test]
-#[ignore = "requires dbus-daemon and stty; run just test -p mimux-cli --test ghostty_picker --run-ignored all"]
+#[ignore = "requires dbus-daemon and stty; run just test -p mimux-cli --test integration settings_picker:: --run-ignored all"]
 async fn delayed_desktop_keeps_input_and_resize_live_and_serializes_changes() -> anyhow::Result<()>
 {
     let mut daemon = Process(

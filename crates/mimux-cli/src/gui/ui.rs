@@ -986,7 +986,7 @@ impl Picker {
         let port = self.port;
         self.notice = None;
         self.starting_desktop = true;
-        Box::pin(async move { super::gui::start(port, &config).await })
+        Box::pin(async move { super::launcher::start(port, &config).await })
     }
 
     fn finish_startup(&mut self, result: Result<(), Error>) {

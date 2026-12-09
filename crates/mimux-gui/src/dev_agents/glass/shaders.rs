@@ -172,7 +172,7 @@ impl ShaderScene {
             .context("writing the invented catalog")?;
         std::fs::write(
             directory.path().join("config.toml"),
-            "[ghostty]\nshader_catalog = \"catalog.toml\"\n",
+            "[gui]\nshader_catalog = \"catalog.toml\"\n",
         )
         .context("writing the scene's Mimux configuration")?;
         let pictures_config = directory.path().join("pictures.ghostty");

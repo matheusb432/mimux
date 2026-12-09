@@ -3,7 +3,7 @@
 use anyhow::Context as _;
 
 use super::*;
-use crate::ghostty::ui::usage::UsageFeed;
+use crate::gui::ui::usage::UsageFeed;
 
 #[test]
 fn tab_gaps_and_underlines_are_clickable_and_hover_changes_only_the_target() {

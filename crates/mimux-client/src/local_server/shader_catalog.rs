@@ -1,6 +1,6 @@
 //! The shaders the native Appearance panel and settings picker offer: the `.glsl` files of the
 //! Ghostty shader directory, with the roles and descriptions of the catalog that
-//! `ghostty.shader_catalog` names in Mimux's configuration.
+//! `gui.shader_catalog` names in Mimux's configuration.
 //!
 //! A catalog holds `[[shaders]]` tables with a `name`, the file stem of the shader it describes,
 //! a `role` among [`ShaderRole::ALL`], a `description`, and an optional `render_last`.
@@ -18,7 +18,11 @@ use mimux_models::ghostty::shader_catalog::{
 use thiserror::Error;
 use toml_edit::{DocumentMut, Item};
 
-use super::{LocalServerError, read_configuration};
+use super::{
+    LocalServerError,
+    gui_settings::{ConfigurationKey, GuiSettingTableError, find_gui_setting},
+    read_configuration,
+};
 
 /// Catalogs larger than this are refused unread.
 const SHADER_CATALOG_BYTES_MAX: u64 = 1024 * 1024;
@@ -39,8 +43,13 @@ pub struct ShaderCatalogLoad {
 pub enum ShaderCatalogReadError {
     #[error(transparent)]
     Configuration(#[from] LocalServerError),
-    #[error("`ghostty.shader_catalog` in `{}` must be a non-empty path string", configuration.display())]
-    SettingInvalid { configuration: PathBuf },
+    #[error(transparent)]
+    TableInvalid(#[from] GuiSettingTableError),
+    #[error("`{key}` in `{}` must be a non-empty path string", configuration.display())]
+    SettingInvalid {
+        key: ConfigurationKey,
+        configuration: PathBuf,
+    },
     #[error("reading the shader catalog `{}`: {error}", path.display())]
     Unreadable { path: PathBuf, error: io::Error },
     #[error("the shader catalog `{}` is larger than 1 MiB", path.display())]
@@ -108,21 +117,20 @@ fn read_configured_catalog(
         .transpose()
 }
 
-/// `ghostty.shader_catalog`, resolved beside the configuration file when relative.
+/// `gui.shader_catalog`, resolved beside the configuration file when relative.
 fn configured_catalog_path(
     document: &DocumentMut,
     configuration: &Path,
 ) -> Result<Option<PathBuf>, ShaderCatalogReadError> {
-    let Some(setting) = document
-        .get("ghostty")
-        .and_then(|ghostty| ghostty.get("shader_catalog"))
-    else {
+    let Some(setting) = find_gui_setting(document, configuration, &["shader_catalog"])? else {
         return Ok(None);
     };
     let catalog = setting
+        .item
         .as_str()
         .filter(|catalog| !catalog.is_empty())
         .ok_or_else(|| ShaderCatalogReadError::SettingInvalid {
+            key: setting.key,
             configuration: configuration.to_owned(),
         })?;
     Ok(Some(
@@ -314,11 +322,7 @@ description = "No file"
             None
         );
 
-        fs::write(
-            &configuration,
-            "[ghostty]\nshader_catalog = \"shaders.toml\"\n",
-        )
-        .unwrap();
+        fs::write(&configuration, "[gui]\nshader_catalog = \"shaders.toml\"\n").unwrap();
         assert!(matches!(
             read_configured_catalog(&configuration, &files),
             Err(ShaderCatalogReadError::Unreadable { path, .. })
@@ -337,12 +341,49 @@ description = "No file"
             Err(ShaderCatalogReadError::TooLarge { .. })
         ));
         for setting in ["shader_catalog = \"\"", "shader_catalog = 3"] {
-            fs::write(&configuration, format!("[ghostty]\n{setting}\n")).unwrap();
+            fs::write(&configuration, format!("[gui]\n{setting}\n")).unwrap();
             assert!(matches!(
                 read_configured_catalog(&configuration, &files),
-                Err(ShaderCatalogReadError::SettingInvalid { .. })
+                Err(ShaderCatalogReadError::SettingInvalid { key, .. })
+                    if key.to_string() == "gui.shader_catalog"
             ));
         }
+    }
+
+    #[test]
+    fn a_ghostty_table_names_the_catalog_the_gui_table_leaves_out() {
+        let directory = tempfile::tempdir().unwrap();
+        let configuration = directory.path().join("config.toml");
+        let files = files(directory.path());
+        fs::write(directory.path().join("shaders.toml"), CATALOG).unwrap();
+
+        fs::write(
+            &configuration,
+            "[ghostty]\nshader_catalog = \"shaders.toml\"\n",
+        )
+        .unwrap();
+        let catalog = read_configured_catalog(&configuration, &files)
+            .unwrap()
+            .unwrap();
+        assert_eq!(catalog.shaders().len(), 2);
+
+        fs::write(
+            &configuration,
+            "[gui]\nshader_catalog = \"absent.toml\"\n\n[ghostty]\nshader_catalog = \"shaders.toml\"\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            read_configured_catalog(&configuration, &files),
+            Err(ShaderCatalogReadError::Unreadable { path, .. })
+                if path == directory.path().join("absent.toml")
+        ));
+
+        fs::write(&configuration, "[ghostty]\nshader_catalog = 3\n").unwrap();
+        assert!(matches!(
+            read_configured_catalog(&configuration, &files),
+            Err(ShaderCatalogReadError::SettingInvalid { key, .. })
+                if key.to_string() == "ghostty.shader_catalog"
+        ));
     }
 
     #[test]

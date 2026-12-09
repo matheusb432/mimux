@@ -31,10 +31,10 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
         // A hook that must not fail its prompt reads no configuration.
         Command::Ask(arguments) => Ok(crate::ask::run(&arguments)),
         #[cfg(target_os = "linux")]
-        Command::Ghostty(arguments) => {
+        Command::Gui(arguments) => {
             let configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;
-            crate::ghostty::run(port, arguments, &configuration).await
+            crate::gui::run(port, arguments, &configuration).await
         }
         Command::Terminal(arguments) => {
             crate::terminal::run(resolved_port(cli.port)?, arguments).await

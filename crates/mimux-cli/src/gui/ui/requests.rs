@@ -523,7 +523,7 @@ async fn save_draft(
 
 #[cfg(test)]
 mod tests {
-    use crate::ghostty::ui::{Section, tests::picker};
+    use crate::gui::ui::{Section, tests::picker};
 
     #[test]
     fn delayed_revert_preserves_edits_made_while_it_was_pending() -> anyhow::Result<()> {

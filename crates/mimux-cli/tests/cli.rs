@@ -38,11 +38,11 @@ fn help_exposes_the_installation_and_access_commands() -> TestResult {
         "push",
         "phone-card",
         "file",
-        "ghostty",
         "wake",
     ] {
         assert!(help.contains(command), "missing command {command}: {help}");
     }
+    assert!(lists_command(&help, "gui"), "{help}");
     assert!(!help.contains("doctor"));
     Ok(())
 }
@@ -122,12 +122,12 @@ fn wake_parses_its_host_before_effects() -> TestResult {
 }
 
 #[test]
-fn ghostty_offers_only_the_settings_picker() -> TestResult {
+fn gui_offers_only_the_settings_picker() -> TestResult {
     let fixture = CliFixture::new()?;
-    let output = fixture.run(&["ghostty", "--help"])?;
+    let output = fixture.run(&["gui", "--help"])?;
     assert!(output.status.success(), "{}", stderr(&output));
     let help = stdout(&output);
-    assert!(help.contains("settings"), "{help}");
+    assert!(lists_command(&help, "settings"), "{help}");
     for retired in [
         "open",
         "setup",
@@ -138,9 +138,9 @@ fn ghostty_offers_only_the_settings_picker() -> TestResult {
     ] {
         assert!(!help.contains(retired), "{retired}: {help}");
     }
-    let output = fixture.run(&["ghostty", "settings", "--help"])?;
+    let output = fixture.run(&["gui", "settings", "--help"])?;
     assert!(output.status.success(), "{}", stderr(&output));
-    for expected in ["--section", "ghostty.settings.keys"] {
+    for expected in ["--section", "gui.settings.keys"] {
         assert!(stdout(&output).contains(expected), "{}", stdout(&output));
     }
     assert_eq!(fixture.command_log(), "");
@@ -148,7 +148,23 @@ fn ghostty_offers_only_the_settings_picker() -> TestResult {
 }
 
 #[test]
-fn ghostty_settings_rejects_redirected_streams_before_terminal_effects() -> TestResult {
+fn ghostty_stays_a_hidden_alias_of_gui() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let help = stdout(&fixture.run(&["--help"])?);
+    assert!(!help.contains("ghostty"), "{help}");
+    let alias = fixture.run(&["ghostty", "settings", "--help"])?;
+    assert!(alias.status.success(), "{}", stderr(&alias));
+    let gui = fixture.run(&["gui", "settings", "--help"])?;
+    assert_eq!(
+        stdout(&alias).replace("mimux ghostty", "mimux gui"),
+        stdout(&gui)
+    );
+    assert_eq!(fixture.command_log(), "");
+    Ok(())
+}
+
+#[test]
+fn gui_settings_rejects_redirected_streams_before_terminal_effects() -> TestResult {
     let fixture = CliFixture::new()?;
     let root = tempfile::tempdir()?;
     fs::create_dir_all(root.path().join("config"))?;
@@ -156,24 +172,31 @@ fn ghostty_settings_rejects_redirected_streams_before_terminal_effects() -> Test
         "fc-list",
         "#!/bin/sh\nprintf 'fc-list\\n' >> \"$MIMUX_TEST_LOG\"\nprintf 'monospace\\n'\n",
     )?;
-    let output = fixture
-        .command()?
-        .current_dir(root.path())
-        .env("MIMUX_CONFIG", root.path().join("config/config.toml"))
-        .env("MIMUX_DATABASE_PATH", root.path().join("state.db"))
-        .env("XDG_CONFIG_HOME", root.path().join("config"))
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            format!("unix:path={}/no-bus", root.path().display()),
-        )
-        .args(["ghostty", "settings"])
-        .stdin(std::process::Stdio::null())
-        .output()?;
+    for command in ["gui", "ghostty"] {
+        let output = fixture
+            .command()?
+            .current_dir(root.path())
+            .env("MIMUX_CONFIG", root.path().join("config/config.toml"))
+            .env("MIMUX_DATABASE_PATH", root.path().join("state.db"))
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}/no-bus", root.path().display()),
+            )
+            .args([command, "settings"])
+            .stdin(std::process::Stdio::null())
+            .output()?;
 
-    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-    assert!(stderr(&output).contains("requires an interactive terminal"));
-    assert_eq!(output.stdout, b"");
-    assert!(!output.stderr.contains(&0x1b));
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{command}: {}",
+            stderr(&output)
+        );
+        assert!(stderr(&output).contains("requires an interactive terminal"));
+        assert_eq!(output.stdout, b"");
+        assert!(!output.stderr.contains(&0x1b));
+    }
     assert_eq!(fixture.command_log(), "");
     assert!(!root.path().join("state.db").exists());
     Ok(())

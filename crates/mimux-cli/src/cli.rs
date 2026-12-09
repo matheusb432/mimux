@@ -27,7 +27,8 @@ pub enum Command {
     Ask(crate::ask::Arguments),
     /// Open the settings picker that drives mimux-gui.
     #[cfg(target_os = "linux")]
-    Ghostty(crate::ghostty::GhosttyArgs),
+    #[command(alias = "ghostty")]
+    Gui(crate::gui::Arguments),
     /// Manage terminal sessions, actions, layouts, and controls.
     Terminal(crate::terminal::TerminalArgs),
     /// Record and report this machine's tmux, session, mimux, and system resource usage, and read

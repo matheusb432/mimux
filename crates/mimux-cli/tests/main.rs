@@ -4,6 +4,6 @@
 
 mod ask;
 mod cli;
-mod ghostty_picker;
 mod passcode_prompt;
+mod settings_picker;
 mod support;
