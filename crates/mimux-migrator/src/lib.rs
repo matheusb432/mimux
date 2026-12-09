@@ -64,14 +64,6 @@ const MIGRATION_WAIT_MAX: Duration = Duration::from_secs(10);
 const MIGRATION_LOCK_WAIT_MAX: Duration = Duration::from_secs(10);
 const MIGRATION_LOCK_RETRY: Duration = Duration::from_millis(50);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct MigrationRecord {
-    version: i64,
-    description: String,
-    success: bool,
-    checksum: Vec<u8>,
-}
-
 /// Applies every pending migration while holding the per-database migration lock.
 pub async fn migrate(path: &Path, pool: &SqlitePool) -> anyhow::Result<()> {
     let _lock = acquire_migration_lock(path).await?;
@@ -119,34 +111,9 @@ async fn check_catalog_ready(pool: &SqlitePool, catalog: Catalog) -> anyhow::Res
         )));
     }
 
-    // The ledger name is one of the catalog's constants.
-    let applied = sqlx::query_as::<_, (i64, String, bool, Vec<u8>)>(sqlx::AssertSqlSafe(format!(
-        "SELECT version, description, success, checksum FROM {} ORDER BY version",
-        catalog.ledger()
-    )))
-    .fetch_all(pool)
-    .await
-    .context("reading applied SQLx migrations")?
-    .into_iter()
-    .map(
-        |(version, description, success, checksum)| MigrationRecord {
-            version,
-            description,
-            success,
-            checksum,
-        },
-    )
-    .collect::<Vec<_>>();
-    let expected = known_migrations(catalog)
-        .map(|migration| MigrationRecord {
-            version: migration.version,
-            description: migration.description.to_owned(),
-            success: true,
-            checksum: migration.checksum.to_vec(),
-        })
-        .collect::<Vec<_>>();
-
-    validate_migrations(&expected, &applied).map_err(database_not_ready)
+    let applied = read_ledger(pool, catalog).await?;
+    validate_migrations(&known_migrations(catalog).collect::<Vec<_>>(), &applied)
+        .map_err(database_not_ready)
 }
 
 /// The newest version in core's catalog, which names a snapshot's schema.
@@ -237,10 +204,12 @@ pub async fn run_pending_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
 #[derive(Debug)]
 struct AppliedMigration {
     version: i64,
-    checksum: Vec<u8>,
+    description: String,
     success: bool,
+    checksum: Vec<u8>,
 }
 
+/// A missing ledger counts as empty.
 async fn applied_migrations(
     pool: &SqlitePool,
     catalog: Catalog,
@@ -248,9 +217,13 @@ async fn applied_migrations(
     if !ledger_exists(pool, catalog).await? {
         return Ok(Vec::new());
     }
+    read_ledger(pool, catalog).await
+}
+
+async fn read_ledger(pool: &SqlitePool, catalog: Catalog) -> anyhow::Result<Vec<AppliedMigration>> {
     // The ledger name is one of the catalog's constants.
-    let rows = sqlx::query_as::<_, (i64, Vec<u8>, bool)>(sqlx::AssertSqlSafe(format!(
-        "SELECT version, checksum, success FROM {} ORDER BY version",
+    let rows = sqlx::query_as::<_, (i64, String, bool, Vec<u8>)>(sqlx::AssertSqlSafe(format!(
+        "SELECT version, description, success, checksum FROM {} ORDER BY version",
         catalog.ledger()
     )))
     .fetch_all(pool)
@@ -258,11 +231,14 @@ async fn applied_migrations(
     .context("reading applied SQLx migrations")?;
     Ok(rows
         .into_iter()
-        .map(|(version, checksum, success)| AppliedMigration {
-            version,
-            checksum,
-            success,
-        })
+        .map(
+            |(version, description, success, checksum)| AppliedMigration {
+                version,
+                description,
+                success,
+                checksum,
+            },
+        )
         .collect())
 }
 
@@ -335,8 +311,8 @@ fn migration_lock_path(path: &Path) -> PathBuf {
 }
 
 fn validate_migrations(
-    expected: &[MigrationRecord],
-    applied: &[MigrationRecord],
+    expected: &[KnownMigration<'_>],
+    applied: &[AppliedMigration],
 ) -> Result<(), String> {
     let expected_by_version = expected
         .iter()
@@ -392,43 +368,52 @@ impl Drop for MigrationLock {
 
 #[cfg(test)]
 mod tests {
-    use super::{MigrationRecord, validate_migrations};
+    use super::{AppliedMigration, KnownMigration, validate_migrations};
+
+    const EXPECTED: [KnownMigration<'static>; 1] = [KnownMigration {
+        version: 1,
+        description: "initial schema",
+        checksum: b"one",
+    }];
 
     #[test]
     fn migrations_accept_the_complete_matching_catalog() {
-        let expected = [record(1, "initial schema", true, b"one")];
-        let applied = [record(1, "initial schema", true, b"one")];
+        let applied = [applied(1, "initial schema", true, b"one")];
 
-        assert_eq!(validate_migrations(&expected, &applied), Ok(()));
+        assert_eq!(validate_migrations(&EXPECTED, &applied), Ok(()));
     }
 
     #[test]
     fn migrations_reject_pending_dirty_unknown_description_and_checksum_state() {
-        let expected = [record(1, "initial schema", true, b"one")];
         assert_eq!(
-            validate_migrations(&expected, &[]),
+            validate_migrations(&EXPECTED, &[]),
             Err("SQLx migration 1 is pending".to_owned())
         );
         assert_eq!(
-            validate_migrations(&expected, &[record(1, "initial schema", false, b"one")]),
+            validate_migrations(&EXPECTED, &[applied(1, "initial schema", false, b"one")]),
             Err("SQLx migration 1 is dirty".to_owned())
         );
         assert_eq!(
-            validate_migrations(&expected, &[record(99, "unknown", true, b"unknown")]),
+            validate_migrations(&EXPECTED, &[applied(99, "unknown", true, b"unknown")]),
             Err("unknown SQLx migration 99 is applied".to_owned())
         );
         assert_eq!(
-            validate_migrations(&expected, &[record(1, "renamed", true, b"one")]),
+            validate_migrations(&EXPECTED, &[applied(1, "renamed", true, b"one")]),
             Err("SQLx migration 1 description does not match".to_owned())
         );
         assert_eq!(
-            validate_migrations(&expected, &[record(1, "initial schema", true, b"changed")]),
+            validate_migrations(&EXPECTED, &[applied(1, "initial schema", true, b"changed")]),
             Err("SQLx migration 1 checksum does not match".to_owned())
         );
     }
 
-    fn record(version: i64, description: &str, success: bool, checksum: &[u8]) -> MigrationRecord {
-        MigrationRecord {
+    fn applied(
+        version: i64,
+        description: &str,
+        success: bool,
+        checksum: &[u8],
+    ) -> AppliedMigration {
+        AppliedMigration {
             version,
             description: description.to_owned(),
             success,
