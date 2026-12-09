@@ -4,13 +4,14 @@
 //!
 //! One worker keeps the state while anything watches it. Each project's status comes from the
 //! status monitor's updates; a project whose status changed, or every project after a fetch
-//! round, has its branch compared with its remotes again, and linked worktrees are read again on
-//! a short interval, since the monitor does not watch them. The fetcher runs a round every few
-//! minutes, whether or not anything watches: it fetches a peer's copy of a checkout once the box
-//! sync's probe shows the copy holds a branch tip or tag this box has not fetched from it, so a
-//! round costs a peer one connection while nothing moved there and leaves alone a peer that does
-//! not answer. Each project's `origin`, which is GitHub, is fetched on a longer interval, as
-//! [`OriginFetches`] decides, and in a round of its own when a Branches panel opens.
+//! round, has its branch compared with its remotes and its linked worktrees read again, and every
+//! project's linked worktrees are read again on a short interval, since the monitor does not
+//! watch them. The fetcher runs a round every few minutes, whether or not anything watches: it
+//! fetches a peer's copy of a checkout once the box sync's probe shows the copy holds a branch tip
+//! or tag this box has not fetched from it, so a round costs a peer one connection while nothing
+//! moved there and leaves alone a peer that does not answer. Each project's `origin`, which is
+//! GitHub, is fetched on a longer interval, as [`OriginFetches`] decides, and in a round of its
+//! own when a Branches panel opens.
 //! [`crate::box_sync`] probes the peers and converges their remotes before the fetch and
 //! fast-forwards checkouts from the peers after it.
 
@@ -608,6 +609,23 @@ fn track_project(followed: &mut BTreeMap<ProjectId, Followed>, project: ViewerPr
     }
 }
 
+/// Which present checkouts a pass reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PassReads {
+    /// Those whose status changed.
+    StatusChanged,
+    /// Every one, which reads again the linked worktrees the status monitor does not watch.
+    Every,
+}
+
+/// One present checkout a pass reads.
+struct CheckoutRead {
+    id: ProjectId,
+    path: gtl_models::paths::RepositoryRoot,
+    /// Its head when its status changed, which compares its branch with its remotes again.
+    changed_head: Option<gtl_models::repository::status::StatusHead>,
+}
+
 /// One project's last status and its branch state read from it.
 struct Followed {
     project: ViewerProject,
@@ -623,6 +641,7 @@ async fn follow(state: AppState) {
     let mut fetch_rounds = hub.fetch_rounds.subscribe();
     let mut followed = BTreeMap::<ProjectId, Followed>::new();
     let mut status_updates: Option<mpsc::Receiver<ViewerProjectStatusUpdate>> = None;
+    let mut every_pass_due_at = tokio::time::Instant::now();
     loop {
         if hub.snapshot.receiver_count() == 0 {
             followed.clear();
@@ -653,7 +672,15 @@ async fn follow(state: AppState) {
             drain_statuses(updates, &mut followed, settle, STATUS_SETTLE_MAX).await;
         }
         mark_pushed(&mut followed, pushed);
-        read_branches(&state, &mut followed).await;
+        let pass = if tokio::time::Instant::now() >= every_pass_due_at {
+            PassReads::Every
+        } else {
+            PassReads::StatusChanged
+        };
+        read_branches(&state, &mut followed, pass).await;
+        if pass == PassReads::Every {
+            every_pass_due_at = tokio::time::Instant::now() + REFRESH_INTERVAL;
+        }
         let read = BranchesRead {
             projects: ProjectBranchesSnapshot::new(
                 followed.values().filter_map(branches_of).collect(),
@@ -668,7 +695,7 @@ async fn follow(state: AppState) {
             true
         });
         tokio::select! {
-            () = tokio::time::sleep(REFRESH_INTERVAL) => {}
+            () = tokio::time::sleep_until(every_pass_due_at) => {}
             () = hub.wake.notified() => {}
             changed = fetch_rounds.changed() => {
                 if changed.is_ok() {
@@ -764,30 +791,22 @@ fn record_status(followed: &mut BTreeMap<ProjectId, Followed>, update: ViewerPro
     }
 }
 
-/// Compares the branches whose status changed with their remotes, and reads every present
-/// checkout's linked worktrees.
-async fn read_branches(state: &AppState, followed: &mut BTreeMap<ProjectId, Followed>) {
-    let reads = followed
-        .iter()
-        .filter_map(|(id, entry)| {
-            let RepositoryStatus::Present { head, .. } = entry.status.as_ref()? else {
-                return None;
-            };
-            Some((
-                id.clone(),
-                entry.project.path.clone(),
-                entry.status_changed.then(|| head.clone()),
-            ))
-        })
-        .collect::<Vec<_>>();
-    let results = stream::iter(reads)
-        .map(|(id, path, changed_head)| {
+/// Reads the linked worktrees of each checkout `pass` selects, and compares the branches whose
+/// status changed with their remotes.
+async fn read_branches(
+    state: &AppState,
+    followed: &mut BTreeMap<ProjectId, Followed>,
+    pass: PassReads,
+) {
+    let results = stream::iter(checkout_reads(followed, pass))
+        .map(|read| {
             let state = state.clone();
             async move {
-                let read =
-                    tokio::task::spawn_blocking(move || read_project(&state, &path, changed_head))
-                        .await;
-                (id, read)
+                let result = tokio::task::spawn_blocking(move || {
+                    read_project(&state, &read.path, read.changed_head)
+                })
+                .await;
+                (read.id, result)
             }
         })
         .buffer_unordered(READS_CONCURRENT_MAX)
@@ -810,6 +829,22 @@ async fn read_branches(state: &AppState, followed: &mut BTreeMap<ProjectId, Foll
             }
         }
     }
+}
+
+fn checkout_reads(followed: &BTreeMap<ProjectId, Followed>, pass: PassReads) -> Vec<CheckoutRead> {
+    followed
+        .iter()
+        .filter_map(|(id, entry)| {
+            let RepositoryStatus::Present { head, .. } = entry.status.as_ref()? else {
+                return None;
+            };
+            (entry.status_changed || pass == PassReads::Every).then(|| CheckoutRead {
+                id: id.clone(),
+                path: entry.project.path.clone(),
+                changed_head: entry.status_changed.then(|| head.clone()),
+            })
+        })
+        .collect()
 }
 
 /// The checkout's head compared with its remotes when `changed_head` says its status changed,
@@ -890,6 +925,77 @@ mod tests {
         assert!(drained.is_ok(), "draining outlasted its limit");
         drop(received);
         producer.await.unwrap();
+    }
+
+    #[test]
+    fn a_status_pass_reads_only_changed_checkouts_and_an_every_pass_reads_each_present_one() {
+        let followed = BTreeMap::from([
+            followed_project("CHG", Some(present_status()), true),
+            followed_project("OLD", Some(present_status()), false),
+            followed_project("ABS", Some(RepositoryStatus::Absent), true),
+            followed_project("UNK", None, true),
+        ]);
+        let reads = |pass| {
+            checkout_reads(&followed, pass)
+                .into_iter()
+                .map(|read| (read.id.to_string(), read.changed_head))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            reads(PassReads::StatusChanged),
+            [("CHG".to_owned(), Some(main_head()))]
+        );
+        assert_eq!(
+            reads(PassReads::Every),
+            [
+                ("CHG".to_owned(), Some(main_head())),
+                ("OLD".to_owned(), None)
+            ],
+            "every pass reads the linked worktrees of unchanged checkouts without comparing \
+             their branches again"
+        );
+    }
+
+    fn followed_project(
+        id: &str,
+        status: Option<RepositoryStatus>,
+        status_changed: bool,
+    ) -> (ProjectId, Followed) {
+        let id = ProjectId::try_new(id).unwrap();
+        let project = ViewerProject {
+            id: id.clone(),
+            path: gtl_models::paths::RepositoryRoot::try_new(
+                std::env::temp_dir().join(id.as_ref()),
+            )
+            .unwrap(),
+            name: gtl_models::paths::ProjectName::try_new(id.to_string()).unwrap(),
+            comparison_branch: gtl_models::projects::comparison::ComparisonBranch::default(),
+            status: gtl_models::projects::catalogue::ProjectStatus::Active,
+            favorite: false,
+        };
+        let entry = Followed {
+            project,
+            status,
+            status_changed,
+            head: None,
+            linked: None,
+        };
+        (id, entry)
+    }
+
+    fn present_status() -> RepositoryStatus {
+        RepositoryStatus::Present {
+            head: main_head(),
+            changes: gtl_models::repository::status::StatusChanges::Clean,
+        }
+    }
+
+    fn main_head() -> gtl_models::repository::status::StatusHead {
+        gtl_models::repository::status::StatusHead::Branch {
+            name: gtl_models::git::BranchName::main(),
+            upstream: gtl_models::repository::status::StatusUpstream::Missing,
+        }
     }
 
     #[tokio::test(start_paused = true)]
