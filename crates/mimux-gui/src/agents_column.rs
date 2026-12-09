@@ -1,6 +1,6 @@
-//! The Agents sidebar as a column over the stage's start edge, after the MUX-0343 glass
-//! decisions: the terminal's picture runs on beneath it while the terminal keeps its text grid
-//! beside it and blurs the strip the column covers.
+//! The Agents sidebar as a column over the stage's start edge: the terminal's picture runs on
+//! beneath it while the terminal keeps its text grid beside it and blurs the strip the column
+//! covers.
 //!
 //! The column slides in from the window's left edge while it fades in, as side panels do, and its
 //! glass fades with it. A handle on its right edge resizes it: through the drag the edge keeps

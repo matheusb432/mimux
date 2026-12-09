@@ -402,7 +402,7 @@ impl Tab {
         self.program.set_visible(text_shown && !program.is_empty());
         self.scratch.set_visible(entry.scratch);
         self.mark.show(entry.mark);
-        // A tab whose agent waits on the owner or failed tints itself, after the pick.
+        // A tab whose agent needs the owner or failed tints itself, as the Agents panel's cards do.
         for mark in [SessionMark::NeedsOwner, SessionMark::Failed] {
             set_class(&self.content, mark_class(mark), entry.mark == Some(mark));
         }

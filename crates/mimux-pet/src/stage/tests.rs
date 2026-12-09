@@ -203,9 +203,9 @@ fn carrying_interrupts_work_and_lands_before_resuming_the_latest_report() {
     assert_eq!(stage.pose().lift, 0);
 }
 
-/// MUX-0384: an idle Clawd holds his pose between the few beats his idling authors, and a
-/// sleeping one changes only on his slow breaths. Counted over a minute of painted poses, ten a
-/// second, as the desk takes them.
+/// An idle Clawd holds his pose between the few beats his idling authors, and a sleeping one
+/// changes only on his slow breaths. Counted over a minute of painted poses, ten a second, as the
+/// desk takes them.
 #[test]
 fn an_idle_and_a_sleeping_clawd_redraw_only_on_their_beats() {
     let minute = 600;

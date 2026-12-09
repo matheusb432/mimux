@@ -124,7 +124,7 @@
     background-color: var(--agents-state-color);
   }
 
-  // A done agent's ending, after the MUX-0325 How each turn ended pick.
+  // A done agent's ending.
   .agents-row-ending {
     display: grid;
     height: ui.space(3.5);

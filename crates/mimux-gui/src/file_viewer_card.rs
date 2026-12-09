@@ -1,12 +1,11 @@
-//! The file viewer, after the MUX-0294 Centered card and Tree picks: a card over the dimmed
-//! terminal showing a path Ctrl+clicked in a tab, which slims its margin and headers in a narrow
-//! window such as the quake. A file opens in the read-only viewer
-//! with its editor-style tab; a folder opens as a tree whose subfolders open beneath themselves
-//! and whose files open in the same viewer, with back returning to the tree. Esc steps back, or
-//! closes the card, as does a click outside it; [`FileViewer`] owns what shows. Open in app
-//! opens a file on this machine in place, and another host's file from a copy it brings here;
-//! Open folder shows a file of this machine in the desktop's file manager; Open shell here
-//! starts a shell in the shown folder, or the shown file's, on the session's machine.
+//! The file viewer: a card over the dimmed terminal showing a path Ctrl+clicked in a tab, which
+//! slims its margin and headers in a narrow window such as the quake. A file opens in the read-only
+//! viewer with its editor-style tab; a folder opens as a tree whose subfolders open beneath
+//! themselves and whose files open in the same viewer, with back returning to the tree. Esc steps
+//! back, or closes the card, as does a click outside it; [`FileViewer`] owns what shows. Open in
+//! app opens a file on this machine in place, and another host's file from a copy it brings here;
+//! Open folder shows a file of this machine in the desktop's file manager; Open shell here starts a
+//! shell in the shown folder, or the shown file's, on the session's machine.
 
 mod viewer_header;
 

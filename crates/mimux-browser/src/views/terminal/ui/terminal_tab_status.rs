@@ -57,8 +57,8 @@ pub(super) fn session_health(terminal: TerminalSessionsContext, name: &HostSessi
     TabHealth::from_status(status)
 }
 
-/// What the session asks of the owner, after the MUX-0325 Tinted tabs pick: its agents' needs, or
-/// for a session without agents its pending attention.
+/// What the session asks of the owner: its agents' needs, or for a session without agents its
+/// pending attention.
 pub(super) fn session_mark(
     agents: AgentsContext,
     activity: TerminalActivityContext,

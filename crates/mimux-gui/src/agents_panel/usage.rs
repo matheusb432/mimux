@@ -1,6 +1,6 @@
-//! The sidebar's foot, after the MUX-0325 and MUX-0330 picks: each Claude and Codex account's
-//! lead window as its tagged share and a meter on one line, and both windows with their resets in
-//! a panel beside the sidebar. Both update in place.
+//! The sidebar's foot: each Claude and Codex account's lead window as its tagged share and a meter
+//! on one line, and both windows with their resets in a panel beside the sidebar. Both update in
+//! place.
 
 use std::{
     cell::{Cell, RefCell},

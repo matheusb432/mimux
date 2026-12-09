@@ -2,8 +2,8 @@ syntax = "proto3";
 
 package mimux.v1;
 
-// Claude Code and Codex agents in this machine's tmux panes or herdr-core terminals. The MUX-0290
-// spec describes their states, reports, and answers.
+// Claude Code and Codex agents in this machine's tmux panes or herdr-core terminals.
+// docs/agents/terminal/agents.md describes their states, reports, and answers.
 service AgentService {
   rpc ReportAgentEvent(ReportAgentEventRequest) returns (ReportAgentEventResponse);
   rpc AnswerAgent(AnswerAgentRequest) returns (AnswerAgentResponse);

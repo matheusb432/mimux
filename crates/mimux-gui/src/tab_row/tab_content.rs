@@ -9,8 +9,7 @@ use gtk4::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
 use super::tab_fit::{PART_SPACING_PX, TabParts};
 
-/// How far a cut name fades out, as the pick's mask does; a moving tab narrower than its content
-/// ends in the same fade.
+/// How far a cut name fades out; a moving tab narrower than its content ends in the same fade.
 const NAME_FADE_PX: f32 = 22.0;
 
 /// The widgets a tab lays out; hidden ones take no room.

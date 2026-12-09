@@ -1,6 +1,6 @@
-//! The panel's rows and the controls that change them, grouped as the MUX-0287 grouped list pick
-//! has them: each row's unsaved bar, title, value, `custom ↺` chip, and control; the heading; and
-//! the footer with Revert and Save beside the unsaved count.
+//! The panel's rows, in their titled groups, and the controls that change them: each row's unsaved
+//! bar, title, value, `custom ↺` chip, and control; the heading; and the footer with Revert and
+//! Save beside the unsaved count.
 
 use std::{cell::RefCell, rc::Rc};
 

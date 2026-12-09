@@ -1,7 +1,7 @@
 //! The status panel over the content area while the window cannot reach its Mimux server or the
-//! server refused it, after the MUX-0303 pick: a plug, the title naming which, the retry countdown
-//! while the window retries on its own, what happens meanwhile, Retry now, Start server, Local
-//! shell in a window that offers one, and the raw cause behind Details.
+//! server refused it: a plug, the title naming which, the retry countdown while the window retries
+//! on its own, what happens meanwhile, Retry now, Start server, Local shell in a window that offers
+//! one, and the raw cause behind Details.
 //!
 //! The widget draws a [`LostServerView`] and forwards its buttons as [`LostServerCommand`]s.
 
@@ -341,7 +341,7 @@ fn button(label: &str, classes: &[&str]) -> gtk4::Button {
         .build()
 }
 
-/// The mockup's plug: its prongs, the body rounding into the cord, and the cord.
+/// A plug: its prongs, the body rounding into the cord, and the cord.
 fn plug(pen: &IconPen) {
     pen.polyline(&[(5.5, 1.75), (5.5, 4.75)]);
     pen.polyline(&[(10.5, 1.75), (10.5, 4.75)]);

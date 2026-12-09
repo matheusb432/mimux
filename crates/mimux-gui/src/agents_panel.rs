@@ -1,10 +1,9 @@
-//! The session window's Agents sidebar, after the MUX-0340 Lamp pick and the MUX-0343 lifecycle
-//! and glass decisions: glass over the terminal, with no shelf. Agents that need the owner are
-//! raised cards lit amber while they wait or coral once they failed, each showing its session,
-//! what it asks, and its answers; threads to review are glass rows lit green or coral by how their
-//! turn ended, which the owner closes with their quiet ✓; working agents carry a blue light; each
-//! row's time is a pill tinted with its state; and the newest closed threads sit dim
-//! in a list the owner opens. Claude and Codex usage sits at the foot, with both windows and their
+//! The session window's Agents sidebar: glass over the terminal, with no shelf. Agents that need
+//! the owner are raised cards lit amber while they wait or coral once they failed, each showing its
+//! session, what it asks, and its answers; threads to review are glass rows lit green or coral by
+//! how their turn ended, which the owner closes with their quiet ✓; working agents carry a blue
+//! light; each row's time is a pill tinted with its state; and the newest closed threads sit dim in
+//! a list the owner opens. Claude and Codex usage sits at the foot, with both windows and their
 //! resets in a panel beside it.
 //!
 //! Rows are Detailed or Compact, as the settings picker chose: Detailed rows always show what the

@@ -1,7 +1,6 @@
 //! Development only: steps the git window through its flows against the port's server, writing a
 //! picture of each step, so a change to the window can be looked at on a private display. The
-//! server needs a project whose branch has commits to push, such as the drive script under
-//! `.artifacts/mux-0491/` creates.
+//! server needs a project whose branch has commits to push.
 
 use std::{
     fmt::Write as _,

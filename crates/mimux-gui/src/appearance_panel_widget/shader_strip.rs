@@ -1,8 +1,7 @@
-//! The glass strip over the bottom of the terminal where the Appearance panel's shaders are
-//! chosen, after the MUX-0387 Filmstrip pick: a tab per role with its count, the open role's
-//! cards with each shader's picture and name, and the highlighted card's title and description.
-//! A click on a card previews and keeps it, and a click on a tab shows its role; the panel keeps
-//! the keyboard, whose keys the hint names.
+//! The glass strip over the bottom of the terminal where the Appearance panel's shaders are chosen:
+//! a tab per role with its count, the open role's cards with each shader's picture and name, and
+//! the highlighted card's title and description. A click on a card previews and keeps it, and a
+//! click on a tab shows its role; the panel keeps the keyboard, whose keys the hint names.
 
 use std::{
     cell::RefCell,

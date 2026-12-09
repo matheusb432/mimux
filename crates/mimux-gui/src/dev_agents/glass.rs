@@ -56,7 +56,6 @@ use crate::{
 };
 
 const APPLICATION_ID: &str = "io.github.mimux.Gui.DevAgents.Glass";
-/// The window's size in logical pixels, the MUX-0340 concept pictures' at scale 2.
 pub(super) const WINDOW_SIZE_PX: (i32, i32) = (1360, 860);
 const TERMINAL_WIDTH_MIN_PX: u32 = 320;
 /// The grid the shell starts on, before the surface lays it out.

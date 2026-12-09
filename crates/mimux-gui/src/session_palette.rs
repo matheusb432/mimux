@@ -1,8 +1,7 @@
-//! The session palette, after the MUX-0268 command palette mockup: a card centered near the top
-//! of the content area, over a scrim that dims the terminal behind it, with the search field,
-//! the rows grouped by section, an inline kill confirmation, and the keys of the selected row.
-//! The card is smoked glass, after the MUX-0379 pick, whose [glass](StageCardGlass) the window
-//! blurs while only the terminal lies beneath it.
+//! The session palette: a card centered near the top of the content area, over a scrim that dims
+//! the terminal behind it, with the search field, the rows grouped by section, an inline kill
+//! confirmation, and the keys of the selected row. The card is smoked glass, whose
+//! [glass](StageCardGlass) the window blurs while only the terminal lies beneath it.
 //!
 //! The widget draws a [`PaletteView`] and forwards keys and clicks as [`PaletteCommand`]s; the
 //! window shell owns every decision. Program titles update in place; other row or confirmation
@@ -48,7 +47,7 @@ const ICON_PX: i32 = 16;
 const ICON_TILE_PX: i32 = 30;
 /// Space between a host offer's arrows and its host marker.
 const HOST_ARROW_SPACING_PX: i32 = 3;
-/// The mockup's accent, which marks the characters a search matched.
+/// The blue that marks the characters a search matched.
 const MATCH_COLOR: &str = "#78aeed";
 
 pub(crate) struct SessionPalette {

@@ -1,8 +1,7 @@
-//! The shown tab's glow, after the MUX-0463 design: a soft light in its project's color, the run's
-//! underline color, or soft white for a tab outside every project and the Settings tab, rising
-//! from the tab's bottom edge, just above its underline, toward its top within its rounded shape.
-//! The strip draws it beneath the tab's content and CSS fills, so a tab's agent mark tints lie
-//! over it.
+//! The shown tab's glow: a soft light in its project's color, the run's underline color, or soft
+//! white for a tab outside every project and the Settings tab, rising from the tab's bottom edge,
+//! just above its underline, toward its top within its rounded shape. The strip draws it beneath
+//! the tab's content and CSS fills, so a tab's agent mark tints lie over it.
 //!
 //! A tab gaining focus has its glow climb in over [`RISE_DURATION`] on [`ease_out_cubic`], then
 //! rest; the tab losing focus lets its glow sink and fade over [`FADE_DURATION`], and a glow that

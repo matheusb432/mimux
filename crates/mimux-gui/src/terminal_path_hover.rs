@@ -1,7 +1,6 @@
-//! The main window's path marks, after the MUX-0294 Cell highlight pick: while Ctrl is held, the
-//! path under the pointer that the shown session's machine confirms gets a soft blue box over
-//! its cells and the hand pointer, and Ctrl+click opens it, and Ctrl+right-click its folder,
-//! instead of reaching the terminal.
+//! The main window's path marks: while Ctrl is held, the path under the pointer that the shown
+//! session's machine confirms gets a soft blue box over its cells and the hand pointer, and
+//! Ctrl+click opens it, and Ctrl+right-click its folder, instead of reaching the terminal.
 //! [`PathHover`] owns the decisions; this widget waits a moment before asking, so sweeping the
 //! pointer across output asks only where it rests.
 

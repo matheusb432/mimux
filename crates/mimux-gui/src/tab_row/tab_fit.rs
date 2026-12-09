@@ -1,7 +1,6 @@
-//! Which of a tab's parts fit its width, after the MUX-0303 Hidden pill, fade pick: the program
-//! title shrinks and then hides, then the host monogram hides, and only then does the name lose
-//! its end. The session mark, the project icon, the scratch marker, and the close button always
-//! keep their room.
+//! Which of a tab's parts fit its width: the program title shrinks and then hides, then the host
+//! monogram hides, and only then does the name lose its end. The session mark, the project icon,
+//! the scratch marker, and the close button always keep their room.
 
 /// Space between neighboring parts of a tab.
 pub(super) const PART_SPACING_PX: i32 = 7;

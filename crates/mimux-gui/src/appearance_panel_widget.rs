@@ -1,9 +1,9 @@
-//! The Appearance panel in the window's side panel slot, after the MUX-0287 grouped list pick:
-//! the Editing row, which picks the window whose values the rows edit, starting with the one that
-//! shows the panel, then titled groups of rows (Shaders, Text, Colors, Window, Tabs) where a
-//! custom value carries a `custom ↺` chip that returns it to Ghostty's and an amber bar marks an
-//! unsaved one, the shader roles' rows, whose strip opens over the terminal, font and theme lists
-//! that expand in place, and Revert and Save beside the unsaved count.
+//! The Appearance panel in the window's side panel slot: the Editing row, which picks the window
+//! whose values the rows edit, starting with the one that shows the panel, then titled groups of
+//! rows (Shaders, Text, Colors, Window, Tabs) where a custom value carries a `custom ↺` chip that
+//! returns it to Ghostty's and an amber bar marks an unsaved one, the shader roles' rows, whose
+//! strip opens over the terminal, font and theme lists that expand in place, and Revert and Save
+//! beside the unsaved count.
 //!
 //! [`AppearancePanel`] decides; this view draws it, turns input into its commands, previews the
 //! draft once it settles, after [`AppearancePanel::preview_delay`], and sends its requests to the

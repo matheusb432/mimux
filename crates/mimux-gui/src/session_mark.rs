@@ -1,7 +1,7 @@
-//! A session's mark on its tab and quake row, after the MUX-0325 Tinted tabs pick: a glowing
-//! amber spark while an agent needs the owner, a red one when its turn failed, a green check once
-//! it finished unseen, and the plain attention dot for everything without an agent. Each draws in
-//! the color its stylesheet class gives, in one square, so a changing mark moves nothing.
+//! A session's mark on its tab and quake row: a glowing amber spark while an agent needs the owner,
+//! a red one when its turn failed, a green check once it finished unseen, and the plain attention
+//! dot for everything without an agent. Each draws in the color its stylesheet class gives, in one
+//! square, so a changing mark moves nothing.
 
 use std::{cell::Cell, rc::Rc};
 

@@ -1,8 +1,8 @@
-//! The tasks marked for one session, after the MUX-0543 pick: a strip between the search and the
-//! list with how many of a session's tasks they take and a chip for each, its ID and the start of
-//! its title, whose close button unmarks it even while the search hides its row; with nothing
-//! marked, a faint line says which keys mark. Each task row starts with a ring, checked while the
-//! task is marked, which a click toggles.
+//! The tasks marked for one session: a strip between the search and the list with how many of a
+//! session's tasks they take and a chip for each, its ID and the start of its title, whose close
+//! button unmarks it even while the search hides its row; with nothing marked, a faint line says
+//! which keys mark. Each task row starts with a ring, checked while the task is marked, which a
+//! click toggles.
 
 use std::rc::Rc;
 

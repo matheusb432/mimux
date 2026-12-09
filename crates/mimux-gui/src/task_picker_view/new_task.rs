@@ -1,7 +1,7 @@
-//! The New task row, after the MUX-0379 pick: a faint plus in the ID column, a muted "New task",
-//! the title, and the project the task joins at the row's end, dimmed while the shown tab has no
-//! project. Its preview echoes the search text in monospace above the task pwf drafts from it,
-//! and the command box holds the session line with the task to come in its ID's place.
+//! The New task row: a faint plus in the ID column, a muted "New task", the title, and the project
+//! the task joins at the row's end, dimmed while the shown tab has no project. Its preview echoes
+//! the search text in monospace above the task pwf drafts from it, and the command box holds the
+//! session line with the task to come in its ID's place.
 
 use gtk4::{glib, prelude::*};
 use mimux_gui::window_shell::task_picker::{TaskPickerNewTaskPreview, TaskPickerNewTaskRow};

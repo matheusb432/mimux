@@ -1,7 +1,7 @@
-//! The Shaders group's rows, after the MUX-0387 Filmstrip pick: one per role, with what the role
-//! does, the picture and name of the shader the draft keeps for it, and an amber bar while that
-//! differs from the saved choice; a click opens the strip on the role. Shaders the stack runs
-//! outside the catalog follow, each with its remove button.
+//! The Shaders group's rows: one per role, with what the role does, the picture and name of the
+//! shader the draft keeps for it, and an amber bar while that differs from the saved choice; a
+//! click opens the strip on the role. Shaders the stack runs outside the catalog follow, each with
+//! its remove button.
 
 use std::{cell::RefCell, rc::Rc};
 

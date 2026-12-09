@@ -1,7 +1,7 @@
-//! The header's profile selector, after the MUX-0303 detailed list pick, on the window's overlay
-//! layer: each profile with its icon, its projects' colors and its project and open tab counts, a
-//! check and In use on the profile in use, Use profile with Enter on the keyboard's row, the rows
-//! that edit the profile in use, its projects, or a new profile, and the keys it takes.
+//! The header's profile selector, on the window's overlay layer: each profile with its icon, its
+//! projects' colors and its project and open tab counts, a check and In use on the profile in use,
+//! Use profile with Enter on the keyboard's row, the rows that edit the profile in use, its
+//! projects, or a new profile, and the keys it takes.
 //!
 //! The rows are the panel's items, so Up and Down move the keyboard's row, which starts on the
 //! profile in use, Enter or a click runs it, and Esc closes the selector.

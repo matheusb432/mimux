@@ -1,7 +1,7 @@
 //! Claude Code and Codex agents on this computer and its configured hosts: their feed, which marks
 //! sessions, lights the rail's attention dot, and counts the agents waiting on their owner on the
-//! app's icon badge, and their rows with answers and Claude and Codex
-//! usage, which the Details screen lists, after the MUX-0312 and MUX-0325 picks.
+//! app's icon badge, and their rows with answers and Claude and Codex usage, which the Details
+//! screen lists.
 
 pub(crate) mod activity_since;
 pub(crate) mod agent_labels;

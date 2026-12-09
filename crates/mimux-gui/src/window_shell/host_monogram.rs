@@ -1,5 +1,5 @@
-//! Host monograms, after the MUX-0303 Monogram pick: the letters that tell a host apart from the
-//! other configured hosts and this machine, and the tint each configured host draws them in.
+//! Host monograms: the letters that tell a host apart from the other configured hosts and this
+//! machine, and the tint each configured host draws them in.
 
 /// One of the tints the stylesheet defines for configured hosts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

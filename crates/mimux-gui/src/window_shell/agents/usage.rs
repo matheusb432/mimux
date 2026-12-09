@@ -1,6 +1,6 @@
-//! Claude and Codex usage as the Agents sidebar shows it, after the MUX-0325 and MUX-0330 picks:
-//! one line at its foot with each account's fuller window, or its week with the 5-hour share faint
-//! beside it as [`SidebarUsageWindows`] chooses, and both windows with their resets in a panel.
+//! Claude and Codex usage as the Agents sidebar shows it: one line at its foot with each account's
+//! fuller window, or its week with the 5-hour share faint beside it as [`SidebarUsageWindows`]
+//! chooses, and both windows with their resets in a panel.
 
 use mimux_models::{
     agents::{AgentElapsed, AgentHarness, AgentTime},

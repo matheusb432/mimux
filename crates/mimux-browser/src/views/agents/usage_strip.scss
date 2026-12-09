@@ -1,6 +1,6 @@
 @use "../../shared/styles/mixins" as ui;
 
-// Claude and Codex usage pinned to the screen's foot, after the MUX-0325 One strip of chips pick.
+// Claude and Codex usage pinned to the screen's foot.
 @mixin usage-strip-components {
   .usage-strip {
     display: flex;

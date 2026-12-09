@@ -1,6 +1,5 @@
-/* The session window's decorations, after the MUX-0268 top tabs mockup, in the colors style.rs
-   derives from the terminal's configuration: the header and tab row continue its background
-   where no glass lies beneath them,
+/* The session window's decorations, in the colors style.rs derives from the terminal's
+   configuration: the header and tab row continue its background where no glass lies beneath them,
    cards and lists lift it, text fades its foreground, and the current row takes its palette's
    blue. */
 
@@ -29,11 +28,10 @@
 }
 
 /* The glass family, the top bar, the Agents sidebar, the overlay panels, and the cards over the
-   stage, catches light after the MUX-0463 glass decisions: a hairline along its top edge, a sheen
-   fading down from it, the frost grain, and a lit edge toward the terminal. glass_light/glass.css
-   holds those parts of each glass rule, its edges, background layers, and shadows, which
-   glass_light.rs fills with concrete values: unlit in this stylesheet, and lit in the glass light's
-   stylesheet, which outranks it. */
+   stage, catches light: a hairline along its top edge, a sheen fading down from it, the frost
+   grain, and a lit edge toward the terminal. glass_light/glass.css holds those parts of each glass
+   rule, its edges, background layers, and shadows, which glass_light.rs fills with concrete values:
+   unlit in this stylesheet, and lit in the glass light's stylesheet, which outranks it. */
 
 /* The session window's top bar, after the Agents sidebar's glass: its header and tab row as one
    band of smoked glass over the terminal's top edge, which glass_look.rs tints, lit along its top
@@ -142,10 +140,10 @@
   opacity: 0.55;
 }
 
-/* Session marks, after the MUX-0325 Tinted tabs pick (session_mark.rs draws them in these
-   colors); a tab whose agent needs the owner or failed tints itself and takes a ring, as the
-   Agents panel's cards do, which leaves the project underline beneath it alone. The shown tab
-   keeps its tint without the ring, so the tab on screen still outranks those asking for it. */
+/* Session marks (session_mark.rs draws them in these colors); a tab whose agent needs the owner or
+   failed tints itself and takes a ring, as the Agents panel's cards do, which leaves the project
+   underline beneath it alone. The shown tab keeps its tint without the ring, so the tab on screen
+   still outranks those asking for it. */
 
 .session-mark.attention,
 .session-mark.needs-owner {
@@ -182,8 +180,8 @@
   box-shadow: none;
 }
 
-/* Host markers, after the MUX-0303 Monogram pick: a configured host's tint follows its place in
-   the configuration (window_shell/host_monogram.rs); this machine and unlisted hosts stay gray. */
+/* Host markers: a configured host's tint follows its place in the configuration
+   (window_shell/host_monogram.rs); this machine and unlisted hosts stay gray. */
 
 .host-name {
   font-size: 0.85em;
@@ -233,8 +231,8 @@
   background-color: alpha(@mimux_host_tint_5, 0.22);
 }
 
-/* The quake's host edge, after the MUX-0360 pick: a band down its inner edge in the shown remote
-   tab's host tint, which host_edge.rs lays over the terminal and the tab row. */
+/* The quake's host edge: a band down its inner edge in the shown remote tab's host tint, which
+   host_edge.rs lays over the terminal and the tab row. */
 .host-edge {
   min-width: 3px;
   background-color: alpha(@mimux_text, 0.72);
@@ -333,15 +331,14 @@
   color: alpha(@mimux_text, 0.72);
 }
 
-/* The session palette, after the MUX-0268 command palette mockup, in the panels' smoked glass
-   after the MUX-0379 pick: a deep violet card under the glass family's light with a blue light at
-   its corner, over the Resume confirmation's scrim, since it holds the keyboard as that
-   confirmation does. While the terminal blurs beneath the card, the violet turns to a tint so the
-   blurred picture glows through; elsewhere it is opaque, so nothing beneath it reads through. Rows
-   are flat, and the selected one rises as raised glass with an inset highlight; hairlines set the
-   card's parts apart, and its text keeps the tab row's scale. The task picker shares these rules.
-   stage_card_glass.rs's CARD_CORNER_RADIUS_PX follows the radius, and glass_look.rs's
-   CARD_SCRIM_KEPT the scrim. */
+/* The session palette, in the panels' smoked glass: a deep violet card under the glass family's
+   light with a blue light at its corner, over the Resume confirmation's scrim, since it holds the
+   keyboard as that confirmation does. While the terminal blurs beneath the card, the violet turns
+   to a tint so the blurred picture glows through; elsewhere it is opaque, so nothing beneath it
+   reads through. Rows are flat, and the selected one rises as raised glass with an inset highlight;
+   hairlines set the card's parts apart, and its text keeps the tab row's scale. The task picker
+   shares these rules. stage_card_glass.rs's CARD_CORNER_RADIUS_PX follows the radius, and
+   glass_look.rs's CARD_SCRIM_KEPT the scrim. */
 
 .palette-scrim.dimming {
   background-color: rgba(6, 4, 12, 0.5);
@@ -586,10 +583,10 @@
   border-color: rgba(255, 255, 255, 0.3);
 }
 
-/* The task picker, after the MUX-0378 sketch: the palette's glass card with the tasks beside the
-   highlighted task's preview, the option chips and fields, and the command Enter runs. Chips and
-   fields are hairline outlines, a chosen chip lit by the corner's blue, and the command sits in a
-   dark well, as the Resume confirmation's does. */
+/* The task picker: the palette's glass card with the tasks beside the highlighted task's preview,
+   the option chips and fields, and the command Enter runs. Chips and fields are hairline outlines,
+   a chosen chip lit by the corner's blue, and the command sits in a dark well, as the Resume
+   confirmation's does. */
 
 .task-picker-rows {
   padding: 6px 6px 4px 8px;
@@ -752,8 +749,8 @@
   color: #ff9d8f;
 }
 
-/* The tasks marked for one session, after the MUX-0543 pick: a strip under the search with the
-   count and a chip per task, and a ring before each task row, checked while it is marked. */
+/* The tasks marked for one session: a strip under the search with the count and a chip per task,
+   and a ring before each task row, checked while it is marked. */
 
 .task-picker-marks {
   padding: 7px 18px;
@@ -841,10 +838,10 @@
   box-shadow: none;
 }
 
-/* The New task row, after the MUX-0379 pick: a faint plus in the ID column, a muted label, the
-   title, and the project the task joins, all dimmed while the shown tab has none. Its preview
-   echoes the search text in the command's dark well above the task pwf drafts from it, which
-   fades while pwf reads a newer text. */
+/* The New task row: a faint plus in the ID column, a muted label, the title, and the project the
+   task joins, all dimmed while the shown tab has none. Its preview echoes the search text in the
+   command's dark well above the task pwf drafts from it, which fades while pwf reads a newer
+   text. */
 
 .task-picker-new-plus {
   font-weight: 700;
@@ -1209,8 +1206,8 @@ button.inbox-answer.primary .keycap {
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
-/* The header's connection notice, with the amber dot of the MUX-0303 status panel pick while
-   the server is lost; the header shows nothing in its middle otherwise. */
+/* The header's connection notice, with the lost-server panel's amber dot while the server is lost;
+   the header shows nothing in its middle otherwise. */
 
 .header-notice-text {
   font-size: smaller;
@@ -1225,8 +1222,7 @@ button.inbox-answer.primary .keycap {
   box-shadow: 0 0 0 3px rgba(255, 181, 71, 0.18);
 }
 
-/* The header's profile selector, after the MUX-0303 detailed list pick, on the overlay layer's
-   smoked glass. */
+/* The header's profile selector, on the overlay layer's smoked glass. */
 
 .profile-selector-group {
   padding: 6px 12px 4px 12px;
@@ -1304,8 +1300,7 @@ button.profile-selector-row:focus .profile-selector-verb .profile-selector-enter
   color: alpha(white, 0.5);
 }
 
-/* The panel over the content area while the server is lost, after the MUX-0303 status panel
-   pick. */
+/* The panel over the content area while the server is lost. */
 
 .lost-server {
   background-color: rgba(8, 9, 12, 0.55);
@@ -1404,8 +1399,8 @@ button.lost-server-disclosure:hover {
   background-color: rgba(0, 0, 0, 0.22);
 }
 
-/* Upload feedback, after the MUX-0287 Drop card, tab-row status pick: a card in the terminal's
-   colors over the dimmed terminal while files hover, and the status before the new-tab button. */
+/* Upload feedback: a card in the terminal's colors over the dimmed terminal while files hover, and
+   the status before the new-tab button. */
 
 .upload-drop {
   background-color: rgba(8, 9, 12, 0.55);
@@ -1515,14 +1510,13 @@ button.lost-server-disclosure:hover {
   color: #1e1e1e;
 }
 
-/* The Agents sidebar, after the MUX-0340 Lamp pick and the MUX-0343 glass decisions: glass over
-   the terminal's blurred picture, which the glass look's stylesheet tints, with no shelf, its sheen
-   fading down from the top bar and its edge toward the terminal lit as the top bar's is. Rows
-   that need the owner are raised glass cards with an amber or coral light behind their icon,
-   working rows carry a blue light, rows to review a green or coral one by how their turn ended,
-   and closed rows are dim without light. Lights are radial gradients centered on the row's icon, since GTK has no
-   backdrop filter; sizes are relative to the system font where text sets them, so they follow its
-   scale. The tuning audition picks the final strengths. */
+/* The Agents sidebar: glass over the terminal's blurred picture, which the glass look's stylesheet
+   tints, with no shelf, its sheen fading down from the top bar and its edge toward the terminal lit
+   as the top bar's is. Rows that need the owner are raised glass cards with an amber or coral light
+   behind their icon, working rows carry a blue light, rows to review a green or coral one by how
+   their turn ended, and closed rows are dim without light. Lights are radial gradients centered on
+   the row's icon, since GTK has no backdrop filter; sizes are relative to the system font where
+   text sets them, so they follow its scale. */
 
 .agents-panel {
   box-shadow: 1px 0 0 rgba(0, 0, 0, 0.3);
@@ -1954,11 +1948,11 @@ button.agent-answer.primary:disabled {
   background-color: rgba(255, 255, 255, 0.6);
 }
 
-/* Panels on the window's overlay layer, after the MUX-0369 Smoked glass pick: a deep violet
-   under the glass family's light with a blue light at its corner, and text in the tab row's
-   scale. Over glass the terminal blurs beneath it, the violet turns to a tint so the blurred
-   picture glows through; elsewhere it is opaque, so nothing beneath it reads through.
-   overlay_layer.rs's PANEL_CORNER_RADIUS_PX follows the radius. */
+/* Panels on the window's overlay layer: a deep violet under the glass family's light with a blue
+   light at its corner, and text in the tab row's scale. Over glass the terminal blurs beneath it,
+   the violet turns to a tint so the blurred picture glows through; elsewhere it is opaque, so
+   nothing beneath it reads through. overlay_layer.rs's PANEL_CORNER_RADIUS_PX follows the
+   radius. */
 
 .overlay-panel {
   min-width: 210px;
@@ -2225,7 +2219,7 @@ button.usage:hover {
   font-feature-settings: "tnum";
 }
 
-/* The Appearance panel in the side panel slot, after the MUX-0287 grouped list pick. */
+/* The Appearance panel in the side panel slot. */
 
 .appearance-panel {
   border-left: 1px solid rgba(0, 0, 0, 0.45);
@@ -2494,8 +2488,7 @@ row.appearance-choice.highlighted {
   padding: 0;
 }
 
-/* The Shaders group's heading carries the stack's custom chip, and the roles' rows follow, after
-   the MUX-0387 Filmstrip pick. */
+/* The Shaders group's heading carries the stack's custom chip, and the roles' rows follow. */
 
 .appearance-group-heading {
   padding: 8px 4px 4px 4px;

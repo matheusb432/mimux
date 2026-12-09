@@ -1,7 +1,7 @@
-//! How far each tab stands in the row over time, after the MUX-0318 defaults: a tab that comes
-//! grows from nothing to its share and one that goes shrinks back to nothing, both on
-//! [`ease_out_cubic`] and over [`motion`](crate::motion)'s durations, so tabs close quicker than
-//! they open. A tab that comes back while it leaves turns back from where it stands.
+//! How far each tab stands in the row over time: a tab that comes grows from nothing to its share
+//! and one that goes shrinks back to nothing, both on [`ease_out_cubic`] and over
+//! [`motion`](crate::motion)'s durations, so tabs close quicker than they open. A tab that comes
+//! back while it leaves turns back from where it stands.
 //!
 //! A batch of tabs coming or going together, such as a window restoring its tabs or a profile
 //! switch replacing them, the row's first tabs, and a row that draws no motion change at once.

@@ -2,8 +2,8 @@ syntax = "proto3";
 
 package mimux.v1;
 
-// Claude and Codex accounts' plan usage. The MUX-0320 spec describes its sources, accounts, and
-// policy.
+// Claude and Codex accounts' plan usage. docs/agents/backend.md#claude-and-codex-usage describes
+// its sources, accounts, and policy.
 service UsageService {
   rpc ReportClaudeUsage(ReportClaudeUsageRequest) returns (ReportClaudeUsageResponse);
 }

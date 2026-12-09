@@ -1,7 +1,7 @@
-//! The quake's host edge, after the MUX-0360 pick: a band down the window's inner edge, the start
-//! edge of a quake docked to the right, while the shown tab's session runs on another host. It
-//! takes that host's monogram tint and lies over the terminal and the tab row from the window's
-//! top to its bottom, so the terminal keeps its columns.
+//! The quake's host edge: a band down the window's inner edge, the start edge of a quake docked to
+//! the right, while the shown tab's session runs on another host. It takes that host's monogram
+//! tint and lies over the terminal and the tab row from the window's top to its bottom, so the
+//! terminal keeps its columns.
 
 use gtk4::prelude::*;
 use mimux_gui::window_shell::{

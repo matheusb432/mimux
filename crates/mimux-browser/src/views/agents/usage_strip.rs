@@ -1,7 +1,6 @@
 //! Claude and Codex usage of the accounts the shared account choice shows, pinned to the foot of
-//! the Agents screen, after the MUX-0325 One strip of chips pick: a chip per account with its
-//! fuller window tagged with its kind, on one line that scrolls sideways, which unfold upward into
-//! a row per account with both windows.
+//! the Agents screen: a chip per account with its fuller window tagged with its kind, on one line
+//! that scrolls sideways, which unfold upward into a row per account with both windows.
 
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};

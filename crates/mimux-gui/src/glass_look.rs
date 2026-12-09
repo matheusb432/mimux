@@ -1,9 +1,9 @@
-//! One tuning of the Agents column's glass, after the MUX-0343 glass decisions: how the terminal
-//! filters the custom shader picture beneath the column, and the tint GTK draws over it. The
-//! window draws [`GlassLook::SMOKED`] beneath the column and its top bar, and beneath the cards
-//! over the stage, whose scrim dims the picture again, [`GlassLook::SMOKED_BEHIND_SCRIM`]; the
-//! development scenes take others, so tunings can be compared side by side. [The glass
-//! light](crate::glass_light) lights the glass over its tint.
+//! One tuning of the Agents column's glass: how the terminal filters the custom shader picture
+//! beneath the column, and the tint GTK draws over it. The window draws [`GlassLook::SMOKED`]
+//! beneath the column and its top bar, and beneath the cards over the stage, whose scrim dims the
+//! picture again, [`GlassLook::SMOKED_BEHIND_SCRIM`]; the development scenes take others, so
+//! tunings can be compared side by side. [The glass light](crate::glass_light) lights the glass
+//! over its tint.
 
 use gtk4::{gdk, graphene, prelude::*};
 use mimux_terminal_renderer::opengl::{GlassFilter, GlassPane, GlassRect, GlassStrip};

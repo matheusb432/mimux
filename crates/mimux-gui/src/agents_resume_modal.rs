@@ -1,8 +1,8 @@
-//! The confirmation a Resume asks for, after the MUX-0343 decisions: a card in the Agents sidebar's
-//! glass over the whole stage, never a native or Adwaita dialog. It names the host and directory
-//! the thread's new session starts in and the exact command it types there; Resume confirms, and
-//! Cancel, Esc, or a click beside the card dismisses it. Its button waits while the resume runs;
-//! a failure says why on the card.
+//! The confirmation a Resume asks for: a card in the Agents sidebar's glass over the whole stage,
+//! never a native or Adwaita dialog. It names the host and directory the thread's new session
+//! starts in and the exact command it types there; Resume confirms, and Cancel, Esc, or a click
+//! beside the card dismisses it. Its button waits while the resume runs; a failure says why on the
+//! card.
 //!
 //! The card holds the keyboard while it shows and gives it back where it was once dismissed. It
 //! draws the window shell's [`AgentResumePromptView`] and reports its buttons as

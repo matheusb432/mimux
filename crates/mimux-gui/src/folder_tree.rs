@@ -1,6 +1,5 @@
-//! A folder's tree as the file viewer shows it, after the MUX-0294 Tree pick: the clicked folder's
-//! entries at the top level, and a subfolder that opens lists its own entries beneath it, read
-//! once when it first opens.
+//! A folder's tree as the file viewer shows it: the clicked folder's entries at the top level, and
+//! a subfolder that opens lists its own entries beneath it, read once when it first opens.
 
 use std::{
     collections::{HashMap, HashSet},

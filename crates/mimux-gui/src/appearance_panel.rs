@@ -1,9 +1,9 @@
-//! The Appearance panel's rules, without a toolkit, after the MUX-0287 grouped list pick: one
-//! draft of every appearance choice over the values the user's Ghostty configuration resolves
-//! to, which values the draft customizes (`custom ↺`) and which differ from the saved choices
-//! (unsaved), the row the keyboard is on and the list a row expands in place, and the requests
-//! the window sends its [`AppearanceEditor`] one at a time. Every value belongs to one window:
-//! the panel edits the window its Editing row selects, which starts as the one that shows it.
+//! The Appearance panel's rules, without a toolkit: one draft of every appearance choice over the
+//! values the user's Ghostty configuration resolves to, which values the draft customizes (`custom
+//! ↺`) and which differ from the saved choices (unsaved), the row the keyboard is on and the list a
+//! row expands in place, and the requests the window sends its [`AppearanceEditor`] one at a time.
+//! Every value belongs to one window: the panel edits the window its Editing row selects, which
+//! starts as the one that shows it.
 //!
 //! The window applies [`AppearanceCommand`]s and draws [`AppearancePanel::view`]. Every change
 //! of what the windows should preview bumps [`AppearancePanel::revision`]; the window waits

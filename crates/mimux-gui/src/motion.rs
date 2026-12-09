@@ -1,6 +1,6 @@
-//! Open and close motion for the window's overlays, cards, panels, and side panels, after the
-//! MUX-0315 defaults: a surface fades in while it rises into place and fades out while it sinks
-//! back, closing quicker than it opens; a side panel's content slides in from its edge instead.
+//! Open and close motion for the window's overlays, cards, panels, and side panels: a surface
+//! fades in while it rises into place and fades out while it sinks back, closing quicker than it
+//! opens; a side panel's content slides in from its edge instead.
 //! The tab row's tabs grow and shrink, and the glass beneath a surface [fades](fade), over the
 //! same durations, timed by [`FrameTime`].
 //!

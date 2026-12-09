@@ -206,7 +206,7 @@ fn icon(path: &str) -> String {
     )
 }
 
-// The app's icons, from ui/components/icon.slint, and the relay's from the design's mockups.
+// The app's icons, from ui/components/icon.slint.
 const POWER_ICON: &str = "M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04";
 const REFRESH_ICON: &str = "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5";
 const WIFI_OFF_ICON: &str = "M12 20h.01M8.5 16.429a5 5 0 0 1 7 0M5 12.859a10 10 0 0 1 5.17-2.69M19 12.859a10 10 0 0 0-2.007-1.523M2 8.82a15 15 0 0 1 4.177-2.643M22 8.82a15 15 0 0 0-11.288-3.764M2 2l20 20";

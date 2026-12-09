@@ -1,7 +1,6 @@
-//! Upload feedback, after the MUX-0287 Drop card, tab-row status pick: while files hover over the
-//! terminal, the terminal dims under a centered card in the palette's look whose dashed well says
-//! where they go, or turns red with why they cannot; a batch's progress and then its result show
-//! at the tab row's end and fade.
+//! Upload feedback: while files hover over the terminal, the terminal dims under a centered card in
+//! the palette's look whose dashed well says where they go, or turns red with why they cannot; a
+//! batch's progress and then its result show at the tab row's end and fade.
 //!
 //! The widgets draw the window shell's [`DropCardView`] and [`UploadStatusView`], and
 //! [`drop_target`] forwards a drag over the terminal as [`DragEvent`]s; the shell decides.
@@ -38,7 +37,7 @@ const STATUS_WIDTH_CHARS_MAX: i32 = 40;
 const METER_WIDTH_PX: i32 = 64;
 const METER_HEIGHT_PX: i32 = 4;
 const METER_TROUGH: gdk::RGBA = gdk::RGBA::new(1.0, 1.0, 1.0, 0.14);
-/// The mockup's accent, which fills the meter.
+/// The blue that fills the meter.
 const METER_FILL: gdk::RGBA = gdk::RGBA::new(120.0 / 255.0, 174.0 / 255.0, 237.0 / 255.0, 1.0);
 
 /// What a drag over the terminal does, which the window shell answers with whether the shown
@@ -423,7 +422,7 @@ fn draw_meter(snapshot: &gtk4::Snapshot, percent: u8, size: graphene::Size) {
     }
 }
 
-/// The mockup's upload: an arrow rising out of a tray.
+/// An arrow rising out of a tray.
 fn upload_arrow(pen: &IconPen) {
     pen.polyline(&[(8.0, 10.5), (8.0, 2.5)]);
     pen.polyline(&[(4.75, 5.75), (8.0, 2.5), (11.25, 5.75)]);
@@ -435,13 +434,13 @@ fn upload_arrow(pen: &IconPen) {
     pen.line_to(13.75, 10.5);
 }
 
-/// The mockup's refusal: a circle struck through.
+/// A circle struck through.
 fn refused_circle(pen: &IconPen) {
     pen.circle((8.0, 8.0), 6.0);
     pen.polyline(&[(3.75, 12.25), (12.25, 3.75)]);
 }
 
-/// The mockup's check mark.
+/// A check mark.
 fn check(pen: &IconPen) {
     pen.polyline(&[(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)]);
 }

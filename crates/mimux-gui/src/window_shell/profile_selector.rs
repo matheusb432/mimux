@@ -1,5 +1,5 @@
-//! The header's profile selector, after the MUX-0303 detailed list pick: each profile with its
-//! projects' colors and its project and open tab counts, marking the one in use.
+//! The header's profile selector: each profile with its projects' colors and its project and open
+//! tab counts, marking the one in use.
 
 use std::collections::HashMap;
 

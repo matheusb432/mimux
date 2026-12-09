@@ -1,5 +1,5 @@
-//! What a window shows while it cannot reach its Mimux server, or the server refused it, after the
-//! MUX-0303 status panel pick: the header's notice and the panel over the content area.
+//! What a window shows while it cannot reach its Mimux server, or the server refused it: the
+//! header's notice and the panel over the content area.
 
 use std::time::Instant;
 

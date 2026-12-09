@@ -78,7 +78,7 @@ On a herdr-core tab on this machine, in any window, a click with Ctrl alone neve
 Ctrl+Shift+click on a herdr-core tab selects text or reaches the program as Shift+click does, since its tab has no panes to swap.
 On a tab on a configured host, whichever multiplexer keeps it there, a click with Ctrl alone never reaches the program either: the link opener runs `harbor desktop open-link --web-only` on this machine, which opens only web links, since that tab's paths and `file:` links name the host's files and only marked paths open them; Ctrl+Shift+click acts as on this machine's tabs of the same multiplexer.
 
-A path opens on a card over the dimmed terminal, after the Centered card pick: a file in the read-only viewer, and a folder as a tree, after the Tree pick, listing its subfolders and the files quick-read allows, folders first.
+A path opens on a card over the dimmed terminal: a file in the read-only viewer, and a folder as a tree listing its subfolders and the files quick-read allows, folders first.
 Clicking a subfolder opens it beneath itself, and clicking a file opens it in the viewer, whose back button and Esc return to the tree.
 The viewer shows highlighted text, rendered Markdown or its source, and images; its editor-style tab names the file, and the row below shows its path, kind, and byte length.
 Markdown's web links open externally, document anchors scroll within the preview, and relative file links open in the same viewer, following the [shared link rules](../agents/files.md#html-and-markdown-previews).

@@ -1,5 +1,5 @@
-//! A theme's swatch chip, after the MUX-0287 grouped list pick: an "Aa" sample in the theme's
-//! foreground on its background, then its palette's red through cyan.
+//! A theme's swatch chip: an "Aa" sample in the theme's foreground on its background, then its
+//! palette's red through cyan.
 
 use gtk4::{gdk, graphene, gsk, prelude::*};
 use mimux_models::{ghostty::ThemeSwatch, rgb_color::RgbColor};

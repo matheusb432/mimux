@@ -1,8 +1,8 @@
-//! One agent's row, after the MUX-0325 picks and the owner's MUX-0340 decision: its maker's mark,
-//! session and host, what it asks or its step, how long its turn has run, waited, or been done, and
-//! its context use. An agent that needs its owner shows its request and answers in place, or, once
-//! an answer was typed into a question dialog that stays open, says so beside a button that opens
-//! its session to finish it. Tapping anything on a row but another button opens its session.
+//! One agent's row: its maker's mark, session and host, what it asks or its step, how long its turn
+//! has run, waited, or been done, and its context use. An agent that needs its owner shows its
+//! request and answers in place, or, once an answer was typed into a question dialog that stays
+//! open, says so beside a button that opens its session to finish it. Tapping anything on a row but
+//! another button opens its session.
 
 use std::collections::HashSet;
 
@@ -259,7 +259,7 @@ fn click_opens_session(event: &MouseEvent) -> bool {
     !on_button && !selecting
 }
 
-/// A done agent's ending, after the MUX-0325 How each turn ended pick, or the state's dot.
+/// A done agent's ending, or the state's dot.
 #[component]
 fn AgentRowLeading(ending: Option<AgentTurnEnding>) -> impl IntoView {
     match ending {

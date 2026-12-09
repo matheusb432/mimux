@@ -1,9 +1,8 @@
-//! The task picker over the session window's stage, after the MUX-0378 sketch: the palette's
-//! card, wider, with the search field, [the marked tasks](marks), the tasks beside the highlighted
-//! task's preview, the option chips and the model and prompt fields, the command Enter runs, and
-//! the keys that act.
-//! Like the palette's, the card is smoked glass whose [glass](StageCardGlass) the window blurs
-//! while only the terminal lies beneath it.
+//! The task picker over the session window's stage: the palette's card, wider, with the search
+//! field, [the marked tasks](marks), the tasks beside the highlighted task's preview, the option
+//! chips and the model and prompt fields, the command Enter runs, and the keys that act. Like the
+//! palette's, the card is smoked glass whose [glass](StageCardGlass) the window blurs while only
+//! the terminal lies beneath it.
 //!
 //! The widget draws a [`TaskPickerView`] and forwards typing and clicks as
 //! [`TaskPickerCommand`]s; the window shell owns every decision, and the session window sends the

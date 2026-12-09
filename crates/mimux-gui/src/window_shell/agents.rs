@@ -1,9 +1,9 @@
-//! The Agents sidebar, after the MUX-0340 Lamp pick and the MUX-0343 lifecycle: every Claude Code
-//! and Codex agent thread the window's server knows on this machine and its configured hosts, in
-//! four zones. Agents that need the owner come first and offer their answers, beside the apps'
-//! items that wait for the owner; then threads to review, which are done or ended and wait for the
-//! owner to close them; then working agents; then the newest closed threads, in a list the owner
-//! opens. The sessions the owner pinned lead their zone. Claude and Codex usage sits at the foot.
+//! The Agents sidebar: every Claude Code and Codex agent thread the window's server knows on this
+//! machine and its configured hosts, in four zones. Agents that need the owner come first and offer
+//! their answers, beside the apps' items that wait for the owner; then threads to review, which are
+//! done or ended and wait for the owner to close them; then working agents; then the newest closed
+//! threads, in a list the owner opens. The sessions the owner pinned lead their zone. Claude and
+//! Codex usage sits at the foot.
 //!
 //! The panel asks the desktop to answer agents, to open their sessions, to close, reopen, and
 //! resume threads, and to have an app show an item through [`AgentRequest`]s, which

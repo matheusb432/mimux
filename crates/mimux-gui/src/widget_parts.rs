@@ -8,7 +8,7 @@ use crate::snapshot_area::{SnapshotArea, append_disc, opaque_rgba};
 
 const HOST_MARKER_SPACING_PX: i32 = 7;
 const COLOR_DOT_PX: i32 = 7;
-/// The mockups' icons are strokes on this grid.
+/// The icons are strokes on this grid.
 const ICON_GRID_PX: f32 = 16.0;
 const ICON_STROKE_PX: f32 = 1.5;
 
@@ -79,9 +79,8 @@ impl<'a> MarkedMachine<'a> {
     }
 }
 
-/// The machine a session runs on as its monogram, after the MUX-0303 Monogram pick, with its
-/// name beside it where rows have room: gray for this machine, and a dashed outline while
-/// another host does not answer.
+/// The machine a session runs on as its monogram, with its name beside it where rows have room:
+/// gray for this machine, and a dashed outline while another host does not answer.
 pub(crate) struct HostMarker {
     marker: gtk4::Box,
     monogram: gtk4::Label,
@@ -208,7 +207,7 @@ pub(crate) fn stroked_icon_choosing(
     })
 }
 
-/// The path `draw` traces on the mockups' 16px grid, scaled to `icon_px`. GTK keeps a path's
+/// The path `draw` traces on the icons' 16px grid, scaled to `icon_px`. GTK keeps a path's
 /// stroke rasterized while the same path draws it, so an icon builds its paths once. GTK
 /// rasterizes a path at the power of two at or above the scale it draws at, so scaling the points
 /// rather than the drawing keeps an icon sharp at whole display scales.
@@ -223,7 +222,7 @@ pub(crate) fn icon_path(icon_px: i32, draw: impl FnOnce(&IconPen)) -> gsk::Path 
     pen.path.to_path()
 }
 
-/// Traces an icon's path in the mockups' 16px grid's coordinates.
+/// Traces an icon's path in the icons' 16px grid's coordinates.
 pub(crate) struct IconPen {
     path: gsk::PathBuilder,
     scale: f32,
