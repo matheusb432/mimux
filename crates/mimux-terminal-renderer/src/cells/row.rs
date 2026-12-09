@@ -5,8 +5,7 @@ use mimux_models::{ghostty::config::TerminalColor, rgb_color::RgbColor};
 use super::{
     CellBackground, CellText, CursorUniforms,
     screen::{
-        CursorShape, RowInput, ScreenColors, ScreenCursor, ScreenState, SgrAttributes, SgrStyle,
-        UnderlineStyle,
+        CursorShape, RowInput, ScreenColors, ScreenState, SgrAttributes, SgrStyle, UnderlineStyle,
     },
     settings::CellSettings,
 };
@@ -116,6 +115,7 @@ impl CellPaint {
         } else {
             Selected::No
         };
+        let ink = CellInk::new(style, colors);
         let explicit_background = style.background_rgb(colors).is_some();
         let background_alpha = if selected == Selected::Yes || style.has(SgrAttributes::INVERSE) {
             OPAQUE
@@ -129,13 +129,13 @@ impl CellPaint {
         let background = cell_background(
             settings,
             colors,
-            style,
+            ink,
             selected,
             cell.base == Some(FULL_BLOCK),
         );
         Self {
-            background: with_alpha(background.unwrap_or(colors.background), background_alpha),
-            foreground: cell_foreground(settings, colors, style, selected),
+            background: with_alpha(background, background_alpha),
+            foreground: cell_foreground(settings, colors, ink, selected),
             alpha: if style.has(SgrAttributes::FAINT) {
                 settings.faint_alpha
             } else {
@@ -314,73 +314,70 @@ fn neighbor(row: &RowInput, column: Option<usize>) -> NeighborCell {
     }
 }
 
-/// The cell's background color before alpha; `None` keeps the surface color.
+/// A cell's text and background colors after inverse, with the default background filled in.
+#[derive(Clone, Copy, Debug)]
+struct CellInk {
+    foreground: RgbColor,
+    background: RgbColor,
+}
+
+impl CellInk {
+    fn new(style: &SgrStyle, colors: &ScreenColors) -> Self {
+        let foreground = style.foreground_rgb(colors);
+        let background = style.background_rgb(colors).unwrap_or(colors.background);
+        if style.has(SgrAttributes::INVERSE) {
+            Self {
+                foreground: background,
+                background: foreground,
+            }
+        } else {
+            Self {
+                foreground,
+                background,
+            }
+        }
+    }
+
+    /// A configured color, resolving the colors that follow this cell.
+    fn follow(self, color: TerminalColor) -> RgbColor {
+        match color {
+            TerminalColor::Rgb(color) => color,
+            TerminalColor::CellForeground => self.foreground,
+            TerminalColor::CellBackground => self.background,
+        }
+    }
+}
+
+/// The cell's background color before alpha.
 fn cell_background(
     settings: &CellSettings,
     colors: &ScreenColors,
-    style: &SgrStyle,
+    ink: CellInk,
     selected: Selected,
     covering: bool,
-) -> Option<RgbColor> {
-    let inverse = style.has(SgrAttributes::INVERSE);
-    let background = style.background_rgb(colors);
-    let foreground = style.foreground_rgb(colors);
+) -> RgbColor {
     match selected {
-        Selected::Yes => match settings.selection_background {
-            Some(TerminalColor::Rgb(color)) => Some(color),
-            Some(TerminalColor::CellForeground) => {
-                if inverse {
-                    background
-                } else {
-                    Some(foreground)
-                }
-            }
-            Some(TerminalColor::CellBackground) => {
-                if inverse {
-                    Some(foreground)
-                } else {
-                    background
-                }
-            }
-            None => Some(colors.foreground),
-        },
-        // A full block covers the cell, so its color fills the background too, which keeps
-        // padding extension seamless.
-        Selected::No if inverse != covering => Some(foreground),
-        Selected::No => background,
+        Selected::Yes => settings
+            .selection_background
+            .map_or(colors.foreground, |color| ink.follow(color)),
+        // A full block fills its cell's background with the text color, which keeps padding
+        // extension seamless.
+        Selected::No if covering => ink.foreground,
+        Selected::No => ink.background,
     }
 }
 
 fn cell_foreground(
     settings: &CellSettings,
     colors: &ScreenColors,
-    style: &SgrStyle,
+    ink: CellInk,
     selected: Selected,
 ) -> RgbColor {
-    let inverse = style.has(SgrAttributes::INVERSE);
-    let background = style.background_rgb(colors).unwrap_or(colors.background);
-    let foreground = style.foreground_rgb(colors);
     match selected {
-        Selected::Yes => match settings.selection_foreground {
-            Some(TerminalColor::Rgb(color)) => color,
-            Some(TerminalColor::CellForeground) => {
-                if inverse {
-                    background
-                } else {
-                    foreground
-                }
-            }
-            Some(TerminalColor::CellBackground) => {
-                if inverse {
-                    foreground
-                } else {
-                    background
-                }
-            }
-            None => colors.background,
-        },
-        Selected::No if inverse => background,
-        Selected::No => foreground,
+        Selected::Yes => settings
+            .selection_foreground
+            .map_or(colors.background, |color| ink.follow(color)),
+        Selected::No => ink.foreground,
     }
 }
 
@@ -457,7 +454,7 @@ pub(super) fn bearing(offset: i32) -> i16 {
     i16::try_from(offset).unwrap_or(if offset < 0 { i16::MIN } else { i16::MAX })
 }
 
-fn with_alpha(color: RgbColor, alpha: u8) -> [u8; 4] {
+pub(super) fn with_alpha(color: RgbColor, alpha: u8) -> [u8; 4] {
     let [red, green, blue] = color.components();
     [red, green, blue, alpha]
 }
@@ -511,9 +508,10 @@ pub(super) fn build_cursor(
         .filter(|position| position.column < screen.columns && position.row < screen.rows)?;
     let shape = cursor_shape(screen)?;
     let colors = screen.colors;
+    let ink = CellInk::new(&cursor.cell_style, colors);
     let color = cursor
         .color
-        .or_else(|| follow_cell(settings.cursor_color, cursor, colors))
+        .or_else(|| settings.cursor_color.map(|color| ink.follow(color)))
         .unwrap_or(colors.foreground);
     let (wide, column) = match cursor.cell_width {
         CellWidth::SpacerTail => (true, position.column.saturating_sub(1)),
@@ -543,27 +541,12 @@ pub(super) fn build_cursor(
     let uniforms = (shape == CursorShape::Block).then(|| CursorUniforms {
         position: [column, position.row],
         color: with_alpha(
-            follow_cell(settings.cursor_text, cursor, colors).unwrap_or(colors.background),
+            settings
+                .cursor_text
+                .map_or(colors.background, |color| ink.follow(color)),
             OPAQUE,
         ),
         wide,
     });
     Some(CursorBuild { instance, uniforms })
-}
-
-/// A configured cursor color, resolving colors that follow the cell under the cursor.
-fn follow_cell(
-    color: Option<TerminalColor>,
-    cursor: &ScreenCursor,
-    colors: &ScreenColors,
-) -> Option<RgbColor> {
-    let style = &cursor.cell_style;
-    let inverse = style.has(SgrAttributes::INVERSE);
-    let foreground = style.foreground_rgb(colors);
-    let background = style.background_rgb(colors).unwrap_or(colors.background);
-    match color? {
-        TerminalColor::Rgb(color) => Some(color),
-        TerminalColor::CellForeground => Some(if inverse { background } else { foreground }),
-        TerminalColor::CellBackground => Some(if inverse { foreground } else { background }),
-    }
 }

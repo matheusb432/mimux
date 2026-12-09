@@ -360,7 +360,7 @@ impl TerminalCells {
             }
             full = true;
         }
-        self.background = with_alpha(
+        self.background = row::with_alpha(
             screen.colors.background,
             builder.settings().background_alpha(),
         );
@@ -576,9 +576,4 @@ impl TerminalCells {
             self.foregrounds[rows + 1].push(cursor.instance);
         }
     }
-}
-
-fn with_alpha(color: mimux_models::rgb_color::RgbColor, alpha: u8) -> [u8; 4] {
-    let [red, green, blue] = color.components();
-    [red, green, blue, alpha]
 }

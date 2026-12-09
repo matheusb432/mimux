@@ -1,7 +1,7 @@
 //! Cell building over the host's default monospace font; each test skips with a message when
 //! fontconfig offers no font at all.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, ops::RangeInclusive};
 
 use mimux_models::{
     ghostty::config::{BackgroundOpacity, TerminalColor},
@@ -53,6 +53,7 @@ struct Harness {
     colors: ScreenColors,
     rows: Vec<Row>,
     columns: u16,
+    selected_columns: Option<RangeInclusive<u16>>,
     filled: RefCell<Vec<u16>>,
 }
 
@@ -79,6 +80,7 @@ impl Harness {
             colors: colors(),
             rows,
             columns,
+            selected_columns: None,
             filled: RefCell::default(),
         })
     }
@@ -105,6 +107,7 @@ impl Harness {
             cursor_blink_visible,
         };
         let rows = &self.rows;
+        let selected_columns = &self.selected_columns;
         let filled = &self.filled;
         self.cells.rebuild(
             &mut self.builder,
@@ -116,6 +119,7 @@ impl Harness {
                 for (text, width, style) in &rows[usize::from(y)] {
                     input.push_cell(text, *width, *style);
                 }
+                input.select_columns(selected_columns.clone());
             },
         )
     }
@@ -320,6 +324,186 @@ fn selection_takes_the_configured_colors_across_a_wide_character() {
     );
     // The wide glyph is wider than one cell.
     assert!(harness.glyphs_at(1, 1)[0].glyph_size[0] > harness.grid.metrics().cell_width);
+}
+
+#[test]
+fn a_full_block_fills_its_background_with_its_text_color() {
+    let red_on_blue = style(
+        CellColor::Palette(1),
+        CellColor::Rgb(TRUE_BLUE),
+        SgrAttributes::empty(),
+    );
+    let inverse = SgrStyle {
+        attributes: SgrAttributes::INVERSE,
+        ..red_on_blue
+    };
+    let row = vec![
+        ("a", CellWidth::Narrow, red_on_blue),
+        ("\u{2588}", CellWidth::Narrow, red_on_blue),
+        ("a", CellWidth::Narrow, inverse),
+        ("\u{2588}", CellWidth::Narrow, inverse),
+    ];
+    let Some(mut harness) = Harness::new(4, vec![row]) else {
+        return;
+    };
+    harness.rebuild(hidden_cursor(), &[]);
+
+    assert_eq!(harness.background(0, 0), rgba(TRUE_BLUE, 255));
+    assert_eq!(harness.background(1, 0), rgba(RED, 255));
+    assert_eq!(harness.background(2, 0), rgba(RED, 255));
+    assert_eq!(harness.background(3, 0), rgba(TRUE_BLUE, 255));
+}
+
+#[test]
+fn selection_colors_can_follow_the_cell_and_its_inverse() {
+    let red_on_blue = style(
+        CellColor::Palette(1),
+        CellColor::Rgb(TRUE_BLUE),
+        SgrAttributes::empty(),
+    );
+    let red_on_default = style(
+        CellColor::Palette(1),
+        CellColor::Default,
+        SgrAttributes::empty(),
+    );
+    let inverse = |style: SgrStyle| SgrStyle {
+        attributes: SgrAttributes::INVERSE,
+        ..style
+    };
+    let mut row = text("a", red_on_blue);
+    row.extend(text("b", inverse(red_on_blue)));
+    row.extend(text("c", red_on_default));
+    row.extend(text("d", inverse(red_on_default)));
+    let Some(mut harness) = Harness::new(4, vec![row]) else {
+        return;
+    };
+    harness.selected_columns = Some(0..=3);
+
+    // Each column's expected background and text colors.
+    for (selection_background, selection_foreground, expected) in [
+        (
+            TerminalColor::CellForeground,
+            TerminalColor::CellBackground,
+            [
+                (RED, TRUE_BLUE),
+                (TRUE_BLUE, RED),
+                (RED, BACKGROUND),
+                (BACKGROUND, RED),
+            ],
+        ),
+        (
+            TerminalColor::CellBackground,
+            TerminalColor::CellForeground,
+            [
+                (TRUE_BLUE, RED),
+                (RED, TRUE_BLUE),
+                (BACKGROUND, RED),
+                (RED, BACKGROUND),
+            ],
+        ),
+    ] {
+        let settings = CellSettings {
+            selection_background: Some(selection_background),
+            selection_foreground: Some(selection_foreground),
+            ..harness.builder.settings().clone()
+        };
+        harness.builder.set_settings(settings);
+        harness.rebuild(hidden_cursor(), &[]);
+        for (column, (background, text)) in expected.into_iter().enumerate() {
+            let case = format!("column {column} under {selection_background:?}");
+            assert_eq!(
+                harness.background(column, 0),
+                rgba(background, 255),
+                "{case}"
+            );
+            let glyph_column = u16::try_from(column).unwrap_or(u16::MAX);
+            assert_eq!(
+                harness.glyphs_at(glyph_column, 0)[0].color,
+                rgba(text, 255),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn block_cursor_colors_can_follow_the_cell_and_its_inverse() {
+    let red_on_blue = style(
+        CellColor::Palette(1),
+        CellColor::Rgb(TRUE_BLUE),
+        SgrAttributes::empty(),
+    );
+    let red_on_default = style(
+        CellColor::Palette(1),
+        CellColor::Default,
+        SgrAttributes::empty(),
+    );
+    let inverse = |style: SgrStyle| SgrStyle {
+        attributes: SgrAttributes::INVERSE,
+        ..style
+    };
+    let Some(mut harness) = Harness::new(1, vec![text("a", SgrStyle::default())]) else {
+        return;
+    };
+    let follow_cell = |cell_style| ScreenCursor {
+        color: None,
+        cell_style,
+        ..cursor_at(0, 0, CursorShape::Block)
+    };
+
+    for (cursor_color, cursor_text, cell_style, expected_block, expected_text) in [
+        (
+            TerminalColor::CellForeground,
+            TerminalColor::CellBackground,
+            red_on_blue,
+            RED,
+            TRUE_BLUE,
+        ),
+        (
+            TerminalColor::CellForeground,
+            TerminalColor::CellBackground,
+            inverse(red_on_blue),
+            TRUE_BLUE,
+            RED,
+        ),
+        (
+            TerminalColor::CellBackground,
+            TerminalColor::CellForeground,
+            red_on_default,
+            BACKGROUND,
+            RED,
+        ),
+        (
+            TerminalColor::CellBackground,
+            TerminalColor::CellForeground,
+            inverse(red_on_default),
+            RED,
+            BACKGROUND,
+        ),
+    ] {
+        let settings = CellSettings {
+            cursor_color: Some(cursor_color),
+            cursor_text: Some(cursor_text),
+            ..harness.builder.settings().clone()
+        };
+        harness.builder.set_settings(settings);
+        harness.rebuild(follow_cell(cell_style), &[]);
+        let case = format!("{cursor_color:?} over {cell_style:?}");
+        assert_eq!(
+            harness.cursor_lists().0[0].color,
+            rgba(expected_block, 255),
+            "{case}"
+        );
+        assert_eq!(
+            harness.cells.cursor().color,
+            rgba(expected_text, 255),
+            "{case}"
+        );
+    }
+
+    // The program's cursor color wins over a configured one.
+    harness.rebuild(cursor_at(0, 0, CursorShape::Block), &[]);
+    assert_eq!(harness.cursor_lists().0[0].color, rgba(CURSOR, 255));
 }
 
 #[test]
