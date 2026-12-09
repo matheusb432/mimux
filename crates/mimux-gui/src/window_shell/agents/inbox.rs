@@ -34,7 +34,7 @@ pub enum InboxRowKey {
 }
 
 impl InboxRowKey {
-    fn of(row: &NeedsYouRow) -> Self {
+    fn from_row(row: &NeedsYouRow) -> Self {
         match row {
             NeedsYouRow::Agent(agent) => Self::Agent(agent.key.clone()),
             NeedsYouRow::Item(item) => Self::Item(item.key.clone()),
@@ -174,11 +174,11 @@ impl WindowShell {
                 } else {
                     current.saturating_sub(1)
                 };
-                self.agents.inbox.selected = rows.get(index).map(InboxRowKey::of);
+                self.agents.inbox.selected = rows.get(index).map(InboxRowKey::from_row);
             }
             InboxCommand::Select(index) => {
                 if let Some(row) = rows.get(index) {
-                    self.agents.inbox.selected = Some(InboxRowKey::of(row));
+                    self.agents.inbox.selected = Some(InboxRowKey::from_row(row));
                 }
             }
             InboxCommand::Allow => self.answer_inbox_row(selected, &AgentAnswer::AllowOnce),
@@ -311,7 +311,10 @@ impl WindowShell {
             .inbox
             .selected
             .as_ref()
-            .and_then(|key| rows.iter().position(|row| InboxRowKey::of(row) == *key))
+            .and_then(|key| {
+                rows.iter()
+                    .position(|row| InboxRowKey::from_row(row) == *key)
+            })
             .or(Some(0))
     }
 

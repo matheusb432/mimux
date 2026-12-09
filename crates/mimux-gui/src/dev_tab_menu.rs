@@ -142,7 +142,7 @@ pub(crate) fn run(arguments: &DevTabMenuArguments) -> anyhow::Result<ExitCode> {
     let glow = arguments
         .tab_glow
         .map_or(TabGlowLook::WINDOW, TabGlowPreset::look);
-    if let Some(away) = HostAwayScene::of(arguments.scene) {
+    if let Some(away) = HostAwayScene::from_menu_scene(arguments.scene) {
         return dev_scene::run(APPLICATION_ID, move |application, exit| {
             dev_glass_light::load_on_default_display(light);
             host_away::open_window(application, away, (output, glow), exit)

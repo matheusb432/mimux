@@ -34,7 +34,7 @@ pub(crate) fn snapshot_mark(
     bounds: &graphene::Rect,
     text_color: &gdk::RGBA,
 ) {
-    let Some(shape) = MarkShape::of(harness) else {
+    let Some(shape) = MarkShape::cached(harness) else {
         return;
     };
     let scale = (bounds.width() / shape.width).min(bounds.height() / shape.height);
@@ -55,7 +55,7 @@ pub(crate) fn snapshot_mark(
 
 /// `harness`'s own color, which its mark keeps whatever the text around it, if it has one.
 pub(crate) fn mark_color(harness: AgentHarness) -> Option<gdk::RGBA> {
-    MarkShape::of(harness)?.color
+    MarkShape::cached(harness)?.color
 }
 
 /// A mark's path parsed once, on its view box.
@@ -75,7 +75,7 @@ thread_local! {
 }
 
 impl MarkShape {
-    fn of(harness: AgentHarness) -> Option<Self> {
+    fn cached(harness: AgentHarness) -> Option<Self> {
         SHAPES.with_borrow_mut(|shapes| {
             shapes
                 .entry(harness)

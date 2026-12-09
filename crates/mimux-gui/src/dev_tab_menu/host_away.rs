@@ -83,7 +83,7 @@ pub(super) enum HostAwayScene {
 }
 
 impl HostAwayScene {
-    pub(super) const fn of(scene: DevTabMenuScene) -> Option<Self> {
+    pub(super) const fn from_menu_scene(scene: DevTabMenuScene) -> Option<Self> {
         match scene {
             DevTabMenuScene::HostAway => Some(Self::Row),
             DevTabMenuScene::HostAwayTabs => Some(Self::Tabs),

@@ -130,7 +130,7 @@ impl KeyboardBindings {
     /// and the root bindings, in Ghostty's order.
     pub fn key(&mut self, key: &KeyInput) -> KeyPress {
         if key.action == KeyAction::Release {
-            let consumed = self.last_consumed == Some(KeyIdentity::of(key));
+            let consumed = self.last_consumed == Some(KeyIdentity::from_key_input(key));
             return if consumed {
                 KeyPress::Swallowed
             } else {
@@ -298,7 +298,7 @@ impl KeyboardBindings {
             };
         }
         if !ignores {
-            self.last_consumed = Some(KeyIdentity::of(&key));
+            self.last_consumed = Some(KeyIdentity::from_key_input(&key));
         }
         if !flush_queued {
             queued.clear();

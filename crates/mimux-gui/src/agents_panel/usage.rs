@@ -341,7 +341,7 @@ impl UsageDetails {
             && rows
                 .iter()
                 .zip(accounts)
-                .all(|(row, account)| row.shape == UsageDetailsShape::of(account));
+                .all(|(row, account)| row.shape == UsageDetailsShape::from_account(account));
         if !same_shape {
             for widget in rows.drain(..).flat_map(|row| row.attached) {
                 self.grid.remove(&widget);
@@ -374,7 +374,7 @@ enum UsageDetailsUsage {
 }
 
 impl UsageDetailsShape {
-    fn of(account: &UsageAccountView) -> Self {
+    fn from_account(account: &UsageAccountView) -> Self {
         Self {
             harness: account.harness,
             named: account.name.is_some(),
@@ -406,7 +406,7 @@ struct UsageDetailsRow {
 impl UsageDetailsRow {
     /// The row for `account`, on the grid's `line`.
     fn new(grid: &gtk4::Grid, line: i32, account: &UsageAccountView) -> Self {
-        let shape = UsageDetailsShape::of(account);
+        let shape = UsageDetailsShape::from_account(account);
         let mut attached = Vec::new();
         let mut attach = |widget: gtk4::Widget, column, width| {
             grid.attach(&widget, column, line, width, 1);

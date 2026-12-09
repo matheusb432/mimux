@@ -176,7 +176,7 @@ fn open_window(
 /// scene runs.
 pub(crate) fn picker_view(scene: DevTaskPickerScene) -> anyhow::Result<TaskPickerView> {
     with_headless_shell(|shell, requests| {
-        if let Some(new_scene) = NewTaskScene::of(scene) {
+        if let Some(new_scene) = NewTaskScene::from_picker_scene(scene) {
             return new_task_view(shell, requests, &new_scene);
         }
         if matches!(
@@ -331,7 +331,7 @@ const SHORTHAND: (&str, (&str, &str)) = (
 const ADDED_ID: &str = "ATL-0043";
 
 impl NewTaskScene {
-    fn of(scene: DevTaskPickerScene) -> Option<Self> {
+    fn from_picker_scene(scene: DevTaskPickerScene) -> Option<Self> {
         let new_scene = |(typed, drafted): (&'static str, (&'static str, &'static str))| Self {
             typed,
             drafted,

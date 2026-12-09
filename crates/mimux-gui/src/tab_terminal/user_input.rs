@@ -103,7 +103,7 @@ pub(crate) struct KeyIdentity {
 }
 
 impl KeyIdentity {
-    pub(crate) fn of(input: &KeyInput) -> Self {
+    pub(crate) fn from_key_input(input: &KeyInput) -> Self {
         Self {
             key: input.key,
             modifiers: input.modifiers
@@ -285,7 +285,10 @@ impl SurfaceInput {
             return Ok(());
         }
         if performed {
-            self.consumed_release = binding.unperformed_keys.last().map(KeyIdentity::of);
+            self.consumed_release = binding
+                .unperformed_keys
+                .last()
+                .map(KeyIdentity::from_key_input);
             return Ok(());
         }
         self.consumed_release = None;
@@ -368,7 +371,9 @@ impl SurfaceInput {
         key: &KeyInput,
         effects: &mut InputEffects,
     ) -> Result<(), EngineError> {
-        if key.action == KeyAction::Release && self.consumed_release == Some(KeyIdentity::of(key)) {
+        if key.action == KeyAction::Release
+            && self.consumed_release == Some(KeyIdentity::from_key_input(key))
+        {
             return Ok(());
         }
         self.track_pressed_key(key);
