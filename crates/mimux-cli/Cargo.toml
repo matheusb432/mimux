@@ -21,11 +21,11 @@ name = "mimux_cli"
 path = "src/lib.rs"
 
 [dependencies]
-anstyle = "1"
+anstyle = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
-clap-cargo = "0.18.3"
-futures-util = { version = "0.3", features = ["sink"] }
+clap-cargo = { workspace = true }
+futures-util = { workspace = true, features = ["sink"] }
 ignore = { workspace = true }
 jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 mimux-client = { workspace = true, features = ["desktop-bus", "local-server", "native-streaming"] }
@@ -41,7 +41,7 @@ tar = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
-toml_edit = "0.25.13"
+toml_edit = { workspace = true }
 tonic = { workspace = true }
 wait-timeout = { workspace = true }
 zstd = { workspace = true, features = ["zstdmt"] }

@@ -35,11 +35,11 @@ web-sys = { workspace = true, optional = true, features = [
 bytes = { workspace = true, optional = true }
 directories = { workspace = true, optional = true }
 mimux-local-transport = { workspace = true, optional = true }
-futures-util = { version = "0.3.34", features = ["sink"], optional = true }
+futures-util = { workspace = true, features = ["sink"], optional = true }
 tokio = { workspace = true, features = ["rt", "time", "io-util"], optional = true }
 tokio-util = { workspace = true, features = ["codec"], optional = true }
 tonic = { workspace = true, features = ["transport"] }
-toml_edit = { version = "0.25.13", optional = true }
+toml_edit = { workspace = true, optional = true }
 wtransport = { version = "0.7.2", default-features = false, features = ["ring"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

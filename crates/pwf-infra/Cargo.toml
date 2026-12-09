@@ -17,7 +17,7 @@ testing = []
 [dependencies]
 mimux-replica-application = { workspace = true }
 mimux-replica-models = { workspace = true }
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+reqwest = { workspace = true, features = ["rustls"] }
 anyhow = { workspace = true }
 atomic-write-file = { workspace = true }
 blake3 = { workspace = true }
@@ -43,7 +43,7 @@ walkdir = { workspace = true }
 libc = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1.4", features = ["fs"] }
+rustix = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "net", "rt", "test-util"] }

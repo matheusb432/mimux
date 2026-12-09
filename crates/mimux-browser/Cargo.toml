@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 qrcode = { workspace = true }
 anyhow = { workspace = true }
-base64 = "0.22.1"
+base64 = { workspace = true }
 bytes = { workspace = true }
 mimux-models = { workspace = true }
 gtl-models = { workspace = true }
@@ -35,7 +35,7 @@ leptos-use-storage = { workspace = true }
 leptos-use-timeout-fn = { workspace = true }
 leptos_i18n = { workspace = true }
 codee = "0.3"
-futures-util = "0.3"
+futures-util = { workspace = true, features = ["async-await-macro"] }
 gloo-timers = { version = "0.3", features = ["futures"] }
 jiff = { workspace = true }
 wasm-bindgen = { workspace = true }
@@ -48,7 +48,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tonic = { workspace = true }
 url = { workspace = true }
-unicode-width = { version = "0.2.2", default-features = false }
+unicode-width = { workspace = true }
 unicode-properties = { workspace = true }
 num-traits = { workspace = true }
 leptos_icons = "0.7.1"

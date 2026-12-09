@@ -28,11 +28,11 @@ tokio = { workspace = true, features = ["rt", "time", "process"] }
 grass = { version = "0.13.4", default-features = false }
 lightningcss = { version = "=1.0.0-alpha.71", default-features = false }
 brotli = "9.1.1"
-zstd = { version = "0.13.3", default-features = false }
+zstd = { workspace = true }
 
 [dev-dependencies]
-assert_cmd = "2"
-predicates = "3"
+assert_cmd = { workspace = true }
+predicates = { workspace = true }
 
 [lints]
 workspace = true

@@ -23,7 +23,7 @@ tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time", "process"] }
 tonic = { workspace = true }
-unicode-width = "0.2.2"
+unicode-width = { workspace = true }
 
 [lints]
 workspace = true

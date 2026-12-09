@@ -54,7 +54,7 @@ anyhow = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
 comfy-table = "8.0.1"
-futures-util = "0.3"
+futures-util = { workspace = true }
 indicatif = { version = "0.18.6", default-features = false }
 libc = { workspace = true }
 mimux-models = { workspace = true }
@@ -74,7 +74,7 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 tonic = { workspace = true, features = ["transport"] }
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "json"] }
+tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }

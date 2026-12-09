@@ -12,7 +12,7 @@ publish = false
 anyhow = { workspace = true }
 clap = { workspace = true }
 font8x8 = { version = "0.3.1", default-features = false, features = ["unicode"] }
-jiff = { version = "0.2.38", default-features = false, features = ["std", "serde"] }
+jiff = { workspace = true, features = ["serde"] }
 mimux-client = { workspace = true, features = ["local-server", "native-streaming"] }
 mimux-models = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
