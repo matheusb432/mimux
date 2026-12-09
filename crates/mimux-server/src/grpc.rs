@@ -267,6 +267,10 @@ impl GrpcApi {
         let service = ConnectionServiceServer::new(connections::ConnectionApi {
             security,
             lan,
+            tailscale_serve: crate::tailscale_serve::TailscaleServe::new(
+                self.state.workspace.clone(),
+                transport.clone(),
+            ),
             transport,
             local_machine,
             workspace: self.state.workspace.clone(),

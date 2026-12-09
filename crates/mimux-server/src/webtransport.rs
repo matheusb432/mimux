@@ -5,7 +5,7 @@ use std::{
     fmt,
     net::SocketAddr,
     sync::{
-        Arc,
+        Arc, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -14,7 +14,7 @@ use std::{
 use futures_util::{SinkExt as _, StreamExt as _};
 use held_updates::answer_held;
 use mimux_models::{
-    connections::ConnectionOrigin,
+    connections::{ConnectionOrigin, TailscaleAccess, TailscaleServeReport},
     resource_monitors::traffic::{TrafficClient, TrafficStreamKind},
 };
 use mimux_wire::{
@@ -25,13 +25,17 @@ use mimux_wire::{
     streaming::{FRAME_BYTES_MAX, codec::FrameCodec},
 };
 use prost::Message as _;
-use tokio::sync::{Mutex, Semaphore, watch};
+use tokio::sync::{Mutex, Notify, Semaphore, mpsc, watch};
 use tonic::Status;
 use tracing::Instrument as _;
-use wtransport::{Endpoint, Identity, ServerConfig, error::ConnectionError};
+use wtransport::{Identity, ServerConfig, endpoint::IncomingSession, error::ConnectionError};
 
+use self::listeners::{AccessRoutes, StreamListeners};
+pub(crate) use self::listeners::{LanAddresses, ListenerAddressChoice, SystemLanAddresses};
 use crate::{
-    connections::{ConnectionAccess, ConnectionRequestOrigin, ConnectionSecurity},
+    connections::{
+        ConnectionAccess, ConnectionRequestOrigin, ConnectionSecurity, refusal_log::RefusalLog,
+    },
     state::AppState,
     traffic::{ByteCounters, CountedRecvStream, CountedSendStream},
 };
@@ -43,10 +47,13 @@ mod catalog_changes;
 mod claude_usage;
 mod heartbeat;
 mod held_updates;
+mod listeners;
 mod modules;
 mod phone_card;
 mod remote_hosts;
 mod terminal;
+#[cfg(test)]
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 mod workspace;
@@ -130,6 +137,14 @@ impl SessionRefusal {
     }
 }
 
+/// Whether a client reached this server by a DNS name other than `localhost`, as it reaches
+/// Tailscale Serve's HTTPS address.
+fn reaches_by_name(server: &ConnectionOrigin) -> bool {
+    server
+        .domain()
+        .is_some_and(|domain| !domain.eq_ignore_ascii_case("localhost"))
+}
+
 /// Why a WebTransport connection stopped serving streams.
 enum ConnectionEnd {
     AccessEnded,
@@ -191,10 +206,24 @@ struct Certificates {
     next: Identity,
 }
 
+/// What the listeners serve and where they listen, changed together.
+struct Listening {
+    certificates: Certificates,
+    routes: AccessRoutes,
+    listeners: StreamListeners,
+}
+
 pub(crate) struct TransportRuntime {
-    endpoint: Endpoint<wtransport::endpoint::endpoint_side::Server>,
-    address: SocketAddr,
-    certificates: Mutex<Certificates>,
+    port: u16,
+    address_choice: ListenerAddressChoice,
+    lan_addresses: Arc<dyn LanAddresses>,
+    listening: Mutex<Listening>,
+    /// The sessions every listener accepts, which [`Self::run`] takes.
+    incoming_sessions: std::sync::Mutex<Option<mpsc::Receiver<IncomingSession>>>,
+    /// Asks [`crate::tailscale_serve::TailscaleServe::follow`] to read the mapping again soon.
+    tailscale_serve_read_requests: Notify,
+    /// Bounds the log lines of refusals that anyone reaching the UDP port can cause.
+    refusal_log: std::sync::Mutex<RefusalLog>,
     tickets: Mutex<HashMap<String, Ticket>>,
     /// What each connection does before it closes while this box goes down.
     going_down: watch::Sender<Option<GoingDown>>,
@@ -220,6 +249,11 @@ const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
 const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 const CONNECTIONS_OPEN_MAX: usize = 64;
+/// Sessions the listeners accepted that wait for the accept loop.
+const INCOMING_SESSIONS_QUEUED_MAX: usize = 16;
+/// How often the listeners follow a change of the addresses the enabled access routes reach, such
+/// as a new LAN address, and retry an address that did not bind.
+const ROUTE_ADDRESSES_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const STREAMS_PER_CONNECTION_MAX: usize = 64;
 const SESSION_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -242,20 +276,127 @@ fn configuration(address: SocketAddr, identity: Identity) -> anyhow::Result<Serv
 }
 
 impl TransportRuntime {
-    pub(crate) fn bind(address: SocketAddr) -> anyhow::Result<Arc<Self>> {
+    /// Binds the listeners `address_choice` names with no access route enabled yet, on `port`,
+    /// or one the system picks for 0, reading the LAN addresses from `lan_addresses`.
+    pub(crate) async fn bind(
+        address_choice: ListenerAddressChoice,
+        port: u16,
+        lan_addresses: Arc<dyn LanAddresses>,
+    ) -> anyhow::Result<Arc<Self>> {
         let current = identity()?;
         let next = identity()?;
-        let endpoint = Endpoint::server(configuration(address, current.clone_identity())?)?;
-        let address = endpoint.local_addr()?;
-        tracing::info!(%address, "WebTransport UDP listener ready");
-        Ok(Arc::new(Self {
-            endpoint,
-            address,
-            certificates: Mutex::new(Certificates { current, next }),
+        let (sessions, incoming_sessions) = mpsc::channel(INCOMING_SESSIONS_QUEUED_MAX);
+        let listeners = StreamListeners::bind(address_choice.primary(), port, &current, sessions)?;
+        let runtime = Arc::new(Self {
+            port: listeners.port(),
+            address_choice,
+            lan_addresses,
+            listening: Mutex::new(Listening {
+                certificates: Certificates { current, next },
+                routes: AccessRoutes::default(),
+                listeners,
+            }),
+            incoming_sessions: std::sync::Mutex::new(Some(incoming_sessions)),
+            tailscale_serve_read_requests: Notify::new(),
+            refusal_log: std::sync::Mutex::default(),
             tickets: Mutex::new(HashMap::new()),
             going_down: watch::Sender::new(None),
             connections_open: watch::Sender::new(0),
-        }))
+        });
+        runtime.bind_routes().await;
+        Ok(runtime)
+    }
+
+    /// Binds this machine's LAN addresses while the LAN listener serves, and closes the
+    /// listeners there, with their connections, once it stops.
+    pub(crate) async fn note_lan_access(&self, serving: bool) {
+        self.change_routes(|routes| routes.lan = serving).await;
+    }
+
+    /// Binds the Tailscale addresses `report` lists while it says Tailscale Serve maps this
+    /// server, and closes the listeners at the others, with their connections; an unavailable or
+    /// conflicting access says nothing about the mapping and keeps what was known.
+    pub(crate) async fn note_tailscale_serve(&self, report: &TailscaleServeReport) {
+        let tailscale_serve = match report.access {
+            TailscaleAccess::Enabled(_) => Some(report.node_addresses.clone()),
+            TailscaleAccess::Available => None,
+            TailscaleAccess::Conflict(_) | TailscaleAccess::Unavailable(_) => return,
+        };
+        self.change_routes(|routes| routes.tailscale_serve = tailscale_serve)
+            .await;
+    }
+
+    /// Asks for the Tailscale Serve mapping to be read again soon, as a client that reaches this
+    /// server by name while its Tailscale addresses are not bound shows it may have changed.
+    pub(crate) fn request_tailscale_serve_read(&self) {
+        self.tailscale_serve_read_requests.notify_one();
+    }
+
+    /// Waits for [`Self::request_tailscale_serve_read`].
+    pub(crate) async fn tailscale_serve_read_requested(&self) {
+        self.tailscale_serve_read_requests.notified().await;
+    }
+
+    async fn change_routes(&self, change: impl FnOnce(&mut AccessRoutes)) {
+        let mut listening = self.listening.lock().await;
+        change(&mut listening.routes);
+        self.bind_listening(&mut listening).await;
+    }
+
+    /// Binds what the enabled access routes reach now and closes the listeners elsewhere.
+    async fn bind_routes(&self) {
+        let mut listening = self.listening.lock().await;
+        self.bind_listening(&mut listening).await;
+    }
+
+    async fn bind_listening(&self, listening: &mut Listening) {
+        let addresses = self
+            .address_choice
+            .addresses(&listening.routes, self.lan_addresses.as_ref());
+        listening
+            .listeners
+            .bind_only(&addresses, &listening.certificates.current)
+            .await;
+    }
+
+    /// Follows a change of the addresses the enabled access routes reach, such as a new LAN
+    /// address, and retries an address that did not bind, every few seconds until `shutdown`.
+    async fn follow_route_addresses(
+        self: Arc<Self>,
+        shutdown: tokio_util::sync::CancellationToken,
+    ) {
+        let mut check = tokio::time::interval(ROUTE_ADDRESSES_CHECK_INTERVAL);
+        check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        check.tick().await;
+        loop {
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                _ = check.tick() => self.bind_routes().await,
+            }
+        }
+    }
+
+    /// Logs a refusal anyone reaching the UDP port can cause, within the per-minute bound of
+    /// [`RefusalLog`].
+    fn log_refusal(&self, log: impl FnOnce(u64)) {
+        let admitted = self
+            .refusal_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admit(tokio::time::Instant::now());
+        if let Some(unlogged_refusals_before) = admitted {
+            log(unlogged_refusals_before);
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) const fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Whether the access routes that are enabled change what the listeners bind.
+    pub(crate) const fn follows_routes(&self) -> bool {
+        self.address_choice.follows_routes()
     }
 
     /// Tells every client this box is going down, as `notice` says, and closes its connection,
@@ -307,7 +448,7 @@ impl TransportRuntime {
             .map_err(|_| Status::internal("Invalid stream origin."))?;
         url.set_scheme("https")
             .map_err(|()| Status::internal("Invalid stream origin."))?;
-        url.set_port(Some(self.address.port()))
+        url.set_port(Some(self.port))
             .map_err(|()| Status::internal("Invalid stream port."))?;
         url.set_path("/streams");
         url.query_pairs_mut()
@@ -320,7 +461,14 @@ impl TransportRuntime {
                 expires: now + Duration::from_secs(30),
             },
         );
-        let certificates = self.certificates.lock().await;
+        let listening = self.listening.lock().await;
+        if self.address_choice.follows_routes()
+            && listening.routes.tailscale_serve.is_none()
+            && reaches_by_name(&origin.server)
+        {
+            self.request_tailscale_serve_read();
+        }
+        let certificates = &listening.certificates;
         let certificate_hashes = [&certificates.current, &certificates.next]
             .into_iter()
             .map(|identity| {
@@ -345,10 +493,23 @@ impl TransportRuntime {
         security: ConnectionSecurity,
         shutdown: tokio_util::sync::CancellationToken,
     ) {
+        let Some(mut incoming_sessions) = self
+            .incoming_sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        else {
+            tracing::error!("the WebTransport listener already runs");
+            return;
+        };
         let admission = Arc::new(Semaphore::new(CONNECTIONS_OPEN_MAX));
         let mut workers = tokio::task::JoinSet::new();
         let mut rotation = tokio::time::interval(Duration::from_hours(24));
         rotation.tick().await;
+        let route_addresses_stop = shutdown.child_token();
+        let route_addresses = self.address_choice.follows_routes().then(|| {
+            tokio::spawn(Arc::clone(&self).follow_route_addresses(route_addresses_stop.clone()))
+        });
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => break,
@@ -356,9 +517,11 @@ impl TransportRuntime {
                 _ = rotation.tick() => {
                     if let Err(error) = self.rotate().await { tracing::error!(%error, "rotating WebTransport certificate"); }
                 },
-                incoming = self.endpoint.accept() => {
+                incoming = incoming_sessions.recv() => {
+                    // The listeners hold a sender until the loop closes them below.
+                    let Some(incoming) = incoming else { break };
                     let Ok(permit) = admission.clone().try_acquire_owned() else {
-                        tracing::warn!(connections_max = CONNECTIONS_OPEN_MAX, "WebTransport connection refused: the server holds its most connections");
+                        self.log_refusal(|unlogged_refusals_before| tracing::warn!(connections_max = CONNECTIONS_OPEN_MAX, unlogged_refusals_before, "WebTransport connection refused: the server holds its most connections"));
                         drop(incoming);
                         continue;
                     };
@@ -370,11 +533,11 @@ impl TransportRuntime {
                         let request = match tokio::time::timeout(SESSION_HANDSHAKE_TIMEOUT, incoming).await {
                             Ok(Ok(request)) => request,
                             Ok(Err(error)) => {
-                                tracing::info!(%error, "WebTransport handshake failed");
+                                runtime.log_refusal(|unlogged_refusals_before| tracing::info!(%error, unlogged_refusals_before, "WebTransport handshake failed"));
                                 return;
                             }
                             Err(_elapsed) => {
-                                tracing::info!(timeout_s = SESSION_HANDSHAKE_TIMEOUT.as_secs(), "WebTransport handshake timed out");
+                                runtime.log_refusal(|unlogged_refusals_before| tracing::info!(timeout_s = SESSION_HANDSHAKE_TIMEOUT.as_secs(), unlogged_refusals_before, "WebTransport handshake timed out"));
                                 return;
                             }
                         };
@@ -383,18 +546,21 @@ impl TransportRuntime {
                 }
             }
         }
-        self.endpoint
-            .close(wtransport::VarInt::from_u32(0), b"server stopping");
+        route_addresses_stop.cancel();
+        if let Some(route_addresses) = route_addresses
+            && let Err(error) = route_addresses.await
+        {
+            tracing::error!(%error, "following the access routes' addresses failed");
+        }
+        self.listening.lock().await.listeners.close().await;
         drain_workers(&mut workers).await;
     }
 
     async fn rotate(&self) -> anyhow::Result<()> {
         let next = identity()?;
-        let mut certificates = self.certificates.lock().await;
-        self.endpoint.reload_config(
-            configuration(self.address, certificates.next.clone_identity())?,
-            false,
-        )?;
+        let mut listening = self.listening.lock().await;
+        listening.listeners.reload(&listening.certificates.next)?;
+        let certificates = &mut listening.certificates;
         certificates.current = std::mem::replace(&mut certificates.next, next);
         Ok(())
     }
@@ -434,12 +600,15 @@ impl TransportRuntime {
         let ticket = match self.admit(&request).await {
             Ok(ticket) => ticket,
             Err(refusal) => {
-                tracing::info!(
-                    reason = refusal.as_str(),
-                    remote_address = %request.remote_address(),
-                    origin = request.origin(),
-                    "WebTransport session refused"
-                );
+                self.log_refusal(|unlogged_refusals_before| {
+                    tracing::info!(
+                        reason = refusal.as_str(),
+                        remote_address = %request.remote_address(),
+                        origin = request.origin(),
+                        unlogged_refusals_before,
+                        "WebTransport session refused"
+                    );
+                });
                 request.forbidden().await;
                 return;
             }

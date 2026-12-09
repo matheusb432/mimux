@@ -489,6 +489,62 @@ async fn guess_pairing_code(
     client.pair_device(request).await.unwrap_err().code()
 }
 
+/// Linux routes all of 127.0.0.0/8 to loopback, so this stands in for this machine's Tailscale
+/// address.
+#[cfg(target_os = "linux")]
+const TAILSCALE_ADDRESS_STAND_IN: std::net::Ipv4Addr = std::net::Ipv4Addr::new(127, 0, 0, 2);
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_stream_port_opens_at_the_tailscale_addresses_only_while_serve_maps_the_server() {
+    let installation = installation();
+    let server = spawn(installation.path());
+    let bootstrap = support::stream_bootstrap(server.port()).await;
+    let port = url::Url::parse(&bootstrap.url).unwrap().port().unwrap();
+    let mut client = ConnectionServiceClient::new(support::connect(server.port()).await);
+    assert!(
+        udp_port_held(std::net::Ipv4Addr::LOCALHOST, port),
+        "the stream listener binds loopback"
+    );
+    assert!(
+        !udp_port_held(TAILSCALE_ADDRESS_STAND_IN, port),
+        "nothing else without an access route"
+    );
+
+    installation.report(&format!(
+        r#"{{"schema_version":1,"state":"enabled","url":"{TAILSCALE_ORIGIN}","addresses":["{TAILSCALE_ADDRESS_STAND_IN}"]}}"#
+    ));
+    assert_eq!(
+        status(&mut client).await,
+        tailscale_access::State::HttpsOrigin(TAILSCALE_ORIGIN.to_owned())
+    );
+    assert!(udp_port_held(TAILSCALE_ADDRESS_STAND_IN, port));
+
+    installation.report(r#"{"schema_version":1,"state":"disabled"}"#);
+    assert_eq!(
+        status(&mut client).await,
+        tailscale_access::State::Available(true)
+    );
+    let released_by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while udp_port_held(TAILSCALE_ADDRESS_STAND_IN, port) {
+        assert!(
+            std::time::Instant::now() < released_by,
+            "the stream listener leaves the Tailscale address once Serve no longer maps the server"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(udp_port_held(std::net::Ipv4Addr::LOCALHOST, port));
+}
+
+/// Whether some socket holds UDP `port` at `address`, as a stream listener bound there does.
+#[cfg(target_os = "linux")]
+fn udp_port_held(address: std::net::Ipv4Addr, port: u16) -> bool {
+    matches!(
+        std::net::UdpSocket::bind((address, port)),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse
+    )
+}
+
 /// Reads the typed classification a client presents, never the status message.
 fn failure(
     status: &tonic::Status,

@@ -51,7 +51,7 @@ Responses keep only allowlisted headers, a relative-path `Location` or else `502
 Those CORS headers add the range, validator and `Retry-After` headers to any the app exposes.
 Bodies stream both ways: a declared request length past the bound answers `413` before contacting the app, and an undeclared one is cut at the bound.
 The request ends with `410` if the grant's connection is cancelled before the app's headers arrive, and the response stream ends when the app ends it, the client leaves, or that connection is cancelled; shutdown ends it with the server's grace period.
-Mimux logs each `410`, `503` and `504` it answers itself with its status and reason and never the grant, at info level with the app the grant names; an unreachable app's `503` is a warning, and an unknown grant's `410` names the address it reached instead and passes [a per-minute bound](../../crates/mimux-server/src/connections/app_grants.rs) that counts the lines it leaves out, since any client can cause it.
+Mimux logs each `410`, `503` and `504` it answers itself with its status and reason and never the grant, at info level with the app the grant names; an unreachable app's `503` is a warning, and an unknown grant's `410` names the address it reached instead and passes [a per-minute bound](../../crates/mimux-server/src/connections/refusal_log.rs) that counts the lines it leaves out, since any client can cause it.
 Frame requests under `/mimux/` at the app's root get `404`, and a document destination gets the viewer page that frames the same URL with Return to Mimux, as previews do.
 
 ## Places and frames

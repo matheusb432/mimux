@@ -22,9 +22,14 @@ use tonic::Code;
 use super::{ListenerCancellation, pairing_attempts::PairingClient};
 use crate::grpc::connections::connection_error;
 
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+
 pub(crate) struct LanRuntime {
     database: sqlx::SqlitePool,
     application: OnceLock<Weak<Router>>,
+    /// Binds its stream listener on the LAN addresses while the LAN listener serves.
+    transport: Arc<crate::webtransport::TransportRuntime>,
     state: Mutex<LanState>,
 }
 
@@ -40,11 +45,15 @@ struct RunningLan {
 }
 
 impl LanRuntime {
-    pub(crate) async fn new(database: sqlx::SqlitePool) -> anyhow::Result<Arc<Self>> {
+    pub(crate) async fn new(
+        database: sqlx::SqlitePool,
+        transport: Arc<crate::webtransport::TransportRuntime>,
+    ) -> anyhow::Result<Arc<Self>> {
         let configuration = get_lan_configuration::execute(&database).await?;
         Ok(Arc::new(Self {
             database,
             application: OnceLock::new(),
+            transport,
             state: Mutex::new(LanState {
                 configuration,
                 running: None,
@@ -66,6 +75,13 @@ impl LanRuntime {
 
     pub(crate) async fn enable(&self, port: Option<u16>) -> Result<(), tonic::Status> {
         let mut state = self.state.lock().await;
+        if state
+            .running
+            .as_ref()
+            .is_some_and(|running| running.server.is_finished())
+        {
+            state.running = None;
+        }
         if state.running.is_some() {
             return if port.is_none_or(|port| port == state.configuration.port) {
                 Ok(())
@@ -126,6 +142,7 @@ impl LanRuntime {
                 admit_lan,
             ));
         let stopping = cancellation.clone();
+        let transport = Arc::clone(&self.transport);
         let server = tokio::spawn(async move {
             let serving = axum::serve(
                 listener,
@@ -141,6 +158,10 @@ impl LanRuntime {
             if let Some(Err(error)) = result {
                 tracing::warn!(%error, "LAN listener stopped");
             }
+            // Disabling and shutdown close the stream listener themselves once this task ends.
+            if !stopping.is_cancelled() {
+                transport.note_lan_access(false).await;
+            }
         });
         state.configuration = configuration;
         state.running = Some(RunningLan {
@@ -148,6 +169,7 @@ impl LanRuntime {
             server,
         });
         state.issue = None;
+        self.transport.note_lan_access(true).await;
         Ok(())
     }
 
@@ -155,6 +177,7 @@ impl LanRuntime {
         let mut state = self.state.lock().await;
         if let Some(running) = state.running.take() {
             running.stop().await;
+            self.transport.note_lan_access(false).await;
         }
         let mut configuration = state.configuration.clone();
         configuration.enabled = false;
@@ -172,6 +195,7 @@ impl LanRuntime {
     pub(crate) async fn shutdown(&self) {
         if let Some(running) = self.state.lock().await.running.take() {
             running.stop().await;
+            self.transport.note_lan_access(false).await;
         }
     }
 

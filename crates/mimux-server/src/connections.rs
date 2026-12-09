@@ -28,6 +28,7 @@ pub(crate) mod app_grants;
 pub(crate) mod file_previews;
 pub(crate) mod loopback_hosts;
 pub(crate) mod pairing_attempts;
+pub(crate) mod refusal_log;
 pub(crate) mod unlock_attempts;
 
 /// The most characters of a request's authority a log line keeps: a whole host name with its port.
@@ -50,7 +51,7 @@ pub(crate) struct ConnectionSecurity {
     pub(crate) unlock_attempts: Arc<unlock_attempts::UnlockAttempts>,
     previews: Arc<Mutex<file_previews::FilePreviewGrants>>,
     apps: Arc<Mutex<app_grants::AppGrants>>,
-    app_grant_refusal_log: Arc<Mutex<app_grants::AppGrantRefusalLog>>,
+    app_grant_refusal_log: Arc<Mutex<refusal_log::RefusalLog>>,
     pub(crate) pairing_changes: tokio::sync::watch::Sender<()>,
     pub(crate) pairing_watchers: Arc<tokio::sync::Semaphore>,
 }
@@ -421,12 +422,12 @@ impl ConnectionSecurity {
             })
     }
 
-    /// Reads this box's Tailscale access through the CLI, noting its name for the loopback
+    /// Reads this box's Tailscale Serve mapping through the CLI, noting its name for the loopback
     /// listener.
-    pub(crate) async fn tailscale_access(&self) -> mimux_models::connections::TailscaleAccess {
-        let access = self.tailscale.status().await;
-        self.loopback_hosts.note_tailscale_access(&access);
-        access
+    pub(crate) async fn tailscale_status(&self) -> mimux_models::connections::TailscaleServeReport {
+        let report = self.tailscale.status().await;
+        self.loopback_hosts.note_tailscale_access(&report.access);
+        report
     }
 
     /// Enables or disables the Mimux Serve mapping through the CLI, noting the resulting name for
@@ -435,12 +436,12 @@ impl ConnectionSecurity {
         &self,
         enabled: bool,
     ) -> Result<
-        mimux_models::connections::TailscaleAccess,
+        mimux_models::connections::TailscaleServeReport,
         mimux_infra::connections::tailscale::SetTailscaleAccessError,
     > {
-        let access = self.tailscale.set_enabled(enabled).await?;
-        self.loopback_hosts.note_tailscale_access(&access);
-        Ok(access)
+        let report = self.tailscale.set_enabled(enabled).await?;
+        self.loopback_hosts.note_tailscale_access(&report.access);
+        Ok(report)
     }
 }
 

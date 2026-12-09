@@ -2,8 +2,8 @@ use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::Context as _;
 use mimux_models::connections::{
-    HttpsConnectionOrigin, TAILSCALE_CLI_DURATION_MAX, TailscaleAccess, TailscaleUnavailable,
-    TailscaleUnavailableReason,
+    HttpsConnectionOrigin, TAILSCALE_CLI_DURATION_MAX, TailscaleAccess, TailscaleNodeAddresses,
+    TailscaleServeReport, TailscaleUnavailable, TailscaleUnavailableReason,
 };
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
@@ -113,24 +113,25 @@ impl TailscaleCli {
         Self { executable, port }
     }
 
-    pub async fn status(&self) -> TailscaleAccess {
+    pub async fn status(&self) -> TailscaleServeReport {
         match self.inspect().await {
-            Ok(status) => status,
+            Ok(report) => report,
             Err(error) => {
                 tracing::warn!(error = ?error, "inspecting Tailscale through mimux CLI failed");
                 TailscaleAccess::Unavailable(TailscaleUnavailable {
                     reason: error.reason(),
                     message: error.to_string(),
                 })
+                .into()
             }
         }
     }
 
-    async fn inspect(&self) -> Result<TailscaleAccess, TailscaleCliError> {
+    async fn inspect(&self) -> Result<TailscaleServeReport, TailscaleCliError> {
         self.report(TailscaleCliCommand::Status).await
     }
 
-    /// Applies the requested mapping and returns the resulting access the CLI reported.
+    /// Applies the requested mapping and returns what the CLI reported of the resulting mapping.
     ///
     /// # Errors
     ///
@@ -139,18 +140,19 @@ impl TailscaleCli {
     pub async fn set_enabled(
         &self,
         enabled: bool,
-    ) -> Result<TailscaleAccess, SetTailscaleAccessError> {
+    ) -> Result<TailscaleServeReport, SetTailscaleAccessError> {
         let command = if enabled {
             TailscaleCliCommand::Enable
         } else {
             TailscaleCliCommand::Disable
         };
-        match self.report(command).await? {
+        let report = self.report(command).await?;
+        match report.access {
             TailscaleAccess::Conflict(diagnostic) => {
                 Err(SetTailscaleAccessError::Conflict { diagnostic })
             }
             TailscaleAccess::Unavailable(error) => Err(SetTailscaleAccessError::Unavailable(error)),
-            access => Ok(access),
+            TailscaleAccess::Enabled(_) | TailscaleAccess::Available => Ok(report),
         }
     }
 
@@ -158,7 +160,7 @@ impl TailscaleCli {
     async fn report(
         &self,
         command: TailscaleCliCommand,
-    ) -> Result<TailscaleAccess, TailscaleCliError> {
+    ) -> Result<TailscaleServeReport, TailscaleCliError> {
         let (status, stdout, stderr) = self.run(&[command.argument(), "--json"]).await?;
         if !status
             .code()
@@ -237,7 +239,7 @@ fn decode_report(
     command: TailscaleCliCommand,
     status: std::process::ExitStatus,
     stdout: &[u8],
-) -> anyhow::Result<TailscaleAccess> {
+) -> anyhow::Result<TailscaleServeReport> {
     let report: CliReport =
         serde_json::from_slice(stdout).context("decoding the CLI Tailscale report")?;
     anyhow::ensure!(
@@ -252,20 +254,24 @@ fn decode_report(
         "Tailscale CLI report disagrees with its exit status"
     );
     match report.state {
-        CliState::Enabled { url } => {
+        CliState::Enabled { url, addresses } => {
             let origin = HttpsConnectionOrigin::try_new(&url)
                 .context("Tailscale reported an invalid HTTPS origin")?;
-            Ok(TailscaleAccess::Enabled(origin))
+            Ok(TailscaleServeReport {
+                access: TailscaleAccess::Enabled(origin),
+                node_addresses: TailscaleNodeAddresses::from_reported(addresses),
+            })
         }
-        CliState::Disabled => Ok(TailscaleAccess::Available),
-        CliState::Conflict { reason } => Ok(TailscaleAccess::Conflict(reason)),
+        CliState::Disabled => Ok(TailscaleAccess::Available.into()),
+        CliState::Conflict { reason } => Ok(TailscaleAccess::Conflict(reason).into()),
         CliState::Unavailable { code, reason } => {
             let reason_code = TailscaleUnavailableReason::from_code(&code)
                 .context("unsupported Tailscale unavailability code")?;
             Ok(TailscaleAccess::Unavailable(TailscaleUnavailable {
                 reason: reason_code,
                 message: reason,
-            }))
+            })
+            .into())
         }
     }
 }
@@ -289,8 +295,18 @@ struct CliReport {
 #[derive(Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum CliState {
-    Enabled { url: String },
+    Enabled {
+        url: String,
+        /// Absent from a report of a CLI that predates listing them.
+        #[serde(default)]
+        addresses: Vec<std::net::IpAddr>,
+    },
     Disabled,
-    Conflict { reason: String },
-    Unavailable { code: String, reason: String },
+    Conflict {
+        reason: String,
+    },
+    Unavailable {
+        code: String,
+        reason: String,
+    },
 }

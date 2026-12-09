@@ -22,8 +22,6 @@ const APP_GRANTS_PER_DEVICE_MAX: usize = 16;
 /// A mount reuses a grant only while this much of its lifetime remains, so the frame does not
 /// need another mount soon after.
 const APP_GRANT_REUSE_LIFETIME_LEFT_MIN: Duration = Duration::from_hours(2);
-const APP_GRANT_REFUSAL_LOG_WINDOW: Duration = Duration::from_mins(1);
-const APP_GRANT_REFUSALS_LOGGED_PER_WINDOW_MAX: u32 = 10;
 
 /// What one grant authorizes.
 #[derive(Clone)]
@@ -52,34 +50,6 @@ pub(crate) enum AppGrantRefusal {
     Unknown,
     /// The live grant holding the credential was issued at another authority.
     OtherAuthority { app: AppId },
-}
-
-/// Bounds the log lines that refusals of unknown grants write, since any client that reaches the
-/// server can cause them: the first few in each window are logged, and the others counted.
-#[derive(Debug, Default)]
-pub(crate) struct AppGrantRefusalLog {
-    window_started_at: Option<Instant>,
-    logged_in_window: u32,
-    unlogged: u64,
-}
-
-impl AppGrantRefusalLog {
-    /// Notes a refusal at `now`: `Some` with how many refusals went unlogged since the last
-    /// logged one when this one is to be logged, or `None` once the window's lines are spent.
-    pub(crate) fn admit(&mut self, now: Instant) -> Option<u64> {
-        if self.window_started_at.is_none_or(|started_at| {
-            now.saturating_duration_since(started_at) >= APP_GRANT_REFUSAL_LOG_WINDOW
-        }) {
-            self.window_started_at = Some(now);
-            self.logged_in_window = 0;
-        }
-        if self.logged_in_window >= APP_GRANT_REFUSALS_LOGGED_PER_WINDOW_MAX {
-            self.unlogged = self.unlogged.saturating_add(1);
-            return None;
-        }
-        self.logged_in_window += 1;
-        Some(std::mem::take(&mut self.unlogged))
-    }
 }
 
 /// When a grant was last used and how many of its responses stream now, shared between the grant
@@ -521,32 +491,6 @@ mod tests {
                 .err(),
             Some(AppGrantRefusal::Unknown)
         );
-    }
-
-    #[test]
-    fn refusals_are_logged_a_few_a_minute_and_the_rest_counted() {
-        let start = Instant::now();
-        let mut log = AppGrantRefusalLog::default();
-        let admitted: Vec<_> = (0..APP_GRANT_REFUSALS_LOGGED_PER_WINDOW_MAX + 5)
-            .map(|_| log.admit(start))
-            .collect();
-        let logged = usize::try_from(APP_GRANT_REFUSALS_LOGGED_PER_WINDOW_MAX).unwrap();
-        assert!(
-            admitted[..logged]
-                .iter()
-                .all(|admitted| *admitted == Some(0))
-        );
-        assert!(admitted[logged..].iter().all(Option::is_none));
-        assert_eq!(
-            log.admit(start + APP_GRANT_REFUSAL_LOG_WINDOW - Duration::from_secs(1)),
-            None
-        );
-        assert_eq!(
-            log.admit(start + APP_GRANT_REFUSAL_LOG_WINDOW),
-            Some(6),
-            "the first logged in a new window counts those that went unlogged"
-        );
-        assert_eq!(log.admit(start + APP_GRANT_REFUSAL_LOG_WINDOW), Some(0));
     }
 
     #[test]

@@ -34,7 +34,7 @@ launchd starts the LaunchAgent with only the system directories on `PATH`. The p
 
 The server runs `tmux` from the service's `PATH` unless [`MIMUX_TMUX_BINARY`](../crates/mimux-server/src/mux.rs) names another executable. Set it in the service's environment, such as a systemd `environment.d` file, when `PATH` reaches tmux through a wrapper like a version-manager shim. Activity scans run tmux continuously, so each wrapper start adds CPU load and delays scans and attachments.
 
-Browsers reach terminals through WebTransport on UDP, which listens on every interface at the server port. Tailscale Serve forwards only the HTTPS traffic, so a phone on the tailnet or LAN still needs inbound UDP to reach the host:
+Browsers reach terminals through [WebTransport on UDP](connections.md#webtransport-streams) at the server port. Tailscale Serve forwards only the HTTPS traffic, so a phone on the tailnet or LAN still needs inbound UDP to reach the host:
 
 - Windows Defender Firewall blocks it until an administrator allows `mimux-server.exe`, for example with `New-NetFirewallRule -DisplayName "Mimux terminals" -Direction Inbound -Program "$env:USERPROFILE\.cargo\bin\mimux-server.exe" -Protocol UDP -LocalPort 7681 -Action Allow -Profile Private`. Adjust the program path for another install root and the port for another configured port.
 - The macOS Application Firewall, when enabled, asks again after each `cargo install` because the rebuilt executable has a new signature.

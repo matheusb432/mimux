@@ -98,6 +98,11 @@ impl MimuxServer {
         let tmux = bin.join("tmux");
         std::fs::write(&tmux, TMUX_STUB)?;
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755))?;
+        // The server reads whether Tailscale Serve maps it, which would reach this machine's
+        // tailnet.
+        let tailscale = bin.join("tailscale");
+        std::fs::write(&tailscale, "#!/bin/sh\nexit 1\n")?;
+        std::fs::set_permissions(&tailscale, std::fs::Permissions::from_mode(0o755))?;
         let inherited_path = std::env::var_os("PATH").unwrap_or_default();
         let path = std::env::join_paths(
             std::iter::once(bin).chain(std::env::split_paths(&inherited_path)),

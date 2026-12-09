@@ -48,6 +48,8 @@ pub(crate) struct ConnectionApi {
     pub(crate) transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
     pub(crate) local_machine: mimux_models::MachineName,
     pub(crate) workspace: crate::workspace_replication::WorkspaceReplication,
+    /// What follows the Tailscale Serve mapping each Tailscale request reads.
+    pub(crate) tailscale_serve: crate::tailscale_serve::TailscaleServe,
     pub(crate) remote_hosts: crate::remote_hosts::RemoteHosts,
     pub(crate) sleep_holds: crate::sleep_hold::SleepHoldState,
     pub(crate) wake_relay_certificates: crate::wake_relay_certificates::WakeRelayCertificateList,
@@ -95,38 +97,38 @@ impl ConnectionService for ConnectionApi {
         &self,
         _: Request<pb::GetTailscaleAccessRequest>,
     ) -> Result<Response<pb::GetTailscaleAccessResponse>, Status> {
-        let access = self.security.tailscale_access().await;
-        self.workspace.note_tailscale_access(&access);
+        let report = self.security.tailscale_status().await;
+        self.tailscale_serve.note(&report).await;
         Ok(Response::new(pb::GetTailscaleAccessResponse {
-            access: Some(access.into()),
+            access: Some(report.access.into()),
         }))
     }
     async fn enable_tailscale_access(
         &self,
         _: Request<pb::EnableTailscaleAccessRequest>,
     ) -> Result<Response<pb::EnableTailscaleAccessResponse>, Status> {
-        let access = self
+        let report = self
             .security
             .set_tailscale_access(true)
             .await
             .map_err(|error| tailscale_status(&error))?;
-        self.workspace.note_tailscale_access(&access);
+        self.tailscale_serve.note(&report).await;
         Ok(Response::new(pb::EnableTailscaleAccessResponse {
-            access: Some(access.into()),
+            access: Some(report.access.into()),
         }))
     }
     async fn disable_tailscale_access(
         &self,
         _: Request<pb::DisableTailscaleAccessRequest>,
     ) -> Result<Response<pb::DisableTailscaleAccessResponse>, Status> {
-        let access = self
+        let report = self
             .security
             .set_tailscale_access(false)
             .await
             .map_err(|error| tailscale_status(&error))?;
-        self.workspace.note_tailscale_access(&access);
+        self.tailscale_serve.note(&report).await;
         Ok(Response::new(pb::DisableTailscaleAccessResponse {
-            access: Some(access.into()),
+            access: Some(report.access.into()),
         }))
     }
 
@@ -255,8 +257,9 @@ impl ConnectionService for ConnectionApi {
             )
         })?;
         if origin != self.security.local_origin && !self.lan.permits_origin(&origin).await {
-            let tailscale = self.security.tailscale_access().await;
-            if !matches!(tailscale, mimux_models::connections::TailscaleAccess::Enabled(ref allowed) if allowed.as_origin() == &origin)
+            let tailscale = self.security.tailscale_status().await;
+            self.tailscale_serve.note(&tailscale).await;
+            if !matches!(tailscale.access, mimux_models::connections::TailscaleAccess::Enabled(ref allowed) if allowed.as_origin() == &origin)
             {
                 return Err(connection_error(
                     Code::FailedPrecondition,

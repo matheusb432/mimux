@@ -168,8 +168,8 @@ pub(crate) async fn admit_loopback(
     let authority = super::request_authority(request.uri(), request.headers()).map(str::to_owned);
     let host = security
         .loopback_hosts
-        .admit(authority.as_deref(), Instant::now(), || {
-            security.tailscale.status()
+        .admit(authority.as_deref(), Instant::now(), || async {
+            security.tailscale.status().await.access
         })
         .await;
     let Some(host) = host else {

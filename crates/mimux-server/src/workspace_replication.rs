@@ -69,11 +69,6 @@ const PEERS_POLL_INTERVAL: Duration = Duration::from_mins(1);
 /// How often parked records are tried again while any wait, beside each change here, since one
 /// may wait for this box's clock.
 const PARKED_RETRY_INTERVAL: Duration = Duration::from_secs(30);
-/// How often this box reads the Tailscale origin it announces to peers while it has any, beside
-/// the changes its own Tailscale requests report.
-const ANNOUNCED_ORIGIN_CHECK_INTERVAL: Duration = Duration::from_mins(10);
-/// Bounds reading this box's Tailscale origin, which runs the CLI.
-const ANNOUNCED_ORIGIN_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the stream of a host that announced it goes down may stay open here: longer than the
 /// host waits for this box's acknowledgement, since ending the stream sooner could lose that. The
 /// host can suspend before the end of its stream leaves it, and `ssh` would take a minute and more
@@ -106,6 +101,8 @@ struct Inner {
     peer_origins: Mutex<BTreeMap<MachineName, HttpsConnectionOrigin>>,
     /// Where this box serves the app, which its record streams announce.
     announced_origin: Mutex<Option<HttpsConnectionOrigin>>,
+    /// Asks for where this box serves the app to be read, as this box gains peers.
+    announced_origin_read_requests: Notify,
     presence: ReplicaPresence,
 }
 
@@ -121,6 +118,7 @@ impl Default for WorkspaceReplication {
             parked_waiting: AtomicBool::new(true),
             peer_origins: Mutex::new(BTreeMap::new()),
             announced_origin: Mutex::new(None),
+            announced_origin_read_requests: Notify::new(),
             presence: ReplicaPresence::default(),
         }))
     }
@@ -241,15 +239,25 @@ impl WorkspaceReplication {
         };
     }
 
-    /// Reads where this box serves the app, so its record streams announce it.
-    async fn check_announced_origin(&self, security: &ConnectionSecurity) {
-        if let Ok(access) =
-            tokio::time::timeout(ANNOUNCED_ORIGIN_CHECK_TIMEOUT, security.tailscale_access()).await
-        {
-            self.note_tailscale_access(&access);
-        } else {
-            tracing::debug!("reading the announced Tailscale origin timed out");
-        }
+    /// Asks for where this box serves the app to be read soon, so its record streams announce
+    /// it.
+    pub(crate) fn request_announced_origin_read(&self) {
+        self.0.announced_origin_read_requests.notify_one();
+    }
+
+    /// Waits for [`Self::request_announced_origin_read`].
+    pub(crate) async fn announced_origin_read_requested(&self) {
+        self.0.announced_origin_read_requests.notified().await;
+    }
+
+    /// Whether this box joined any peer, as last read.
+    pub(crate) fn has_joined_peers(&self) -> bool {
+        self.0
+            .joined
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|peers| !peers.is_empty())
     }
 
     /// Every peer this box joined, or `None` before they were read.
@@ -335,16 +343,13 @@ impl WorkspaceReplication {
             cancellation.clone(),
         ));
         let mut observers = Observers::new();
-        let mut origin_checked_at = None::<tokio::time::Instant>;
+        let mut had_peers = false;
         loop {
             let joined = self.joined_peers(&state).await;
-            if !joined.is_empty()
-                && origin_checked_at
-                    .is_none_or(|checked| checked.elapsed() >= ANNOUNCED_ORIGIN_CHECK_INTERVAL)
-            {
-                origin_checked_at = Some(tokio::time::Instant::now());
-                self.check_announced_origin(&security).await;
+            if !had_peers && !joined.is_empty() {
+                self.request_announced_origin_read();
             }
+            had_peers = !joined.is_empty();
             self.reconcile(&mut observers, joined, &state, &security, &cancellation);
             tokio::select! {
                 () = cancellation.cancelled() => break,

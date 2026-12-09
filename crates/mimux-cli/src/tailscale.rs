@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, net::IpAddr};
 
 use mimux_models::connections::{
     ConfiguredServerPort, TailscaleUnavailable, TailscaleUnavailableReason,
@@ -84,7 +84,7 @@ fn enable_mapping(
             return Ok(TailscaleAction::enabled(
                 "Tailscale access already enabled",
                 port,
-                node.https_url,
+                node,
                 target,
             ));
         }
@@ -107,7 +107,7 @@ fn enable_mapping(
         MappingState::Enabled { target } => Ok(TailscaleAction::enabled(
             "Tailscale access enabled",
             port,
-            node.https_url,
+            node,
             target,
         )),
         MappingState::Disabled => Err(Error::Unexpected(
@@ -179,6 +179,7 @@ fn inspect_status(
             port: port.get(),
             url: node.https_url,
             target,
+            addresses: node.addresses,
         },
         Ok(MappingState::Disabled) => TailscaleState::Disabled { port: port.get() },
         Err(conflict) => TailscaleState::Conflict {
@@ -239,9 +240,16 @@ fn inspect_node(runner: &CommandRunner, require_https: bool) -> Result<NodeConte
             ));
         }
     }
+    let addresses = node
+        .tailscale_ips
+        .into_iter()
+        .flatten()
+        .filter_map(|address| address.parse().ok())
+        .collect();
     Ok(NodeContext {
         https_url: format!("https://{dns_name}"),
         dns_name,
+        addresses,
     })
 }
 
@@ -444,6 +452,9 @@ fn funnel_enabled_on_port(config: &ServeConfig, port: u16) -> bool {
 struct NodeContext {
     dns_name: String,
     https_url: String,
+    /// The addresses Tailscale gave this machine, which the server listens on for streams while
+    /// Serve maps it.
+    addresses: Vec<IpAddr>,
 }
 
 #[derive(Deserialize)]
@@ -464,6 +475,8 @@ struct SelfNodeWire {
     online: bool,
     #[serde(rename = "DNSName", default)]
     dns_name: String,
+    #[serde(rename = "TailscaleIPs", default)]
+    tailscale_ips: Option<Vec<String>>,
     #[serde(rename = "CapMap", default)]
     capabilities: BTreeMap<String, Value>,
 }
@@ -539,13 +552,19 @@ struct TailscaleAction {
 }
 
 impl TailscaleAction {
-    fn enabled(summary: &str, port: ConfiguredServerPort, url: String, target: String) -> Self {
+    fn enabled(
+        summary: &str,
+        port: ConfiguredServerPort,
+        node: NodeContext,
+        target: String,
+    ) -> Self {
         Self {
-            message: format!("{summary}: {url} -> {target}"),
+            message: format!("{summary}: {} -> {target}", node.https_url),
             state: TailscaleState::Enabled {
                 port: port.get(),
-                url,
+                url: node.https_url,
                 target,
+                addresses: node.addresses,
             },
         }
     }
@@ -581,6 +600,7 @@ enum TailscaleState {
         port: u16,
         url: String,
         target: String,
+        addresses: Vec<IpAddr>,
     },
     Disabled {
         port: u16,
@@ -621,7 +641,9 @@ impl TailscaleState {
 
     fn human_message(&self) -> String {
         match self {
-            Self::Enabled { port, url, target } => format!(
+            Self::Enabled {
+                port, url, target, ..
+            } => format!(
                 "Tailscale access: enabled\nURL: {url}\nHandler: HTTPS :443 / -> {target}\nMimux port: {port}"
             ),
             Self::Disabled { port } => format!(

@@ -1,4 +1,4 @@
-use std::{fmt, num::NonZeroU16, str::FromStr, time::Duration};
+use std::{fmt, net::IpAddr, num::NonZeroU16, str::FromStr, time::Duration};
 
 use thiserror::Error;
 
@@ -493,6 +493,55 @@ pub enum TailscaleAccess {
     Unavailable(TailscaleUnavailable),
 }
 
+/// What `mimux tailscale` reports of the Serve mapping: the access, and the addresses Tailscale
+/// gave this machine, which it lists while Serve maps Mimux.
+#[derive(Clone, Debug)]
+pub struct TailscaleServeReport {
+    pub access: TailscaleAccess,
+    pub node_addresses: TailscaleNodeAddresses,
+}
+
+impl From<TailscaleAccess> for TailscaleServeReport {
+    /// A report that lists no addresses, as one of a state other than enabled.
+    fn from(access: TailscaleAccess) -> Self {
+        Self {
+            access,
+            node_addresses: TailscaleNodeAddresses::default(),
+        }
+    }
+}
+
+/// This machine's own Tailscale addresses as Tailscale reports them, each once, in the order
+/// reported, at most [`Self::COUNT_MAX`] of them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TailscaleNodeAddresses(Vec<IpAddr>);
+
+impl TailscaleNodeAddresses {
+    /// Tailscale gives a node one address of each family; the cap only bounds what one report
+    /// can have the server listen on, with room for a node that gets more.
+    pub const COUNT_MAX: usize = 4;
+
+    /// Keeps the first [`Self::COUNT_MAX`] distinct addresses of `reported`.
+    #[must_use]
+    pub fn from_reported(reported: impl IntoIterator<Item = IpAddr>) -> Self {
+        let mut addresses = Vec::with_capacity(Self::COUNT_MAX);
+        for address in reported {
+            if addresses.len() == Self::COUNT_MAX {
+                break;
+            }
+            if !addresses.contains(&address) {
+                addresses.push(address);
+            }
+        }
+        Self(addresses)
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[IpAddr] {
+        &self.0
+    }
+}
+
 #[derive(Clone, Debug, Error)]
 #[error("{message}")]
 pub struct TailscaleUnavailable {
@@ -549,6 +598,26 @@ impl TailscaleUnavailableReason {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tailscale_node_addresses_keep_the_first_few_distinct_ones_in_order() {
+        let reported: Vec<IpAddr> = [
+            "fd7a:115c:a1e0::5",
+            "100.64.0.5",
+            "fd7a:115c:a1e0::5",
+            "100.64.0.6",
+            "100.64.0.7",
+            "100.64.0.8",
+        ]
+        .into_iter()
+        .map(|address| address.parse().unwrap())
+        .collect();
+        let addresses = TailscaleNodeAddresses::from_reported(reported.clone());
+        assert_eq!(
+            addresses.as_slice(),
+            [reported[0], reported[1], reported[3], reported[4]]
+        );
+    }
 
     #[test]
     fn pairing_urls_round_trip_and_reject_other_links() {

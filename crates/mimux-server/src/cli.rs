@@ -59,9 +59,11 @@ pub struct ServeArgs {
     /// Interface to bind. Only loopback addresses are accepted.
     #[arg(long, default_value = "127.0.0.1")]
     pub interface: IpAddr,
-    /// UDP interface for WebTransport. Defaults to IPv4 and IPv6 on all interfaces.
-    #[arg(long, default_value = "::")]
-    pub webtransport_interface: IpAddr,
+    /// The one UDP address for WebTransport, such as `::` for every interface. Without it, the
+    /// listener binds loopback, this machine's Tailscale addresses while Tailscale Serve maps this
+    /// server, and its LAN addresses while LAN access is on.
+    #[arg(long)]
+    pub webtransport_interface: Option<IpAddr>,
     /// UDP port for WebTransport. Defaults to the HTTP port; `--port 0` selects an ephemeral one.
     #[arg(long)]
     pub webtransport_port: Option<u16>,
@@ -214,6 +216,18 @@ mod tests {
         for unknown in ["screen", "zellij"] {
             assert!(Cli::try_parse_from(["mimux-server", "--mux", unknown]).is_err());
         }
+    }
+
+    #[test]
+    fn webtransport_interface_is_optional() {
+        let routed = Cli::try_parse_from(["mimux-server"]).unwrap();
+        assert_eq!(routed.serve.webtransport_interface, None);
+        let fixed =
+            Cli::try_parse_from(["mimux-server", "--webtransport-interface", "::"]).unwrap();
+        assert_eq!(
+            fixed.serve.webtransport_interface,
+            Some(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED))
+        );
     }
 
     #[test]

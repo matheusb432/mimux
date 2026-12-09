@@ -30,7 +30,6 @@ fn named_box(name: &str, host: Option<&str>) -> TestResult<Fixture> {
             host.as_slice()
         ),
     )?;
-    fixture.install("tailscale", "exit 1\n")?;
     fixture.install("ssh", "exit 255\n")?;
     Ok(fixture)
 }

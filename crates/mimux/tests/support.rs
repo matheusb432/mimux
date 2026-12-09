@@ -1,5 +1,6 @@
 //! Drives `mimux` and `mimux mcp` over stdio, alone or beside an isolated mimux-server, with an
-//! environment built from scratch so no process reaches the user's server, tmux, or session bus.
+//! environment built from scratch so no process reaches the user's server, tmux, session bus, or
+//! tailnet.
 
 use std::{
     error::Error,
@@ -115,6 +116,7 @@ impl Fixture {
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
         // The server refuses to start without naming its machine.
         fs::write(fixture.configuration(), "[remote]\nname = \"test-host\"\n")?;
+        fixture.install("tailscale", "exit 1\n")?;
         Ok(fixture)
     }
 

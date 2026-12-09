@@ -97,6 +97,7 @@ impl CliFixture {
   "Self": {
     "Online": true,
     "DNSName": "box.example.ts.net.",
+    "TailscaleIPs": ["100.64.0.5", "fd7a:115c:a1e0::5"],
     "CapMap": {"https": null}
   },
   "CurrentTailnet": {"MagicDNSEnabled": true},

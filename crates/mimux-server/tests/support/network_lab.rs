@@ -20,6 +20,10 @@
 //! `/etc/hosts` and `/etc/nsswitch.conf` are the lab's own: the user's home is the lab's, its shell
 //! is `/bin/sh`, and names resolve only to the boxes.
 //!
+//! A server that a box runs binds its stream port only at loopback and at its enabled access
+//! routes' addresses, and a box's link address is neither, so a server that a test reaches over the
+//! link takes [`BOX_SERVER_WEBTRANSPORT_ARGS`].
+//!
 //! The lab needs unprivileged user namespaces, util-linux's `unshare`, iproute2's `ip` and `tc`
 //! with the kernel's `veth` and `sch_netem` modules, and OpenSSH's `ssh`, `sshd` and `ssh-keygen`.
 
@@ -43,6 +47,10 @@ use super::tailscale_installation::TailscaleInstallation;
 
 /// Names the file a rerun test creates once it runs inside the lab, which also tells the rerun
 /// that it is inside.
+/// Has a box's server take WebTransport at every address of the box's namespace, its link's
+/// address included.
+pub const BOX_SERVER_WEBTRANSPORT_ARGS: [&str; 2] = ["--webtransport-interface", "::"];
+
 const LAB_MARKER_VARIABLE: &str = "MIMUX_NETWORK_LAB_MARKER";
 /// Bounds a test's rerun inside the lab, below the slow timeout that ends a test.
 const LAB_RUN_DURATION_MAX: Duration = Duration::from_secs(150);

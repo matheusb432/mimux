@@ -4,9 +4,9 @@
 //!
 //! The server's environment is built from scratch, as in the server's own test support, so it can
 //! reach no user state. Its `PATH` searches the fixture's executables, then stand-ins that fail
-//! for the tools that reach the user's agents, hosts, repositories, and tasks, then the system's
-//! tools. What it writes on stderr is kept beside its configuration and printed when a test
-//! fails.
+//! for the tools that reach the user's agents, hosts, tailnet, repositories, and tasks, then the
+//! system's tools. What it writes on stderr is kept beside its configuration and printed when a
+//! test fails.
 
 pub mod desktop;
 
@@ -44,9 +44,9 @@ use mimux_wire::terminal::TerminalVisibility;
 /// Bounds every wait on the server or a tab terminal.
 pub const WAIT_MAX: Duration = Duration::from_secs(30);
 const STARTUP_WAIT_MAX: Duration = Duration::from_secs(10);
-/// Tools that reach the user's agents, repositories, tasks, and hosts, which the server finds as
-/// stand-ins that fail unless a fixture provides its own.
-const STAND_INS: [&str; 5] = ["claude", "codex", "git", "pwf", "ssh"];
+/// Tools that reach the user's agents, repositories, tasks, hosts, and tailnet, which the server
+/// finds as stand-ins that fail unless a fixture provides its own.
+const STAND_INS: [&str; 6] = ["claude", "codex", "git", "pwf", "ssh", "tailscale"];
 /// Where the server finds the system's tools after the fixture's executables and the stand-ins.
 const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
 /// Inherited variables that show backtraces or collect coverage without naming user state.

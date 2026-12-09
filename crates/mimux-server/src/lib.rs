@@ -35,6 +35,7 @@ mod retry_delay;
 mod sleep_hold;
 pub mod state;
 pub mod stream;
+mod tailscale_serve;
 pub mod tasks_module;
 mod terminal_activity;
 mod traffic;

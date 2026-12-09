@@ -89,6 +89,10 @@ CLI failure; the server keeps its stderr for logs and never classifies it. The
 browser localizes the typed detail and then refreshes the status, because a
 failed change can still apply partially.
 
+An `enabled` report also lists `addresses`, the node's own Tailscale addresses from
+`tailscale status`, which the server's [stream listener](connections.md#webtransport-streams)
+binds.
+
 Each `mimux tailscale` invocation spends at most 10 seconds on all of its
 `tailscale` calls and reports `command_timed_out` when that budget runs out. The
 server stops the CLI two seconds later and reports the same category with
@@ -105,6 +109,28 @@ server stops the CLI two seconds later and reports the same category with
 | 6 | Named project, profile, or terminal layout not found |
 
 `mimux status` reads process and TCP listener state locally. Healthy means one `mimux-server` process owns every loopback listener on the configured port. Linux uses `/proc`; macOS and Windows use the platform socket tables through `listeners`. The command does not execute `mimux-server` or call an HTTP or WebTransport endpoint.
+
+## How the server follows the mapping
+
+The server notes each report it reads in every place that follows the mapping: the
+Tailscale name its loopback listener answers, the origin it announces to the boxes it
+replicates with, and the addresses of its stream listener. Besides the reads that
+Connections, pairing, enable, and disable make,
+[the follower](../crates/mimux-server/src/tailscale_serve.rs) reads the mapping:
+
+- at startup and periodically after, when the server is not hermetic and no
+  `--webtransport-interface` fixes its stream address;
+- periodically while the server has joined peers, starting when it gains the first;
+- soon after a client reaches the server by name while its Tailscale addresses are
+  not bound, so a mapping made outside Mimux takes effect once a client asks.
+
+A read that replication or a client asks for waits out a short spacing after the
+read before it. A request that names a host the loopback listener does not know also
+has [the loopback host check](../crates/mimux-server/src/connections/loopback_hosts.rs)
+read the mapping, which updates only the Tailscale name. A conflicting or unavailable
+report changes none of these places: a
+conflicting Serve configuration leaves the stream listener as it was, and
+`mimux-server --webtransport-interface <ip>` binds a fixed address instead.
 
 ## Equivalent manual Serve commands
 

@@ -414,12 +414,7 @@ async fn serve(
         .with_agent_transcripts(transcripts)
         .with_resource_monitors(state_directory.resource_monitors());
     let state = compose_home(state, arguments.hermetic, &config_path, home);
-    // Reusing an ephemeral TCP port number for UDP can collide with another UDP socket, so
-    // `--port 0` leaves both choices to the system; clients learn the UDP port at bootstrap.
-    let transport = crate::webtransport::TransportRuntime::bind(SocketAddr::new(
-        arguments.webtransport_interface,
-        arguments.webtransport_port.unwrap_or(port),
-    ))?;
+    let transport = bind_stream_listener(&arguments, port).await?;
     serve_connections(
         state,
         Listeners {
@@ -430,6 +425,27 @@ async fn serve(
         arguments.hermetic,
         &data_root,
         &database_path,
+    )
+    .await
+}
+
+/// Binds the WebTransport listener at the address `--webtransport-interface` names, or else at
+/// loopback, beside the HTTP listener, and at the access routes' addresses as they are enabled.
+async fn bind_stream_listener(
+    arguments: &ServeArgs,
+    port: u16,
+) -> anyhow::Result<std::sync::Arc<crate::webtransport::TransportRuntime>> {
+    // Reusing an ephemeral TCP port number for UDP can collide with another UDP socket, so
+    // `--port 0` leaves both choices to the system; clients learn the UDP port at bootstrap.
+    crate::webtransport::TransportRuntime::bind(
+        arguments.webtransport_interface.map_or(
+            crate::webtransport::ListenerAddressChoice::Routed {
+                loopback: arguments.interface,
+            },
+            crate::webtransport::ListenerAddressChoice::Fixed,
+        ),
+        arguments.webtransport_port.unwrap_or(port),
+        std::sync::Arc::new(crate::webtransport::SystemLanAddresses::default()),
     )
     .await
 }
@@ -518,8 +534,13 @@ async fn serve_connections(
     let connections_shutdown = tokio_util::sync::CancellationToken::new();
     let power_worker =
         spawn_power_announcement(&state, &listeners.transport, &connections_shutdown);
-    let connection_workers =
-        spawn_connection_workers(&state, security, listeners.transport, &connections_shutdown);
+    let connection_workers = spawn_connection_workers(
+        hermetic,
+        &state,
+        security,
+        listeners.transport,
+        &connections_shutdown,
+    );
     let local_socket =
         spawn_local_socket(listeners.bound_address.port(), local_application, &shutdown).await;
     report_ready(listeners.bound_address, data_root.as_path(), hermetic);
@@ -744,15 +765,49 @@ const fn spawn_power_announcement(
     None
 }
 
-/// Starts what serves the other boxes and clients beside the gRPC listener: workspace replication
-/// and the WebTransport listener.
+/// Has the origin replication announces and the WebTransport listener follow whether Tailscale
+/// Serve maps this server, until `shutdown`. Only a server that is not hermetic and whose listener
+/// follows the access routes reads the mapping on its own; others read it while they have joined
+/// peers or when a client asks, so tests and development servers leave this machine's Tailscale
+/// alone.
+fn spawn_tailscale_serve_follower(
+    hermetic: bool,
+    state: &AppState,
+    transport: &std::sync::Arc<crate::webtransport::TransportRuntime>,
+    security: &crate::connections::ConnectionSecurity,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    let security = security.clone();
+    tokio::spawn(
+        crate::tailscale_serve::TailscaleServe::new(
+            state.workspace.clone(),
+            std::sync::Arc::clone(transport),
+        )
+        .follow(
+            move || {
+                let security = security.clone();
+                async move { security.tailscale_status().await }
+            },
+            !hermetic && transport.follows_routes(),
+            shutdown.clone(),
+        ),
+    )
+}
+
+/// Starts what serves the other boxes and clients beside the gRPC listener: workspace replication,
+/// the WebTransport listener, and the follower of the Tailscale Serve mapping both track.
 fn spawn_connection_workers(
+    hermetic: bool,
     state: &AppState,
     security: crate::connections::ConnectionSecurity,
     transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
     shutdown: &tokio_util::sync::CancellationToken,
-) -> [(&'static str, tokio::task::JoinHandle<()>); 2] {
+) -> [(&'static str, tokio::task::JoinHandle<()>); 3] {
     [
+        (
+            "joining the Tailscale Serve follower",
+            spawn_tailscale_serve_follower(hermetic, state, &transport, &security, shutdown),
+        ),
         (
             "joining workspace replication",
             tokio::spawn(state.workspace.clone().run(
@@ -921,7 +976,8 @@ async fn compose_connections(
         origin,
         tailscale,
     );
-    let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
+    let lan =
+        crate::connections::lan::LanRuntime::new(state.database.clone(), transport.clone()).await?;
     let grpc_api = crate::grpc::GrpcApi::build(state.clone(), modules)
         .await?
         .with_connections(

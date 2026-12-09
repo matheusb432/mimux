@@ -122,11 +122,17 @@ impl TestServer {
             origin,
             tailscale,
         );
-        let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
-        let transport = crate::webtransport::TransportRuntime::bind(std::net::SocketAddr::from((
-            std::net::Ipv4Addr::LOCALHOST,
+        let transport = crate::webtransport::TransportRuntime::bind(
+            crate::webtransport::ListenerAddressChoice::Routed {
+                loopback: std::net::Ipv4Addr::LOCALHOST.into(),
+            },
             0,
-        )))?;
+            Arc::new(crate::webtransport::test_support::StandInLanAddresses::default()),
+        )
+        .await?;
+        let lan =
+            crate::connections::lan::LanRuntime::new(state.database.clone(), transport.clone())
+                .await?;
         let db = state.db.clone();
         let grpc_api = GrpcApi::build(
             state.clone(),

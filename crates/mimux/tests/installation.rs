@@ -49,6 +49,8 @@ impl Fixture {
             "#!/bin/sh\n[ \"$*\" = \"-V\" ] && { printf 'tmux 3.5a\\n'; exit 0; }\nexit 64\n",
         )?;
         fixture.write_executable("systemctl", SYSTEMCTL_FIXTURE)?;
+        // A server reads whether Tailscale Serve maps it, which would reach this machine's tailnet.
+        fixture.write_executable("tailscale", "#!/bin/sh\nexit 1\n")?;
         Ok(fixture)
     }
 

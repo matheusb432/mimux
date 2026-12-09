@@ -531,6 +531,39 @@ fn tailscale_status_rejects_a_foreign_root_handler() -> TestResult {
 }
 
 #[test]
+fn tailscale_status_lists_the_nodes_readable_tailscale_addresses() -> TestResult {
+    for (reported, listed) in [
+        (
+            serde_json::json!(["100.64.0.5", "not an address"]),
+            serde_json::json!(["100.64.0.5"]),
+        ),
+        (serde_json::Value::Null, serde_json::json!([])),
+    ] {
+        let fixture = CliFixture::new()?;
+        fixture.write_serve_config(&enabled_config(7681, None))?;
+        fixture.write_node_status(&serde_json::json!({
+            "BackendState": "Running",
+            "Self": {
+                "Online": true,
+                "DNSName": "box.example.ts.net.",
+                "TailscaleIPs": reported,
+                "CapMap": {"https": null}
+            },
+            "CurrentTailnet": {"MagicDNSEnabled": true},
+            "CertDomains": ["box.example.ts.net"]
+        }))?;
+
+        let output = fixture.run(&["tailscale", "status", "--json"])?;
+
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(report["state"], "enabled");
+        assert_eq!(report["addresses"], listed);
+    }
+    Ok(())
+}
+
+#[test]
 fn tailscale_status_reports_disabled_as_structured_nonzero_state() -> TestResult {
     let fixture = CliFixture::new()?;
 
@@ -640,6 +673,10 @@ fn tailscale_actions_report_the_resulting_state_as_versioned_json() -> TestResul
     assert_eq!(report["state"], "enabled");
     assert_eq!(report["url"], "https://box.example.ts.net");
     assert_eq!(report["target"], "http://127.0.0.1:7681");
+    assert_eq!(
+        report["addresses"],
+        serde_json::json!(["100.64.0.5", "fd7a:115c:a1e0::5"])
+    );
 
     let conflicting = CliFixture::new()?;
     conflicting.write_serve_config(
