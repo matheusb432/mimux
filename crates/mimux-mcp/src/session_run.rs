@@ -250,12 +250,12 @@ pub(crate) async fn save_tab(
     let profile = match client.active_profile().await {
         Ok(Some(profile)) => profile,
         Ok(None) => return Tab::NotSaved("no profile is active".to_owned()),
-        Err(status) => return Tab::NotSaved(status.message().to_owned()),
+        Err(error) => return Tab::NotSaved(error.message().to_owned()),
     };
     let saved = client
         .profile_terminal_tabs()
         .open_profile_terminal_tab(request(pb::OpenProfileTerminalTabRequest {
-            profile_id: profile.profile_id,
+            profile_id: *profile.id().as_ref(),
             session_name: session.to_string(),
             host: host.map(ToString::to_string),
             insert_after: None,
@@ -263,7 +263,11 @@ pub(crate) async fn save_tab(
         .await;
     match saved {
         Ok(_) => Tab::Saved,
-        Err(status) => Tab::NotSaved(format!("{} in profile {}", status.message(), profile.name)),
+        Err(status) => Tab::NotSaved(format!(
+            "{} in profile {}",
+            status.message(),
+            profile.name()
+        )),
     }
 }
 

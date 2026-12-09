@@ -819,17 +819,21 @@ impl MimuxClient {
             .collect()
     }
 
-    /// The workspace's active profile, or `None` when it has none, which the server reports as
-    /// not found.
-    pub async fn active_profile(&self) -> Result<Option<Profile>, Status> {
+    /// The workspace's active profile, decoded into the profile model, or `None` when it has
+    /// none, which the server reports as not found.
+    pub async fn active_profile(&self) -> Result<Option<mimux_models::Profile>, RpcError> {
         match self
             .profiles()
             .get_active_profile(request(GetActiveProfileRequest {}))
             .await
         {
-            Ok(response) => Ok(response.into_inner().profile),
+            Ok(response) => response
+                .into_inner()
+                .profile
+                .map(decode_profile)
+                .transpose(),
             Err(status) if status.code() == Code::NotFound => Ok(None),
-            Err(status) => Err(status),
+            Err(status) => Err(RpcError::from(status)),
         }
     }
 }

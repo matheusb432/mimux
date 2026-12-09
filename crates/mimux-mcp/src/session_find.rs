@@ -4,8 +4,8 @@ use std::{fmt::Write as _, time::Duration};
 
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
-    HostSession, ProfileTerminalTabs, ProjectId, ProjectName, RemoteHost, RemoteHostListing,
-    RemoteHostSessions, SessionName,
+    HostSession, ProfileId, ProfileName, ProfileTerminalTabs, ProjectId, ProjectName, RemoteHost,
+    RemoteHostListing, RemoteHostSessions, SessionName,
     agents::{AgentHarness, AgentStatus, AgentsSnapshot},
     terminal_catalog::{
         TerminalCatalog,
@@ -114,7 +114,7 @@ impl Filter {
 
 /// What the server reports, gathered before any row is built.
 struct Sources {
-    profile_name: Option<String>,
+    profile_name: Option<ProfileName>,
     catalog: Option<TerminalCatalog>,
     live: Vec<SessionName>,
     hosts: Vec<RemoteHostSessions>,
@@ -192,14 +192,14 @@ pub(crate) async fn execute(
 
 async fn read_sources(connection: &Connection) -> Result<Sources, ToolError> {
     let client = &connection.client;
-    let profile = client.active_profile().await.map_err(ToolError::rpc)?;
+    let profile = client.active_profile().await.map_err(ToolError::Rpc)?;
     let catalog = match &profile {
         Some(profile) => Some(
             TerminalCatalog::try_from(
                 client
                     .terminal_sessions()
                     .get_terminal_catalog(request(pb::GetTerminalCatalogRequest {
-                        profile_id: profile.profile_id,
+                        profile_id: *profile.id().as_ref(),
                     }))
                     .await
                     .map_err(ToolError::rpc)?
@@ -245,7 +245,7 @@ async fn read_sources(connection: &Connection) -> Result<Sources, ToolError> {
     let read = async {
         let agents = feeds.agents(false).await?;
         let tabs = match &profile {
-            Some(profile) => Some(read_tabs(&feeds, profile.profile_id).await?),
+            Some(profile) => Some(read_tabs(&feeds, profile.id()).await?),
             None => None,
         };
         Ok::<_, ToolError>((agents, tabs))
@@ -266,7 +266,7 @@ async fn read_sources(connection: &Connection) -> Result<Sources, ToolError> {
         Err(error) => (PaneListing::default(), Some(error.to_string())),
     };
     Ok(Sources {
-        profile_name: profile.map(|profile| profile.name),
+        profile_name: profile.map(|profile| profile.name().clone()),
         catalog,
         live,
         hosts,
@@ -296,14 +296,14 @@ async fn read_host_panes(
 
 async fn read_tabs(
     feeds: &crate::connection::Feeds,
-    profile_id: i64,
+    profile_id: ProfileId,
 ) -> Result<ProfileTerminalTabs, ToolError> {
     let response: pb::WatchProfileTerminalTabsResponse = feeds
         .first(
             "profile tabs",
             pb::stream_open::Request::ProfileTabs(pb::WatchProfileTerminalTabsRequest {
                 held_fingerprint: None,
-                profile_id,
+                profile_id: *profile_id.as_ref(),
             }),
         )
         .await?;
@@ -577,7 +577,7 @@ mod tests {
         let remote = HostSession::remote(host("gus"), name("mux"));
         let (project_id, _) = project("MUX", "Mimux");
         Sources {
-            profile_name: Some("Main".to_owned()),
+            profile_name: Some(ProfileName::try_new("Main".to_owned()).unwrap()),
             catalog: Some(TerminalCatalog {
                 profiles: Vec::new(),
                 sessions: vec![

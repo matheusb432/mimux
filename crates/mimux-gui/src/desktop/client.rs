@@ -229,8 +229,7 @@ impl DesktopClient for RpcDesktopClient {
             .client
             .active_profile()
             .await?
-            .map(|profile| ProfileId::try_new(profile.profile_id))
-            .transpose()?)
+            .map(|profile| profile.id()))
     }
 
     async fn terminal_lifecycle(&self) -> anyhow::Result<TerminalShellLifecycle> {

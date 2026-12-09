@@ -167,7 +167,6 @@ async fn choose_on_gateway(
     let Some(active) = client.active_profile().await? else {
         return Ok(());
     };
-    let active = Profile::try_from(active).map_err(|_| RequestError::InvalidResponse)?;
     let profiles = client.list_profiles().await?;
     match choose_profile(read_chosen_profile().as_ref(), &gateway, &active, &profiles) {
         ProfileChoice::Keep => {}
