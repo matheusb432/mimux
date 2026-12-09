@@ -1,5 +1,4 @@
-//! Isolated server and browser support for performance benchmarks and the Heron, tool companions,
-//! task session, version notice, app update, app launch, home phone, and device lock checks.
+//! Isolated server and browser support for performance benchmarks and end-to-end browser checks.
 pub mod app;
 pub mod authentication_answer;
 pub mod browser;

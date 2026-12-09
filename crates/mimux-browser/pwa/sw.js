@@ -8,6 +8,7 @@ const STATIC_SHELL = [
   '/index.html',
   '/manifest.webmanifest',
   '/app-icon.svg',
+  '/app-start.js',
   '/pwa-register.js',
   '/preview-window.js',
   '/audio-session.js',
@@ -45,7 +46,14 @@ function shellAssets(html) {
 // such as a development build, leaves out.
 const BUILD_COMMIT_HEADER = 'x-mimux-build-commit';
 const BUILD_COMMITTED_AT_HEADER = 'x-mimux-build-committed-at';
-const LOCAL_RESPONSE_HEADERS = ['content-type', BUILD_COMMIT_HEADER, BUILD_COMMITTED_AT_HEADER];
+// A held shell keeps its content security policy, so a page started from it is restricted as one
+// the server sent.
+const LOCAL_RESPONSE_HEADERS = [
+  'content-type',
+  'content-security-policy',
+  BUILD_COMMIT_HEADER,
+  BUILD_COMMITTED_AT_HEADER,
+];
 
 function shellBuild(response) {
   const commit = response.headers.get(BUILD_COMMIT_HEADER);

@@ -53,7 +53,7 @@ It holds the newest shell any box returned, ordered by the build [the server](..
 It replaces the held shell only once its cache holds every file the new shell loads, one update at a time, so an update cut short leaves the held shell able to start offline; the page's request for a build file and an update that needs it share one download, and the worker bounds its own downloads, so a box that stops answering cannot stall the updates.
 A window started from that fallback reloads once the server returns a different shell that is not older.
 [Its tests](../../crates/mimux-browser/pwa/tests/sw_test.js) run it against an in-memory cache and network under `bun test`, which `just test` runs.
-After changes to Update app or to how the worker keeps shells, run `just e2e-app-update`: [the runner](../../benchmarks/browser/src/bin/app_update_check.rs) moves the app at phone size in headless Chromium from a debug server built with a fixed build identity to a second box that exists only in the browser, whose client it serves through Playwright's experimental service worker routing, takes that box's newer client with Update app, checks that the app at the server's address starts it over the server's older shell, and leaves a failure's screenshot and the server log under `.artifacts/app-update-check/`.
+After changes to Update app or to how the worker keeps shells, run `just e2e-app-update`: [the runner](../../benchmarks/browser/src/bin/app_update_check.rs) moves the app at phone size in headless Chromium from a debug server built with a fixed build identity to a second box that exists only in the browser, whose client it serves through Playwright's experimental service worker routing, takes that box's newer client with Update app, checks that the app at the server's address starts it over the server's older shell and under the policy that box sent it with, and leaves a failure's screenshot and the server log under `.artifacts/app-update-check/`.
 After changes to how the worker starts or replaces the shell it holds, run `just e2e-app-launch`: [the runner](../../benchmarks/browser/src/bin/app_launch_check.rs) evicts the worker's copy at phone size in headless Chromium and checks that a launch waits for a server slower than the worker's wait, then serves a deploy whose build files fail and checks that a launch with the server unreachable starts the previous client, and leaves a failure's screenshot and the server logs under `.artifacts/app-launch-check/`.
 Service-worker activation finishes after cache cleanup; it must not await page navigation, whose fetches wait for activation.
 
@@ -163,6 +163,12 @@ Use [StarIndicator](../../crates/mimux-browser/src/shared/ui/star_indicator.rs) 
 Display saved setup titles verbatim; field labels identify keybars and menus without title suffixes.
 The keybar uses swipe scrolling and full-height keys.
 Command-palette actions use round icon controls, with Close or Back in the center.
+
+## Content security policy
+
+[The server](../../crates/mimux-server/src/http/assets.rs) sends the HTML shell with a content security policy that runs only the page's own script files and explains what else the page may load.
+[The client's loader](../../crates/mimux-browser/pwa/app-start.js) starts the client from the build's files, which [the Trunk configuration](../../crates/mimux-browser/Trunk.toml) names on its element, and [the service worker](../../crates/mimux-browser/pwa/sw.js) keeps the policy on the shell it holds, including one from another box, whose server [lets it read the policy](../../crates/mimux-server/src/connections.rs).
+After changes to the policy, the shell's scripts, or where the page loads from, run `just e2e-content-security`: [the runner](../../benchmarks/browser/src/bin/content_security_check.rs) opens a debug server's app in headless Chromium at phone size, follows a stand-in app's item from Home over WebTransport into the app's frame, fails on any refusal the browser reports, and leaves a failure's screenshot and the server log under `.artifacts/content-security-check/`.
 
 ## Zoom
 

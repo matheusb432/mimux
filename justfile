@@ -577,6 +577,13 @@ e2e-app-launch:
     PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS=1 MIMUX_BROWSER=chromium MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin app_launch_check
 
+# Check, in headless Chromium at phone size, that the app page runs under its content security policy without a refusal while its WebTransport session carries a stand-in app's item to Home and the item opens the app's frame, writing a failure's screenshot and the server log under `.artifacts/content-security-check/`.
+[group('quality')]
+e2e-content-security:
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin content_security_check
+
 # Collect Nextest and doctest coverage, then remove the isolated coverage target.
 [group('quality')]
 coverage *args: _check-setup

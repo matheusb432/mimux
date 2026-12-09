@@ -96,7 +96,7 @@ async fn a_page_from_another_origin_pairs_and_keeps_its_own_credential() {
 }
 
 #[tokio::test]
-async fn a_page_from_another_host_of_the_site_reads_the_client_and_its_build() {
+async fn a_page_from_another_host_of_the_site_reads_the_client_its_build_and_its_policy() {
     let workspace = tempfile::tempdir().unwrap();
     support::migrate_data_home(&workspace.path().join(".run/dev-state/data"));
     let server = spawn_hermetic(workspace.path());
@@ -123,9 +123,22 @@ async fn a_page_from_another_host_of_the_site_reads_the_client_and_its_build() {
         .unwrap()
         .to_str()
         .unwrap();
-    for build_header in ["x-mimux-build-commit", "x-mimux-build-committed-at"] {
-        assert!(exposed.contains(build_header), "{exposed}");
+    for shell_header in [
+        "x-mimux-build-commit",
+        "x-mimux-build-committed-at",
+        "content-security-policy",
+    ] {
+        assert!(exposed.contains(shell_header), "{exposed}");
     }
+    let policy = headers
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        policy.contains("script-src 'self' 'wasm-unsafe-eval'"),
+        "{policy}"
+    );
     // The service worker matches cached assets by `Vary`, so assets must not vary by origin.
     assert!(
         headers

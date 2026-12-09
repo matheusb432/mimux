@@ -622,7 +622,8 @@ pub(crate) fn cross_origin_layer() -> tower_http::cors::CorsLayer {
 }
 
 /// Lets the service worker of a client installed on another host of this site download this
-/// server's client, which needs no credential. Assets name no `Vary`, since the worker matches
+/// server's client, which needs no credential, and read the shell's build and content security
+/// policy, which it keeps on the shell it holds. Assets name no `Vary`, since the worker matches
 /// its cached assets by it and module script requests send `Origin`.
 pub(crate) fn asset_cross_origin_layer() -> tower_http::cors::CorsLayer {
     tower_http::cors::CorsLayer::new()
@@ -631,6 +632,7 @@ pub(crate) fn asset_cross_origin_layer() -> tower_http::cors::CorsLayer {
         .expose_headers([
             crate::http::assets::SHELL_BUILD_COMMIT_HEADER,
             crate::http::assets::SHELL_BUILD_COMMITTED_AT_HEADER,
+            header::CONTENT_SECURITY_POLICY,
         ])
         .vary(Vec::<header::HeaderName>::new())
 }

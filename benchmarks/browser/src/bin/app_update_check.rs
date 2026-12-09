@@ -1,5 +1,6 @@
 //! Checks, in a headless browser, that Update app installs the client of another box in use under
-//! the app's own address and keeps it once the box that served the app answers with an older one.
+//! the app's own address and keeps it, with the content security policy that box sent it with,
+//! once the box that served the app answers with an older one.
 //!
 //! The isolated server serves the app and is the box that served it. The second box exists only
 //! in the browser: the check answers its authentication checks with another wire contract and a
@@ -32,7 +33,7 @@ use mimux_browser_benchmarks::{
 use mimux_wire::pb;
 use playwright_rs::{
     expect,
-    protocol::{AriaRole, FetchOptions, FulfillOptions, GetByRoleOptions, Page, Route},
+    protocol::{AriaRole, FetchOptions, FulfillOptions, GetByRoleOptions, Page, Response, Route},
 };
 
 const SECOND_BOX_ORIGIN: &str = "https://second-box.test";
@@ -123,7 +124,9 @@ async fn main() -> Result<()> {
 
 async fn journey(server: &ServerProcess, session: &browser::Session) -> Result<()> {
     let page = &session.page;
-    page.goto(&server.url("/"), None).await?;
+    let served_policy = shell_policy(page.goto(&server.url("/"), None).await?)
+        .await?
+        .context("the server sends the shell with a content security policy")?;
     let deadline = Instant::now() + STEP_TIMEOUT;
     while session.context.service_workers().is_empty() {
         ensure!(
@@ -183,13 +186,24 @@ async fn journey(server: &ServerProcess, session: &browser::Session) -> Result<(
             "the reloaded app starts the second box's client over the serving box's older one",
         )?;
 
-    page.reload(None).await?;
+    let relaunch = page.reload(None).await?;
     expect(page.locator(SHELL_MARKER_SELECTOR))
         .with_timeout(STEP_TIMEOUT)
         .to_have_attribute("content", SECOND_BOX_MACHINE)
         .await
         .context("a later launch keeps the second box's client")?;
+    let relaunch_policy = shell_policy(relaunch).await?;
+    ensure!(
+        relaunch_policy.as_ref() == Some(&served_policy),
+        "a later launch starts the second box's client under the policy that box sent it with, \
+         not {relaunch_policy:?}"
+    );
     Ok(())
+}
+
+async fn shell_policy(navigation: Option<Response>) -> Result<Option<String>> {
+    let navigation = navigation.context("the app's navigation has a response")?;
+    Ok(navigation.header_value("content-security-policy").await?)
 }
 
 fn update_app_button(page: &Page) -> playwright_rs::protocol::Locator {
@@ -269,7 +283,8 @@ fn cross_origin_headers(page_origin: &str) -> HashMap<String, String> {
         ),
         (
             "access-control-expose-headers".to_owned(),
-            "grpc-status, grpc-message, x-mimux-build-commit, x-mimux-build-committed-at"
+            "grpc-status, grpc-message, x-mimux-build-commit, x-mimux-build-committed-at, \
+             content-security-policy"
                 .to_owned(),
         ),
     ])
@@ -346,12 +361,14 @@ async fn answer_second_box(
                 .build(),
         )
         .await?;
-    if let Some((_, content_type)) = asset
-        .headers()
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-    {
-        headers.insert("content-type".to_owned(), content_type.clone());
+    for kept in ["content-type", "content-security-policy"] {
+        if let Some((_, value)) = asset
+            .headers()
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(kept))
+        {
+            headers.insert(kept.to_owned(), value.clone());
+        }
     }
     let mut body = asset.body().to_vec();
     if path == "/index.html" || path == "/" {

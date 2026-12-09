@@ -7,6 +7,8 @@
 //!
 //! Content-hashed build outputs and versioned file icons are immutable; every other asset is
 //! revalidated against its content entity tag, so an unchanged one costs a `304`, not its body.
+//!
+//! The shell carries [the page's content security policy](SHELL_CONTENT_SECURITY_POLICY).
 
 use std::{
     borrow::Cow,
@@ -107,6 +109,25 @@ pub(crate) const SHELL_BUILD_COMMITTED_AT_HEADER: HeaderName =
     HeaderName::from_static("x-mimux-build-committed-at");
 const SHELL_PATH: &str = "index.html";
 
+/// The app page runs only its own scripts, embeds no plugins, and only its own origin may frame
+/// it. The page calls the workspace's other boxes, their WebTransport ports, and a home phone's
+/// relay at origins it learns while it runs, and shows their app and file preview frames, media,
+/// and Markdown's web images, so those directives admit any HTTP or HTTPS origin. Leptos writes
+/// `style` attributes and xterm.js adds `<style>` elements, so styles may be inline; neither
+/// runs script.
+const SHELL_CONTENT_SECURITY_POLICY: HeaderValue = HeaderValue::from_static(concat!(
+    "default-src 'self'; ",
+    "script-src 'self' 'wasm-unsafe-eval'; ",
+    "style-src 'self' 'unsafe-inline'; ",
+    "connect-src 'self' https: http:; ",
+    "frame-src 'self' https: http:; ",
+    "img-src 'self' data: blob: https: http:; ",
+    "media-src 'self' blob: https: http:; ",
+    "object-src 'none'; ",
+    "base-uri 'none'; ",
+    "frame-ancestors 'self'"
+));
+
 const BROTLI_SUFFIX: &str = ".br";
 const ZSTD_SUFFIX: &str = ".zst";
 
@@ -197,7 +218,7 @@ pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
         )
             .into_response();
         if path == SHELL_PATH {
-            insert_shell_build(response.headers_mut(), crate::build_identity().as_ref());
+            insert_shell_headers(response.headers_mut(), crate::build_identity().as_ref());
         }
         return response;
     }
@@ -232,9 +253,18 @@ pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
         response_headers.insert(header::ETAG, entity_tag);
     }
     if path == SHELL_PATH {
-        insert_shell_build(response_headers, crate::build_identity().as_ref());
+        insert_shell_headers(response_headers, crate::build_identity().as_ref());
     }
     response
+}
+
+/// Gives a shell response its content security policy and names `build` on it.
+fn insert_shell_headers(headers: &mut HeaderMap, build: Option<&BuildIdentity>) {
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        SHELL_CONTENT_SECURITY_POLICY,
+    );
+    insert_shell_build(headers, build);
 }
 
 /// Names `build` on a shell response; a build that recorded none names nothing.
@@ -441,6 +471,10 @@ mod navigation_tests {
             revalidated.headers().get(header::CACHE_CONTROL).unwrap(),
             "no-cache"
         );
+        assert_eq!(
+            revalidated.headers().get(header::CONTENT_SECURITY_POLICY),
+            Some(&SHELL_CONTENT_SECURITY_POLICY)
+        );
         let body = axum::body::to_bytes(revalidated.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -521,6 +555,21 @@ mod navigation_tests {
         let mut unrecorded = HeaderMap::new();
         insert_shell_build(&mut unrecorded, None);
         assert!(unrecorded.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_shell_carries_the_content_security_policy_on_every_client_route() {
+        serve_checkout_client();
+        let navigation = HeaderMap::from_iter([(header::ACCEPT, "text/html".parse().unwrap())]);
+        for path in ["/", "/index.html", "/settings/terminal"] {
+            let response = static_handler(navigation.clone(), Uri::from_static(path)).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(
+                response.headers().get(header::CONTENT_SECURITY_POLICY),
+                Some(&SHELL_CONTENT_SECURITY_POLICY),
+                "{path}"
+            );
+        }
     }
 
     #[tokio::test]

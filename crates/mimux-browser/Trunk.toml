@@ -1,6 +1,8 @@
 [build]
 target = "index.html"
 dist = "../mimux-server/browser-dist"
+# Start the client through pwa/app-start.js, whose header says why.
+pattern_script = '<script type="module" src="{base}app-start.js" data-client-bindings="{base}{js}" data-client-wasm="{base}{wasm}"></script>'
 
 # Compile the SCSS entrypoint into the gitignored client stylesheet.
 # The xtask resolves repository-relative paths, so Trunk's working directory is irrelevant.

@@ -11,6 +11,7 @@ const OTHER_BOX_ORIGIN = "https://gus.example.ts.net";
 const CACHE_NEWEST_SHELL_MESSAGE = "mimux.cache-newest-shell";
 const TAKE_SHELL_FALLBACKS_MESSAGE = "mimux.take-shell-fallbacks";
 const OLDER_BUILD = { commit: "7bdf1ff8", committedAt: 1795000000 };
+const SHELL_CONTENT_SECURITY_POLICY = "default-src 'self'";
 const NEWER_BUILD = { commit: "582a071f", committedAt: 1795100000 };
 
 // Trunk names a build file by its content's hash, in hexadecimal without leading zeros.
@@ -43,6 +44,7 @@ function networkResponse(body, headers) {
 function shellResponse(name, build, hash) {
   return networkResponse(shellHtml(name, hash), {
     "content-type": "text/html",
+    "content-security-policy": SHELL_CONTENT_SECURITY_POLICY,
     "access-control-allow-origin": WORKER_ORIGIN,
     ...buildHeaders(build),
   });
@@ -288,10 +290,14 @@ test("update app stores another box's client under this origin while the serving
   const shell = await worker.heldShell();
   expect(await shell.text()).toBe(shellHtml("gus"));
   expect([...shell.headers.keys()].sort()).toEqual([
+    "content-security-policy",
     "content-type",
     "x-mimux-build-commit",
     "x-mimux-build-committed-at",
   ]);
+  expect(shell.headers.get("content-security-policy")).toBe(
+    SHELL_CONTENT_SECURITY_POLICY,
+  );
   const script = await worker.caches.match("/gus-0123456789abcdef.js");
   expect(await script.text()).toBe("gus /gus-0123456789abcdef.js");
   const xterm = await worker.caches.match("/xterm/xterm.js");
