@@ -8,6 +8,7 @@ mod build_delivery;
 mod catalog_revisions;
 mod claude_usage;
 pub mod cli;
+mod config_file;
 mod connections;
 mod data;
 mod demand;

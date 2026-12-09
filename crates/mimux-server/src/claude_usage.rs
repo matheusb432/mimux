@@ -2,7 +2,6 @@
 //! the accounts `usage.accounts` lists, what the fetcher reads.
 
 use std::{
-    path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -24,6 +23,8 @@ use mimux_models::{
 use mimux_wire::claude_usage::ClaudeUsageReport;
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
+
+use crate::config_file::ServerConfigPath;
 
 /// Reads the listed accounts' usage through the network and `claude`, or, in hermetic mode, not
 /// at all.
@@ -54,20 +55,9 @@ impl ClaudeUsageClient for ConfiguredClaudeUsageClient {
     }
 }
 
-/// The accounts `usage.accounts` lists, under the same configuration rules as the remote hosts.
-pub(crate) fn configured_accounts(hermetic: bool) -> Vec<ClaudeAccount> {
-    let override_path = std::env::var_os("MIMUX_CONFIG").filter(|path| !path.is_empty());
-    if hermetic && override_path.is_none() {
-        return Vec::new();
-    }
-    let path = match mimux_infra::remote_hosts::config_path(override_path) {
-        Ok(path) => path,
-        Err(error) => {
-            tracing::error!(%error, "ignoring the configured Claude accounts");
-            return Vec::new();
-        }
-    };
-    mimux_infra::claude_usage::accounts::read(Path::new(&path)).unwrap_or_else(|error| {
+/// The accounts `usage.accounts` lists in the user's configuration; an unreadable list names none.
+pub(crate) fn configured_accounts(config_path: &ServerConfigPath) -> Vec<ClaudeAccount> {
+    mimux_infra::claude_usage::accounts::read(config_path.as_path()).unwrap_or_else(|error| {
         tracing::error!(
             error = format!("{:#}", anyhow::Error::new(error)),
             "ignoring the configured Claude accounts"

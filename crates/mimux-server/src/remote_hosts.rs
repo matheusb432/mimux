@@ -40,6 +40,7 @@ use tokio::sync::{Mutex, MutexGuard, Notify, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    config_file::ServerConfigPath,
     demand::{self, Demand, Interest},
     retry_delay::RetryDelay,
 };
@@ -1330,46 +1331,26 @@ fn configured_wake_relay(path: &Path) -> Option<WakeRelayAddress> {
 
 /// Reads `remote.wake` for `hosts` from the user's configuration, as [`configured_hosts`] reads
 /// the hosts; an unreadable `remote.wake` names no targets and keeps the hosts.
-fn configured_wake_targets(hermetic: bool, hosts: &[RemoteHost]) -> RemoteHostWakeTargets {
-    let override_path = std::env::var_os("MIMUX_CONFIG").filter(|path| !path.is_empty());
-    if hermetic && override_path.is_none() {
-        return RemoteHostWakeTargets::default();
-    }
-    mimux_infra::remote_hosts::config_path(override_path)
-        .and_then(|path| mimux_infra::remote_hosts::read_wake_targets(Path::new(&path), hosts))
-        .unwrap_or_else(|error| {
-            tracing::error!(
-                error = format!("{:#}", anyhow::Error::new(error)),
-                "ignoring the configured wake targets"
-            );
-            RemoteHostWakeTargets::default()
-        })
+fn configured_wake_targets(path: &Path, hosts: &[RemoteHost]) -> RemoteHostWakeTargets {
+    mimux_infra::remote_hosts::read_wake_targets(path, hosts).unwrap_or_else(|error| {
+        tracing::error!(
+            error = format!("{:#}", anyhow::Error::new(error)),
+            "ignoring the configured wake targets"
+        );
+        RemoteHostWakeTargets::default()
+    })
 }
 
 /// Reads `remote.hosts`, `remote.upstream`, `remote.wake`, and `remote.wake_relay` from the user's
-/// configuration,
-/// warning when the hosts list `local_machine`, whose sessions there read as this machine's. A
-/// hermetic server reads only an explicit `MIMUX_CONFIG`, and an unreadable configuration names no
-/// hosts.
+/// configuration, warning when the hosts list `local_machine`, whose sessions there read as this
+/// machine's. An unreadable configuration names no hosts.
 pub(crate) fn configured_hosts(
-    hermetic: bool,
+    config_path: &ServerConfigPath,
     local_machine: &MachineName,
 ) -> ConfiguredRemoteHosts {
-    let override_path = std::env::var_os("MIMUX_CONFIG").filter(|path| !path.is_empty());
-    if hermetic && override_path.is_none() {
-        return ConfiguredRemoteHosts {
-            hosts: mimux_infra::remote_hosts::RemoteHostsConfig::default(),
-            wake_targets: RemoteHostWakeTargets::default(),
-            wake_relay: None,
-        };
-    }
-    let path = mimux_infra::remote_hosts::config_path(override_path);
-    let wake_relay = path
-        .as_ref()
-        .ok()
-        .and_then(|path| configured_wake_relay(path));
-    let hosts = path.and_then(|path| mimux_infra::remote_hosts::read(Path::new(&path)));
-    let hosts = hosts.unwrap_or_else(|error| {
+    let path = config_path.as_path();
+    let wake_relay = configured_wake_relay(path);
+    let hosts = mimux_infra::remote_hosts::read(path).unwrap_or_else(|error| {
         tracing::error!(
             error = format!("{:#}", anyhow::Error::new(error)),
             "ignoring configured remote hosts"
@@ -1383,7 +1364,7 @@ pub(crate) fn configured_hosts(
              this machine's"
         );
     }
-    let wake_targets = configured_wake_targets(hermetic, &hosts.hosts);
+    let wake_targets = configured_wake_targets(path, &hosts.hosts);
     ConfiguredRemoteHosts {
         hosts,
         wake_targets,
@@ -1392,18 +1373,12 @@ pub(crate) fn configured_hosts(
 }
 
 /// This machine's name, `remote.name` in the configuration, which names its saved tabs and agent
-/// threads on every machine; hermetic servers read only the file `MIMUX_CONFIG` names. The server
-/// refuses to start without it.
-pub(crate) fn configured_machine_name(hermetic: bool) -> anyhow::Result<MachineName> {
-    let override_path = std::env::var_os("MIMUX_CONFIG").filter(|path| !path.is_empty());
-    if hermetic && override_path.is_none() {
-        anyhow::bail!(
-            "a hermetic server reads `remote.name` only from the configuration MIMUX_CONFIG names; \
-             set MIMUX_CONFIG to a config.toml that names this machine under `[remote]`"
-        );
-    }
-    let path = mimux_infra::remote_hosts::config_path(override_path)?;
-    mimux_infra::remote_hosts::read_name(&path)?.ok_or_else(|| {
+/// threads on every machine. The server refuses to start without it.
+pub(crate) fn configured_machine_name(
+    config_path: &ServerConfigPath,
+) -> anyhow::Result<MachineName> {
+    let path = config_path.as_path();
+    mimux_infra::remote_hosts::read_name(path)?.ok_or_else(|| {
         anyhow::anyhow!(
             "`remote.name` is missing from `{}`; name this machine under `[remote]` as its \
              peers' SSH aliases call it, such as `name = \"tower\"`",

@@ -22,6 +22,8 @@ use mimux_models::{
 };
 use mimux_wire::phone_computer_list::{phone_computer_list_from_toml, phone_computer_list_to_toml};
 
+use crate::config_file::ServerConfigPath;
+
 #[derive(Args, Debug)]
 pub struct PhoneComputersArgs {
     /// The list the phone holds now, when it holds one, whose computers' kinds the new list keeps.
@@ -45,10 +47,10 @@ pub(crate) async fn run(
     arguments: PhoneComputersArgs,
     state_directory: &crate::paths::StateDirectory,
 ) -> anyhow::Result<()> {
-    let this_box = crate::remote_hosts::configured_machine_name(false)?;
-    let config_path = mimux_infra::remote_hosts::config_path(std::env::var_os("MIMUX_CONFIG"))?;
-    let hosts = mimux_infra::remote_hosts::read(&config_path)?.hosts;
-    let wake_targets = mimux_infra::remote_hosts::read_wake_targets(&config_path, &hosts)?;
+    let config_path = ServerConfigPath::from_environment(false)?;
+    let this_box = crate::remote_hosts::configured_machine_name(&config_path)?;
+    let hosts = mimux_infra::remote_hosts::read(config_path.as_path())?.hosts;
+    let wake_targets = mimux_infra::remote_hosts::read_wake_targets(config_path.as_path(), &hosts)?;
     let machines = MachineAddresses::read(this_box.clone(), &hosts, state_directory).await;
     let mut configured = Vec::new();
     for host in std::iter::once(this_box.as_remote_host()).chain(&hosts) {

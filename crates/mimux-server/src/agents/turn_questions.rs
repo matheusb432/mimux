@@ -12,6 +12,7 @@ use mimux_models::agents::{AgentActivityRevision, AgentThreadKey, AgentTurnMessa
 use tokio::sync::mpsc;
 
 use super::AgentMonitor;
+use crate::config_file::ServerConfigPath;
 
 /// Turns waiting for detection; a burst beyond it skips the newest turns' detection.
 const TURNS_QUEUED_MAX: usize = 16;
@@ -63,24 +64,17 @@ impl TurnQuestionDetection {
     }
 }
 
-/// The detector `[agents.turn_questions]` in the user's configuration turns on: none without it,
-/// for a hermetic server without an explicit `MIMUX_CONFIG`, or without an installed `claude`.
+/// The detector `[agents.turn_questions]` in the user's configuration turns on: none without it
+/// or without an installed `claude`.
 pub(crate) fn configured_turn_question_detector(
-    hermetic: bool,
+    config_path: &ServerConfigPath,
     home_directory: &Path,
 ) -> Option<ClaudeTurnQuestionDetector> {
-    let override_path = std::env::var_os("MIMUX_CONFIG").filter(|path| !path.is_empty());
-    if hermetic && override_path.is_none() {
-        return None;
-    }
-    let configured = mimux_infra::remote_hosts::config_path(override_path)
-        .map_err(anyhow::Error::new)
-        .and_then(|path| config::read(Path::new(&path)).map_err(anyhow::Error::new));
-    let configured = match configured {
+    let configured = match config::read(config_path.as_path()) {
         Ok(configured) => configured?,
         Err(error) => {
             tracing::error!(
-                error = format!("{error:#}"),
+                error = format!("{:#}", anyhow::Error::new(error)),
                 "detecting no questions in agents' turns"
             );
             return None;

@@ -13,6 +13,8 @@ use mimux_models::{
     build_delivery::{ArtifactPath, DeliveryCheckout, InstallCommand},
 };
 
+use crate::config_file::ServerConfigPath;
+
 /// The options of `mimux project deliver`, which passes them on unchanged.
 #[derive(Args, Debug)]
 pub struct DeliverArgs {
@@ -33,9 +35,9 @@ fn parse_artifact_path(value: &str) -> Result<ArtifactPath, String> {
 }
 
 pub(crate) fn run(arguments: DeliverArgs) -> anyhow::Result<()> {
-    let this_box = crate::remote_hosts::configured_machine_name(false)?;
-    let config_path = mimux_infra::remote_hosts::config_path(std::env::var_os("MIMUX_CONFIG"))?;
-    let hosts = mimux_infra::remote_hosts::read(&config_path)?.hosts;
+    let config_path = ServerConfigPath::from_environment(false)?;
+    let this_box = crate::remote_hosts::configured_machine_name(&config_path)?;
+    let hosts = mimux_infra::remote_hosts::read(config_path.as_path())?.hosts;
     let install_command = if arguments.install_command.is_empty() {
         InstallCommand::default()
     } else {
@@ -60,7 +62,7 @@ pub(crate) fn run(arguments: DeliverArgs) -> anyhow::Result<()> {
     if delivered.targets.is_empty() {
         println!(
             "no other box to deliver to: `remote.hosts` in {} lists none",
-            config_path.display()
+            config_path.as_path().display()
         );
     }
     if !delivered.failed.is_empty() {

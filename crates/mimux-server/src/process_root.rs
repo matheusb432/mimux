@@ -14,6 +14,7 @@ use mimux_replica_application::open_replica_store;
 use crate::{
     build_picker_child,
     cli::{Cli, Cmd, MultiplexerKind, ServeArgs},
+    config_file::ServerConfigPath,
     is_loopback,
     mux::{
         MultiplexerExecutables, compose_driver, compose_terminal, resolve_terminal_shell_lifecycle,
@@ -265,11 +266,12 @@ async fn compose_agent_transcripts(
 fn compose_remote_hosts(
     state: AppState,
     arguments: &ServeArgs,
-    local_machine: &mimux_models::MachineName,
+    config_path: &ServerConfigPath,
     state_directory: &crate::paths::StateDirectory,
 ) -> AppState {
+    let configured = crate::remote_hosts::configured_hosts(config_path, &state.local_machine);
     state.with_remote_hosts(
-        crate::remote_hosts::configured_hosts(arguments.hermetic, local_machine),
+        configured,
         mimux_infra::ssh::SshRemoteHosts::default(),
         crate::remote_hosts::RemoteHostTimerDivisor::new(arguments.remote_host_timer_divisor),
         arguments.local_networks_file.clone(),
@@ -280,10 +282,15 @@ fn compose_remote_hosts(
 }
 
 /// Fronts the local apps and publishes the phone card, which keeps its key, from `home`.
-fn compose_home(state: AppState, hermetic: bool, home: PathBuf) -> AppState {
+fn compose_home(
+    state: AppState,
+    hermetic: bool,
+    config_path: &ServerConfigPath,
+    home: PathBuf,
+) -> AppState {
     let publisher = crate::phone_card::compose_publisher(hermetic, &home);
     state.with_phone_card(publisher).with_apps(
-        crate::apps::configured_apps(hermetic),
+        crate::apps::configured_apps(config_path),
         crate::apps::compose_starter(hermetic, home),
     )
 }
@@ -315,7 +322,8 @@ async fn serve(
 ) -> anyhow::Result<()> {
     let port = crate::ops::resolve_port(arguments.port, |key| std::env::var(key).ok());
     let self_executable = std::env::current_exe()?.to_string_lossy().into_owned();
-    let local_machine = crate::remote_hosts::configured_machine_name(arguments.hermetic)?;
+    let config_path = ServerConfigPath::from_environment(arguments.hermetic)?;
+    let local_machine = crate::remote_hosts::configured_machine_name(&config_path)?;
 
     let data_root = application_data_root(arguments.hermetic, working_directory, debug_build);
     let database_path = mimux_infra::db::database_path_in(data_root.as_path());
@@ -380,10 +388,10 @@ async fn serve(
         active_lifecycle,
         upload_staging,
     );
-    let state = compose_remote_hosts(state, &arguments, &local_machine, state_directory);
-    let claude_accounts = crate::claude_usage::configured_accounts(arguments.hermetic);
+    let state = compose_remote_hosts(state, &arguments, &config_path, state_directory);
+    let claude_accounts = crate::claude_usage::configured_accounts(&config_path);
     let homes = mimux_infra::agent_processes::AgentHomes::configured(&claude_accounts);
-    let detector = crate::agents::configured_turn_question_detector(arguments.hermetic, &home);
+    let detector = crate::agents::configured_turn_question_detector(&config_path, &home);
     let state =
         compose_agents(state, local_machine.into(), &database_path, homes, detector).await?;
     let transcripts =
@@ -391,7 +399,7 @@ async fn serve(
     let state = compose_usage(state, arguments.hermetic, claude_accounts)
         .with_agent_transcripts(transcripts)
         .with_resource_monitors(state_directory.resource_monitors());
-    let state = compose_home(state, arguments.hermetic, home);
+    let state = compose_home(state, arguments.hermetic, &config_path, home);
     // Reusing an ephemeral TCP port number for UDP can collide with another UDP socket, so
     // `--port 0` leaves both choices to the system; clients learn the UDP port at bootstrap.
     let transport = crate::webtransport::TransportRuntime::bind(SocketAddr::new(

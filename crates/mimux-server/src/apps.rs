@@ -1,24 +1,21 @@
 //! The local apps this server fronts, as its configuration lists them at startup.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use mimux_infra::apps::LocalAppProcesses;
 use mimux_models::apps::LocalApps;
 
+use crate::config_file::ServerConfigPath;
+
 pub(crate) mod socket;
 
-/// Reads `[[apps]]` from the user's configuration. A hermetic server reads only an explicit
-/// `MIMUX_CONFIG`, and an unusable list serves no apps.
-pub(crate) fn configured_apps(hermetic: bool) -> LocalApps {
-    let override_path = std::env::var_os("MIMUX_CONFIG").filter(|path| !path.is_empty());
-    if hermetic && override_path.is_none() {
-        return LocalApps::default();
-    }
-    let apps = mimux_infra::remote_hosts::config_path(override_path)
-        .map_err(anyhow::Error::new)
-        .and_then(|path| mimux_infra::apps::read(Path::new(&path)).map_err(anyhow::Error::new));
-    apps.unwrap_or_else(|error| {
-        tracing::error!(error = format!("{error:#}"), "serving no local apps");
+/// Reads `[[apps]]` from the user's configuration; an unusable list serves no apps.
+pub(crate) fn configured_apps(config_path: &ServerConfigPath) -> LocalApps {
+    mimux_infra::apps::read(config_path.as_path()).unwrap_or_else(|error| {
+        tracing::error!(
+            error = format!("{:#}", anyhow::Error::new(error)),
+            "serving no local apps"
+        );
         LocalApps::default()
     })
 }
