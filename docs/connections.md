@@ -49,7 +49,7 @@ mimux lan enable
 mimux lan enable --listen-port 7682
 mimux lan status --json
 mimux pair
-mimux pair --origin http://192.168.1.20:7682 --json
+mimux pair --origin http://192.0.2.20:7682 --json
 mimux devices list --json
 mimux devices revoke <device-id>
 mimux lan disable

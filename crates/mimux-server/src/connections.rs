@@ -861,8 +861,8 @@ mod tests {
     #[test]
     fn logs_keep_only_the_start_of_a_long_authority() {
         assert_eq!(
-            authority_for_log("notebook.tail1234.ts.net:7681"),
-            "notebook.tail1234.ts.net:7681"
+            authority_for_log("laptop.tail1234.ts.net:7681"),
+            "laptop.tail1234.ts.net:7681"
         );
         let long = "é".repeat(AUTHORITY_LOGGED_CHARS_MAX + 40);
         assert_eq!(

@@ -354,10 +354,7 @@ mod tests {
         assert_eq!(
             names(&boxes),
             [
-                (
-                    origin("desk").as_str().to_owned(),
-                    "desk".to_owned()
-                ),
+                (origin("desk").as_str().to_owned(), "desk".to_owned()),
                 (
                     origin("notebook").as_str().to_owned(),
                     "notebook".to_owned()
@@ -387,10 +384,7 @@ mod tests {
             names(&boxes),
             [
                 (origin("desk").as_str().to_owned(), "tower".to_owned()),
-                (
-                    origin("notebook").as_str().to_owned(),
-                    "gus".to_owned()
-                ),
+                (origin("notebook").as_str().to_owned(), "gus".to_owned()),
             ]
         );
     }
@@ -412,10 +406,7 @@ mod tests {
             names(&boxes),
             [
                 (origin("desk").as_str().to_owned(), "tower".to_owned()),
-                (
-                    origin("notebook").as_str().to_owned(),
-                    "gus".to_owned()
-                ),
+                (origin("notebook").as_str().to_owned(), "gus".to_owned()),
             ],
             "rig named itself outside the workspace, and spare announced no origin yet"
         );
@@ -431,11 +422,7 @@ mod tests {
             }],
             Vec::new(),
         );
-        boxes.learn_workspace(
-            &origin("desk"),
-            &machine("tower"),
-            &[peer("gus", None)],
-        );
+        boxes.learn_workspace(&origin("desk"), &machine("tower"), &[peer("gus", None)]);
         assert_eq!(boxes.iter().count(), 2);
         boxes.learn_workspace(
             &origin("desk"),

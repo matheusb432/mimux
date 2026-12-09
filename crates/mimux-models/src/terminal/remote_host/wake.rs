@@ -208,11 +208,16 @@ mod tests {
         }
     }
 
-    fn network(interface: &str, third_octet: u8, gateway_mac: Option<MacAddress>) -> LocalNetwork {
+    fn network(
+        interface: &str,
+        subnet_prefix_octets: [u8; 3],
+        gateway_mac: Option<MacAddress>,
+    ) -> LocalNetwork {
+        let [first, second, third] = subnet_prefix_octets;
         LocalNetwork {
             interface: NetworkInterfaceName::try_new(interface.to_owned()).unwrap(),
-            address: Ipv4Addr::new(192, 168, third_octet, 20),
-            broadcast_address: Ipv4Addr::new(192, 168, third_octet, 255),
+            address: Ipv4Addr::new(first, second, third, 20),
+            broadcast_address: Ipv4Addr::new(first, second, third, 255),
             gateway_mac,
         }
     }
@@ -220,9 +225,9 @@ mod tests {
     #[test]
     fn the_packet_leaves_on_the_first_network_whose_gateway_is_the_hosts_home_gateway() {
         let networks = [
-            network("wlan0", 1, Some(CAFE_GATEWAY)),
-            network("eth0", 0, Some(HOME_GATEWAY)),
-            network("eth1", 2, Some(HOME_GATEWAY)),
+            network("wlan0", [198, 51, 100], Some(CAFE_GATEWAY)),
+            network("eth0", [192, 0, 2], Some(HOME_GATEWAY)),
+            network("eth1", [203, 0, 113], Some(HOME_GATEWAY)),
         ];
 
         let route = target().route(&networks).unwrap();
@@ -246,13 +251,13 @@ mod tests {
         for (networks, refusal) in [
             (
                 vec![
-                    network("wlan0", 1, Some(CAFE_GATEWAY)),
-                    network("eth0", 0, None),
+                    network("wlan0", [198, 51, 100], Some(CAFE_GATEWAY)),
+                    network("eth0", [192, 0, 2], None),
                 ],
                 RemoteHostWakeRefusal::OtherNetwork,
             ),
             (
-                vec![network("eth0", 0, None)],
+                vec![network("eth0", [192, 0, 2], None)],
                 RemoteHostWakeRefusal::NetworkUnknown,
             ),
             (Vec::new(), RemoteHostWakeRefusal::NetworkUnknown),
@@ -264,7 +269,10 @@ mod tests {
             );
         }
         assert_eq!(
-            RemoteHostWake::from_networks(None, &[network("eth0", 0, Some(HOME_GATEWAY))]),
+            RemoteHostWake::from_networks(
+                None,
+                &[network("eth0", [192, 0, 2], Some(HOME_GATEWAY))]
+            ),
             RemoteHostWake::Refused(RemoteHostWakeRefusal::Unconfigured)
         );
     }

@@ -159,10 +159,7 @@ async fn the_configured_wake_relay_reaches_only_callers_the_server_authenticates
     );
     let told = authentication(&support::connect(server.port()).await).await;
     assert!(told.authenticated);
-    assert_eq!(
-        told.wake_relay.as_deref(),
-        Some("http://home-phone:7979/")
-    );
+    assert_eq!(told.wake_relay.as_deref(), Some("http://home-phone:7979/"));
     let anonymous =
         tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
             .unwrap()
