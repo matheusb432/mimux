@@ -111,8 +111,7 @@ fn read_output(
     mut reader: Box<dyn Read + Send>,
     output_sender: &Sender<PtyOutput>,
     capture: &mut OutputCapture,
-    mut quick_read_ingestor: Option<TerminalQuickReadIngestor>,
-    candidate_sender: Option<&DetectionCandidates>,
+    mut quick_reads: Option<QuickReadFeed>,
 ) {
     let mut buffer = [0u8; limits::READ_BUFFER_BYTES];
     loop {
@@ -126,10 +125,8 @@ fn read_output(
             }
         };
         capture.tee(chunk);
-        if let (Some(ingestor), Some(candidate_sender)) =
-            (quick_read_ingestor.as_mut(), candidate_sender)
-        {
-            candidate_sender.enqueue(ingestor.ingest(chunk));
+        if let Some(quick_reads) = quick_reads.as_mut() {
+            quick_reads.ingest(chunk);
         }
         let Ok(data) = TerminalData::try_new(chunk.to_vec()) else {
             let _ = output_sender.blocking_send(PtyOutput::Failed);
@@ -145,8 +142,7 @@ fn spawn_output_reader(
     reader: Box<dyn Read + Send>,
     output_sender: Sender<PtyOutput>,
     capture_label: String,
-    quick_read_ingestor: Option<TerminalQuickReadIngestor>,
-    candidate_sender: Option<DetectionCandidates>,
+    quick_reads: Option<QuickReadFeed>,
 ) -> std::thread::JoinHandle<()> {
     let capture_directory = std::env::var("MIMUX_TERM_CAPTURE").ok().map(PathBuf::from);
     let capture_millis = SystemTime::now()
@@ -155,13 +151,7 @@ fn spawn_output_reader(
     std::thread::spawn(move || {
         let mut capture =
             OutputCapture::new(capture_directory.as_deref(), &capture_label, capture_millis);
-        read_output(
-            reader,
-            &output_sender,
-            &mut capture,
-            quick_read_ingestor,
-            candidate_sender.as_ref(),
-        );
+        read_output(reader, &output_sender, &mut capture, quick_reads);
     })
 }
 
@@ -191,30 +181,39 @@ async fn shutdown_terminal_and_reader(
     .await;
 }
 
+/// What the PTY reader thread hands recent-file detection from each output chunk.
+struct QuickReadFeed {
+    ingestor: TerminalQuickReadIngestor,
+    candidates: DetectionCandidates,
+}
+
+impl QuickReadFeed {
+    fn ingest(&mut self, chunk: &[u8]) {
+        self.candidates.enqueue(self.ingestor.ingest(chunk));
+    }
+}
+
+struct RecentFileDetection {
+    worker: DetectionWorker,
+    quick_reads: QuickReadFeed,
+    updates: TerminalQuickReadUpdates,
+}
+
 fn start_recent_file_detection(
-    recent_files: Option<RecentFileBridge>,
-    working_directory: Option<Arc<dyn TerminalWorkingDirectory>>,
+    recent_files: RecentFileBridge,
+    working_directory: Arc<dyn TerminalWorkingDirectory>,
     stop: &CancellationToken,
-) -> (
-    Option<DetectionWorker>,
-    Option<TerminalQuickReadIngestor>,
-    Option<DetectionCandidates>,
-    Option<TerminalQuickReadUpdates>,
-) {
-    let ingestor = recent_files
-        .as_ref()
-        .map(|_| TerminalQuickReadIngestor::new());
-    let (worker, updates) = match (recent_files, working_directory) {
-        (Some(recent_files), Some(working_directory)) => {
-            let (worker, updates) =
-                recent_files.start_worker(working_directory, stop.child_token());
-            (Some(worker), Some(updates))
-        }
-        (Some(recent_files), None) => (None, Some(recent_files.updates)),
-        (None, _) => (None, None),
+) -> RecentFileDetection {
+    let (worker, updates) = recent_files.start_worker(working_directory, stop.child_token());
+    let quick_reads = QuickReadFeed {
+        ingestor: TerminalQuickReadIngestor::new(),
+        candidates: worker.candidates.clone(),
     };
-    let candidates = worker.as_ref().map(|worker| worker.candidates.clone());
-    (worker, ingestor, candidates, updates)
+    RecentFileDetection {
+        worker,
+        quick_reads,
+        updates,
+    }
 }
 
 /// What a bridge sends after the stream's handshake.
@@ -249,7 +248,7 @@ pub(crate) async fn bridge(
         output_cadence,
         terminal_use,
     } = output;
-    let working_directory = recent_files.as_ref().map(|_| session.working_directory());
+    let recent_files = recent_files.map(|recent_files| (recent_files, session.working_directory()));
     let visibility_control = session.visibility_control();
     let mut attached_terminal = session.attached_terminal();
     let Some(io) = session.take_io() else {
@@ -264,17 +263,20 @@ pub(crate) async fn bridge(
     } = socket;
     let stop = CancellationToken::new();
 
-    let (detection_worker, quick_read_ingestor, candidate_sender, mut recent_file_updates) =
-        start_recent_file_detection(recent_files, working_directory, &stop);
+    let detection = recent_files.map(|(recent_files, working_directory)| {
+        start_recent_file_detection(recent_files, working_directory, &stop)
+    });
+    let (detection_worker, quick_reads, mut recent_file_updates) = match detection {
+        Some(RecentFileDetection {
+            worker,
+            quick_reads,
+            updates,
+        }) => (Some(worker), Some(quick_reads), Some(updates)),
+        None => (None, None, None),
+    };
 
     let (pty_sender, pty_receiver) = tokio::sync::mpsc::channel(limits::OUTPUT_CHANNEL_DEPTH);
-    let reader_handle = spawn_output_reader(
-        reader,
-        pty_sender,
-        capture_label.clone(),
-        quick_read_ingestor,
-        candidate_sender,
-    );
+    let reader_handle = spawn_output_reader(reader, pty_sender, capture_label.clone(), quick_reads);
     let (visibility, output_gate, visibility_worker) =
         start_visibility_worker(visibility_control, &stop);
     let (shown, show_worker) = start_show_worker(session.companion_control(), &stop);
@@ -701,13 +703,8 @@ mod tests {
     fn output_reader_waits_for_capacity_and_exits_when_the_bridge_stops() {
         let (output_sender, mut output_receiver) = tokio::sync::mpsc::channel(1);
 
-        let handle = spawn_output_reader(
-            Box::new(EndlessRead),
-            output_sender,
-            "t".to_owned(),
-            None,
-            None,
-        );
+        let handle =
+            spawn_output_reader(Box::new(EndlessRead), output_sender, "t".to_owned(), None);
 
         assert!(matches!(
             output_receiver.blocking_recv(),
@@ -730,7 +727,6 @@ mod tests {
             output_sender,
             "t".to_owned(),
             None,
-            None,
         );
         handle.join().unwrap();
 
@@ -741,13 +737,7 @@ mod tests {
     fn output_reader_reports_a_failed_read_before_closing_the_channel() {
         let (output_sender, mut output_receiver) = tokio::sync::mpsc::channel(4);
 
-        let handle = spawn_output_reader(
-            Box::new(FailedRead),
-            output_sender,
-            "t".to_owned(),
-            None,
-            None,
-        );
+        let handle = spawn_output_reader(Box::new(FailedRead), output_sender, "t".to_owned(), None);
         handle.join().unwrap();
 
         assert!(matches!(
@@ -762,13 +752,8 @@ mod tests {
         let (output_sender, output_receiver) = tokio::sync::mpsc::channel(1);
         drop(output_receiver);
 
-        let handle = spawn_output_reader(
-            Box::new(EndlessRead),
-            output_sender,
-            "t".to_owned(),
-            None,
-            None,
-        );
+        let handle =
+            spawn_output_reader(Box::new(EndlessRead), output_sender, "t".to_owned(), None);
         handle.join().unwrap();
     }
 
