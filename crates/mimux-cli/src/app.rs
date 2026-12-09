@@ -80,6 +80,9 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
             crate::forward::run(resolved_port(cli.port)?, arguments).await
         }
         Command::Data(arguments) => crate::data::dispatch(cli.port, arguments.command),
+        // Bindings and link opening read no port, so they work while the server is down.
+        #[cfg(unix)]
+        Command::Tmux(arguments) => crate::tmux::run(arguments).await,
         Command::Setup(arguments) => {
             let mut configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;

@@ -33,6 +33,8 @@ mod settings;
 mod stdio_frames;
 mod tailscale;
 mod terminal;
+#[cfg(unix)]
+mod tmux;
 mod wake;
 mod workspace;
 

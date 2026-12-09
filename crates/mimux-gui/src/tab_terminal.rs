@@ -32,8 +32,8 @@ use std::{
     time::Instant,
 };
 
-pub use link_click::{ControlClickOwner, LinkClick};
-use mimux_models::HostSession;
+pub use link_click::ControlClickOwner;
+use mimux_models::{HostSession, terminal::LinkClick};
 use mimux_terminal_engine::{
     ClipboardDestination, ClipboardWrite, EngineOptions, RenderFrame, SurfaceLayout,
     TerminalDefaults,

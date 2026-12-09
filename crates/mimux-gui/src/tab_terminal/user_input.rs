@@ -24,7 +24,7 @@ use mimux_wire::terminal::TerminalData;
 
 use super::{
     ClipboardRequest, PasteRisk, TabTerminalEvent,
-    link_click::{ControlClickOwner, LinkClick, is_control_only},
+    link_click::{ControlClickOwner, is_control_only, read_link_click},
 };
 
 /// How often a selection dragged past the surface's edge scrolls one row, as Ghostty's
@@ -579,7 +579,7 @@ impl SurfaceInput {
             return Ok(false);
         }
         if is_control_only(self.modifiers) {
-            let click = LinkClick::read(engine, position)?;
+            let click = read_link_click(engine, position)?;
             effects.events.push(TabTerminalEvent::OpenLink(click));
         }
         Ok(true)
@@ -895,7 +895,10 @@ fn scroll_viewport(engine: &mut TerminalEngine, scroll: ViewportScroll) {
 mod tests {
     use std::num::{NonZeroU16, NonZeroU32};
 
-    use mimux_models::ghostty::config::{CLICK_REPEAT_INTERVAL_DEFAULT, ScrollMultiplier};
+    use mimux_models::{
+        ghostty::config::{CLICK_REPEAT_INTERVAL_DEFAULT, ScrollMultiplier},
+        terminal::LinkClick,
+    };
     use mimux_terminal_engine::{
         CellPixelSize, EngineOptions, GridSize, Padding, RenderFrame, SurfaceLayout,
     };

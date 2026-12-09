@@ -31,6 +31,10 @@ pub enum Command {
     Gui(crate::gui::Arguments),
     /// Manage terminal sessions, actions, layouts, and controls.
     Terminal(crate::terminal::TerminalArgs),
+    /// Print optional tmux bindings for Mimux's keys and marks, and open links Ctrl+clicked in
+    /// tmux.
+    #[cfg(unix)]
+    Tmux(crate::tmux::Arguments),
     /// Record and report this machine's tmux, session, mimux, and system resource usage, and read
     /// what paired browsers reported about their connections.
     Monitor(crate::monitor::Arguments),

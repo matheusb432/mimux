@@ -566,7 +566,7 @@ listener {
     fn hypridle_without_a_listener_that_suspends_never_idle_suspends() {
         assert_eq!(
             hypridle_suspend_delay(
-                "listener {\n    timeout = 300\n    on-timeout = harbor away-limit away\n}\n"
+                "listener {\n    timeout = 300\n    on-timeout = notify-send away\n}\n"
             ),
             None
         );

@@ -16,6 +16,31 @@ tmux sessions and herdr-core terminals outlive the server, so a switch leaves th
 
 To move running work from a tmux session to herdr-core, either run `tmux attach -t NAME` in the herdr-core tab and end the tmux session with `tmux kill-session -t NAME` once its programs finish, or quit its Claude Code or Codex agent and resume the thread in the herdr-core session through the Agents panel's Resume… or the command `mimux agents threads` prints. The same steps with `hc attach NAME` and `hc kill NAME` move work the other way.
 
+## tmux bindings
+
+tmux sessions run with tmux's own configuration, so Mimux applies no key bindings to them.
+`mimux tmux config` prints optional bindings that give them the keys and marks Mimux's clients describe, which [the command](../crates/mimux-cli/src/tmux.rs) owns:
+
+- Ctrl+click opens the link or path under the pointer on this machine through `mimux tmux open-link`, as mimux-gui's [link opener](gui/input.md#paths-in-the-terminal) opens one, and Ctrl+Shift+click swaps the clicked pane with the active one; the file turns on tmux's mouse support, which both need.
+- Ctrl+Q quits the Claude Code or Codex agent in the foreground of the pane, as on [herdr-core tabs](agents/terminal/tabs.md), and reaches any other program unchanged.
+- Alt+w shows the session's scratch, the session `scratch-<session>`, in a popup over the window, started in the pane's folder, and Alt+w in the popup hides it while the scratch keeps running.
+- The status line marks a scratch session with a pencil and `scratch`; the file sets `status-left` for it, and a `status-left` of your own, set after the file is sourced, keeps the mark with `#{E:@mimux-scratch-mark}`.
+
+Save the file and load it into the running tmux server:
+
+```sh
+mimux tmux config > ~/.config/tmux/mimux.conf
+tmux source-file ~/.config/tmux/mimux.conf
+```
+
+Then source it near the top of your tmux configuration file, `~/.tmux.conf` when it exists, else `~/.config/tmux/tmux.conf`, so settings of your own after that line, such as `status-left`, replace the file's:
+
+```tmux
+source-file ~/.config/tmux/mimux.conf
+```
+
+The Ctrl+click binding runs the `mimux` that printed the file by its path, so print the file again after moving Mimux.
+
 ## Platform ownership
 
 | Host | Native registration | Configuration | Database | Server log | Lifecycle diagnostics |

@@ -8066,6 +8066,7 @@ dependencies = [
  "mimux-models",
  "mimux-wire",
  "num-traits",
+ "open",
  "prost",
  "pwf-wire",
  "reqwest",
@@ -8280,6 +8281,7 @@ dependencies = [
  "percent-encoding",
  "pwf-models",
  "thiserror 2.0.19",
+ "unicode-width",
  "url",
 ]
 

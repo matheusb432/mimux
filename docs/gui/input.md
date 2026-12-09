@@ -73,10 +73,23 @@ A file's folder opens in the desktop's file manager with the file selected, and 
 The quake marks and opens paths as the session window does; the Ask window marks none.
 
 Other Ctrl+clicks follow the session's machine and multiplexer.
-On a tmux tab on this machine they reach tmux, whose configuration opens links itself, and Ctrl+Shift+click swaps panes there.
-On a herdr-core tab on this machine, in any window, a click with Ctrl alone never reaches the program: on its release [the link opener](../../crates/mimux-gui/src/link_opener.rs) runs `harbor desktop open-link` with the hyperlink a program attached to the clicked cell (OSC 8), the row's text, the clicked column, and the folder of the terminal the tab shows, its session's or, while Alt+w shows it, its [scratch's](tabs.md#sessions-and-profiles), as tmux's `C-MouseUp1Pane` binding does; each click of a double or triple click opens again.
+On a tmux tab on this machine they reach tmux, whose configuration answers them: with [Mimux's tmux bindings](../platform-installation.md#tmux-bindings), Ctrl+click opens links as the link opener below does, and Ctrl+Shift+click swaps panes.
+On a herdr-core tab on this machine, in any window, a click with Ctrl alone never reaches the program: on its release [the link opener](../../crates/mimux-gui/src/link_opener.rs) opens the hyperlink a program attached to the clicked cell (OSC 8), else the web link, `file:` link, or path written under the pointer, as tmux's `C-MouseUp1Pane` binding does; each click of a double or triple click opens again.
+A relative path resolves against the folder of the terminal the tab shows, its session's or, while Alt+w shows it, its [scratch's](tabs.md#sessions-and-profiles), and one starting with `~/` against the home folder; a `:line` or `:line:column` after a path, as compilers and grep print, is left out, and a path opens only when it exists.
 Ctrl+Shift+click on a herdr-core tab selects text or reaches the program as Shift+click does, since its tab has no panes to swap.
-On a tab on a configured host, whichever multiplexer keeps it there, a click with Ctrl alone never reaches the program either: the link opener runs `harbor desktop open-link --web-only` on this machine, which opens only web links, since that tab's paths and `file:` links name the host's files and only marked paths open them; Ctrl+Shift+click acts as on this machine's tabs of the same multiplexer.
+On a tab on a configured host, whichever multiplexer keeps it there, a click with Ctrl alone never reaches the program either: the link opener opens only web links, on this machine, since that tab's paths and `file:` links name the host's files and only marked paths open them; Ctrl+Shift+click acts as on this machine's tabs of the same multiplexer.
+
+The link opener hands the link or path to the desktop's default application through an opener such as `xdg-open` or `gio open`, or `open` on macOS.
+`open_link` under `[gui]` in Mimux's `config.toml` names a command to run instead, a program or a list of a program and its first arguments, which then receives every Ctrl+click the window answers, whether or not it names a link, as [options after those arguments](../../crates/mimux-models/src/terminal/link_click.rs): the cell's hyperlink, the row's text and the clicked column, and the terminal's folder on this machine's tabs, or on another host's tabs a flag saying to open only web links.
+A command that hands some clicks back to Mimux passes the options it received to `mimux tmux open-link --platform-opener`, which opens them through the desktop's default application.
+
+```toml
+[gui]
+open_link = ["my-opener", "open-link"]
+```
+
+The window reads the setting at each click, so a change applies to the next one; an invalid setting opens nothing, and the window's log names it, and receives what a failing opener writes to its error output.
+[The shared opener](../../crates/mimux-client/src/local_server/open_link.rs) owns both ways of opening, how long a click waits for its opener before leaving it running, and how many configured commands may run inside one another, and `mimux tmux open-link`, which Mimux's tmux bindings run, follows the same setting.
 
 A path opens on a card over the dimmed terminal: a file in the read-only viewer, and a folder as a tree listing its subfolders and the files quick-read allows, folders first.
 Clicking a subfolder opens it beneath itself, and clicking a file opens it in the viewer, whose back button and Esc return to the tree.

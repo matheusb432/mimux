@@ -7,3 +7,4 @@ mod cli;
 mod passcode_prompt;
 mod settings_picker;
 mod support;
+mod tmux;

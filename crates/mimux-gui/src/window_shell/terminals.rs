@@ -8,7 +8,7 @@ use std::sync::{
 };
 
 use mimux_application::ghostty::ports::NativeTabCloseReason;
-use mimux_models::HostSession;
+use mimux_models::{HostSession, terminal::LinkClick};
 use mimux_terminal_engine::{EngineOptions, SurfaceLayout, TerminalDefaults};
 use mimux_wire::terminal::{AttachedTerminal, SessionCompanion, TerminalRejection};
 use tokio::sync::{mpsc, watch};
@@ -21,9 +21,8 @@ use crate::{
     link_opener::LinkOpener,
     server_link::ServerReach,
     tab_terminal::{
-        AttachmentState, ClipboardRequest, LinkClick, TabTerminal, TabTerminalEnd,
-        TabTerminalEvent, TabTerminalEvents, TabTerminalOptions, TerminalSettings,
-        TerminalStreamConnector,
+        AttachmentState, ClipboardRequest, TabTerminal, TabTerminalEnd, TabTerminalEvent,
+        TabTerminalEvents, TabTerminalOptions, TerminalSettings, TerminalStreamConnector,
     },
 };
 

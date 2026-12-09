@@ -8,9 +8,8 @@ use serde::Deserialize;
 
 use crate::child_process_log::{ChildProcessVerbosity, run_logged_output_within};
 
-/// The variables `harbor desktop session sync-tmux` gives tmux panes: the Wayland and Xwayland
-/// displays with their authority, and the session's kind, which clipboard, link, and image tools
-/// read.
+/// The desktop session's variables that clipboard, link, and image tools read: the Wayland and
+/// Xwayland displays with their authority, and the session's kind.
 const DESKTOP_VARIABLES: [&str; 6] = [
     "DISPLAY",
     "WAYLAND_DISPLAY",

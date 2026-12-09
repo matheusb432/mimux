@@ -1,9 +1,9 @@
 //! Ctrl+clicks that open links: tmux on this machine opens them itself through its configuration,
-//! so its clicks reach the program, while on herdr-core tabs and every tab on another host the
-//! window opens the link under a Ctrl+click it keeps from the program, as tmux's
-//! `C-MouseUp1Pane` binding does, so links open on this machine.
+//! such as the bindings `mimux tmux config` prints, so its clicks reach the program, while on
+//! herdr-core tabs and every tab on another host the window opens the link under a Ctrl+click it
+//! keeps from the program, as tmux's `C-MouseUp1Pane` binding does, so links open on this machine.
 
-use mimux_models::TerminalMultiplexer;
+use mimux_models::{TerminalMultiplexer, terminal::LinkClick};
 use mimux_terminal_engine::{EngineError, Modifiers, SurfacePoint, TerminalEngine};
 use mimux_wire::terminal::TerminalTarget;
 
@@ -43,31 +43,17 @@ pub fn is_control_only(modifiers: Modifiers) -> bool {
         == Modifiers::CONTROL
 }
 
-/// What the terminal showed under a Ctrl+click, which `harbor desktop open-link` opens.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LinkClick {
-    /// The hyperlink a program attached to the cell (OSC 8), which opens in preference to the
-    /// text.
-    pub hyperlink: Option<String>,
-    /// The text of the clicked row.
-    pub line: String,
-    /// The clicked cell's zero-based display column within `line`.
-    pub column: u16,
-}
-
-impl LinkClick {
-    /// Reads the cell under `position` and its row from `engine`.
-    pub(super) fn read(
-        engine: &TerminalEngine,
-        position: SurfacePoint,
-    ) -> Result<Self, EngineError> {
-        let at = engine.viewport_position(position);
-        Ok(Self {
-            hyperlink: engine.hyperlink_at(at)?,
-            line: engine.viewport_row_text(at.row)?,
-            column: at.column,
-        })
-    }
+/// Reads what `engine` shows under a Ctrl+click at `position`: the cell's hyperlink and its row.
+pub(super) fn read_link_click(
+    engine: &TerminalEngine,
+    position: SurfacePoint,
+) -> Result<LinkClick, EngineError> {
+    let at = engine.viewport_position(position);
+    Ok(LinkClick {
+        hyperlink: engine.hyperlink_at(at)?,
+        line: engine.viewport_row_text(at.row)?,
+        column: at.column,
+    })
 }
 
 #[cfg(test)]

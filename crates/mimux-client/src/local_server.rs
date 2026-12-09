@@ -22,6 +22,7 @@ use crate::MimuxClient;
 
 pub mod ask;
 pub mod gui_settings;
+pub mod open_link;
 #[cfg(target_os = "linux")]
 pub mod pet_control;
 #[cfg(target_os = "linux")]
