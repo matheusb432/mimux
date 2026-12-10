@@ -16,6 +16,7 @@ From a source checkout, `just install` builds any of the components you name and
 
 Without names, as plain `just install`, it installs every component the platform builds, and `gnome-shell` only where GNOME Shell is installed; `just install gui gnome-shell` installs those two.
 `--prefix DIR` puts every executable in `DIR/bin`; `just --list` describes where they go otherwise and the other options.
+[Uninstalling](#uninstalling) says what `mimux uninstall` removes and what it leaves.
 
 ## Setup
 
@@ -64,8 +65,8 @@ The Ctrl+click binding runs the `mimux` that printed the file by its path, so pr
 
 | Host | Native registration | Configuration | Database | Server log | Lifecycle diagnostics |
 | -- | -- | -- | -- | -- | -- |
-| Linux | systemd user service | `$XDG_CONFIG_HOME/mimux/config.toml`, normally `~/.config/mimux/config.toml` | `$XDG_DATA_HOME/mimux/mimux.db`, normally `~/.local/share/mimux/mimux.db` | `~/.local/state/mimux/logs/mimux-server.jsonl` | `systemctl --user status mimux` and `journalctl --user -u mimux` |
-| macOS | `~/Library/LaunchAgents/com.mimux.server.plist` | `~/Library/Application Support/mimux/config.toml` | `~/Library/Application Support/mimux/mimux.db` | `~/Library/Application Support/mimux/logs/mimux-server.jsonl` | `launchctl print gui/$(id -u)/com.mimux.server`; stdout and stderr are under `~/Library/Logs/Mimux/` |
+| Linux | systemd user unit `$XDG_CONFIG_HOME/systemd/user/mimux.service`, normally in `~/.config/systemd/user` | `$XDG_CONFIG_HOME/mimux/config.toml`, normally `~/.config/mimux/config.toml` | `$XDG_DATA_HOME/mimux/mimux.db`, normally `~/.local/share/mimux/mimux.db` | `$XDG_STATE_HOME/mimux/logs/mimux-server.jsonl`, normally `~/.local/state/mimux/logs/mimux-server.jsonl` | `systemctl --user status mimux` and `journalctl --user -u mimux` |
+| macOS | LaunchAgent `~/Library/LaunchAgents/com.mimux.server.plist` | `~/Library/Application Support/mimux/config.toml` | `~/Library/Application Support/mimux/mimux.db` | `~/Library/Application Support/mimux/logs/mimux-server.jsonl` | `launchctl print gui/$(id -u)/com.mimux.server`; stdout and stderr are under `~/Library/Logs/Mimux/` |
 | Windows 11 | current-user Task Scheduler task named `Mimux Server` | `%APPDATA%\mimux\config.toml` | `%LOCALAPPDATA%\mimux\mimux.db` | `%LOCALAPPDATA%\mimux\logs\mimux-server.jsonl` | Task Scheduler's task state and Operational history |
 
 The Windows task uses the already logged-in user's interactive token and the least-privilege run level. Setup and routine lifecycle commands do not require elevation. The task runs `mimux-server.exe` directly at normal priority. The server releases the console window that Task Scheduler opens for it, so it may flash briefly at startup. Task Scheduler history records lifecycle failures, while running `mimux-server.exe --port 7681` in a terminal after `mimux down` keeps that terminal's console and exposes application stdout and stderr for troubleshooting.
@@ -74,7 +75,7 @@ The Windows task uses the already logged-in user's interactive token and the lea
 
 Direct shells start the user's login shell on Linux and macOS and `%ComSpec%`, normally `cmd.exe`, on Windows. The tmux and herdr-core lifecycles need a Unix host. Terminal activity notices and attention push notifications come from tmux or herdr-core, so Windows and direct-shell installations have neither.
 
-launchd starts the LaunchAgent with only the system directories on `PATH`. The plist therefore sets `PATH` to `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, the system directories, and `/Applications/Tailscale.app/Contents/MacOS`, and sets `LC_CTYPE=UTF-8`. The server finds `tailscale`, `tmux`, and `hc` only in those directories. Direct shells are login shells and load the user's own profile.
+launchd starts the LaunchAgent with only the system directories on `PATH`. The plist therefore sets `PATH` to `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, the system directories, and `/Applications/Tailscale.app/Contents/MacOS`, and sets `LC_CTYPE=UTF-8`. The server finds `tailscale`, `tmux`, and `hc` only in those directories. Run from a shell whose `PATH` has no `tailscale`, `mimux` runs the Tailscale app's command in that last directory instead. Direct shells are login shells and load the user's own profile.
 
 The server runs `tmux` from the service's `PATH` unless [`MIMUX_TMUX_BINARY`](../crates/mimux-server/src/mux.rs) names another executable. Set it in the service's environment, such as a systemd `environment.d` file, when `PATH` reaches tmux through a wrapper like a version-manager shim. Activity scans run tmux continuously, so each wrapper start adds CPU load and delays scans and attachments.
 
@@ -99,6 +100,29 @@ LAN pairing advertises private IPv4 addresses on the interface that carries the 
 - the Claude Code and Codex hooks and MCP servers that `mimux agents install` registers, skipped for a harness without a home directory;
 - that `pwf` and `gtl` on `PATH` are of the releases mimux-server hosts.
 
+## Uninstalling
+
+`mimux uninstall` removes what Mimux registered outside its own folders, and prints each step. `--dry-run` prints what each step would change and changes nothing, and reports a step that would fail as the command would, with its error and exit code.
+
+1. It stops Mimux and removes the native registration that [Platform ownership](#platform-ownership) names. When this step fails, the command stops there, changes nothing else, and names the commands that remove the Tailscale Serve handler and the hooks on their own. On Linux without a service manager for user services, as without `systemctl` on PATH, no Mimux service can be registered, so this step warns and the command goes on.
+2. It removes Tailscale Serve's root HTTPS handler when that serves Mimux's port, as `mimux tailscale disable` does, and keeps every other handler. When it finds no `tailscale` command, it warns that such a handler may remain.
+3. It removes [the hooks](agents/terminal/agents.md) and [the MCP servers](agents/mcp.md#registration) that `mimux agents install` registers, as `mimux agents uninstall` does. `--claude-home` and `--codex-home` name other homes.
+
+When the second or third step fails, the command reports it, runs the rest, and exits with that failure's code.
+
+`--purge` also deletes Mimux's configuration, data, logs, and caches:
+
+- The `mimux` folders in the paths [Platform ownership](#platform-ownership) gives for the configuration, the database, and the server log, and everything in them. The database holds the records of the git and tasks modules too, such as the git module's review comments and project settings and the tasks module's projects, task groups, and task history, so those go with it and its backups. The server's state folder, such as `$XDG_STATE_HOME/mimux` on Linux, holds the [resource monitors'](cli-api.md#resource-monitors) recordings beside the logs.
+- On macOS, the LaunchAgent's output folder, `~/Library/Logs/Mimux`.
+- On Linux, mimux-gui's cache, the `gui` and `shader-pictures` folders in `$XDG_CACHE_HOME/mimux`, normally `~/.cache/mimux`, and that folder once nothing else is in it. A Mimux source checkout keeps its build caches there too, which purging keeps.
+- The unfinished uploads the server stages as `<session>.part` files in the `uploads` folder beside the data folder, such as `~/.local/share/uploads`. Other programs may use a folder of that name, so purging deletes the folder only when nothing else is in it and either it held such files or Mimux's data folder is beside it, and keeps it when it is a symbolic link.
+
+Of one of Mimux's folders that is a symbolic link, it removes only the link and keeps what the link points to.
+
+It lists what exists and asks before changing anything; `--yes` confirms without asking, which it needs when not run from a terminal. It keeps the folders while a process still listens on Mimux's port, or, on Linux alone, holds its database open, such as a server started outside the service; on macOS and Windows a server that listens on another port goes unnoticed. While Mimux's port is unknown, as with a configuration that does not parse, it changes nothing and asks for `--port`; `--dry-run` still lists what it would delete.
+
+It keeps the configuration file that `MIMUX_CONFIG` names outside those folders; the files gtl and pwf kept before Mimux's server hosted their modules, which are gtl's `git-tools` data folder, with its artifacts and its earlier database, and pwf's earlier database `pwf/pwf.sqlite3` in the platform's local data folder; and the `mimux` and `mimux-server` executables, whose paths it prints for you to delete. What you added yourself stays as well: the file `mimux tmux config` printed and the line that sources it, and a Windows Defender Firewall rule, which `Remove-NetFirewallRule -DisplayName "Mimux terminals"` removes for the example above. On Linux, the other components `just install` adds keep their files: mimux-gui's launcher entries `io.github.mimux.Gui*.desktop` in `~/.local/share/applications` and their icons `io.github.mimux.Mimux*.svg` in `~/.local/share/icons/hicolor/scalable/apps`, Mimux Shell in `~/.local/share/gnome-shell/extensions/mimux-shell@mimux.github.io`, and Clawd's state in `~/.local/state/mimux-pet`.
+
 ## Common smoke test
 
 Run this sequence after installing both binaries from the same build:
@@ -115,29 +139,33 @@ mimux autostart disable
 
 The first status is stopped, the second is healthy and loopback-only, and the final autostart state is disabled. Start Mimux once before the autostart commands so the server can create and migrate the database.
 
-`just --yes cli smoke <bin-directory>` runs this sequence against installed executables and also checks that the server serves the embedded client. It replaces the current user's Mimux service registration, so run it only on disposable hosts such as CI runners and test VMs. The manually dispatched `macos` and `windows` GitHub workflows build from the checkout, install into `.artifacts/install`, run the smoke test, upload the executables, and run the tests and Clippy on that platform.
+`just --yes cli smoke <bin-directory>` runs this sequence against installed executables and also checks that the server serves the embedded client; then it runs `mimux uninstall` and checks that `mimux up` fails because no service is registered. It replaces and then removes the current user's Mimux service registration, Tailscale Serve mapping, and agent hooks, so run it only on disposable hosts such as CI runners and test VMs. The manually dispatched `macos` and `windows` GitHub workflows build from the checkout, install into `.artifacts/install`, run the smoke test, upload the executables, and run the tests and Clippy on that platform.
 
 ## macOS runtime verification
 
 This checklist requires a real macOS login session; cross-compilation cannot prove `launchd` behavior.
 
-1. Run the common smoke test and confirm setup did not leave the server running.
+1. Run the common smoke test's sequence by hand, since `just cli smoke` uninstalls Mimux at its end, and confirm setup did not leave the server running.
 2. Inspect the plist with `plutil -p ~/Library/LaunchAgents/com.mimux.server.plist`. `RunAtLoad` must be false after setup and after disable.
 3. Run `mimux up`, then `launchctl print gui/$(id -u)/com.mimux.server`; confirm `state = running` and the expected server path and port.
 4. Enable autostart, sign out and back in, and confirm `mimux status` is healthy without an elevated prompt.
 5. Disable autostart, sign out and back in, and confirm the server remains stopped.
 6. Inspect `~/Library/Logs/Mimux/mimux-server.log` and `mimux-server.error.log` for startup diagnostics.
+7. With the Tailscale app installed and no `tailscale` on the shell's `PATH`, run `mimux tailscale enable`, then `mimux uninstall`. Confirm the plist is gone, `launchctl print gui/$(id -u)/com.mimux.server` fails, `mimux up` fails because no service is registered, and `/Applications/Tailscale.app/Contents/MacOS/Tailscale serve status` no longer maps the root to Mimux.
+8. Run `mimux uninstall --purge --yes` and confirm `~/Library/Application Support/mimux` and `~/Library/Logs/Mimux` are gone.
 
 ## Windows 11 VM verification
 
 Use a standard, non-elevated PowerShell session.
 
-1. Run the common smoke test and confirm setup did not show a UAC prompt or leave the server running.
+1. Run the common smoke test's sequence by hand, since `just cli smoke` uninstalls Mimux at its end, and confirm setup did not show a UAC prompt or leave the server running.
 2. Run `Get-ScheduledTask -TaskName 'Mimux Server'` and confirm the task is Ready after setup.
 3. Inspect `(Get-ScheduledTask -TaskName 'Mimux Server').Principal`; `LogonType` must be `InteractiveToken` and `RunLevel` must be `Limited` or `LeastPrivilege`, depending on the PowerShell display version.
 4. Confirm `(Get-ScheduledTask -TaskName 'Mimux Server').Triggers` is empty after setup and disable, and contains one logon trigger after enable.
 5. Run `mimux up`; confirm `mimux status --json` reports `healthy`, the listener is loopback-only, the process is `mimux-server.exe`, and no persistent console window remains open.
 6. Enable autostart, sign out and back in, and confirm the server starts. Disable it, sign out and back in again, and confirm the server stays stopped.
-7. If lifecycle startup fails, inspect Event Viewer under Applications and Services Logs > Microsoft > Windows > TaskScheduler > Operational, then run the server in the foreground for its application diagnostic.
+7. Run `mimux uninstall`; confirm `Get-ScheduledTask -TaskName 'Mimux Server'` finds no task and `mimux up` fails because no service is registered.
+8. Run `mimux uninstall --purge --yes` and confirm `%APPDATA%\mimux` and `%LOCALAPPDATA%\mimux` are gone.
+9. If lifecycle startup fails, inspect Event Viewer under Applications and Services Logs > Microsoft > Windows > TaskScheduler > Operational, then run the server in the foreground for its application diagnostic.
 
 Tailscale remains independent of native lifecycle setup. After installing and authenticating Tailscale for the host, use `mimux tailscale enable`, `mimux tailscale status`, and `mimux tailscale disable` as documented in [Private Mimux access with Tailscale](tailscale-access.md).

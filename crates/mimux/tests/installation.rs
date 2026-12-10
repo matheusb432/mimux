@@ -274,6 +274,24 @@ impl Fixture {
         write_executable(&self.bin_directory.join(name), body)
     }
 
+    /// A directory holding only the programs the stand-ins run, for a `PATH` that reaches no
+    /// other program of this machine's.
+    fn tools(&self) -> TestResult<PathBuf> {
+        let tools = self.directory.path().join("tools");
+        if !tools.exists() {
+            fs::create_dir_all(&tools)?;
+            for tool in ["cat", "cp", "dirname"] {
+                let path = ["/usr/bin", "/bin"]
+                    .into_iter()
+                    .map(|directory| Path::new(directory).join(tool))
+                    .find(|path| path.exists())
+                    .ok_or_else(|| format!("this machine has no {tool}"))?;
+                std::os::unix::fs::symlink(path, tools.join(tool))?;
+            }
+        }
+        Ok(tools)
+    }
+
     fn path(&self) -> Result<OsString, std::env::JoinPathsError> {
         std::env::join_paths(std::iter::once(self.bin_directory.clone()).chain(
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
@@ -472,4 +490,5 @@ mod running_server;
 mod service;
 mod settings_and_pairing;
 mod terminal_configuration;
+mod uninstall;
 mod uploads_and_sessions;

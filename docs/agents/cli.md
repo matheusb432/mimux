@@ -17,6 +17,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | Configuration document and settings | [Configuration](../../crates/mimux-cli/src/config.rs) |
 | Setup, start/stop, and autostart | [Lifecycle](../../crates/mimux-cli/src/lifecycle.rs) and [native service](../../crates/mimux-native-service/src/lib.rs) |
 | Process and listener health | [Server inspection](../../crates/mimux-cli/src/server.rs) |
+| Uninstalling, `mimux uninstall` | [Uninstall](../../crates/mimux-cli/src/uninstall.rs), with the folders `--purge` deletes on each platform in [purge](../../crates/mimux-cli/src/uninstall/purge.rs), over the native service, the Tailscale adapter, and agent installation; [Platform installation](../platform-installation.md#uninstalling) owns the contract |
 | Setup checks, `mimux doctor`, and the report `mimux connect` prints when Mimux does not start | [Doctor](../../crates/mimux-cli/src/doctor.rs), which runs the sibling [`mimux-server doctor`](../../crates/mimux-server/src/doctor.rs) for the server's configuration readers and hosted releases; [Platform installation](../platform-installation.md#checking-the-setup) owns the checks and [connecting a phone](../connections.md) the report after a failed `connect` |
 | The disposable demo, `mimux demo` | [CLI command](../../crates/mimux-cli/src/demo.rs), which runs the sibling [`mimux-server demo`](../../crates/mimux-server/src/demo.rs); [Demo](#demo) owns the contract |
 | Tailscale state and handler classification | [Tailscale adapter](../../crates/mimux-cli/src/tailscale.rs) |

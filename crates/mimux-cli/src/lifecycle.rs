@@ -335,6 +335,11 @@ impl From<ServerExecutableError> for Error {
     }
 }
 
+/// The `mimux-server` beside this `mimux`, whatever it reports.
+pub(crate) fn server_beside_this_executable() -> Result<PathBuf, Error> {
+    Ok(Runtime::locate()?.server)
+}
+
 pub(crate) fn installed_server() -> Result<PathBuf, Error> {
     Ok(server_executable()?)
 }

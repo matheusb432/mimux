@@ -329,6 +329,7 @@ install *args:
         export MIMUX_BUILD_COMMIT MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS
     fi
     output=target/install/release
+    uninstall_hint='`mimux uninstall` removes Mimux again, and with `--purge` also its configuration, data, logs, and caches.'
     if [[ -n $linux ]]; then
         packages=()
         if chosen cli; then packages+=(-p mimux); fi
@@ -387,6 +388,7 @@ install *args:
         if [[ :$PATH: != *:"$directory":* ]]; then echo "$directory is not on PATH; add it to run what it holds by name."; fi
     done
     if chosen gnome-shell; then just gui shell-install; fi
+    if chosen cli; then echo "$uninstall_hint"; fi
 
 # Run `just install`, then the maintainer's steps across boxes: retire gtl-server and pwf-server, whose git and tasks modules the server now hosts, and gtl-viewer, whose diffs the native terminal's git window shows; restart a running server on its new build and a running Clawd, stop a running quake and Ask window, and start an Ask window that ran in GNOME again minimized; then, while the server runs, deliver to the other box, gus or the tower, through `mimux project deliver`, which installs this box's built files there without compiling when that box fast-forwards to this commit and can run them; and last `just android update`, which updates the Android app on an attached phone whose build is of other sources, failing the update once the rest is done when it fails. `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
 [group('release')]

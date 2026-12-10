@@ -101,6 +101,8 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
             }
         }
         Command::Tailscale(args) => tailscale(cli.port, args.command),
+        // Reads the configuration only for the port, so a broken one keeps the other steps.
+        Command::Uninstall(arguments) => crate::uninstall::run(cli.port, arguments),
     }
 }
 

@@ -121,14 +121,28 @@ pub(crate) fn udp_sockets(port: ConfiguredServerPort) -> Result<Vec<UdpSocketSna
 /// files, holds the database at `database` or its journal open, so a database swap cannot pull
 /// the file out from under a server running outside the service.
 pub fn require_released(port: ConfiguredServerPort, database: &Path) -> Result<(), Error> {
-    let snapshot = platform::inspect(port)?;
-    let database_holders = platform::database_holders(database)?;
-    release_conflict(port, &snapshot, &database_holders, database).map_or(Ok(()), |reason| {
+    current_release_conflict(port, database)?.map_or(Ok(()), |reason| {
         Err(Error::Conflict(format!(
             "refusing to import Mimux data while {reason}; stop that process and run the import \
              again. The current database is unchanged"
         )))
     })
+}
+
+/// What still holds `port` or the database at `database`, as [`require_released`] reads it, or
+/// `None` once nothing does.
+pub(crate) fn current_release_conflict(
+    port: ConfiguredServerPort,
+    database: &Path,
+) -> Result<Option<String>, Error> {
+    let snapshot = platform::inspect(port)?;
+    let database_holders = platform::database_holders(database)?;
+    Ok(release_conflict(
+        port,
+        &snapshot,
+        &database_holders,
+        database,
+    ))
 }
 
 fn release_conflict(

@@ -44,7 +44,7 @@ Disable only the Mimux mapping explicitly:
 mimux tailscale disable
 ```
 
-Disable removes only the root `/` handler when it targets Mimux. It preserves other paths, ports, and named Tailscale Services. Mimux refuses foreign root handlers, TCP forwarding on port 443, Funnel on port 443, and mixed configurations; there is no force option.
+Disable removes only the root `/` handler when it targets Mimux. It preserves other paths, ports, and named Tailscale Services. Enable refuses foreign root handlers, TCP forwarding on port 443, Funnel on port 443, and mixed configurations; disable refuses a foreign root handler, one of Mimux's that Funnel publishes, and one of Mimux's that Serve keeps under a name other than this machine's current Tailscale name, such as after a rename, where `tailscale serve` cannot remove just that handler and `tailscale serve reset` removes it along with the rest of this machine's Serve and Funnel configuration; there is no force option. Disable reads the Serve configuration before the node's state, so while no handler targets Mimux it reports access disabled even when Tailscale is stopped or logged out.
 
 ## Port and machine-readable status
 

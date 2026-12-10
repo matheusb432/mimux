@@ -48,18 +48,7 @@ impl Fixture {
     /// still reads this machine's ufw configuration, which turns it between PASS and WARN only, and
     /// the machine name's fix names this machine's host name when that is not a usable name.
     fn isolated_command(&self, mimux: &Path, port: u16, arguments: &[&str]) -> TestResult<Command> {
-        let tools = self.directory.path().join("tools");
-        if !tools.exists() {
-            fs::create_dir_all(&tools)?;
-            for tool in ["cat", "dirname"] {
-                let path = ["/usr/bin", "/bin"]
-                    .into_iter()
-                    .map(|directory| Path::new(directory).join(tool))
-                    .find(|path| path.exists())
-                    .ok_or_else(|| format!("this machine has no {tool}"))?;
-                std::os::unix::fs::symlink(path, tools.join(tool))?;
-            }
-        }
+        let tools = self.tools()?;
         let mut command = self.command(mimux)?;
         command
             .env(

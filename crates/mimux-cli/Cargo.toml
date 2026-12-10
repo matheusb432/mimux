@@ -25,6 +25,7 @@ anstyle = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 clap-cargo = { workspace = true }
+directories = { workspace = true }
 futures-util = { workspace = true, features = ["sink"] }
 gethostname = "1.1.0"
 ignore = { workspace = true }

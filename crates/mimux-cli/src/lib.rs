@@ -37,6 +37,7 @@ mod tailscale;
 mod terminal;
 #[cfg(unix)]
 mod tmux;
+mod uninstall;
 mod wake;
 mod workspace;
 

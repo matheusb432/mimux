@@ -35,5 +35,8 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 zbus = { workspace = true }
 zstd = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { version = "0.31.3", features = ["term"] }
+
 [lints]
 workspace = true

@@ -8,6 +8,7 @@ use thiserror::Error;
 use super::{UploadFileBytes, UploadFileBytesError};
 
 const UPLOAD_SESSION_ID_RANDOM_BYTES: usize = 16;
+const STAGED_FILE_EXTENSION: &str = ".part";
 
 /// The server-chosen identifier of one staged upload: 32 lowercase hexadecimal digits, so it can
 /// name the staged file.
@@ -45,6 +46,19 @@ impl UploadSessionId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The name of the file the server stages this upload in.
+    #[must_use]
+    pub fn staged_file_name(&self) -> String {
+        format!("{}{STAGED_FILE_EXTENSION}", self.0)
+    }
+
+    /// The upload whose staged file `name` is, or `None` for a file the server did not stage.
+    #[must_use]
+    pub fn from_staged_file_name(name: &str) -> Option<Self> {
+        let id = name.strip_suffix(STAGED_FILE_EXTENSION)?;
+        Self::try_new(id.to_owned()).ok()
     }
 }
 
@@ -144,6 +158,30 @@ mod tests {
             format!("../{}", "a".repeat(29)),
         ] {
             assert_eq!(UploadSessionId::try_new(invalid), Err(UploadSessionIdError));
+        }
+    }
+
+    #[test]
+    fn a_staged_file_name_names_its_session_and_no_other_file_does() {
+        let id = UploadSessionId::from_random_bytes([0x0f; 16]);
+
+        assert_eq!(id.staged_file_name(), format!("{}.part", "0f".repeat(16)));
+        assert_eq!(
+            UploadSessionId::from_staged_file_name(&id.staged_file_name()),
+            Some(id)
+        );
+        for other in [
+            "0f".repeat(16),
+            format!("{}.txt", "0f".repeat(16)),
+            format!("{}.part", "0f".repeat(8)),
+            format!("{}.PART", "0f".repeat(16)),
+            "notes.part".to_owned(),
+        ] {
+            assert_eq!(
+                UploadSessionId::from_staged_file_name(&other),
+                None,
+                "{other}"
+            );
         }
     }
 

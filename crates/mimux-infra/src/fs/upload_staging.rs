@@ -12,7 +12,6 @@ use mimux_application::ports::{
 };
 use mimux_models::{UploadFileName, files::upload_session::UploadSessionId};
 
-const STAGED_FILE_EXTENSION: &str = "part";
 const CREATE_ATTEMPTS: usize = 8;
 
 #[derive(Clone, Debug)]
@@ -22,12 +21,17 @@ pub struct UploadStagingDirectory {
 
 impl UploadStagingDirectory {
     /// Creates `path` and deletes what an earlier server process staged there, since its
-    /// sessions ended with it.
+    /// sessions ended with it, keeping the files of other programs that share the folder.
     pub fn open_cleared(path: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&path)?;
         for entry in fs::read_dir(&path)? {
             let entry = entry?;
-            if entry.file_type()?.is_file() {
+            let staged = entry
+                .file_name()
+                .to_str()
+                .and_then(UploadSessionId::from_staged_file_name)
+                .is_some();
+            if staged && entry.file_type()?.is_file() {
                 remove_if_present(&entry.path())?;
             }
         }
@@ -35,9 +39,7 @@ impl UploadStagingDirectory {
     }
 
     fn staged_path(&self, id: &UploadSessionId) -> PathBuf {
-        self.path
-            .join(id.as_str())
-            .with_extension(STAGED_FILE_EXTENSION)
+        self.path.join(id.staged_file_name())
     }
 
     /// Cuts anything past `size_bytes` a failed write left and makes the bytes durable.
@@ -154,16 +156,21 @@ mod tests {
     }
 
     #[test]
-    fn opening_deletes_what_an_earlier_server_staged() {
+    fn opening_deletes_what_an_earlier_server_staged_and_keeps_other_files() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("uploads");
         let staging = UploadStagingDirectory::open_cleared(path.clone()).unwrap();
         let id = staging.create_staged_upload().unwrap();
         staging.write_staged_upload(&id, 0, b"left over").unwrap();
+        let others = [path.join("notes.txt"), path.join("other.part")];
+        for other in &others {
+            fs::write(other, b"not mimux's").unwrap();
+        }
 
         UploadStagingDirectory::open_cleared(path.clone()).unwrap();
 
-        assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+        assert!(!staging.staged_path(&id).exists());
+        assert!(others.iter().all(|other| other.exists()));
     }
 
     #[test]

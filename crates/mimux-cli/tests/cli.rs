@@ -27,6 +27,7 @@ fn help_exposes_the_installation_and_access_commands() -> TestResult {
         "status",
         "autostart",
         "tailscale",
+        "uninstall",
         "connect",
         "demo",
         "lan",
@@ -747,6 +748,76 @@ fn tailscale_disable_refuses_a_foreign_root_without_mutation() -> TestResult {
 
     assert_eq!(output.status.code(), Some(4));
     assert!(stderr(&output).contains("left it unchanged"));
+    assert!(!fixture.command_log().contains("set-path=/ off"));
+    Ok(())
+}
+
+#[test]
+fn tailscale_disable_reads_serve_before_the_node_and_refuses_only_a_public_mimux_handler()
+-> TestResult {
+    let stopped = CliFixture::new()?;
+    stopped.write_node_status(&serde_json::json!({"BackendState": "Stopped"}))?;
+
+    let unmapped = stopped.run(&["tailscale", "disable"])?;
+
+    assert!(unmapped.status.success(), "stderr: {}", stderr(&unmapped));
+    assert!(stdout(&unmapped).contains("already disabled"));
+    assert!(
+        !stopped
+            .command_log()
+            .lines()
+            .any(|line| line == "status --json"),
+        "{}",
+        stopped.command_log()
+    );
+
+    let foreign = CliFixture::new()?;
+    foreign.write_serve_config(
+        r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"box.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:9000"}}}},"AllowFunnel":{"box.example.ts.net:443":true}}"#,
+    )?;
+
+    let kept = foreign.run(&["tailscale", "disable"])?;
+
+    assert_eq!(kept.status.code(), Some(4), "stderr: {}", stderr(&kept));
+    assert!(
+        stderr(&kept).contains("left it unchanged"),
+        "{}",
+        stderr(&kept)
+    );
+
+    let public = CliFixture::new()?;
+    let mut serve: serde_json::Value = serde_json::from_str(&enabled_config(7681, None))?;
+    serve["AllowFunnel"] = serde_json::json!({"box.example.ts.net:443": true});
+    public.write_serve_config(&serve.to_string())?;
+
+    let refused = public.run(&["tailscale", "disable"])?;
+
+    assert_eq!(
+        refused.status.code(),
+        Some(4),
+        "stderr: {}",
+        stderr(&refused)
+    );
+    assert!(stderr(&refused).contains("Funnel"), "{}", stderr(&refused));
+    assert!(!public.command_log().contains("set-path=/ off"));
+    Ok(())
+}
+
+#[test]
+fn tailscale_disable_names_serve_reset_for_a_mimux_handler_under_another_name() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let mut serve: serde_json::Value = serde_json::from_str(&enabled_config(7681, None))?;
+    let handler = serve["Web"]["box.example.ts.net:443"].take();
+    serve["Web"] = serde_json::json!({"oldname.example.ts.net:443": handler});
+    fixture.write_serve_config(&serve.to_string())?;
+
+    let output = fixture.run(&["tailscale", "disable"])?;
+
+    assert_eq!(output.status.code(), Some(4), "stderr: {}", stderr(&output));
+    let reason = stderr(&output);
+    assert!(reason.contains("oldname.example.ts.net:443"), "{reason}");
+    assert!(reason.contains("tailscale serve reset"), "{reason}");
+    assert!(!reason.contains("tailscale disable"), "{reason}");
     assert!(!fixture.command_log().contains("set-path=/ off"));
     Ok(())
 }

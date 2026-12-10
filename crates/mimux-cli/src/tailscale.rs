@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, io, net::IpAddr};
+use std::{collections::BTreeMap, io, net::IpAddr, path::Path};
 
 use mimux_models::connections::{
     ConfiguredServerPort, TailscaleUnavailable, TailscaleUnavailableReason,
@@ -13,6 +13,13 @@ use crate::{
 };
 
 const HTTPS_PORT: u16 = 443;
+/// The command inside the Tailscale app on macOS, which the app puts on no `PATH` but the
+/// `LaunchAgent`'s, where the server finds it.
+const TAILSCALE_APP_COMMAND: Option<&str> = if cfg!(target_os = "macos") {
+    Some("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+} else {
+    None
+};
 pub(crate) const MINIMUM_MAJOR_VERSION: u32 = 1;
 pub(crate) const MINIMUM_MINOR_VERSION: u32 = 52;
 const SCHEMA_VERSION: u8 = 1;
@@ -120,29 +127,102 @@ fn disable_mapping(
     port: ConfiguredServerPort,
     runner: &CommandRunner,
 ) -> Result<TailscaleAction, Error> {
-    let node = inspect_node(runner, false)?;
-    let config = inspect_serve(runner)?;
-    if funnel_enabled_on_port(&config, HTTPS_PORT) {
-        return Err(Error::Conflict(
-            "Tailscale Funnel is enabled on port 443; Mimux will not modify a public handler"
-                .to_owned(),
-        ));
+    match remove_root_mapping(port, runner).map_err(Error::from)? {
+        RootRemoval::Removed { .. } => Ok(TailscaleAction::disabled(
+            "Tailscale access disabled; unrelated Serve handlers were preserved",
+            port,
+        )),
+        RootRemoval::Absent => Ok(TailscaleAction::disabled(
+            "Tailscale access already disabled",
+            port,
+        )),
+        RootRemoval::Foreign { target } => Err(Error::Conflict(format!(
+            "the root HTTPS handler belongs to `{target}`; Mimux left it unchanged"
+        ))),
     }
+}
 
-    match root_ownership(&config, &node.dns_name, port) {
-        RootOwnership::Absent => {
-            return Ok(TailscaleAction::disabled(
-                "Tailscale access already disabled",
-                port,
-            ));
+/// Whom Tailscale Serve's root HTTPS handler serves.
+pub(crate) enum RootOwner {
+    /// The handler at `url` serves Mimux.
+    Mimux {
+        url: String,
+    },
+    Absent,
+    /// The root handler serves `target`, which is not Mimux.
+    Foreign {
+        target: String,
+    },
+}
+
+/// What removing Mimux's root HTTPS handler from Tailscale Serve found.
+pub(crate) enum RootRemoval {
+    /// Serve mapped `url` to Mimux and no longer does.
+    Removed {
+        url: String,
+    },
+    Absent,
+    /// The root handler serves `target`, which is not Mimux, so it stays.
+    Foreign {
+        target: String,
+    },
+}
+
+/// Why Tailscale Serve may still map to Mimux.
+pub(crate) enum RootMappingError {
+    /// Serve's configuration was not read, so whether it maps Mimux is unknown.
+    Unread(Error),
+    /// Serve maps `url` to Mimux, which removing failed to change, and which removing again can
+    /// change once `error` is resolved.
+    Kept { url: String, error: Error },
+    /// Serve maps `url` to Mimux under a name other than this machine's Tailscale name, which
+    /// `tailscale serve` cannot reach; `error` names what removes it.
+    UnderOtherName { url: String, error: Error },
+}
+
+impl From<RootMappingError> for Error {
+    fn from(error: RootMappingError) -> Self {
+        match error {
+            RootMappingError::Unread(error)
+            | RootMappingError::Kept { error, .. }
+            | RootMappingError::UnderOtherName { error, .. } => error,
         }
-        RootOwnership::Foreign { target } => {
-            return Err(Error::Conflict(format!(
-                "the root HTTPS handler belongs to `{target}`; Mimux left it unchanged"
-            )));
-        }
-        RootOwnership::Owned => {}
     }
+}
+
+/// Reads whom Serve's root HTTPS handler serves without changing it, and, when it serves Mimux,
+/// fails as [`remove_root_mapping`] would before changing anything.
+pub(crate) fn inspect_root_mapping(
+    port: ConfiguredServerPort,
+    runner: &CommandRunner,
+) -> Result<RootOwner, RootMappingError> {
+    let config = read_serve_configuration(runner).map_err(RootMappingError::Unread)?;
+    Ok(match removable_root(&config, port, runner)? {
+        RootHandler::Removable { node } => RootOwner::Mimux {
+            url: node.https_url,
+        },
+        RootHandler::Absent => RootOwner::Absent,
+        RootHandler::Foreign { target } => RootOwner::Foreign { target },
+    })
+}
+
+/// Removes the root HTTPS handler when it serves Mimux on `port`, leaving every other handler,
+/// port, and named Service as it was; whether it serves Mimux is read first, so a Tailscale that
+/// is not connected but maps nothing to Mimux needs nothing removed.
+pub(crate) fn remove_root_mapping(
+    port: ConfiguredServerPort,
+    runner: &CommandRunner,
+) -> Result<RootRemoval, RootMappingError> {
+    let config = read_serve_configuration(runner).map_err(RootMappingError::Unread)?;
+    let node = match removable_root(&config, port, runner)? {
+        RootHandler::Removable { node } => node,
+        RootHandler::Absent => return Ok(RootRemoval::Absent),
+        RootHandler::Foreign { target } => return Ok(RootRemoval::Foreign { target }),
+    };
+    let kept = |error| RootMappingError::Kept {
+        url: node.https_url.clone(),
+        error,
+    };
 
     run_serve_mutation(
         runner,
@@ -152,20 +232,87 @@ fn disable_mapping(
             "--set-path=/".to_owned(),
             "off".to_owned(),
         ],
-    )?;
-    let updated = inspect_serve(runner)?;
+    )
+    .map_err(kept)?;
+    let updated = inspect_serve(runner).map_err(kept)?;
     match root_ownership(&updated, &node.dns_name, port) {
-        RootOwnership::Absent => Ok(TailscaleAction::disabled(
-            "Tailscale access disabled; unrelated Serve handlers were preserved",
-            port,
-        )),
-        RootOwnership::Owned => Err(Error::Unexpected(
+        RootOwnership::Absent => Ok(RootRemoval::Removed {
+            url: node.https_url,
+        }),
+        RootOwnership::Owned => Err(kept(Error::Unexpected(
             "Tailscale reported success but the Mimux root handler is still configured".to_owned(),
-        )),
-        RootOwnership::Foreign { target } => Err(Error::Conflict(format!(
-            "the root HTTPS handler changed to `{target}` while Mimux was disabling access"
         ))),
+        RootOwnership::Foreign { target } => Err(kept(Error::Conflict(format!(
+            "the root HTTPS handler changed to `{target}` while Mimux was disabling access"
+        )))),
     }
+}
+
+/// Whom Serve's root HTTPS handler serves, as removing it finds.
+enum RootHandler {
+    /// Mimux, under the name of `node`, this machine, where `tailscale serve` removes it.
+    Removable {
+        node: NodeContext,
+    },
+    Absent,
+    /// `target`, which is not Mimux.
+    Foreign {
+        target: String,
+    },
+}
+
+/// Finds whom `config`'s root HTTPS handler serves and, when it serves Mimux on `port`, whether
+/// removing it can succeed: Funnel must not publish it, and it must sit under this machine's
+/// Tailscale name, the only one `tailscale serve` reaches. The node is read only then, so a
+/// Tailscale that is not connected but maps nothing to Mimux reads as such.
+fn removable_root(
+    config: &ServeConfig,
+    port: ConfiguredServerPort,
+    runner: &CommandRunner,
+) -> Result<RootHandler, RootMappingError> {
+    let host_port = match https_root_owner(config, port) {
+        HttpsRootOwner::Mimux { host_port } => host_port,
+        HttpsRootOwner::Absent => return Ok(RootHandler::Absent),
+        HttpsRootOwner::Foreign { target } => return Ok(RootHandler::Foreign { target }),
+    };
+    let url = https_url_of(host_port);
+    if funnel_enabled_on_host_port(config, host_port) {
+        return Err(RootMappingError::Kept {
+            url,
+            error: Error::Conflict(
+                "Tailscale Funnel publishes Mimux's handler on the internet, and Mimux will not \
+                 modify a public handler; turn Funnel off for port 443 first"
+                    .to_owned(),
+            ),
+        });
+    }
+    let node = match read_node(runner, false) {
+        Ok(node) => node,
+        Err(error) => return Err(RootMappingError::Kept { url, error }),
+    };
+    if !matches!(
+        root_ownership(config, &node.dns_name, port),
+        RootOwnership::Owned
+    ) {
+        return Err(RootMappingError::UnderOtherName {
+            url,
+            error: Error::Conflict(format!(
+                "Tailscale serves Mimux's handler under `{host_port}`, which is not this \
+                 machine's Tailscale name `{}`, so `tailscale serve` cannot remove just that \
+                 handler; `tailscale serve reset` removes it along with the rest of this \
+                 machine's Serve and Funnel configuration",
+                node.dns_name
+            )),
+        });
+    }
+    Ok(RootHandler::Removable { node })
+}
+
+/// Serve's configuration, read once Tailscale is known to be recent enough to report it.
+fn read_serve_configuration(runner: &CommandRunner) -> Result<ServeConfig, Error> {
+    let version = run_tailscale(runner, &["version".to_owned()])?;
+    require_supported_version(&version.stdout)?;
+    inspect_serve(runner)
 }
 
 /// The mapping's state, or the prerequisite that keeps Tailscale from serving Mimux, such as
@@ -194,7 +341,11 @@ pub(crate) fn inspect_status(
 fn inspect_node(runner: &CommandRunner, require_https: bool) -> Result<NodeContext, Error> {
     let version = run_tailscale(runner, &["version".to_owned()])?;
     require_supported_version(&version.stdout)?;
+    read_node(runner, require_https)
+}
 
+/// This machine's node, once `tailscale version` is known to be supported.
+fn read_node(runner: &CommandRunner, require_https: bool) -> Result<NodeContext, Error> {
     let output = run_tailscale(runner, &["status".to_owned(), "--json".to_owned()])?;
     let status: NodeStatusWire = serde_json::from_str(&output.stdout).map_err(|error| {
         Error::Unexpected(format!("parsing `tailscale status --json` failed: {error}"))
@@ -268,9 +419,7 @@ fn inspect_serve(runner: &CommandRunner) -> Result<ServeConfig, Error> {
 }
 
 fn run_tailscale(runner: &CommandRunner, arguments: &[String]) -> Result<CommandOutput, Error> {
-    let output = runner
-        .run("tailscale", arguments, &[])
-        .map_err(tailscale_process_error)?;
+    let output = spawn_tailscale(runner, arguments).map_err(tailscale_process_error)?;
     if !output.status.success() {
         return Err(unavailable(
             TailscaleUnavailableReason::CommandFailed,
@@ -282,6 +431,22 @@ fn run_tailscale(runner: &CommandRunner, arguments: &[String]) -> Result<Command
         ));
     }
     Ok(output)
+}
+
+/// Runs `tailscale` from `PATH`, else the Tailscale app's command where the platform has one.
+fn spawn_tailscale(
+    runner: &CommandRunner,
+    arguments: &[String],
+) -> Result<CommandOutput, process::Error> {
+    let result = runner.run("tailscale", arguments, &[]);
+    match (&result, TAILSCALE_APP_COMMAND) {
+        (Err(process::Error::Spawn { source, .. }), Some(app))
+            if source.kind() == io::ErrorKind::NotFound && Path::new(app).is_file() =>
+        {
+            runner.run(app, arguments, &[])
+        }
+        _ => result,
+    }
 }
 
 fn run_serve_mutation(runner: &CommandRunner, arguments: &[String]) -> Result<(), Error> {
@@ -405,19 +570,54 @@ fn serve_conflict(error: &anyhow::Error) -> Error {
     Error::Conflict(error.to_string())
 }
 
+/// Whom the root handlers on Serve's HTTPS port serve, under whichever name, so it reads without
+/// the node's state; one that serves Mimux wins over another program's.
+fn https_root_owner(config: &ServeConfig, port: ConfiguredServerPort) -> HttpsRootOwner<'_> {
+    let mut foreign = None;
+    for (host_port, web) in &config.web {
+        if !host_port_uses_port(host_port, HTTPS_PORT) {
+            continue;
+        }
+        let Some(handler) = web.handlers.get("/") else {
+            continue;
+        };
+        match handler_ownership(handler, port) {
+            RootOwnership::Owned => return HttpsRootOwner::Mimux { host_port },
+            RootOwnership::Foreign { target } => {
+                foreign.get_or_insert(target);
+            }
+            RootOwnership::Absent => {}
+        }
+    }
+    foreign.map_or(HttpsRootOwner::Absent, |target| HttpsRootOwner::Foreign {
+        target,
+    })
+}
+
+/// The address Serve answers at for `host_port`, a host on the HTTPS port.
+fn https_url_of(host_port: &str) -> String {
+    let host = host_port
+        .rsplit_once(':')
+        .map_or(host_port, |(host, _)| host);
+    format!("https://{host}")
+}
+
 fn root_ownership(
     config: &ServeConfig,
     dns_name: &str,
     port: ConfiguredServerPort,
 ) -> RootOwnership {
     let host_port = format!("{dns_name}:{HTTPS_PORT}");
-    let Some(handler) = config
+    config
         .web
         .get(&host_port)
         .and_then(|web| web.handlers.get("/"))
-    else {
-        return RootOwnership::Absent;
-    };
+        .map_or(RootOwnership::Absent, |handler| {
+            handler_ownership(handler, port)
+        })
+}
+
+fn handler_ownership(handler: &WebHandler, port: ConfiguredServerPort) -> RootOwnership {
     let target = handler.proxy.as_deref().unwrap_or("non-proxy root handler");
     if handler.extra.is_empty() && target_is_mimux(target, port) {
         RootOwnership::Owned
@@ -442,6 +642,14 @@ fn host_port_uses_port(host_port: &str, port: u16) -> bool {
         .rsplit_once(':')
         .and_then(|(_, candidate)| candidate.parse::<u16>().ok())
         == Some(port)
+}
+
+fn funnel_enabled_on_host_port(config: &ServeConfig, host_port: &str) -> bool {
+    config
+        .allow_funnel
+        .get(host_port)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 fn funnel_enabled_on_port(config: &ServeConfig, port: u16) -> bool {
@@ -545,6 +753,13 @@ enum MappingState {
 enum RootOwnership {
     Absent,
     Owned,
+    Foreign { target: String },
+}
+
+/// Whom the root handlers on Serve's HTTPS port serve, under whichever host name.
+enum HttpsRootOwner<'config> {
+    Mimux { host_port: &'config str },
+    Absent,
     Foreign { target: String },
 }
 

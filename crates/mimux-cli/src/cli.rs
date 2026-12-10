@@ -84,6 +84,10 @@ pub enum Command {
     Autostart(AutostartArgs),
     /// Manage the node-local Tailscale Serve mapping.
     Tailscale(TailscaleArgs),
+    /// Stop and unregister the Mimux service, and remove Mimux's Tailscale Serve mapping and its
+    /// agent hooks and MCP servers; `--purge` also deletes its configuration, data, logs, and
+    /// caches.
+    Uninstall(crate::uninstall::Arguments),
     /// Replicate the workspace with the other boxes.
     Workspace(crate::workspace::Arguments),
     /// Wake a configured host over Wake-on-LAN from this machine's network.
@@ -457,6 +461,21 @@ mod tests {
                 valid,
             );
         }
+    }
+
+    #[test]
+    fn uninstall_takes_no_home_alias_which_would_read_as_the_users_home() {
+        assert!(Cli::try_parse_from(["mimux", "uninstall", "--home", "elsewhere"]).is_err());
+        assert!(
+            Cli::try_parse_from(["mimux", "agents", "uninstall", "--home", "elsewhere"]).is_ok()
+        );
+    }
+
+    #[test]
+    fn uninstall_takes_yes_only_with_purge() {
+        assert!(Cli::try_parse_from(["mimux", "uninstall"]).is_ok());
+        assert!(Cli::try_parse_from(["mimux", "uninstall", "--purge", "--yes"]).is_ok());
+        assert!(Cli::try_parse_from(["mimux", "uninstall", "--yes"]).is_err());
     }
 
     #[test]

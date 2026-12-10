@@ -5,7 +5,7 @@ set working-directory := '..'
 _default:
     @just --list cli
 
-# Build the embedded client and install mimux and mimux-server through `cargo install`, as `just install` does on macOS and Windows; arguments reach `cargo install`.
+# Build the embedded client and install mimux and mimux-server through `cargo install`, as `just install` does on macOS and Windows, and say how to uninstall them; arguments reach `cargo install`.
 # A path install otherwise builds in `target/release`, replacing the server that `just ship` deployed.
 [group('cli')]
 update *args:
@@ -13,10 +13,11 @@ update *args:
     @just infra migrate-dev
     @just frontend build --release
     @cargo install --path crates/mimux --locked --force --target-dir target/install {{ args }}
+    @echo '`mimux uninstall` removes Mimux again, and with `--purge` also its configuration, data, logs, and caches.'
 
-# Smoke-test installed binaries and the service lifecycle on a disposable host.
+# Smoke-test installed binaries, the service lifecycle, and uninstalling on a disposable host.
 [group('cli')]
-[confirm("This replaces the current user's Mimux service registration and autostart setting. Continue?")]
+[confirm("This replaces the current user's Mimux service registration and autostart setting, then uninstalls Mimux, which also removes its Tailscale Serve mapping and agent hooks. Continue?")]
 [script('bash')]
 smoke bin_directory port='7681':
     set -Eeuo pipefail
@@ -70,4 +71,12 @@ smoke bin_directory port='7681':
     "$mimux" autostart enable
     "$mimux" autostart disable
     "$mimux" status || [ $? -eq 3 ]
+    "$mimux" uninstall
+    # `up` exits 5 once no service is registered.
+    if "$mimux" up; then
+      echo "mimux up started Mimux after mimux uninstall" >&2
+      exit 1
+    else
+      [ $? -eq 5 ]
+    fi
     echo "Installed Mimux lifecycle smoke test passed"

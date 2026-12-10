@@ -7,6 +7,9 @@ use crate::{Error, ServiceStatus};
 pub struct MimuxService;
 
 impl MimuxService {
+    /// What registers the service, as a report names it.
+    pub const REGISTRATION: &str = "Mimux user service";
+
     #[must_use]
     pub fn new(_server: impl Into<PathBuf>, _port: u16) -> Self {
         Self

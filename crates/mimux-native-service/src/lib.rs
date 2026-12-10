@@ -31,6 +31,16 @@ pub enum Error {
     UnsupportedPlatform,
     #[error("the Mimux user service is not registered; run `mimux setup` first")]
     NotInstalled,
+    /// This machine has no service manager that runs user services, so no Mimux service can be
+    /// registered on it.
+    #[error("found no service manager for user services: {source}")]
+    NoServiceManager {
+        #[source]
+        source: std::io::Error,
+    },
+    /// systemd's user manager did not answer, as outside the user's login session.
+    #[error("systemd's user manager could not be reached: {diagnostic}")]
+    UserManagerUnreachable { diagnostic: String },
     #[error("{action} failed: {source}")]
     Native {
         action: &'static str,

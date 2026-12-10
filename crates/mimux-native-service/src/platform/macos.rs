@@ -25,6 +25,9 @@ pub struct MimuxService {
 }
 
 impl MimuxService {
+    /// What registers the service, as a report names it.
+    pub const REGISTRATION: &str = "LaunchAgent `com.mimux.server`";
+
     #[must_use]
     pub fn new(server: impl Into<PathBuf>, port: u16) -> Self {
         Self {

@@ -39,6 +39,19 @@ pub(super) struct Arguments {
     dry_run: bool,
 }
 
+/// The Claude Code and Codex homes `mimux uninstall` edits, without the `--home` alias of
+/// `--claude-home` that `agents` commands take, which beside `uninstall` would read as the
+/// user's home folder.
+#[derive(Debug, Args)]
+pub(crate) struct Homes {
+    /// The Claude Code home; defaults to an absolute `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+    #[arg(long)]
+    claude_home: Option<PathBuf>,
+    /// The Codex home; defaults to an absolute `CODEX_HOME`, else `~/.codex`.
+    #[arg(long)]
+    codex_home: Option<PathBuf>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Direction {
     Install,
@@ -157,24 +170,35 @@ impl Wording {
 }
 
 pub(super) fn run(direction: Direction, arguments: Arguments) -> Result<String, Error> {
-    let home_directory = std::env::home_dir();
-    let wording = Wording {
-        direction,
-        dry_run: arguments.dry_run,
+    let homes = Homes {
+        claude_home: arguments.claude_home,
+        codex_home: arguments.codex_home,
     };
+    edit(direction, homes, arguments.dry_run)
+}
+
+/// Removes what `install` registers from `homes`, or with `dry_run` says what it would remove,
+/// as `mimux uninstall` does, and reports it.
+pub(crate) fn uninstall(homes: Homes, dry_run: bool) -> Result<String, Error> {
+    edit(Direction::Uninstall, homes, dry_run)
+}
+
+fn edit(direction: Direction, homes: Homes, dry_run: bool) -> Result<String, Error> {
+    let home_directory = std::env::home_dir();
+    let wording = Wording { direction, dry_run };
     let mut plan = Plan::default();
-    match CLAUDE_CODE.home(arguments.claude_home, home_directory.as_deref())? {
+    match CLAUDE_CODE.home(homes.claude_home, home_directory.as_deref())? {
         Home::Edited(home, source) => {
             let state_path = claude_state_path(&home, source, home_directory.as_deref());
             plan_claude_code(&mut plan, &home, &state_path, wording)?;
         }
         Home::Missing(home) => plan.skip(&CLAUDE_CODE, &home),
     }
-    match CODEX.home(arguments.codex_home, home_directory.as_deref())? {
+    match CODEX.home(homes.codex_home, home_directory.as_deref())? {
         Home::Edited(home, _) => plan_codex(&mut plan, &home, wording)?,
         Home::Missing(home) => plan.skip(&CODEX, &home),
     }
-    if !arguments.dry_run && !plan.writes.is_empty() {
+    if !dry_run && !plan.writes.is_empty() {
         for (path, contents) in &plan.writes {
             crate::config::persist(path, contents)?;
         }
