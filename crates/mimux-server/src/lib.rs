@@ -33,7 +33,6 @@ mod recent_files;
 mod remote_hosts;
 mod resource_monitors;
 mod retry_delay;
-#[cfg(target_os = "linux")]
 mod sleep_hold;
 pub mod state;
 pub mod stream;

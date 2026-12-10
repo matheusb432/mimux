@@ -1,6 +1,13 @@
 //! Holds this machine's sleep off while any of its own agents works, and its desktop's idle
 //! suspend off while one of its terminals is in use, and keeps what holds it for its peers and
 //! clients.
+#![cfg_attr(
+    not(target_os = "linux"),
+    allow(
+        dead_code,
+        reason = "only Linux has inhibitors for the followers, so elsewhere nothing holds sleep off"
+    )
+)]
 
 use std::{sync::Arc, time::Duration};
 
