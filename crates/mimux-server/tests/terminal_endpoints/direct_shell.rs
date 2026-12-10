@@ -270,7 +270,7 @@ async fn global_shell_lifecycle_preserves_named_sessions_across_websocket_reconn
 #[tokio::test]
 async fn lan_switches_preserve_direct_shell_process_and_state() {
     use mimux_wire::pb::{
-        DisableLanAccessRequest, EnableLanAccessRequest, GetConnectionStatusRequest,
+        DisableLanAccessRequest, EnableLanAccessRequest,
         connection_service_client::ConnectionServiceClient,
     };
     let cwd = tempfile::tempdir().unwrap();
@@ -290,29 +290,20 @@ async fn lan_switches_preserve_direct_shell_process_and_state() {
         .enable_lan_access(EnableLanAccessRequest { port: None })
         .await
         .unwrap();
-    let port = u16::try_from(
-        controls
-            .get_connection_status(GetConnectionStatusRequest {})
-            .await
-            .unwrap()
-            .into_inner()
-            .lan
-            .unwrap()
-            .port,
-    )
-    .unwrap();
     socket.close().await.unwrap();
-    let mut lan = connect_named_terminal(port, "work").await;
+    let mut reconnected_with_lan_on = connect_named_terminal(server.port(), "work").await;
     send_terminal_input(
-        &mut lan,
+        &mut reconnected_with_lan_on,
         b"kill -0 \"$!\" && printf 'MIMUX_LAN_CHECK=%s,%s,%s,%s\\n' \"$$\" \"$!\" \"$PWD\" \"$MIMUX_LAN_MARKER\"\n"
             .to_vec(),
     )
     .await;
     let expected = format!("MIMUX_LAN_CHECK={marker},preserved");
-    let checked = collect_terminal_output(&mut lan, Duration::from_secs(3), |output| {
-        String::from_utf8_lossy(output).contains(&expected)
-    })
+    let checked = collect_terminal_output(
+        &mut reconnected_with_lan_on,
+        Duration::from_secs(3),
+        |output| String::from_utf8_lossy(output).contains(&expected),
+    )
     .await;
     assert!(String::from_utf8_lossy(&checked).contains(&expected));
     controls

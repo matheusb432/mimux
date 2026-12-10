@@ -286,65 +286,64 @@ async fn short_pairing_codes_limit_online_guesses() {
     }
 }
 
-// A client binds another loopback address only on Linux, which routes all of 127.0.0.0/8 to the
-// loopback interface.
+// The network lab runs only on Linux.
 #[cfg(target_os = "linux")]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn each_lan_device_spends_its_own_pairing_attempts() {
-    use mimux_wire::pb::{connection_service_client::ConnectionServiceClient, *};
+    use super::{enable_lan_access_at, run_on};
+    let Some(mut lab) = support::network_lab::NetworkLab::enter(
+        "connection_access::pairing::each_lan_device_spends_its_own_pairing_attempts",
+    ) else {
+        return;
+    };
+    let phone = lab.add_box("phone");
+    let tablet = lab.add_box("tablet");
     let workspace = tempfile::tempdir().unwrap();
     support::migrate_data_home(&workspace.path().join(".run/dev-state/data"));
     let server = spawn_hermetic(workspace.path());
-    let lan_port = std::net::TcpListener::bind("0.0.0.0:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    ConnectionServiceClient::new(support::connect(server.port()).await)
-        .enable_lan_access(EnableLanAccessRequest {
-            port: Some(u32::from(lan_port)),
-        })
-        .await
-        .unwrap();
-    let lan = format!("http://127.0.0.1:{lan_port}");
-    let device = async |address: [u8; 4]| {
-        ConnectionServiceClient::new(
-            tonic::transport::Endpoint::from_shared(lan.clone())
-                .unwrap()
-                .local_address(Some(std::net::IpAddr::from(address)))
-                .connect()
-                .await
-                .unwrap(),
-        )
-    };
-    let guess = || {
-        let mut request = tonic::Request::new(PairDeviceRequest {
-            credential: "000000".to_owned(),
-            label: "Guess".to_owned(),
-            credential_in_response: false,
-        });
-        request
-            .metadata_mut()
-            .insert("origin", lan.parse().unwrap());
-        request
-    };
-    let mut first = device([127, 0, 0, 2]).await;
-    for _ in 0..5 {
-        assert_eq!(
-            first.pair_device(guess()).await.unwrap_err().code(),
-            tonic::Code::Unauthenticated
-        );
-    }
+    let lan_port = enable_lan_access_at(server.port(), phone.hub_address()).await;
+    let lan = format!("http://{}:{lan_port}", phone.hub_address());
+    let phone_guesses = run_on(&phone, async {
+        let mut codes = Vec::new();
+        for _ in 0..6 {
+            codes.push(guess_lan_pairing_code(&lan).await);
+        }
+        codes
+    });
+    let mut expected = vec![tonic::Code::Unauthenticated; 5];
+    expected.push(tonic::Code::ResourceExhausted);
+    assert_eq!(phone_guesses, expected);
     assert_eq!(
-        first.pair_device(guess()).await.unwrap_err().code(),
-        tonic::Code::ResourceExhausted
-    );
-    let mut second = device([127, 0, 0, 3]).await;
-    assert_eq!(
-        second.pair_device(guess()).await.unwrap_err().code(),
+        run_on(&tablet, guess_lan_pairing_code(&lan)),
         tonic::Code::Unauthenticated,
         "another LAN device keeps its own attempts"
     );
+}
+
+/// Guesses a pairing code from a page at `lan`, the LAN listener's origin, as a device on the LAN
+/// does.
+#[cfg(target_os = "linux")]
+async fn guess_lan_pairing_code(lan: &str) -> tonic::Code {
+    use mimux_wire::pb::{PairDeviceRequest, connection_service_client::ConnectionServiceClient};
+    let mut client = ConnectionServiceClient::new(
+        tonic::transport::Endpoint::from_shared(lan.to_owned())
+            .unwrap()
+            .connect()
+            .await
+            .unwrap(),
+    );
+    client
+        .pair_device(super::from_page(
+            PairDeviceRequest {
+                credential: "000000".to_owned(),
+                label: "Guess".to_owned(),
+                credential_in_response: false,
+            },
+            lan,
+        ))
+        .await
+        .unwrap_err()
+        .code()
 }
 
 #[tokio::test]

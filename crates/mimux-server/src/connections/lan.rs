@@ -12,14 +12,17 @@ use axum::{
     response::Response,
 };
 use mimux_application::connections::{get_lan_configuration, save_lan_configuration};
-use mimux_infra::connections::lan_addresses;
 use mimux_models::connections::{ConnectionOrigin, LanAccessIssue, LanConfiguration, LanStatus};
 use mimux_wire::pb::ErrorReason;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tonic::Code;
 
-use super::{ListenerCancellation, pairing_attempts::PairingClient};
+use super::{
+    ListenerCancellation,
+    lan_hosts::{self, LanHosts},
+    pairing_attempts::PairingClient,
+};
 use crate::grpc::connections::connection_error;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -135,12 +138,7 @@ impl LanRuntime {
             .await
             .map_err(|error| crate::grpc::connections::connection_status(&error))?;
         let cancellation = CancellationToken::new();
-        let router = (*application)
-            .clone()
-            .layer(axum::middleware::from_fn_with_state(
-                cancellation.clone(),
-                admit_lan,
-            ));
+        let router = behind_lan_admission(&application, port, cancellation.clone());
         let stopping = cancellation.clone();
         let transport = Arc::clone(&self.transport);
         let server = tokio::spawn(async move {
@@ -207,13 +205,9 @@ impl LanRuntime {
             .as_ref()
             .is_some_and(|running| !running.server.is_finished());
         let ip_origins = if enabled {
-            lan_addresses::addresses()
+            lan_hosts::lan_ip_origins(configuration.port)
+                .await
                 .unwrap_or_default()
-                .into_iter()
-                .filter_map(|ip| {
-                    ConnectionOrigin::parse(&format!("http://{ip}:{}", configuration.port)).ok()
-                })
-                .collect()
         } else {
             Vec::new()
         };
@@ -252,6 +246,27 @@ impl Drop for RunningLan {
     }
 }
 
+/// `application` as the LAN listener at `port` serves it: [`admit_lan`] admits each request, then
+/// [the LAN host check](lan_hosts::admit_lan_host).
+fn behind_lan_admission(
+    application: &Router,
+    port: u16,
+    cancellation: CancellationToken,
+) -> Router {
+    application
+        .clone()
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(LanHosts::new(port)),
+            lan_hosts::admit_lan_host,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            cancellation,
+            admit_lan,
+        ))
+}
+
+/// Refuses a request on the LAN listener from a peer outside private IPv4 networks and loopback,
+/// and tells each request it passes on which client its pairing attempts count against.
 async fn admit_lan(
     State(cancellation): State<CancellationToken>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,

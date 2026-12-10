@@ -11,6 +11,10 @@
 //! keep running. Neighbour entries are permanent, so no address lookup fails while a box sleeps,
 //! as none does for a Tailscale peer.
 //!
+//! The hub has no default route, so a server the test starts there reports the hub's ends of the
+//! links as its LAN addresses, each once the kernel marks its link running, which can take a second
+//! after [`NetworkLab::add_box`] returns.
+//!
 //! [`LabBox::add_second_card`] links a box to the hub twice on one subnet, as a laptop on both
 //! cable and Wi-Fi.
 //!

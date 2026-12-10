@@ -14,7 +14,7 @@ At the HTTPS address, add Mimux to the phone's Home Screen before pairing, then 
 
 ## Addresses and trust
 
-LAN is opt-in, unencrypted HTTP on private IPv4 networks. Paired browsers have access to the computer user's files; terminal streams also require a secure page, such as the Tailscale HTTPS address. Use a network you trust. The application requires a credential even when a caller reaches it through loopback or a Tailscale proxy. The loopback listener answers only requests that name a loopback address, a `localhost` name, or, while Tailscale access is on, the computer's Tailscale name, so a web page whose own domain points at this computer, as a DNS rebinding attack makes it, reaches nothing there.
+LAN is opt-in, unencrypted HTTP on private IPv4 networks. Paired browsers have access to the computer user's files; terminal streams also require a secure page, such as the Tailscale HTTPS address. Use a network you trust. The application requires a credential even when a caller reaches it through loopback or a Tailscale proxy. The loopback listener answers only requests that name a loopback address, a `localhost` name, or, while Tailscale access is on, the computer's Tailscale name, and the LAN listener only requests that name one of the LAN IP addresses it reports, at its port, so a web page whose own domain points at this computer, as a DNS rebinding attack makes it, reaches neither.
 
 Mimux saves a separate LAN port and reports the computer's LAN IP addresses. On Linux, address selection uses the default-route interface so container bridges and secondary VPN interfaces do not become phone addresses.
 
@@ -32,7 +32,7 @@ The browser stores a paired marker in localStorage to open an existing client im
 
 ## LAN troubleshooting
 
-Ethernet on the computer and Wi-Fi on the phone work together on a normal home LAN. Start with the displayed IP address. A DHCP reservation on the router can keep that IP stable. If the IP changes, an installed app can retain the old address; open the new address and pair again because browser storage belongs to each origin.
+Ethernet on the computer and Wi-Fi on the phone work together on a normal home LAN. Start with the displayed IP address, since the LAN listener [answers no other name](#addresses-and-trust) for the computer. A DHCP reservation on the router can keep that IP stable. If the IP changes, an installed app can retain the old address; open the new address and pair again because browser storage belongs to each origin.
 
 If the IP address does not load, check the computer's firewall for the TCP port reported by `mimux lan status`. Restrict any allow rule to the trusted LAN interface and subnet. For example, replace these values with your own:
 

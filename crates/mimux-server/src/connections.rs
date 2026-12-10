@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) mod app_grants;
 pub(crate) mod file_previews;
+mod lan_hosts;
 pub(crate) mod loopback_hosts;
 pub(crate) mod pairing_attempts;
 pub(crate) mod refusal_log;

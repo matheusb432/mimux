@@ -528,7 +528,8 @@ async fn serve_connections(
         },
     )
     .await?;
-    // The LAN listener serves `application` too, and admits its peers by their address instead.
+    // The LAN listener serves `application` too, and admits requests by their peer's address and
+    // the LAN address they name instead.
     // Both admissions sit outside the application's traffic counting, so what they refuse is not
     // counted as traffic.
     let loopback_application = (*application)

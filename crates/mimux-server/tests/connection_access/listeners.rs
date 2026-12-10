@@ -1,7 +1,10 @@
 //! What a server's listeners admit: unpaired clients, page start reports, LAN listener changes,
-//! and single-use stream tickets.
+//! the hosts the LAN listener answers, and single-use stream tickets.
 
-use std::process::Stdio;
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    process::Stdio,
+};
 
 use super::{anonymous_client, spawn_hermetic};
 use crate::support;
@@ -129,13 +132,14 @@ async fn lan_changes_preserve_loopback_and_refuse_occupied_ports() {
         .unwrap();
     assert!(enabled.enabled);
     assert_eq!(enabled.port, u32::from(port));
-    let mut lan = ConnectionServiceClient::new(support::connect(port).await);
-    assert!(
-        lan.get_connection_authentication(GetConnectionAuthenticationRequest {})
-            .await
-            .unwrap()
-            .into_inner()
-            .authenticated
+    assert_eq!(
+        manifest_status(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            &format!("127.0.0.1:{port}")
+        )
+        .await,
+        reqwest::StatusCode::MISDIRECTED_REQUEST,
+        "the LAN listener answers, and only at the LAN addresses it reports"
     );
     client
         .enable_lan_access(EnableLanAccessRequest { port: None })
@@ -176,6 +180,157 @@ async fn lan_changes_preserve_loopback_and_refuse_occupied_ports() {
             .await
             .is_err()
     );
+}
+
+// The network lab runs only on Linux.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lan_listener_answers_only_requests_naming_a_lan_address_it_reports() {
+    use mimux_wire::pb::{connection_service_client::ConnectionServiceClient, *};
+
+    use super::{enable_lan_access_at, run_on};
+    let Some(mut lab) = support::network_lab::NetworkLab::enter(
+        "connection_access::listeners::the_lan_listener_answers_only_requests_naming_a_lan_address_it_reports",
+    ) else {
+        return;
+    };
+    let phone = lab.add_box("phone");
+    let workspace = tempfile::tempdir().unwrap();
+    support::migrate_data_home(&workspace.path().join(".run/dev-state/data"));
+    let server = spawn_hermetic(workspace.path());
+    let lan_port = enable_lan_access_at(server.port(), phone.hub_address()).await;
+    let lan_address = SocketAddr::from((phone.hub_address(), lan_port));
+    let lan_origin = format!("http://{lan_address}");
+    let mut connections = ConnectionServiceClient::new(support::connect(server.port()).await);
+    assert_eq!(
+        connections
+            .get_connection_status(GetConnectionStatusRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .lan
+            .unwrap()
+            .ip_origins,
+        std::slice::from_ref(&lan_origin),
+        "this computer's one LAN address is its end of the phone's link"
+    );
+    let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, lan_port));
+    let rebound = format!("rebound.example:{lan_port}");
+    for (at, named, expected) in [
+        (
+            lan_address,
+            lan_address.to_string(),
+            reqwest::StatusCode::OK,
+        ),
+        (
+            lan_address,
+            rebound.clone(),
+            reqwest::StatusCode::MISDIRECTED_REQUEST,
+        ),
+        (
+            loopback,
+            loopback.to_string(),
+            reqwest::StatusCode::MISDIRECTED_REQUEST,
+        ),
+        (
+            loopback,
+            rebound.clone(),
+            reqwest::StatusCode::MISDIRECTED_REQUEST,
+        ),
+    ] {
+        assert_eq!(
+            manifest_status(at, &named).await,
+            expected,
+            "{named} at {at} from this computer"
+        );
+    }
+
+    let credential = connections
+        .issue_pairing_credential(IssuePairingCredentialRequest {
+            origin: lan_origin.clone(),
+            passcode: None,
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .credential;
+    let (rebound_status, paired_devices) = run_on(&phone, async {
+        (
+            manifest_status(lan_address, &rebound).await,
+            pair_and_count_devices(&lan_origin, credential).await,
+        )
+    });
+    assert_eq!(
+        rebound_status,
+        reqwest::StatusCode::MISDIRECTED_REQUEST,
+        "a page on the phone whose name points at this computer"
+    );
+    assert_eq!(
+        paired_devices, 1,
+        "the phone pairs at the LAN address and uses it"
+    );
+}
+
+/// Pairs with `credential` from a page at `origin` and lists the paired devices with the cookie
+/// pairing sets, as a phone's browser does, returning how many it lists.
+#[cfg(target_os = "linux")]
+async fn pair_and_count_devices(origin: &str, credential: String) -> usize {
+    use mimux_wire::pb::{
+        ListPairedDevicesRequest, PairDeviceRequest,
+        connection_service_client::ConnectionServiceClient,
+    };
+
+    use super::from_page;
+    let mut client = ConnectionServiceClient::new(
+        tonic::transport::Endpoint::from_shared(origin.to_owned())
+            .unwrap()
+            .connect()
+            .await
+            .unwrap(),
+    );
+    let paired = client
+        .pair_device(from_page(
+            PairDeviceRequest {
+                credential,
+                label: "Phone".to_owned(),
+                credential_in_response: false,
+            },
+            origin,
+        ))
+        .await
+        .unwrap();
+    let cookie = paired
+        .metadata()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let mut listing = from_page(ListPairedDevicesRequest {}, origin);
+    listing
+        .metadata_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    client
+        .list_paired_devices(listing)
+        .await
+        .unwrap()
+        .into_inner()
+        .devices
+        .len()
+}
+
+/// The status of the client's manifest at `at` for a request naming `host`.
+async fn manifest_status(at: SocketAddr, host: &str) -> reqwest::StatusCode {
+    reqwest::Client::new()
+        .get(format!("http://{at}/manifest.webmanifest"))
+        .header(reqwest::header::HOST, host)
+        .send()
+        .await
+        .unwrap()
+        .status()
 }
 
 fn client_start_report() -> mimux_wire::pb::ReportClientStartRequest {
