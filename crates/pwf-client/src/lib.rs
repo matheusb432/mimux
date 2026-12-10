@@ -31,7 +31,7 @@ pub mod settings;
 pub mod task;
 pub mod view_state;
 
-pub use pwf_wire::{change, doctor, pb};
+pub use pwf_wire::{RELEASE, change, doctor, pb};
 pub use tonic::{Code, Status};
 
 /// Resolves the endpoint `connect_local` uses, without connecting.
@@ -157,19 +157,6 @@ impl PwfClient {
         self
     }
 
-    pub async fn check_health(&self) -> Result<(), ClientError> {
-        let health = self.health().await?;
-        if !health.serving {
-            return Err(Status::unavailable("pwf-server is not serving").into());
-        }
-        if health.version.as_deref() != Some(env!("CARGO_PKG_VERSION")) {
-            return Err(
-                Status::failed_precondition("pwf-server version differs from the client").into(),
-            );
-        }
-        Ok(())
-    }
-
     #[must_use]
     pub fn project(&self) -> project::ProjectClient {
         project::ProjectClient::new(self.channel.clone(), self.request_policy.clone())
@@ -226,7 +213,7 @@ impl Interceptor for RequestPolicy {
     fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
         request.metadata_mut().insert(
             "pwf-client-version",
-            tonic::metadata::MetadataValue::from_static(env!("CARGO_PKG_VERSION")),
+            tonic::metadata::MetadataValue::from_static(RELEASE),
         );
         if let Some(box_name) = &self.box_name {
             let value = tonic::metadata::MetadataValue::try_from(box_name.as_ref())

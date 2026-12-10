@@ -408,7 +408,7 @@ mod tests {
         let mut status = Status::new(code, "answered");
         status.metadata_mut().insert(
             "pwf-server-version",
-            tonic::metadata::MetadataValue::from_static(env!("CARGO_PKG_VERSION")),
+            tonic::metadata::MetadataValue::from_static(crate::RELEASE),
         );
         status
     }

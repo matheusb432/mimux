@@ -24,7 +24,7 @@ impl Service<http::Request<Body>> for ReleaseChannel {
         Box::pin(async move {
             let response = response.await?;
             let version = response.headers().get("pwf-server-version");
-            if version == Some(&http::HeaderValue::from_static(env!("CARGO_PKG_VERSION"))) {
+            if version == Some(&http::HeaderValue::from_static(crate::RELEASE)) {
                 return Ok(response);
             }
             // Tonic can reject transport requests before the server's response layer runs.
@@ -36,7 +36,7 @@ impl Service<http::Request<Body>> for ReleaseChannel {
             }
             let mut rejection = Status::failed_precondition(format!(
                 "pwf client version {} requires a server of its release. Run `mimux doctor` to find which builds differ and how to install matching ones.",
-                env!("CARGO_PKG_VERSION")
+                crate::RELEASE
             )).into_http();
             if let Some(version) = version {
                 rejection

@@ -21,7 +21,7 @@ pub(crate) async fn inspect() -> DoctorReport {
     match std::env::current_exe() {
         Ok(cli) => checks.push(Check::pass(
             "CLI executable",
-            format!("{} (version {})", cli.display(), env!("CARGO_PKG_VERSION")),
+            format!("{} (version {})", cli.display(), pwf_client::RELEASE),
         )),
         Err(error) => checks.push(Check::fail(
             "CLI executable",
@@ -51,11 +51,11 @@ pub(crate) async fn inspect() -> DoctorReport {
     };
     checks.push(match health {
         Ok(Ok(health))
-            if health.serving && health.version.as_deref() == Some(env!("CARGO_PKG_VERSION")) =>
+            if health.serving && health.version.as_deref() == Some(pwf_client::RELEASE) =>
         {
             Check::pass(
                 "RPC",
-                format!("Serving, version {}", env!("CARGO_PKG_VERSION")),
+                format!("Serving, version {}", pwf_client::RELEASE),
             )
         }
         Ok(Ok(health)) => Check::fail(
@@ -82,7 +82,7 @@ pub(crate) async fn inspect() -> DoctorReport {
     });
     checks.extend(module_checks);
     DoctorReport {
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: pwf_client::RELEASE.into(),
         checks,
     }
 }

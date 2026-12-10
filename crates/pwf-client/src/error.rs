@@ -80,7 +80,7 @@ impl ClientError {
                 && status
                     .metadata()
                     .get("pwf-server-version")
-                    .is_some_and(|version| version.to_str().ok() != Some(env!("CARGO_PKG_VERSION")))
+                    .is_some_and(|version| version.to_str().ok() != Some(crate::RELEASE))
         )
     }
 }
@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn statuses_without_server_metadata_are_unanswered() {
-        let answered = rejection(tonic::Code::Unavailable, env!("CARGO_PKG_VERSION"));
+        let answered = rejection(tonic::Code::Unavailable, crate::RELEASE);
         assert!(matches!(answered, ClientError::Rpc(_)));
         for code in [
             tonic::Code::Unavailable,
@@ -126,10 +126,7 @@ mod tests {
     #[test]
     fn release_mismatch_requires_a_different_server_version() {
         assert!(rejection(tonic::Code::FailedPrecondition, "0.0.0-other").is_release_mismatch());
-        assert!(
-            !rejection(tonic::Code::FailedPrecondition, env!("CARGO_PKG_VERSION"))
-                .is_release_mismatch()
-        );
+        assert!(!rejection(tonic::Code::FailedPrecondition, crate::RELEASE).is_release_mismatch());
         assert!(!rejection(tonic::Code::NotFound, "0.0.0-other").is_release_mismatch());
     }
 }

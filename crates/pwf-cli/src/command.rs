@@ -80,7 +80,7 @@ pub enum RootCommand {
 #[derive(Parser, Debug)]
 #[command(
     name = PWF_COMMAND.name(),
-    version,
+    version = pwf_client::RELEASE,
     about,
     long_about = None,
     arg_required_else_help = true,

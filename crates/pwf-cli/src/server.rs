@@ -86,6 +86,6 @@ async fn status() -> anyhow::Result<String> {
         "tasks module serving on {}\nserver version: {}\nclient version: {}",
         endpoint.display(),
         health.version.as_deref().unwrap_or("unknown"),
-        env!("CARGO_PKG_VERSION"),
+        pwf_client::RELEASE,
     ))
 }
