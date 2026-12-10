@@ -1,6 +1,6 @@
 # Mimux patch to error-meta
 
-This directory holds the source and tests of error-meta 0.1.0, an unpublished derive library, at commit `840c3bf0b9b532b85b61f6228f083e91116b093e`.
+This directory holds the source and tests of error-meta 0.1.0, an unpublished derive library, at commit `8ec33dcec29d90f6537c9a6d77c0a2469be2b5ec`.
 The copy keeps public clones and release builds independent of a separate checkout of that library.
 The workspace manifest's `error-meta` dependency resolves to it by path; [Git](../../docs/agents/git/README.md) describes how gtl uses its derive.
 
