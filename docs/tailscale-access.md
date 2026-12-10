@@ -76,9 +76,9 @@ The codes are `not_installed`, `not_connected`, `node_missing`, `dns_unavailable
 Consumers classify the code; the reason is diagnostic text whose wording may change.
 The server preserves that category as a Protobuf enum, and the browser decodes it
 before selecting a setup instruction. An older CLI report without a code, an
-unknown code, or an unsupported report version produces `cli_incompatible` and
-asks for matching Mimux binaries. Build and install the matching client and server
-together when changing this contract.
+unknown code, or an unsupported report version produces `cli_incompatible`, whose
+setup instruction sends the user to [`mimux doctor`](platform-installation.md#checking-the-setup).
+Build and install the matching client and server together when changing this contract.
 
 The server runs status, enable, and disable with `--json` and checks each report
 against its documented exit code. A successful enable or disable RPC returns the
@@ -107,6 +107,7 @@ server stops the CLI two seconds later and reports the same category with
 | 4 | Unhealthy server or conflicting Serve configuration |
 | 5 | Required executable, Tailscale state, capability, or permission unavailable |
 | 6 | Named project, profile, or terminal layout not found |
+| 7 | A `mimux doctor` check failed |
 
 `mimux status` reads process and TCP listener state locally. Healthy means one `mimux-server` process owns every loopback listener on the configured port. Linux uses `/proc`; macOS and Windows use the platform socket tables through `listeners`. The command does not execute `mimux-server` or call an HTTP or WebTransport endpoint.
 

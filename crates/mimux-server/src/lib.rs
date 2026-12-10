@@ -13,6 +13,7 @@ mod connections;
 mod data;
 mod demand;
 mod demo;
+mod doctor;
 mod file_operations;
 mod git_module;
 pub mod grpc;

@@ -29,7 +29,7 @@ pub struct UserConfig {
 
 impl UserConfig {
     pub fn load() -> Result<Self, Error> {
-        Self::load_from(local_server::configuration_path()?)
+        Ok(Self::load_from(local_server::configuration_path()?)?)
     }
 
     pub const fn server_port(&self) -> Option<ConfiguredServerPort> {
@@ -125,14 +125,35 @@ impl UserConfig {
         Ok(local_server::configuration_path()?)
     }
 
-    fn load_from(path: PathBuf) -> Result<Self, Error> {
-        let document = local_server::read_configuration(&path)?;
-        let server_port = local_server::configured_port(&document, &path)?;
+    pub(crate) fn load_from(path: PathBuf) -> Result<Self, UserConfigLoadError> {
+        let document = local_server::read_configuration(&path)
+            .map_err(|error| UserConfigLoadError::Unreadable(error.into()))?;
+        let server_port = local_server::configured_port(&document, &path)
+            .map_err(|error| UserConfigLoadError::Setting(error.into()))?;
         Ok(Self {
             path,
             document,
             server_port,
         })
+    }
+}
+
+/// Why the configuration file could not become a [`UserConfig`].
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum UserConfigLoadError {
+    /// The file cannot be read or is not TOML, so none of its settings can be read.
+    #[error(transparent)]
+    Unreadable(Error),
+    /// The file is TOML, but a setting this CLI reads from it is unusable.
+    #[error(transparent)]
+    Setting(Error),
+}
+
+impl From<UserConfigLoadError> for Error {
+    fn from(error: UserConfigLoadError) -> Self {
+        match error {
+            UserConfigLoadError::Unreadable(error) | UserConfigLoadError::Setting(error) => error,
+        }
     }
 }
 
@@ -345,7 +366,27 @@ mod tests {
 
         let error = UserConfig::load_from(path).err().unwrap();
 
-        assert!(matches!(error, Error::InvalidInvocation(_)));
+        assert!(
+            matches!(
+                error,
+                UserConfigLoadError::Setting(Error::InvalidInvocation(_))
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_toml_is_unreadable_rather_than_a_refused_setting() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        fs::write(&path, "[server\n").unwrap();
+
+        let error = UserConfig::load_from(path).err().unwrap();
+
+        assert!(
+            matches!(error, UserConfigLoadError::Unreadable(_)),
+            "{error:?}"
+        );
     }
 
     #[test]

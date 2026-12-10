@@ -61,7 +61,7 @@ where
                 != Some(&http::HeaderValue::from_static(VERSION))
         {
             let mut response = Status::failed_precondition(format!(
-                "pwf-server requires client version {VERSION}. Install matching binaries and restart the server."
+                "pwf-server requires client version {VERSION}. Run `mimux doctor` to find which builds differ and how to install matching ones."
             )).into_http();
             response.headers_mut().insert(
                 "pwf-server-version",

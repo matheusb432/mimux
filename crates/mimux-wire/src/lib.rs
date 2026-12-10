@@ -13,6 +13,7 @@ pub mod ghostty;
 pub mod phone_computer_list;
 pub mod phone_relay;
 pub mod quake;
+pub mod server_doctor;
 pub mod session_window;
 
 #[cfg(feature = "grpc")]

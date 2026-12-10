@@ -17,6 +17,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | Configuration document and settings | [Configuration](../../crates/mimux-cli/src/config.rs) |
 | Setup, start/stop, and autostart | [Lifecycle](../../crates/mimux-cli/src/lifecycle.rs) and [native service](../../crates/mimux-native-service/src/lib.rs) |
 | Process and listener health | [Server inspection](../../crates/mimux-cli/src/server.rs) |
+| Setup checks, `mimux doctor`, and the report `mimux connect` prints when Mimux does not start | [Doctor](../../crates/mimux-cli/src/doctor.rs), which runs the sibling [`mimux-server doctor`](../../crates/mimux-server/src/doctor.rs) for the server's configuration readers and hosted releases; [Platform installation](../platform-installation.md#checking-the-setup) owns the checks and [connecting a phone](../connections.md) the report after a failed `connect` |
 | The disposable demo, `mimux demo` | [CLI command](../../crates/mimux-cli/src/demo.rs), which runs the sibling [`mimux-server demo`](../../crates/mimux-server/src/demo.rs); [Demo](#demo) owns the contract |
 | Tailscale state and handler classification | [Tailscale adapter](../../crates/mimux-cli/src/tailscale.rs) |
 | Connection and device commands | [CLI adapter](../../crates/mimux-cli/src/connections.rs) and [server command](../../crates/mimux-server/src/connections/command.rs) |

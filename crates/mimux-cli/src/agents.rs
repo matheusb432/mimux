@@ -3,7 +3,7 @@
 
 mod claude_session;
 mod codex_client;
-mod install;
+pub(crate) mod install;
 mod quiet;
 mod spool;
 mod threads;

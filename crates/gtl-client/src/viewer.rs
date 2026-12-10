@@ -11,7 +11,10 @@ pub use native::{ViewerClient, ViewerRowStream, ViewerVersionStream};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ViewerClientError {
     /// The desktop viewer and gtl-server use different viewer protocol versions.
-    #[error("This desktop viewer and gtl-server use different versions. Update and restart both.")]
+    #[error(
+        "This desktop viewer and mimux-server are different builds. Install matching builds and \
+         restart both; `mimux doctor` reports which installed builds differ."
+    )]
     ProtocolMismatch,
     /// The connection to gtl-server is missing or broke.
     #[error("The desktop viewer is temporarily unavailable.")]

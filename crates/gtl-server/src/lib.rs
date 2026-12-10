@@ -18,6 +18,10 @@ mod state;
 mod viewer_runtime;
 mod worktree_statuses;
 
+/// This build's release, which the git module reports to gtl's clients and which their release
+/// must match.
+pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
+
 pub use diff_window::DiffWindowCommand;
 #[cfg(feature = "testing")]
 pub use gtl_application::ports::InMemoryProjectCatalogue;

@@ -43,10 +43,7 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
             crate::monitor::run(resolved_port(cli.port)?, arguments).await
         }
         Command::Connect(arguments) => {
-            let mut configuration = UserConfig::load()?;
-            let port = configured_port(cli.port, &configuration)?;
-            crate::connections::open(port, &mut configuration, arguments.no_open, arguments.name)
-                .await
+            crate::connections::connect(cli.port, arguments.no_open, arguments.name).await
         }
         Command::Lan(arguments) => {
             crate::connections::lan(resolved_port(cli.port)?, arguments.command)
@@ -94,6 +91,8 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
         Command::Status(args) => {
             crate::server::status_with_sleep_holds(resolved_port(cli.port)?, args.json).await
         }
+        // Reads a broken configuration as one of its findings rather than failing on it.
+        Command::Doctor(arguments) => crate::doctor::run(cli.port, &arguments).await,
         Command::Autostart(args) => {
             let port = resolved_port(cli.port)?;
             match args.command {
@@ -124,7 +123,7 @@ pub(crate) fn resolved_port(
     configured_port(flag, &UserConfig::load()?)
 }
 
-fn configured_port(
+pub(crate) fn configured_port(
     flag: Option<ConfiguredServerPort>,
     configuration: &UserConfig,
 ) -> Result<ConfiguredServerPort, Error> {

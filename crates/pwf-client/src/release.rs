@@ -35,7 +35,7 @@ impl Service<http::Request<Body>> for ReleaseChannel {
                 return Ok(response);
             }
             let mut rejection = Status::failed_precondition(format!(
-                "pwf client version {} requires a matching server. Run pwf server status, then install matching binaries and restart the server.",
+                "pwf client version {} requires a server of its release. Run `mimux doctor` to find which builds differ and how to install matching ones.",
                 env!("CARGO_PKG_VERSION")
             )).into_http();
             if let Some(version) = version {

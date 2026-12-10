@@ -186,6 +186,109 @@ pub(super) fn run(direction: Direction, arguments: Arguments) -> Result<String, 
     Ok(report)
 }
 
+/// What `install` would register in Claude Code's and Codex's homes, those it would edit without
+/// flags, for `mimux doctor`.
+pub(crate) struct Registrations {
+    pub(crate) claude_code: Result<RegistrationHome, Error>,
+    pub(crate) codex: Result<RegistrationHome, Error>,
+}
+
+pub(crate) enum RegistrationHome {
+    /// The home defaulted to a directory that does not exist, so the harness is not set up here.
+    Missing(PathBuf),
+    Present {
+        hooks: Result<HooksRegistration, Error>,
+        mcp_servers: Result<McpServersRegistration, Error>,
+    },
+}
+
+pub(crate) struct HooksRegistration {
+    pub(crate) file: PathBuf,
+    /// The events `install` would add a report hook to.
+    pub(crate) missing_events: Vec<String>,
+    /// The Codex configuration that turns every hook off, when one does.
+    pub(crate) turned_off_by: Option<PathBuf>,
+}
+
+pub(crate) struct McpServersRegistration {
+    pub(crate) file: PathBuf,
+    /// The servers `install` would add.
+    pub(crate) missing: Vec<String>,
+    /// The names an entry running another command holds, so `install` adds no server there.
+    pub(crate) taken: Vec<&'static str>,
+}
+
+pub(crate) fn registrations() -> Registrations {
+    let home_directory = std::env::home_dir();
+    let claude_code = CLAUDE_CODE
+        .home(None, home_directory.as_deref())
+        .map(|home| match home {
+            Home::Missing(home) => RegistrationHome::Missing(home),
+            Home::Edited(home, source) => RegistrationHome::Present {
+                hooks: hooks_registration(
+                    &home.join(CLAUDE_SETTINGS_FILE_NAME),
+                    &hooks::CLAUDE_CODE,
+                    None,
+                ),
+                mcp_servers: mcp_servers_registration(
+                    &claude_state_path(&home, source, home_directory.as_deref()),
+                    claude_mcp::install,
+                ),
+            },
+        });
+    let codex = CODEX
+        .home(None, home_directory.as_deref())
+        .map(|home| match home {
+            Home::Missing(home) => RegistrationHome::Missing(home),
+            Home::Edited(home, _) => {
+                let config_path = home.join(CODEX_CONFIG_FILE_NAME);
+                RegistrationHome::Present {
+                    hooks: hooks_registration(
+                        &home.join(CODEX_HOOKS_FILE_NAME),
+                        &hooks::CODEX,
+                        Some(&config_path),
+                    ),
+                    mcp_servers: mcp_servers_registration(&config_path, codex_config::install),
+                }
+            }
+        });
+    Registrations { claude_code, codex }
+}
+
+/// The hooks file at `path` as `install` reads it, and whether the Codex configuration at
+/// `switch_path`, when given, turns hooks off.
+fn hooks_registration(
+    path: &Path,
+    hooks: &hooks::ReportHooks,
+    switch_path: Option<&Path>,
+) -> Result<HooksRegistration, Error> {
+    let edit =
+        hooks::install(read(path)?.as_deref(), hooks).map_err(|error| invalid(path, &error))?;
+    let turned_off_by = match switch_path {
+        Some(switch_path) if codex_config::hooks_disabled(read(switch_path)?.as_deref()) => {
+            Some(switch_path.to_owned())
+        }
+        _ => None,
+    };
+    Ok(HooksRegistration {
+        file: path.to_owned(),
+        missing_events: edit.events,
+        turned_off_by,
+    })
+}
+
+fn mcp_servers_registration<E: std::error::Error>(
+    path: &Path,
+    install: impl FnOnce(Option<&str>) -> Result<McpServersEdit, E>,
+) -> Result<McpServersRegistration, Error> {
+    let edit = install(read(path)?.as_deref()).map_err(|error| invalid(path, &error))?;
+    Ok(McpServersRegistration {
+        file: path.to_owned(),
+        missing: edit.changed,
+        taken: edit.taken,
+    })
+}
+
 fn plan_claude_code(
     plan: &mut Plan,
     home: &Path,
@@ -344,6 +447,10 @@ fn read(path: &Path) -> Result<Option<String>, Error> {
             path.display()
         ))),
     }
+}
+
+fn invalid(path: &Path, error: &dyn std::error::Error) -> Error {
+    Error::InvalidInvocation(format!("`{}` is not valid: {error}", path.display()))
 }
 
 fn uneditable(path: &Path, error: &dyn std::error::Error) -> Error {

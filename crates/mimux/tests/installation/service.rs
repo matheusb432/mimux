@@ -268,15 +268,9 @@ fn printed_machine_name(output: &Output) -> TestResult<String> {
         .to_owned())
 }
 
-fn unused_port() -> TestResult<u16> {
-    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port())
-}
-
 /// Polls `mimux status --json` until it exits with `exit_code`, which the service needs some
 /// seconds to reach while the server creates its database.
-fn wait_for_status(
+pub(super) fn wait_for_status(
     fixture: &Fixture,
     service: &ServiceProcess,
     exit_code: i32,

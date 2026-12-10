@@ -13,8 +13,8 @@ use crate::{
 };
 
 const HTTPS_PORT: u16 = 443;
-const MINIMUM_MAJOR_VERSION: u32 = 1;
-const MINIMUM_MINOR_VERSION: u32 = 52;
+pub(crate) const MINIMUM_MAJOR_VERSION: u32 = 1;
+pub(crate) const MINIMUM_MINOR_VERSION: u32 = 52;
 const SCHEMA_VERSION: u8 = 1;
 
 pub fn enable(
@@ -168,7 +168,9 @@ fn disable_mapping(
     }
 }
 
-fn inspect_status(
+/// The mapping's state, or the prerequisite that keeps Tailscale from serving Mimux, such as
+/// `MagicDNS` or HTTPS certificates being off.
+pub(crate) fn inspect_status(
     port: ConfiguredServerPort,
     runner: &CommandRunner,
 ) -> Result<TailscaleState, Error> {
@@ -317,7 +319,8 @@ fn require_supported_version(output: &str) -> Result<(), Error> {
         return Err(unavailable(
             TailscaleUnavailableReason::VersionUnsupported,
             format!(
-                "Tailscale {}.{} is too old; Mimux requires Tailscale 1.52 or newer",
+                "Tailscale {}.{} is too old; Mimux requires Tailscale \
+                 {MINIMUM_MAJOR_VERSION}.{MINIMUM_MINOR_VERSION} or newer",
                 version.0, version.1
             ),
         ));
@@ -595,7 +598,7 @@ impl TailscaleReport {
 
 #[derive(Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-enum TailscaleState {
+pub(crate) enum TailscaleState {
     Enabled {
         port: u16,
         url: String,

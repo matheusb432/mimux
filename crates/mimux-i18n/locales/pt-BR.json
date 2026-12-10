@@ -1555,7 +1555,7 @@
     "setup_conflict_summary": "Outro serviço já está usando o endereço do Tailscale.",
     "setup_conflict_instruction": "Execute mimux tailscale status neste computador para identificar o serviço em conflito. Altere ou pare esse serviço antes de ativar o HTTPS do Mimux.",
     "setup_update_summary": "Atualize o software deste computador antes de ativar o acesso seguro.",
-    "setup_update_instruction": "Execute mimux tailscale status neste computador. Atualize o software indicado: Tailscale ou versões compatíveis de mimux e mimux-server.",
+    "setup_update_instruction": "Execute mimux doctor neste computador. Ele indica o software a atualizar: o Tailscale, ou mimux e mimux-server quando forem compilações diferentes.",
     "setup_diagnose_summary": "O Mimux não conseguiu confirmar que o Tailscale está pronto neste computador.",
     "setup_diagnose_instruction": "Execute mimux tailscale status neste computador. Siga as instruções para instalar, iniciar ou entrar no Tailscale. Os detalhes técnicos abaixo mostram o erro informado.",
     "this_computer": "Este computador: {{origin}}",

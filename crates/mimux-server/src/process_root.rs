@@ -65,6 +65,7 @@ pub async fn run(client: crate::EmbeddedClient) -> anyhow::Result<()> {
         }
         Some(Cmd::Demo(arguments)) => crate::demo::run(arguments).await,
         Some(Cmd::Deliver(arguments)) => crate::build_delivery::run(arguments),
+        Some(Cmd::Doctor) => crate::doctor::run(&resolved_home()?),
         Some(Cmd::PhoneComputers(arguments)) => {
             let state_directory = crate::paths::resolve_state_directory(
                 false,

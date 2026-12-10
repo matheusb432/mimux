@@ -12,6 +12,8 @@ pub enum ExitCode {
     Conflict,
     Unavailable,
     NotFound,
+    /// A `mimux doctor` check failed.
+    CheckFailed,
 }
 
 impl ExitCode {
@@ -24,6 +26,7 @@ impl ExitCode {
             Self::Conflict => 4,
             Self::Unavailable => 5,
             Self::NotFound => 6,
+            Self::CheckFailed => 7,
         }
     }
 }

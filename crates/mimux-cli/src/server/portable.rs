@@ -6,7 +6,7 @@ use std::{
 use listeners::{Protocol, SocketState};
 use mimux_models::connections::ConfiguredServerPort;
 
-use super::{ListenerSnapshot, ProcessSnapshot, ServerSnapshot};
+use super::{ListenerSnapshot, ProcessSnapshot, ServerSnapshot, UdpSocketSnapshot};
 use crate::error::Error;
 
 const SERVER_PROCESS_NAME: &str = "mimux-server";
@@ -58,6 +58,30 @@ pub(super) fn inspect(port: ConfiguredServerPort) -> Result<ServerSnapshot, Erro
     let mut owners = owners.into_values().collect::<Vec<_>>();
     owners.sort_by_key(|owner| owner.pid);
     Ok(ServerSnapshot { listeners, owners })
+}
+
+pub(super) fn udp_sockets(port: ConfiguredServerPort) -> Result<Vec<UdpSocketSnapshot>, Error> {
+    let mut sockets = listeners::get_all()
+        .map_err(|error| Error::Unavailable(format!("UDP socket inspection failed: {error}")))?
+        .into_iter()
+        .filter(|socket| socket.protocol == Protocol::UDP && socket.socket.port() == port.get())
+        .fold(
+            HashMap::<std::net::IpAddr, Vec<i32>>::new(),
+            |mut sockets, socket| {
+                let holders = sockets.entry(socket.socket.ip()).or_default();
+                if let Ok(pid) = i32::try_from(socket.process.pid)
+                    && !holders.contains(&pid)
+                {
+                    holders.push(pid);
+                }
+                sockets
+            },
+        )
+        .into_iter()
+        .map(|(address, holders)| UdpSocketSnapshot { address, holders })
+        .collect::<Vec<_>>();
+    sockets.sort_by_key(|socket| socket.address);
+    Ok(sockets)
 }
 
 /// The `listeners` crate lists sockets but not open files, so on these platforms the listener

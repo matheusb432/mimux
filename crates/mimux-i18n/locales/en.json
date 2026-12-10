@@ -1555,7 +1555,7 @@
     "setup_conflict_summary": "Another service is already using the Tailscale address.",
     "setup_conflict_instruction": "On this computer, run mimux tailscale status to identify the conflicting service. Move or stop that service before enabling Mimux HTTPS.",
     "setup_update_summary": "This computer needs a software update before secure access can start.",
-    "setup_update_instruction": "Run mimux tailscale status on this computer. Update the software it identifies: Tailscale, or matching mimux and mimux-server versions.",
+    "setup_update_instruction": "Run mimux doctor on this computer. It names the software to update: Tailscale, or mimux and mimux-server when they are different builds.",
     "setup_diagnose_summary": "Mimux could not confirm that Tailscale is ready on this computer.",
     "setup_diagnose_instruction": "On this computer, run mimux tailscale status. Follow its instructions to install, start, or sign in to Tailscale. Technical details below show the reported error.",
     "this_computer": "This computer: {{origin}}",

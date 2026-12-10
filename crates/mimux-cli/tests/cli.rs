@@ -44,7 +44,7 @@ fn help_exposes_the_installation_and_access_commands() -> TestResult {
         assert!(help.contains(command), "missing command {command}: {help}");
     }
     assert!(lists_command(&help, "gui"), "{help}");
-    assert!(!help.contains("doctor"));
+    assert!(lists_command(&help, "doctor"), "{help}");
     Ok(())
 }
 

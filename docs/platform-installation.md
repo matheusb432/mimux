@@ -80,10 +80,24 @@ The server runs `tmux` from the service's `PATH` unless [`MIMUX_TMUX_BINARY`](..
 
 Browsers reach terminals through [WebTransport on UDP](connections.md#webtransport-streams) at the server port. Tailscale Serve forwards only the HTTPS traffic, so a phone on the tailnet or LAN still needs inbound UDP to reach the host:
 
-- Windows Defender Firewall blocks it until an administrator allows `mimux-server.exe`, for example with `New-NetFirewallRule -DisplayName "Mimux terminals" -Direction Inbound -Program "$env:USERPROFILE\.cargo\bin\mimux-server.exe" -Protocol UDP -LocalPort 7681 -Action Allow -Profile Private`. Adjust the program path for another install root and the port for another configured port.
+- Windows Defender Firewall blocks it until an administrator allows `mimux-server.exe`, as [`mimux doctor`](#checking-the-setup) prints for this install's path, port, and network profiles, for example with `New-NetFirewallRule -DisplayName "Mimux terminals" -Direction Inbound -Program "$env:USERPROFILE\.cargo\bin\mimux-server.exe" -Protocol UDP -LocalPort 7681 -Action Allow -Profile Private`. Adjust the program path for another install root and the port for another configured port.
 - The macOS Application Firewall, when enabled, asks again after each `cargo install` because the rebuilt executable has a new signature.
 
 LAN pairing advertises private IPv4 addresses on the interface that carries the default route. Linux reads the route table; macOS and Windows ask the routing table which local address reaches another network.
+
+## Checking the setup
+
+`mimux doctor` checks the steps of setting Mimux up on this machine that commonly fail and prints each as PASS, WARN, FAIL, or SKIP, with the fix for each problem. It exits with the [check-failed code](tailscale-access.md#port-and-machine-readable-status) when a check fails; warnings and skipped checks leave it at 0. `--json` prints the versioned report that [the report module](../crates/mimux-cli/src/doctor/report.rs) defines. It checks:
+
+- that `mimux-server` sits beside `mimux` and comes from the same release;
+- the configuration file, read by the server's own readers through `mimux-server doctor`, and the machine name, `remote.name`;
+- the tmux or herdr-core (`hc`) that the saved lifecycle needs;
+- the user service's registration, and whether Mimux runs;
+- the [WebTransport UDP port](connections.md#webtransport-streams): that the server holds it at the addresses Tailscale Serve serves, or, while Mimux is stopped, that no other process holds it;
+- the firewall: whether ufw is on, on Linux; the Application Firewall's rule for `mimux-server`, on macOS; and Windows Defender Firewall's rules for that UDP port on the network profiles of this machine's networks, on Windows, where it suggests marking a network private rather than opening the port on the Public profile, which covers every network Windows does not trust;
+- [Tailscale](tailscale-access.md)'s MagicDNS and HTTPS certificates, skipped when Tailscale is not installed;
+- the Claude Code and Codex hooks and MCP servers that `mimux agents install` registers, skipped for a harness without a home directory;
+- that `pwf` and `gtl` on `PATH` are of the releases mimux-server hosts.
 
 ## Common smoke test
 

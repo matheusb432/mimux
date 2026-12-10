@@ -78,6 +78,8 @@ pub enum Command {
     Down,
     /// Report local mimux-server health.
     Status(StatusArgs),
+    /// Check this machine's Mimux setup and say how to fix each step that fails.
+    Doctor(crate::doctor::Arguments),
     /// Manage whether Mimux starts when the user logs in.
     Autostart(AutostartArgs),
     /// Manage the node-local Tailscale Serve mapping.

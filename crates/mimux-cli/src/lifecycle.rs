@@ -1,11 +1,14 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    process::{Command, Output},
     time::Duration,
 };
 
-use mimux_models::{MachineName, connections::ConfiguredServerPort};
+use mimux_models::{
+    MachineName,
+    connections::ConfiguredServerPort,
+    system_settings::{TerminalMultiplexer, TerminalShellLifecycle},
+};
 use mimux_native_service::{MimuxService, ServiceStatus};
 use sqlx::{
     Connection as _, SqliteConnection,
@@ -16,9 +19,13 @@ use crate::{
     config::{UserConfig, database_path},
     error::Error,
     output::Outcome,
+    process::{self, CommandOutput, CommandRunner},
 };
 
 const SERVER_BINARY: &str = "mimux-server";
+/// Bounds each `--version` call that checks an executable Mimux runs, so a hung one fails the
+/// check rather than hanging setup or `mimux doctor`.
+const VERSION_PROBE_DURATION_MAX: Duration = Duration::from_secs(10);
 
 #[cfg(windows)]
 const SERVER_FILE_NAME: &str = "mimux-server.exe";
@@ -35,11 +42,8 @@ pub async fn setup(
     let machine_name = crate::machine_name::choose_for(configuration, requested_name)?;
     let database_path = database_path()?;
     let settings = setup_settings(&database_path).await?;
-    match settings.terminal_shell_lifecycle.as_str() {
-        // A database the server has not migrated yet can hold `zellij`, which it migrates to tmux.
-        "tmux" | "zellij" => require_multiplexer("tmux", "-V")?,
-        "herdr-core" => require_multiplexer("hc", "--version")?,
-        _ => {}
+    if let Some(multiplexer) = settings.multiplexer {
+        require_multiplexer(multiplexer)?;
     }
 
     let service = MimuxService::new(&runtime.server, port.get());
@@ -97,7 +101,7 @@ pub fn down() -> Result<Outcome, Error> {
 
 pub async fn set_autostart(port: ConfiguredServerPort, enabled: bool) -> Result<Outcome, Error> {
     let runtime = Runtime::locate()?;
-    require_binary_version(&runtime.server, SERVER_BINARY)?;
+    runtime.validate()?;
     let service = MimuxService::new(&runtime.server, port.get());
     set_autostart_consistently(&database_path()?, &service, enabled).await?;
     let state = if enabled { "enabled" } else { "disabled" };
@@ -171,7 +175,7 @@ async fn setup_settings(database_path: &Path) -> Result<SetupSettings, Error> {
     {
         return Ok(SetupSettings::default());
     }
-    let terminal_shell_lifecycle: String = sqlx::query_scalar(
+    let saved_lifecycle: String = sqlx::query_scalar(
         "SELECT terminal_shell_lifecycle FROM system_settings WHERE system_settings_id = 1",
     )
     .fetch_optional(&mut connection)
@@ -190,23 +194,50 @@ async fn setup_settings(database_path: &Path) -> Result<SetupSettings, Error> {
         false
     };
     Ok(SetupSettings {
-        terminal_shell_lifecycle,
+        multiplexer: lifecycle_multiplexer(&saved_lifecycle),
         autostart_enabled,
     })
 }
 
+#[derive(Default)]
 struct SetupSettings {
-    terminal_shell_lifecycle: String,
+    multiplexer: Option<TerminalMultiplexer>,
     autostart_enabled: bool,
 }
 
-impl Default for SetupSettings {
-    fn default() -> Self {
-        Self {
-            terminal_shell_lifecycle: "shell".to_owned(),
-            autostart_enabled: false,
-        }
+/// The multiplexer a saved `terminal_shell_lifecycle` runs terminals in; none for direct shells
+/// or a lifecycle this build does not know.
+fn lifecycle_multiplexer(saved: &str) -> Option<TerminalMultiplexer> {
+    // A database the server has not migrated yet can hold `zellij`, which it migrates to tmux.
+    if saved == "zellij" {
+        return Some(TerminalMultiplexer::Tmux);
     }
+    TerminalShellLifecycle::try_from(saved)
+        .ok()
+        .and_then(TerminalShellLifecycle::multiplexer)
+}
+
+/// The program that runs `multiplexer`'s terminals.
+pub(crate) const fn multiplexer_program(multiplexer: TerminalMultiplexer) -> &'static str {
+    match multiplexer {
+        TerminalMultiplexer::Tmux => "tmux",
+        TerminalMultiplexer::HerdrCore => "hc",
+    }
+}
+
+const fn multiplexer_version_flag(multiplexer: TerminalMultiplexer) -> &'static str {
+    match multiplexer {
+        TerminalMultiplexer::Tmux => "-V",
+        TerminalMultiplexer::HerdrCore => "--version",
+    }
+}
+
+/// The multiplexer the database at `database_path` selects, read without creating or migrating
+/// it; none for direct shells or while no database exists.
+pub(crate) async fn saved_multiplexer(
+    database_path: &Path,
+) -> Result<Option<TerminalMultiplexer>, Error> {
+    Ok(setup_settings(database_path).await?.multiplexer)
 }
 
 async fn connect_database(path: &Path) -> Result<SqliteConnection, Error> {
@@ -262,74 +293,141 @@ impl Runtime {
         })
     }
 
-    fn validate(&self) -> Result<(), Error> {
-        require_binary_version(&self.server, SERVER_BINARY)
+    fn validate(&self) -> Result<(), ServerExecutableError> {
+        let output = command_output(&self.server, &["--version"])
+            .map_err(ServerExecutableError::Unrunnable)?;
+        if !output.status.success() {
+            return Err(ServerExecutableError::VersionUnreported {
+                path: self.server.clone(),
+                diagnostic: output.diagnostic(),
+            });
+        }
+        let expected = format!("{SERVER_BINARY} {}", env!("CARGO_PKG_VERSION"));
+        if output.stdout.trim() != expected {
+            return Err(ServerExecutableError::Mismatched {
+                path: self.server.clone(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Why the `mimux-server` beside this `mimux` cannot serve it.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ServerExecutableError {
+    #[error(transparent)]
+    Unrunnable(Error),
+    #[error("`{}` could not report its version: {diagnostic}", path.display())]
+    VersionUnreported { path: PathBuf, diagnostic: String },
+    #[error("`{}` does not match mimux {}", path.display(), env!("CARGO_PKG_VERSION"))]
+    Mismatched { path: PathBuf },
+}
+
+impl From<ServerExecutableError> for Error {
+    fn from(error: ServerExecutableError) -> Self {
+        match error {
+            ServerExecutableError::Unrunnable(error) => error,
+            ServerExecutableError::VersionUnreported { .. } => Self::Unavailable(error.to_string()),
+            ServerExecutableError::Mismatched { .. } => Self::Unavailable(format!(
+                "{error}; `mimux doctor` says how to install matching builds"
+            )),
+        }
     }
 }
 
 pub(crate) fn installed_server() -> Result<PathBuf, Error> {
-    let runtime = Runtime::locate()?;
+    Ok(server_executable()?)
+}
+
+/// The `mimux-server` beside this `mimux`, once it reports this build's version.
+pub(crate) fn server_executable() -> Result<PathBuf, ServerExecutableError> {
+    let runtime = Runtime::locate().map_err(ServerExecutableError::Unrunnable)?;
     runtime.validate()?;
     Ok(runtime.server)
 }
 
-fn require_binary_version(path: &Path, name: &str) -> Result<(), Error> {
-    let output = command_output(path, &["--version"])?;
-    let expected = format!("{name} {}", env!("CARGO_PKG_VERSION"));
-    if !output.status.success() {
-        return Err(Error::Unavailable(format!(
-            "`{}` could not report its version: {}",
-            path.display(),
-            diagnostic(&output)
-        )));
-    }
-    if String::from_utf8_lossy(&output.stdout).trim() != expected {
-        return Err(Error::Unavailable(format!(
-            "`{}` does not match mimux {}",
-            path.display(),
-            env!("CARGO_PKG_VERSION")
-        )));
-    }
-    Ok(())
-}
-
-/// Requires `program` to report its own name followed by a version.
-fn require_multiplexer(program: &str, version_flag: &str) -> Result<(), Error> {
+/// Requires `multiplexer` to report its own name followed by a version, and returns that report.
+pub(crate) fn require_multiplexer(multiplexer: TerminalMultiplexer) -> Result<String, Error> {
+    let (program, version_flag) = (
+        multiplexer_program(multiplexer),
+        multiplexer_version_flag(multiplexer),
+    );
     let output = command_output(Path::new(program), &[version_flag])?;
-    let version = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() || !version.trim().starts_with(&format!("{program} ")) {
+    let version = output.stdout.trim();
+    if !output.status.success() || !version.starts_with(&format!("{program} ")) {
         return Err(Error::Unavailable(format!(
             "`{program} {version_flag}` did not report a usable {program} installation: {}",
-            diagnostic(&output)
+            output.diagnostic()
         )));
     }
-    Ok(())
+    Ok(version.to_owned())
 }
 
-fn command_output(program: &Path, arguments: &[&str]) -> Result<Output, Error> {
-    Command::new(program)
-        .args(arguments)
-        .output()
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
+fn command_output(program: &Path, arguments: &[&str]) -> Result<CommandOutput, Error> {
+    bounded_output(
+        &CommandRunner::new(VERSION_PROBE_DURATION_MAX),
+        program,
+        arguments,
+    )
+}
+
+fn bounded_output(
+    runner: &CommandRunner,
+    program: &Path,
+    arguments: &[&str],
+) -> Result<CommandOutput, Error> {
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|&argument| argument.to_owned())
+        .collect();
+    runner
+        .run(program, &arguments, &[])
+        .map_err(|error| match error {
+            process::Error::Spawn { source, .. } if source.kind() == io::ErrorKind::NotFound => {
                 Error::Unavailable(format!(
                     "`{}` is not installed or executable",
                     program.display()
                 ))
-            } else {
-                Error::Unexpected(format!("running `{}` failed: {error}", program.display()))
             }
+            process::Error::Timeout { .. } => Error::Unavailable(error.to_string()),
+            error => Error::Unexpected(format!("running `{}` failed: {error}", program.display())),
         })
 }
 
-fn diagnostic(output: &Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.trim().is_empty() {
-        return stderr.trim().to_owned();
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    #[test]
+    fn a_saved_lifecycle_selects_its_multiplexer_and_zellij_selects_tmux() {
+        assert_eq!(
+            lifecycle_multiplexer("zellij"),
+            Some(TerminalMultiplexer::Tmux)
+        );
+        assert_eq!(
+            lifecycle_multiplexer("herdr-core"),
+            Some(TerminalMultiplexer::HerdrCore)
+        );
+        for saved in ["shell", "screen"] {
+            assert_eq!(lifecycle_multiplexer(saved), None, "{saved}");
+        }
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !stdout.trim().is_empty() {
-        return stdout.trim().to_owned();
+
+    #[test]
+    fn a_version_probe_that_does_not_answer_fails_within_its_budget() {
+        let started = Instant::now();
+
+        let error = bounded_output(
+            &CommandRunner::new(Duration::from_millis(100)),
+            Path::new("sh"),
+            &["-c", "sleep 5"],
+        )
+        .err()
+        .unwrap();
+
+        assert!(matches!(error, Error::Unavailable(_)), "{error:?}");
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
-    format!("process exited with {}", output.status)
 }

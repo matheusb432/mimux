@@ -288,6 +288,12 @@ fn result_id(record: &serde_json::Value) -> TestResult<String> {
         .to_string())
 }
 
+fn unused_port() -> TestResult<u16> {
+    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port())
+}
+
 fn write_executable(path: &Path, body: &str) -> std::io::Result<()> {
     fs::write(path, body)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))
@@ -457,6 +463,7 @@ impl Fixture {
 }
 
 mod data_import;
+mod doctor;
 mod profiles;
 mod project_checkouts;
 mod project_delivery;

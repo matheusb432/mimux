@@ -48,7 +48,7 @@ pub async fn status_with_sleep_holds(
     report(state, sleep_holds, json)
 }
 
-fn current_state(port: ConfiguredServerPort) -> Result<ServerState, Error> {
+pub(crate) fn current_state(port: ConfiguredServerPort) -> Result<ServerState, Error> {
     match platform::inspect(port) {
         Ok(snapshot) => Ok(evaluate(port, &snapshot)),
         Err(Error::Unavailable(reason)) => Ok(ServerState::Unavailable {
@@ -110,6 +110,11 @@ fn sleep_hold_lines(holds: SleepHolds, zone: &TimeZone) -> Vec<String> {
         )
     });
     agents.into_iter().chain(terminal).collect()
+}
+
+/// The UDP sockets bound at `port`, where the server listens for WebTransport streams.
+pub(crate) fn udp_sockets(port: ConfiguredServerPort) -> Result<Vec<UdpSocketSnapshot>, Error> {
+    platform::udp_sockets(port)
 }
 
 /// Refuses with a conflict while any process listens on `port` or, where the platform lists open
@@ -222,6 +227,14 @@ pub(super) struct ProcessSnapshot {
     pub listener_ids: HashSet<u64>,
 }
 
+/// A UDP socket bound at the configured port and the processes holding it, which can be none
+/// this user may inspect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct UdpSocketSnapshot {
+    pub(crate) address: IpAddr,
+    pub(crate) holders: Vec<i32>,
+}
+
 #[derive(Serialize)]
 struct ServerStatusReport {
     schema_version: u8,
@@ -251,7 +264,7 @@ impl From<SleepHolds> for SleepHoldsReport {
 
 #[derive(Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-enum ServerState {
+pub(crate) enum ServerState {
     Healthy {
         port: u16,
         pid: i32,
@@ -282,7 +295,7 @@ impl ServerState {
         }
     }
 
-    fn human_message(&self) -> String {
+    pub(crate) fn human_message(&self) -> String {
         match self {
             Self::Healthy {
                 port,

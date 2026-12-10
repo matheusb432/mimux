@@ -7,11 +7,15 @@ use std::{
 
 use mimux_models::connections::ConfiguredServerPort;
 
-use super::{ListenerSnapshot, ProcessSnapshot, ServerSnapshot};
+use super::{ListenerSnapshot, ProcessSnapshot, ServerSnapshot, UdpSocketSnapshot};
 use crate::error::Error;
 
 const PROC_ROOT: &str = "/proc";
 const SERVER_PROCESS_NAME: &str = "mimux-server";
+/// The kernel's state for a TCP socket that listens.
+const TCP_LISTEN_STATE: &str = "0A";
+/// The kernel's state for a bound UDP socket with no peer, as a datagram listener is.
+const UDP_UNCONNECTED_STATE: &str = "07";
 
 pub(super) fn inspect(port: ConfiguredServerPort) -> Result<ServerSnapshot, Error> {
     inspect_proc(Path::new(PROC_ROOT), port).map_err(|error| {
@@ -19,6 +23,37 @@ pub(super) fn inspect(port: ConfiguredServerPort) -> Result<ServerSnapshot, Erro
             "Linux server health inspection is unavailable: {error}"
         ))
     })
+}
+
+pub(super) fn udp_sockets(port: ConfiguredServerPort) -> Result<Vec<UdpSocketSnapshot>, Error> {
+    udp_sockets_in(Path::new(PROC_ROOT), port).map_err(|error| {
+        Error::Unavailable(format!(
+            "Linux UDP socket inspection is unavailable: {error}"
+        ))
+    })
+}
+
+fn udp_sockets_in(
+    proc_root: &Path,
+    port: ConfiguredServerPort,
+) -> io::Result<Vec<UdpSocketSnapshot>> {
+    let sockets = read_sockets(proc_root, ["udp", "udp6"], UDP_UNCONNECTED_STATE, port)?;
+    let socket_ids = sockets
+        .iter()
+        .map(|socket| socket.id)
+        .collect::<HashSet<_>>();
+    let owners = read_listener_owners(proc_root, &socket_ids)?;
+    Ok(sockets
+        .into_iter()
+        .map(|socket| UdpSocketSnapshot {
+            address: socket.address,
+            holders: owners
+                .iter()
+                .filter(|owner| owner.listener_ids.contains(&socket.id))
+                .map(|owner| owner.pid)
+                .collect(),
+        })
+        .collect())
 }
 
 pub(super) fn database_holders(database: &Path) -> Result<Vec<i32>, Error> {
@@ -80,7 +115,7 @@ fn process_ids(proc_root: &Path) -> io::Result<Vec<i32>> {
 }
 
 fn inspect_proc(proc_root: &Path, port: ConfiguredServerPort) -> io::Result<ServerSnapshot> {
-    let listeners = read_listeners(proc_root, port)?;
+    let listeners = read_sockets(proc_root, ["tcp", "tcp6"], TCP_LISTEN_STATE, port)?;
     let listener_ids = listeners
         .iter()
         .map(|listener| listener.id)
@@ -147,17 +182,20 @@ fn socket_inode(target: &Path) -> Option<u64> {
         .ok()
 }
 
-fn read_listeners(
+/// The sockets in `state` bound at `port` that the kernel's `tables` under `/proc/net` list.
+fn read_sockets(
     proc_root: &Path,
+    tables: [&str; 2],
+    state: &str,
     port: ConfiguredServerPort,
 ) -> io::Result<Vec<ListenerSnapshot>> {
-    let mut listeners = Vec::new();
+    let mut sockets = Vec::new();
     let mut source_found = false;
-    for name in ["tcp", "tcp6"] {
+    for name in tables {
         match fs::read_to_string(proc_root.join("net").join(name)) {
             Ok(contents) => {
                 source_found = true;
-                listeners.extend(listeners_on_port(&contents, port));
+                sockets.extend(sockets_on_port(&contents, state, port));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -166,28 +204,32 @@ fn read_listeners(
     if !source_found {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "Linux TCP listener tables are unavailable",
+            format!(
+                "the Linux socket tables {} are unavailable",
+                tables.join(" and ")
+            ),
         ));
     }
-    Ok(listeners)
+    Ok(sockets)
 }
 
-fn listeners_on_port(
-    contents: &str,
+fn sockets_on_port<'a>(
+    contents: &'a str,
+    state: &'a str,
     port: ConfiguredServerPort,
-) -> impl Iterator<Item = ListenerSnapshot> + '_ {
+) -> impl Iterator<Item = ListenerSnapshot> + 'a {
     contents
         .lines()
         .skip(1)
-        .filter_map(parse_listener)
-        .filter_map(move |(candidate_port, listener)| {
-            (candidate_port == port.get()).then_some(listener)
+        .filter_map(move |line| parse_socket(line, state))
+        .filter_map(move |(candidate_port, socket)| {
+            (candidate_port == port.get()).then_some(socket)
         })
 }
 
-fn parse_listener(line: &str) -> Option<(u16, ListenerSnapshot)> {
+fn parse_socket(line: &str, state: &str) -> Option<(u16, ListenerSnapshot)> {
     let columns = line.split_whitespace().collect::<Vec<_>>();
-    if columns.len() < 10 || columns[3] != "0A" {
+    if columns.len() < 10 || columns[3] != state {
         return None;
     }
     let (address_hex, port_hex) = columns[1].split_once(':')?;
@@ -227,24 +269,54 @@ mod tests {
   sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 00000000000000000000000001000000:1E61 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 22345 1 0000000000000000 100 0 0 10 0";
 
+    const UDP: &str = "\
+   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
+  1: 0100007F:1E61 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 32345 2 0000000000000000 0
+  2: 0100007F:1E61 0100007F:0050 01 00000000:00000000 00:00000000 00000000  1000        0 32346 2 0000000000000000 0";
+
     #[test]
     fn extracts_only_listeners_on_the_requested_port() {
-        let listeners = listeners_on_port(TCP, ConfiguredServerPort::try_new(7777).unwrap())
-            .collect::<Vec<_>>();
+        let listeners = sockets_on_port(
+            TCP,
+            TCP_LISTEN_STATE,
+            ConfiguredServerPort::try_new(7777).unwrap(),
+        )
+        .collect::<Vec<_>>();
         assert_eq!(listeners.len(), 1);
         assert_eq!(listeners[0].address, Ipv4Addr::LOCALHOST);
         assert_eq!(listeners[0].id, 12345);
         assert!(
-            listeners_on_port(TCP, ConfiguredServerPort::try_new(80).unwrap())
-                .next()
-                .is_none()
+            sockets_on_port(
+                TCP,
+                TCP_LISTEN_STATE,
+                ConfiguredServerPort::try_new(80).unwrap()
+            )
+            .next()
+            .is_none()
         );
     }
 
     #[test]
+    fn extracts_only_unconnected_udp_sockets_on_the_requested_port() {
+        let sockets = sockets_on_port(
+            UDP,
+            UDP_UNCONNECTED_STATE,
+            ConfiguredServerPort::try_new(7777).unwrap(),
+        )
+        .collect::<Vec<_>>();
+        assert_eq!(sockets.len(), 1);
+        assert_eq!(sockets[0].address, Ipv4Addr::LOCALHOST);
+        assert_eq!(sockets[0].id, 32345);
+    }
+
+    #[test]
     fn extracts_ipv6_loopback_listener() {
-        let listeners = listeners_on_port(TCP6, ConfiguredServerPort::try_new(7777).unwrap())
-            .collect::<Vec<_>>();
+        let listeners = sockets_on_port(
+            TCP6,
+            TCP_LISTEN_STATE,
+            ConfiguredServerPort::try_new(7777).unwrap(),
+        )
+        .collect::<Vec<_>>();
         assert_eq!(listeners.len(), 1);
         assert_eq!(listeners[0].address, Ipv6Addr::LOCALHOST);
         assert_eq!(listeners[0].id, 22345);

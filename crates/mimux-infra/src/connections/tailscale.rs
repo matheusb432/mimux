@@ -27,7 +27,7 @@ pub struct TailscaleCli {
 #[derive(Debug, thiserror::Error)]
 pub enum TailscaleCliError {
     #[error(
-        "Install matching mimux and mimux-server binaries, then run `mimux tailscale status` for details."
+        "mimux-server cannot use the mimux beside it, which is missing or of another build. Install matching builds of both; `mimux doctor` names what differs."
     )]
     Incompatible(#[source] anyhow::Error),
     #[error(

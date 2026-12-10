@@ -123,7 +123,9 @@ pub fn relative_date(timestamp: &MachineTimestamp, now: jiff::Timestamp) -> Stri
 pub fn error_text(error: &ViewerClientError) -> String {
     match error {
         ViewerClientError::ProtocolMismatch => {
-            "This window and mimux-server are different builds. Update and restart both.".to_owned()
+            "This window and mimux-server are different builds. Install matching builds and \
+             restart both; `mimux doctor` reports which installed builds differ."
+                .to_owned()
         }
         ViewerClientError::Disconnected => "mimux-server's git module is not answering.".to_owned(),
         other => other.to_string(),

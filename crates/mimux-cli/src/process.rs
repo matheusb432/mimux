@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsStr,
     io::{self, Write as _},
     process::{Child, ExitStatus, Stdio},
     thread,
@@ -24,7 +25,7 @@ impl CommandRunner {
 
     pub fn run(
         &self,
-        program: &str,
+        program: impl AsRef<OsStr>,
         arguments: &[String],
         environment: &[(&str, String)],
     ) -> Result<CommandOutput, Error> {
@@ -35,11 +36,12 @@ impl CommandRunner {
     /// and then closing it.
     pub fn run_with_input(
         &self,
-        program: &str,
+        program: impl AsRef<OsStr>,
         arguments: &[String],
         environment: &[(&str, String)],
         input: Option<&[u8]>,
     ) -> Result<CommandOutput, Error> {
+        let program = program.as_ref();
         let command_display = command_display(program, arguments);
         let mut command = std::process::Command::new(program);
         command
@@ -214,9 +216,9 @@ fn join_reader(
         })
 }
 
-fn command_display(program: &str, arguments: &[String]) -> String {
-    std::iter::once(program)
-        .chain(arguments.iter().map(String::as_str))
+fn command_display(program: &OsStr, arguments: &[String]) -> String {
+    std::iter::once(program.to_string_lossy())
+        .chain(arguments.iter().map(Into::into))
         .collect::<Vec<_>>()
         .join(" ")
 }

@@ -13,6 +13,7 @@ mod config;
 mod connections;
 mod data;
 mod demo;
+mod doctor;
 mod error;
 mod file;
 mod forward;

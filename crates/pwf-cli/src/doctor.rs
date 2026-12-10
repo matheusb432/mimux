@@ -66,7 +66,7 @@ pub(crate) async fn inspect() -> DoctorReport {
                 health.version.as_deref().unwrap_or("unknown")
             ),
             &format!(
-                "Install pwf and mimux-server from one mimux build, then run `{MIMUX_UP_COMMAND}`."
+                "Run `mimux doctor`, which says how to install matching builds of pwf and mimux-server, then `{MIMUX_UP_COMMAND}`."
             ),
         ),
         Ok(Err(error)) => Check::fail(
