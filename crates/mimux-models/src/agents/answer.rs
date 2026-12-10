@@ -384,8 +384,9 @@ impl AgentRegistry {
         })
     }
 
-    /// Shows an answered agent working, or done after a deny, until its next report, unless
-    /// a report moved it past the revision the answer was for. An agent whose turn had ended
+    /// Shows an answered agent working, waiting on the question dialog queued behind the
+    /// answered request, or done after a deny, until its next report, unless a report moved it
+    /// past the revision the answer was for. An agent whose turn had ended
     /// before a background subagent asked returns to how its turn ended. An answer typed into a
     /// question dialog leaves the agent waiting with the answer typed, until Claude Code reports
     /// the dialog's call finished.
@@ -418,20 +419,14 @@ impl AgentRegistry {
         let (changed, _) = match answer {
             _ if answer.types_into_question_dialog() => (record.type_answer(at), false),
             // A background subagent's denied call leaves its done parent done.
-            AgentAnswer::Deny if record.waits_after_turn() => {
-                let resumed = record.resumed_activity();
-                record.set_activity(resumed, at)
-            }
+            AgentAnswer::Deny if record.waits_after_turn() => record.leave_wait(at),
             AgentAnswer::Deny => {
                 record.end_turn(AgentActivity::Done(Some(AgentTurnEnding::Aborted)), at)
             }
             AgentAnswer::AllowOnce
             | AgentAnswer::Option(_)
             | AgentAnswer::Questions(_)
-            | AgentAnswer::Retry => {
-                let resumed = record.resumed_activity();
-                record.set_activity(resumed, at)
-            }
+            | AgentAnswer::Retry => record.leave_wait(at),
         };
         if changed {
             AgentReportOutcome::Changed

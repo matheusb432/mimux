@@ -8,8 +8,8 @@ pub use reconciliation::{AgentProcessLiveness, ClaudeLiveSession, ClaudeSessionS
 
 use super::{
     AGENTS_MAX, AgentActivity, AgentActivityRevision, AgentEvent, AgentHostName, AgentOwnerEpoch,
-    AgentPending, AgentReport, AgentSessionEndReason, AgentSessionStartSource, AgentStatus,
-    AgentStatusLine, AgentStatuses, AgentStep, AgentSubagents, AgentTask, AgentTaskId,
+    AgentPending, AgentQuestions, AgentReport, AgentSessionEndReason, AgentSessionStartSource,
+    AgentStatus, AgentStatusLine, AgentStatuses, AgentStep, AgentSubagents, AgentTask, AgentTaskId,
     AgentTaskIds, AgentTaskSummary, AgentThread, AgentThreadAdoption, AgentThreadEnd,
     AgentThreadEndReason, AgentThreadKey, AgentThreadOwnership, AgentThreadVersion, AgentTime,
     AgentToolName, AgentToolUseId, AgentTurnEnding, AgentTurnQuestions, AgentTypedAnswer,
@@ -21,6 +21,7 @@ use crate::{
 };
 
 mod continues;
+mod question_calls;
 mod reconciliation;
 mod silence;
 
@@ -95,6 +96,10 @@ pub(super) struct AgentRecord {
     step: Option<AgentStep>,
     /// The main thread's calls that have not finished, oldest first.
     running_tools: Vec<(AgentToolUseId, AgentToolName)>,
+    /// The main thread's question calls, which permission requests and late reports pair with.
+    question_calls: question_calls::AgentQuestionCalls,
+    /// When the turn last ended, which closed the question dialogs asked before it.
+    turn_ended_at: Option<AgentTime>,
     answering: bool,
     subagents: AgentSubagents,
     turn_started_at: Option<AgentTime>,
@@ -147,6 +152,8 @@ impl AgentRecord {
             started_tool_use: None,
             step: None,
             running_tools: Vec::new(),
+            question_calls: question_calls::AgentQuestionCalls::default(),
+            turn_ended_at: None,
             answering: false,
             subagents: AgentSubagents::default(),
             turn_started_at: None,
@@ -298,19 +305,25 @@ impl AgentRecord {
             return (false, false);
         }
         let needs_owner = activity.needs_owner();
-        self.typed_answer = None;
         if !matches!(activity, AgentActivity::Waiting(_)) {
             self.awaited_tool_use = None;
             self.idle_before_wait = None;
         }
         self.activity = activity;
-        self.revision = self.revision.next();
-        self.activity_changed_at = at;
-        self.continues.settle();
+        self.renew_revision(at);
         (true, needs_owner)
     }
 
+    /// Starts a new revision of the activity at `at`, which no answer has been typed into yet.
+    fn renew_revision(&mut self, at: AgentTime) {
+        self.typed_answer = None;
+        self.revision = self.revision.next();
+        self.activity_changed_at = at;
+        self.continues.settle();
+    }
+
     pub(super) fn end_turn(&mut self, activity: AgentActivity, at: AgentTime) -> (bool, bool) {
+        self.turn_ended_at = Some(at);
         self.started_tool_use = None;
         let step_changed = self.step.take().is_some();
         let calls_changed = self.stop_calls();
@@ -322,6 +335,7 @@ impl AgentRecord {
     fn stop_calls(&mut self) -> bool {
         let changed = !self.running_tools.is_empty() || self.answering;
         self.running_tools.clear();
+        self.question_calls.stop();
         self.answering = false;
         changed
     }
@@ -353,6 +367,164 @@ impl AgentRecord {
             }
         }
         result
+    }
+
+    /// Waits on `questions`: its call's, or a permission request's, which names no call and waits
+    /// on the call that asks them.
+    fn ask(
+        &mut self,
+        questions: AgentQuestions,
+        tool_use: Option<AgentToolUseId>,
+        at: AgentTime,
+    ) -> (bool, bool) {
+        match tool_use {
+            Some(call) => {
+                if !self.question_calls.ask(call, questions, at) {
+                    return (false, false);
+                }
+            }
+            None if self.question_calls.is_empty() && !self.waits_on_permission() => {
+                return self.wait(AgentPending::Questions(questions), None, at);
+            }
+            // Its call's start is on its way, or its dialog queues behind the one shown.
+            None => {}
+        }
+        if self.waits_on_permission() {
+            return (false, false);
+        }
+        self.wait_on_shown_questions(at)
+    }
+
+    /// Waits on questions reported after a later report while their call is open, unless they
+    /// were asked before the turn started or ended, either of which closed their dialogs.
+    fn ask_late(
+        &mut self,
+        questions: AgentQuestions,
+        tool_use: Option<AgentToolUseId>,
+        at: AgentTime,
+    ) -> (bool, bool) {
+        let over = self.turn_started_at.is_some_and(|started| at < started)
+            || self.turn_ended_at.is_some_and(|ended| at < ended);
+        if over {
+            return (false, false);
+        }
+        let open = match tool_use {
+            Some(call) => self.question_calls.ask(call, questions, at),
+            None => self.question_calls.asks(&questions),
+        };
+        if !open || self.waits_on_permission() {
+            return (false, false);
+        }
+        self.wait_on_shown_questions(at.max(self.activity_changed_at))
+    }
+
+    /// Waits on the dialog Claude Code shows, the oldest open question call's. Another call
+    /// asking the same questions opens a new dialog, which an answer typed into the last one does
+    /// not answer.
+    fn wait_on_shown_questions(&mut self, at: AgentTime) -> (bool, bool) {
+        let Some((call, questions)) = self
+            .question_calls
+            .shown()
+            .map(|(call, questions)| (call.clone(), questions.clone()))
+        else {
+            return (false, false);
+        };
+        if !self.waits_on(&questions) {
+            return self.wait(AgentPending::Questions(questions), Some(call), at);
+        }
+        match self.awaited_tool_use.replace(call.clone()) {
+            Some(awaited) if awaited != call => {
+                self.renew_revision(at);
+                (true, true)
+            }
+            _ => (false, false),
+        }
+    }
+
+    /// Whether a permission request waits, which questions asked after it queue behind, as
+    /// Claude Code shows its requests in the order they came.
+    const fn waits_on_permission(&self) -> bool {
+        matches!(
+            self.activity,
+            AgentActivity::Waiting(AgentPending::Permission(_))
+        )
+    }
+
+    fn waits_on(&self, questions: &AgentQuestions) -> bool {
+        matches!(
+            &self.activity,
+            AgentActivity::Waiting(AgentPending::Questions(asked)) if asked == questions
+        )
+    }
+
+    /// Leaves an answered request for the next question dialog Claude Code shows, or else for
+    /// the activity the request interrupted.
+    pub(super) fn leave_wait(&mut self, at: AgentTime) -> (bool, bool) {
+        if self.question_calls.shown().is_some() {
+            return self.wait_on_shown_questions(at);
+        }
+        let resumed = self.resumed_activity();
+        self.set_activity(resumed, at)
+    }
+
+    /// Applies a call's end reported after a later report: it retires the call and answers the
+    /// questions that wait on it, or that wait on no known call when no running call ends. A
+    /// permission request's call is a guess that can predate the request, so its late end answers
+    /// nothing.
+    fn finish_late(
+        &mut self,
+        tool_use: &AgentToolUseId,
+        by_subagent: bool,
+        at: AgentTime,
+    ) -> (bool, bool) {
+        let retired = self.retire_call(tool_use);
+        if !by_subagent {
+            self.question_calls.finish(tool_use, at);
+        }
+        let answered = matches!(
+            self.activity,
+            AgentActivity::Waiting(AgentPending::Questions(_))
+        ) && self
+            .awaited_tool_use
+            .as_ref()
+            .map_or(!(by_subagent || retired), |awaited| awaited == tool_use);
+        if !answered {
+            return (retired, false);
+        }
+        let (changed, needs_owner) = self.leave_wait(at.max(self.activity_changed_at));
+        (changed || retired, needs_owner)
+    }
+
+    /// Applies an event observed before the record's latest report, which only a call's end or a
+    /// question still moves: parallel calls finish in any order, and a script's calls and its
+    /// subagents report at once. Returns whether it changed the agent, and whether it raises
+    /// attention.
+    fn apply_late(&mut self, event: AgentEvent, at: AgentTime) -> (bool, bool) {
+        match event {
+            AgentEvent::ToolFinished {
+                interrupted: true,
+                subagent: None,
+                ..
+            } => {
+                let current =
+                    !self.is_idle() && self.turn_started_at.is_none_or(|started| started <= at);
+                if !current {
+                    return (false, false);
+                }
+                let at = at.max(self.activity_changed_at);
+                self.end_turn(AgentActivity::Done(Some(AgentTurnEnding::Aborted)), at)
+            }
+            AgentEvent::ToolFinished {
+                tool_use: Some(tool_use),
+                subagent,
+                ..
+            } => self.finish_late(&tool_use, subagent.is_some(), at),
+            AgentEvent::QuestionsAsked {
+                questions,
+                tool_use,
+            } => self.ask_late(questions, tool_use, at),
+            _ => (false, false),
+        }
     }
 
     pub(super) const fn typed_answer(&self) -> Option<AgentTypedAnswer> {
@@ -439,6 +611,9 @@ impl AgentRecord {
         by_subagent: bool,
         at: AgentTime,
     ) -> (bool, bool) {
+        if !by_subagent && let Some(tool_use) = tool_use {
+            self.question_calls.finish(tool_use, at);
+        }
         if matches!(
             self.activity,
             AgentActivity::Done(Some(_)) | AgentActivity::Errored(_)
@@ -456,26 +631,32 @@ impl AgentRecord {
             self.started_tool_use = None;
         }
         let calls_changed = tool_use.is_some_and(|tool_use| self.retire_call(tool_use));
-        let answers_pending = self
-            .awaited_tool_use
-            .as_ref()
-            .is_none_or(|awaited| tool_use == Some(awaited));
+        let answers_pending = match &self.awaited_tool_use {
+            Some(awaited) => tool_use == Some(awaited),
+            // Only the main thread asks questions, and a call known to run is not a question's.
+            None => {
+                !(matches!(
+                    self.activity,
+                    AgentActivity::Waiting(AgentPending::Questions(_))
+                ) && (by_subagent || calls_changed))
+            }
+        };
         let waiting = matches!(self.activity, AgentActivity::Waiting(_));
         if (by_subagent && self.is_idle()) || (waiting && !answers_pending) {
             return (calls_changed, false);
         }
-        let resumed = if waiting {
-            self.resumed_activity()
+        let (changed, needs_owner) = if waiting {
+            self.leave_wait(at)
         } else {
-            AgentActivity::Working
+            self.set_activity(AgentActivity::Working, at)
         };
-        let (changed, needs_owner) = self.set_activity(resumed, at);
         (changed || calls_changed, needs_owner)
     }
 
     fn start_turn(&mut self, at: AgentTime) -> (bool, bool) {
         let restarted = self.turn_started_at != Some(at) || self.step.is_some();
         self.turn_started_at = Some(at);
+        self.turn_ended_at = None;
         self.step = None;
         // A call denied in the terminal never reports its end.
         self.started_tool_use = None;
@@ -513,7 +694,7 @@ impl AgentRecord {
             AgentEvent::QuestionsAsked {
                 questions,
                 tool_use,
-            } => self.wait(AgentPending::Questions(questions), tool_use, at),
+            } => self.ask(questions, tool_use, at),
             AgentEvent::ToolFinished {
                 tool_use,
                 interrupted,
@@ -754,18 +935,15 @@ impl AgentRegistry {
         });
         let known = self.agents.get(&thread);
         if known.is_some_and(|record| observed_at < record.reported_at) {
-            // A call's late end still retires it: parallel calls finish in any order.
-            let retired = if let AgentEvent::ToolFinished {
-                tool_use: Some(tool_use),
-                ..
-            } = &event
-                && let Some(record) = self.agents.get_mut(&thread)
-            {
-                record.retire_call(tool_use)
-            } else {
-                false
-            };
-            return if retired || inferred {
+            let (changed, raises_attention) = self
+                .agents
+                .get_mut(&thread)
+                .map_or((false, false), |record| {
+                    record.apply_late(event, observed_at)
+                });
+            return if raises_attention {
+                AgentReportOutcome::RaisesAttention
+            } else if changed || inferred {
                 AgentReportOutcome::Changed
             } else {
                 AgentReportOutcome::Ignored

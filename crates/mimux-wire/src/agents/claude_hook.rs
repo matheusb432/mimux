@@ -15,7 +15,7 @@ use mimux_models::{
     claude_usage::{UsagePercent, UsageWindow, UsageWindows},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use thiserror::Error;
 
 /// Bounds the input read, which carries whole tool inputs such as a written file's content.
@@ -29,6 +29,9 @@ const CLEAR: &str = "clear";
 /// The `UserPromptSubmit` source of code output Code Mode hands Claude, rather than a prompt.
 const POLL_EVENT: &str = "poll_event";
 const INPUT_REQUESTED_MESSAGE: &str = "Claude needs your input";
+/// Code Mode's reason for stopping a script whose call the owner declined, which ends the turn
+/// without a `Stop` hook.
+const SCRIPT_STOPPED_BY_REFUSAL: &str = "refusal";
 /// The `tool_input` fields that best summarize a call, in order of preference.
 const STEP_SUMMARY_FIELDS: [&str; 10] = [
     "command",
@@ -72,6 +75,8 @@ struct HookInput {
     reason: Option<String>,
     tool_name: Option<String>,
     tool_input: Option<Value>,
+    /// Kept unparsed: only a Code Mode script's is read, and a call's can carry a whole file.
+    tool_response: Option<Box<RawValue>>,
     tool_use_id: Option<String>,
     is_interrupt: Option<bool>,
     notification_type: Option<String>,
@@ -382,7 +387,7 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
         },
         "PostToolUse" => AgentEvent::ToolFinished {
             tool_use: tool_use(),
-            interrupted: false,
+            interrupted: script_declined(input),
             subagent: calling().ok()?,
         },
         "PostToolUseFailure" => AgentEvent::ToolFinished {
@@ -425,6 +430,30 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
         }),
         _ => return None,
     })
+}
+
+#[derive(Deserialize)]
+struct ScriptResponse {
+    #[serde(rename = "stoppedBy")]
+    stopped_by: Option<String>,
+}
+
+/// Whether a Code Mode script stopped because the owner declined one of its calls, as dismissing
+/// its question dialog does.
+fn script_declined(input: &HookInput) -> bool {
+    let script = input
+        .tool_name
+        .as_deref()
+        .and_then(AgentToolName::from_text)
+        .is_some_and(|tool| tool.runs_code_mode_script());
+    script
+        && input
+            .tool_response
+            .as_deref()
+            .and_then(|response| serde_json::from_str::<ScriptResponse>(response.get()).ok())
+            .and_then(|response| response.stopped_by)
+            .as_deref()
+            == Some(SCRIPT_STOPPED_BY_REFUSAL)
 }
 
 /// A turn's final message, with its line breaks.
@@ -627,6 +656,42 @@ mod tests {
                 interrupted: true,
                 subagent: None,
             })
+        );
+    }
+
+    #[test]
+    fn a_code_mode_script_stopped_by_a_declined_call_reports_an_interrupt() {
+        let finished = |fields: &str| decode(&hook("PostToolUse", fields));
+        let ended = |interrupted| {
+            Some(AgentEvent::ToolFinished {
+                tool_use: AgentToolUseId::try_new("toolu_s".to_owned()).ok(),
+                interrupted,
+                subagent: None,
+            })
+        };
+        assert_eq!(
+            finished(
+                r#","tool_name":"REPL","tool_use_id":"toolu_s","tool_response":{"result":null,"error":"The user declined","stoppedBy":"refusal"}"#
+            ),
+            ended(true)
+        );
+        assert_eq!(
+            finished(
+                r#","tool_name":"REPL","tool_use_id":"toolu_s","tool_response":{"result":"[1]","stdout":""}"#
+            ),
+            ended(false)
+        );
+        assert_eq!(
+            finished(
+                r#","tool_name":"Bash","tool_use_id":"toolu_s","tool_response":{"stdout":"","stoppedBy":"refusal"}"#
+            ),
+            ended(false)
+        );
+        assert_eq!(
+            finished(
+                r#","tool_name":"Read","tool_use_id":"toolu_s","tool_response":"a file's text""#
+            ),
+            ended(false)
         );
     }
 

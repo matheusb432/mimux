@@ -199,6 +199,7 @@ fn stored_thread(owner: &str) -> AgentThread {
 
 mod deadlines;
 mod panes;
+mod questions;
 mod restore;
 mod status;
 mod sync;

@@ -28,7 +28,7 @@ jiff = { workspace = true }
 mimux-models = { workspace = true }
 mimux-replica-models = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 prost = { workspace = true, optional = true }
 prost-types = { workspace = true, optional = true }
 thiserror = { workspace = true }

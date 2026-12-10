@@ -411,9 +411,17 @@ const CODE_MODE_SCRIPT_TOOL: &str = "REPL";
 /// Code Mode's tool that waits for its scripts' results and other events.
 const CODE_MODE_WAIT_TOOL: &str = "Poll";
 
+impl AgentToolName {
+    /// Whether this is Code Mode's tool, which runs a script.
+    #[must_use]
+    pub fn runs_code_mode_script(&self) -> bool {
+        self.as_ref() == CODE_MODE_SCRIPT_TOOL
+    }
+}
+
 impl AgentStep {
     fn runs_script(&self) -> bool {
-        self.tool.as_ref() == CODE_MODE_SCRIPT_TOOL
+        self.tool.runs_code_mode_script()
     }
 
     fn waits(&self) -> bool {
