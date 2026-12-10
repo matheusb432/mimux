@@ -39,7 +39,10 @@ use tokio::{
     time::Instant,
 };
 
-use self::sessions::{AskSessions, AskSessionsFile};
+use self::{
+    home::AskHomeOverrides,
+    sessions::{AskSessions, AskSessionsFile},
+};
 use crate::{
     atomic_write::write_if_changed,
     controller::{
@@ -71,7 +74,8 @@ pub struct AskOptions {
     pub client: RpcDesktopClient,
     pub port: ConfiguredServerPort,
     /// Mimux's configuration file, which names the conversations' launcher and model; the task
-    /// keeps its state beside it under `gui/<port>/`.
+    /// keeps its state beside it under `gui/<port>/` and reads the Ask home's overrides in
+    /// `ask-overrides/` beside it.
     pub configuration: PathBuf,
     /// The conversations' working directory, which the task writes the persona and settings into.
     pub home: PathBuf,
@@ -84,6 +88,7 @@ pub struct AskTask {
     /// Mimux's configuration file, which names the conversations' launcher and model.
     configuration: PathBuf,
     home: ProjectPath,
+    overrides: AskHomeOverrides,
     /// Where each conversation's context pointer lives, named after its scratch session base.
     pointers: PathBuf,
     /// Where each summon's timings accumulate across the window's launches.
@@ -127,6 +132,7 @@ impl AskTask {
             home,
         } = options;
         let home = ProjectPath::try_new(std::path::absolute(&home)?)?;
+        let overrides = AskHomeOverrides::from_configuration_path(&configuration);
         let pointers = std::path::absolute(port_directory::path(&configuration, port).join("ask"))?;
         let summons = port_directory::path(&configuration, port).join(SUMMONS_FILE);
         require_persistent_sessions::execute((), &client).await?;
@@ -145,6 +151,7 @@ impl AskTask {
             client,
             configuration,
             home,
+            overrides,
             pointers,
             summons,
             saved,
@@ -371,7 +378,7 @@ impl AskTask {
         base: ScratchSessionBase,
         pointer: &Path,
     ) -> anyhow::Result<SessionName> {
-        home::write(self.home.as_path())
+        home::write(self.home.as_path(), &self.overrides)
             .with_context(|| format!("writing the Ask home `{}`", self.home))?;
         let command = AskLaunchCommand::try_new(conversation, settings, pointer)?;
         let starting = format!("starting the conversation {}", conversation.label());

@@ -404,6 +404,12 @@ impl Fixture {
         ask_home(self.configuration.path())
     }
 
+    /// Where the user's overrides of the Ask home's files lie: `ask-overrides/` beside the
+    /// configuration.
+    pub fn ask_overrides(&self) -> PathBuf {
+        self.configuration.path().join("ask-overrides")
+    }
+
     /// What the quake's latest launch wrote to its log.
     pub fn quake_log(&self) -> String {
         std::fs::read_to_string(quake_log(self.configuration.path())).unwrap()

@@ -5,12 +5,6 @@
   },
   "promptSuggestionEnabled": false,
   "effortLevel": "medium",
-  "skillOverrides": {
-    "drill": "on",
-    "quiz": "on",
-    "note-taking": "on",
-    "tutor": "on"
-  },
   "hooks": {
     "UserPromptSubmit": [
       {

@@ -4,14 +4,14 @@ use std::path::{Path, PathBuf};
 
 use mimux_models::{connections::ConfiguredServerPort, ghostty::DesktopWindow};
 
+use crate::configuration_directory;
+
 /// `gui/<port>/` beside the Mimux configuration, holding the port's window logs, the
 /// [state files](crate::port_state_file) its windows remember themselves in, and its appearance
 /// configuration.
 #[must_use]
 pub fn path(configuration: &Path, port: ConfiguredServerPort) -> PathBuf {
-    configuration
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
+    configuration_directory::path(configuration)
         .join("gui")
         .join(port.to_string())
 }

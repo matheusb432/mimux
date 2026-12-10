@@ -326,6 +326,69 @@ async fn each_conversation_start_restores_the_ask_home() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_starts_with_the_overrides_beside_the_configuration() {
+    let mut fixture = start().await;
+    let overrides = fixture.ask_overrides();
+    std::fs::create_dir_all(&overrides).unwrap();
+    let persona = "# Made-up persona\n";
+    std::fs::write(overrides.join("CLAUDE.md"), persona).unwrap();
+    std::fs::write(
+        overrides.join("settings.json"),
+        r#"{ "effortLevel": "low" }"#,
+    )
+    .unwrap();
+
+    fixture.window.shell.summon(Some(viewed("notes", None)));
+    wait_for_conversation(&mut fixture, "ask", "ask").await;
+
+    let home = fixture.ask_home();
+    assert_eq!(
+        std::fs::read_to_string(home.join("CLAUDE.md")).unwrap(),
+        persona
+    );
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    let built_in: serde_json::Value = serde_json::from_str(ASK_HOME_SETTINGS).unwrap();
+    assert_eq!(settings["effortLevel"], "low");
+    assert_eq!(settings["hooks"], built_in["hooks"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invalid_settings_override_is_named_and_starts_no_conversation_until_corrected() {
+    let mut fixture = start().await;
+    let overrides = fixture.ask_overrides();
+    std::fs::create_dir_all(&overrides).unwrap();
+    let settings_override = overrides.join("settings.json");
+    std::fs::write(&settings_override, r#"{ "effortLevel": "#).unwrap();
+    let named = settings_override.display().to_string();
+    let override_named = |shell: &WindowShell| shell.status().message.contains(&named);
+
+    fixture.window.shell.summon(Some(viewed("notes", None)));
+    fixture
+        .window
+        .until("named the invalid settings override", override_named)
+        .await;
+    fixture.window.quiet().await;
+    assert!(
+        override_named(&fixture.window.shell),
+        "{:?}",
+        fixture.window.shell.status()
+    );
+    assert_eq!(new_sessions(&fixture), 0, "{}", fixture.tmux_calls());
+
+    std::fs::write(&settings_override, r#"{ "effortLevel": "low" }"#).unwrap();
+    fixture.window.shell.summon(Some(viewed("notes", None)));
+    wait_for_conversation(&mut fixture, "ask", "ask").await;
+    fixture
+        .window
+        .until("stopped naming the override", |shell| {
+            shell.status().message.is_empty()
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_conversation_that_ended_just_before_a_summon_starts_afresh_in_a_new_tab() {
     let mut fixture = start().await;
     let alpha = || Some(viewed("alpha", Some("ALP")));

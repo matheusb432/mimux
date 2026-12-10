@@ -6,6 +6,7 @@ It draws its terminal below a header bar naming the conversation it shows, such 
 In GNOME, [Mimux Shell](quake.md#mimux-shell) keeps the minimized window out of the dash, the overview, and Alt+Tab, so it has an icon there only while it shows.
 While a conversation the window started has not reported its agent, as Claude Code's `SessionStart` hook does to Mimux, the header says Starting Claude Code… below the conversation's name, for at most [a bound](../../crates/mimux-gui/src/ask.rs).
 It has no tab row, palette, or Agents sidebar, and Ctrl+Comma toggles its [Appearance panel](configuration.md#appearance-panel); a failed summon or a lost server connection is named over the terminal's bottom left corner, and losing the server shows the [same panel](tabs.md#closing-tabs-and-the-window) as the other windows.
+It needs [Claude Code](https://code.claude.com/docs/en/overview) installed on the machine, since each conversation starts it through the launcher that `[ask]` configures below.
 
 `mimux-gui ask toggle` shows and hides it:
 
@@ -27,8 +28,26 @@ Its agent appears in the [Agents panel](agents.md#agents-panel) like any other.
 Each summon writes what you viewed to the conversation's context pointer, `gui/<port>/ask/<session name base>.json`: the project, and the session and host of the tab you came from.
 The conversation's `UserPromptSubmit` hook, `mimux ask context`, hands it to Claude Code with your next prompt after it changed, and with the first prompt of each new conversation, such as after `/clear`, so "this session" means that tab.
 
-The Ask home, `ask` beside the server's database, is the conversations' working directory and holds the persona as `CLAUDE.md` and Claude Code settings as `.claude/settings.json`, which register the hook.
-[The persona and the settings](../../crates/mimux-gui/src/ask) are built into `mimux-gui`, which writes either file that is missing or differs before each conversation starts, so change them in the repository rather than in the Ask home.
+The Ask home, `ask` beside the server's database, is the conversations' working directory and holds the persona as `CLAUDE.md` and [Claude Code settings](https://code.claude.com/docs/en/settings) as `.claude/settings.json`, which register the hook.
+Before each conversation starts, `mimux-gui` writes either file that is missing or differs from [its built-in persona and settings](../../crates/mimux-gui/src/ask) with your overrides applied, so an edit made in the Ask home lasts only until the next conversation.
+
+Your overrides are files in `ask-overrides/` beside Mimux's `config.toml`, which is `MIMUX_CONFIG` or [the platform's configuration file](../platform-installation.md#platform-ownership); the window reads them and leaves them as they are:
+
+- `ask-overrides/CLAUDE.md` replaces the built-in persona.
+- `ask-overrides/settings.json` holds a JSON object merged over the built-in settings as a [JSON merge patch](https://www.rfc-editor.org/rfc/rfc7386): each member replaces the setting of its name, an object member merges into an object setting, and `null` removes the setting.
+
+A settings override holds only the settings it changes, and the rest stay as Mimux ships them; this one raises the effort and turns on a skill:
+
+```json
+{
+  "effortLevel": "high",
+  "skillOverrides": { "my-skill": "on" }
+}
+```
+
+A list in the override replaces the built-in list whole, so a `hooks.UserPromptSubmit` list replaces Mimux's context hook and has to repeat `mimux ask context || true` to keep the summon context.
+Each override applies from the next conversation, and deleting one brings back the built-in file.
+An override the window cannot read, such as a symbolic link to a missing file or folder, and a settings override that is not a JSON object start no conversation until they are corrected, and the window names the file or link over the terminal meanwhile.
 
 `launcher` and `model` under `[ask]` in Mimux's `config.toml` set the conversations' launcher and model, which the Ask window reads before each conversation starts, so a change applies to the next conversation; [`ASK_LAUNCHER_DEFAULT` and `ASK_MODEL_DEFAULT`](../../crates/mimux-models/src/ask.rs) name what it runs without them.
 The launcher is a program name the conversation's shell finds on `PATH` or a path to one; the [settings picker's](configuration.md#settings-picker) Ask section cycles through the `claude` and `claude-*` programs on `PATH`.

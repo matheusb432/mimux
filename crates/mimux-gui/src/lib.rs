@@ -6,6 +6,7 @@ pub mod appearance_panel;
 pub mod ask;
 pub mod atomic_write;
 pub mod catalog_editor_keys;
+pub mod configuration_directory;
 mod controller;
 pub mod custom_shaders;
 pub mod desktop;
