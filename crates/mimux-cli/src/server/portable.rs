@@ -18,7 +18,7 @@ pub(super) fn inspect(port: ConfiguredServerPort) -> Result<ServerSnapshot, Erro
         .filter(|listener| {
             listener.protocol == Protocol::TCP
                 && listener.state == SocketState::Listen
-                && listener.socket.port() == port
+                && listener.socket.port() == port.get()
         })
         .collect::<Vec<_>>();
     system_listeners.sort_by(|left, right| {
