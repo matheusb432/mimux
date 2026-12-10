@@ -1,6 +1,6 @@
 pub mod config;
 
-use std::{borrow::Cow, time::Duration};
+use std::time::Duration;
 
 use anyhow::{Context as _, anyhow};
 use mimux_application::ports::{PushGateway, PushGatewayError};
@@ -14,6 +14,9 @@ use web_push_native::{
     },
 };
 
+/// The contact pushes name when the install configures none: the Mimux repository, which names no
+/// install's host.
+const VAPID_CONTACT_DEFAULT: &str = "https://github.com/mimux/mimux";
 const DECLARATIVE_WEB_PUSH_VERSION: u32 = 8030;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const NOTIFICATION_TIME_TO_LIVE: Duration = Duration::from_hours(1);
@@ -27,46 +30,17 @@ pub struct WebPushGateway {
 /// Where a gateway's notifications go.
 #[derive(Clone, Debug)]
 enum PushDelivery {
-    /// To each subscription's push service, naming one of `contacts`.
+    /// To each subscription's push service, naming `contact`.
     Network {
         http: reqwest::Client,
-        contacts: PushContacts,
+        contact: PushVapidContact,
     },
     /// Nowhere: sending fails without contacting a push service.
     Withheld,
 }
 
-/// The contacts a push can name to its push service.
-#[derive(Clone, Debug)]
-struct PushContacts {
-    /// The contact every push names; without one, each push names the origin its subscriber
-    /// loaded the app from, which is this install, or else `fallback`.
-    configured: Option<PushVapidContact>,
-    /// The package's repository URL, for a subscriber whose app origin is no contact, such as one
-    /// on `http://localhost`.
-    fallback: PushVapidContact,
-}
-
-impl PushContacts {
-    fn new(configured: Option<PushVapidContact>) -> anyhow::Result<Self> {
-        let fallback = PushVapidContact::try_new(env!("CARGO_PKG_REPOSITORY").to_owned())
-            .context("reading the package's repository URL as the fallback push contact")?;
-        Ok(Self {
-            configured,
-            fallback,
-        })
-    }
-
-    fn contact_for(&self, subscription: &PushSubscription) -> Cow<'_, PushVapidContact> {
-        match &self.configured {
-            Some(contact) => Cow::Borrowed(contact),
-            None => PushVapidContact::from_app_origin(subscription.app_origin())
-                .map_or(Cow::Borrowed(&self.fallback), Cow::Owned),
-        }
-    }
-}
-
 impl WebPushGateway {
+    /// A gateway whose pushes name `contact`, or else the Mimux repository.
     pub fn new(contact: Option<PushVapidContact>) -> anyhow::Result<Self> {
         Self::with_http(reqwest::Client::builder(), contact)
     }
@@ -79,11 +53,13 @@ impl WebPushGateway {
             .timeout(REQUEST_TIMEOUT)
             .build()
             .context("building the web push HTTP client")?;
+        let contact = match contact {
+            Some(contact) => contact,
+            None => PushVapidContact::try_new(VAPID_CONTACT_DEFAULT.to_owned())
+                .context("reading the default push contact")?,
+        };
         Ok(Self {
-            delivery: PushDelivery::Network {
-                http,
-                contacts: PushContacts::new(contact)?,
-            },
+            delivery: PushDelivery::Network { http, contact },
         })
     }
 
@@ -111,18 +87,13 @@ impl PushGateway for WebPushGateway {
         subscription: &PushSubscription,
         notification: &PushNotification,
     ) -> Result<(), PushGatewayError> {
-        let PushDelivery::Network { http, contacts } = &self.delivery else {
+        let PushDelivery::Network { http, contact } = &self.delivery else {
             return Err(PushGatewayError::Delivery(anyhow!(
                 "this server sends no push notifications"
             )));
         };
-        let request = build_request(
-            key_pair,
-            subscription,
-            notification,
-            &contacts.contact_for(subscription),
-        )
-        .map_err(PushGatewayError::Delivery)?;
+        let request = build_request(key_pair, subscription, notification, contact)
+            .map_err(PushGatewayError::Delivery)?;
         let request = reqwest::Request::try_from(request)
             .context("converting the web push request")
             .map_err(PushGatewayError::Delivery)?;
@@ -234,6 +205,7 @@ mod tests {
 
     const APP_ORIGIN: &str = "https://mimux.example";
     const ENDPOINT: &str = "https://push.example/device";
+    const CONTACT: &str = "mailto:push@example.org";
 
     fn subscription(
         endpoint: &str,
@@ -264,9 +236,8 @@ mod tests {
         )
     }
 
-    /// The `sub` claim of the request's VAPID token, once the server's public key verifies it.
-    fn signed_contact(request: &http::Request<Vec<u8>>, key_pair: &PushVapidKeyPair) -> String {
-        let authorization = request.headers()["authorization"].to_str().unwrap();
+    /// The `sub` claim of a request's VAPID token, once the server's public key verifies it.
+    fn signed_contact(authorization: &str, key_pair: &PushVapidKeyPair) -> String {
         let (token, _) = authorization
             .strip_prefix("vapid t=")
             .unwrap()
@@ -280,8 +251,9 @@ mod tests {
             .unwrap()
     }
 
-    /// A push service that reads one request and sends `reply`; its endpoint is the address.
-    fn push_service_answering(reply: &'static str) -> (String, JoinHandle<()>) {
+    /// A push service that reads one request and sends `reply`; its endpoint is the address, and
+    /// its worker returns the request's `authorization` header.
+    fn push_service_answering(reply: &'static str) -> (String, JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/device", listener.local_addr().unwrap());
         let worker = std::thread::spawn(move || {
@@ -290,25 +262,37 @@ mod tests {
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
             let mut reader = BufReader::new(stream);
-            let content_length = read_head_content_length(&mut reader);
-            reader.read_exact(&mut vec![0; content_length]).unwrap();
+            let head = read_head(&mut reader);
+            reader
+                .read_exact(&mut vec![0; head.content_length])
+                .unwrap();
             reader.into_inner().write_all(reply.as_bytes()).unwrap();
+            head.authorization
         });
         (endpoint, worker)
     }
 
-    fn read_head_content_length(reader: &mut impl std::io::BufRead) -> usize {
-        let mut content_length = 0;
+    struct RequestHead {
+        content_length: usize,
+        authorization: String,
+    }
+
+    fn read_head(reader: &mut impl std::io::BufRead) -> RequestHead {
+        let mut head = RequestHead {
+            content_length: 0,
+            authorization: String::new(),
+        };
         let mut line = String::new();
         while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
-            if let Some((name, value)) = line.split_once(':')
-                && name.eq_ignore_ascii_case("content-length")
-            {
-                content_length = value.trim().parse().unwrap();
+            let (name, value) = line.split_once(':').unwrap_or_default();
+            match name.to_ascii_lowercase().as_str() {
+                "content-length" => head.content_length = value.trim().parse().unwrap(),
+                "authorization" => value.trim().clone_into(&mut head.authorization),
+                _ => {}
             }
             line.clear();
         }
-        content_length
+        head
     }
 
     #[test]
@@ -322,7 +306,7 @@ mod tests {
             &key_pair,
             &subscription,
             &notification(),
-            &PushContacts::new(None).unwrap().contact_for(&subscription),
+            &PushVapidContact::try_new(CONTACT.to_owned()).unwrap(),
         )
         .unwrap();
 
@@ -346,41 +330,36 @@ mod tests {
         assert_eq!(payload["notification"]["tag"], "mimux");
     }
 
-    #[test]
-    fn pushes_name_the_configured_contact_or_else_an_https_app_origin_or_the_repository() {
-        let configured = || PushVapidContact::try_new("mailto:push@example.org".to_owned()).ok();
+    #[tokio::test]
+    async fn pushes_name_the_configured_contact_or_else_the_mimux_repository() {
         let repository = env!("CARGO_PKG_REPOSITORY");
-        let device_secret = SecretKey::random(&mut OsRng);
 
-        for (contact, app_origin, expected) in [
-            (None, APP_ORIGIN, APP_ORIGIN),
+        for (configured, app_origin, expected) in [
+            (None, APP_ORIGIN, repository),
             (None, "http://localhost:3000", repository),
-            (None, "http://127.0.0.1:3000", repository),
-            (None, "https://localhost:8443", repository),
-            (configured(), APP_ORIGIN, "mailto:push@example.org"),
-            (
-                configured(),
-                "http://localhost:3000",
-                "mailto:push@example.org",
-            ),
+            (Some(CONTACT), APP_ORIGIN, CONTACT),
+            (Some(CONTACT), "http://localhost:3000", CONTACT),
         ] {
-            let contacts = PushContacts::new(contact).unwrap();
-            let key_pair = WebPushGateway::withholding()
-                .generate_vapid_key_pair()
-                .unwrap();
-            let subscription = subscription(ENDPOINT, app_origin, &device_secret);
-            let request = build_request(
-                &key_pair,
-                &subscription,
-                &notification(),
-                &contacts.contact_for(&subscription),
-            )
-            .unwrap();
+            let (endpoint, push_service) = push_service_answering(
+                "HTTP/1.1 201 Created\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+            let contact =
+                configured.map(|contact| PushVapidContact::try_new(contact.to_owned()).unwrap());
+            let gateway =
+                WebPushGateway::with_http(reqwest::Client::builder().no_proxy(), contact).unwrap();
+            let key_pair = gateway.generate_vapid_key_pair().unwrap();
+            let subscription = subscription(&endpoint, app_origin, &SecretKey::random(&mut OsRng));
 
+            gateway
+                .send(&key_pair, &subscription, &notification())
+                .await
+                .unwrap();
+
+            let authorization = push_service.join().unwrap();
             assert_eq!(
-                signed_contact(&request, &key_pair),
+                signed_contact(&authorization, &key_pair),
                 expected,
-                "{app_origin}"
+                "{configured:?} {app_origin}"
             );
         }
     }

@@ -170,13 +170,6 @@ impl PushVapidContact {
         }
         Ok(Self(raw))
     }
-
-    /// The origin a subscriber loaded the app from, when it is a contact: an `https:` origin on
-    /// a host other than this machine's own names.
-    #[must_use]
-    pub fn from_app_origin(origin: &PushAppOrigin) -> Option<Self> {
-        Self::try_new(origin.as_ref().to_owned()).ok()
-    }
 }
 
 impl AsRef<str> for PushVapidContact {
@@ -540,20 +533,5 @@ mod tests {
             )),
             Err(PushVapidContactError::Length)
         );
-    }
-
-    #[test]
-    fn only_https_app_origins_off_this_machine_serve_as_contacts() {
-        let contact = |origin: &str| {
-            PushVapidContact::from_app_origin(&PushAppOrigin::try_new(origin.to_owned()).unwrap())
-                .map(|contact| contact.as_ref().to_owned())
-        };
-        assert_eq!(
-            contact("https://mimux.example").as_deref(),
-            Some("https://mimux.example")
-        );
-        assert_eq!(contact("http://mimux.example"), None);
-        assert_eq!(contact("http://localhost:3000"), None);
-        assert_eq!(contact("https://localhost:8443"), None);
     }
 }

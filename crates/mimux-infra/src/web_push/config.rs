@@ -1,6 +1,6 @@
 //! The contact the server's pushes name to push services, as `[push] vapid_contact` in the user's
-//! `config.toml` gives it; without it, [`WebPushGateway`](super::WebPushGateway) picks each
-//! push's contact.
+//! `config.toml` gives it; without it, [`WebPushGateway`](super::WebPushGateway) names its
+//! default.
 
 use std::{
     io,

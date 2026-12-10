@@ -316,8 +316,8 @@ fn compose_usage(
         .with_usage_display(display_file)
 }
 
-/// The configured `[push] vapid_contact`; an unreadable or invalid one is logged and leaves each
-/// push naming its subscriber's app origin.
+/// The configured `[push] vapid_contact`; an unreadable or invalid one is logged and leaves the
+/// pushes naming the default contact.
 fn configured_push_contact(
     config_path: &ServerConfigPath,
 ) -> Option<mimux_models::PushVapidContact> {

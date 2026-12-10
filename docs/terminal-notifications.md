@@ -37,8 +37,7 @@ Name yours, a `mailto:` address or an `https:` URL, in Mimux's `config.toml`, th
 vapid_contact = "mailto:push@example.org"
 ```
 
-Without it, a push names the `https:` address its device loaded the app from, such as the computer's Tailscale HTTPS address.
-A device that loaded the app from an `http:` address, `localhost`, or a loopback address gets pushes that name [the project's repository](../Cargo.toml) instead.
+Without it, every push names [the Mimux repository URL](../crates/mimux-infra/src/web_push.rs), which names no install's host or Tailscale name.
 A contact on `localhost` or a loopback address reaches no one, and Apple's push service has been reported to refuse such contacts.
 [The configuration reader](../crates/mimux-infra/src/web_push/config.rs) rejects those and any form other than the two above, and the server then logs why and keeps the default.
 When a push service refuses a push, the server's log gives the status and the reason the service answered, such as Apple's `BadJwtToken`.
