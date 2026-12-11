@@ -16,7 +16,7 @@ use web_push_native::{
 
 /// The contact pushes name when the install configures none: the Mimux repository, which names no
 /// install's host.
-const VAPID_CONTACT_DEFAULT: &str = "https://github.com/mimux/mimux";
+const VAPID_CONTACT_DEFAULT: &str = env!("CARGO_PKG_REPOSITORY");
 const DECLARATIVE_WEB_PUSH_VERSION: u32 = 8030;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const NOTIFICATION_TIME_TO_LIVE: Duration = Duration::from_hours(1);
