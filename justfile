@@ -563,12 +563,12 @@ test-all *args:
     @just test "$@"
     @just test-docs
 
-# Check mimux in front of a real Heron in headless Chromium and WebKit, given the folder holding Heron's `heron` and `heron-server`: `just e2e-heron <folder of a Heron checkout>/target/debug`.
+# Check mimux in front of a local app in headless Chromium and WebKit: the bundled stand-in, or the app prepared by the executable `adapter`, or else by the one `MIMUX_LOCAL_APP_ADAPTER` names, as `benchmarks/browser/src/bin/local_app_check/fixture.rs` describes, writing screenshots under `.artifacts/local-app-check/`.
 [group('quality')]
-e2e-heron heron_binaries:
+e2e-local-app adapter='':
     @just build --release
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium webkit
-    @for browser in chromium webkit; do MIMUX_BROWSER="$browser" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin heron_app_check -- "$1"; done
+    @for browser in chromium webkit; do MIMUX_LOCAL_APP_ADAPTER="${1:-${MIMUX_LOCAL_APP_ADAPTER:-}}" MIMUX_BROWSER="$browser" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin local_app_check || exit 1; done
 
 # Check the phone app's pwf tab in headless Chromium against stand-in pwf and git-tools: opening, returning, and the controls following pwf.
 [group('quality')]

@@ -7990,6 +7990,8 @@ name = "mimux-browser-benchmarks"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
+ "futures-util",
  "jiff",
  "libc",
  "mimux-android",

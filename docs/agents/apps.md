@@ -135,8 +135,9 @@ Test grant lifetime/authority, proxy headers and body bounds, feed recovery, sta
 Use `just gui agents-preview` for the native needs-you zone.
 Check mounted frames against a stub app using [workspace runtime isolation](verification.md#client-and-browser-changes).
 
-After changes to Mimux's proxy or Heron's socket integration, run `just e2e-heron <binaries-directory>` with the directory holding `heron` and `heron-server`.
-[The runner](../../benchmarks/browser/src/bin/heron_app_check.rs) uses disposable profiles, generated projects, a release Mimux server, and phone-sized headless Chromium and WebKit; screenshots go to `.artifacts/heron-app-check/`.
-WebKit lacks WebTransport, so its flow opens rounds from the tab's list rather than Home activity.
+After changes to Mimux's proxy, frames or items feeds, run `just e2e-local-app`.
+[The check](../../benchmarks/browser/src/bin/local_app_check.rs) fronts a bundled stand-in app with generated projects, a release Mimux server, and phone-sized headless Chromium and WebKit; screenshots go to `.artifacts/local-app-check/`.
+WebKit lacks WebTransport, so its flow opens an item from the tab's list rather than Home activity.
+To check a real app, pass `just e2e-local-app <adapter>` an executable that prepares and stops it as [the fixture](../../benchmarks/browser/src/bin/local_app_check/fixture.rs) describes; keep an adapter that names your own paths out of the repository, such as in a `*.local.*` file, which Git ignores.
 
 Installed iOS PWA behavior needs a physical-phone check after installation: Terminal/app switching preserves place and playback; audio and video seeking work; desktop picks reach the phone; events recover after lock/unlock; both Tailscale and LAN origins work.
