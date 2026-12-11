@@ -1,4 +1,4 @@
-//! Replaces the extension filter saved for one repository root in `gtl.db`.
+//! Replaces the extension filter saved for one repository root in the git module's database.
 
 use anyhow::Context as _;
 use gtl_models::{diffs::ExtensionFilter, paths::RepositoryRoot};

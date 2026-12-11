@@ -9,7 +9,6 @@ The task files themselves sync through Syncthing; [Shared task files](#shared-ta
 | Capture triggers | `crates/mimux-migrator/migrations_tasks/` |
 | Group repair | `crates/pwf-application/src/task/group/repair_group_tree.rs` |
 | Live claims as presence | `crates/mimux-server/src/tasks_module.rs`, `crates/pwf-server/src/module.rs` |
-| Legacy versions | `crates/pwf-infra/src/database/legacy_import.rs` |
 | Conflict copies | `crates/pwf-application/src/task/resolve_task_conflict_copies.rs`, `crates/pwf-infra/src/obsidian/store/task_conflict_copy.rs`, `crates/pwf-server/src/task_file_changes.rs` |
 
 ## Record kinds
@@ -85,5 +84,5 @@ Each server's task-file worker imports the files a synchronizer delivers like an
 
 ## Verification
 
-`crates/pwf-infra/src/record_kinds/tests.rs` applies each kind's rules against a real database, `crates/pwf-application/src/task/group/repair_group_tree.rs` tests the group repair, `crates/pwf-server/src/module/tests.rs` peer claims, and `crates/mimux-server/tests/tasks_module.rs` the legacy import's versions.
+`crates/pwf-infra/src/record_kinds/tests.rs` applies each kind's rules against a real database, `crates/pwf-application/src/task/group/repair_group_tree.rs` tests the group repair, and `crates/pwf-server/src/module/tests.rs` peer claims.
 `crates/pwf-tests/tests/module/task_conflict_copies.rs` covers the task-file worker's conflict-copy resolution.

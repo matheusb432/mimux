@@ -1,9 +1,9 @@
 //! Runs the tasks module alone, as pwf's process suites need it: on the socket of the instance
-//! `MIMUX_RUNTIME_DIR` and `MIMUX_PORT` select, over the database `PWF_DATABASE_PATH` names, as a
-//! box that replicates with nobody, and with the project catalogue kept in that database in place
-//! of core's. mimux-server hosts the module in production.
+//! `MIMUX_RUNTIME_DIR` and `MIMUX_PORT` select, over the database `PWF_TEST_DATABASE_PATH`
+//! names, as a box that replicates with nobody, and with the project catalogue kept in that
+//! database in place of core's. mimux-server hosts the module in production.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context as _;
 use mimux_local_transport::{LocalEndpoint, LocalListener, instance::port_from_environment};
@@ -13,10 +13,14 @@ use pwf_server::{AppState, ServerLifecycle, serve_alone};
 use tokio::sync::watch;
 
 const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(10);
+const DATABASE_PATH_VARIABLE: &str = "PWF_TEST_DATABASE_PATH";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let database_path = pwf_infra::database::legacy_database_path()?;
+    let database_path = std::env::var_os(DATABASE_PATH_VARIABLE)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .with_context(|| format!("{DATABASE_PATH_VARIABLE} names no database"))?;
     let pool = pwf_infra::database::build_pool(&database_path)
         .await
         .with_context(|| format!("opening the project database {}", database_path.display()))?;

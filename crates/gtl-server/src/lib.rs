@@ -34,7 +34,6 @@ pub use gtl_application::{
     projects::delete_project_settings,
 };
 pub use gtl_infra::{
-    app_state::legacy_import::LegacyImport,
     peer_checkouts::SshPeerCheckouts,
     record_kinds::{GitApplied, GitRecordKind, GitRecordKinds},
 };

@@ -5,7 +5,7 @@
 use std::{
     collections::BTreeMap,
     mem::DropGuard,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -15,7 +15,7 @@ use mimux_models::MachineName;
 use mimux_replica_application::get_replica_peers;
 use mimux_replica_models::{PresenceEntry, PresenceList, ReplicaModuleName};
 use pwf_models::{change::BoxName, project::HomeDirectory};
-use pwf_server::{Fleet, LegacyImport, TasksModule, TasksModuleStart, TasksSettings};
+use pwf_server::{Fleet, TasksModule, TasksModuleStart, TasksSettings};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -39,40 +39,13 @@ pub(crate) fn user_home() -> anyhow::Result<HomeDirectory> {
         .context("resolving the home directory for the tasks module's projects")
 }
 
-/// Where the module keeps pwf's settings and the legacy database it imports.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TasksPaths {
-    settings: TasksSettings,
-    legacy_database: Option<PathBuf>,
-}
-
-impl TasksPaths {
-    /// pwf's usual places, unless the server is hermetic, which keeps both under the application
-    /// data root.
-    pub(crate) fn resolve(
-        hermetic: bool,
-        application_data_root: &Path,
-        legacy_database: Option<PathBuf>,
-    ) -> Self {
-        if hermetic {
-            let root = application_data_root.join("pwf");
-            return Self {
-                settings: TasksSettings::File(root.join("config.toml")),
-                legacy_database: Some(root.join("pwf.sqlite3")),
-            };
-        }
-        Self {
-            settings: TasksSettings::User,
-            legacy_database,
-        }
-    }
-
-    pub(crate) fn from_environment(hermetic: bool, application_data_root: &Path) -> Self {
-        Self::resolve(
-            hermetic,
-            application_data_root,
-            pwf_server::legacy_database_path().ok(),
-        )
+/// Where the module reads pwf's settings: pwf's usual file, unless the server is hermetic, which
+/// keeps its own under the application data root.
+pub(crate) fn tasks_settings(hermetic: bool, application_data_root: &Path) -> TasksSettings {
+    if hermetic {
+        TasksSettings::File(application_data_root.join("pwf").join("config.toml"))
+    } else {
+        TasksSettings::User
     }
 }
 
@@ -98,14 +71,14 @@ pub(crate) struct TasksModuleHost {
 
 impl TasksModuleHost {
     /// Starts the module on the application database, following the joined peers into its
-    /// fleet, importing pwf-server's database when one sits where pwf kept it, and closes the
-    /// module's long-lived streams once `shutdown` is cancelled, so the listeners can drain.
+    /// fleet, and closes the module's long-lived streams once `shutdown` is cancelled, so the
+    /// listeners can drain.
     ///
     /// When the module cannot start, the error explains why, the followers it started are
     /// stopped, and the application serves without the tasks module.
     pub(crate) async fn start(
         state: &AppState,
-        paths: &TasksPaths,
+        settings: TasksSettings,
         shutdown: &CancellationToken,
     ) -> anyhow::Result<Self> {
         let (fleet_sender, fleet) = watch::channel(self::fleet(&state.local_machine, [])?);
@@ -126,24 +99,10 @@ impl TasksModuleHost {
         let module = TasksModule::start(TasksModuleStart {
             pool: state.database.clone(),
             home: user_home()?,
-            settings: paths.settings.clone(),
+            settings,
             fleet,
-            legacy_database: paths.legacy_database.clone(),
             catalogue: Arc::new(catalogue.clone()),
-        })
-        .await
-        .context("starting the tasks module")?;
-        match module.legacy_import() {
-            LegacyImport::Imported { rows, versions } => tracing::info!(
-                rows,
-                versions,
-                "imported pwf-server's database into the tasks module"
-            ),
-            LegacyImport::Renamed => {
-                tracing::info!("renamed pwf-server's already imported database");
-            }
-            LegacyImport::Absent => {}
-        }
+        });
         if let Err(error) = catalogue_for_registration
             .register_legacy_projects(user_home()?.as_path())
             .await

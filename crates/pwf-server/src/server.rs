@@ -156,10 +156,7 @@ pub async fn serve_alone(
     state: AppState,
     lifecycle: ServerLifecycle,
 ) -> anyhow::Result<()> {
-    let module = crate::TasksModule::from_state(
-        state.clone(),
-        pwf_infra::database::legacy_import::LegacyImport::Absent,
-    );
+    let module = crate::TasksModule::from_state(state.clone());
     let streams = LongLivedStreams::from_state(&state);
     let shutdown_lifecycle = lifecycle.clone();
     lifecycle.publish(ServerState::Serving);

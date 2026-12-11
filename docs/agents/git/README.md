@@ -16,7 +16,7 @@ CLI syntax is owned by Clap comments in `crates/gtl-cli/src/cli.rs`.
 | `gtl-models` | Pure domain values and typed failure vocabulary |
 | `gtl-parser` | Pure diff classification and optional syntax tokens |
 | `gtl-wire` | Handwritten contracts and optional protobuf and gRPC codecs |
-| `gtl-infra` | Git, filesystem, settings and database adapters, the legacy database import, the record kinds, and the static HTML artifacts |
+| `gtl-infra` | Git, filesystem, settings and database adapters, the record kinds, and the static HTML artifacts |
 | `gtl-tui` | Terminal UI screens, state, input, rendering, and theme styles |
 | `gtl-server` | The module handle mimux-server starts: adapter composition, services, status watches, and viewer launch |
 | `gtl-stage-trace` | Startup stage marks that compile to nothing outside benchmark builds |
@@ -32,11 +32,10 @@ It performs no filesystem, process, network, clock, or global mutable work.
 ## Hosting
 
 [The host](../../../crates/mimux-server/src/git_module.rs) resolves gtl's data root and starts [the module](../../../crates/gtl-server/src/module.rs); the application serves on without the module when it cannot start.
-gtl's data root is `git-tools` beside the application's data root, or `GIT_TOOLS_DATA_DIR` outside hermetic mode; it holds artifacts, diffs, and the legacy `gtl.db`.
+gtl's data root is `git-tools` beside the application's data root, or `GIT_TOOLS_DATA_DIR` outside hermetic mode; it holds artifacts and diffs.
 The host passes the module core's project list as [its project catalogue](../../../crates/mimux-server/src/git_module/catalogue.rs); [managed projects](projects.md) owns what the module keeps beside it.
 The module's tables live in mimux's database under the git catalog, `crates/mimux-migrator/migrations_git/`, whose names start with `git_`; [Backend](../backend.md#database-lifecycle) owns catalogs and ledgers.
 The module reaches them through SQLx on [one pooled connection of its own](../../../crates/gtl-infra/src/app_state/state.rs), which serializes its statements; gtl-application owns the SQL, and code on a blocking thread, such as the status watches and the sync port adapters, waits on it through the state's `block_on`.
-[The legacy import](../../../crates/gtl-infra/src/app_state/legacy_import.rs) moves gtl-server's own database into those tables on the module's first start and renames it `gtl.db.imported`.
 `config.toml` stays gtl's settings file, apart from the `[[projects]]` entries it ignores; a hermetic server keeps its own beside its data.
 
 `gtl server status` and `gtl doctor` reach the module through the local socket; `gtl server`'s lifecycle verbs point at `mimux up` and `mimux down`.

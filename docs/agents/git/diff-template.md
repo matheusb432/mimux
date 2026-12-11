@@ -118,7 +118,7 @@ The CLI forwards GitHub's answer without interpreting its status or body.
 
 ## File filters
 
-`gtl.db` saves at most one extension filter per repository root in `repository_extension_filters`; `config.toml` has no diff exclusion keys.
+The git module saves at most one extension filter per repository root in `git_repository_extension_filters`; `config.toml` has no diff exclusion keys.
 A filter either hides its listed final extensions or shows only them, and an empty extension set is inactive.
 A viewer tab starts from its repository's saved filter; the Files panel filter changes that tab and saves the filter for the repository.
 Artifact renders apply the saved filter and include it in the range-reuse key.
@@ -136,7 +136,7 @@ A filtered or reordered file list derives its own client content identity, so ca
 ## Review comments
 
 `gtl_models::diffs` owns comment values: `ReviewCommentAnchor` pairs an old or new `ReviewCommentSide` with an ascending `ReviewCommentLines` run, and `ReviewCommentText` keeps verbatim text with a visible character.
-`gtl.db` stores comments in `review_comments` under the tab's `ReviewComparison`, which encodes the repository and unpinned operation, or a text diff's label, so pins and tab names never separate comparisons.
+The git module stores comments in `git_review_comments` under the tab's `ReviewComparison`, which encodes the repository and unpinned operation, or a text diff's label, so pins and tab names never separate comparisons.
 Creating a comment resolves the identity's file and density, requires both anchored lines on one side of a single hunk, and saves the covered unified rows as the excerpt with the file's `DiffReviewContentId`.
 Each comparison keeps at most `REVIEW_COMMENTS_PER_COMPARISON_MAX` comments; edits replace only text, and deletes are idempotent.
 The shell attaches comments to the files the active view shows: comments on the shown content carry their thread row and covered rows for the identity's layout, and comments on other content are outdated and carry their excerpt.

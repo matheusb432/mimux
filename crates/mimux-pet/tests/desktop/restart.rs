@@ -1,13 +1,10 @@
-//! `mimux-pet restart`: replacing this build's and a legacy pet, and sleeping or missing
-//! displays.
+//! `mimux-pet restart`: replacing the running pet, and sleeping or missing displays.
 
-use std::{
-    fs, os::unix::process::CommandExt, path::PathBuf, process::Command, thread, time::Duration,
-};
+use std::{fs, path::PathBuf, process::Command, thread, time::Duration};
 
 use mimux_client::local_server::pet_control;
 
-use super::{BODY_PIXELS, Desktop, Process, copy_pet_executable, wait_for};
+use super::{BODY_PIXELS, Desktop, Process, wait_for};
 
 /// A stand-in for a pet whose session has ended, run as `python3 pet` so its command line reads as
 /// a pet's: it holds the single-instance lock, then marks itself ready, until it is stopped or 30
@@ -112,27 +109,23 @@ fn restart_replaces_the_running_pet_in_place_and_keeps_a_hidden_one_hidden() -> 
 
 #[test]
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn restart_replaces_a_legacy_pet_with_this_build_and_keeps_its_arguments_and_environment()
--> anyhow::Result<()> {
+fn restart_keeps_the_running_pets_size_and_environment() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.pet.0.kill()?;
     desktop.pet.0.wait()?;
-    let legacy_path = desktop.directory.path().join("legacy-clawd-stage");
-    copy_pet_executable(&legacy_path)?;
     desktop.pet = Process(
         desktop
-            .command_from(&legacy_path)
-            .arg0("clawd-stage")
+            .command()
             .args(["pet", "--width", "400", "--look", "classic"])
-            .env("LEGACY_PET_MARK", "kept")
+            .env("RESTARTED_PET_MARK", "kept")
             .spawn()?,
     );
-    wait_for("the legacy pet appears", || desktop.window(b"Clawd"))?;
+    wait_for("the pet appears", || desktop.window(b"Clawd"))?;
 
     assert!(desktop.command().arg("restart").status()?.success());
 
     assert!(
-        wait_for("the legacy pet stops cleanly", || Ok(desktop
+        wait_for("the running pet stops cleanly", || Ok(desktop
             .pet
             .0
             .try_wait()?))?
@@ -161,7 +154,7 @@ fn restart_replaces_a_legacy_pet_with_this_build_and_keeps_its_arguments_and_env
         pets[0]
             .environment
             .iter()
-            .any(|entry| entry == "LEGACY_PET_MARK=kept")
+            .any(|entry| entry == "RESTARTED_PET_MARK=kept")
     );
     desktop.quit_through_the_menu(pet)
 }

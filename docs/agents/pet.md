@@ -36,20 +36,17 @@ Run it after changing an act or a drawing and look at the frames, since unit tes
 
 ## Directories
 
-| Directory | Owner | Legacy `clawd-stage` binary |
-| -- | -- | -- |
-| `$XDG_STATE_HOME/mimux-pet` | [The shared state directory](../../crates/mimux-client/src/local_server/pet_state.rs), which [the pet's saved state](../../crates/mimux-pet/src/desk/saved.rs) and the settings picker use | A first start or first picker save copies its saved files into a missing directory and leaves the old one for a rollback |
-| `$XDG_RUNTIME_DIR/clawd-stage` | `RUNTIME_DIRECTORY_NAME` in [the desk](../../crates/mimux-pet/src/desk.rs) and [the launch](../../crates/mimux-pet/src/desk/launch.rs) | Shared unchanged |
-
-A legacy pet uses the same runtime directory's lock, socket, and published files, so a legacy pet and `mimux-pet` share one single-instance lock and never run together, and [`mimux-pet restart`](../../crates/mimux-pet/src/desk/restart.rs) stops a legacy pet that holds it and starts its own image with that pet's arguments and environment.
+| Directory | Owner |
+| -- | -- |
+| `$XDG_STATE_HOME/mimux-pet` | [The shared state directory](../../crates/mimux-client/src/local_server/pet_state.rs), which [the pet's saved state](../../crates/mimux-pet/src/desk/saved.rs) and the settings picker use |
+| `$XDG_RUNTIME_DIR/clawd-stage` | `RUNTIME_DIRECTORY_NAME` in [the desk](../../crates/mimux-pet/src/desk.rs) and [the launch](../../crates/mimux-pet/src/desk/launch.rs) |
 
 ## Shared usage display choices
 
 Account visibility lives in `accounts_shown`, mimux-gui's sidebar windows in `sidebar_windows`, and how much its Agents sidebar's rows show in `agent_rows`, inside the widget's `desk-usage.json`, the only saved authority for all three.
 [The wire contract](../../crates/mimux-wire/src/usage_display.rs) owns the shared fields, Show, Hide, Only when current, the sidebar windows, the agent rows, and legacy decoding; a missing or invalid field takes its default without resetting the others.
 [The server's follower](../../crates/mimux-server/src/usage_display.rs) rereads `accounts_shown` through [its adapter](../../crates/mimux-infra/src/usage_display.rs) and `WatchUsage` carries it, so the browser applies the same choice.
-[The shared file boundary](../../crates/mimux-client/src/local_server/usage_display.rs) owns reading the choices for native surfaces and every write to the file: each writer copies the legacy state first, then takes the file's lock, rereads it, changes only its own fields, and replaces it whole, so no writer saves a stale copy of another's fields.
+[The shared file boundary](../../crates/mimux-client/src/local_server/usage_display.rs) owns reading the choices for native surfaces and every write to the file: each writer takes the file's lock, rereads it, changes only its own fields, and replaces it whole, so no writer saves a stale copy of another's fields.
 The pet saves its placement and appearance fields through it and keeps the shared fields; the settings picker’s [Usage section](../../crates/mimux-cli/src/gui/ui/usage.rs) saves one account's choice, the sidebar windows, or the agent rows whether or not the pet runs, and older pet binaries may drop fields they do not know; update the pet when adding a shared field.
 The running pet rereads the choices on its loop, as [the desk](../../crates/mimux-pet/src/desk.rs) times it, and redraws the widget.
 mimux-gui watches the file and redraws an open Agents sidebar when it changes, and still rereads it on its periodic redraw.
-Readers use legacy state only before the current state directory exists, matching the migration boundary.

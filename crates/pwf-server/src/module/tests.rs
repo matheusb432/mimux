@@ -6,7 +6,7 @@ use super::*;
 async fn a_peers_claims_show_from_its_presence_list_until_its_stream_ends() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let state = crate::state::test_state(root.path()).await?;
-    let module = TasksModule::from_state(state.clone(), LegacyImport::Absent);
+    let module = TasksModule::from_state(state.clone());
     let task = TaskId::try_new("FOO-0001")?;
     let claim = pb::TaskClaim {
         task_id: task.to_string(),

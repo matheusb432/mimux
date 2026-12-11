@@ -26,7 +26,7 @@ Setup prints the name it gives this machine, `remote.name` in the configuration,
 
 Setup leaves autostart disabled. Enable or disable it explicitly with `mimux autostart enable` and `mimux autostart disable`, or use Settings > System after the server has started. These actions change the native login-start definition and the matching `system_settings` row. They do not start or stop the current server process.
 
-New databases select the direct-shell lifecycle. An existing database keeps its current choice, except that a saved `zellij` choice becomes `tmux`. Windows requires no multiplexer for the default path.
+New databases select the direct-shell lifecycle. An existing database keeps its current choice. Windows requires no multiplexer for the default path.
 
 ## Switching lifecycles
 
@@ -161,7 +161,7 @@ Of one of Mimux's folders that is a symbolic link, it removes only the link and 
 
 It lists what exists and asks before changing anything; `--yes` confirms without asking, which it needs when not run from a terminal. It keeps the folders while a process still listens on Mimux's port, or, on Linux alone, holds its database open, such as a server started outside the service; on macOS and Windows a server that listens on another port goes unnoticed. While Mimux's port is unknown, as with a configuration that does not parse, it changes nothing and asks for `--port`; `--dry-run` still lists what it would delete.
 
-It keeps the configuration file that `MIMUX_CONFIG` names outside those folders; the files gtl and pwf kept before Mimux's server hosted their modules, which are gtl's `git-tools` data folder, with its artifacts and its earlier database, and pwf's earlier database `pwf/pwf.sqlite3` in the platform's local data folder; and the `mimux` and `mimux-server` executables, whose paths it prints for you to delete. What you added yourself stays as well: the file `mimux tmux config` printed and the line that sources it, and a Windows Defender Firewall rule, which `Remove-NetFirewallRule -DisplayName "Mimux terminals"` removes for the example above. On Linux, the other components `just install` adds keep their files: mimux-gui's launcher entries `io.github.mimux.Gui*.desktop` in `~/.local/share/applications` and their icons `io.github.mimux.Mimux*.svg` in `~/.local/share/icons/hicolor/scalable/apps`, Mimux Shell in `~/.local/share/gnome-shell/extensions/mimux-shell@mimux.github.io`, and Clawd's state in `~/.local/state/mimux-pet`.
+It keeps the configuration file that `MIMUX_CONFIG` names outside those folders; gtl's `git-tools` data folder, which holds the git module's artifacts and diffs; and the `mimux` and `mimux-server` executables, whose paths it prints for you to delete. What you added yourself stays as well: the file `mimux tmux config` printed and the line that sources it, and a Windows Defender Firewall rule, which `Remove-NetFirewallRule -DisplayName "Mimux terminals"` removes for the example above. On Linux, the other components `just install` adds keep their files: mimux-gui's launcher entries `io.github.mimux.Gui*.desktop` in `~/.local/share/applications` and their icons `io.github.mimux.Mimux*.svg` in `~/.local/share/icons/hicolor/scalable/apps`, Mimux Shell in `~/.local/share/gnome-shell/extensions/mimux-shell@mimux.github.io`, and Clawd's state in `~/.local/state/mimux-pet`.
 
 ## Common smoke test
 

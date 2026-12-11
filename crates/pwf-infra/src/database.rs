@@ -1,7 +1,4 @@
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
 use anyhow::Context;
 use sqlx::{
@@ -9,27 +6,9 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 
-pub mod legacy_import;
-
 const DATABASE_CONNECTIONS_MAX: u32 = 4;
 const DATABASE_MIGRATION_CONNECTIONS_MAX: u32 = 1;
 const DATABASE_WAIT_MAX: Duration = Duration::from_secs(5);
-
-/// Where pwf-server kept its database, which the tasks module imports once.
-pub fn legacy_database_path() -> anyhow::Result<PathBuf> {
-    if let Some(path) = std::env::var_os("PWF_DATABASE_PATH").filter(|path| !path.is_empty()) {
-        return Ok(path.into());
-    }
-
-    let base_directories = directories::BaseDirs::new()
-        .context("resolving the platform local data directory for the pwf database")?;
-    Ok(database_path_in(base_directories.data_local_dir()))
-}
-
-#[must_use]
-pub fn database_path_in(root: &Path) -> PathBuf {
-    root.join("pwf").join("pwf.sqlite3")
-}
 
 /// Core's catalog and the tasks catalog, whose triggers write core's replica tables, as one
 /// migrator under core's ledger for a fresh database a test fixture or `SQLx`'s test harness
@@ -97,7 +76,7 @@ pub async fn copy_migrated_database(path: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(any(test, feature = "testing"))]
-async fn migrated_template() -> anyhow::Result<PathBuf> {
+async fn migrated_template() -> anyhow::Result<std::path::PathBuf> {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
     let mut catalogs = DefaultHasher::new();

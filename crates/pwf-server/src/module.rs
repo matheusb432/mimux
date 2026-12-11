@@ -2,20 +2,12 @@
 //! its record kinds, and this box's live claims, which travel to the peers as the module's
 //! presence list.
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use anyhow::Context as _;
 use prost::Message as _;
 use pwf_application::{ports::project_catalogue::ProjectCatalogue, settings::get_user_settings};
-use pwf_infra::{
-    database::legacy_import::{LegacyImport, import_legacy_database},
-    record_kinds::TasksRecordKinds,
-    user_settings::TomlSettingsStore,
-};
+use pwf_infra::{record_kinds::TasksRecordKinds, user_settings::TomlSettingsStore};
 use pwf_models::{change::BoxName, fleet::Fleet, project::HomeDirectory};
 use pwf_wire::{pb, pb::task_service_server::TaskService, proto::task::decode_task_claim};
 use sqlx::SqlitePool;
@@ -55,8 +47,6 @@ pub struct TasksModuleStart {
     pub settings: TasksSettings,
     /// This box and the peers the replica layer replicates with, as they change.
     pub fleet: watch::Receiver<Fleet>,
-    /// pwf-server's database, which the first start beside it imports.
-    pub legacy_database: Option<PathBuf>,
     /// The box's project list, which mimux's core owns.
     pub catalogue: Arc<dyn ProjectCatalogue>,
 }
@@ -66,53 +56,31 @@ pub struct TasksModule {
     state: AppState,
     workers: BackgroundWorkers,
     streams: LongLivedStreams,
-    legacy_import: LegacyImport,
 }
 
 impl TasksModule {
-    /// Imports pwf-server's database when one sits at `legacy_database`, then starts the
-    /// module's workers.
-    ///
-    /// pwf-server, which the module replaces, stays stopped, so it no longer writes the legacy
-    /// database.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the legacy import fails.
-    pub async fn start(start: TasksModuleStart) -> anyhow::Result<Self> {
-        let legacy_import = match &start.legacy_database {
-            Some(path) => import_legacy_database(&start.pool, path)
-                .await
-                .context("importing pwf-server's legacy database")?,
-            None => LegacyImport::Absent,
-        };
-        let state = AppState::new(
+    /// Starts the module's workers on the application database.
+    #[must_use]
+    pub fn start(start: TasksModuleStart) -> Self {
+        Self::from_state(AppState::new(
             start.pool,
             start.home,
             start.settings.store(),
             start.fleet,
             start.catalogue,
-        );
-        Ok(Self::from_state(state, legacy_import))
+        ))
     }
 
     /// Starts the module's workers on a composed state, as the module's tests do.
     #[must_use]
-    pub fn from_state(state: AppState, legacy_import: LegacyImport) -> Self {
+    pub fn from_state(state: AppState) -> Self {
         let streams = LongLivedStreams::from_state(&state);
         let workers = BackgroundWorkers::spawn(state.clone());
         Self {
             state,
             workers,
             streams,
-            legacy_import,
         }
-    }
-
-    /// What this start found of pwf-server's legacy database.
-    #[must_use]
-    pub const fn legacy_import(&self) -> LegacyImport {
-        self.legacy_import
     }
 
     /// The module's gRPC services with their message limits and pwf's release check, for a
@@ -314,19 +282,3 @@ impl TasksModule {
 
 #[cfg(test)]
 mod tests;
-
-/// pwf-server's database, which the tasks module imports: `PWF_DATABASE_PATH`, else
-/// `pwf/pwf.sqlite3` in the platform data directory.
-///
-/// # Errors
-///
-/// Fails when the platform data directory is unknown.
-pub fn legacy_database_path() -> anyhow::Result<PathBuf> {
-    pwf_infra::database::legacy_database_path()
-}
-
-/// Whether `path` names a database the import would read.
-#[must_use]
-pub fn legacy_database_exists(path: &Path) -> bool {
-    path.exists()
-}

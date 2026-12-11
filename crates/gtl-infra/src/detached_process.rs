@@ -59,7 +59,7 @@ fn platform_spawn_in(
 /// # Examples
 ///
 /// ```no_run
-/// gtl_infra::detached_process::spawn(std::path::Path::new("gtl-viewer"), &[])?;
+/// gtl_infra::detached_process::spawn(std::path::Path::new("mimux-gui"), &[])?;
 /// # Ok::<(), std::io::Error>(())
 /// ```
 ///

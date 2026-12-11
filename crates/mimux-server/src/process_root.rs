@@ -618,17 +618,16 @@ async fn serve_until_signal(
     result
 }
 
-/// Starts the tasks module beside the application, following the joined peers into its fleet,
-/// then versions the records its first start imported; the application serves on without it when
-/// it cannot start.
+/// Starts the tasks module beside the application, following the joined peers into its fleet; the
+/// application serves on without it when it cannot start.
 async fn start_tasks_module(
     state: &AppState,
     hermetic: bool,
     application_data_root: &std::path::Path,
     shutdown: &tokio_util::sync::CancellationToken,
 ) -> Option<crate::tasks_module::TasksModuleHost> {
-    let paths = crate::tasks_module::TasksPaths::from_environment(hermetic, application_data_root);
-    let mut module = crate::tasks_module::TasksModuleHost::start(state, &paths, shutdown)
+    let settings = crate::tasks_module::tasks_settings(hermetic, application_data_root);
+    let mut module = crate::tasks_module::TasksModuleHost::start(state, settings, shutdown)
         .await
         .inspect_err(|error| {
             tracing::error!(
@@ -638,12 +637,6 @@ async fn start_tasks_module(
         })
         .ok()?;
     module.attach(state, shutdown);
-    if let Err(error) = open_replica_store(&state.db).await {
-        tracing::error!(
-            error = format!("{error:#}"),
-            "versioning the tasks module's records failed"
-        );
-    }
     state.workspace.refresh(&state.db).await;
     Some(module)
 }

@@ -390,7 +390,7 @@ install *args:
     if chosen gnome-shell; then just gui shell-install; fi
     if chosen cli; then echo "$uninstall_hint"; fi
 
-# Run `just install`, then the maintainer's steps across boxes: retire gtl-server and pwf-server, whose git and tasks modules the server now hosts, and gtl-viewer, whose diffs the native terminal's git window shows; restart a running server on its new build and a running Clawd, stop a running quake and Ask window, and start an Ask window that ran in GNOME again minimized; then, while the server runs, deliver to the other box, through `mimux project deliver`, which installs this box's built files there without compiling when that box fast-forwards to this commit and can run them; and last `just android update`, which updates the Android app on an attached phone whose build is of other sources, failing the update once the rest is done when it fails. `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
+# Run `just install`, then the maintainer's steps across boxes: restart a running server on its new build and a running Clawd, stop a running quake and Ask window, and start an Ask window that ran in GNOME again minimized; then, while the server runs, deliver to the other box, through `mimux project deliver`, which installs this box's built files there without compiling when that box fast-forwards to this commit and can run them; and last `just android update`, which updates the Android app on an attached phone whose build is of other sources, failing the update once the rest is done when it fails. `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -417,33 +417,6 @@ update *args:
     if [[ $(uname -s) == Linux ]]; then
         # The other box's step below runs this recipe there, which updates its pet too.
         "$HOME/.local/bin/mimux-pet" restart
-        # mimux-server hosts gtl's server role as its git module, so the gtl-server it replaces stops
-        # and leaves before the server restarts below.
-        if systemctl --user cat gtl-server.service >/dev/null 2>&1; then
-            systemctl --user disable --now gtl-server.service
-            rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/gtl-server.service"
-            systemctl --user daemon-reload
-        fi
-        rm -f "$HOME/.local/bin/gtl-server"
-        # mimux-gui's git window replaces gtl-viewer, the frozen desktop viewer the git module no
-        # longer starts, and gtl-daemon, a leftover of an earlier gtl-server.
-        if pgrep -x gtl-viewer >/dev/null; then
-            pkill -x gtl-viewer || true
-        fi
-        data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
-        rm -f "$HOME/.local/bin/gtl-viewer" "$HOME/.local/bin/gtl-daemon" \
-            "$data_home/applications/dev.gittools.viewer.desktop" \
-            "$data_home/icons/hicolor/scalable/apps/dev.gittools.viewer.svg" \
-            "$data_home/icons/hicolor/512x512/apps/dev.gittools.viewer.png"
-        # Likewise pwf-server, whose role the tasks module takes; mimux-server imports its
-        # database on its next start, and its own replication gives way to the replica layer.
-        if systemctl --user cat pwf-server.service >/dev/null 2>&1; then
-            systemctl --user disable --now pwf-server.service
-            rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/pwf-server.service"
-            systemctl --user daemon-reload
-        fi
-        rm -f "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/pwf-server" "$HOME/.local/bin/pwf-server" \
-            "${XDG_CONFIG_HOME:-$HOME/.config}/pwf/replication.toml"
     fi
     # A running quake or Ask window keeps the build it started from, so it stops; the quake's
     # extension starts the new build hidden, and so does this recipe for an Ask window that ran in

@@ -256,7 +256,7 @@ impl GitResponse {
     }
 }
 
-/// Keeps saved extension filters in memory in place of `gtl.db`.
+/// Keeps saved extension filters in memory in place of the git module's database.
 #[derive(Debug, Default)]
 pub struct SavedExtensionFilters(Mutex<BTreeMap<RepositoryRoot, ExtensionFilter>>);
 
@@ -303,7 +303,8 @@ impl ExtensionFilterWriter for SavedExtensionFilters {
     }
 }
 
-/// Pairs in-memory extension filters and comparison branches in place of `gtl.db`.
+/// Pairs in-memory extension filters and comparison branches in place of the git module's
+/// database.
 #[derive(Default)]
 pub struct SavedRepositoryPreferences {
     pub filters: SavedExtensionFilters,

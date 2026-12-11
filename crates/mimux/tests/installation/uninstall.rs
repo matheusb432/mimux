@@ -351,7 +351,6 @@ fn purging_deletes_only_mimux_folders_and_needs_yes_without_a_terminal() -> Test
     let others = [
         fixture.xdg_config_home.join("other-app/config.toml"),
         fixture.data_home.join("git-tools/config.toml"),
-        fixture.data_home.join("pwf/pwf.sqlite3"),
         fixture.state_home().join("other-app/log"),
         uploads.join("someone-elses-notes.txt"),
         uploads.join("other-app/file"),

@@ -35,11 +35,6 @@ pub enum RemoteHostsConfigError {
     InvalidWake { path: PathBuf, detail: String },
     #[error("`remote.wake_relay` in `{}` {detail}", path.display())]
     InvalidWakeRelay { path: PathBuf, detail: String },
-    #[error(
-        "`ghostty.hosts` in `{}` moved to `remote.hosts`; move the list under a `[remote]` table",
-        path.display()
-    )]
-    MovedGhosttyHosts { path: PathBuf },
     #[error("the platform user configuration directory is unavailable; set MIMUX_CONFIG")]
     NoConfigDirectory,
 }
@@ -62,22 +57,11 @@ pub struct RemoteHostsConfig {
     pub upstream: Option<RemoteHost>,
 }
 
-/// Reads the configured hosts and upstream; a missing file or list names none. The list's former
-/// `ghostty.hosts` location is rejected rather than ignored, so hosts configured there cannot
-/// silently disappear.
+/// Reads the configured hosts and upstream; a missing file or list names none.
 pub fn read(path: &Path) -> Result<RemoteHostsConfig, RemoteHostsConfigError> {
     let Some(document) = read_document(path)? else {
         return Ok(RemoteHostsConfig::default());
     };
-    if document
-        .get("ghostty")
-        .and_then(|ghostty| ghostty.get("hosts"))
-        .is_some()
-    {
-        return Err(RemoteHostsConfigError::MovedGhosttyHosts {
-            path: path.to_owned(),
-        });
-    }
     let hosts = parse(&document).map_err(|detail| RemoteHostsConfigError::Invalid {
         path: path.to_owned(),
         detail,
@@ -312,29 +296,6 @@ mod tests {
         ] {
             assert!(hosts(text).is_err(), "{text}");
         }
-    }
-
-    #[test]
-    fn hosts_left_in_their_former_ghostty_table_are_rejected_with_their_new_location() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("config.toml");
-        for text in [
-            "[ghostty]\nhosts = [\"notebook\"]\n",
-            "[ghostty]\nhosts = [\"notebook\"]\n\n[remote]\nhosts = [\"notebook\"]\n",
-        ] {
-            std::fs::write(&path, text).unwrap();
-            let error = read(&path).unwrap_err();
-            assert!(
-                matches!(error, RemoteHostsConfigError::MovedGhosttyHosts { .. }),
-                "{text}"
-            );
-            assert!(
-                error.to_string().contains("moved to `remote.hosts`"),
-                "{error}"
-            );
-        }
-        std::fs::write(&path, "[ghostty]\nbinary = \"ghostty\"\n").unwrap();
-        assert_eq!(read(&path).unwrap(), RemoteHostsConfig::default());
     }
 
     #[test]

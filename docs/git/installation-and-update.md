@@ -23,8 +23,6 @@ gtl settings and the diff history in its tables of Mimux's database, `mimux.db`.
 gtl's own data directory, usually `~/.local/share/git-tools`, keeps the socket the CLI and
 terminal UI reach the server through and generated diff artifacts. The default project scope is
 the active Mimux profile's projects.
-The first time mimux-server starts beside a `gtl.db` from gtl-server, it moves that database's
-rows into its own and keeps the file as `gtl.db.imported`.
 
 User settings live in `~/.config/git-tools/config.toml`, or under `XDG_CONFIG_HOME` when set.
 You can edit settings through the git window, the terminal UI, or by hand; see

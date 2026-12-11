@@ -317,8 +317,8 @@ fn spawn_pet(
     ))
 }
 
-/// Writes the stand-in `script` at `path` in a `sh` process, for the reason
-/// `copy_pet_executable` gives.
+/// Writes the stand-in `script` at `path` in a `sh` process: a write handle this multithreaded
+/// process held could leak into another test's forked child and fail an exec with "Text file busy".
 fn write_stand_in(path: &Path, script: &str) -> anyhow::Result<()> {
     let status = Command::new("sh")
         .args(["-c", r#"printf '%s' "$2" > "$1" && chmod 755 "$1""#, "sh"])
@@ -336,17 +336,6 @@ fn stand_in_path(directory: &Path) -> anyhow::Result<OsString> {
         std::iter::once(directory.join(STAND_IN_DIRECTORY_NAME))
             .chain(std::env::split_paths(&inherited)),
     )?)
-}
-
-/// Copies the pet's executable to `path` in a `cp` process: a write handle this multithreaded
-/// process held could leak into another test's forked child and fail an exec with "Text file busy".
-fn copy_pet_executable(path: &Path) -> anyhow::Result<()> {
-    let status = Command::new("cp")
-        .arg(env!("CARGO_BIN_EXE_mimux-pet"))
-        .arg(path)
-        .status()?;
-    anyhow::ensure!(status.success(), "could not copy the pet's executable");
-    Ok(())
 }
 
 /// What a hook reports as the main thread starts calling `tool`.

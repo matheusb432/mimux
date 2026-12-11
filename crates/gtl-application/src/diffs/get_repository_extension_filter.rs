@@ -1,4 +1,4 @@
-//! Reads the extension filter saved for one repository root in `gtl.db`.
+//! Reads the extension filter saved for one repository root in the git module's database.
 
 use anyhow::Context as _;
 use gtl_models::{
@@ -28,8 +28,8 @@ pub async fn execute(
     let mode = saved
         .mode
         .parse()
-        .context("invalid extension filter mode in gtl.db")?;
+        .context("invalid saved extension filter mode")?;
     let extensions = serde_json::from_str::<Vec<String>>(&saved.extensions_json)
-        .context("invalid extension filter extensions in gtl.db")?;
+        .context("invalid saved extension filter extensions")?;
     Ok(ExtensionFilter::new(mode, FileExtensions::new(extensions)))
 }

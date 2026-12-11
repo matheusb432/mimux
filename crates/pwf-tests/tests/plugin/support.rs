@@ -72,7 +72,7 @@ impl Fixture {
 
     fn configure(&self, command: &mut Command) {
         command
-            .env("PWF_DATABASE_PATH", self.path("projects.sqlite3"))
+            .env("PWF_TEST_DATABASE_PATH", self.path("projects.sqlite3"))
             .env("MIMUX_RUNTIME_DIR", self.path("runtime"))
             .env(
                 "MIMUX_PORT",

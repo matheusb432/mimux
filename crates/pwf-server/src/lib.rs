@@ -10,11 +10,8 @@ mod state;
 mod task_changes;
 mod task_file_changes;
 
-pub use module::{
-    TasksModule, TasksModuleStart, TasksSettings, legacy_database_exists, legacy_database_path,
-};
+pub use module::{TasksModule, TasksModuleStart, TasksSettings};
 pub use pwf_infra::{
-    database::legacy_import::{LegacyImport, LegacyImportError},
     project_store::delete_project_settings,
     record_kinds::{TasksApplied, TasksRecordKind, TasksRecordKinds},
 };

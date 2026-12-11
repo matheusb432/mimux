@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "test setup and assertions")]
 
 //! Serves the tasks module from a real server: pwf's own clients on the local socket, and the
-//! first start's import of pwf-server's database with the versions its replication gave each row.
+//! start's registration in core of the projects each module held before core's list.
 
 use std::{
     path::{Path, PathBuf},
@@ -139,80 +139,6 @@ async fn pwfs_clients_reach_the_tasks_module_on_the_local_socket_and_the_listene
 }
 
 #[tokio::test]
-async fn the_first_start_imports_pwf_servers_database_with_its_versions() {
-    let root = tempfile::tempdir().unwrap();
-    let data_home = data_home(root.path());
-    let legacy = data_home.join("pwf").join("pwf.sqlite3");
-    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-    let pool = sqlx::SqlitePool::connect_with(
-        sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(&legacy)
-            .create_if_missing(true),
-    )
-    .await
-    .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(include_str!("fixtures/pwf-legacy.sql")))
-        .execute(&pool)
-        .await
-        .unwrap();
-    pool.close().await;
-    let server = spawn(root.path());
-    let listed = projects(root.path(), &server)
-        .await
-        .list_projects(pb::ListProjectsRequest {
-            status: pb::ProjectStatusFilter::IncludingPaused as i32,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!legacy.exists());
-    assert!(data_home.join("pwf").join("pwf.sqlite3.imported").exists());
-    // The project registered in core's project list under its pwf title.
-    assert!(
-        listed
-            .projects
-            .iter()
-            .any(|project| project.id == "FOO" && project.title == "foo"),
-        "FOO is listed under its pwf title: {listed:?}"
-    );
-
-    let database = database(&data_home).await;
-    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks_legacy_projects")
-        .fetch_one(&database)
-        .await
-        .unwrap();
-    assert_eq!(waiting, 0);
-    let versions: Vec<(String, String, i64, String, bool)> = sqlx::query_as(
-        "SELECT kind, key, version_hlc, version_machine, deleted FROM replica_record \
-         WHERE kind GLOB 'tasks.*' ORDER BY kind, key",
-    )
-    .fetch_all(&database)
-    .await
-    .unwrap();
-    let imported = |kind: &str, key: &str| {
-        versions
-            .iter()
-            .find(|(held_kind, held_key, ..)| held_kind == kind && held_key == key)
-            .map(|(_, _, hlc, machine, deleted)| (*hlc, machine.clone(), *deleted))
-    };
-    assert_eq!(
-        imported("tasks.project", "FOO"),
-        Some((117_641_746_720_489_472, "gus".into(), false))
-    );
-    assert_eq!(
-        imported("tasks.task_group", "FOO/gone"),
-        Some((117_641_746_720_489_476, "gus".into(), true))
-    );
-    assert_eq!(imported("tasks.project_pause", "FOO"), None);
-    assert!(imported("tasks.task_number", "FOO").is_some());
-    let changes: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks_task_changes")
-        .fetch_one(&database)
-        .await
-        .unwrap();
-    assert_eq!(changes, 1);
-}
-
-#[tokio::test]
 async fn the_browser_stream_follows_task_changes() {
     let root = tempfile::tempdir().unwrap();
     let data_home = data_home(root.path());
@@ -303,6 +229,55 @@ fn held(rows: &[(&'static str, i64)]) -> Vec<&'static str> {
         .filter(|(_, count)| *count != 0)
         .map(|(table, _)| *table)
         .collect()
+}
+
+const LEGACY_PROJECTS: &str = "\
+    INSERT INTO git_legacy_projects (id, title, source_value, created_at)
+        VALUES ('OLD', 'Before core', '~/old', '2026-01-01T00:00:00.000Z');
+    INSERT INTO tasks_legacy_projects (project_id, title, source_directory, tasks_path, created_at)
+        VALUES ('FOO', 'Foo', '~/foo', '~/tasks/foo', '2026-01-02T00:00:00.000Z');";
+
+#[tokio::test]
+async fn the_start_registers_each_modules_legacy_projects_in_core_and_empties_their_tables() {
+    let root = tempfile::tempdir().unwrap();
+    let data_home = data_home(root.path());
+    let home = root.path().join("home");
+    for directory in ["old", "foo"] {
+        std::fs::create_dir_all(home.join(directory)).unwrap();
+    }
+    seed(&data_home, LEGACY_PROJECTS).await;
+    let server = spawn(root.path());
+
+    let mut registered: Vec<(String, String, String)> =
+        mimux_wire::pb::project_service_client::ProjectServiceClient::new(
+            support::connect(server.port()).await,
+        )
+        .list_projects(mimux_wire::pb::ListProjectsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .projects
+        .into_iter()
+        .map(|project| (project.id, project.display_name, project.directory))
+        .collect();
+    registered.sort();
+    let directory = |name: &str| home.join(name).display().to_string();
+    assert_eq!(
+        registered,
+        [
+            ("FOO".into(), "Foo".into(), directory("foo")),
+            ("OLD".into(), "Before core".into(), directory("old")),
+        ]
+    );
+    let database = database(&data_home).await;
+    for table in ["git_legacy_projects", "tasks_legacy_projects"] {
+        let waiting: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(&database)
+                .await
+                .unwrap();
+        assert_eq!(waiting, 0, "{table} keeps no registered project");
+    }
 }
 
 #[tokio::test]

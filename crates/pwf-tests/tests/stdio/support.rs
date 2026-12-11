@@ -106,7 +106,7 @@ impl Fixture {
         command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("PWF_DATABASE_PATH", self.path("projects.sqlite3"))
+            .env("PWF_TEST_DATABASE_PATH", self.path("projects.sqlite3"))
             .env("MIMUX_RUNTIME_DIR", self.path("runtime"))
             .env(
                 "MIMUX_PORT",

@@ -1,5 +1,5 @@
-//! Launching the pet and the `show` command: display failures, runtime directories, saved and
-//! legacy positions, and hidden windows.
+//! Launching the pet and the `show` command: display failures, runtime directories, saved
+//! positions, and hidden windows.
 
 use std::{fs, process::Command};
 
@@ -136,36 +136,6 @@ fn bare_launch_paints_before_returning_and_fits_a_saved_position() -> anyhow::Re
     let position = desktop.conn.get_geometry(pet)?.reply()?;
     assert_eq!((position.x, position.y), (0, 648));
     assert!(desktop.pixels(pet)?.iter().any(|&byte| byte != 0));
-    desktop.quit_through_the_menu(pet)
-}
-
-#[test]
-#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn a_first_launch_keeps_the_position_the_legacy_binary_saved() -> anyhow::Result<()> {
-    let mut desktop = Desktop::new()?;
-    desktop.pet.0.kill()?;
-    desktop.pet.0.wait()?;
-    let state_home = desktop.directory.path().join("state");
-    fs::create_dir_all(state_home.join("clawd-stage"))?;
-    let legacy_position = state_home.join("clawd-stage/desk-position");
-    fs::write(&legacy_position, "-200 700\n")?;
-
-    let output = desktop
-        .command()
-        .env("XDG_STATE_HOME", &state_home)
-        .output()?;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let pet = desktop
-        .window(b"Clawd")?
-        .context("bare launch returned before mapping Clawd")?;
-    let position = desktop.conn.get_geometry(pet)?.reply()?;
-    assert_eq!((position.x, position.y), (0, 648));
-    assert!(state_home.join("mimux-pet/desk-position").exists());
-    assert_eq!(fs::read_to_string(&legacy_position)?, "-200 700\n");
     desktop.quit_through_the_menu(pet)
 }
 

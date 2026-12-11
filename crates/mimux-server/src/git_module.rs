@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::Context as _;
 use gtl_server::{
-    DiffWindowCommand, GitBoxSync, GitModule, GitProjectMembership, GitSettings, LegacyImport,
+    DiffWindowCommand, GitBoxSync, GitModule, GitProjectMembership, GitSettings,
     ProjectBranchWatches,
 };
 use mimux_application::ports::GitProjects;
@@ -21,8 +21,7 @@ pub(crate) use catalogue::CoreProjectCatalogue;
 /// gtl's data root, which its clients name with this variable too.
 const DATA_DIRECTORY_VARIABLE: &str = "GIT_TOOLS_DATA_DIR";
 
-/// The git module's data root: gtl's own, which holds its artifacts, diffs, and the legacy
-/// database it imports.
+/// The git module's data root: gtl's own, which holds its artifacts and diffs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GitDataRoot(PathBuf);
 
@@ -141,18 +140,6 @@ impl GitModuleHost {
         )
         .await
         .context("starting the git module")?;
-        match module.legacy_import() {
-            LegacyImport::Imported { rows } => tracing::info!(
-                rows,
-                data_root = %data_root.0.display(),
-                "imported gtl-server's database into the git module"
-            ),
-            LegacyImport::Renamed => tracing::info!(
-                data_root = %data_root.0.display(),
-                "renamed gtl-server's already imported database"
-            ),
-            LegacyImport::Absent => {}
-        }
         Ok(Self { module })
     }
 

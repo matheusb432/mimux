@@ -36,9 +36,7 @@ pub fn choices() -> UsageDisplayChoices {
 /// defaults.
 #[must_use]
 pub fn read_choices(state: &PetStateDirectory) -> UsageDisplayChoices {
-    state
-        .readable_file_path(USAGE_WIDGET_FILE_NAME)
-        .and_then(|path| pet_state::read(&path))
+    pet_state::read(&saved_path(state))
         .ok()
         .flatten()
         .map_or_default(|text| decode_pet_usage_display_choices(&text))
@@ -154,12 +152,6 @@ pub fn save_placement(
 pub enum SaveUsageWidgetError {
     #[error("no state directory: set XDG_STATE_HOME or HOME")]
     StateHomeUnknown,
-    #[error("could not copy Clawd's legacy state into {}", path.display())]
-    LegacyCopy {
-        path: PathBuf,
-        #[source]
-        error: io::Error,
-    },
     #[error("could not lock {}", path.display())]
     Lock {
         path: PathBuf,
@@ -188,18 +180,11 @@ pub enum SaveUsageWidgetError {
     },
 }
 
-/// Copies the legacy state first, so a first save here never strands the pet's other files, then
-/// changes the saved fields under the lock. A file that is not one Clawd wrote counts as empty.
+/// Changes the saved fields under the lock. A file that is not one Clawd wrote counts as empty.
 fn update(
     state: &PetStateDirectory,
     change: impl FnOnce(&mut Map<String, Value>) -> Result<(), SaveUsageWidgetError>,
 ) -> Result<UsageDisplayChoices, SaveUsageWidgetError> {
-    state
-        .copy_legacy_state()
-        .map_err(|error| SaveUsageWidgetError::LegacyCopy {
-            path: state.path(),
-            error,
-        })?;
     let directory = state.path();
     fs::create_dir_all(&directory).map_err(|error| SaveUsageWidgetError::Write {
         path: directory,
@@ -276,22 +261,19 @@ mod tests {
     }
 
     #[test]
-    fn reads_live_choices_and_only_uses_legacy_before_current_directory_exists()
-    -> std::io::Result<()> {
-        let (home, state) = state()?;
-        let legacy = home.path().join("clawd-stage");
-        fs::create_dir(&legacy)?;
+    fn reads_saved_choices_and_defaults_missing_or_invalid_ones() -> std::io::Result<()> {
+        let (_home, state) = state()?;
+        assert_eq!(read_accounts_shown(&state), AccountsShown::default());
+        fs::create_dir(state.path())?;
+        let path = saved_path(&state);
         fs::write(
-            legacy.join("desk-usage.json"),
+            &path,
             r#"{"accounts_shown":{"kind":"picked","accounts":["work"]}}"#,
         )?;
         assert_eq!(
             read_accounts_shown(&state).visibility(&name("main")),
             AccountVisibility::Hide
         );
-        fs::create_dir(state.path())?;
-        assert_eq!(read_accounts_shown(&state), AccountsShown::default());
-        let path = saved_path(&state);
         fs::write(
             &path,
             r#"{"accounts_shown":{"mode_default":"show","accounts":{"work":"only-when-current"}}}"#,
@@ -386,24 +368,17 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_choice_is_saved_in_the_current_form_after_copying_the_legacy_state()
-    -> anyhow::Result<()> {
-        let (home, state) = state()?;
-        let legacy = home.path().join("clawd-stage");
-        fs::create_dir(&legacy)?;
-        fs::write(legacy.join("desk-scale.json"), "200")?;
+    fn an_older_choice_is_saved_in_the_current_form() -> anyhow::Result<()> {
+        let (_home, state) = state()?;
+        fs::create_dir(state.path())?;
         fs::write(
-            legacy.join("desk-usage.json"),
+            saved_path(&state),
             r#"{"offset_x_px":3,"offset_y_px":4,"is_visible":true,
                 "accounts_shown":{"kind":"picked","accounts":["work"]}}"#,
         )?;
 
         save_account_visibility_in(&state, name("main"), AccountVisibility::OnlyWhenCurrent)?;
 
-        assert_eq!(
-            fs::read_to_string(state.file_path("desk-scale.json"))?,
-            "200"
-        );
         assert_eq!(
             saved(&state),
             serde_json::json!({

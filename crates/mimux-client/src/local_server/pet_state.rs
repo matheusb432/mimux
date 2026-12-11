@@ -11,25 +11,15 @@ use std::{
 };
 
 const STATE_DIRECTORY_NAME: &str = mimux_wire::usage_display::PET_STATE_DIRECTORY_NAME;
-/// Where the `clawd-stage` binary kept the same files.
-const LEGACY_STATE_DIRECTORY_NAME: &str = "clawd-stage";
 
 pub const SCALE_FILE_NAME: &str = "desk-scale.json";
 pub const MONITOR_FILE_NAME: &str = "desk-monitor.json";
 pub const POSITION_FILE_NAME: &str = "desk-position";
 pub const BOUNDS_FILE_NAME: &str = "desk-bounds.json";
 pub const USAGE_WIDGET_FILE_NAME: &str = mimux_wire::usage_display::USAGE_WIDGET_FILE_NAME;
-/// Every file the legacy binary saved, which the first writer copies.
-const LEGACY_FILE_NAMES: [&str; 5] = [
-    SCALE_FILE_NAME,
-    MONITOR_FILE_NAME,
-    POSITION_FILE_NAME,
-    BOUNDS_FILE_NAME,
-    USAGE_WIDGET_FILE_NAME,
-];
 pub const FILE_BYTES_MAX: u64 = mimux_wire::usage_display::PET_STATE_FILE_BYTES_MAX;
 
-/// The pet's state directory and the legacy one it replaced, inside one state home.
+/// The pet's state directory inside one state home.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PetStateDirectory {
     state_home: PathBuf,
@@ -61,58 +51,6 @@ impl PetStateDirectory {
     #[must_use]
     pub fn file_path(&self, name: &str) -> PathBuf {
         self.path().join(name)
-    }
-
-    /// The named file where a reader finds it: in the legacy directory only while the current
-    /// one does not exist yet, since the pet's first start copies it from there.
-    pub fn readable_file_path(&self, name: &str) -> io::Result<PathBuf> {
-        let directory = self.path();
-        Ok(if directory.try_exists()? {
-            directory.join(name)
-        } else {
-            self.state_home.join(LEGACY_STATE_DIRECTORY_NAME).join(name)
-        })
-    }
-
-    /// Copies what the legacy binary saved into a state directory that does not exist yet, so the
-    /// first writer keeps Clawd's size, place, and settings. The legacy directory stays for a
-    /// rollback.
-    pub fn copy_legacy_state(&self) -> io::Result<()> {
-        let directory = self.path();
-        let legacy_directory = self.state_home.join(LEGACY_STATE_DIRECTORY_NAME);
-        if directory.try_exists()? || !legacy_directory.is_dir() {
-            return Ok(());
-        }
-        // One rename makes the copy whole. Each process stages its own copy, so a pet and a
-        // settings surface migrating at once never fill each other's.
-        let staging_directory = self
-            .state_home
-            .join(format!("{STATE_DIRECTORY_NAME}.{}.tmp", std::process::id()));
-        remove_directory_if_present(&staging_directory)?;
-        fs::create_dir(&staging_directory)?;
-        // A legacy file that cannot be read counts as never saved, as it would for the pet.
-        let copied = LEGACY_FILE_NAMES
-            .into_iter()
-            .try_for_each(|name| match read(&legacy_directory.join(name)) {
-                Ok(Some(text)) => write_atomically(&staging_directory.join(name), text.as_bytes()),
-                Ok(None) | Err(_) => Ok(()),
-            })
-            .and_then(|()| fs::rename(&staging_directory, &directory));
-        if copied.is_err() {
-            let _ = fs::remove_dir_all(&staging_directory);
-            if directory.try_exists()? {
-                return Ok(());
-            }
-        }
-        copied
-    }
-}
-
-fn remove_directory_if_present(path: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
     }
 }
 
@@ -217,62 +155,6 @@ mod tests {
 
         write_atomically(&path, b"{}")?;
         assert_eq!(read(&path)?.as_deref(), Some("{}"));
-        Ok(())
-    }
-
-    #[test]
-    fn a_first_writer_copies_the_legacy_files_and_leaves_them_in_place() -> io::Result<()> {
-        let state_home = tempfile::tempdir()?;
-        let state = PetStateDirectory::in_state_home(state_home.path().to_owned());
-        let legacy_directory = state_home.path().join(LEGACY_STATE_DIRECTORY_NAME);
-        fs::create_dir(&legacy_directory)?;
-        fs::write(legacy_directory.join(POSITION_FILE_NAME), "0 776\n")?;
-        fs::write(legacy_directory.join(SCALE_FILE_NAME), "200")?;
-        fs::write(legacy_directory.join("desk.log"), "not saved state")?;
-        assert_eq!(
-            state.readable_file_path(SCALE_FILE_NAME)?,
-            legacy_directory.join(SCALE_FILE_NAME)
-        );
-
-        state.copy_legacy_state()?;
-
-        let mut copied = fs::read_dir(state.path())?
-            .map(|entry| Ok(entry?.file_name()))
-            .collect::<io::Result<Vec<_>>>()?;
-        copied.sort();
-        assert_eq!(copied, [POSITION_FILE_NAME, SCALE_FILE_NAME]);
-        assert_eq!(
-            read(&state.file_path(POSITION_FILE_NAME))?.as_deref(),
-            Some("0 776\n")
-        );
-        assert_eq!(
-            read(&legacy_directory.join(SCALE_FILE_NAME))?.as_deref(),
-            Some("200")
-        );
-        assert_eq!(
-            state.readable_file_path(SCALE_FILE_NAME)?,
-            state.file_path(SCALE_FILE_NAME)
-        );
-        let mut entries = fs::read_dir(state_home.path())?
-            .map(|entry| Ok(entry?.file_name()))
-            .collect::<io::Result<Vec<_>>>()?;
-        entries.sort();
-        assert_eq!(entries, [LEGACY_STATE_DIRECTORY_NAME, STATE_DIRECTORY_NAME]);
-        Ok(())
-    }
-
-    #[test]
-    fn an_existing_state_directory_keeps_its_own_files() -> io::Result<()> {
-        let state_home = tempfile::tempdir()?;
-        let state = PetStateDirectory::in_state_home(state_home.path().to_owned());
-        let legacy_directory = state_home.path().join(LEGACY_STATE_DIRECTORY_NAME);
-        fs::create_dir(&legacy_directory)?;
-        fs::write(legacy_directory.join(SCALE_FILE_NAME), "200")?;
-        fs::create_dir(state.path())?;
-
-        state.copy_legacy_state()?;
-
-        assert_eq!(read(&state.file_path(SCALE_FILE_NAME))?, None);
         Ok(())
     }
 }

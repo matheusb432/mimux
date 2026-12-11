@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, reason = "test setup and assertions")]
 
 //! The git module mimux-server hosts: its services on the local socket for gtl's own clients and
-//! on the application's authenticated listener, and the import of gtl-server's own database.
+//! on the application's authenticated listener.
 
 use std::{path::Path, process::Stdio, time::Duration};
 
@@ -11,14 +11,6 @@ use tonic_health::pb::{
 };
 
 use crate::support;
-
-/// The frozen gtl-server release's schema, which gtl-infra's legacy import tests also read.
-const LEGACY_SCHEMA: &str =
-    include_str!("../../gtl-infra/src/app_state/legacy_import/legacy_schema.sql");
-
-fn git_data_root(root: &Path) -> std::path::PathBuf {
-    root.join(".run/dev-state/data/git-tools")
-}
 
 fn hermetic_server(root: &Path) -> support::ServerProcess {
     support::migrate_data_home(&root.join(".run/dev-state/data"));
@@ -161,70 +153,4 @@ async fn the_browser_stream_follows_the_branch_state_of_the_modules_projects() {
         ),
         "{project:?}"
     );
-}
-
-#[tokio::test]
-async fn the_first_start_imports_gtl_servers_database_and_keeps_it_renamed() {
-    let root = tempfile::tempdir().unwrap();
-    let data_root = git_data_root(root.path());
-    std::fs::create_dir_all(&data_root).unwrap();
-    let project_directory = root.path().join("project");
-    std::fs::create_dir(&project_directory).unwrap();
-    let legacy = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(
-            sqlx::sqlite::SqliteConnectOptions::new()
-                .filename(data_root.join("gtl.db"))
-                .create_if_missing(true),
-        )
-        .await
-        .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "{LEGACY_SCHEMA}
-         INSERT INTO project_sources (source_id, source_kind, source_value)
-         VALUES (1, 'directory', '{}');
-         INSERT INTO projects (id, source_id, title) VALUES ('OLD', 1, 'Before the import');",
-        project_directory.display()
-    )))
-    .execute(&legacy)
-    .await
-    .unwrap();
-    legacy.close().await;
-
-    let server = hermetic_server(root.path());
-
-    let listed = local_projects(root.path(), &server)
-        .await
-        .list_active_projects(v1::ListActiveProjectsRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    let database = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(
-            mimux_infra::db::database_path_in(&root.path().join(".run/dev-state/data")),
-        ))
-        .await
-        .unwrap();
-    // The project registered in core's project list under its gtl title, its settings kept.
-    let registered: (String, String) = sqlx::query_as(
-        "SELECT project.display_name, settings.comparison_branch FROM project \
-         JOIN git_project_settings AS settings ON settings.project_id = project.project_id \
-         WHERE project.project_id = 'OLD'",
-    )
-    .fetch_one(&database)
-    .await
-    .unwrap();
-    assert_eq!(registered, ("Before the import".into(), "main".into()));
-    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM git_legacy_projects")
-        .fetch_one(&database)
-        .await
-        .unwrap();
-    assert_eq!(waiting, 0);
-    assert!(
-        format!("{listed:?}").contains("OLD"),
-        "the registered project is listed: {listed:?}"
-    );
-    assert!(!data_root.join("gtl.db").exists());
-    assert!(data_root.join("gtl.db.imported").exists());
 }

@@ -5,13 +5,7 @@ use gtl_application::{
     ports::SharedProjectCatalogue,
     projects::import_config_project_settings::{self, ImportConfigProjectSettingsOk},
 };
-use gtl_infra::{
-    app_state::{
-        SqliteAppState,
-        legacy_import::{LegacyImport, import_legacy_database},
-    },
-    user_config::TomlSettingsStore,
-};
+use gtl_infra::{app_state::SqliteAppState, user_config::TomlSettingsStore};
 
 use crate::{
     DiffWindowCommand,
@@ -59,27 +53,24 @@ pub struct GitModule {
     pub(crate) state: AppState,
     tab_saving: viewer_runtime::ViewerTabSaving,
     branch_tasks: ProjectBranchesTasks,
-    legacy_import: LegacyImport,
 }
 
 impl GitModule {
     /// Starts the module on the application database at `database_path`, whose git catalog is
-    /// applied, for the projects `catalogue` lists, with gtl's data root holding its artifacts,
-    /// diffs and the legacy `gtl.db` this start imports. Branches are compared with `origin` and
-    /// with the remotes named after `box_sync`'s peers, the other boxes, whose checkouts the box
-    /// sync reaches through its adapter. `diff_window` shows the diffs `gtl diff` opens; without it
-    /// they render as artifacts.
+    /// applied, for the projects `catalogue` lists, with gtl's data root holding its artifacts
+    /// and diffs. Branches are compared with `origin` and with the remotes named after
+    /// `box_sync`'s peers, the other boxes, whose checkouts the box sync reaches through its
+    /// adapter. `diff_window` shows the diffs `gtl diff` opens; without it they render as
+    /// artifacts.
     ///
     /// The first start after the module's settings moved out of config.toml imports its
     /// `[[projects]]` entries into the git projects' settings; gtl ignores them from then on.
     ///
-    /// gtl-server, which the module replaces, stays stopped, so it no longer writes `gtl.db`.
     /// Starting waits for the database and the status watches' first scans.
     ///
     /// # Errors
     ///
-    /// Returns an error when the database, the legacy import, the status watches or the saved
-    /// viewer tabs fail.
+    /// Returns an error when the database, the status watches or the saved viewer tabs fail.
     pub async fn start(
         database_path: &Path,
         catalogue: SharedProjectCatalogue,
@@ -108,9 +99,6 @@ impl GitModule {
         diff_window: Option<DiffWindowCommand>,
     ) -> anyhow::Result<Self> {
         let database = SqliteAppState::open(database_path, catalogue).await?;
-        let legacy_import = import_legacy_database(&database, data_root)
-            .await
-            .context("importing gtl-server's legacy database")?;
         import_config_projects(&database, &user_settings).await;
         let mut state = tokio::task::spawn_blocking({
             let data_root = data_root.to_path_buf();
@@ -127,7 +115,6 @@ impl GitModule {
             state,
             tab_saving,
             branch_tasks,
-            legacy_import,
         })
     }
 
@@ -141,12 +128,6 @@ impl GitModule {
     #[must_use]
     pub fn project_membership(&self) -> crate::GitProjectMembership {
         crate::GitProjectMembership::new(self.state.database.clone())
-    }
-
-    /// What this start found of gtl-server's legacy database.
-    #[must_use]
-    pub const fn legacy_import(&self) -> LegacyImport {
-        self.legacy_import
     }
 
     /// The module's gRPC services with their message limits, for a listener that adds its own

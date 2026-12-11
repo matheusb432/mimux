@@ -32,7 +32,7 @@ A thrown or dropped Clawd's window still moves sixty times a second, and takes t
 
 `mimux-pet restart` restarts the running pet on the installed build.
 It stops him the way a signal does, then starts the new build with his own command line and environment, so his frame size, visibility, and desktop session carry over, even from another terminal or over SSH.
-It does nothing while no pet runs, and it also replaces a pet the earlier `clawd-stage` binary started.
+It does nothing while no pet runs.
 A new build that cannot show him yet does not fail the restart: while no monitor is on it says he will appear when one wakes, and once no graphical session serves his display it says he will start at the next login, where an autostart entry runs `mimux-pet show`.
 Earlier builds offered a second look through `--look`; the pet still accepts the flag and ignores it, so a pet such a build started restarts with its size.
 
@@ -196,7 +196,5 @@ Usage the server holds for too long without a new sample reads as `—`.
 | `$XDG_STATE_HOME/mimux-pet` (`~/.local/state/mimux-pet`) | Clawd's size, monitor, position, and walking bounds, the widget's placement, and account display choices |
 | `$XDG_RUNTIME_DIR/clawd-stage` | The single-instance lock, control socket, published settings, and `desk.log` |
 
-On its first start, when `$XDG_STATE_HOME/mimux-pet` does not exist yet, Clawd copies what the earlier `clawd-stage` binary saved in `$XDG_STATE_HOME/clawd-stage`, which stays in place; the settings picker makes the same copy before it first saves an account choice.
-The runtime directory keeps the earlier name, so the earlier binary and `mimux-pet` share one lock and never run at once.
 Clawd does not start without `XDG_RUNTIME_DIR`, since a shared temporary directory could hold another user's files under that name.
 Diagnostics go to `desk.log`; a launch keeps the previous pet's log as `desk.log.1`.

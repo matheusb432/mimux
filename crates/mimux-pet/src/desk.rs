@@ -78,8 +78,7 @@ use crate::{
     stage::Stage,
 };
 
-/// The runtime directory's name keeps the legacy binary's: a `clawd-stage` pet finds Clawd's lock
-/// and socket under it.
+/// Holds Clawd's single-instance lock, control socket, published settings, and log.
 const RUNTIME_DIRECTORY_NAME: &str = "clawd-stage";
 /// Clawd takes a new pose this often and holds it between, as sprite animation does; a held
 /// pose sends the X server nothing.
@@ -106,7 +105,6 @@ pub fn desk(size: FrameSize, mut notify_ready: bool) -> anyhow::Result<()> {
         }
         return Ok(());
     };
-    saved::copy_legacy_state();
     let Some(layout) = wait_for_monitor(&runtime_directory, &is_stopping, &mut notify_ready)?
     else {
         return Ok(());

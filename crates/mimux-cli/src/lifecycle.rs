@@ -208,10 +208,6 @@ struct SetupSettings {
 /// The multiplexer a saved `terminal_shell_lifecycle` runs terminals in; none for direct shells
 /// or a lifecycle this build does not know.
 fn lifecycle_multiplexer(saved: &str) -> Option<TerminalMultiplexer> {
-    // A database the server has not migrated yet can hold `zellij`, which it migrates to tmux.
-    if saved == "zellij" {
-        return Some(TerminalMultiplexer::Tmux);
-    }
     TerminalShellLifecycle::try_from(saved)
         .ok()
         .and_then(TerminalShellLifecycle::multiplexer)
@@ -406,9 +402,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_saved_lifecycle_selects_its_multiplexer_and_zellij_selects_tmux() {
+    fn a_saved_lifecycle_selects_its_multiplexer() {
         assert_eq!(
-            lifecycle_multiplexer("zellij"),
+            lifecycle_multiplexer("tmux"),
             Some(TerminalMultiplexer::Tmux)
         );
         assert_eq!(

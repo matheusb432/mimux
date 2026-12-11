@@ -35,7 +35,3 @@ crates/mimux-migrator/migrations_tasks/0002_tasks_project_settings.sql
 crates/gtl-infra/schema.sql
 crates/mimux-infra/schema.sql
 crates/pwf-infra/schema.sql
-
-# Legacy-import test fixtures: the gtl and pwf-server databases those imports read, as those versions wrote them.
-crates/gtl-infra/src/app_state/legacy_import/legacy_schema.sql
-crates/mimux-server/tests/fixtures/pwf-legacy.sql

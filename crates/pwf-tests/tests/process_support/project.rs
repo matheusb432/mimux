@@ -159,7 +159,7 @@ pub fn assert_failure(output: Output, identifying_fragments: &[&str]) -> anyhow:
 pub fn run_server_with_database(database_path: &Path) -> std::io::Result<Output> {
     let root = database_path.parent().unwrap_or(database_path);
     Command::new(super::binary_path("pwf-test-server"))
-        .env("PWF_DATABASE_PATH", database_path)
+        .env("PWF_TEST_DATABASE_PATH", database_path)
         .env("MIMUX_RUNTIME_DIR", root.join("server-data"))
         .env("MIMUX_PORT", super::SERVER_PORT.to_string())
         .env("XDG_STATE_HOME", root.join("state"))

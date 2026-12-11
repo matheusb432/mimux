@@ -455,59 +455,6 @@ async fn tab_order_upgrade_keeps_the_order_clients_showed() {
     assert_eq!(violations, []);
 }
 
-#[tokio::test]
-async fn zellij_lifecycle_upgrade_selects_tmux_and_keeps_the_other_settings() {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
-    let migrator = sqlx::migrate!("../mimux-migrator/migrations");
-    sqlx::migrate::Migrator::with_migrations(
-        migrator
-            .iter()
-            .filter(|migration| migration.version < 18)
-            .cloned()
-            .collect(),
-    )
-    .run(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "UPDATE system_settings SET terminal_shell_lifecycle = 'zellij', autostart_enabled = 1, \
-         file_icon_theme = 'material', terminal_tab_title_mode = 'terminal'",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let settings = || {
-        sqlx::query_as::<_, (String, bool, String, String, i64)>(
-            "SELECT terminal_shell_lifecycle, autostart_enabled, file_icon_theme, \
-             terminal_tab_title_mode, default_terminal_layout_id FROM system_settings",
-        )
-    };
-    let (lifecycle, autostart, icons, titles, layout) = settings().fetch_one(&pool).await.unwrap();
-    assert_eq!(lifecycle, "zellij");
-
-    migrator.run(&pool).await.unwrap();
-
-    assert_eq!(
-        settings().fetch_one(&pool).await.unwrap(),
-        ("tmux".to_owned(), autostart, icons, titles, layout)
-    );
-    assert_sql_rejected(
-        &pool,
-        "UPDATE system_settings SET terminal_shell_lifecycle = 'zellij'",
-    )
-    .await;
-    assert_sql_rejected(&pool, "DELETE FROM system_settings").await;
-    let violations: Vec<(String, i64, String, i64)> = sqlx::query_as("PRAGMA foreign_key_check")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-    assert_eq!(violations, []);
-}
-
 /// The built-in actions, by ID, before and after migration `version` runs on a database migrated
 /// to just before it, with the database after it.
 async fn built_in_actions_across(

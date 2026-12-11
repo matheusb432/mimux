@@ -310,7 +310,7 @@ impl Drop for ServerProcess {
 
 fn configure_command(command: &mut Command, database_path: &Path, home: &Path, data_root: &Path) {
     command
-        .env("PWF_DATABASE_PATH", database_path)
+        .env("PWF_TEST_DATABASE_PATH", database_path)
         .env("MIMUX_RUNTIME_DIR", data_root)
         .env("MIMUX_PORT", SERVER_PORT.to_string())
         .env("HOME", home)
