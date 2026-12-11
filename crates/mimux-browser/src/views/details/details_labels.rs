@@ -75,7 +75,7 @@ pub(crate) fn item_since_text(
     }
 }
 
-/// The nouns Heron counts its rounds with, for tests of what counts items.
+/// The nouns an app counts its rounds with, for tests of what counts items.
 #[cfg(test)]
 pub(crate) fn test_rounds() -> AppItemCountLabel {
     use mimux_models::apps::items::AppItemNoun;

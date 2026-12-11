@@ -264,10 +264,7 @@ mod tests {
             (app("start = []\n"), "`start` command"),
             (app("start = [\"heron\", \"\"]\n"), "`start` command"),
             (app("start = [\"bin/heron\"]\n"), "`start` command"),
-            (
-                app("start = \"heron server start\"\n"),
-                "array of strings",
-            ),
+            (app("start = \"heron server start\"\n"), "array of strings"),
         ] {
             let error = apps(&text).unwrap_err();
             assert!(error.contains(detail), "{text}: {error}");

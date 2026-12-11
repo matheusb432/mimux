@@ -1,4 +1,4 @@
-//! A waiting app item's card in the needs-you zone, such as a Heron round waiting for picks: its
+//! A waiting app item's card in the needs-you zone, such as an app's round waiting for picks: its
 //! project's icon, its title, the app's mark and how long it has waited, then its detail. Clicking
 //! it anywhere asks the app to show it in the app's own window; the row says why when it did not.
 

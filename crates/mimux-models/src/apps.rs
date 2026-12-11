@@ -287,7 +287,7 @@ pub struct AppLinkError;
 
 /// An xdg-activation token the compositor gave mimux-gui's window for the user's click, which lets
 /// the app's own window come forward on Wayland: 1 to 256 bytes without whitespace or control
-/// characters, as Heron accepts it.
+/// characters.
 #[derive(Clone, Eq, PartialEq)]
 pub struct AppActivationToken(String);
 

@@ -407,9 +407,7 @@ mod tests {
                 AppItemsDetail::Summary,
                 counts
             ),
-            Ok(AppItemsFeed::Summarized(vec![AppItemsSummary::new(
-                &heron
-            )]))
+            Ok(AppItemsFeed::Summarized(vec![AppItemsSummary::new(&heron)]))
         );
     }
 }

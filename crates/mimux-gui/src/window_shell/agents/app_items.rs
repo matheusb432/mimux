@@ -1,4 +1,4 @@
-//! The apps' items that need the owner, such as Heron's rounds waiting for picks, which the
+//! The apps' items that need the owner, such as an app's rounds waiting for picks, which the
 //! needs-you zone lists beside the agents. The server follows the apps' feeds and files each item
 //! under its project; the sidebar only orders and draws them, and clicking one asks its app to
 //! show it in the app's own window.

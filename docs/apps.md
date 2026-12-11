@@ -1,6 +1,6 @@
 # Local apps
 
-A local app is a program on this computer that serves web pages on its own Unix socket, such as Heron's.
+A local app is a program on this computer that serves web pages on its own Unix socket, such as Heron, the made-up app the examples here configure.
 Mimux opens the apps its configuration names on your paired devices, over its Tailscale HTTPS and LAN addresses, without the app ever listening on a network.
 
 ## Configuring an app
@@ -56,17 +56,17 @@ Its output goes to Mimux's standard error, which the service's journal keeps.
 ## What reaches the app
 
 Each opened app gets a private link that works only on the device that opened it, at the address it used, and expires after two hours with no request open or made, or after a day, or when Mimux restarts; revoking the device in Connections ends its app pages at once.
-An app that tells Mimux its link expired, as Heron does, opens again where it was under a new link.
+An app that tells Mimux its link expired opens again where it was under a new link.
 Pages run sandboxed, with no access to Mimux's cookies or storage.
 Mimux forwards only the request headers an app needs to serve pages, media ranges and event streams, and never forwards cookies, credentials, the referring page, forwarding or Tailscale identity headers.
 When you open an app from a project, Mimux tells it the project's folder in a `Mimux-Project-Path` header, so the app can show what belongs to that project.
 
 ## What the app reports
 
-While Mimux runs, it reads each app's list of items on its socket, such as Heron's waiting rounds, and its icon, which marks the app.
+While Mimux runs, it reads each app's list of items on its socket, such as the reviews Heron waits on you for, and its icon, which marks the app.
 Each item with a folder goes under the project whose folder holds it most closely, or under Other; an app that is not running shows no items until Mimux reaches it again.
 
-Home's Details row says what needs you, such as "3 agents and 3 rounds need you", using the nouns the app counts its items with, and the Home button's dot lights while an item needs you.
+Home's Details row says what needs you, such as "3 agents and 3 reviews need you", using the nouns the app counts its items with, and the Home button's dot lights while an item needs you.
 Details lists each project with its agents and its apps' items, the project that needs you most first and open; tapping an item opens it in its project's tab for that app, and an item under Other opens on the app's own screen.
 Each app's mark in Details' header opens everything the app lists, with a count of its items that need you.
 
@@ -77,4 +77,4 @@ An item under a paused project, or under a project whose push notifications are 
 Items already waiting when Mimux starts send nothing again.
 
 On this computer, the native terminal's [Agents sidebar](gui/agents.md#agents-panel) lists the items that need you beside the agents waiting on you, and its Agents button counts them.
-Clicking one asks the app to show it in the app's own window, raising the window or opening it, for an app that has one, such as Heron; Mimux never starts the app for it.
+Clicking one asks the app to show it in the app's own window, raising the window or opening it, for an app that has one; Mimux never starts the app for it.

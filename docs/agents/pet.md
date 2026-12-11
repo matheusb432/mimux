@@ -29,7 +29,7 @@ Tests replace mimux-gui with a recording stand-in; the offline-startup test uses
 The recipe owns fixture executable variables and process isolation.
 
 The hidden `mimux-pet clip` command plays [a scripted scene](../../crates/mimux-pet/src/clip.rs) through the stage offscreen and writes one raw RGBA frame per pose to standard output, so a review or an audition sees Clawd as he ships without opening a window.
-`--scene audition` plays the scene the art was auditioned with, and `--scene tour` plays every act in turn; `--marks <file>` writes where each part starts, in the marks format Heron reads.
+`--scene audition` plays the scene the art was auditioned with, and `--scene tour` plays every act in turn; `--marks <file>` writes the second each part starts at, as a JSON object keyed by the part's name.
 Run it after changing an act or a drawing and look at the frames, since unit tests check what each act does, not how it looks.
 
 [The stage's tests](../../crates/mimux-pet/src/stage/tests.rs) count the canvas changes of an idle and of a sleeping Clawd over a minute of poses; keep those counts low when adding idle behavior, as each change costs the X server a redraw.
