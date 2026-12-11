@@ -217,9 +217,9 @@ fn usage_details_follow_each_sample_in_place() {
     panel.show(&view);
     panel.usage.root.emit_clicked();
     assert_eq!(reset.label(), "resets in 1h 29m");
-    view.usage.accounts[0].usage = UsageAccountState::Unavailable("Offline, retrying");
+    view.usage.accounts[0].usage = UsageAccountState::Unavailable("Usage unavailable");
     panel.show(&view);
-    assert_eq!(first_cell_end().label(), "Offline, retrying");
+    assert_eq!(first_cell_end().label(), "Usage unavailable");
     window.close();
 }
 

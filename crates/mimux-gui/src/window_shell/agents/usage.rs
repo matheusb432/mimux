@@ -131,11 +131,8 @@ fn window_view(
 const fn reason_label(reason: UsageUnavailableReason) -> &'static str {
     match reason {
         UsageUnavailableReason::SignIn => "Open Claude Code to sign in",
-        UsageUnavailableReason::LoginExpired => "Open Claude Code to renew the login",
-        UsageUnavailableReason::Credentials => "Check the Claude Code sign-in",
-        UsageUnavailableReason::RateLimited => "Rate limited, retrying",
-        UsageUnavailableReason::Offline => "Offline, retrying",
         UsageUnavailableReason::Failed => "Usage unavailable",
+        UsageUnavailableReason::Unsupported => "Claude Code no longer reports usage",
         UsageUnavailableReason::OutOfDate => "Usage out of date",
     }
 }
@@ -218,7 +215,7 @@ mod tests {
                 account("studio", sampled(41.0, 91.0)),
                 account(
                     "lab",
-                    ClaudeUsage::Unavailable(UsageUnavailableReason::LoginExpired),
+                    ClaudeUsage::Unavailable(UsageUnavailableReason::SignIn),
                 ),
             ],
         };
@@ -245,7 +242,7 @@ mod tests {
         );
         assert_eq!(
             view.accounts[2].usage,
-            UsageAccountState::Unavailable("Open Claude Code to renew the login")
+            UsageAccountState::Unavailable("Open Claude Code to sign in")
         );
     }
 

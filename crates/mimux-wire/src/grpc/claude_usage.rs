@@ -88,25 +88,19 @@ impl From<UsageUnavailableReason> for pb::ClaudeUsageUnavailableReason {
     fn from(reason: UsageUnavailableReason) -> Self {
         match reason {
             UsageUnavailableReason::SignIn => Self::SignIn,
-            UsageUnavailableReason::LoginExpired => Self::LoginExpired,
-            UsageUnavailableReason::Credentials => Self::Credentials,
-            UsageUnavailableReason::RateLimited => Self::RateLimited,
-            UsageUnavailableReason::Offline => Self::Offline,
             UsageUnavailableReason::Failed => Self::Failed,
             UsageUnavailableReason::OutOfDate => Self::OutOfDate,
+            UsageUnavailableReason::Unsupported => Self::Unsupported,
         }
     }
 }
 
-/// A reason a newer server added reads as failed.
+/// A reason a newer server added, or one an older server still sends, reads as failed.
 fn decode_reason(reason: i32) -> UsageUnavailableReason {
     match pb::ClaudeUsageUnavailableReason::try_from(reason) {
         Ok(pb::ClaudeUsageUnavailableReason::SignIn) => UsageUnavailableReason::SignIn,
-        Ok(pb::ClaudeUsageUnavailableReason::LoginExpired) => UsageUnavailableReason::LoginExpired,
-        Ok(pb::ClaudeUsageUnavailableReason::Credentials) => UsageUnavailableReason::Credentials,
-        Ok(pb::ClaudeUsageUnavailableReason::RateLimited) => UsageUnavailableReason::RateLimited,
-        Ok(pb::ClaudeUsageUnavailableReason::Offline) => UsageUnavailableReason::Offline,
         Ok(pb::ClaudeUsageUnavailableReason::OutOfDate) => UsageUnavailableReason::OutOfDate,
+        Ok(pb::ClaudeUsageUnavailableReason::Unsupported) => UsageUnavailableReason::Unsupported,
         Ok(
             pb::ClaudeUsageUnavailableReason::Failed
             | pb::ClaudeUsageUnavailableReason::Unspecified,
@@ -249,6 +243,10 @@ mod tests {
                     usage: ClaudeUsage::Pending,
                 },
                 ClaudeAccountUsage {
+                    account: account("old", "/home/ana/.claude-old"),
+                    usage: ClaudeUsage::Unavailable(UsageUnavailableReason::Unsupported),
+                },
+                ClaudeAccountUsage {
                     account: ClaudeAccount {
                         harness: AgentHarness::Codex,
                         ..account("codex", "/home/ana/.codex")
@@ -266,21 +264,25 @@ mod tests {
     fn a_reason_or_harness_this_version_does_not_know_reads_as_failed_or_claude() {
         use pb::claude_account_usage::Usage;
 
-        let response = pb::WatchUsageResponse {
-            accounts: vec![pb::ClaudeAccountUsage {
-                name: "main".to_owned(),
-                claude_home: "/home/ana/.claude".to_owned(),
-                harness: 99,
-                usage: Some(Usage::Unavailable(99)),
-            }],
-            accounts_shown: None,
-        };
+        let retired_reason = 2;
+        for reason in [99, retired_reason] {
+            let response = pb::WatchUsageResponse {
+                accounts: vec![pb::ClaudeAccountUsage {
+                    name: "main".to_owned(),
+                    claude_home: "/home/ana/.claude".to_owned(),
+                    harness: 99,
+                    usage: Some(Usage::Unavailable(reason)),
+                }],
+                accounts_shown: None,
+            };
 
-        let account = &ClaudeUsageSnapshot::try_from(response).unwrap().accounts[0];
-        assert_eq!(
-            account.usage,
-            ClaudeUsage::Unavailable(UsageUnavailableReason::Failed)
-        );
-        assert_eq!(account.account.harness, AgentHarness::ClaudeCode);
+            let account = &ClaudeUsageSnapshot::try_from(response).unwrap().accounts[0];
+            assert_eq!(
+                account.usage,
+                ClaudeUsage::Unavailable(UsageUnavailableReason::Failed),
+                "{reason}"
+            );
+            assert_eq!(account.account.harness, AgentHarness::ClaudeCode);
+        }
     }
 }

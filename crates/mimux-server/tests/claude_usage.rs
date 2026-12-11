@@ -26,13 +26,20 @@ const FIXTURE_RUNNER: &str = concat!(
     "/../mimux-infra/tests/fixtures/tmux"
 );
 
-/// Records its account and answers the usage request with a 5-hour window 14 % used.
+/// Records its account and the login token it was given, then answers the usage request as a
+/// signed-in account with a 5-hour window 14 % used under the home `CLAUDE_CONFIG_DIR` names, and
+/// as a signed-out one under the default home.
 const CLAUDE_STUB: &str = r#"#!/bin/sh
 root=$(dirname "$0")
-printf '%s\n' "${CLAUDE_CONFIG_DIR-unset}" "${CLAUDE_CODE_OAUTH_TOKEN-unset}" >> "$root/claude-runs"
+printf '%s %s\n' "${CLAUDE_CONFIG_DIR-unset}" "${CLAUDE_CODE_OAUTH_TOKEN-unset}" >> "$root/claude-runs"
 while IFS= read -r line; do
   case "$line" in
-    *'"get_usage"'*) printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"mimux-usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":14,"resets_at":null},"seven_day":null}}}}' ;;
+    *'"get_usage"'*)
+      if [ -n "${CLAUDE_CONFIG_DIR-}" ]; then
+        printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"mimux-usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":14,"resets_at":null},"seven_day":null}}}}'
+      else
+        printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"mimux-usage","response":{"rate_limits_available":false,"rate_limits":null}}}'
+      fi ;;
   esac
 done
 "#;
@@ -99,6 +106,7 @@ fn spawn_server(port: u16, root: &Path) -> Child {
         ])
         .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
         .env("MIMUX_CONFIG", root.join("config.toml"))
+        .env("CLAUDE_CODE_OAUTH_TOKEN", "server-token")
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap()
@@ -212,9 +220,10 @@ async fn status_lines_report_each_homes_usage_without_fetching_any() {
 }
 
 #[tokio::test]
-async fn a_listed_account_whose_login_expired_reads_usage_through_its_own_claude_code() {
+async fn each_listed_account_reads_usage_through_its_own_claude_code() {
     let config = "[[usage.accounts]]\nname = \"alt\"\nhome = \"~/.claude-alt\"\n\n\
                   [[usage.accounts]]\nname = \"main\"\nhome = \"~/.claude\"\n";
+    let fixture = fixture(config, &[]);
     let alt = fixture.home().join(".claude-alt");
     let mut stream = fixture.watch().await;
 
@@ -237,13 +246,15 @@ async fn a_listed_account_whose_login_expired_reads_usage_through_its_own_claude
             "main".to_owned(),
             ClaudeUsage::Unavailable(UsageUnavailableReason::SignIn)
         ),
-        "an account without a stored login asks for one"
+        "an account whose Claude Code has no login asks for one"
     );
     let runs = std::fs::read_to_string(fixture.root.path().join("bin/claude-runs")).unwrap();
+    let mut runs: Vec<_> = runs.lines().collect();
+    runs.sort_unstable();
     assert_eq!(
-        runs.lines().collect::<Vec<_>>(),
-        [alt.to_str().unwrap(), "unset"],
-        "only the expired login's own Claude Code ran, with its stored login"
+        runs,
+        [format!("{} unset", alt.display()).as_str(), "unset unset"],
+        "each account's own Claude Code ran with its own login, and no token from the server"
     );
 }
 

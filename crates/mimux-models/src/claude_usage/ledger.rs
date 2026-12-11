@@ -325,12 +325,12 @@ mod tests {
         let mut ledger = listed_main();
         ledger.record_sample(None, windows(25.0, None), at(0));
 
-        let limited = failure(UsageUnavailableReason::RateLimited, 5, 35);
-        assert!(ledger.record_refresh(&main, Err(limited)));
+        let failed = failure(UsageUnavailableReason::Failed, 5, 35);
+        assert!(ledger.record_refresh(&main, Err(failed)));
         assert!(matches!(usage(&ledger, 5)[0], ClaudeUsage::Sampled { .. }));
-        let rate_limited = ClaudeUsage::Unavailable(UsageUnavailableReason::RateLimited);
-        assert_eq!(usage(&ledger, 11), std::slice::from_ref(&rate_limited));
-        assert_eq!(usage(&ledger, 37), [rate_limited]);
+        let unavailable = ClaudeUsage::Unavailable(UsageUnavailableReason::Failed);
+        assert_eq!(usage(&ledger, 11), std::slice::from_ref(&unavailable));
+        assert_eq!(usage(&ledger, 37), [unavailable]);
         assert_eq!(
             usage(&ledger, 38),
             [ClaudeUsage::Unavailable(UsageUnavailableReason::OutOfDate)],
@@ -342,10 +342,7 @@ mod tests {
     fn a_successful_refresh_settles_the_failure() {
         let main = home("/home/ana/.claude");
         let mut ledger = listed_main();
-        ledger.record_refresh(
-            &main,
-            Err(failure(UsageUnavailableReason::RateLimited, 0, 30)),
-        );
+        ledger.record_refresh(&main, Err(failure(UsageUnavailableReason::Failed, 0, 30)));
 
         assert!(ledger.record_refresh(&main, Ok((windows(26.0, None), at(1)))));
         assert_eq!(
@@ -420,7 +417,7 @@ mod tests {
             ledger.next_change_after(at(0)),
             Some(AgentTime::from_unix_micros(NOW + 10 * MINUTE + 1))
         );
-        ledger.record_refresh(&main, Err(failure(UsageUnavailableReason::Offline, 0, 1)));
+        ledger.record_refresh(&main, Err(failure(UsageUnavailableReason::Failed, 0, 1)));
         assert_eq!(
             ledger.next_change_after(at(0)),
             Some(AgentTime::from_unix_micros(NOW + 3 * MINUTE + 1))

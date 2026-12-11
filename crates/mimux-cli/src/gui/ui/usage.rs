@@ -420,7 +420,7 @@ pub(super) mod tests {
             (
                 "work",
                 AgentHarness::ClaudeCode,
-                ClaudeUsage::Unavailable(UsageUnavailableReason::Offline)
+                ClaudeUsage::Unavailable(UsageUnavailableReason::Failed)
             ),
             ("codex", AgentHarness::Codex, sampled()),
             ("new", AgentHarness::ClaudeCode, ClaudeUsage::Pending),

@@ -4,22 +4,18 @@
 
 use std::{
     ffi::OsStr,
-    hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 
 use anyhow::Context as _;
-use mimux_application::ports::{
-    ClaudeCredentialsFingerprint, ClaudeUsageFailure, ClaudeUsageFetchError,
-};
+use mimux_application::ports::{ClaudeUsageFailure, ClaudeUsageFetchError};
 use mimux_models::{
     agents::{AgentTime, ClaudeHome},
     claude_usage::{UsagePercent, UsageWindow, UsageWindows},
 };
 use serde::Deserialize;
-use tokio::io::AsyncReadExt as _;
 
 use super::json_lines_probe::{ProbeEnd, find_executable, run_probe};
 
@@ -36,7 +32,6 @@ const INSTALLED_DIRECTORIES: [&str; 6] = [
 ];
 /// Long enough for a cold start through a JavaScript runtime.
 const PROBE_DURATION_MAX: Duration = Duration::from_secs(30);
-const AUTH_FILE_BYTES_MAX: u64 = 64 * 1024;
 const INITIALIZE_REQUEST_ID: u64 = 1;
 const USAGE_REQUEST_ID: u64 = 2;
 const MICROS_PER_SECOND: i64 = 1_000_000;
@@ -123,24 +118,6 @@ impl CodexAppServerProbe {
             .kill_on_drop(true);
         command
     }
-}
-
-/// Tells one stored Codex login from another without keeping it, or `None` while the account
-/// has none to read.
-pub(super) async fn credentials_fingerprint(
-    home: &ClaudeHome,
-) -> Option<ClaudeCredentialsFingerprint> {
-    let file = tokio::fs::File::open(Path::new(home.as_ref()).join("auth.json"))
-        .await
-        .ok()?;
-    let mut bytes = Vec::new();
-    file.take(AUTH_FILE_BYTES_MAX)
-        .read_to_end(&mut bytes)
-        .await
-        .ok()?;
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    Some(ClaudeCredentialsFingerprint::new(hasher.finish()))
 }
 
 fn failed(detail: anyhow::Error) -> ClaudeUsageFetchError {

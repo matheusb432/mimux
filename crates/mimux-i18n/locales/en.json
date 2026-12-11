@@ -1333,11 +1333,8 @@
     "usage_week_short": "week",
     "usage_pending": "Waiting for usage",
     "usage_sign_in": "Open Claude Code to sign in",
-    "usage_login_expired": "Open Claude Code to renew the login",
-    "usage_credentials": "Check the Claude Code sign-in",
-    "usage_rate_limited": "Rate limited, retrying",
-    "usage_offline": "Offline, retrying",
     "usage_failed": "Usage unavailable",
+    "usage_unsupported": "Claude Code no longer reports usage",
     "usage_out_of_date": "Usage out of date",
     "usage_resets_in": "resets in {{ elapsed }}"
   },

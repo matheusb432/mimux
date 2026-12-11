@@ -233,7 +233,7 @@ mod tests {
     fn the_status_names_weeks_only_among_several_accounts() {
         let usage = TrackedUsage::Accounts(vec![
             account("main", weekly(93.0)),
-            account("alt", UsageView::Unavailable("Offline, retrying")),
+            account("alt", UsageView::Unavailable("Usage unavailable")),
         ]);
         let status = MenuStatus::new(Vec::new(), 3, &usage);
 
@@ -250,7 +250,7 @@ mod tests {
                 },
                 AccountReading {
                     name: AccountName::parse("alt"),
-                    reading: UsageReading::Unavailable("Offline, retrying"),
+                    reading: UsageReading::Unavailable("Usage unavailable"),
                 },
             ]
         );

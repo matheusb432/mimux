@@ -1,7 +1,7 @@
-//! Asks an account's own Claude Code for its usage once the stored login can no longer read it.
-//! Claude Code renews an expired login itself, under its own lock, stores the new token, and
-//! answers the `get_usage` control request of its Agent SDK stream mode; the probe sends no
-//! prompt, so no model request is made.
+//! Asks an account's own Claude Code for its usage with the `get_usage` control request of its
+//! Agent SDK stream mode, which Anthropic's public documentation leaves out, so a Claude Code
+//! update can stop answering it. Claude Code answers with the account's own login, renewing it as
+//! a session would; the probe sends no prompt, so no model request is made.
 
 use std::{
     ffi::OsStr,
@@ -11,12 +11,15 @@ use std::{
 };
 
 use anyhow::Context as _;
-use mimux_application::ports::{ClaudeRenewalFailure, ClaudeUsageFailure, ClaudeUsageFetchError};
-use mimux_models::{agents::ClaudeHome, claude_usage::UsageWindows};
+use mimux_application::ports::{ClaudeUsageFailure, ClaudeUsageFetchError};
+use mimux_models::{
+    agents::{AgentTime, ClaudeHome},
+    claude_usage::{UsagePercent, UsageWindow, UsageWindows},
+};
 use serde::Deserialize;
 
 use super::{
-    UsageResponse, default_home_in,
+    default_home_in,
     json_lines_probe::{ProbeEnd, find_executable, run_probe},
 };
 
@@ -27,8 +30,8 @@ const INITIALIZE_REQUEST_ID: &str = "mimux-initialize";
 const USAGE_REQUEST_ID: &str = "mimux-usage";
 /// Hooks have no part in reading usage, and must not report a session nobody started.
 const PROBE_SETTINGS: &str = r#"{"disableAllHooks":true}"#;
-/// Credentials that would stand in for the account's own stored login, and plugins, which have
-/// nothing to do in the probe.
+/// Credentials that would stand in for the account's own login, and plugins, which have nothing
+/// to do in the probe.
 const ENVIRONMENT_REMOVED: [&str; 4] = [
     "CLAUDE_CODE_OAUTH_TOKEN",
     "ANTHROPIC_API_KEY",
@@ -80,21 +83,16 @@ impl ClaudeCodeProbe {
         .await
         {
             Ok(answer) => answer,
-            Err(ProbeEnd::Unstarted(error)) => Err(renewal_error(
-                ClaudeRenewalFailure::LoginExpired,
+            Err(ProbeEnd::Unstarted(error)) => Err(failed(
                 anyhow::Error::new(error).context("could not start Claude Code"),
             )),
-            Err(ProbeEnd::TimedOut) => Err(renewal_error(
-                ClaudeRenewalFailure::Failed,
-                anyhow::anyhow!(
-                    "Claude Code did not answer within {} seconds",
-                    PROBE_DURATION_MAX.as_secs()
-                ),
-            )),
-            Err(ProbeEnd::Exited) => Err(renewal_error(
-                ClaudeRenewalFailure::Failed,
-                anyhow::anyhow!("Claude Code exited before answering"),
-            )),
+            Err(ProbeEnd::TimedOut) => Err(failed(anyhow::anyhow!(
+                "Claude Code did not answer within {} seconds",
+                PROBE_DURATION_MAX.as_secs()
+            ))),
+            Err(ProbeEnd::Exited) => Err(failed(anyhow::anyhow!(
+                "Claude Code exited before answering"
+            ))),
         }
     }
 
@@ -133,10 +131,10 @@ impl ClaudeCodeProbe {
     }
 }
 
-fn renewal_error(failure: ClaudeRenewalFailure, detail: anyhow::Error) -> ClaudeUsageFetchError {
+fn failed(detail: anyhow::Error) -> ClaudeUsageFetchError {
     ClaudeUsageFetchError {
-        failure: ClaudeUsageFailure::Renewal(failure),
-        detail: detail.context("the stored Claude login could not read usage, so Claude Code ran"),
+        failure: ClaudeUsageFailure::Failed,
+        detail,
     }
 }
 
@@ -162,7 +160,58 @@ enum ControlResponse {
         request_id: String,
         #[serde(default)]
         error: String,
+        #[serde(default)]
+        error_code: Option<ControlErrorCode>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ControlErrorCode {
+    /// Claude Code does not know the request's subtype.
+    UnsupportedRequest,
+    #[serde(other)]
+    Other,
+}
+
+/// The usage windows a `get_usage` answer holds.
+#[derive(Debug, Deserialize)]
+struct UsageResponse {
+    five_hour: Option<WindowResponse>,
+    seven_day: Option<WindowResponse>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WindowResponse {
+    utilization: Option<f32>,
+    resets_at: Option<String>,
+}
+
+impl UsageResponse {
+    fn windows(self) -> anyhow::Result<UsageWindows> {
+        Ok(UsageWindows {
+            five_hour: self.five_hour.map(WindowResponse::window).transpose()?,
+            seven_day: self.seven_day.map(WindowResponse::window).transpose()?,
+        })
+    }
+}
+
+impl WindowResponse {
+    fn window(self) -> anyhow::Result<UsageWindow> {
+        let resets_at = self
+            .resets_at
+            .map(|text| -> anyhow::Result<AgentTime> {
+                let timestamp: jiff::Timestamp = text.parse()?;
+                Ok(AgentTime::from_unix_micros(
+                    timestamp.as_microsecond().max(0),
+                ))
+            })
+            .transpose()?;
+        Ok(UsageWindow {
+            used: self.utilization.map(UsagePercent::try_new).transpose()?,
+            resets_at,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -194,18 +243,26 @@ fn usage_answer(line: &str) -> Option<Result<UsageWindows, ClaudeUsageFetchError
                 .context("could not decode Claude Code's usage answer");
             Some(match answer {
                 Ok(Some(windows)) => Ok(windows),
-                Ok(None) => Err(renewal_error(
-                    ClaudeRenewalFailure::SignIn,
-                    anyhow::anyhow!("Claude Code has no plan usage for this login"),
-                )),
-                Err(error) => Err(renewal_error(ClaudeRenewalFailure::Failed, error)),
+                Ok(None) => Err(ClaudeUsageFetchError {
+                    failure: ClaudeUsageFailure::SignIn,
+                    detail: anyhow::anyhow!("Claude Code has no login with plan usage"),
+                }),
+                Err(error) => Err(failed(error)),
             })
         }
-        ControlResponse::Error { request_id, error } if request_id == USAGE_REQUEST_ID => {
-            Some(Err(renewal_error(
-                ClaudeRenewalFailure::SignIn,
-                anyhow::anyhow!("Claude Code refused the usage request: {error}"),
-            )))
+        ControlResponse::Error {
+            request_id,
+            error,
+            error_code,
+        } if request_id == USAGE_REQUEST_ID => {
+            let detail = anyhow::anyhow!("Claude Code refused the usage request: {error}");
+            Some(Err(match error_code {
+                Some(ControlErrorCode::UnsupportedRequest) => ClaudeUsageFetchError {
+                    failure: ClaudeUsageFailure::Unsupported,
+                    detail,
+                },
+                Some(ControlErrorCode::Other) | None => failed(detail),
+            }))
         }
         ControlResponse::Success { .. } | ControlResponse::Error { .. } => None,
     }
@@ -215,8 +272,6 @@ fn usage_answer(line: &str) -> Option<Result<UsageWindows, ClaudeUsageFetchError
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod tests {
     use std::{fs, os::unix::fs::PermissionsExt as _};
-
-    use mimux_models::claude_usage::UsagePercent;
 
     use super::*;
 
@@ -284,7 +339,11 @@ done
                 && arguments.contains(r#"{"disableAllHooks":true}"#)
         }));
         assert_eq!(lines.next(), Some("/home/ana/.claude-alt"));
-        assert_eq!(lines.next(), Some("unset"), "the stored login answers");
+        assert_eq!(
+            lines.next(),
+            Some("unset"),
+            "the account's own login answers"
+        );
     }
 
     #[tokio::test]
@@ -299,30 +358,41 @@ done
             .fetch_usage(&home("/home/ana/.claude"))
             .await;
 
-        assert_eq!(
-            answer.unwrap_err().failure,
-            ClaudeUsageFailure::Renewal(ClaudeRenewalFailure::SignIn)
-        );
+        assert_eq!(answer.unwrap_err().failure, ClaudeUsageFailure::SignIn);
         let record = fs::read_to_string(directory.path().join("record")).unwrap();
         assert_eq!(record.lines().nth(1), Some("unset"));
     }
 
     #[tokio::test]
-    async fn a_refusal_or_an_early_exit_is_a_failed_renewal() {
+    async fn a_claude_code_without_the_usage_request_reads_as_unsupported() {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = fake_claude(
+            directory.path(),
+            r#"printf '%s\n' '{"type":"control_response","response":{"subtype":"error","request_id":"mimux-usage","error":"Unsupported control request subtype: get_usage","error_code":"unsupported_request"}}'"#,
+        );
+
+        let refused = probe(executable)
+            .fetch_usage(&home("/home/ana/.claude-alt"))
+            .await
+            .unwrap_err();
+
+        assert_eq!(refused.failure, ClaudeUsageFailure::Unsupported);
+        assert!(format!("{refused}").contains("Unsupported control request subtype"));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_or_an_early_exit_fails() {
         let directory = tempfile::tempdir().unwrap();
         let refusing = fake_claude(
             directory.path(),
-            r#"printf '%s\n' '{"type":"control_response","response":{"subtype":"error","request_id":"mimux-usage","error":"not logged in"}}'"#,
+            r#"printf '%s\n' '{"type":"control_response","response":{"subtype":"error","request_id":"mimux-usage","error":"Usage is busy","error_code":"internal_error"}}'"#,
         );
         let refused = probe(refusing)
             .fetch_usage(&home("/home/ana/.claude-alt"))
             .await
             .unwrap_err();
-        assert_eq!(
-            refused.failure,
-            ClaudeUsageFailure::Renewal(ClaudeRenewalFailure::SignIn)
-        );
-        assert!(format!("{refused}").contains("not logged in"));
+        assert_eq!(refused.failure, ClaudeUsageFailure::Failed);
+        assert!(format!("{refused}").contains("Usage is busy"));
 
         let exiting = fake_claude(directory.path(), "exit 1");
         assert_eq!(
@@ -331,8 +401,56 @@ done
                 .await
                 .unwrap_err()
                 .failure,
-            ClaudeUsageFailure::Renewal(ClaudeRenewalFailure::Failed)
+            ClaudeUsageFailure::Failed
         );
+    }
+
+    fn windows(text: &str) -> anyhow::Result<UsageWindows> {
+        serde_json::from_str::<UsageResponse>(text)?.windows()
+    }
+
+    #[test]
+    fn a_response_maps_both_windows_and_their_resets() {
+        let windows = windows(
+            r#"{"five_hour":{"utilization":25.0,"resets_at":"2026-10-09T03:20:00-03:00"},
+                "seven_day":{"utilization":101.5,"resets_at":"2026-10-27T00:00:00.148174+00:00"},
+                "seven_day_sonnet":null,"extra_usage":{"is_enabled":false}}"#,
+        )
+        .unwrap();
+
+        let five_hour = windows.five_hour.unwrap();
+        assert_eq!(five_hour.used.map(UsagePercent::get), Some(25.0));
+        assert_eq!(
+            five_hour.resets_at.map(AgentTime::unix_micros),
+            Some(1_791_526_800_000_000),
+            "2026-10-09T06:20:00Z"
+        );
+        let seven_day = windows.seven_day.unwrap();
+        assert_eq!(seven_day.used.map(UsagePercent::get), Some(100.0));
+        assert_eq!(
+            seven_day.resets_at.map(AgentTime::unix_micros),
+            Some(1_793_059_200_148_174)
+        );
+    }
+
+    #[test]
+    fn missing_windows_and_shares_stay_unknown_and_invalid_ones_fail() {
+        let unknown = windows(r#"{"five_hour":{"utilization":null,"resets_at":null}}"#).unwrap();
+        assert_eq!(
+            unknown.five_hour,
+            Some(UsageWindow {
+                used: None,
+                resets_at: None
+            })
+        );
+        assert_eq!(unknown.seven_day, None);
+        for text in [
+            r#"{"five_hour":{"utilization":-1}}"#,
+            r#"{"five_hour":{"utilization":"25"}}"#,
+            r#"{"five_hour":{"utilization":1,"resets_at":"tomorrow"}}"#,
+        ] {
+            assert!(windows(text).is_err(), "{text}");
+        }
     }
 
     #[test]

@@ -26,9 +26,9 @@ The server reads the settings below from Mimux's `config.toml` when it starts, a
 
 ### Claude and Codex usage
 
-- **To:** Claude's usage service at Anthropic for each Claude account, and the account's own `claude` when its login needs renewing; for a Codex account, its own `codex app-server`, which asks OpenAI.
-- **Carries:** each account's stored login token.
-- **Switch:** `[[usage.accounts]]` in `config.toml`; without a list the server reads no logins and calls nothing.
+- **To:** each Claude account's own `claude`, which asks Anthropic, and each Codex account's own `codex app-server`, which asks OpenAI.
+- **Carries:** a request for the account's usage; each program sends it with the account's own login, which Mimux does not read.
+- **Switch:** `[[usage.accounts]]` in `config.toml`; without a list the server starts neither program.
   [Claude and Codex usage](gui/agents.md#claude-and-codex-usage) describes the list.
 
 ### Questions in agents' turns

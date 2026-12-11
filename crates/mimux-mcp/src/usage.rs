@@ -83,11 +83,8 @@ fn window_text(label: &str, window: UsageWindow, now: AgentTime) -> String {
 const fn reason_text(reason: UsageUnavailableReason) -> &'static str {
     match reason {
         UsageUnavailableReason::SignIn => "not signed in",
-        UsageUnavailableReason::LoginExpired => "login expired",
-        UsageUnavailableReason::Credentials => "login unreadable",
-        UsageUnavailableReason::RateLimited => "rate limited",
-        UsageUnavailableReason::Offline => "offline",
         UsageUnavailableReason::Failed => "failed",
+        UsageUnavailableReason::Unsupported => "claude no longer reports usage",
         UsageUnavailableReason::OutOfDate => "out of date",
     }
 }
@@ -140,7 +137,7 @@ mod tests {
                 account(
                     "work",
                     AgentHarness::Codex,
-                    ClaudeUsage::Unavailable(UsageUnavailableReason::LoginExpired),
+                    ClaudeUsage::Unavailable(UsageUnavailableReason::SignIn),
                 ),
                 account("spare", AgentHarness::ClaudeCode, ClaudeUsage::Pending),
             ],
@@ -149,7 +146,7 @@ mod tests {
         assert_eq!(
             render(&snapshot, now),
             "main claude: 5h 42% resets 2025-11-08 13:06 UTC (in 2h 0m); 7d reset\n\
-             work codex: unavailable: login expired\n\
+             work codex: unavailable: not signed in\n\
              spare claude: pending\n"
         );
         assert_eq!(

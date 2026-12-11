@@ -34,10 +34,7 @@ pub use autostart_manager::{AutostartManager, AutostartManagerError};
 pub use build_delivery_boxes::{
     DeliverySource, DeliveryTargetError, DeliveryTargets, InstallBuild, InstallError,
 };
-pub use claude_usage_client::{
-    ClaudeCredentialsFingerprint, ClaudeRenewalFailure, ClaudeUsageClient, ClaudeUsageFailure,
-    ClaudeUsageFetchError,
-};
+pub use claude_usage_client::{ClaudeUsageClient, ClaudeUsageFailure, ClaudeUsageFetchError};
 pub use file_name_indexes::{FileListingBounds, FileNameIndexSnapshot, FileNameIndexes};
 pub use file_system::{
     BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,

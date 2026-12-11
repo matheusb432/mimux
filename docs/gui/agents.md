@@ -91,7 +91,12 @@ harness = "codex"
 
 Each `name` is up to 12 letters, digits, `-`, and `_`, and each `home` is a Claude Code configuration directory, or with `harness = "codex"` a Codex home, absolute or under `~/`.
 Listed accounts come first, in their order; an account seen only through status lines follows, named after its directory, with `~/.claude` named `main`.
-The fetcher reads each listed Claude account's stored login and asks Claude's usage service, which is not a published API; once the login has expired, it asks the account's own `claude`, which renews it.
-For a Codex account it asks `codex app-server` under that home for the account's rate limits, as T3 Code does, finding `codex` on the server's `PATH` or where per-user installers put it.
-Without a list, the server reads no logins and calls nothing.
+On each refresh, the fetcher starts each listed Claude account's own unmodified `claude` under that home and asks it for the account's usage, which `claude` reads with its own login.
+Mimux reads no login and sends no prompt, so a refresh uses none of the plan.
+The request it sends, `get_usage` of the Agent SDK's stream mode, is left out of Anthropic's public documentation, so a Claude Code update can stop answering it; the account then reads Claude Code no longer reports usage, and sessions' status lines keep reporting their own usage.
+An account whose refresh fails otherwise reads Usage unavailable, and the server's log says why.
+[Anthropic's authentication terms](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) say how a subscription login may be used with the Agent SDK; read them before listing Claude accounts.
+For a Codex account it asks `codex app-server` under that home for the account's rate limits, as T3 Code does.
+The server finds `claude` and `codex` on its `PATH`, else where their installers put them.
+Without a list, the server starts neither program.
 Usage stays on its machine and resets with the server.

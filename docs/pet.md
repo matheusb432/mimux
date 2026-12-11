@@ -185,7 +185,7 @@ No GNOME extension or desktop setting is installed or changed.
 ## Usage
 
 The widget and menu show the usage Mimux's server reports for each account: both windows' shares and resets, or why an account has none.
-The server takes it from its sessions' status lines, and fetches the listed accounts' usage itself, as [Claude and Codex usage](gui/agents.md#claude-and-codex-usage) describes; Clawd never reads a login or calls the usage service.
+The server takes it from its sessions' status lines, and fetches the listed accounts' usage itself, as [Claude and Codex usage](gui/agents.md#claude-and-codex-usage) describes; Clawd reads no login and fetches no usage itself.
 A window used past its limit shows as full; missing windows and elapsed reset windows show unavailable values instead of zero or old percentages.
 Usage the server holds for too long without a new sample reads as `—`.
 

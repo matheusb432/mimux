@@ -51,9 +51,9 @@ A panic records itself, quoted text left out of its message, and shows [a reload
 
 [The usage monitor](../../crates/mimux-server/src/claude_usage.rs) keeps each Claude and Codex account's plan usage in [its ledger](../../crates/mimux-models/src/claude_usage/ledger.rs) and streams it as `WatchUsage`.
 Status lines report usage through `ReportClaudeUsage` from any session on the machine.
-The fetcher runs one worker per account [`usage.accounts`](../../crates/mimux-infra/src/claude_usage/accounts.rs) lists, and none without a list, because it reads OAuth tokens and calls an unofficial endpoint.
-[The refresh operation](../../crates/mimux-application/src/claude_usage/refresh_claude_usage.rs) owns refresh, backoff, and credential waits; the ledger owns staleness, and the monitor republishes when a sample or failure turns out of date or a window resets.
-[The adapter](../../crates/mimux-infra/src/claude_usage.rs) reads each stored login without writing it and never sends an expired token; once a token has expired or been refused, it runs the account's own `claude` with hooks disabled and the OAuth and API key variables removed.
+The fetcher runs one worker per account [`usage.accounts`](../../crates/mimux-infra/src/claude_usage/accounts.rs) lists, and none without a list, because each refresh starts the account's own harness program.
+[The refresh operation](../../crates/mimux-application/src/claude_usage/refresh_claude_usage.rs) owns refresh and backoff; the ledger owns staleness, and the monitor republishes when a sample or failure turns out of date or a window resets.
+[The adapter](../../crates/mimux-infra/src/claude_usage.rs) reads no login: a Claude account reads through [its own `claude`](../../crates/mimux-infra/src/claude_usage/claude_code.rs), sent the Agent SDK's `get_usage` control request with hooks disabled and the OAuth and API key variables removed, so it answers with the account's own login.
 A Codex account, which `harness = "codex"` lists, reads through [its own `codex app-server`](../../crates/mimux-infra/src/claude_usage/codex_app_server.rs) with `CODEX_HOME` set to the account's home and the API key variables removed; it places each rate-limit window by its length, since a plan with only a weekly limit reports it first.
 Hermetic mode uses [the null adapter](../../crates/mimux-infra/src/hermetic.rs).
 

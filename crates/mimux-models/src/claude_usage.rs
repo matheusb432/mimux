@@ -196,13 +196,9 @@ impl UsageWindows {
 pub enum UsageUnavailableReason {
     /// The account has no login, or its login has no plan usage.
     SignIn,
-    /// The stored login expired, and Claude Code could not renew it.
-    LoginExpired,
-    /// The stored login could not be read.
-    Credentials,
-    RateLimited,
-    Offline,
     Failed,
+    /// The account's Claude Code no longer answers the usage request.
+    Unsupported,
     /// Its latest sample or failure is too old, or dated too far ahead, to stand for now.
     OutOfDate,
 }

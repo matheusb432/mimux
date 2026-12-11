@@ -106,11 +106,8 @@ impl From<Utilization> for f32 {
 fn unavailable_label(reason: UsageUnavailableReason) -> &'static str {
     match reason {
         UsageUnavailableReason::SignIn => "Open Claude Code to sign in",
-        UsageUnavailableReason::LoginExpired => "Open Claude Code to renew the login",
-        UsageUnavailableReason::Credentials => "Check the Claude Code sign-in",
-        UsageUnavailableReason::RateLimited => "Usage rate limited, retrying",
-        UsageUnavailableReason::Offline => "Offline, retrying",
         UsageUnavailableReason::Failed => "Usage unavailable",
+        UsageUnavailableReason::Unsupported => "Claude Code no longer reports usage",
         UsageUnavailableReason::OutOfDate => "—",
     }
 }

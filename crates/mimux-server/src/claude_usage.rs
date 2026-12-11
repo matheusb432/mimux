@@ -8,10 +8,9 @@ use std::{
 
 use mimux_application::{
     claude_usage::refresh_claude_usage::{
-        self, CLAUDE_CREDENTIALS_CHECK_INTERVAL, CLAUDE_USAGE_REFRESH_INTERVAL,
-        ClaudeUsageRefreshError, RefreshClaudeUsage,
+        self, CLAUDE_USAGE_REFRESH_INTERVAL, ClaudeUsageRefreshError, RefreshClaudeUsage,
     },
-    ports::{ClaudeCredentialsFingerprint, ClaudeUsageClient, ClaudeUsageFetchError},
+    ports::{ClaudeUsageClient, ClaudeUsageFetchError},
 };
 use mimux_infra::{claude_usage::ClaudeUsage, hermetic::NullClaudeUsageClient};
 use mimux_models::{
@@ -26,8 +25,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config_file::ServerConfigPath;
 
-/// Reads the listed accounts' usage through the network and `claude`, or, in hermetic mode, not
-/// at all.
+/// Reads the listed accounts' usage through each account's own `claude` or `codex`, or, in
+/// hermetic mode, not at all.
 pub(crate) enum ConfiguredClaudeUsageClient {
     Claude(ClaudeUsage),
     Null(NullClaudeUsageClient),
@@ -43,16 +42,6 @@ impl ClaudeUsageClient for ConfiguredClaudeUsageClient {
             Self::Null(client) => client.fetch_usage(account).await,
         }
     }
-
-    async fn credentials_fingerprint(
-        &self,
-        account: &ClaudeAccount,
-    ) -> Option<ClaudeCredentialsFingerprint> {
-        match self {
-            Self::Claude(client) => client.credentials_fingerprint(account).await,
-            Self::Null(client) => client.credentials_fingerprint(account).await,
-        }
-    }
 }
 
 /// The accounts `usage.accounts` lists in the user's configuration; an unreadable list names none.
@@ -66,8 +55,8 @@ pub(crate) fn configured_accounts(config_path: &ServerConfigPath) -> Vec<ClaudeA
     })
 }
 
-/// The fetcher for `accounts`: none without listed accounts, since it reads OAuth tokens and
-/// calls an unofficial endpoint.
+/// The fetcher for `accounts`: none without listed accounts, since each refresh starts an
+/// account's own `claude` or `codex`.
 pub(crate) fn compose_client(
     hermetic: bool,
     accounts: &[ClaudeAccount],
@@ -75,19 +64,11 @@ pub(crate) fn compose_client(
     if accounts.is_empty() {
         return None;
     }
-    if hermetic {
-        return Some(ConfiguredClaudeUsageClient::Null(NullClaudeUsageClient));
-    }
-    match ClaudeUsage::new() {
-        Ok(client) => Some(ConfiguredClaudeUsageClient::Claude(client)),
-        Err(error) => {
-            tracing::error!(
-                error = format!("{error:#}"),
-                "Claude usage cannot be fetched"
-            );
-            None
-        }
-    }
+    Some(if hermetic {
+        ConfiguredClaudeUsageClient::Null(NullClaudeUsageClient)
+    } else {
+        ConfiguredClaudeUsageClient::Claude(ClaudeUsage::find_installed())
+    })
 }
 
 struct ClaudeUsageMonitorInner {
@@ -207,7 +188,6 @@ impl ClaudeUsageMonitor {
         let mut delay = CLAUDE_USAGE_REFRESH_INTERVAL;
         let mut failure_logged = None;
         loop {
-            let fingerprint = client.credentials_fingerprint(account).await;
             let refreshed = refresh_claude_usage::execute(
                 RefreshClaudeUsage {
                     account: account.clone(),
@@ -223,10 +203,6 @@ impl ClaudeUsageMonitor {
                 refreshed.refreshed.as_ref().err(),
             );
             let refreshed_at = now();
-            let waits_on_credentials = refreshed
-                .refreshed
-                .as_ref()
-                .is_err_and(|error| error.waits_on_credentials);
             self.record_refresh(
                 &account.home,
                 refreshed
@@ -238,11 +214,7 @@ impl ClaudeUsageMonitor {
                         retry_at: later(refreshed_at, delay),
                     }),
             );
-            if waits_on_credentials {
-                wait_for_credentials(client, account, delay, fingerprint).await;
-            } else {
-                tokio::time::sleep(delay).await;
-            }
+            tokio::time::sleep(delay).await;
         }
     }
 
@@ -266,31 +238,6 @@ async fn sleep_or_wait_forever(wait: Option<Duration>) {
     match wait {
         Some(wait) => tokio::time::sleep(wait).await,
         None => std::future::pending().await,
-    }
-}
-
-/// Waits `delay` for the next refresh, or less once the stored login changes, which it checks
-/// every [`CLAUDE_CREDENTIALS_CHECK_INTERVAL`].
-async fn wait_for_credentials(
-    client: &ConfiguredClaudeUsageClient,
-    account: &ClaudeAccount,
-    delay: Duration,
-    fingerprint: Option<ClaudeCredentialsFingerprint>,
-) {
-    let deadline = tokio::time::Instant::now() + delay;
-    let mut checks = tokio::time::interval_at(
-        tokio::time::Instant::now() + CLAUDE_CREDENTIALS_CHECK_INTERVAL,
-        CLAUDE_CREDENTIALS_CHECK_INTERVAL,
-    );
-    loop {
-        tokio::select! {
-            () = tokio::time::sleep_until(deadline) => return,
-            _ = checks.tick() => {
-                if client.credentials_fingerprint(account).await != fingerprint {
-                    return;
-                }
-            }
-        }
     }
 }
 

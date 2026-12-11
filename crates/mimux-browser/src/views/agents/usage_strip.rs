@@ -281,11 +281,8 @@ fn short_kind_text(locale: Locale, kind: UsageWindowKind) -> &'static str {
 fn reason_text(locale: Locale, reason: UsageUnavailableReason) -> &'static str {
     match reason {
         UsageUnavailableReason::SignIn => td_string!(locale, agents.usage_sign_in),
-        UsageUnavailableReason::LoginExpired => td_string!(locale, agents.usage_login_expired),
-        UsageUnavailableReason::Credentials => td_string!(locale, agents.usage_credentials),
-        UsageUnavailableReason::RateLimited => td_string!(locale, agents.usage_rate_limited),
-        UsageUnavailableReason::Offline => td_string!(locale, agents.usage_offline),
         UsageUnavailableReason::Failed => td_string!(locale, agents.usage_failed),
+        UsageUnavailableReason::Unsupported => td_string!(locale, agents.usage_unsupported),
         UsageUnavailableReason::OutOfDate => td_string!(locale, agents.usage_out_of_date),
     }
 }
