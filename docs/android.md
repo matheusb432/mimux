@@ -3,7 +3,7 @@
 Mimux's Android app runs on the home phone: a phone that stays on your home network and wakes your computers there.
 It runs beside the PWA, which stays the terminal client, and opens on a home screen of the computers it wakes, in the look and themes of Mimux's web app.
 
-![The home screen with a computer asleep in the Paper and Mimux themes, and the theme setting](android/home.png)
+![The home screen with a computer asleep in the Paper and Mimux themes, and the theme setting](android/home-and-settings.png)
 
 ## Screens
 
