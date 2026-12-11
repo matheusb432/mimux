@@ -86,6 +86,46 @@ Browsers reach terminals through [WebTransport on UDP](connections.md#webtranspo
 
 LAN pairing advertises private IPv4 addresses on the interface that carries the default route. Linux reads the route table; macOS and Windows ask the routing table which local address reaches another network.
 
+## Session slice on Linux
+
+On Linux, [the server](../crates/mimux-infra/src/multiplexer/server_start.rs) starts the tmux server, and runs each `hc` command that can start herdr-core's core, through `systemd-run --user --scope --slice=mimux.slice`, so a multiplexer server outlives the Mimux service, keeps running when the kernel kills one of its processes, and stays out of systemd-oomd's choices.
+Without a `mimux.slice` unit, systemd creates the slice with default settings.
+A unit of that name in `~/.config/systemd/user` sets limits for every session and the builds it runs, such as a CPU weight and memory threshold that keep them behind the desktop:
+
+```ini
+[Slice]
+CPUWeight=20
+MemoryHigh=75%
+```
+
+hc starts its core, and the holder that keeps every terminal's PTY, as services of the user's systemd manager, `hc-serve-<id>.service` and `hc-hold-<id>.service`, outside the slice.
+A drop-in for each, such as `~/.config/systemd/user/hc-serve-.service.d/mimux.conf` and the same file under `hc-hold-.service.d`, places them in the slice, with the programs `hc run` starts in the holder, and keeps them out of systemd-oomd's choices:
+
+```ini
+[Service]
+Slice=mimux.slice
+ManagedOOMPreference=omit
+```
+
+Inside one scope or service, the scheduler shares CPU per thread, so a shell would queue behind every busy thread of the other terminals' builds.
+Starting each shell in a scope of its own shares the slice per terminal instead, once a CPU weight on those scopes turns on the slice's cpu controller for its children; without one, they still share CPU per thread.
+`OOMPolicy=continue` keeps the shell when the kernel kills one of its processes, and `ManagedOOMPreference=avoid` lets systemd-oomd, under a slice with an oomd policy, kill the shell's scope only when no other scope qualifies.
+On herdr-core, set the `shell` setting in `~/.config/herdr-core/config.toml` to start the shell through `systemd-run`:
+
+```toml
+shell = ["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect", "--slice=mimux.slice", "--property=CPUWeight=100", "--property=OOMPolicy=continue", "--property=ManagedOOMPreference=avoid", "--", "/usr/bin/zsh", "-l"]
+```
+
+On tmux, set `default-command` the same way in the servers Mimux starts in the slice:
+
+```tmux
+if-shell 'grep -q "/mimux\.slice/" /proc/#{pid}/cgroup' {
+  set -g default-command 'exec systemd-run --user --scope --quiet --collect --slice=mimux.slice --property=CPUWeight=100 --property=OOMPolicy=continue --property=ManagedOOMPreference=avoid -- "$SHELL" -l'
+}
+```
+
+On herdr-core, the server logs a warning when a new terminal's shell runs outside a scope of its own in the slice.
+
 ## Checking the setup
 
 `mimux doctor` checks the steps of setting Mimux up on this machine that commonly fail and prints each as PASS, WARN, FAIL, or SKIP, with the fix for each problem. It exits with the [check-failed code](tailscale-access.md#port-and-machine-readable-status) when a check fails; warnings and skipped checks leave it at 0. `--json` prints the versioned report that [the report module](../crates/mimux-cli/src/doctor/report.rs) defines. It checks:

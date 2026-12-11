@@ -66,9 +66,10 @@ impl HerdrCoreFixture {
         .unwrap();
         std::fs::set_permissions(&busctl, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cwd = tempfile::tempdir().unwrap();
-        // As Harbor configures the user's, the core runs a configured shell through `systemd-run`
-        // whatever `SHELL` names; the server restarts the core with the login shell's. Tests wait
-        // for the `$ ` prompt set here rather than the box's default for `sh`.
+        // As on a machine whose `shell` setting places each shell in Mimux's slice, the core runs
+        // a configured shell through `systemd-run` whatever `SHELL` names; the server restarts the
+        // core with the login shell's. Tests wait for the `$ ` prompt set here rather than the
+        // box's default for `sh`.
         let configuration = cwd.path().join("xdg-config/herdr-core");
         std::fs::create_dir_all(&configuration).unwrap();
         std::fs::write(

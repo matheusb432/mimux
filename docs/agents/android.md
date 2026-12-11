@@ -10,7 +10,7 @@ On Linux the crate builds its screens and their state with no windowing backend,
 [The manifest](../../crates/mimux-android/Cargo.toml) adds Slint's Android backend, which draws with Skia, and the Android logger only when building for Android, which alone compiles the process root.
 The tests reach Slint's testing backend and software renderer through dev-dependencies that every target but Android has.
 
-The Android build lives in [the `android` recipes](../../just/android.justfile), which need Harbor's Android toolchain: the SDK and NDK that `ANDROID_HOME` and `ANDROID_NDK_ROOT` name, and cargo-ndk.
+The Android build lives in [the `android` recipes](../../just/android.justfile), which need the Android SDK and NDK, at the versions [the app's Gradle build](../../crates/mimux-android/android/app/build.gradle.kts) names, in the folders `ANDROID_HOME` and `ANDROID_NDK_ROOT` name, and the cargo-ndk that [mise.toml](../../mise.toml) pins.
 They build the Rust library with cargo-ndk for each ABI into the Gradle project's `jniLibs`, then run its Gradle wrapper; the recipe sets the environment Skia's and Slint's Android builds read.
 Skia has no prebuilt libraries for 32-bit ARM or x86, so the first build of each ABI in a checkout compiles Skia from source, which takes minutes; later builds reuse it.
 [gradle.properties](../../crates/mimux-android/android/gradle.properties) holds the application ID and the minimum API level, which both Gradle and the recipes read.

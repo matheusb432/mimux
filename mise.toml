@@ -5,6 +5,8 @@ min_version = "2026.8.8"
 zig = { version = "0.17.0", os = ["linux"] }
 # Migrates the disposable development database that SQLx checks queries against.
 "cargo:sqlx-cli" = { version = "0.9.0", default-features = false, features = ["sqlite"] }
+# Builds the Android app's Rust library for each ABI in the `android` recipes.
+"github:bbqsrc/cargo-ndk" = { version = "4.1.2", os = ["linux"] }
 
 [tasks.bootstrap]
 description = "Fetch dependencies and prepare the build"

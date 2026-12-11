@@ -46,7 +46,8 @@ impl PrivateHerdrCore {
         for directory in ["home", "state", "config", "runtime", "project"] {
             std::fs::create_dir(root.path().join(directory)).unwrap();
         }
-        // As Harbor configures the user's, the core runs a configured shell whatever `SHELL` names.
+        // As on a machine whose `shell` setting places each shell in Mimux's slice, the core runs
+        // a configured shell whatever `SHELL` names.
         // Tests wait for the `$ ` prompt set here rather than the box's default for `sh`.
         std::fs::create_dir(root.path().join("config/herdr-core")).unwrap();
         std::fs::write(

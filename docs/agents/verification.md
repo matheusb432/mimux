@@ -43,7 +43,7 @@ UI automation sees the app's window as one opaque view, so checks on a device re
 Reach a screen other than home by tapping its button's coordinates in a screenshot with `adb shell input tap`.
 
 - `just android install` writes this box's computers onto the device; to show made-up computers on an emulator instead, push a hand-written list in [the product page's format](../android.md#the-computer-list) with `adb -s <serial> push computers.toml /sdcard/Android/data/com.mimux.android/files/`. Computers named in it that do not answer show as asleep or off.
-- Check on the `api27` emulator first, which runs the phone's Android 8.1; start it through its Harbor service, as Harbor's Android guide and the `android-devices` skill show, and stop it afterwards if you started it.
+- Check on the `api27` emulator first, which runs the phone's Android 8.1; start it as the `android-devices` skill shows, and stop it afterwards if you started it.
 - Check Brazilian Portuguese on the emulator: Android 8.1 has no per-app language, so the app follows the device's. Run `adb root`, then `adb shell setprop persist.sys.locale pt-BR`, `adb shell stop` and `adb shell start`. The emulator keeps its data, and with it this language, across restarts, so set `en-US` back the same way and run `adb unroot` once done.
 - The home phone is in everyday use. Install only Mimux's app there, after `aapt2 dump badging` lists `armeabi-v7a` and a `minSdkVersion` of 27; change none of its settings, do not reboot it, and leave its log buffer as it is, since logging on the phone keeps running. Press Home after a check, so the phone shows its launcher again.
 
@@ -72,7 +72,7 @@ Verify those on the device when the change depends on them.
 
 Run desktop interaction checks in isolated, headless instances with disposable state and a private display and session bus.
 Contain the entire fixture process tree in a separate systemd unit or container with explicit memory and process limits, and bound build/test concurrency on shared hosts.
-Start a user scope with `systemd-run --user --scope --slice-inherit`, which keeps it in the caller's slice, such as agents' `agents.slice` and its CPU weight, where it would otherwise run in the user manager's `app.slice`.
+Start a user scope with `systemd-run --user --scope --slice-inherit`, which keeps it in the caller's slice, such as [Mimux's slice](../platform-installation.md#session-slice-on-linux) and its CPU weight, where it would otherwise run in the user manager's `app.slice`.
 Verify the resource boundary before starting the workload; private displays, session buses, and temporary directories do not provide it.
 Tear down the fixture process group, including daemonized helpers.
 Do not open windows on the user's live displays.

@@ -3,8 +3,8 @@
 //! app-server daemon, whose `TMUX_PANE`, `HC_TERMINAL_ID`, and `PWF_SESSION` are wherever the
 //! daemon first started.
 //! So a hook's own environment never places its agent: only a Codex terminal client process that
-//! shows the conversation does, and a conversation without one, such as a turn an app-server
-//! client like `agentctl codex run` drives, places nothing.
+//! shows the conversation does, and a conversation without one, such as a turn that a client of
+//! Codex's app-server drives, places nothing.
 
 use std::path::{Path, PathBuf};
 

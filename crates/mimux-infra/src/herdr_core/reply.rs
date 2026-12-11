@@ -201,8 +201,8 @@ const PROGRAM_LAUNCHERS: [&str; 4] = ["env", "nohup", "setsid", "systemd-run"];
 
 /// The program a terminal's `argv` runs once its launchers ran it: past each of
 /// [`PROGRAM_LAUNCHERS`], the argument after the launcher's `--`, or without one its first
-/// argument that is neither an option nor an `env` assignment. herdr-core's `shell` setting can
-/// start the shell through `systemd-run`, as Harbor's does.
+/// argument that is neither an option nor an `env` assignment. herdr-core's `shell` setting starts
+/// the shell through `systemd-run` to place it in Mimux's slice.
 fn launched_program(argv: &[String]) -> Option<&str> {
     let mut rest = argv;
     loop {
@@ -448,7 +448,7 @@ mod tests {
     fn a_shell_started_through_a_launcher_is_the_terminals_shell() {
         let listing: TerminalListing = serde_json::from_str(
             r#"{"terminals":[{"address":"t1","argv":["/usr/bin/systemd-run","--user","--scope",
-                "--slice=agents.slice","--property=CPUWeight=100","--","/usr/bin/zsh","-l"],
+                "--slice=mimux.slice","--property=CPUWeight=100","--","/usr/bin/zsh","-l"],
                 "cwd":"/w","name":"new","pid":7,"state":"live","title":"","foreground":null}]}"#,
         )
         .unwrap();

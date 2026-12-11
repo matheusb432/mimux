@@ -42,7 +42,7 @@ All resource API commands support the global `--port` option.
 | `SetProjectAppearance` | `project appearance ID JSON` | Replaces icon, optional color override, and terminal-tab title policy. |
 
 `project groups ID [GROUP]...` replaces the project's groups through `UpdateProject`; no groups clears them.
-Inspect with `project list --json` and `project get ID`; `project get ID --field NAME` prints one value, and `project ls [--profile [NAME]]` prints `directory<TAB>ID<TAB>display name` for each active project, in ID order, or in a profile's order, this box's active profile without a name, for pickers such as Harbor's.
+Inspect with `project list --json` and `project get ID`; `project get ID --field NAME` prints one value, and `project ls [--profile [NAME]]` prints `directory<TAB>ID<TAB>display name` for each active project, in ID order, or in a profile's order, this box's active profile without a name, for shell pickers.
 Project records carry `git_remote`, `affiliation`, `groups` in name order, `include_in_full_export`, `build_delivery` (`on` or `off`, which [build delivery](#delivering-builds-to-the-other-boxes) reads), and `paused_by` (`id`, `affiliation`, or null); `status` is `active`, `paused`, or `unmanaged`, which an unmanaged project shows whatever its pause.
 `project clone (ID | --all)` and `project export [ID | --all]` read the catalogue through `ListProjects` and do their Git and archive work in the CLI process, on the server's machine, without a database write.
 Clone runs `git clone -- REMOTE DIRECTORY` for each selected managed project, paused ones included, whose directory is missing, and reports each as cloned, present, without a remote, or failed, exiting nonzero when one failed.

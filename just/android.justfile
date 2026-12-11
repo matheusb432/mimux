@@ -115,7 +115,7 @@ _device-abi serial:
     echo "device $1 runs none of: {{ abis_supported }}" >&2
     exit 1
 
-# The Android build needs Harbor's Android toolchain, which only boxes that build Android have.
+# The Android build needs the Android SDK and NDK, at the versions the Gradle project's app/build.gradle.kts names, and the cargo-ndk mise.toml pins.
 [script('bash')]
 _require-toolchain:
     set -Eeuo pipefail
@@ -124,6 +124,6 @@ _require-toolchain:
     [[ -n ${ANDROID_NDK_ROOT-} && -d ${ANDROID_NDK_ROOT-} ]] || missing+=(ANDROID_NDK_ROOT)
     command -v cargo-ndk >/dev/null || missing+=(cargo-ndk)
     if ((${#missing[@]})); then
-      echo "the Android build needs Harbor's Android toolchain; missing: ${missing[*]}" >&2
+      echo "the Android build needs the Android SDK, its NDK and cargo-ndk; missing: ${missing[*]}" >&2
       exit 1
     fi

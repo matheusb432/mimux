@@ -4,6 +4,11 @@ use std::{ffi::OsStr, process::Command};
 
 const SYSTEMD_RUN: &str = "systemd-run";
 
+/// The systemd user slice Mimux starts multiplexer servers in, where each terminal's shell is
+/// expected to start a scope of its own. A slice unit of this name sets the CPU, memory, and
+/// systemd-oomd limits of Mimux's sessions; without one, systemd creates the slice with defaults.
+pub(crate) const SYSTEMD_SLICE: &str = "mimux.slice";
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MultiplexerServerStart {
     use_systemd_user_scope: bool,
@@ -37,12 +42,10 @@ impl MultiplexerServerStart {
                 "--same-dir",
                 // A pane's OOM kill must not terminate every session sharing the server scope.
                 "--property=OOMPolicy=continue",
-                // Harbor's agents.slice lets systemd-oomd kill a scope under it, and its pane
-                // scopes ask to be avoided, which would leave the server first in line.
+                // A slice with a systemd-oomd policy lets oomd kill a scope under it, and pane
+                // scopes there can ask to be avoided, which would leave the server first in line.
                 "--property=ManagedOOMPreference=omit",
-                // Harbor's agents.slice keeps agent sessions and their builds behind the desktop
-                // for CPU and memory; without that unit, systemd creates the slice with defaults.
-                "--slice=agents.slice",
+                &format!("--slice={SYSTEMD_SLICE}"),
                 "--description",
                 &format!("Mimux {driver} server"),
                 "--",
@@ -73,7 +76,7 @@ mod tests {
                 "--same-dir",
                 "--property=OOMPolicy=continue",
                 "--property=ManagedOOMPreference=omit",
-                "--slice=agents.slice",
+                "--slice=mimux.slice",
                 "--description",
                 "Mimux tmux server",
                 "--",
