@@ -1208,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn project_mux_session_name_enforces_the_loom_contract() {
+    fn project_mux_session_name_enforces_the_shared_managed_project_contract() {
         assert_eq!(
             ProjectMuxSessionName::try_new("mimux-work_2".to_owned())
                 .unwrap()

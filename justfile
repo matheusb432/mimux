@@ -563,7 +563,7 @@ test-all *args:
     @just test "$@"
     @just test-docs
 
-# Check mimux in front of a real Heron in headless Chromium and WebKit, given the folder holding Heron's `heron` and `heron-server`: `just e2e-heron ~/projects/heron/target/debug`.
+# Check mimux in front of a real Heron in headless Chromium and WebKit, given the folder holding Heron's `heron` and `heron-server`: `just e2e-heron <folder of a Heron checkout>/target/debug`.
 [group('quality')]
 e2e-heron heron_binaries:
     @just build --release
