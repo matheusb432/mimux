@@ -403,7 +403,7 @@ impl SourceIdentity {
     }
 }
 
-/// Names the compared sources, such as `terminal-browser: baseline 1604ea9 → current c82c443`.
+/// Names the compared sources, such as `terminal-browser: baseline 0123abc → current 4567cde`.
 fn comparison_title(
     report: &str,
     baseline: Option<&SourceIdentity>,
@@ -925,7 +925,7 @@ mod tests {
             schema_version: 1,
             compatibility: compatibility("7.0.0-34-generic"),
             source: SourceIdentity {
-                revision: "1604ea9".to_owned(),
+                revision: "0123abc".to_owned(),
                 worktree_dirty: false,
             },
             generated_unix_seconds: 7,

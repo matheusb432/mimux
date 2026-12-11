@@ -830,7 +830,7 @@ mod tests {
             },
             wire_contract: Some("contract".to_owned()),
             upload_size_bytes_max: Some(1024),
-            server_build: Some(BuildIdentity::parse("582a071f", 1_795_000_000).unwrap()),
+            server_build: Some(BuildIdentity::parse("4567cdef", 1_795_000_000).unwrap()),
         };
         let response = pb::GetConnectionAuthenticationResponse::from(authenticated.clone());
         assert_eq!(response.machine_name.as_deref(), Some("tower"));

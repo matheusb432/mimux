@@ -117,18 +117,18 @@ mod tests {
 
     #[test]
     fn builds_order_by_when_their_commits_were_made() {
-        let older = build("7bdf1ff8", 1_795_000_000);
-        let newer = build("582a071f", 1_795_100_000);
+        let older = build("0123abcd", 1_795_000_000);
+        let newer = build("4567cdef", 1_795_100_000);
         assert_eq!(older.order_against(&newer), BuildOrder::Older);
         assert_eq!(newer.order_against(&older), BuildOrder::Newer);
     }
 
     #[test]
     fn one_commit_or_one_commit_second_leaves_the_order_unknown() {
-        let built = build("7bdf1ff8", 1_795_000_000);
+        let built = build("0123abcd", 1_795_000_000);
         assert_eq!(built.order_against(&built.clone()), BuildOrder::Unordered);
         assert_eq!(
-            built.order_against(&build("582a071f", 1_795_000_000)),
+            built.order_against(&build("4567cdef", 1_795_000_000)),
             BuildOrder::Unordered
         );
     }
@@ -136,7 +136,7 @@ mod tests {
     #[test]
     fn only_a_commit_hash_and_a_representable_time_identify_a_build() {
         assert_eq!(
-            BuildIdentity::parse("7BDF1FF8", 0),
+            BuildIdentity::parse("0123ABCD", 0),
             Err(BuildIdentityError::Commit)
         );
         assert_eq!(
@@ -148,7 +148,7 @@ mod tests {
             Err(BuildIdentityError::Commit)
         );
         assert_eq!(
-            BuildIdentity::parse("7bdf1ff8", i64::MAX),
+            BuildIdentity::parse("0123abcd", i64::MAX),
             Err(BuildIdentityError::CommittedAt)
         );
     }
@@ -156,15 +156,15 @@ mod tests {
     #[test]
     fn a_build_without_a_recorded_identity_has_none() {
         assert_eq!(
-            BuildIdentity::from_build_environment(Some("7bdf1ff8"), Some("1795000000\n")),
-            Some(build("7bdf1ff8", 1_795_000_000))
+            BuildIdentity::from_build_environment(Some("0123abcd"), Some("1795000000\n")),
+            Some(build("0123abcd", 1_795_000_000))
         );
         assert_eq!(
             BuildIdentity::from_build_environment(None, Some("1795000000")),
             None
         );
         assert_eq!(
-            BuildIdentity::from_build_environment(Some("7bdf1ff8"), Some("yesterday")),
+            BuildIdentity::from_build_environment(Some("0123abcd"), Some("yesterday")),
             None
         );
     }

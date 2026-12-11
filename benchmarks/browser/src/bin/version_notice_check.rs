@@ -34,7 +34,7 @@ use playwright_rs::{
 
 const AUTHENTICATION_CALL: &str = "**/mimux.v1.ConnectionService/GetConnectionAuthentication";
 const OTHER_CONTRACT: &str = "0000000000000000";
-const SERVER_COMMIT: &str = "582a071f";
+const SERVER_COMMIT: &str = "4567cdef";
 const DAY_SECONDS: i64 = 86_400;
 const RELOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Outlasts the connection status's delay before it shows a first check.

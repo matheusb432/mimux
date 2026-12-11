@@ -10,9 +10,9 @@ const WORKER_ORIGIN = "https://tower.example.ts.net";
 const OTHER_BOX_ORIGIN = "https://gus.example.ts.net";
 const CACHE_NEWEST_SHELL_MESSAGE = "mimux.cache-newest-shell";
 const TAKE_SHELL_FALLBACKS_MESSAGE = "mimux.take-shell-fallbacks";
-const OLDER_BUILD = { commit: "7bdf1ff8", committedAt: 1795000000 };
+const OLDER_BUILD = { commit: "0123abcd", committedAt: 1795000000 };
 const SHELL_CONTENT_SECURITY_POLICY = "default-src 'self'";
-const NEWER_BUILD = { commit: "582a071f", committedAt: 1795100000 };
+const NEWER_BUILD = { commit: "4567cdef", committedAt: 1795100000 };
 
 // Trunk names a build file by its content's hash, in hexadecimal without leading zeros.
 const BUILD_HASH = "0123456789abcdef";

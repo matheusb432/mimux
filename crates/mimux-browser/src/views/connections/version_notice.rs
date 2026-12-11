@@ -85,8 +85,8 @@ mod tests {
 
     use super::{VersionMismatch, VersionRemedy};
 
-    const OLDER: (&str, i64) = ("7bdf1ff8", 1_795_000_000);
-    const NEWER: (&str, i64) = ("582a071f", 1_795_100_000);
+    const OLDER: (&str, i64) = ("0123abcd", 1_795_000_000);
+    const NEWER: (&str, i64) = ("4567cdef", 1_795_100_000);
     const COMPUTER: &str = "https://gus.example.ts.net";
 
     fn build((commit, committed_at): (&str, i64)) -> Option<BuildIdentity> {

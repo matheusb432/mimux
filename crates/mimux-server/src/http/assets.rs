@@ -542,12 +542,12 @@ mod navigation_tests {
 
     #[test]
     fn a_shell_names_its_build_for_the_service_worker() {
-        let build = BuildIdentity::parse("582a071f", 1_795_244_820).unwrap();
+        let build = BuildIdentity::parse("4567cdef", 1_795_244_820).unwrap();
         let mut headers = HeaderMap::new();
 
         insert_shell_build(&mut headers, Some(&build));
 
-        assert_eq!(headers.get(SHELL_BUILD_COMMIT_HEADER).unwrap(), "582a071f");
+        assert_eq!(headers.get(SHELL_BUILD_COMMIT_HEADER).unwrap(), "4567cdef");
         assert_eq!(
             headers.get(SHELL_BUILD_COMMITTED_AT_HEADER).unwrap(),
             "1795244820"

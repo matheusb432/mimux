@@ -38,7 +38,7 @@ use playwright_rs::{
 
 const SECOND_BOX_ORIGIN: &str = "https://second-box.test";
 const SECOND_BOX_MACHINE: &str = "second-box";
-const SECOND_BOX_COMMIT: &str = "582a071f";
+const SECOND_BOX_COMMIT: &str = "4567cdef";
 const AUTHENTICATION_PATH: &str = "/mimux.v1.ConnectionService/GetConnectionAuthentication";
 const OTHER_CONTRACT: &str = "0000000000000000";
 const DAY_SECONDS: i64 = 86_400;

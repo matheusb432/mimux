@@ -646,7 +646,7 @@ e2e-saved-data output='.artifacts/saved-data-check':
 e2e-version-notice:
     #!/usr/bin/env bash
     set -euo pipefail
-    export MIMUX_BUILD_COMMIT=7bdf1ff8 MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=1795244820
+    export MIMUX_BUILD_COMMIT=0123abcd MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=1795244820
     just build
     PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     MIMUX_BROWSER=chromium MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin version_notice_check
@@ -656,7 +656,7 @@ e2e-version-notice:
 e2e-app-update:
     #!/usr/bin/env bash
     set -euo pipefail
-    export MIMUX_BUILD_COMMIT=7bdf1ff8 MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=1795244820
+    export MIMUX_BUILD_COMMIT=0123abcd MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=1795244820
     just build
     PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS=1 MIMUX_BROWSER=chromium MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin app_update_check
