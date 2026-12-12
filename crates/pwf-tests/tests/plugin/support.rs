@@ -56,7 +56,7 @@ impl Fixture {
             server: None,
         };
         // The server creates `runtime` itself with private permissions.
-        for directory in ["home/.config", "xdg-state", "xdg-data"] {
+        for directory in ["home/.config", "xdg-state", "xdg-data", "xdg-runtime"] {
             fs::create_dir_all(fixture.path(directory))?;
         }
         Ok(fixture)
@@ -83,6 +83,8 @@ impl Fixture {
             .env("XDG_CONFIG_HOME", self.path("home/.config"))
             .env("XDG_STATE_HOME", self.path("xdg-state"))
             .env("XDG_DATA_HOME", self.path("xdg-data"))
+            .env("XDG_RUNTIME_DIR", self.path("xdg-runtime"))
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env("NO_COLOR", "1");
     }
 

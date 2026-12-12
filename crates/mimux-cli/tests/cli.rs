@@ -15,6 +15,32 @@ fn stderr(output: &std::process::Output) -> String {
 }
 
 #[test]
+fn a_service_command_reaches_the_systemctl_stand_in_outside_the_users_session() -> TestResult {
+    let fixture = CliFixture::new()?;
+
+    let output = fixture.run(&["down"])?;
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(fixture.systemctl_log(), "--user status mimux\n");
+    let environment = fixture.systemctl_environment()?;
+    assert_eq!(
+        environment
+            .get("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from),
+        Some(fixture.xdg_runtime_directory())
+    );
+    assert_eq!(
+        environment.get("HOME").map(std::path::PathBuf::from),
+        Some(fixture.home())
+    );
+    assert!(
+        !environment.contains_key("DBUS_SESSION_BUS_ADDRESS"),
+        "{environment:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn help_exposes_the_installation_and_access_commands() -> TestResult {
     let output = CliFixture::new()?.run(&["--help"])?;
 

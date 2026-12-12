@@ -116,25 +116,13 @@ impl Fixture {
     /// `mimux` with only the fixture's environment: its folders, the stand-ins, and the tools they
     /// run, and the configuration in its default place beneath `XDG_CONFIG_HOME`.
     fn isolated_mimux(&self, arguments: &[&str]) -> TestResult<Command> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_mimux"));
+        let mut command = self.command(Path::new(env!("CARGO_BIN_EXE_mimux")))?;
         command
-            .env_clear()
             .env(
                 "PATH",
                 std::env::join_paths([self.bin_directory.clone(), self.tools()?])?,
             )
-            .env("HOME", self.home())
-            .env("XDG_CONFIG_HOME", &self.xdg_config_home)
-            .env("XDG_DATA_HOME", &self.data_home)
-            .env("XDG_STATE_HOME", self.state_home())
-            .env("XDG_CACHE_HOME", self.directory.path().join("cache"))
-            .env("XDG_RUNTIME_DIR", self.directory.path().join("xdg-runtime"))
-            .env(
-                "MIMUX_RUNTIME_DIR",
-                self.directory.path().join("mimux-runtime"),
-            )
-            .env("MIMUX_TEST_SERVICE_STATE", &self.service_state)
-            .env("MIMUX_TEST_SYSTEMCTL_LOG", &self.systemctl_log)
+            .env_remove("MIMUX_CONFIG")
             .env("MIMUX_TEST_SERVE_CONFIG", self.serve_config())
             .env("MIMUX_TEST_TAILSCALE_LOG", self.tailscale_log())
             .env("MIMUX_TEST_TAILSCALE_STATUS", self.tailscale_status())

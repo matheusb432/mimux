@@ -58,22 +58,34 @@ impl Fixture {
         Ok(self.command(executable)?.args(arguments).output()?)
     }
 
+    /// Runs `executable` with an environment of the fixture's own: its home and `XDG_*` folders,
+    /// no session bus and a system bus address with no bus behind it, and `PATH` searching the
+    /// stand-ins before this machine's tools.
     fn command(&self, executable: &Path) -> TestResult<Command> {
         let mut command = Command::new(executable);
         command
+            .env_clear()
             .env("PATH", self.path()?)
             .env("HOME", self.directory.path().join("home"))
-            .env("MIMUX_CONFIG", &self.config)
-            .env("MIMUX_TEST_SERVICE_STATE", &self.service_state)
-            .env("MIMUX_TEST_SYSTEMCTL_LOG", &self.systemctl_log)
             .env("XDG_CONFIG_HOME", &self.xdg_config_home)
             .env("XDG_DATA_HOME", &self.data_home)
             .env("XDG_STATE_HOME", self.directory.path().join("state"))
+            .env("XDG_CACHE_HOME", self.directory.path().join("cache"))
+            .env("XDG_RUNTIME_DIR", self.directory.path().join("xdg-runtime"))
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!(
+                    "unix:path={}",
+                    self.directory.path().join("no-system-bus").display()
+                ),
+            )
+            .env("MIMUX_CONFIG", &self.config)
+            .env("MIMUX_TEST_SERVICE_STATE", &self.service_state)
+            .env("MIMUX_TEST_SYSTEMCTL_LOG", &self.systemctl_log)
             .env(
                 "MIMUX_RUNTIME_DIR",
                 self.directory.path().join("mimux-runtime"),
-            )
-            .env_remove("MIMUX_PORT");
+            );
         Ok(command)
     }
 

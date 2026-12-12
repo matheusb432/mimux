@@ -1,6 +1,6 @@
 use std::{
+    collections::HashMap,
     error::Error,
-    ffi::OsString,
     fs, io,
     os::unix::fs::{PermissionsExt as _, symlink},
     path::{Path, PathBuf},
@@ -12,7 +12,7 @@ use std::{
 pub type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 pub struct CliFixture {
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
     bin_directory: PathBuf,
     runtime_directory: PathBuf,
     configuration: PathBuf,
@@ -21,6 +21,8 @@ pub struct CliFixture {
     enable_result: PathBuf,
     disable_result: PathBuf,
     tailscale_status: PathBuf,
+    systemctl_log: PathBuf,
+    systemctl_environment: PathBuf,
 }
 
 impl CliFixture {
@@ -37,10 +39,19 @@ impl CliFixture {
             disable_result: directory.path().join("serve-disabled.json"),
             tailscale_status: directory.path().join("tailscale-status.json"),
             runtime_directory: directory.path().join("runtime"),
+            systemctl_log: directory.path().join("systemctl.log"),
+            systemctl_environment: directory.path().join("systemctl.environment"),
             bin_directory,
-            _directory: directory,
+            directory,
         };
         fixture.write_executable("tailscale", TAILSCALE_FIXTURE)?;
+        fixture.write_executable("systemctl", SYSTEMCTL_FIXTURE)?;
+        fs::create_dir(fixture.home())?;
+        fs::create_dir(fixture.xdg_runtime_directory())?;
+        fs::set_permissions(
+            fixture.xdg_runtime_directory(),
+            fs::Permissions::from_mode(0o700),
+        )?;
         fixture.write_tailscale_status()?;
         fixture.write_serve_config("{}")?;
         fixture.write_enable_result(&enabled_config(7681, None))?;
@@ -52,11 +63,29 @@ impl CliFixture {
         self.command_of(Path::new(env!("CARGO_BIN_EXE_mimux-cli")))
     }
 
-    /// Runs `program`, a copy of the CLI such as [`CliBesideServer`] holds, in this fixture.
+    /// Runs `program`, a copy of the CLI such as [`CliBesideServer`] holds, in this fixture, with
+    /// an environment of the fixture's own: its home and `XDG_*` folders, no session bus, and a
+    /// `PATH` of the stand-ins and the tools they run, so no command reaches the user's service
+    /// manager, configuration, or data.
     pub fn command_of(&self, program: &Path) -> TestResult<Command> {
         let mut command = Command::new(program);
+        let folder = |name: &str| self.directory.path().join(name);
         command
-            .env("PATH", path_with(&self.bin_directory)?)
+            .env_clear()
+            .env(
+                "PATH",
+                std::env::join_paths([self.bin_directory.clone(), self.tools()?])?,
+            )
+            .env("HOME", self.home())
+            .env("XDG_CONFIG_HOME", folder("xdg-config"))
+            .env("XDG_DATA_HOME", folder("xdg-data"))
+            .env("XDG_STATE_HOME", folder("xdg-state"))
+            .env("XDG_CACHE_HOME", folder("xdg-cache"))
+            .env("XDG_RUNTIME_DIR", self.xdg_runtime_directory())
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!("unix:path={}", folder("no-system-bus").display()),
+            )
             .env("MIMUX_CONFIG", &self.configuration)
             .env("MIMUX_RUNTIME_DIR", &self.runtime_directory)
             .env("MIMUX_TEST_LOG", &self.log)
@@ -64,8 +93,30 @@ impl CliFixture {
             .env("MIMUX_TEST_ENABLE_RESULT", &self.enable_result)
             .env("MIMUX_TEST_DISABLE_RESULT", &self.disable_result)
             .env("MIMUX_TEST_TAILSCALE_STATUS", &self.tailscale_status)
-            .env_remove("MIMUX_PORT");
+            .env("MIMUX_TEST_SYSTEMCTL_LOG", &self.systemctl_log)
+            .env(
+                "MIMUX_TEST_SYSTEMCTL_ENVIRONMENT",
+                &self.systemctl_environment,
+            );
         Ok(command)
+    }
+
+    /// A folder of links to this machine's tools the stand-ins run.
+    fn tools(&self) -> TestResult<PathBuf> {
+        let tools = self.directory.path().join("tools");
+        if tools.exists() {
+            return Ok(tools);
+        }
+        fs::create_dir(&tools)?;
+        for tool in STAND_IN_TOOLS {
+            let path = ["/usr/bin", "/bin"]
+                .into_iter()
+                .map(|directory| Path::new(directory).join(tool))
+                .find(|path| path.exists())
+                .ok_or_else(|| format!("this machine has no {tool}"))?;
+            symlink(path, tools.join(tool))?;
+        }
+        Ok(tools)
     }
 
     pub fn run(&self, args: &[&str]) -> TestResult<Output> {
@@ -74,6 +125,31 @@ impl CliFixture {
 
     pub fn command_log(&self) -> String {
         fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    /// The home directory the fixture's commands run with.
+    pub fn home(&self) -> PathBuf {
+        self.directory.path().join("home")
+    }
+
+    /// The `XDG_RUNTIME_DIR` the fixture's commands run with, where a real `systemctl --user`
+    /// would look for the user's manager and find none.
+    pub fn xdg_runtime_directory(&self) -> PathBuf {
+        self.directory.path().join("xdg-runtime")
+    }
+
+    /// The arguments of each `systemctl` call, one line each.
+    pub fn systemctl_log(&self) -> String {
+        fs::read_to_string(&self.systemctl_log).unwrap_or_default()
+    }
+
+    /// The environment the latest `systemctl` call ran in.
+    pub fn systemctl_environment(&self) -> TestResult<HashMap<String, String>> {
+        Ok(fs::read_to_string(&self.systemctl_environment)?
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect())
     }
 
     pub fn current_serve_config(&self) -> TestResult<serde_json::Value> {
@@ -246,13 +322,20 @@ pub fn enabled_config(port: u16, additional_handler: Option<(&str, &str)>) -> St
     .to_string()
 }
 
-fn path_with(directory: &Path) -> Result<OsString, std::env::JoinPathsError> {
-    std::env::join_paths(
-        std::iter::once(directory.to_path_buf()).chain(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        )),
-    )
-}
+/// The tools the stand-ins run, which `PATH` reaches beside them.
+const STAND_IN_TOOLS: [&str; 3] = ["cat", "cp", "env"];
+
+/// A `systemctl` whose user manager has no Mimux unit, and which records its arguments and
+/// environment.
+const SYSTEMCTL_FIXTURE: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$MIMUX_TEST_SYSTEMCTL_LOG"
+env > "$MIMUX_TEST_SYSTEMCTL_ENVIRONMENT"
+case "$*" in
+  '--user status mimux') printf 'Unit mimux.service could not be found.\n' >&2; exit 4 ;;
+  '--user daemon-reload') ;;
+  *) printf 'unexpected systemctl arguments: %s\n' "$*" >&2; exit 64 ;;
+esac
+"#;
 
 const TAILSCALE_FIXTURE: &str = r#"#!/bin/sh
 set -eu

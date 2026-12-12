@@ -325,7 +325,9 @@ fn configure_command(command: &mut Command, database_path: &Path, home: &Path, d
         .env("XDG_CONFIG_HOME", config_directory(home))
         .env("XDG_DATA_HOME", home.join(".local/share"))
         .env("XDG_STATE_HOME", home.join(".local/state"))
-        .env("XDG_CACHE_HOME", home.join(".cache"));
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("XDG_RUNTIME_DIR", home.join(".xdg-runtime"))
+        .env_remove("DBUS_SESSION_BUS_ADDRESS");
 }
 
 #[cfg(unix)]

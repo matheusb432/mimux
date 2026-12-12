@@ -165,6 +165,8 @@ pub fn run_server_with_database(database_path: &Path) -> std::io::Result<Output>
         .env("XDG_STATE_HOME", root.join("state"))
         .env("XDG_DATA_HOME", root.join("data"))
         .env("HOME", root.join("home"))
+        .env("XDG_RUNTIME_DIR", root.join("xdg-runtime"))
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .env("RUST_LOG", "warn")
         .output()
 }
