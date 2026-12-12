@@ -16,15 +16,24 @@ mod task_land;
 mod task_update;
 mod vocabulary;
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use claims::{ClaimHolder, Claimant};
 use pwf_client::{ClientError, ConnectError, PwfClient};
-use pwf_models::{claim::ConversationId, session::SessionLaunchContext};
+use pwf_models::{
+    claim::ConversationId,
+    session::{CodexThreadId, SessionLaunchContext},
+};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
-    handler::server::{tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig},
+    handler::server::{
+        tool::{ToolCallContext, ToolRouter},
+        wrapper::Parameters,
+    },
+    model::{
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+        ServerCapabilities, ServerConfig,
+    },
     service::RequestContext,
     tool, tool_handler, tool_router,
     transport::stdio,
@@ -44,6 +53,9 @@ Close finished work with task_update status=done and a report (commits since the
 const TOOL_META_KEY_ALWAYS_LOAD: &str = "anthropic/alwaysLoad";
 
 const SESSION_CONNECT_ATTEMPTS_MAX: u32 = 10;
+/// The most Codex threads whose dispatch one process remembers; Codex's shared app-server daemon
+/// can serve many threads through one MCP child.
+const CODEX_THREADS_KNOWN_MAX: usize = 256;
 const SESSION_CONNECT_DELAY: Duration = Duration::from_secs(1);
 
 /// Serves MCP requests on stdio until the agent closes the channel.
@@ -142,8 +154,15 @@ struct Tools {
     session: Option<SessionLaunchContext>,
     /// The Claude conversation this process serves, named in its claims.
     conversation_id: Option<ConversationId>,
+    /// Each Codex thread a call named, with the dispatch pwf recorded when it launched that
+    /// thread, or `None` for a thread pwf did not launch.
+    codex_threads: Arc<Mutex<HashMap<CodexThreadId, Option<SessionLaunchContext>>>>,
     tool_router: ToolRouter<Self>,
 }
+
+/// The dispatch of the Codex thread a tool call came from, which pwf launched.
+#[derive(Clone)]
+struct CodexThreadSession(SessionLaunchContext);
 
 impl Tools {
     fn new(session: Option<SessionLaunchContext>, conversation_id: Option<ConversationId>) -> Self {
@@ -152,6 +171,7 @@ impl Tools {
             claims: Arc::default(),
             session,
             conversation_id,
+            codex_threads: Arc::default(),
             tool_router: Self::tool_router_always_loaded(),
         }
     }
@@ -168,10 +188,55 @@ impl Tools {
         router
     }
 
-    /// Claims as the dispatched session when there is one, otherwise as the connected agent.
+    /// The dispatch of the first of `threads` that pwf launched. A dispatch other than the one
+    /// this process started with claims its tasks again, once per thread.
+    async fn codex_thread_session(
+        &self,
+        threads: Vec<CodexThreadId>,
+    ) -> Option<SessionLaunchContext> {
+        let mut known = self.codex_threads.lock().await;
+        for thread in threads {
+            let launch = match known.get(&thread) {
+                Some(launch) => launch.clone(),
+                None => self.learn_codex_thread(&mut known, thread),
+            };
+            if launch.is_some() {
+                return launch;
+            }
+        }
+        None
+    }
+
+    fn learn_codex_thread(
+        &self,
+        known: &mut HashMap<CodexThreadId, Option<SessionLaunchContext>>,
+        thread: CodexThreadId,
+    ) -> Option<SessionLaunchContext> {
+        let launch = session_context::codex_thread_launch(&thread);
+        if let Some(launch) = &launch
+            && self.session.as_ref() != Some(launch)
+        {
+            tokio::spawn(claim_session_tasks(
+                self.clone(),
+                SessionContext::restored_codex(launch.clone()),
+            ));
+        }
+        if known.len() < CODEX_THREADS_KNOWN_MAX {
+            known.insert(thread, launch.clone());
+        }
+        launch
+    }
+
+    /// Claims as the calling Codex thread's dispatch, else as the dispatched session this process
+    /// started with, otherwise as the connected agent.
     fn claimant(&self, context: &RequestContext<RoleServer>) -> Claimant {
         let conversation_id = self.conversation_id.as_ref();
-        self.session.as_ref().map_or_else(
+        let session = context
+            .extensions
+            .get::<CodexThreadSession>()
+            .map(|thread| &thread.0)
+            .or(self.session.as_ref());
+        session.map_or_else(
             || {
                 Claimant::from_client_name(
                     context
@@ -319,6 +384,25 @@ impl Tools {
 )]
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Tools {
+    /// Notes which dispatch a Codex call's thread belongs to before routing it: Codex's shared
+    /// app-server daemon serves several threads through one MCP child, whose environment is the
+    /// daemon's rather than the thread's.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        mut context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let threads = session_context::codex_threads(&context.meta);
+        if !threads.is_empty()
+            && let Some(session) = self.codex_thread_session(threads).await
+        {
+            context.extensions.insert(CodexThreadSession(session));
+        }
+        self.tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("pwf", env!("CARGO_PKG_VERSION")))

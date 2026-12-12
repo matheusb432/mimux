@@ -205,6 +205,14 @@ pub struct PushedPrompt(String);
 #[nutype(derive(Debug, Clone, PartialEq, Eq, AsRef, Display))]
 pub struct SessionThreadTitle(String);
 
+/// A Codex thread, as `thread/start` returns it and as Codex names the calling thread in each MCP
+/// tool call's `_meta`; its characters also make it a safe file name.
+#[nutype(
+    validate(not_empty, len_char_max = 64, predicate = |value| value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')),
+    derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, Display, FromStr),
+)]
+pub struct CodexThreadId(String);
+
 /// Linux's `MAX_ARG_STRLEN` caps one process argument at 128 KiB, including its terminating NUL,
 /// and a Codex launch whose app-server cannot queue the prompt passes it as one argument.
 pub const LAUNCH_PROMPT_BYTES_MAX: usize = 128 * 1024 - 1;

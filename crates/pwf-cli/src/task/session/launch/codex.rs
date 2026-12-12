@@ -1,5 +1,7 @@
 //! Creates named Codex threads, queues their first message, and builds resume launches.
 
+use pwf_models::session::CodexThreadId;
+
 use super::{
     AgentLaunch, LaunchCommand,
     codex_app_server::{
@@ -50,7 +52,8 @@ fn prepare_within(
     if let Some(shutdown) = thread.shutdown_failure() {
         eprintln!("warning: Codex app-server {shutdown}; launching the named thread anyway.");
     }
-    let resume = resume_command(launch, thread.id());
+    let mut resume = resume_command(launch, thread.id());
+    resume.codex_thread = CodexThreadId::try_new(thread.id().to_owned()).ok();
     match queue_first_message(program, thread.id(), &launch.prompt, limits) {
         Ok(()) => Ok(resume.queued(thread.id(), &launch.prompt)),
         Err(error @ PromptQueueError::NotQueued { .. }) => {

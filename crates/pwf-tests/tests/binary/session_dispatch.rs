@@ -483,6 +483,15 @@ fn a_codex_session_creates_its_thread_on_the_cli_host_and_resumes_it() -> anyhow
         "{resume:?}"
     );
     assert!(!resume.contains("pwf_task"), "{resume:?}");
+    #[cfg(target_os = "linux")]
+    {
+        let association: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(fixture.database.home().join(
+                ".local/state/pwf/agent-sessions/codex/thr-owned-by-this-request.json",
+            ))?)?;
+        let launch = association["launch"].as_str().unwrap_or_default();
+        assert!(launch.ends_with(":codex:FOO-0001"), "{association}");
+    }
     Ok(())
 }
 

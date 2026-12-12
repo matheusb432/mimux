@@ -9,6 +9,7 @@ use clap::{
     builder::{PossibleValuesParser, TypedValueParser as _},
 };
 use pwf_client::{
+    agent_session::AgentSessionState,
     confirmation::{ConfirmationPrompt, ConfirmedRequestError},
     pb::{self, SessionWarning, dispatched_session},
     task::TaskClient,
@@ -16,8 +17,8 @@ use pwf_client::{
 use pwf_models::{
     project::ProjectId,
     session::{
-        AgentModel, AgentModelError, AgentSelection, PushedPrompt, SessionEffort, SessionIdentity,
-        SessionSnippetId, SessionTaskIds,
+        AgentModel, AgentModelError, AgentSelection, CodexThreadId, PushedPrompt, SessionEffort,
+        SessionIdentity, SessionLaunchContext, SessionSnippetId, SessionTaskIds,
         options::{SessionChoices, SessionOptions},
     },
     settings::SessionSettings,
@@ -387,6 +388,9 @@ async fn launch_inline(
     let executable = launch::resolve_program(launch.program(), &working_directory);
     let available = executable.is_some();
     let command = launch.prepare(executable).await?;
+    if let Some(thread) = &command.codex_thread {
+        remember_codex_thread(thread, &inline.environment);
+    }
     if let Some(setup_command) = &inline.setup
         && available
     {
@@ -397,6 +401,34 @@ async fn launch_inline(
         &working_directory,
         &inline.environment,
     ))
+}
+
+/// Records which dispatch the Codex thread `thread` belongs to, so that `pwf-mcp` finds it when
+/// Codex's shared app-server daemon serves the thread, as after a resume, since the daemon's
+/// environment is not this launch's.
+fn remember_codex_thread(
+    thread: &CodexThreadId,
+    environment: &std::collections::HashMap<String, String>,
+) {
+    let Some(launch) = environment.get(SessionLaunchContext::ENVIRONMENT_VARIABLE) else {
+        return;
+    };
+    let Some(path) = AgentSessionState::codex_thread_path(thread) else {
+        eprintln!(
+            "warning: no state directory to record Codex thread {thread} in; a resumed thread will not claim its tasks again."
+        );
+        return;
+    };
+    let state = AgentSessionState {
+        launch: launch.clone(),
+        base_commit: None,
+    };
+    if let Err(error) = state.store_to(&path) {
+        eprintln!(
+            "warning: {:#}; a resumed Codex thread will not claim its tasks again.",
+            anyhow::Error::new(error)
+        );
+    }
 }
 
 /// A launch that would otherwise fail at exec with an error that reads like a missing program.

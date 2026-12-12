@@ -905,6 +905,66 @@ fn dispatched_tasks_resume_without_launch_environment_and_keep_their_commit_base
 }
 
 #[test]
+fn codex_threads_pwf_launched_claim_their_tasks_through_a_shared_child() -> anyhow::Result<()> {
+    let fixture = Fixture::with_server()?;
+    let project = fixture.add_project("ALP", "Alpha")?;
+    for title in ["Dispatched work", "Claimed later", "Unrelated work"] {
+        fixture.pwf(&["task", "add", "ALP", title])?;
+    }
+    let association = fixture.path("xdg-state/pwf/agent-sessions/codex/thread-launched.json");
+    fs::create_dir_all(
+        association
+            .parent()
+            .context("association has a directory")?,
+    )?;
+    fs::write(
+        &association,
+        r#"{"launch":"3f9c2e:codex:ALP-0001","base_commit":null}"#,
+    )?;
+    // Codex's shared app-server daemon started this child for another terminal, so it carries
+    // no PWF_SESSION, and serves every thread of that daemon.
+    let mut shared = fixture.mcp_as("codex-mcp-client", &project.source, &[])?;
+    let thread = |id: &str| json!({"threadId": id, "sessionId": id});
+    let claim_of = |id: &str| -> anyhow::Result<serde_json::Value> {
+        let record: serde_json::Value =
+            serde_json::from_str(&fixture.pwf(&["task", "get", id, "--long=json"])?)?;
+        Ok(record["claim"].clone())
+    };
+
+    let outcome = shared.call_with_meta(
+        "task_get",
+        &json!({"id": "ALP-0001", "body": false}),
+        &thread("thread-launched"),
+    )?;
+    ensure!(!outcome.is_error, "{}", outcome.text);
+    wait_for(
+        &mut shared,
+        "task_get",
+        &json!({"id": "ALP-0001", "body": false}),
+        |text| text.contains("(this agent)"),
+    )?;
+    assert_eq!(claim_of("ALP-0001")?["agent"], "codex");
+    assert_eq!(claim_of("ALP-0001")?["session_id"], "3f9c2e");
+
+    let claimed = shared.call_with_meta(
+        "task_claim",
+        &json!({"id": "ALP-0002"}),
+        &thread("thread-launched"),
+    )?;
+    ensure!(!claimed.is_error, "{}", claimed.text);
+    assert_eq!(claim_of("ALP-0002")?["session_id"], "3f9c2e");
+    let claimed = shared.call_with_meta(
+        "task_claim",
+        &json!({"id": "ALP-0003"}),
+        &thread("thread-elsewhere"),
+    )?;
+    ensure!(!claimed.is_error, "{}", claimed.text);
+    assert_eq!(claim_of("ALP-0003")?["agent"], "codex");
+    assert_eq!(claim_of("ALP-0003")?["session_id"], serde_json::Value::Null);
+    Ok(())
+}
+
+#[test]
 fn resumed_sessions_respect_other_owners_and_closed_tasks() -> anyhow::Result<()> {
     let fixture = Fixture::with_server()?;
     let project = fixture.add_project("ALP", "Alpha")?;

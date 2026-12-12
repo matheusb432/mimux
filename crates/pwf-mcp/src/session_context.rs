@@ -1,13 +1,19 @@
-//! Associates a Claude conversation with its dispatched tasks across agent process restarts.
+//! Associates a Claude conversation, or a Codex thread pwf launched, with its dispatched tasks
+//! across agent process restarts.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, ensure};
-use pwf_client::agent_session::ClaudeSessionState;
+use pwf_client::agent_session::AgentSessionState;
 use pwf_models::{
     claim::ConversationId,
-    session::{Agent, SessionLaunchContext},
+    session::{Agent, CodexThreadId, SessionLaunchContext},
 };
+use rmcp::model::RequestMetaObject;
+
+/// The `_meta` keys Codex sets on each tool call: the calling thread, then the session of the
+/// thread that spawned it, which is that thread itself for a main thread.
+const CODEX_META_KEYS: [&str; 2] = ["threadId", "sessionId"];
 
 const CONTEXT_BYTES_MAX: usize = 1024;
 
@@ -69,6 +75,18 @@ impl SessionContext {
         })
     }
 
+    /// The dispatch pwf recorded for a Codex thread it launched, which a resumed thread claims
+    /// again without takeover. It keeps no commit baseline: an MCP child of Codex's shared
+    /// app-server daemon serves several threads and runs in none of their directories.
+    pub(super) const fn restored_codex(launch: SessionLaunchContext) -> Self {
+        Self {
+            launch,
+            takeover: false,
+            base_commit: None,
+            path: None,
+        }
+    }
+
     /// Saves a fresh dispatch's baseline, or reuses the one recorded before a resume.
     pub(super) async fn prepare_base_commit(&self) -> Option<String> {
         if !self.takeover {
@@ -76,7 +94,7 @@ impl SessionContext {
         }
         let base_commit = crate::claims::current_commit().await;
         if let Some(path) = &self.path {
-            let stored = ClaudeSessionState {
+            let stored = AgentSessionState {
                 launch: self.launch.to_string(),
                 base_commit: base_commit.clone(),
             };
@@ -86,6 +104,27 @@ impl SessionContext {
         }
         base_commit
     }
+}
+
+/// The Codex threads a tool call names in its request metadata, the calling thread's first.
+pub(super) fn codex_threads(meta: &RequestMetaObject) -> Vec<CodexThreadId> {
+    CODEX_META_KEYS
+        .iter()
+        .filter_map(|key| meta.get(*key)?.as_str())
+        .filter_map(|value| CodexThreadId::try_new(value.to_owned()).ok())
+        .collect()
+}
+
+/// Reads the dispatch pwf recorded when it launched the Codex thread `thread`, if it did.
+pub(super) fn codex_thread_launch(thread: &CodexThreadId) -> Option<SessionLaunchContext> {
+    let path = AgentSessionState::codex_thread_path(thread)?;
+    read_context_of(&path, Agent::Codex)
+        .inspect_err(|error| {
+            eprintln!("pwf-mcp: cannot restore {}: {error:#}", path.display());
+        })
+        .ok()
+        .flatten()
+        .map(|(launch, _)| launch)
 }
 
 /// Reads the Claude conversation ID that Claude Code gives its MCP children.
@@ -104,7 +143,8 @@ pub(super) fn claude_conversation_id() -> Option<ConversationId> {
 }
 
 fn context_path(conversation_id: &ConversationId) -> anyhow::Result<PathBuf> {
-    let directory = ClaudeSessionState::directory().context("no platform state directory")?;
+    let directory =
+        AgentSessionState::directory(Agent::Claude).context("no platform state directory")?;
     Ok(directory.join(format!("{conversation_id}.json")))
 }
 
@@ -117,13 +157,20 @@ fn parse_launch(value: &str) -> anyhow::Result<SessionLaunchContext> {
 }
 
 fn read_context(path: &Path) -> anyhow::Result<Option<(SessionLaunchContext, Option<String>)>> {
-    let Some(stored) = ClaudeSessionState::load_from(path)? else {
+    read_context_of(path, Agent::Claude)
+}
+
+fn read_context_of(
+    path: &Path,
+    agent: Agent,
+) -> anyhow::Result<Option<(SessionLaunchContext, Option<String>)>> {
+    let Some(stored) = AgentSessionState::load_from(path)? else {
         return Ok(None);
     };
     let launch = parse_launch(&stored.launch)?;
     ensure!(
-        launch.agent == Agent::Claude,
-        "saved context is not a Claude session"
+        launch.agent == agent,
+        "saved context is not a {agent} session"
     );
     ensure!(
         stored
@@ -145,7 +192,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("conversation-1.json");
         let launch = parse_launch("3f9c2e:claude:ALP-0001")?;
-        ClaudeSessionState {
+        AgentSessionState {
             launch: launch.to_string(),
             base_commit: Some("aaaaaaaaaaaa".into()),
         }

@@ -8,7 +8,7 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
 - Child process, tool router, and server instructions: `crates/pwf-mcp/src/lib.rs`.
 - One module per tool: `crates/pwf-mcp/src/{task_get,task_find,task_add,task_update,task_land,task_claim,project,note_add}.rs`.
 - Claims this process holds, their streams, and reconnection: `crates/pwf-mcp/src/claims.rs`.
-- Dispatched-task associations retained across Claude process restarts: `crates/pwf-mcp/src/session_context.rs`.
+- Dispatched-task associations retained across Claude process restarts, and those of the Codex threads pwf launches: `crates/pwf-mcp/src/session_context.rs`.
 - Box-local association storage: `crates/pwf-client/src/agent_session.rs`.
 - Input vocabulary and task-ID parsing: `crates/pwf-mcp/src/vocabulary.rs`.
 - Executable: `crates/pwf-app/src/bin/pwf-mcp.rs`, built only with the opt-in `mcp` feature.
@@ -65,6 +65,9 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
   A different explicit dispatch replaces the saved association; a conversation with no saved association needs `PWF_SESSION` or an explicit `task_claim`.
   Saved contexts contain no task bodies, are capped at 1 KiB, and are read once at child startup by conversation ID; they add no work to task listing.
   The saved association alone never marks a task running: the resumed child must acquire and hold a live claim stream.
+- Interactive Codex starts MCP servers from its shared app-server daemon, whose environment is the terminal's that started it, and one child serves several of its threads, so `PWF_SESSION` reaches a Codex child only when its own Codex process starts it, as pwf's launch with `-c` does.
+  pwf's launch therefore saves each Codex thread it starts with its dispatch in `<state>/pwf/agent-sessions/codex/<thread-id>.json`, without a base commit, and a tool call that names that thread in its `_meta` `threadId`, or in `sessionId` for a subagent's main thread, acts for that dispatch: its claimant is the dispatch's, and the first such call from a child that did not start with that dispatch claims its tasks without takeover and without a commit baseline, since the daemon's child runs in none of its threads' directories.
+  The child reads each thread's association on the first call that names it and remembers a bounded number of threads; a call that names no thread pwf launched falls back to the child's own `PWF_SESSION`.
   Without session context, the claimant comes from the MCP client name: `claude-code` becomes `claude`, `codex-mcp-client` becomes `codex`.
   Every `claude` claim, dispatched or taken with `task_claim`, names its conversation from `CLAUDE_CODE_SESSION_ID`; other agents may inherit a parent Claude's environment, so their claims never carry it.
 - `task_get` reports `setup:` for a session worktree's setup command as running, ok, failed, or abandoned with its log path on the session's host; `wait_setup` waits up to 15 seconds for it to finish.
@@ -78,6 +81,7 @@ mimux's `just update` installs matching `pwf`, `pwf-mcp`, and mimux-server execu
 `mimux agents install` registers `pwf-mcp` for Claude Code and Codex as [MCP registration](../mcp.md#registration) describes.
 
 Codex forwards only allowlisted environment variables to MCP servers, so its entry forwards those [the registered entries](../../../crates/mimux-cli/src/agents/install/registered.rs) list: the caller's `PWF_SESSION` and the variables that let `pwf-mcp` reach the same server as the CLI.
+It forwards them from the process that starts the child, which for a plain `codex` or `codex resume` is its shared app-server daemon, so [the Codex thread association](#contracts) carries the dispatch there.
 On Linux, dropping `XDG_RUNTIME_DIR` makes the child use the temporary-directory fallback instead of the running server's socket, so MCP calls fail even when `pwf doctor` succeeds in the shell.
 `MIMUX_PORT` preserves the server instance the session selected, `MIMUX_RUNTIME_DIR` preserves explicit endpoint overrides, `MIMUX_CONFIG` preserves an explicit location of Mimux's configuration, and `XDG_CONFIG_HOME` preserves the locations of `pwf/client.toml`, including forwarded sockets, and of Mimux's configuration otherwise, whose `server.port` selects the instance when no variable does.
 Restart the Codex session after changing the registration and verify a read through the `project` or `task_get` MCP tool; a CLI check does not exercise the MCP child's environment.

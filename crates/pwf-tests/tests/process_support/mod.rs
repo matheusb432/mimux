@@ -70,6 +70,11 @@ impl DatabaseFixture {
         self.command_with_home(&self.home)
     }
 
+    /// The home directory [`Self::command`] gives its processes.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
     pub fn command_with_home(&self, home: &Path) -> Command {
         let mut command = command();
         configure_command(&mut command, &self.path, home, &self.server.data_root);

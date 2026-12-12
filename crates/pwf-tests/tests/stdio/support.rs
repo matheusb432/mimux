@@ -360,7 +360,20 @@ impl McpSession {
     }
 
     pub fn call(&mut self, tool: &str, arguments: &Value) -> anyhow::Result<ToolOutcome> {
-        let result = self.request("tools/call", &json!({"name": tool, "arguments": arguments}))?;
+        self.call_with_meta(tool, arguments, &json!({}))
+    }
+
+    /// Like [`Self::call`], with request metadata such as the Codex thread a call comes from.
+    pub fn call_with_meta(
+        &mut self,
+        tool: &str,
+        arguments: &Value,
+        meta: &Value,
+    ) -> anyhow::Result<ToolOutcome> {
+        let result = self.request(
+            "tools/call",
+            &json!({"name": tool, "arguments": arguments, "_meta": meta}),
+        )?;
         let text = result["content"]
             .as_array()
             .into_iter()

@@ -11,7 +11,7 @@ use std::{
 };
 
 use pwf_client::pb;
-use pwf_models::session::{Agent, SessionEffort, SessionWorkingDirectory};
+use pwf_models::session::{Agent, CodexThreadId, SessionEffort, SessionWorkingDirectory};
 
 use self::codex::CodexLaunchError;
 
@@ -119,6 +119,8 @@ pub(super) struct LaunchCommand {
     pub(super) program: OsString,
     pub(super) arguments: Vec<String>,
     pub(super) prompt_route: Option<PromptRoute>,
+    /// The Codex thread the command resumes, which a real launch created.
+    pub(super) codex_thread: Option<CodexThreadId>,
 }
 
 /// How the prompt reaches the agent instead of its arguments, which any process listing on the
@@ -137,6 +139,7 @@ impl LaunchCommand {
             program: program.into(),
             arguments: Vec::new(),
             prompt_route: None,
+            codex_thread: None,
         }
     }
 
