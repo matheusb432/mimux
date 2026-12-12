@@ -38,11 +38,12 @@ The tasks module's `pwf-*` crates are pwf's CLI, terminal UI, Neovim and MCP chi
 - Run `just update` from the main checkout without asking once a verified change to the CLI, server, mimux-gui, Mimux Shell, gtl, pwf, mimux-pet, or the Android app is committed on `main`.
   It reinstalls them here and on the other box, restarts a running server and Clawd on the new build, and stops a running quake window, which Mimux Shell starts again hidden, and a running Ask window, which the recipe starts again minimized when it ran in GNOME.
   Last, on a box with the Android toolchain, it reinstalls the Android app over adb on the home phone when the app's sources changed since the build there, which writes the phone's computer list from this box's configuration and restarts the app and its wake relay on the phone; [the Android guide](docs/agents/android.md#updating-the-phone) owns which phones it updates.
-  This permits Clawd to redraw his windows on the live display, the quake and Ask windows to close, the Ask window to start again minimized there, and the app to restart and its computer list to be rewritten on the phone; terminal sessions reattach, and the Ask window's conversations keep running in their sessions.
+  This permits Clawd to redraw his windows on the live display, the quake and Ask windows to close, the Ask window to start again minimized there, and the app to restart and its computer list to be rewritten on the phone; terminal sessions reattach, and the Ask window's conversations keep running in their sessions, so run it without waiting for a quiet moment.
+  When the other box is asleep, wake it first with `mimux wake <host> --wait` so the update reaches it.
   A change to mimux-pet alone needs only `just pet update`, which updates this box.
 - Write artifacts such as screenshots, logs, reports, and audition mockups with their media and scripts under `.artifacts/<topic>/` in the main checkout, the first path `git worktree list` prints, even from a worktree, so they outlive it.
   Recipes and tools that write their own `.artifacts/` output keep writing it in the checkout that runs them.
-- Look at several pictures through a contact sheet, such as those GUI scene recipes write or one `just contact-sheet` tiles, and open a picture alone only for detail the sheet shrinks away.
+- For several pictures, use the contact sheets GUI scene recipes write, or tile one with `just contact-sheet`.
 - Keep specifications and implementation plans in their pwf task's files: the plan beside the task and other documents in its docs folder.
 
 ### Git guidance
