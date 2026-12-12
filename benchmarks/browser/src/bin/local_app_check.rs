@@ -6,9 +6,10 @@
 //! it mounted under; Home's project button reopens the selected context; Home files the profile
 //! project's items under it and the rest, birdsong's and a loose folder's, under Other; an item
 //! opens on its project's tab at its link; Terminal and back keeps the frame's page; a reload
-//! returns to the item the frame last reported; and the loose item and the header's button open
-//! the app's own screen. Linux `WebKit` has no WebTransport, which Home activity rides, so it opens
-//! an item from the tab's own list instead.
+//! returns to the item the frame last reported; the loose item and the header's button open the
+//! app's own screen; and a launch at Home returns to that screen at the frame's link. Linux
+//! `WebKit` has no WebTransport, which Home activity rides, so it opens an item from the tab's own
+//! list instead.
 //!
 //! `just e2e-local-app` runs it in Chromium and `WebKit`, writing screenshots under
 //! `.artifacts/local-app-check/`.
@@ -515,6 +516,11 @@ impl Check<'_> {
             .await?;
         expect_frame_at(&self.screen_frame(), link).await?;
         self.screenshot("07-loose-item-on-screen").await?;
+        self.page.goto(&self.server.url("/"), None).await?;
+        self.expect_place(&format!("/apps/{APP_ID}"), Some(link))
+            .await
+            .context("a launch at Home returns to the app's screen")?;
+        expect_frame_at(&self.screen_frame(), link).await?;
         self.page
             .locator(handles::APP_BAR_NAVIGATION.selector())
             .click(None)

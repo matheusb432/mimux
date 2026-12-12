@@ -11,6 +11,7 @@ use super::{
 use crate::{
     shared::{browser_storage::BrowserStorageKey, unsaved_changes::use_guarded_navigate},
     views::{
+        apps::app_screen_view,
         connections::device_lock::passcode_marker::workspace_storage,
         profiles::api::query::use_get_active_profile,
         projects::workspace_navigation::ProjectSection,
@@ -222,6 +223,10 @@ fn valid_workspace_url(value: &str) -> bool {
     if super::workspace_route::WorkspaceRoute::parse(path, query).is_some() {
         return true;
     }
+    if app_screen_view::screen_app(path).is_some() {
+        return url::form_urlencoded::parse(query.as_bytes())
+            .all(|(key, _)| key == app_screen_view::LINK_QUERY);
+    }
     if path != AppRoute::TerminalSession.path() {
         return false;
     }
@@ -339,15 +344,22 @@ mod tests {
                 .to_string(),
             shared
         );
-        let app = "2\n/workspaces/projects/mux/1/apps/heron?link=rounds%2Fdawn%2F2%2F";
-        assert_eq!(
-            app.parse::<SavedWorkspaceLocation>().unwrap().to_string(),
-            app
-        );
+        for app in [
+            "2\n/workspaces/projects/mux/1/apps/heron?link=rounds%2Fdawn%2F2%2F",
+            "2\n/apps/heron?link=rounds%2Fdawn%2F2%2F",
+            "2\n/apps/heron",
+        ] {
+            assert_eq!(
+                app.parse::<SavedWorkspaceLocation>().unwrap().to_string(),
+                app
+            );
+        }
         for invalid in [
             "0\n/workspaces/projects/mux/1/files",
             "2\n/workspaces/projects/mux/0/files",
             "2\n/settings/system",
+            "2\n/apps/Her on",
+            "2\n/apps/heron?terminal=mux",
             "not-a-profile\n/",
             "0F0F\n/",
         ] {
