@@ -31,7 +31,7 @@ pub(crate) struct Parameters {
 
 pub(crate) async fn execute(
     server: &Server,
-    caller: &Caller,
+    caller: &Caller<'_>,
     parameters: Parameters,
 ) -> Result<String, ToolError> {
     let limit = match parameters.limit {
@@ -66,18 +66,23 @@ pub(crate) async fn execute(
         return Ok(render_closed(&page, vocabulary::now()));
     }
     let feeds = connection.feeds().await?;
-    let (snapshot, caller_pane) =
-        tokio::join!(feeds.agents(false), caller_pane(&connection.client, caller));
+    let (snapshot, panes) = tokio::join!(
+        feeds.agents(false),
+        inherited_pane_listing(&connection.client, caller)
+    );
     feeds.close().await;
-    Ok(render_live(&snapshot?, caller_pane))
+    let snapshot = snapshot?;
+    let caller_pane = caller.pane_on(&snapshot.local, &panes);
+    Ok(render_live(&snapshot, caller_pane))
 }
 
-/// The caller's pane on the multiplexer server whose agents this machine tracks, which its pane
-/// listing names; a caller in another server's pane has none there.
-async fn caller_pane(client: &MimuxClient, caller: &Caller) -> Option<TerminalPaneId> {
-    caller.pane()?;
-    let panes = panes::list(client, None).await.unwrap_or_default();
-    caller.pane_on(&panes)
+/// This machine's panes, which name the multiplexer server whose agents it tracks, when the
+/// caller inherited a pane; a caller in another server's pane has none there.
+async fn inherited_pane_listing(client: &MimuxClient, caller: &Caller<'_>) -> panes::PaneListing {
+    if caller.environment_pane().is_none() {
+        return panes::PaneListing::default();
+    }
+    panes::list(client, None).await.unwrap_or_default()
 }
 
 /// The agents `snapshot` lists for this machine, or for `host`; none while a host is pending or

@@ -29,7 +29,7 @@ mod vocabulary;
 
 use std::sync::Arc;
 
-use caller::Caller;
+use caller::CallerEnvironment;
 use connection::Server;
 use mimux_client::{RpcError, RpcErrorKind, local_server::LocalServerError};
 use mimux_models::connections::ConfiguredServerPort;
@@ -61,7 +61,7 @@ pub enum RunError {
 /// Serves MCP requests on stdio until the agent closes the channel, reaching mimux-server on
 /// `port`, or on the port the configuration selects as the CLI does when it is `None`.
 pub async fn run(port: Option<ConfiguredServerPort>) -> Result<(), RunError> {
-    let tools = Tools::new(Server::new(port), Caller::from_environment());
+    let tools = Tools::new(Server::new(port), CallerEnvironment::from_environment());
     let service = tools
         .serve(stdio())
         .await
@@ -181,12 +181,12 @@ fn rpc_text(error: &RpcError) -> String {
 #[derive(Clone)]
 struct Tools {
     server: Arc<Server>,
-    caller: Arc<Caller>,
+    caller: Arc<CallerEnvironment>,
     tool_router: ToolRouter<Self>,
 }
 
 impl Tools {
-    fn new(server: Server, caller: Caller) -> Self {
+    fn new(server: Server, caller: CallerEnvironment) -> Self {
         let mut tool_router = Self::tool_router();
         for route in tool_router.map.values_mut() {
             schema::compact(Arc::make_mut(&mut route.attr.input_schema));
@@ -219,7 +219,7 @@ impl Tools {
         let client = context.client_info().map(|info| info.name);
         Ok(respond(Ok(status::execute(
             &self.server,
-            &self.caller,
+            &self.caller.caller(&context.meta),
             client.as_deref(),
         )
         .await)))
@@ -243,9 +243,11 @@ impl Tools {
     async fn session_find(
         &self,
         Parameters(parameters): Parameters<session_find::Parameters>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
+        let caller = self.caller.caller(&context.meta);
         Ok(respond(
-            session_find::execute(&self.server, &self.caller, parameters).await,
+            session_find::execute(&self.server, &caller, parameters).await,
         ))
     }
 
@@ -291,9 +293,11 @@ impl Tools {
     async fn agent_find(
         &self,
         Parameters(parameters): Parameters<agent_find::Parameters>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
+        let caller = self.caller.caller(&context.meta);
         Ok(respond(
-            agent_find::execute(&self.server, &self.caller, parameters).await,
+            agent_find::execute(&self.server, &caller, parameters).await,
         ))
     }
 

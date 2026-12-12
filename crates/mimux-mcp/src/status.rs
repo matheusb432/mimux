@@ -18,7 +18,7 @@ use crate::{
     panes, vocabulary,
 };
 
-pub(crate) async fn execute(server: &Server, caller: &Caller, client: Option<&str>) -> String {
+pub(crate) async fn execute(server: &Server, caller: &Caller<'_>, client: Option<&str>) -> String {
     let port = server.port();
     let reachable = match server.connect().await {
         Ok(connection) => read_server(&connection, caller).await,
@@ -28,10 +28,10 @@ pub(crate) async fn execute(server: &Server, caller: &Caller, client: Option<&st
         Ok(port) => gui_state(*port).await,
         Err(_) => GuiState::Unknown("the port is unknown".to_owned()),
     };
-    let session = reachable
-        .as_ref()
-        .ok()
-        .and_then(|server| server.caller_session.clone());
+    let (pane, session) = match &reachable {
+        Ok(server) => (server.caller_pane, server.caller_session.clone()),
+        Err(_) => (caller.environment_pane(), None),
+    };
     render(&Report {
         version: env!("CARGO_PKG_VERSION"),
         port: port.map_err(|error| error.to_string()),
@@ -40,7 +40,7 @@ pub(crate) async fn execute(server: &Server, caller: &Caller, client: Option<&st
         gui,
         caller: CallerReport {
             client,
-            pane: caller.pane(),
+            pane,
             session,
         },
     })
@@ -48,7 +48,7 @@ pub(crate) async fn execute(server: &Server, caller: &Caller, client: Option<&st
 
 /// What the server reports, or why it is unreachable: the connection opened by an earlier call
 /// outlives the server, so its settings request decides.
-async fn read_server(connection: &Connection, caller: &Caller) -> Result<ServerReport, String> {
+async fn read_server(connection: &Connection, caller: &Caller<'_>) -> Result<ServerReport, String> {
     let settings = connection
         .client
         .system_settings()
@@ -89,13 +89,15 @@ async fn read_server(connection: &Connection, caller: &Caller) -> Result<ServerR
                 })
         })
         .map_err(|error| error.to_string());
-    let caller_session = match caller.pane() {
-        Some(_) => caller_session(connection, caller).await,
-        None => None,
+    let (caller_pane, caller_session) = if caller.is_locatable() {
+        locate_caller(connection, caller).await
+    } else {
+        (None, None)
     };
     Ok(ServerReport {
         multiplexer,
         hosts,
+        caller_pane,
         caller_session,
     })
 }
@@ -111,9 +113,13 @@ fn server_answered(status: &tonic::Status) -> bool {
         )
 }
 
-/// The caller's session, which an agent the server tracks in the caller's pane names, or else
-/// the local session that holds the pane; the direct-shell lifecycle lists no panes.
-async fn caller_session(connection: &Connection, caller: &Caller) -> Option<SessionName> {
+/// The caller's pane and session, which the agent the server tracks for the caller's Codex
+/// thread or in its pane names, or else the local session that holds the pane; the direct-shell
+/// lifecycle lists no panes.
+async fn locate_caller(
+    connection: &Connection,
+    caller: &Caller<'_>,
+) -> (Option<CallerPane>, Option<SessionName>) {
     let agents = async {
         let feeds = connection.feeds().await.ok()?;
         let agents = feeds.agents(true).await;
@@ -121,12 +127,12 @@ async fn caller_session(connection: &Connection, caller: &Caller) -> Option<Sess
         agents.ok()
     };
     let (agents, panes) = tokio::join!(agents, panes::list(&connection.client, None));
-    caller
-        .session(
-            &agents.map_or_default(|agents| agents.local),
-            &panes.unwrap_or_default(),
-        )
-        .cloned()
+    let agents = agents.map_or_default(|agents| agents.local);
+    let panes = panes.unwrap_or_default();
+    (
+        caller.pane(&agents, &panes),
+        caller.session(&agents, &panes).cloned(),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -155,6 +161,7 @@ struct Report<'a> {
 struct ServerReport {
     multiplexer: Result<TerminalShellLifecycle, String>,
     hosts: Result<Vec<RemoteHostSessions>, String>,
+    caller_pane: Option<CallerPane>,
     caller_session: Option<SessionName>,
 }
 
@@ -282,6 +289,7 @@ mod tests {
                     ),
                     host("lab", RemoteHostListing::Pending),
                 ]),
+                caller_pane: None,
                 caller_session: None,
             }),
             log: Ok(PathBuf::from("/state/mimux/logs/mimux-server.jsonl")),

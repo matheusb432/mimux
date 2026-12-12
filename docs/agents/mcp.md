@@ -12,7 +12,7 @@
 | One module per tool, with its parameters, `execute`, and pure render functions | [status](../../crates/mimux-mcp/src/status.rs), [project](../../crates/mimux-mcp/src/project.rs), [session_find](../../crates/mimux-mcp/src/session_find.rs), [session_read](../../crates/mimux-mcp/src/session_read.rs), [session_send](../../crates/mimux-mcp/src/session_send.rs), [session_run](../../crates/mimux-mcp/src/session_run.rs), [agent_find](../../crates/mimux-mcp/src/agent_find.rs), [agent_dispatch](../../crates/mimux-mcp/src/agent_dispatch.rs), [agent_answer](../../crates/mimux-mcp/src/agent_answer.rs), [transcripts](../../crates/mimux-mcp/src/transcripts.rs), [usage](../../crates/mimux-mcp/src/usage.rs), [monitor](../../crates/mimux-mcp/src/monitor.rs), and [gui](../../crates/mimux-mcp/src/gui.rs) |
 | Trimming every tool's schema before `tools/list` serves it | [Schema](../../crates/mimux-mcp/src/schema.rs) |
 | Lazy connection, port precedence, and feed reads with their bounds | [Connection](../../crates/mimux-mcp/src/connection.rs) |
-| The caller's pane from `TMUX` and `TMUX_PANE`, and its session | [Caller](../../crates/mimux-mcp/src/caller.rs) |
+| The caller's Codex thread from a request's `_meta`, its inherited pane from `TMUX` and `TMUX_PANE`, and its session | [Caller](../../crates/mimux-mcp/src/caller.rs) |
 | Pane listings and the session, host, and pane that reads and input name | [Panes](../../crates/mimux-mcp/src/panes.rs) and [pane target](../../crates/mimux-mcp/src/pane_target.rs) |
 | New-session targets and saved tabs that session_run and agent_dispatch share | [session_run](../../crates/mimux-mcp/src/session_run.rs) |
 | Dispatch command lines and account homes | [agent_dispatch](../../crates/mimux-mcp/src/agent_dispatch.rs) |
@@ -45,7 +45,10 @@
   The all-hosts agents feed waits a bounded time for hosts still pending, because the server observes another host's agents only while a client follows them.
 - `status` succeeds while the server is down and reports what it can: reachability, the version of the CLI that ships with the server, port, multiplexer, configured hosts, the installed server's log path, whether mimux-gui owns its bus name, and the caller.
   Reachability goes by whether the server answers the settings request, since a connection an earlier call opened outlives a server that stopped since.
-- [The caller's pane](../../crates/mimux-mcp/src/caller.rs) comes from `TMUX` and `TMUX_PANE` or from `HC_TERMINAL_SOCKET` and `HC_TERMINAL_ID`; its session comes from its pane on the server the pane listing names by socket, through the agent this machine's server tracks in that pane, else this machine's session whose panes include it, and a caller with no pane on that server has none.
+- [The caller](../../crates/mimux-mcp/src/caller.rs) of a Codex request is the Codex agent this machine's server tracks for the thread the request's `_meta` names in `threadId`, else in `sessionId`, which names a subagent's main thread; that agent gives its pane and session.
+  Interactive Codex runs MCP servers from its shared app-server daemon, whose environment is the terminal's that started it, and one server process serves several of its threads, so the process's environment does not place a Codex caller.
+  Any other caller, and a Codex thread the server tracks no agent for, such as a `codex exec` run, takes its pane from `TMUX` and `TMUX_PANE` or from `HC_TERMINAL_SOCKET` and `HC_TERMINAL_ID`, and its session from that pane on the server the pane listing names by socket, through the agent this machine's server tracks in that pane, else this machine's session whose panes include it; a caller with no pane on that server has none.
+  A thread the server does not track that the daemon serves therefore shows the daemon's pane.
   `session_find` and `status` mark that session and `agent_find` that agent with `caller`.
 - `session_find` lists the active profile's catalog in its order, then saved tabs it leaves out, then sessions outside every project here and on each host.
   Hosts that are not online appear as header lines, and their sessions are the last ones listed, marked `stale` rather than `live` when the host's last listing held them.
@@ -89,6 +92,7 @@ An entry that already runs `mimux mcp` or `pwf-mcp`, under any name, counts as r
 
 Claude Code passes its own environment to MCP servers.
 Codex forwards only allowlisted environment variables, so each Codex entry forwards those its registration lists: for mimux, what selects the CLI's server, its files, the session bus, and the caller's pane and pwf session.
+Codex reads those variables from the process that starts the MCP server: a Codex launched with `-c`, `--enable`, `--disable`, `--search`, or `--no-daemon`, as pwf's launch is, and `codex exec` start their own, while a plain `codex` or `codex resume` hands them to its shared app-server daemon, which starts them with its own environment, so the caller's pane comes from the request's thread as [the contracts](#contracts) describe.
 
 Restart the agent session after changing a registration and verify it through a real `status` call; a CLI check does not exercise the MCP child's environment.
 

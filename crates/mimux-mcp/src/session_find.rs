@@ -177,7 +177,7 @@ impl SearchableSession for SessionRow<'_> {
 
 pub(crate) async fn execute(
     server: &Server,
-    caller: &Caller,
+    caller: &Caller<'_>,
     parameters: Parameters,
 ) -> Result<String, ToolError> {
     let filter = Filter::try_from(parameters)?;
