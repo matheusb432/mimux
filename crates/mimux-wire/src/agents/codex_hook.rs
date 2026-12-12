@@ -46,6 +46,9 @@ struct HookInput {
     tool_name: Option<String>,
     tool_input: Option<Value>,
     tool_use_id: Option<String>,
+    /// A `PreToolUse` for a call Codex only reviews: nothing runs and no `PostToolUse` follows.
+    #[serde(default)]
+    review_only: bool,
     /// Present only for a subagent's hooks.
     agent_id: Option<String>,
     /// The subagent's kind, such as `worker`, with `agent_id`.
@@ -87,7 +90,7 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
         "SessionEnd" => AgentEvent::SessionEnded(session_end_reason(input.reason.as_deref())),
         // A subagent's own prompt starts no turn of its parent.
         "UserPromptSubmit" if !by_subagent => AgentEvent::PromptSubmitted,
-        "PreToolUse" => AgentEvent::ToolStarted {
+        "PreToolUse" if !input.review_only => AgentEvent::ToolStarted {
             step: step(input)?,
             tool_use: tool_use(),
             subagent: calling()?,
@@ -331,6 +334,13 @@ mod tests {
                 "Bash",
                 Some("rm -rf target")
             )))
+        );
+        assert_eq!(
+            decode(&hook(
+                "PreToolUse",
+                r#","tool_name":"Bash","tool_input":{"command":"rm -rf target"},"tool_use_id":"call_3","review_only":true"#
+            )),
+            None
         );
         assert_eq!(
             decode(&hook(
