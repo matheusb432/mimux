@@ -76,7 +76,8 @@ Start a user scope with `systemd-run --user --scope --slice-inherit`, which keep
 Verify the resource boundary before starting the workload; private displays, session buses, and temporary directories do not provide it.
 Tear down the fixture process group, including daemonized helpers.
 Do not open windows on the user's live displays.
-Give a fixture a whole environment of its own, a disposable `HOME` with its `XDG_*` directories beneath it, and stand-ins for agent harnesses.
+Start a fixture's processes from a cleared environment of the fixture's own: a disposable `HOME` with its `XDG_*` directories beneath it, `XDG_RUNTIME_DIR` included, no `DBUS_SESSION_BUS_ADDRESS`, and stand-ins for agent harnesses and service managers, such as `systemctl`, first on `PATH`, as [the CLI tests' fixture](../../crates/mimux-cli/tests/support/mod.rs) does.
+A `systemctl --user` that finds the user's runtime directory or session bus reaches the user's service manager, where a command under test can stop the user's Mimux server and delete its unit.
 A fixture server gets a `DBUS_SYSTEM_BUS_ADDRESS` with no bus behind it, so its agents hold no sleep inhibitor on the box.
 Claude Code started with the user's `HOME` and a redirected `XDG_DATA_HOME` installs itself into that directory and repoints the user's `~/.local/bin/claude` at the copy, which breaks `claude` in every shell once the directory is deleted.
 A check that needs a real harness runs it with the user's environment unchanged apart from Mimux's own variables.
