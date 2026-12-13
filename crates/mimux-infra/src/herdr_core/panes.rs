@@ -7,7 +7,7 @@ use anyhow::Context as _;
 use mimux_application::ports::{AgentInputClient, TerminalPaneClient};
 use mimux_models::{
     SessionName, TerminalNamedKey,
-    agents::{AgentInput, AgentKeystroke, AgentResumeCommand},
+    agents::{AgentDialogScreen, AgentInput, AgentKeystroke, AgentResumeCommand},
     terminal::{
         TerminalCaptureLineCount, TerminalInputKey, TerminalPaneInput, TerminalSessionPanes,
     },
@@ -230,6 +230,11 @@ impl AgentInputClient for HerdrCore {
     ) -> anyhow::Result<()> {
         self.type_parts(&terminal_address(pane)?, agent_input_parts(&input))
             .await
+    }
+
+    async fn read_agent_screen(&self, pane: TerminalPaneId) -> anyhow::Result<AgentDialogScreen> {
+        let screen = self.capture_pane(pane, None).await?;
+        Ok(AgentDialogScreen::from_pane_text(&screen))
     }
 
     async fn send_resume_command(

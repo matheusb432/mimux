@@ -1319,6 +1319,7 @@
     "unreachable": "{{ host }} está inacessível",
     "answer_refused": "O agente mudou de estado antes de sua resposta chegar.",
     "answer_gone": "Esse agente não está mais em execução.",
+    "answer_dialog_not_shown": "O terminal do agente mostra outro diálogo, então nada foi digitado. Veja o que ele pergunta agora.",
     "answer_failed": "Não foi possível enviar a resposta.",
     "mark_needs_owner": "O Claude precisa de você",
     "mark_failed": "O turno do Claude falhou",

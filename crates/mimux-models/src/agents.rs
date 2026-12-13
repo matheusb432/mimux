@@ -2,6 +2,7 @@
 
 mod answer;
 mod changes;
+mod dialog_screen;
 mod harness_mark;
 mod overview;
 mod registry;
@@ -29,6 +30,7 @@ pub use changes::{
     AgentStatusesChanges, AgentsChangesError, AgentsSnapshotChanges, RemoteHostAgentsChange,
     RemoteHostAgentsObservationChange,
 };
+pub use dialog_screen::AgentDialogScreen;
 pub use harness_mark::HarnessMark;
 pub use overview::{AgentAnswerChoices, AgentElapsed, AgentKey, AgentsOverview, HostedAgent};
 pub use registry::{

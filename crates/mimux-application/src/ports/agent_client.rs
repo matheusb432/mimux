@@ -1,6 +1,9 @@
 use mimux_models::{
     RemoteHost, SessionName,
-    agents::{AgentActivityRevision, AgentAnswer, AgentInput, AgentResumeCommand, AgentThreadKey},
+    agents::{
+        AgentActivityRevision, AgentAnswer, AgentDialogScreen, AgentInput, AgentResumeCommand,
+        AgentThreadKey,
+    },
     terminal_activity::TerminalPaneId,
 };
 use thiserror::Error;
@@ -13,6 +16,12 @@ pub trait AgentInputClient: Send + Sync + 'static {
         pane: TerminalPaneId,
         input: AgentInput,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+
+    /// Reads the dialog `pane` shows from its screen.
+    fn read_agent_screen(
+        &self,
+        pane: TerminalPaneId,
+    ) -> impl Future<Output = anyhow::Result<AgentDialogScreen>> + Send;
 
     /// Types `command` and Enter into the shell of `session`'s active pane.
     fn send_resume_command(
@@ -44,6 +53,9 @@ pub enum RemoteAgentAnswerError {
     /// still open.
     #[error("{0}")]
     DialogOpen(String),
+    /// The agent's terminal shows another dialog than the one answered, so nothing was typed.
+    #[error("{0}")]
+    DialogNotShown(String),
     #[error("{0}")]
     Unreachable(String),
     #[error(transparent)]

@@ -224,9 +224,10 @@ message AgentFailure {
 // Answers a waiting or failed agent with its terminal dialog's input. An answer typed into a
 // question dialog returns once Claude Code reports the dialog's call finished. NOT_FOUND when the agent is
 // not running; FAILED_PRECONDITION when its activity revision moved on or the answer does not fit
-// what it waits on, and with ERROR_REASON_AGENT_DIALOG_OPEN when an answer's keys were typed but
-// the dialog stayed open, now or from an earlier answer; UNAVAILABLE when its host cannot be
-// reached.
+// what it waits on, with ERROR_REASON_AGENT_DIALOG_OPEN when an answer's keys were typed but
+// the dialog stayed open, now or from an earlier answer, and with
+// ERROR_REASON_AGENT_DIALOG_NOT_SHOWN when the agent's terminal shows another dialog than the one
+// answered; UNAVAILABLE when its host cannot be reached.
 message AnswerAgentRequest {
   // A configured SSH host running the agent, absent for this machine.
   optional string host = 1;

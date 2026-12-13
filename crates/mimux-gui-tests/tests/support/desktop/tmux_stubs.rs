@@ -106,8 +106,8 @@ pub fn refusable_listing(directory: &Path) {
     );
 }
 
-/// Lists one pane per running session, `alpha`'s running Claude Code and the others `zsh`, and
-/// records typed keys in `calls`.
+/// Lists one pane per running session, `alpha`'s running Claude Code and the others `zsh`, shows
+/// a permission dialog on each pane's screen, and records typed keys in `calls`.
 pub fn agent_panes(directory: &Path) {
     overlay_tmux(
         directory,
@@ -119,6 +119,7 @@ pub fn agent_panes(directory: &Path) {
       [ "$name" = alpha ] && command=claude
       printf '%%%s\t%s\t1\t%s\t\n' "$pane" "$name" "$command"
     done < "$directory/sessions" ;;
+  '-u capture-pane -p -J -t '*) printf ' Bash command\n   just test\n Do you want to proceed?\n' ;;
   'send-keys '*) printf '%s\n' "$*" >> "$directory/calls" ;;"#,
     );
 }

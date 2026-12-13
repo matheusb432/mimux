@@ -186,4 +186,7 @@ enum ErrorReason {
   ERROR_REASON_DEVICE_PASSCODE_REFUSES_PAIRING = 96;
   // A device with a passcode cannot subscribe to push notifications; sent with PERMISSION_DENIED.
   ERROR_REASON_PUSH_REFUSED_FOR_PASSCODE_DEVICE = 97;
+  // The agent's terminal shows another dialog than the one the answer was for, so nothing was
+  // typed; the agent may now wait on the dialog it shows.
+  ERROR_REASON_AGENT_DIALOG_NOT_SHOWN = 98;
 }

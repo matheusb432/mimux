@@ -3,7 +3,8 @@ use std::time::Duration;
 use mimux_models::{
     RemoteHost,
     agents::{
-        AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentInputTarget, AgentThreadKey,
+        AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentDialogScreen, AgentInputTarget,
+        AgentThreadKey,
     },
 };
 use thiserror::Error;
@@ -49,6 +50,15 @@ pub enum AnswerAgentError {
     /// question dialog that is still open there.
     #[error("{0}")]
     RemoteDialogOpen(String),
+    #[error(
+        "the agent's terminal shows another dialog than the one answered, so nothing was typed; \
+         read the agent again"
+    )]
+    DialogNotShown,
+    /// Another host's Mimux refused this answer, since the agent's terminal there shows another
+    /// dialog.
+    #[error("{0}")]
+    RemoteDialogNotShown(String),
 }
 
 /// This machine's agents, as far as answering them needs.
@@ -61,6 +71,16 @@ pub trait AgentAnswerLedger: Send + Sync + 'static {
         revision: AgentActivityRevision,
         answer: &AgentAnswer,
     ) -> Result<AgentInputTarget, AgentAnswerError>;
+
+    /// Checks that `screen`, what the agent's terminal shows, holds the dialog of the activity
+    /// `revision` names. When it shows another request the agent waits on, the agent shows that
+    /// one from now.
+    fn confirm_dialog_shown(
+        &self,
+        thread: &AgentThreadKey,
+        revision: AgentActivityRevision,
+        screen: &AgentDialogScreen,
+    ) -> Result<(), AgentAnswerError>;
 
     /// Records an answer the agent's terminal took, unless the agent moved on meanwhile.
     fn record_answer(
@@ -82,8 +102,9 @@ pub trait AgentAnswerLedger: Send + Sync + 'static {
 
 /// Answers an agent on this machine by typing into its terminal, or on another host through
 /// that host's Mimux. The caller admits one answer at a time, so two answers cannot both take
-/// one revision. An answer typed into a question dialog succeeds once Claude Code reports the
-/// dialog's call finished, within [`QUESTION_DIALOG_CLOSE_WAIT`] of the last key.
+/// one revision. An answer to a dialog is typed only once the agent's terminal shows that dialog.
+/// An answer typed into a question dialog succeeds once Claude Code reports the dialog's call
+/// finished, within [`QUESTION_DIALOG_CLOSE_WAIT`] of the last key.
 #[cqrsy::command]
 pub async fn execute(
     command: AnswerAgent,
@@ -111,6 +132,9 @@ pub async fn execute(
                 RemoteAgentAnswerError::DialogOpen(reason) => {
                     AnswerAgentError::RemoteDialogOpen(reason)
                 }
+                RemoteAgentAnswerError::DialogNotShown(reason) => {
+                    AnswerAgentError::RemoteDialogNotShown(reason)
+                }
                 RemoteAgentAnswerError::Unreachable(reason) => {
                     AnswerAgentError::Unreachable(reason)
                 }
@@ -119,13 +143,16 @@ pub async fn execute(
     }
     let target = ledger
         .answer_input(&thread, revision, &answer)
-        .map_err(|error| match error {
-            AgentAnswerError::UnknownAgent => AnswerAgentError::NotFound,
-            AgentAnswerError::Stale | AgentAnswerError::Mismatched => {
-                AnswerAgentError::Refused(error.to_string())
-            }
-            AgentAnswerError::Typed => AnswerAgentError::AlreadyTyped,
-        })?;
+        .map_err(refusal)?;
+    if answer.answers_dialog() {
+        let screen = input
+            .read_agent_screen(target.pane)
+            .await
+            .map_err(AnswerAgentError::Failed)?;
+        ledger
+            .confirm_dialog_shown(&thread, revision, &screen)
+            .map_err(refusal)?;
+    }
     input
         .send_agent_input(target.pane, target.input)
         .await
@@ -141,12 +168,23 @@ pub async fn execute(
     Ok(())
 }
 
+fn refusal(error: AgentAnswerError) -> AnswerAgentError {
+    match error {
+        AgentAnswerError::UnknownAgent => AnswerAgentError::NotFound,
+        AgentAnswerError::Stale | AgentAnswerError::Mismatched => {
+            AnswerAgentError::Refused(error.to_string())
+        }
+        AgentAnswerError::Typed => AnswerAgentError::AlreadyTyped,
+        AgentAnswerError::NotShown => AnswerAgentError::DialogNotShown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
     use mimux_models::{
-        agents::{AgentConversationId, AgentHarness, AgentInput},
+        agents::{AgentConversationId, AgentDialogScreen, AgentHarness, AgentInput},
         terminal_activity::TerminalPaneId,
     };
 
@@ -158,7 +196,9 @@ mod tests {
         typed: Mutex<Vec<AgentInput>>,
         recorded: Mutex<Vec<AgentActivityRevision>>,
         relayed: Mutex<Vec<RemoteHost>>,
+        screens_read: Mutex<usize>,
         refusal: Option<AgentAnswerError>,
+        other_dialog_shown: bool,
         dialog_closes: bool,
     }
 
@@ -176,6 +216,18 @@ mod tests {
                     input: AgentInput::Digit(1),
                 }),
             }
+        }
+
+        fn confirm_dialog_shown(
+            &self,
+            _thread: &AgentThreadKey,
+            _revision: AgentActivityRevision,
+            _screen: &AgentDialogScreen,
+        ) -> Result<(), AgentAnswerError> {
+            if self.other_dialog_shown {
+                return Err(AgentAnswerError::NotShown);
+            }
+            Ok(())
         }
 
         fn record_answer(
@@ -206,6 +258,14 @@ mod tests {
         ) -> impl Future<Output = anyhow::Result<()>> + Send {
             self.typed.lock().unwrap().push(input);
             std::future::ready(Ok(()))
+        }
+
+        fn read_agent_screen(
+            &self,
+            _pane: TerminalPaneId,
+        ) -> impl Future<Output = anyhow::Result<AgentDialogScreen>> + Send {
+            *self.screens_read.lock().unwrap() += 1;
+            std::future::ready(Ok(AgentDialogScreen::from_pane_text("")))
         }
 
         fn send_resume_command(
@@ -303,6 +363,31 @@ mod tests {
         ));
         assert_eq!(*fakes.typed.lock().unwrap(), []);
         assert_eq!(*fakes.recorded.lock().unwrap(), []);
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_dialog_the_terminal_does_not_show_types_nothing() {
+        let fakes = Fakes {
+            other_dialog_shown: true,
+            ..Fakes::default()
+        };
+        assert!(matches!(
+            answer(&fakes, None).await,
+            Err(AnswerAgentError::DialogNotShown)
+        ));
+        assert_eq!(*fakes.screens_read.lock().unwrap(), 1);
+        assert_eq!(*fakes.typed.lock().unwrap(), []);
+        assert_eq!(*fakes.recorded.lock().unwrap(), []);
+
+        let configured: [RemoteHost; 0] = [];
+        let retry = AnswerAgent {
+            answer: AgentAnswer::Retry,
+            ..command(None)
+        };
+        answer_agent::execute(retry, &configured, &fakes, &fakes, &fakes)
+            .await
+            .unwrap();
+        assert_eq!(*fakes.screens_read.lock().unwrap(), 1);
     }
 
     #[tokio::test]

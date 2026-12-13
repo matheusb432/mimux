@@ -1319,6 +1319,7 @@
     "unreachable": "{{ host }} can't be reached",
     "answer_refused": "The agent moved on before your answer arrived.",
     "answer_gone": "That agent is no longer running.",
+    "answer_dialog_not_shown": "The agent's terminal shows another dialog, so nothing was typed. Check what it asks now.",
     "answer_failed": "The answer could not be sent.",
     "mark_needs_owner": "Claude needs you",
     "mark_failed": "Claude's turn failed",

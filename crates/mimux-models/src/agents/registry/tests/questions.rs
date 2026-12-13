@@ -407,3 +407,139 @@ fn queued_permissions_and_questions_wait_in_the_order_they_were_asked() {
     );
     assert_eq!(waiting_on(&registry), Some((sizes(), tool_use("second"))));
 }
+
+fn screen(lines: &[&str]) -> crate::agents::AgentDialogScreen {
+    crate::agents::AgentDialogScreen::from_pane_text(&lines.join("\n"))
+}
+
+fn asking_screen(question: &str) -> crate::agents::AgentDialogScreen {
+    screen(&[
+        "● Planting",
+        "──────────",
+        &format!("  │ {question}"),
+        "  ❯ 1. Red",
+    ])
+}
+
+fn permission_screen() -> crate::agents::AgentDialogScreen {
+    screen(&[
+        "──────────",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. No",
+    ])
+}
+
+fn confirm(
+    registry: &mut AgentRegistry,
+    screen: &crate::agents::AgentDialogScreen,
+) -> Result<(), crate::agents::AgentAnswerError> {
+    let revision = registry.agents[&thread("main")].revision;
+    registry.confirm_dialog_shown(&thread("main"), revision, screen, at(100))
+}
+
+#[test]
+fn an_answer_to_a_dialog_the_screen_shows_goes_ahead() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(2, asked(Some("ask"))));
+    let revision = registry.agents[&thread("main")].revision;
+    assert_eq!(confirm(&mut registry, &asking_screen("Which?")), Ok(()));
+    assert_eq!(registry.agents[&thread("main")].revision, revision);
+    assert_eq!(
+        registry.confirm_dialog_shown(
+            &thread("main"),
+            revision.next(),
+            &asking_screen("Which?"),
+            at(100)
+        ),
+        Err(crate::agents::AgentAnswerError::Stale)
+    );
+}
+
+#[test]
+fn questions_the_screen_shows_before_those_reported_first_take_the_wait() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    // The second call's report was stamped first.
+    registry.apply(report(2, asking(sizes(), Some("second"))));
+    registry.apply(report(3, asked(Some("first"))));
+    assert_eq!(waiting_on(&registry), Some((sizes(), tool_use("second"))));
+    let revision = registry.agents[&thread("main")].revision;
+
+    assert_eq!(
+        confirm(&mut registry, &asking_screen("Which?")),
+        Err(crate::agents::AgentAnswerError::NotShown)
+    );
+    assert_eq!(
+        waiting_on(&registry),
+        Some((questions(), tool_use("first")))
+    );
+    assert!(registry.agents[&thread("main")].revision > revision);
+    assert_eq!(confirm(&mut registry, &asking_screen("Which?")), Ok(()));
+    registry.apply(report(4, tool_finished("first", None)));
+    assert_eq!(waiting_on(&registry), Some((sizes(), tool_use("second"))));
+}
+
+#[test]
+fn a_permission_answer_waits_on_the_question_dialog_the_screen_shows_instead() {
+    let bash = step("Bash", "b");
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(2, AgentEvent::PermissionRequested(bash.clone())));
+    registry.apply(report(3, asked(Some("ask"))));
+    assert_eq!(
+        confirm(&mut registry, &asking_screen("Which?")),
+        Err(crate::agents::AgentAnswerError::NotShown)
+    );
+    assert_eq!(waiting_on(&registry), Some((questions(), tool_use("ask"))));
+    registry.apply(report(4, tool_finished("ask", None)));
+    assert_eq!(
+        activity(&registry),
+        AgentActivity::Waiting(AgentPending::Permission(bash))
+    );
+}
+
+#[test]
+fn a_question_answer_waits_on_the_permission_dialog_the_screen_shows_instead() {
+    let write = step("Write", "notes.txt");
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(2, asked(Some("ask"))));
+    registry.apply(report(3, AgentEvent::PermissionRequested(write.clone())));
+    assert_eq!(
+        confirm(&mut registry, &permission_screen()),
+        Err(crate::agents::AgentAnswerError::NotShown)
+    );
+    assert_eq!(
+        activity(&registry),
+        AgentActivity::Waiting(AgentPending::Permission(write))
+    );
+    let permission = registry.agents[&thread("main")].revision;
+    registry.record_answer(
+        &thread("main"),
+        permission,
+        &crate::agents::AgentAnswer::AllowOnce,
+        at(101),
+    );
+    assert_eq!(waiting_on(&registry), Some((questions(), tool_use("ask"))));
+}
+
+#[test]
+fn an_answer_to_a_dialog_the_screen_does_not_show_is_refused_when_no_known_request_shows() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(2, asked(Some("ask"))));
+    let revision = registry.agents[&thread("main")].revision;
+    for shown in [
+        asking_screen("Which size?"),
+        permission_screen(),
+        screen(&["$ "]),
+    ] {
+        assert_eq!(
+            confirm(&mut registry, &shown),
+            Err(crate::agents::AgentAnswerError::NotShown)
+        );
+        assert_eq!(registry.agents[&thread("main")].revision, revision);
+    }
+}

@@ -14,7 +14,7 @@ use mimux_infra::{
 };
 use mimux_models::{
     SessionName,
-    agents::{AgentInput, AgentResumeCommand},
+    agents::{AgentDialogScreen, AgentInput, AgentResumeCommand},
     terminal::{TerminalCaptureLineCount, TerminalPaneInput, TerminalSessionPanes},
     terminal_activity::TerminalPaneId,
 };
@@ -145,6 +145,13 @@ impl AgentInputClient for LocalPanes {
         match self {
             Self::Tmux(tmux) => tmux.send_agent_input(pane, input).await,
             Self::HerdrCore(activity) => activity.core().send_agent_input(pane, input).await,
+        }
+    }
+
+    async fn read_agent_screen(&self, pane: TerminalPaneId) -> anyhow::Result<AgentDialogScreen> {
+        match self {
+            Self::Tmux(tmux) => tmux.read_agent_screen(pane).await,
+            Self::HerdrCore(activity) => activity.core().read_agent_screen(pane).await,
         }
     }
 

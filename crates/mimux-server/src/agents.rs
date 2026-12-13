@@ -16,11 +16,11 @@ use mimux_infra::{agent_processes::AgentHomes, agent_turn_questions::ClaudeTurnQ
 use mimux_models::{
     HostSession, RemoteHost, RemoteHostConnection, SessionName,
     agents::{
-        AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentEvent, AgentHostSync,
-        AgentInput, AgentInputTarget, AgentPaneObservation, AgentRegistry, AgentReport,
-        AgentReportOutcome, AgentResumeCommand, AgentStatuses, AgentTaskId, AgentTaskSummary,
-        AgentText, AgentThreadAdoption, AgentThreadHistory, AgentThreadKey, AgentTime,
-        AgentsSnapshot, RemoteHostAgents, RemoteHostAgentsObservation,
+        AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentDialogScreen, AgentEvent,
+        AgentHostSync, AgentInput, AgentInputTarget, AgentPaneObservation, AgentRegistry,
+        AgentReport, AgentReportOutcome, AgentResumeCommand, AgentStatuses, AgentTaskId,
+        AgentTaskSummary, AgentText, AgentThreadAdoption, AgentThreadHistory, AgentThreadKey,
+        AgentTime, AgentsSnapshot, RemoteHostAgents, RemoteHostAgentsObservation,
     },
     terminal_activity::{
         TerminalAttentionReason, TerminalForeground, TerminalNotification, TerminalPaneId,
@@ -129,6 +129,13 @@ impl AgentInputClient for AgentTerminal {
     ) -> anyhow::Result<()> {
         match &self.0 {
             Some(panes) => panes.send_agent_input(pane, input).await,
+            None => anyhow::bail!("this machine runs no agents"),
+        }
+    }
+
+    async fn read_agent_screen(&self, pane: TerminalPaneId) -> anyhow::Result<AgentDialogScreen> {
+        match &self.0 {
+            Some(panes) => panes.read_agent_screen(pane).await,
             None => anyhow::bail!("this machine runs no agents"),
         }
     }
@@ -610,6 +617,28 @@ impl AgentAnswerLedger for AgentMonitor {
         answer: &AgentAnswer,
     ) -> Result<AgentInputTarget, AgentAnswerError> {
         self.lock().registry.answer_input(thread, revision, answer)
+    }
+
+    fn confirm_dialog_shown(
+        &self,
+        thread: &AgentThreadKey,
+        revision: AgentActivityRevision,
+        screen: &AgentDialogScreen,
+    ) -> Result<(), AgentAnswerError> {
+        let mut state = self.lock();
+        let confirmed = state
+            .registry
+            .confirm_dialog_shown(thread, revision, screen, now());
+        let moved = state
+            .registry
+            .version_of(thread)
+            .is_some_and(|version| version.activity_revision != revision);
+        if moved {
+            self.mark_dirty();
+            self.0.deadlines_stale.notify_one();
+            self.publish(&state);
+        }
+        confirmed
     }
 
     fn record_answer(

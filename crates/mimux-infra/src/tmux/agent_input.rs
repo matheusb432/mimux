@@ -1,10 +1,10 @@
 //! Types an agent's answer into its pane, and the command that resumes a thread into a new
 //! session's shell.
 
-use mimux_application::ports::AgentInputClient;
+use mimux_application::ports::{AgentInputClient, TerminalPaneClient as _};
 use mimux_models::{
     SessionName,
-    agents::{AgentInput, AgentKeystroke, AgentResumeCommand},
+    agents::{AgentDialogScreen, AgentInput, AgentKeystroke, AgentResumeCommand},
     terminal_activity::TerminalPaneId,
 };
 
@@ -82,6 +82,11 @@ impl AgentInputClient for Tmux {
             send(self, arguments).await?;
         }
         Ok(())
+    }
+
+    async fn read_agent_screen(&self, pane: TerminalPaneId) -> anyhow::Result<AgentDialogScreen> {
+        let screen = self.capture_pane(pane, None).await?;
+        Ok(AgentDialogScreen::from_pane_text(&screen))
     }
 
     async fn send_resume_command(

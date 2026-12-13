@@ -173,6 +173,15 @@ impl AgentService for AgentApi {
                     .encode_to_vec()
                     .into(),
             ),
+            AnswerAgentError::DialogNotShown | AnswerAgentError::RemoteDialogNotShown(_) => {
+                Status::with_details(
+                    Code::FailedPrecondition,
+                    error.to_string(),
+                    error_detail(ErrorReason::AgentDialogNotShown)
+                        .encode_to_vec()
+                        .into(),
+                )
+            }
             AnswerAgentError::Failed(_) => logged_status(
                 "answering an agent failed",
                 &error,

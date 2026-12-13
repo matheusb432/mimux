@@ -2,7 +2,7 @@
 //! the order Claude Code shows their dialogs, and its recently finished calls, which a question
 //! reported after its call's end does not reopen.
 
-use crate::agents::{AgentQuestions, AgentStep, AgentTime, AgentToolUseId};
+use crate::agents::{AgentDialogScreen, AgentQuestions, AgentStep, AgentTime, AgentToolUseId};
 
 /// Bounds the requests queued at once; Claude Code queues a script's concurrent requests.
 const DIALOGS_QUEUED_MAX: usize = 32;
@@ -42,8 +42,8 @@ pub(super) struct AgentDialogQueue {
 }
 
 impl AgentDialogQueue {
-    /// Notes `call` asking `questions` at `asked_at`. Returns false when the call already finished, or may have finished among the calls no
-    /// longer kept.
+    /// Notes `call` asking `questions` at `asked_at`. Returns false when the call already finished,
+    /// or may have finished among the calls no longer kept.
     pub(super) fn ask(
         &mut self,
         call: AgentToolUseId,
@@ -76,7 +76,8 @@ impl AgentDialogQueue {
 
     fn insert(&mut self, dialog: AgentQueuedDialog, asked_at: AgentTime) {
         let position = self.open.partition_point(|open| open.asked_at <= asked_at);
-        self.open.insert(position, AgentQueuedRequest { dialog, asked_at });
+        self.open
+            .insert(position, AgentQueuedRequest { dialog, asked_at });
         // The dialog shown is the oldest, so the newest drops first.
         self.open.truncate(DIALOGS_QUEUED_MAX);
     }
@@ -102,13 +103,67 @@ impl AgentDialogQueue {
 
     /// Takes the permission request at the front, which the agent waits on from now.
     pub(super) fn take_front_permission(&mut self) -> Option<(AgentStep, Option<AgentToolUseId>)> {
-        match self.open.first()?.dialog {
-            AgentQueuedDialog::Permission { .. } => match self.open.remove(0).dialog {
-                AgentQueuedDialog::Permission { step, call } => Some((step, call)),
-                AgentQueuedDialog::Questions { .. } => None,
-            },
+        self.open
+            .first()
+            .is_some_and(AgentQueuedRequest::is_permission)
+            .then(|| self.take_permission_at(0))
+            .flatten()
+    }
+
+    /// Takes the oldest queued permission request, which the agent waits on from now.
+    pub(super) fn take_permission(&mut self) -> Option<(AgentStep, Option<AgentToolUseId>)> {
+        let position = self
+            .open
+            .iter()
+            .position(AgentQueuedRequest::is_permission)?;
+        self.take_permission_at(position)
+    }
+
+    fn take_permission_at(
+        &mut self,
+        position: usize,
+    ) -> Option<(AgentStep, Option<AgentToolUseId>)> {
+        match self.open.remove(position).dialog {
+            AgentQueuedDialog::Permission { step, call } => Some((step, call)),
             AgentQueuedDialog::Questions { .. } => None,
         }
+    }
+
+    /// Moves the open question call whose questions `screen` shows to the front, as Claude Code
+    /// shows its dialog first, and returns its call and questions.
+    pub(super) fn bring_forward_shown_on(
+        &mut self,
+        screen: &AgentDialogScreen,
+    ) -> Option<(AgentToolUseId, AgentQuestions)> {
+        let position = self.open.iter().position(|open| {
+            matches!(&open.dialog, AgentQueuedDialog::Questions { questions, .. } if screen.shows_questions(questions))
+        })?;
+        let mut request = self.open.remove(position);
+        if let Some(front) = self.open.first() {
+            request.asked_at = request.asked_at.min(front.asked_at);
+        }
+        self.open.insert(0, request);
+        match &self.open.first()?.dialog {
+            AgentQueuedDialog::Questions { call, questions } => {
+                Some((call.clone(), questions.clone()))
+            }
+            AgentQueuedDialog::Permission { .. } => None,
+        }
+    }
+
+    /// Queues a permission request the agent waited on right behind the dialog at the front.
+    pub(super) fn queue_permission_next(&mut self, step: AgentStep, call: Option<AgentToolUseId>) {
+        let Some(asked_at) = self.open.first().map(|front| front.asked_at) else {
+            return;
+        };
+        self.open.insert(
+            1,
+            AgentQueuedRequest {
+                dialog: AgentQueuedDialog::Permission { step, call },
+                asked_at,
+            },
+        );
+        self.open.truncate(DIALOGS_QUEUED_MAX);
     }
 
     /// Notes the end of a main-thread call at `finished_at`.
@@ -138,6 +193,10 @@ impl AgentDialogQueue {
 }
 
 impl AgentQueuedRequest {
+    const fn is_permission(&self) -> bool {
+        matches!(self.dialog, AgentQueuedDialog::Permission { .. })
+    }
+
     fn asks_in(&self, call: &AgentToolUseId) -> bool {
         matches!(&self.dialog, AgentQueuedDialog::Questions { call: asked, .. } if asked == call)
     }

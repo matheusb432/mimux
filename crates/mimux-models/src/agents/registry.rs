@@ -7,13 +7,14 @@ pub use continues::{AGENT_TURN_CONTINUES_MAX, AgentContinue};
 pub use reconciliation::{AgentProcessLiveness, ClaudeLiveSession, ClaudeSessionStatus};
 
 use super::{
-    AGENTS_MAX, AgentActivity, AgentActivityRevision, AgentEvent, AgentHostName, AgentOwnerEpoch,
-    AgentPending, AgentQuestions, AgentReport, AgentSessionEndReason, AgentSessionStartSource,
-    AgentStatus, AgentStatusLine, AgentStatuses, AgentStep, AgentSubagents, AgentTask, AgentTaskId,
-    AgentTaskIds, AgentTaskSummary, AgentThread, AgentThreadAdoption, AgentThreadEnd,
-    AgentThreadEndReason, AgentThreadKey, AgentThreadOwnership, AgentThreadVersion, AgentTime,
-    AgentToolName, AgentToolUseId, AgentTurnEnding, AgentTurnQuestions, AgentTypedAnswer,
-    AgentWorkingDirectory, ClaudeHome, thread::runs_nothing,
+    AGENTS_MAX, AgentActivity, AgentActivityRevision, AgentDialogScreen, AgentEvent, AgentHostName,
+    AgentOwnerEpoch, AgentPending, AgentQuestions, AgentReport, AgentSessionEndReason,
+    AgentSessionStartSource, AgentStatus, AgentStatusLine, AgentStatuses, AgentStep,
+    AgentSubagents, AgentTask, AgentTaskId, AgentTaskIds, AgentTaskSummary, AgentThread,
+    AgentThreadAdoption, AgentThreadEnd, AgentThreadEndReason, AgentThreadKey,
+    AgentThreadOwnership, AgentThreadVersion, AgentTime, AgentToolName, AgentToolUseId,
+    AgentTurnEnding, AgentTurnQuestions, AgentTypedAnswer, AgentWorkingDirectory, ClaudeHome,
+    thread::runs_nothing,
 };
 use crate::{
     SessionName,
@@ -483,6 +484,28 @@ impl AgentRecord {
         self.awaited_tool_use = awaited;
         self.renew_revision(at);
         (true, true)
+    }
+
+    /// Waits on the request `screen` shows when the agent queued it, since Claude Code shows it
+    /// before the one the agent waits on. Returns whether it did.
+    pub(super) fn wait_on_screen(&mut self, screen: &AgentDialogScreen, at: AgentTime) -> bool {
+        if let Some((call, questions)) = self.dialogs.bring_forward_shown_on(screen) {
+            if let AgentActivity::Waiting(AgentPending::Permission(step)) = &self.activity {
+                self.dialogs
+                    .queue_permission_next(step.clone(), self.awaited_tool_use.clone());
+            }
+            return self
+                .wait_on_next(AgentPending::Questions(questions), Some(call), at)
+                .0;
+        }
+        if screen.shows_permission_dialog()
+            && let Some((step, call)) = self.dialogs.take_permission()
+        {
+            return self
+                .wait_on_next(AgentPending::Permission(step), call, at)
+                .0;
+        }
+        false
     }
 
     /// Waits on a permission request, or queues it behind the question dialogs Claude Code

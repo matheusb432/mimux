@@ -1,5 +1,8 @@
 use mimux_client::{MimuxClient, RpcError, host_request};
-use mimux_wire::{agents::AgentAnswerRequest, pb};
+use mimux_wire::{
+    agents::AgentAnswerRequest,
+    pb::{self, ErrorReason},
+};
 use tonic::Code;
 
 use crate::shared::grpc::RequestError;
@@ -10,6 +13,8 @@ pub(in crate::views::agents) enum AnswerAgentError {
     Refused,
     /// The agent is no longer running.
     Gone,
+    /// The agent's terminal shows another dialog than the one answered, so nothing was typed.
+    DialogNotShown,
     Request(RequestError),
 }
 
@@ -25,6 +30,9 @@ pub(in crate::views::agents) async fn answer_agent(
             let error = RpcError::from_status(&status);
             match (error.code(), error.detail()) {
                 (Code::FailedPrecondition, None) => AnswerAgentError::Refused,
+                _ if error.reason() == Some(ErrorReason::AgentDialogNotShown) => {
+                    AnswerAgentError::DialogNotShown
+                }
                 (Code::NotFound, None) => AnswerAgentError::Gone,
                 _ => AnswerAgentError::Request(error.into()),
             }

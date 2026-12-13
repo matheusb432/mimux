@@ -210,6 +210,14 @@ impl RemoteAgentClient for SshRemoteHosts {
                     stderr.trim_prefix(MIMUX_ERROR_PREFIX).to_owned(),
                 )
             }
+            Some(MIMUX_CONFLICT_EXIT_CODE)
+                if answer_refusal_reason(&output.stdout)
+                    == Some(ErrorReason::AgentDialogNotShown) =>
+            {
+                RemoteAgentAnswerError::DialogNotShown(
+                    stderr.trim_prefix(MIMUX_ERROR_PREFIX).to_owned(),
+                )
+            }
             Some(MIMUX_CONFLICT_EXIT_CODE) => RemoteAgentAnswerError::Conflict(stderr),
             Some(SSH_FAILURE_EXIT_CODE) => {
                 RemoteAgentAnswerError::Unreachable(format!("cannot reach {host}: {stderr}"))
@@ -366,6 +374,7 @@ mod tests {
             let kind = match error {
                 RemoteAgentAnswerError::Conflict(_) => "conflict",
                 RemoteAgentAnswerError::DialogOpen(_) => "dialog open",
+                RemoteAgentAnswerError::DialogNotShown(_) => "dialog not shown",
                 RemoteAgentAnswerError::NotFound(_) => "not found",
                 RemoteAgentAnswerError::Unreachable(_) => "unreachable",
                 RemoteAgentAnswerError::Failed(_) => "failed",
@@ -381,6 +390,17 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&error, RemoteAgentAnswerError::DialogOpen(reason) if reason == "still open"),
+            "{error:?}"
+        );
+        let (_directory, hosts) = remote_hosts(
+            "echo ERROR_REASON_AGENT_DIALOG_NOT_SHOWN\necho 'mimux: another dialog' >&2\nexit 4",
+        );
+        let error = hosts
+            .answer_agent(&host(), &conversation, revision, &AgentAnswer::AllowOnce)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, RemoteAgentAnswerError::DialogNotShown(reason) if reason == "another dialog"),
             "{error:?}"
         );
     }

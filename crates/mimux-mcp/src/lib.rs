@@ -146,6 +146,9 @@ fn rpc_message(error: &RpcError) -> String {
         (Some(ErrorReason::AgentDialogOpen), _) => {
             "read the agent's pane with session_read and finish the dialog with session_send"
         }
+        (Some(ErrorReason::AgentDialogNotShown), _) => {
+            "read the agent again with agent_find and answer the dialog it waits on now"
+        }
         (_, kind) => kind_hint(kind),
     };
     format!("{}; {hint}", rpc_text(error))
@@ -442,6 +445,15 @@ mod tests {
             ),
             "the answer was typed, but the agent's question dialog is still open; read the \
              agent's pane with session_read and finish the dialog with session_send"
+        );
+        assert_eq!(
+            failed(
+                tonic::Code::FailedPrecondition,
+                "the agent's terminal shows another dialog than the one answered",
+                ErrorReason::AgentDialogNotShown,
+            ),
+            "the agent's terminal shows another dialog than the one answered; read the agent \
+             again with agent_find and answer the dialog it waits on now"
         );
     }
 

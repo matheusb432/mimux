@@ -6,9 +6,9 @@ use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_enco
 use thiserror::Error;
 
 use super::{
-    AGENT_QUESTIONS_MAX, AgentActivity, AgentActivityRevision, AgentHarness, AgentPending,
-    AgentQuestion, AgentQuestions, AgentRegistry, AgentReportOutcome, AgentThreadKey, AgentTime,
-    AgentTurnEnding,
+    AGENT_QUESTIONS_MAX, AgentActivity, AgentActivityRevision, AgentDialogScreen, AgentHarness,
+    AgentPending, AgentQuestion, AgentQuestions, AgentRegistry, AgentReportOutcome, AgentThreadKey,
+    AgentTime, AgentTurnEnding,
 };
 use crate::terminal_activity::TerminalPaneId;
 
@@ -33,6 +33,13 @@ impl AgentAnswer {
     #[must_use]
     pub const fn types_into_question_dialog(&self) -> bool {
         matches!(self, Self::Option(_) | Self::Questions(_))
+    }
+
+    /// Whether the answer is typed into a permission or question dialog, rather than after a
+    /// failed turn.
+    #[must_use]
+    pub const fn answers_dialog(&self) -> bool {
+        !matches!(self, Self::Retry)
     }
 }
 
@@ -265,6 +272,10 @@ pub enum AgentAnswerError {
     /// Typing again could choose wrong options in a dialog an earlier answer half answered.
     #[error("an answer was already typed into the agent's question dialog, which is still open")]
     Typed,
+    #[error(
+        "the agent's terminal shows another dialog than the one answered, so nothing was typed"
+    )]
+    NotShown,
 }
 
 const RETRY_LINE: &str = "continue";
@@ -382,6 +393,37 @@ impl AgentRegistry {
             pane: record.pane,
             input,
         })
+    }
+
+    /// Checks that the agent's terminal shows the dialog of the activity `revision` names before
+    /// an answer is typed into it. When it shows another request the agent queued, the agent
+    /// waits on that one instead, at a new revision.
+    pub fn confirm_dialog_shown(
+        &mut self,
+        thread: &AgentThreadKey,
+        revision: AgentActivityRevision,
+        screen: &AgentDialogScreen,
+        at: AgentTime,
+    ) -> Result<(), AgentAnswerError> {
+        let record = self
+            .agents
+            .get(thread)
+            .ok_or(AgentAnswerError::UnknownAgent)?;
+        if record.revision() != revision {
+            return Err(AgentAnswerError::Stale);
+        }
+        if let AgentActivity::Waiting(pending) = &record.activity
+            && !screen.shows(pending)
+        {
+            self.tracking(thread, |registry| {
+                registry
+                    .agents
+                    .get_mut(thread)
+                    .map(|record| record.wait_on_screen(screen, at))
+            });
+            return Err(AgentAnswerError::NotShown);
+        }
+        Ok(())
     }
 
     /// Shows an answered agent working, waiting on the question dialog queued behind the

@@ -207,6 +207,8 @@ async fn reported_agents_carry_clawds_signals() {
 }
 
 const QUESTION_TOOL_USE: &str = "toolu_q";
+/// Claude Code's dialog for the call `ask_questions` reports, on its first question.
+const QUESTION_SCREEN: &str = "● Planting\n──────────\n  │ Which?\n  ❯ 1. Loam\n    2. Clay\n";
 
 /// Reports a turn that asks a single-select and a multi-select question in one call, and returns
 /// the revision its wait shows.
@@ -239,6 +241,7 @@ pub(super) async fn ask_questions(fixture: &AgentFixture, stream: &mut AgentsWat
         )
         .await
         .unwrap();
+    fixture.show_screen(QUESTION_SCREEN);
     let waiting = snapshot_where(stream, |snapshot| {
         local_agent(snapshot).is_some_and(|agent| agent.activity.needs_owner())
     })
@@ -315,6 +318,25 @@ async fn a_whole_question_call_is_typed_one_key_at_a_time_and_answered_once_its_
         })
     })
     .await;
+}
+
+#[tokio::test]
+async fn an_answer_to_a_dialog_the_terminal_does_not_show_types_nothing() {
+    let fixture = fixture(None).await;
+    let mut stream = watch(&fixture, false).await;
+    let revision = ask_questions(&fixture, &mut stream).await;
+    fixture.show_screen("──────────\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n");
+
+    let refused = fixture
+        .answer(None, revision, whole_call("1;0"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert_eq!(
+        pb::ErrorDetail::decode(refused.details()).unwrap().reason(),
+        pb::ErrorReason::AgentDialogNotShown
+    );
+    assert_eq!(fixture.file("keys"), "");
 }
 
 #[tokio::test]

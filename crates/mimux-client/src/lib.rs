@@ -220,7 +220,8 @@ impl RpcError {
                 | ErrorReason::TerminalCommandNotTyped
                 | ErrorReason::TerminalSessionBusy
                 | ErrorReason::HostMimuxUnsupported
-                | ErrorReason::AgentDialogOpen,
+                | ErrorReason::AgentDialogOpen
+                | ErrorReason::AgentDialogNotShown,
             ) => RpcErrorKind::Conflict,
             Some(
                 ErrorReason::AutostartUnavailable

@@ -39,11 +39,13 @@ const FIXTURE_RUNNER: &str = concat!(
     "/../mimux-infra/tests/fixtures/tmux"
 );
 
-/// Lists the panes in `panes` beside it and records typed keys in `keys`.
+/// Lists the panes in `panes` beside it, shows the screen in `screen`, and records typed keys in
+/// `keys`.
 const TMUX_FIXTURE: &str = r#"
 root=$(dirname "$0")
 case "$*" in
   *list-panes*) cat "$root/panes" ;;
+  *capture-pane*) cat "$root/screen" 2>/dev/null || true ;;
   *send-keys*) printf '%s\n' "$*" >> "$root/keys" ;;
 esac
 "#;
@@ -105,6 +107,13 @@ impl AgentFixture {
         let bin = self.bin();
         std::fs::write(bin.join("panes.next"), panes).unwrap();
         std::fs::rename(bin.join("panes.next"), bin.join("panes")).unwrap();
+    }
+
+    /// Shows `screen` as the text of every pane's screen.
+    fn show_screen(&self, screen: &str) {
+        let bin = self.bin();
+        std::fs::write(bin.join("screen.next"), screen).unwrap();
+        std::fs::rename(bin.join("screen.next"), bin.join("screen")).unwrap();
     }
 
     fn agents(&self) -> AgentServiceClient<Channel> {

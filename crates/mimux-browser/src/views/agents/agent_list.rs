@@ -72,6 +72,9 @@ fn answer_error_message(locale: Locale, error: &AnswerAgentError) -> String {
     match error {
         AnswerAgentError::Refused => td_string!(locale, agents.answer_refused).to_owned(),
         AnswerAgentError::Gone => td_string!(locale, agents.answer_gone).to_owned(),
+        AnswerAgentError::DialogNotShown => {
+            td_string!(locale, agents.answer_dialog_not_shown).to_owned()
+        }
         AnswerAgentError::Request(error) => {
             report_request_error("answering an agent failed", locale, error, |locale, _| {
                 td_string!(locale, agents.answer_failed).to_owned()
