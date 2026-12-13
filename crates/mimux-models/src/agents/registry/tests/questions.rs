@@ -342,3 +342,68 @@ fn a_question_asked_before_its_turn_ended_stays_closed_after_another_request() {
         AgentActivity::Done(Some(AgentTurnEnding::Aborted))
     );
 }
+
+#[test]
+fn a_permission_requested_while_a_question_waits_queues_behind_it() {
+    let write = step("Write", "notes.txt");
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(2, tool_started("script", "REPL", None)));
+    registry.apply(report(3, asked(Some("ask"))));
+    registry.apply(report(4, tool_started("write", "Write", None)));
+    registry.apply(report(5, asked(None)));
+    assert_eq!(
+        registry.apply(report(6, AgentEvent::PermissionRequested(write.clone()))),
+        AgentReportOutcome::Unchanged
+    );
+    assert_eq!(waiting_on(&registry), Some((questions(), tool_use("ask"))));
+    assert_eq!(
+        registry.apply(report(7, tool_finished("ask", None))),
+        AgentReportOutcome::RaisesAttention
+    );
+    assert_eq!(
+        activity(&registry),
+        AgentActivity::Waiting(AgentPending::Permission(write))
+    );
+    registry.apply(report(8, tool_finished("write", None)));
+    assert_eq!(activity(&registry), AgentActivity::Working);
+}
+
+#[test]
+fn a_permission_queues_behind_questions_whose_call_has_not_reported() {
+    let write = step("Write", "notes.txt");
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(2, tool_started("script", "REPL", None)));
+    registry.apply(report(3, asked(None)));
+    registry.apply(report(4, AgentEvent::PermissionRequested(write.clone())));
+    assert_eq!(waiting_on(&registry), Some((questions(), None)));
+    registry.apply(report(5, tool_finished("ask", None)));
+    assert_eq!(
+        activity(&registry),
+        AgentActivity::Waiting(AgentPending::Permission(write))
+    );
+}
+
+#[test]
+fn queued_permissions_and_questions_wait_in_the_order_they_were_asked() {
+    let write = step("Write", "notes.txt");
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(2, asked(Some("first"))));
+    registry.apply(report(3, AgentEvent::PermissionRequested(write.clone())));
+    registry.apply(report(4, asking(sizes(), Some("second"))));
+    registry.apply(report(5, tool_finished("first", None)));
+    assert_eq!(
+        activity(&registry),
+        AgentActivity::Waiting(AgentPending::Permission(write))
+    );
+    let permission = registry.agents[&thread("main")].revision;
+    registry.record_answer(
+        &thread("main"),
+        permission,
+        &crate::agents::AgentAnswer::AllowOnce,
+        at(6),
+    );
+    assert_eq!(waiting_on(&registry), Some((sizes(), tool_use("second"))));
+}

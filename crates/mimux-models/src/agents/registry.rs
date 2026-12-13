@@ -21,7 +21,7 @@ use crate::{
 };
 
 mod continues;
-mod question_calls;
+mod dialog_queue;
 mod reconciliation;
 mod silence;
 
@@ -96,8 +96,9 @@ pub(super) struct AgentRecord {
     step: Option<AgentStep>,
     /// The main thread's calls that have not finished, oldest first.
     running_tools: Vec<(AgentToolUseId, AgentToolName)>,
-    /// The main thread's question calls, which permission requests and late reports pair with.
-    question_calls: question_calls::AgentQuestionCalls,
+    /// The main thread's question calls, which permission requests and late reports pair with,
+    /// and the permission requests queued behind them.
+    dialogs: dialog_queue::AgentDialogQueue,
     /// When the turn last ended, which closed the question dialogs asked before it.
     turn_ended_at: Option<AgentTime>,
     answering: bool,
@@ -152,7 +153,7 @@ impl AgentRecord {
             started_tool_use: None,
             step: None,
             running_tools: Vec::new(),
-            question_calls: question_calls::AgentQuestionCalls::default(),
+            dialogs: dialog_queue::AgentDialogQueue::default(),
             turn_ended_at: None,
             answering: false,
             subagents: AgentSubagents::default(),
@@ -335,7 +336,7 @@ impl AgentRecord {
     fn stop_calls(&mut self) -> bool {
         let changed = !self.running_tools.is_empty() || self.answering;
         self.running_tools.clear();
-        self.question_calls.stop();
+        self.dialogs.stop();
         self.answering = false;
         changed
     }
@@ -379,11 +380,11 @@ impl AgentRecord {
     ) -> (bool, bool) {
         match tool_use {
             Some(call) => {
-                if !self.question_calls.ask(call, questions, at) {
+                if !self.dialogs.ask(call, questions, at) {
                     return (false, false);
                 }
             }
-            None if self.question_calls.is_empty() && !self.waits_on_permission() => {
+            None if !self.dialogs.has_questions() && !self.waits_on_permission() => {
                 return self.wait(AgentPending::Questions(questions), None, at);
             }
             // Its call's start is on its way, or its dialog queues behind the one shown.
@@ -409,8 +410,8 @@ impl AgentRecord {
             return (false, false);
         }
         let open = match tool_use {
-            Some(call) => self.question_calls.ask(call, questions, at),
-            None => self.question_calls.asks(&questions),
+            Some(call) => self.dialogs.ask(call, questions, at),
+            None => self.dialogs.asks(&questions),
         };
         if !open || self.waits_on_permission() {
             return (false, false);
@@ -418,14 +419,12 @@ impl AgentRecord {
         self.wait_on_shown_questions(at.max(self.activity_changed_at))
     }
 
-    /// Waits on the dialog Claude Code shows, the oldest open question call's. Another call
-    /// asking the same questions opens a new dialog, which an answer typed into the last one does
-    /// not answer.
+    /// Waits on the dialog Claude Code shows when it is the oldest open question call's. Another
+    /// call asking the same questions opens a new dialog, which an answer typed into the last one
+    /// does not answer.
     fn wait_on_shown_questions(&mut self, at: AgentTime) -> (bool, bool) {
-        let Some((call, questions)) = self
-            .question_calls
-            .shown()
-            .map(|(call, questions)| (call.clone(), questions.clone()))
+        let Some(dialog_queue::AgentQueuedDialog::Questions { call, questions }) =
+            self.dialogs.front().cloned()
         else {
             return (false, false);
         };
@@ -457,14 +456,52 @@ impl AgentRecord {
         )
     }
 
-    /// Leaves an answered request for the next question dialog Claude Code shows, or else for
-    /// the activity the request interrupted.
+    /// Leaves an answered request for the next dialog Claude Code shows, or else for the
+    /// activity the request interrupted.
     pub(super) fn leave_wait(&mut self, at: AgentTime) -> (bool, bool) {
-        if self.question_calls.shown().is_some() {
+        if let Some((step, call)) = self.dialogs.take_front_permission() {
+            return self.wait_on_next(AgentPending::Permission(step), call, at);
+        }
+        if self.dialogs.front().is_some() {
             return self.wait_on_shown_questions(at);
         }
         let resumed = self.resumed_activity();
         self.set_activity(resumed, at)
+    }
+
+    /// Waits on a dialog Claude Code shows after another, at a new revision even when it asks
+    /// the same.
+    fn wait_on_next(
+        &mut self,
+        pending: AgentPending,
+        awaited: Option<AgentToolUseId>,
+        at: AgentTime,
+    ) -> (bool, bool) {
+        if !matches!(&self.activity, AgentActivity::Waiting(waited) if *waited == pending) {
+            return self.wait(pending, awaited, at);
+        }
+        self.awaited_tool_use = awaited;
+        self.renew_revision(at);
+        (true, true)
+    }
+
+    /// Waits on a permission request, or queues it behind the question dialogs Claude Code
+    /// shows first, as it shows its requests in the order they came.
+    fn request_permission(&mut self, step: AgentStep, at: AgentTime) -> (bool, bool) {
+        let awaited = self
+            .started_tool_use
+            .as_ref()
+            .filter(|(tool, _)| *tool == step.tool)
+            .map(|(_, tool_use)| tool_use.clone());
+        let behind_questions = matches!(
+            self.activity,
+            AgentActivity::Waiting(AgentPending::Questions(_))
+        ) || self.dialogs.has_questions();
+        if behind_questions {
+            self.dialogs.queue_permission(step, awaited, at);
+            return (false, false);
+        }
+        self.wait(AgentPending::Permission(step), awaited, at)
     }
 
     /// Applies a call's end reported after a later report: it retires the call and answers the
@@ -479,7 +516,7 @@ impl AgentRecord {
     ) -> (bool, bool) {
         let retired = self.retire_call(tool_use);
         if !by_subagent {
-            self.question_calls.finish(tool_use, at);
+            self.dialogs.finish(tool_use, at);
         }
         let answered = matches!(
             self.activity,
@@ -611,8 +648,11 @@ impl AgentRecord {
         by_subagent: bool,
         at: AgentTime,
     ) -> (bool, bool) {
-        if !by_subagent && let Some(tool_use) = tool_use {
-            self.question_calls.finish(tool_use, at);
+        if let Some(tool_use) = tool_use {
+            if !by_subagent {
+                self.dialogs.finish(tool_use, at);
+            }
+            self.dialogs.finish_permissions(tool_use);
         }
         if matches!(
             self.activity,
@@ -683,14 +723,7 @@ impl AgentRecord {
                 tool_use,
                 subagent,
             } => self.start_call(step, tool_use, subagent.is_some(), at),
-            AgentEvent::PermissionRequested(step) => {
-                let awaited = self
-                    .started_tool_use
-                    .as_ref()
-                    .filter(|(tool, _)| *tool == step.tool)
-                    .map(|(_, tool_use)| tool_use.clone());
-                self.wait(AgentPending::Permission(step), awaited, at)
-            }
+            AgentEvent::PermissionRequested(step) => self.request_permission(step, at),
             AgentEvent::QuestionsAsked {
                 questions,
                 tool_use,
