@@ -383,29 +383,26 @@ impl AgentThread {
         self.ended.is_some() || runs_nothing(&self.activity, &self.subagents)
     }
 
-    /// The end that closes the thread, as a review by the host it ended on: any end of a thread
-    /// that took no turn, `/clear`, or an exit the agent reported once its last turn finished
-    /// with no subagent running. An exit mid-turn or after a stopped or failed turn, and every
-    /// end the agent did not report, such as a crash or a closed pane, leave the thread to
-    /// review, so its owner notices and can resume it.
+    /// The host closes an unprompted thread, a cleared thread, or one that exited after a
+    /// finished turn. Codex's daemon can report `SessionEnd` after the terminal client is gone,
+    /// so returning to the shell also counts as a Codex exit.
     #[must_use]
     pub fn closing_end(&self) -> Option<AgentThreadEnd> {
         let end = self.ended?;
-        let closes = match end.reason {
-            _ if self.turns_taken() == AgentTurnsTaken::None => true,
-            AgentThreadEndReason::Clear => true,
-            AgentThreadEndReason::SessionEnd => {
-                matches!(
-                    self.activity,
-                    AgentActivity::Done(None | Some(AgentTurnEnding::Answered))
-                ) && self.subagents.live().is_empty()
-            }
+        let exited = match end.reason {
+            _ if self.turns_taken() == AgentTurnsTaken::None => return Some(end),
+            AgentThreadEndReason::Clear => return Some(end),
+            AgentThreadEndReason::SessionEnd => true,
+            AgentThreadEndReason::ShellReturned => self.key.harness == AgentHarness::Codex,
             AgentThreadEndReason::PaneClosed
-            | AgentThreadEndReason::ShellReturned
             | AgentThreadEndReason::ProcessGone
             | AgentThreadEndReason::Replaced => false,
         };
-        closes.then_some(end)
+        let finished = matches!(
+            self.activity,
+            AgentActivity::Done(None | Some(AgentTurnEnding::Answered))
+        ) && self.subagents.live().is_empty();
+        (exited && finished).then_some(end)
     }
 
     /// When it last did something: its activity's last change, or its end.
@@ -642,7 +639,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn only_clear_or_an_exit_after_a_finished_turn_closes_its_thread() {
+    fn clear_and_reported_exits_after_a_finished_turn_close_claude_threads() {
         let ending = |activity: AgentActivity, reason: AgentThreadEndReason| {
             let mut thread = thread("tower", version(1, 1), 10);
             thread.activity = activity;
@@ -710,6 +707,26 @@ pub(super) mod tests {
             None,
             "it has not ended"
         );
+    }
+
+    #[test]
+    fn returning_to_the_shell_closes_a_finished_codex_turn_but_keeps_unfinished_work_for_review() {
+        let mut codex = thread("tower", version(1, 1), 10);
+        codex.key.harness = AgentHarness::Codex;
+        codex.activity = AgentActivity::Done(Some(AgentTurnEnding::Answered));
+        let end = AgentThreadEnd {
+            at: AgentTime::from_unix_micros(20),
+            reason: AgentThreadEndReason::ShellReturned,
+        };
+
+        assert_eq!(codex.closing_end(), None);
+        codex.ended = Some(end);
+        assert_eq!(codex.closing_end(), Some(end));
+
+        codex.activity = AgentActivity::Working;
+        assert_eq!(codex.closing_end(), None);
+        codex.activity = AgentActivity::Done(Some(AgentTurnEnding::Aborted));
+        assert_eq!(codex.closing_end(), None);
     }
 
     #[test]
