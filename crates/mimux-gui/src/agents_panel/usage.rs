@@ -22,7 +22,6 @@ use crate::{
 };
 
 const USAGE_MARK_PX: i32 = 12;
-const USAGE_COLUMNS: usize = 2;
 const USAGE_PERCENT_MID: u8 = 65;
 const USAGE_PERCENT_HIGH: u8 = 85;
 /// The classes [`usage_class`] chooses among.
@@ -35,7 +34,7 @@ const METER_TROUGH: gdk::RGBA = gdk::RGBA::new(1.0, 1.0, 1.0, 0.09);
 /// open both windows and their resets beside the sidebar.
 pub(super) struct UsageLine {
     pub(super) root: gtk4::Button,
-    accounts: gtk4::Grid,
+    accounts: gtk4::FlowBox,
     /// Updated in place, so a refresh keeps the tooltip under the pointer.
     items: RefCell<Vec<UsageItem>>,
     pub(super) details: UsageDetails,
@@ -44,8 +43,11 @@ pub(super) struct UsageLine {
 
 impl UsageLine {
     pub(super) fn new(layer: &OverlayLayer) -> Self {
-        let accounts = gtk4::Grid::builder()
-            .column_homogeneous(true)
+        let accounts = gtk4::FlowBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .activate_on_single_click(false)
+            .homogeneous(true)
+            .min_children_per_line(1)
             .column_spacing(14)
             .row_spacing(8)
             .hexpand(true)
@@ -87,22 +89,20 @@ impl UsageLine {
                 .zip(&usage.accounts)
                 .all(|(item, account)| item.harness == account.harness);
         if !same_accounts {
-            while let Some(child) = self.accounts.first_child() {
-                self.accounts.remove(&child);
-            }
+            self.accounts.remove_all();
+            self.accounts
+                .set_max_children_per_line(if usage.accounts.len() > 1 { 2 } else { 1 });
             *items = usage
                 .accounts
                 .iter()
                 .map(|account| UsageItem::new(account.harness))
                 .collect();
-            for (index, item) in items.iter().enumerate() {
-                let (column, row) = (index % USAGE_COLUMNS, index / USAGE_COLUMNS);
-                self.accounts.attach(
-                    &item.root,
-                    i32::try_from(column).unwrap_or_default(),
-                    i32::try_from(row).unwrap_or_default(),
-                    1,
-                    1,
+            for item in items.iter() {
+                self.accounts.append(
+                    &gtk4::FlowBoxChild::builder()
+                        .focusable(false)
+                        .child(&item.root)
+                        .build(),
                 );
             }
         }

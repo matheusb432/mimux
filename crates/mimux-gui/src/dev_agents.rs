@@ -1140,10 +1140,14 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
                 .collect::<anyhow::Result<_>>()?,
             ..triage
         },
-        DevAgentsScene::Empty => AgentsPanelView {
-            usage: triage.usage,
-            ..AgentsPanelView::default()
-        },
+        DevAgentsScene::Empty => {
+            let mut usage = triage.usage;
+            usage.accounts.dedup_by_key(|account| account.harness);
+            AgentsPanelView {
+                usage,
+                ..AgentsPanelView::default()
+            }
+        }
     })
 }
 

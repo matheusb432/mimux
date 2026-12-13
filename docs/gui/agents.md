@@ -64,7 +64,8 @@ A sidebar that fails while drawing starts over by itself, keeping what it lists;
 ## Claude and Codex usage
 
 The server keeps each Claude and Codex account's 5-hour and weekly usage on this machine for its clients.
-The Agents sidebar shows it pinned at its foot, two accounts to a line: each account's maker's mark and name, or Usage for a lone account, then its fuller window's share tagged `5h` or `wk` and a meter that turns yellow and then orange at [usage thresholds](../../crates/mimux-gui/src/agents_panel/usage.rs).
+The Agents sidebar pins usage at its foot, with two accounts per row when they fit and one per row in a narrow sidebar.
+Each account shows its maker's mark and name, or Usage for a lone account, then its fuller window's share tagged `5h` or `wk` and a meter that turns yellow and then orange at [usage thresholds](../../crates/mimux-gui/src/agents_panel/usage.rs).
 The settings picker's Sidebar usage choice can show the week's share and meter instead, with the 5-hour share faint before it when the plan has one.
 Hover an account for both windows and their resets, or click the foot for a panel beside the sidebar with a row per account, each window's meter, share, and time until it resets, or why the account has none; a plan without a 5-hour window reads No limit there.
 The foot and its panel share the pet’s per-account [Show, Hide, and Only when current choices](../pet.md#usage-widget).

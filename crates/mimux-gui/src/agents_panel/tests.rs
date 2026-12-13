@@ -174,6 +174,66 @@ fn the_task_ends_the_last_line_and_the_ring_tells_the_context_share() {
 
 #[test]
 #[ignore = "requires GTK on a private display"]
+fn usage_wraps_accounts_when_both_windows_do_not_fit_side_by_side() {
+    gtk4::init().unwrap();
+    crate::style::load(
+        &gdk::Display::default().unwrap(),
+        crate::style::ChromeColors::from_config(
+            &mimux_models::ghostty::config::GhosttyConfig::default(),
+        ),
+    );
+    let panel = AgentsPanel::new(&OverlayLayer::new(), Rc::new(|_| {}));
+    let mut view = view(0);
+    view.usage.accounts.truncate(2);
+    view.usage.accounts[1].harness = AgentHarness::Codex;
+    let window = |kind| {
+        Some(UsageWindowView {
+            kind,
+            percent: 100,
+            resets_in: None,
+        })
+    };
+    for account in &mut view.usage.accounts {
+        account.usage = UsageAccountState::Sampled {
+            lead: window("wk"),
+            beside: window("5h"),
+            five_hour: window("5h"),
+            seven_day: window("wk"),
+        };
+    }
+    panel.show(&view);
+    let footer = panel.usage.widget();
+    let (minimum, ..) = footer.measure(gtk4::Orientation::Horizontal, -1);
+    assert!(minimum <= PANEL_WIDTH_MIN_PX, "usage needs {minimum}px");
+    let layout = |width| {
+        let height = footer.measure(gtk4::Orientation::Vertical, width).0;
+        footer.allocate(width, height, -1, None);
+        descendants(footer.upcast_ref())
+            .into_iter()
+            .filter(|widget| widget.has_css_class("usage-item"))
+            .map(|widget| widget.compute_bounds(footer).unwrap())
+            .collect::<Vec<_>>()
+    };
+    for width in [252, 540, PANEL_WIDTH_MIN_PX] {
+        let [first, second] = layout(width).try_into().unwrap();
+        if width == 540 {
+            assert!(first.x() + first.width() <= second.x());
+        } else {
+            assert!(first.y() + first.height() <= second.y());
+        }
+    }
+    view.usage.accounts.truncate(1);
+    panel.show(&view);
+    let items = layout(540);
+    assert_eq!(items.len(), 1);
+    assert!(
+        items[0].width() > 270.0,
+        "a lone account spans both columns"
+    );
+}
+
+#[test]
+#[ignore = "requires GTK on a private display"]
 fn usage_details_follow_each_sample_in_place() {
     gtk4::init().unwrap();
     let layer = OverlayLayer::new();
