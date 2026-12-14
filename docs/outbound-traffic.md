@@ -1,7 +1,7 @@
 # Outbound traffic
 
 This page lists what Mimux sends off the machine it runs on: where each flow goes, what it carries, and the setting or action that turns it on.
-Mimux has no telemetry: it sends no usage statistics, crash reports, or update checks.
+Mimux sends no usage statistics or crash reports.
 Its logs stay on the machine, where the server rotates its log and deletes the oldest segments; [the platform table](platform-installation.md) gives each platform's log path.
 
 The server sends nothing off the machine until one of the flows below is turned on; each names its switch.
@@ -83,4 +83,5 @@ These contact a remote only when you use them:
 - The browser app's Markdown preview loads an image whose source is a web address from that site, which sees the device's address and the image's address; no setting turns this off.
   mimux-gui shows such an image as a link instead.
 - The Android app contacts the computers in its list, and its wake relay sends wake packets on the home Wi-Fi.
+- On opening and periodically while in front, the Android app checks for [updates](android.md#updating-over-tailscale) over HTTPS at the `page_origins` in [the computer list](android.md#the-computer-list). The check sends neither a pairing credential nor the installed version. Once you tap **Update** and allow installs, the download request names the offered version code and the phone's CPU architecture.
 - Claude Code, Codex, and the Ask window's conversations run the harness's own program, whose traffic follows that harness's settings.

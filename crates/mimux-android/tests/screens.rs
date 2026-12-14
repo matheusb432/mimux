@@ -1,14 +1,16 @@
 use std::{cell::RefCell, rc::Rc};
 
 use i_slint_backend_testing::ElementHandle;
-use mimux_android::{AppWindow, Language, Screen, Theme, ThemeName, ThemeSetting};
+use mimux_android::{AppWindow, Language, Screen, Theme, ThemeName, ThemeSetting, UpdateStatus};
 use slint::{
     ComponentHandle as _, LogicalPosition, LogicalSize,
     language::ColorScheme,
     platform::{Key, WindowEvent, WindowEventDispatchResult},
 };
 
-use crate::support::samples::{MANY_COMPUTERS_MORE, RELAY_NOT_RUNNING, RELAY_RUNNING, Sample};
+use crate::support::samples::{
+    MANY_COMPUTERS_MORE, RELAY_NOT_RUNNING, RELAY_RUNNING, Sample, offered_update,
+};
 
 fn open_app_window(language: Language) -> anyhow::Result<AppWindow> {
     i_slint_backend_testing::init_no_event_loop();
@@ -261,4 +263,80 @@ fn the_home_screen_says_whether_the_relay_runs_and_at_which_address() {
             "Acordar à distância está ativo Outros aparelhos na tailnet podem acordar um computador em http://100.64.0.12:7979/"
         )
     );
+}
+
+fn shows(window: &AppWindow, label: &str) -> bool {
+    ElementHandle::find_by_accessible_label(window, label)
+        .next()
+        .is_some()
+}
+
+/// Shows an offered update in `language`, whose notice is titled `title` and whose button is
+/// `button`, and presses that button.
+fn an_offered_update_installs_from_its_button(
+    language: Language,
+    title: &str,
+    button: &str,
+) -> anyhow::Result<()> {
+    let window = open_app_window(language)?;
+    let requests = Rc::new(RefCell::new(0));
+    let recorded = requests.clone();
+    window.on_update_requested(move || *recorded.borrow_mut() += 1);
+    assert!(!shows(&window, title));
+
+    offered_update(UpdateStatus::Available)?.show(&window);
+    assert!(shows(&window, title));
+    press(&window, button)?;
+    assert_eq!(*requests.borrow(), 1);
+
+    offered_update(UpdateStatus::Downloading)?.show(&window);
+    assert!(
+        press(&window, button).is_err(),
+        "no button while it downloads"
+    );
+    UpdateStatus::Current.show(&window);
+    assert!(!shows(&window, title));
+    Ok(())
+}
+
+#[test]
+fn an_offered_update_installs_from_its_button_in_english() {
+    an_offered_update_installs_from_its_button(Language::English, "Update available", "Update")
+        .unwrap();
+}
+
+#[test]
+fn an_offered_update_installs_from_its_button_in_brazilian_portuguese() {
+    an_offered_update_installs_from_its_button(
+        Language::BrazilianPortuguese,
+        "Atualização disponível",
+        "Atualizar",
+    )
+    .unwrap();
+}
+
+#[test]
+fn every_update_state_speaks_brazilian_portuguese() {
+    let window = open_app_window(Language::BrazilianPortuguese).unwrap();
+    for (status, title) in [
+        (
+            offered_update(UpdateStatus::Downloading).unwrap(),
+            "Baixando a atualização",
+        ),
+        (
+            offered_update(UpdateStatus::Confirming).unwrap(),
+            "Confirme a atualização",
+        ),
+        (
+            offered_update(UpdateStatus::NeedsPermission).unwrap(),
+            "Permita que o Mimux instale a atualização",
+        ),
+        (
+            offered_update(UpdateStatus::Failed).unwrap(),
+            "A atualização não foi instalada",
+        ),
+    ] {
+        status.show(&window);
+        assert!(shows(&window, title), "{status:?}");
+    }
 }

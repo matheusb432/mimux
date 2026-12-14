@@ -19,7 +19,7 @@ Skia has no prebuilt libraries for 32-bit ARM or x86, so the first build of each
 | -- | -- |
 | `just android build [abi...]` | Release APKs for the given ABIs, every ABI by default, one APK each |
 | `just android install <serial>` | Builds the APK for the device's ABI, installs it with `adb install -r`, and [writes the computer list](#the-computer-list) |
-| `just android update` | [Updates the app on the attached phones](#updating-the-phone) whose build is of other sources |
+| `just android update` | [Publishes the release on this box and updates eligible USB phones](#updating-the-phone) |
 | `just android computers <serial>` | [Writes the computer list](#the-computer-list) onto the device from this box's configuration |
 | `just android run <serial>` | Starts the installed app |
 | `just android check <serial>` | [The device check](verification.md#android-app) |
@@ -29,20 +29,39 @@ Skia has no prebuilt libraries for 32-bit ARM or x86, so the first build of each
 
 ## Updating the phone
 
-`just android update`, which `just update` runs last, updates the app on each phone that adb reaches over USB and that already has the app installed; emulators, devices over wireless adb, and devices without the app are left alone, so the rule needs no configuration and a phone joins once the app was installed on it with `just android install`.
-[The update](../../xtask/src/verbs/android.rs) repeats [the battery-optimisation exemption](#wake-relay), writes [the computer list](#the-computer-list), installs over the app, which keeps its data, and waits for `RelayService` to be in the foreground, which `BootReceiver` starts once the install replaced the app; if it is not, the update opens the app, which starts it, and presses Home.
-Writing the list before the install leaves a phone whose write failed on its old build, so the next update retries the write.
+`just android update` publishes the signed app on this box even with no phone attached or no adb.
+`just update` runs it last and reports a failure after the other steps have finished.
+A box without the Android toolchain skips this step, as does a box installing another box's build through `mimux project deliver`.
 
-Each release build carries a fingerprint of the sources it compiles after a `+` in its version name: the files Git tracks or would track, as they are on disk, under `mimux-android` and each workspace package it builds against, and the workspace's build files ([the fingerprint](../../xtask/src/verbs/android/source_fingerprint.rs) lists them).
-A phone whose installed version name carries this checkout's fingerprint already runs these sources, and the update leaves it alone.
-The update says in one line why it skips: the box lacks the Android toolchain, no phone qualifies, or a phone runs these sources.
+### Publishing a release
 
-In `just update` it runs after every other step, so whether it updates, skips, or fails, the rest of the update does what it did; a failure fails `just update` once the rest is done.
-A `just update` that `mimux project deliver` runs with another box's build skips it, since that install compiles nothing; `just android update` on the box with the phone updates it then.
+[The build counter](../../xtask/src/verbs/android/version.rs) reserves increasing Android version codes across checkouts on this box, even for builds started in the same second. Reusing a build keeps its code.
+The version name includes a [source fingerprint](../../xtask/src/verbs/android/source_fingerprint.rs) after `+`. It covers the files Git tracks or would track, as they are on disk, under `mimux-android` and the workspace packages it builds against, plus workspace build files.
+[The update recipe](../../xtask/src/verbs/android.rs) builds for the home phone's CPU architecture (ABI), `armeabi-v7a`. It can reuse this checkout's last Gradle release if its fingerprint matches and its APKs are present, including that ABI.
+For reuse, the build must match or supersede both the published version and the versions found on eligible USB phones.
+[The publisher](../../xtask/src/verbs/android/release.rs) reads Gradle's `output-metadata.json` and passes the release's APKs to [the server's local publish command](backend.md#android-app-releases).
+For both publishing and writing the computer list, [the server helper](../../xtask/src/verbs/android/server.rs) uses the binary `just update` supplies in `MIMUX_SERVER_EXE` or builds the checkout's server into `target/install`.
+
+### Self-update over Tailscale
+
+[The app](../../crates/mimux-android/src/update.rs) checks the HTTPS servers named by `page_origins` in [the computer list](#the-computer-list) at startup, periodically while in front and on return after a gap. Checks do not overlap. With no origins listed, the phone contacts no update server.
+It offers the highest version code above the installed code with an APK for the installed app's ABI. The first server wins a tie.
+[The home screen](../../crates/mimux-android/ui/home.slint) shows the version name and [the steps to install it](../android.md#updating-over-tailscale).
+
+[Updater](../../crates/mimux-android/android/app/src/main/java/com/mimux/android/Updater.java) limits response sizes and transfer time, sets connection and read timeouts and declines redirects.
+Tapping **Update** opens Android's install permission setting if needed. With permission, the tap starts streaming the APK into a `PackageInstaller` session for this app.
+[The manifest](../../crates/mimux-android/android/app/src/main/AndroidManifest.xml) declares `REQUEST_INSTALL_PACKAGES` and [InstallReceiver](../../crates/mimux-android/android/app/src/main/java/com/mimux/android/InstallReceiver.java), which opens Android's confirmation and reports the result.
+[The Rust bridge](../../crates/mimux-android/src/android/updater.rs) connects these Java calls to the update worker and maps the installer result back to the home screen.
+
+### USB updates
+
+After publishing, the recipe installs the same build over adb on USB phones that already have the app and whose installed fingerprint differs. It skips emulators and wireless adb devices.
+It renews [the battery optimisation exemption](#wake-relay) and writes [the computer list](#the-computer-list) before installing, so a failed write leaves the old build in place for a retry.
+It waits for `RelayService` to reach the foreground. If that takes too long it opens the app to start the service, checks again and presses Home.
 
 ## The computer list
 
-`just android install`, `just android computers <serial>`, and the update write `computers.toml` over adb through [the writer](../../xtask/src/verbs/android/computer_list.rs), which pulls the device's present list, runs the checkout's `mimux-server phone-computers` on it, and pushes the result; `just update` hands it the server it just built in `MIMUX_SERVER_EXE`, and otherwise the writer builds one into `target/install`.
+`just android install`, `just android computers <serial>` and [USB updates](#usb-updates) write `computers.toml` over adb through [the writer](../../xtask/src/verbs/android/computer_list.rs), which pulls the device's present list, runs the checkout's `mimux-server phone-computers` on it and pushes the result.
 [The server's command](../../crates/mimux-server/src/phone_computer_list.rs) lists each machine whose [wake entry](../connections.md#waking-a-host) this box's `[remote]` configuration holds, this box's own entry first, at the addresses the app looks at: for another host, the home-network address the server kept for it and the Tailscale address of the machine its `ssh` configuration connects to, or that name when Tailscale does not list the machine; for this box, its own address on the network the wake entry names and its own Tailscale address.
 It prints one line for each machine it leaves out, without a wake entry or an address, and the list holds no other computers.
 It also writes `page_origins`, the pages whose WebTransport sessions [the relay](#wake-relay) admits: the Tailscale HTTPS origin, `https://` and the `MagicDNS` name, of this box and of each `[remote]` host whose `ssh` configuration connects to a machine Tailscale lists, as Mimux's Tailscale Serve mapping serves the app there; when Tailscale's status is unreadable or names none of them, it keeps the pages the device's present list names, or leaves the key out when that list names none, and says which.
@@ -83,7 +102,7 @@ Slint's royalty-free licence asks for its `AboutSlint` credit on an About screen
 - [The certificate schedule](../../crates/mimux-android/src/relay/certificates.rs) is the functional core of the certificates: weekly slots aligned to the Unix epoch, each slot's validity window, which certificate to serve, which to mint, which to prune, and which to list, all from the wall clock. It prunes a certificate once it expired, keeps unexpired ones outside the schedule, such as those minted before the clock jumped back, up to as many as the schedule holds, preferring those valid soonest, and lists at most the protocol's count, those valid now first. [The certificate store](../../crates/mimux-android/src/relay/certificate_store.rs) keeps each certificate with its key in one PEM file named by its window in `relay-certificates/` of the app's internal files directory, written to a temporary file and renamed, and deletes leftovers and unreadable files as it loads; the relay brings the set up to the wall clock at each session request and on a timer, and serves another certificate through `Endpoint::reload_config` once the week changed.
 - [The snapshot](../../crates/mimux-android/src/relay/snapshot.rs) puts the home screen's state and the watch's wake outcomes in the protocol's terms.
 - [The page](../../crates/mimux-android/src/relay/page.rs), with [its style](../../crates/mimux-android/src/relay/page.css) and [its script](../../crates/mimux-android/src/relay/page.js), draws the Cards look from the theme's tokens; [its wording](../../crates/mimux-android/src/relay/wording.rs) takes Brazilian Portuguese from the app's `.po` file, which also holds the page's own messages.
-- [The Java classes](../../crates/mimux-android/android/app/src/main/java/com/mimux/android): `MainActivity` extends `NativeActivity` and starts `RelayService`, the foreground service that holds a Wi-Fi lock and calls the library's `startRelay` over JNI with the external files directory, which holds the computer list, and the internal files directory, which holds the certificates; `BootReceiver` starts the service at boot and after an install replaced the app. [The manifest](../../crates/mimux-android/android/app/src/main/AndroidManifest.xml) declares them, the `specialUse` service type, and their permissions, and [its resources](../../crates/mimux-android/android/app/src/main/res) hold the notification's words and icon.
+- [The Java classes](../../crates/mimux-android/android/app/src/main/java/com/mimux/android): `MainActivity` extends `NativeActivity` and starts `RelayService`, the foreground service that holds a Wi-Fi lock and calls the library's `startRelay` over JNI with the external files directory, which holds the computer list, and the internal files directory, which holds the certificates; [`BootReceiver`](../../crates/mimux-android/android/app/src/main/java/com/mimux/android/BootReceiver.java) starts the service at boot and on `MY_PACKAGE_REPLACED` after an update. [The manifest](../../crates/mimux-android/android/app/src/main/AndroidManifest.xml) declares them, the `specialUse` service type, and their permissions, and [its resources](../../crates/mimux-android/android/app/src/main/res) hold the notification's words and icon.
 
 The app is exempt from battery optimisation on the home phone, so Doze leaves its network open with the screen off.
 After installing the app on a phone for the first time, exempt it with:
@@ -110,7 +129,7 @@ Checks:
 
 ## Release key
 
-Gradle signs the release build with the key whose properties file the `mimux.signing` Gradle property names; the recipes pass `MIMUX_ANDROID_SIGNING`, and [`just android build`](../../just/android.justfile), which `install` and `update` run, stops when it is unset or names no file.
+[`just android build`](../../just/android.justfile) passes `MIMUX_ANDROID_SIGNING` to Gradle as `mimux.signing` and stops if the variable is unset or names no file. Gradle signs the release with the key the file specifies.
 That file holds `storeFile`, relative to the file, `storePassword`, `keyAlias`, and `keyPassword`; the key and its passwords stay out of the repository.
 Android installs an update only when its key matches the installed app's.
 

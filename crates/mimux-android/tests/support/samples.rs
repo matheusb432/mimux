@@ -8,9 +8,12 @@ use std::{
 use anyhow::Context as _;
 use mimux_android::{
     Computer, ComputerKind, ComputerState, HomeState, PhoneNetwork, RELAY_PORT, RelayStatus,
-    TimeOfDay,
+    TimeOfDay, UpdateOffer, UpdateStatus,
 };
-use mimux_models::phone_computer_list::PhoneComputerName;
+use mimux_models::{
+    android_app::{AndroidVersionCode, AndroidVersionName},
+    phone_computer_list::PhoneComputerName,
+};
 
 /// A sample tailnet address for the phone, and the relay's port.
 const RELAY_ADDRESS: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(100, 64, 0, 12), RELAY_PORT);
@@ -32,6 +35,26 @@ pub const RELAY_NOT_RUNNING: [(RelayStatus, &str); 4] = [
     ),
     (RelayStatus::Stopped, "relay-stopped"),
 ];
+
+type UpdateSample = (fn(UpdateOffer) -> UpdateStatus, &'static str);
+
+/// Each state of an offered update but the first, available, with the name its picture takes.
+pub const UPDATE_STATES_AFTER_OFFER: [UpdateSample; 4] = [
+    (UpdateStatus::Downloading, "update-downloading"),
+    (UpdateStatus::Confirming, "update-confirming"),
+    (UpdateStatus::NeedsPermission, "update-needs-permission"),
+    (UpdateStatus::Failed, "update-failed"),
+];
+
+/// A sample build that tower's server offers, in `state`.
+pub fn offered_update(state: fn(UpdateOffer) -> UpdateStatus) -> anyhow::Result<UpdateStatus> {
+    Ok(state(UpdateOffer {
+        version_name: AndroidVersionName::new("0.1.0+0123456789ab".to_owned())?,
+        version_code: AndroidVersionCode::new(29_431_000)?,
+        apk_url: "https://tower.example.ts.net/android-app/releases/29431000/armeabi-v7a"
+            .to_owned(),
+    }))
+}
 
 /// How many computers, `lab-1` and on, the list that outgrows the screen adds to tower and gus;
 /// the last is asleep.

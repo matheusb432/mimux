@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 
-use mimux_android::{AppWindow, Language, Screen, Theme, ThemeSetting};
+use mimux_android::{AppWindow, Language, Screen, Theme, ThemeSetting, UpdateStatus};
 use slint::{ComponentHandle as _, PhysicalSize};
 
 use crate::support::{
     Frame, SoftwareScreen,
-    samples::{RELAY_NOT_RUNNING, RELAY_RUNNING, Sample},
+    samples::{
+        RELAY_NOT_RUNNING, RELAY_RUNNING, Sample, UPDATE_STATES_AFTER_OFFER, offered_update,
+    },
 };
 
 /// The directory `just android render` names for this test to write its pictures into.
@@ -83,6 +85,13 @@ fn every_home_state_and_screen_draws_in_both_languages_and_one_state_in_every_th
             frames.push((name.clone(), renderer.draw(&name).unwrap()));
         }
         RELAY_RUNNING.show(window);
+        let offered = [(UpdateStatus::Available as fn(_) -> _, "update-available")];
+        for (state, state_name) in offered.into_iter().chain(UPDATE_STATES_AFTER_OFFER) {
+            offered_update(state).unwrap().show(window);
+            let name = format!("home-{state_name}-{language_name}");
+            frames.push((name.clone(), renderer.draw(&name).unwrap()));
+        }
+        UpdateStatus::Current.show(window);
         for (screen, screen_name) in [(Screen::Settings, "settings"), (Screen::About, "about")] {
             window.set_screen(screen);
             let name = format!("{screen_name}-{language_name}");

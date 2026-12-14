@@ -1,9 +1,9 @@
 import { AboutScreen } from "about.slint";
-import { ComputerKind, ComputerStatus, ComputerView, HomeScreen, HomeView, NetworkStatus, RelayState, RelayView } from "home.slint";
+import { ComputerKind, ComputerStatus, ComputerView, HomeScreen, HomeView, NetworkStatus, RelayState, RelayView, UpdateState, UpdateView } from "home.slint";
 import { SettingsScreen } from "settings.slint";
 import { Theme, ThemeColors, ThemeName, ThemeSetting, Typography } from "theme.slint";
 
-export { ComputerKind, ComputerStatus, ComputerView, HomeView, NetworkStatus, RelayState, RelayView, Theme, ThemeColors, ThemeName, ThemeSetting }
+export { ComputerKind, ComputerStatus, ComputerView, HomeView, NetworkStatus, RelayState, RelayView, Theme, ThemeColors, ThemeName, ThemeSetting, UpdateState, UpdateView }
 
 export enum Screen {
     home,
@@ -15,7 +15,9 @@ export component AppWindow inherits Window {
     in-out property <Screen> screen: Screen.home;
     in property <HomeView> home;
     in property <RelayView> relay;
+    in property <UpdateView> update;
     callback wake-requested(name: string);
+    callback update-requested();
     callback theme-chosen(setting: ThemeSetting);
 
     title: "Mimux";
@@ -57,6 +59,10 @@ export component AppWindow inherits Window {
             if root.screen == Screen.home: HomeScreen {
                 view: root.home;
                 relay: root.relay;
+                update: root.update;
+                update-requested => {
+                    root.update-requested();
+                }
                 settings-requested => {
                     root.show(Screen.settings);
                 }

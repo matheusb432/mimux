@@ -146,3 +146,36 @@ msgstr "O celular só aceita pedidos para acordar da própria página."
 
 msgid "Open this page at the phone's tailnet address."
 msgstr "Abra esta página pelo endereço do celular na tailnet."
+
+msgid "Update available"
+msgstr "Atualização disponível"
+
+msgid "Downloading the update"
+msgstr "Baixando a atualização"
+
+msgid "Confirm the update"
+msgstr "Confirme a atualização"
+
+msgid "Let Mimux install the update"
+msgstr "Permita que o Mimux instale a atualização"
+
+msgid "The update didn't install"
+msgstr "A atualização não foi instalada"
+
+msgid "Version {} is ready to install. Android asks you to confirm."
+msgstr "A versão {} está pronta para instalar. O Android pede sua confirmação."
+
+msgid "Android asks you to confirm once version {} has downloaded."
+msgstr "O Android pede sua confirmação quando a versão {} terminar de baixar."
+
+msgid "Tap Install in Android's window to update to version {}."
+msgstr "Toque em Instalar na janela do Android para atualizar para a versão {}."
+
+msgid "Turn on Allow from this source in the setting that opened, then come back and tap Update."
+msgstr "Ative Permitir desta fonte na configuração que abriu, depois volte e toque em Atualizar."
+
+msgid "Check that the computer is on and this phone is on Tailscale, then try again."
+msgstr "Confira se o computador está ligado e se este celular está no Tailscale, depois tente de novo."
+
+msgid "Update"
+msgstr "Atualizar"

@@ -2,6 +2,8 @@
 //! the relay's foreground service calls `startRelay` as it starts, at boot or when the app opens.
 //! Both share one watch of the computers in the process.
 
+mod updater;
+
 use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
@@ -20,11 +22,12 @@ use slint::{
     ComponentHandle as _,
     android::android_activity::{MainEvent, PollEvent},
 };
+use updater::UPDATE;
 
 use crate::{
     AppWindow, BootInstant, ComputerListFile, ComputerWatch, FIRST_FRAME_LOG_LINE, HomeState,
     LOG_TAG, Language, PhonePorts, Relay, RelaySettings, RelayStatus, Theme, ThemeSetting,
-    ThemeSettingFile,
+    ThemeSettingFile, UpdateStatus,
 };
 
 /// How often the home screen shows what the watch and the relay are doing.
@@ -157,7 +160,7 @@ fn run(app: slint::android::AndroidApp) -> Result<(), Box<dyn std::error::Error>
 struct HomeScreen {
     window: slint::Weak<AppWindow>,
     watch: ComputerWatch,
-    shown: RefCell<Option<(HomeState, RelayStatus)>>,
+    shown: RefCell<Option<(HomeState, RelayStatus, UpdateStatus)>>,
     timer: slint::Timer,
 }
 
@@ -177,18 +180,23 @@ impl HomeScreen {
                 home.wake(&name);
             }
         });
+        window.on_update_requested(|| {
+            if let Some(update) = UPDATE.get() {
+                update.install();
+            }
+        });
         home
     }
 
     /// Reads the list again and looks for every computer, as the app comes to the front.
     fn resume(self: &Rc<Self>) {
         self.watch.look_again();
-        self.tick();
+        self.tick(true);
         let weak: Weak<Self> = Rc::downgrade(self);
         self.timer
             .start(slint::TimerMode::Repeated, HOME_TICK, move || {
                 if let Some(home) = weak.upgrade() {
-                    home.tick();
+                    home.tick(false);
                 }
             });
     }
@@ -197,18 +205,27 @@ impl HomeScreen {
         self.timer.stop();
     }
 
-    fn tick(&self) {
-        let state = (self.watch.read(BootInstant::now()), relay_status());
-        self.show(state);
+    fn tick(&self, came_to_front: bool) {
+        let now = BootInstant::now();
+        let home = self.watch.read(now);
+        let status = UPDATE.get().map_or_else(UpdateStatus::default, |update| {
+            update.check_if_due(
+                now,
+                came_to_front,
+                self.watch.page_origins().unwrap_or_default(),
+            );
+            update.status()
+        });
+        self.show((home, relay_status(), status));
     }
 
     fn wake(&self, name: &PhoneComputerName) {
         // The card shows what came of it on the next read, and the watch logs a refusal.
         let _ = self.watch.request_wake(name, BootInstant::now());
-        self.tick();
+        self.tick(false);
     }
 
-    fn show(&self, state: (HomeState, RelayStatus)) {
+    fn show(&self, state: (HomeState, RelayStatus, UpdateStatus)) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -218,6 +235,7 @@ impl HomeScreen {
         }
         state.0.show(&window);
         state.1.show(&window);
+        state.2.show(&window);
         *shown = Some(state);
     }
 }

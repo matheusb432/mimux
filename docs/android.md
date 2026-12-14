@@ -33,10 +33,10 @@ addresses = ["192.168.1.10", "desk"]
 `mac` and `home_gateway_mac` mean what they mean in [a computer's `wake` configuration](connections.md#waking-a-host): the card that listens for the wake packet, and the home router's card.
 `kind`, `desktop` or `laptop`, picks the card's icon and defaults to `desktop`.
 `addresses` are IP addresses or host names, such as a tailnet name, where the app looks for the computer.
-An optional `page_origins = ["https://desk.example.ts.net", …]` before the computers names the web app's pages whose sessions [the wake relay](#wake-relay) admits.
+An optional `page_origins = ["https://desk.example.ts.net", …]` before the computers names the web app's pages whose sessions [the wake relay](#wake-relay) admits and the servers the app checks for [updates](#updating-over-tailscale).
 The app reads the list again each time it comes to the front, and within seconds of the file changing while the home screen or [the relay's page](#wake-relay) shows the computers, so a new list shows without a reinstall; keys it does not know are ignored, and a list it cannot parse leaves the home screen without computers and logs why under the `mimux` tag.
-A box writes the list from the wake entries of [its Mimux configuration](connections.md#waking-a-host) whenever it [installs or updates the app](#installing), so nobody types a card address; [the agent guide](agents/android.md#the-computer-list) says what it writes.
-`just update` updates the phone only when the app's sources changed, so after a change to the configuration alone, write the list with `just android computers <adb serial>` on the box the phone is attached to.
+A box writes the list from the wake entries of [its Mimux configuration](connections.md#waking-a-host) when it [installs or updates the app over adb](#installing). [The agent guide](agents/android.md#the-computer-list) says what it writes.
+To refresh the list after a configuration change or add missing server addresses, run `just android computers <adb serial>` from that box.
 
 ## Waking
 
@@ -108,5 +108,20 @@ just android install <adb serial>
 The install also writes [the computer list](#the-computer-list).
 Once the app is installed on a phone attached over USB, `just update` on that box reinstalls it whenever its sources changed, writes the computer list again, and starts the wake relay again.
 The build signs the app with the release key whose properties file `MIMUX_ANDROID_SIGNING` names, so a later install replaces the app in place; a build signed with another key installs only after the app is uninstalled.
-When that variable is unset or names a missing file, the build stops before compiling anything.
+When that variable is unset or names a missing file, the build stops before compiling the app.
 [The agent guide](agents/android.md) covers building, checking, and the key.
+
+## Updating over Tailscale
+
+Once installed, Mimux can update itself without a cable, adb or browser pairing.
+[Publishing a build](agents/android.md#publishing-a-release) with `just android update` makes it available from that computer's Mimux server.
+With Tailscale connected, Mimux checks the servers in [the computer list](#the-computer-list) when it opens and periodically while in front.
+
+1. On the home screen, tap **Update** under **Update available**.
+2. If Android opens **Install unknown apps**, turn on **Allow from this source** for Mimux, go back and tap **Update** again.
+3. After the download, tap **Install** in Android's confirmation window. Android asks for confirmation on each update.
+
+Google Play Protect may also ask to send the app to Google for a scan. On the home-phone, **More details** shows **Install without scanning** for a build you trust.
+
+The phone keeps its computer list and settings, and the wake relay starts again.
+If the update fails, check that the computer is awake and the phone is on Tailscale, then tap **Try again**.

@@ -20,6 +20,7 @@ mod probe;
 mod relay;
 mod theme;
 mod tracker;
+mod update;
 mod watch;
 
 #[cfg(target_os = "android")]
@@ -39,12 +40,17 @@ pub use relay::{
 };
 pub use screens::{
     AppWindow, ComputerKind, RelayState, RelayView, Screen, Theme, ThemeColors, ThemeName,
-    ThemeSetting,
+    ThemeSetting, UpdateState, UpdateView,
 };
 pub use theme::{LoadThemeSettingError, ThemeSettingFile};
 pub use tracker::{
     ComputerTracker, PROBE_INTERVAL_IDLE, ProbeRequest, WAKE_CHECK_INTERVAL, WAKE_WAIT_MAX,
     WakeDecision,
+};
+pub use update::{
+    AppUpdate, InstallOutcome, InstallStart, InstalledBuild, UPDATE_CHECK_INTERVAL,
+    UPDATE_CHECK_RESUME_GAP, UPDATE_REQUEST_TIMEOUT, UpdateCheckSchedule, UpdateOffer,
+    UpdatePortError, UpdatePorts, UpdateStatus, built_abi,
 };
 pub use watch::{ComputerWatch, PhonePorts, WATCH_READ_GAP_MAX, WakeOutcome, WatchPorts};
 

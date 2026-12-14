@@ -43,6 +43,47 @@ export struct RelayView {
     address: string,
 }
 
+// Whether a server offers a newer build of the app and how its install goes; `version` is the
+// offered build's version name.
+export enum UpdateState { current, available, downloading, confirming, needs-permission, failed }
+
+export struct UpdateView {
+    state: UpdateState,
+    version: string,
+}
+
+// The offered build, its install's progress, and the button that installs it.
+component UpdateNotice inherits Notice {
+    in property <UpdateView> update;
+    callback update-requested();
+    property <UpdateState> state: update.state;
+    look: NoticeLook.panel;
+    tone: state == UpdateState.failed ? Tone.danger : state == UpdateState.needs-permission ? Tone.warning : Tone.accent;
+    icon: IconName.refresh;
+    title: state == UpdateState.available ? @tr("Update available")
+        : state == UpdateState.downloading ? @tr("Downloading the update")
+        : state == UpdateState.confirming ? @tr("Confirm the update")
+        : state == UpdateState.needs-permission ? @tr("Let Mimux install the update")
+        : @tr("The update didn't install");
+    body: state == UpdateState.available ? @tr("Version {} is ready to install. Android asks you to confirm.", update.version)
+        : state == UpdateState.downloading ? @tr("Android asks you to confirm once version {} has downloaded.", update.version)
+        : state == UpdateState.confirming ? @tr("Tap Install in Android's window to update to version {}.", update.version)
+        : state == UpdateState.needs-permission ? @tr("Turn on Allow from this source in the setting that opened, then come back and tap Update.")
+        : @tr("Check that the computer is on and this phone is on Tailscale, then try again.");
+    if root.state == UpdateState.available || root.state == UpdateState.needs-permission || root.state == UpdateState.failed: HorizontalLayout {
+        alignment: start;
+        padding-top: Spacing.step;
+        Button {
+            text: root.state == UpdateState.failed ? @tr("Try again") : @tr("Update");
+            icon: IconName.refresh;
+            size: ButtonSize.compact;
+            clicked => {
+                root.update-requested();
+            }
+        }
+    }
+}
+
 // The wake relay's state as a sentence, and where other devices reach it or why they cannot,
 // after the relay's icon.
 component RelayLine {
@@ -266,8 +307,10 @@ component NoComputers inherits VerticalLayout {
 export component HomeScreen {
     in property <HomeView> view;
     in property <RelayView> relay;
+    in property <UpdateView> update;
     callback settings-requested();
     callback wake-requested(name: string);
+    callback update-requested();
 
     VerticalLayout {
         AppBar {
@@ -281,6 +324,17 @@ export component HomeScreen {
             }
         }
 
+        if root.update.state != UpdateState.current: VerticalLayout {
+            padding-left: Spacing.page-inline;
+            padding-right: Spacing.page-inline;
+            padding-top: Spacing.page-inline;
+            UpdateNotice {
+                update: root.update;
+                update-requested => {
+                    root.update-requested();
+                }
+            }
+        }
         if root.view.computers.length == 0: NoComputers {
             vertical-stretch: 1;
         }

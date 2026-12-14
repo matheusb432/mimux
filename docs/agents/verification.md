@@ -37,6 +37,7 @@ The module's own crates test their SQL against the same catalog through gtl-infr
 
 [The Android guide](android.md) owns the app's build; this section owns its checks.
 `just test` covers the screens on Linux: [the screen tests](../../crates/mimux-android/tests/screens.rs) drive them through Slint's testing backend, and [the render test](../../crates/mimux-android/tests/render.rs) draws every home screen state from [sample values](../../crates/mimux-android/tests/support/samples.rs) and every other screen in both languages, and one state in each theme, with Slint's software renderer, whose pixels differ from what Skia draws on a device.
+[The release integration test](../../crates/mimux-server/tests/android_app.rs) publishes to a running hermetic server and reads the release and APKs without pairing. [The store tests](../../crates/mimux-infra/tests/android_app_releases.rs) cover retries and competing publishers. [The app's update tests](../../crates/mimux-android/src/update.rs) cover version selection, scheduling and install outcomes.
 [The wake relay's checks](android.md#wake-relay) cover its listener in `just test`, its page in headless WebKit through `just android page-check`, and its WebTransport sessions from the web app through `just e2e-home-phone`, below.
 UI automation sees the app's window as one opaque view, so checks on a device read the app's log and screenshots.
 `just android check <serial>` runs [the device check](../../crates/mimux-android/tests/device.rs), which restarts the installed app, waits for its first frame in the log, and saves a screenshot of its home screen once the screen's lower band, below the cards of a few computers, shows mostly the background of one of the app's themes, which it names.
@@ -46,6 +47,9 @@ Reach a screen other than home by tapping its button's coordinates in a screensh
 - Check on the `api27` emulator first, which runs the phone's Android 8.1; start it as the `android-devices` skill shows, and stop it afterwards if you started it.
 - Check Brazilian Portuguese on the emulator: Android 8.1 has no per-app language, so the app follows the device's. Run `adb root`, then `adb shell setprop persist.sys.locale pt-BR`, `adb shell stop` and `adb shell start`. The emulator keeps its data, and with it this language, across restarts, so set `en-US` back the same way and run `adb unroot` once done.
 - The home phone is in everyday use. Install only Mimux's app there, after `aapt2 dump badging` lists `armeabi-v7a` and a `minSdkVersion` of 27; change none of its settings, do not reboot it, and leave its log buffer as it is, since logging on the phone keeps running. Press Home after a check, so the phone shows its launcher again.
+
+To check [self-update](android.md#self-update-over-tailscale), start with an older signed build and keep the phone off USB during publication so the recipe leaves the install to the app.
+Compare the version code from the server's [release route](backend.md#android-app-releases) with `adb -s <serial> shell dumpsys package com.mimux.android` before and after [installing from the home screen](../android.md#updating-over-tailscale). Check that the installed code advanced to the offered one and that [the wake relay](android.md#wake-relay) returned to the foreground without reopening Mimux.
 
 ## MCP server changes
 
