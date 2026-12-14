@@ -41,12 +41,12 @@ The module's own crates test their SQL against the same catalog through gtl-infr
 [The wake relay's checks](android.md#wake-relay) cover its listener in `just test`, its page in headless WebKit through `just android page-check`, and its WebTransport sessions from the web app through `just e2e-home-phone`, below.
 UI automation sees the app's window as one opaque view, so checks on a device read the app's log and screenshots.
 `just android check <serial>` runs [the device check](../../crates/mimux-android/tests/device.rs), which restarts the installed app, waits for its first frame in the log, and saves a screenshot of its home screen once the screen's lower band, below the cards of a few computers, shows mostly the background of one of the app's themes, which it names.
-Reach a screen other than home by tapping its button's coordinates in a screenshot with `adb shell input tap`.
+Use `adb devices -l` to identify the target and pass its serial to adb. To reach another screen, read the button's coordinates from the screenshot and run `adb -s <serial> shell input tap <x> <y>`.
 
-- `just android install` writes this box's computers onto the device; to show made-up computers on an emulator instead, push a hand-written list in [the product page's format](../android.md#the-computer-list) with `adb -s <serial> push computers.toml /sdcard/Android/data/com.mimux.android/files/`. Computers named in it that do not answer show as asleep or off.
-- Check on the `api27` emulator first, which runs the phone's Android 8.1; start it as the `android-devices` skill shows, and stop it afterwards if you started it.
-- Check Brazilian Portuguese on the emulator: Android 8.1 has no per-app language, so the app follows the device's. Run `adb root`, then `adb shell setprop persist.sys.locale pt-BR`, `adb shell stop` and `adb shell start`. The emulator keeps its data, and with it this language, across restarts, so set `en-US` back the same way and run `adb unroot` once done.
-- The home phone is in everyday use. Install only Mimux's app there, after `aapt2 dump badging` lists `armeabi-v7a` and a `minSdkVersion` of 27; change none of its settings, do not reboot it, and leave its log buffer as it is, since logging on the phone keeps running. Press Home after a check, so the phone shows its launcher again.
+- Check first on a headless emulator running [the minimum supported Android version](../android.md#devices). Stop it afterwards if you started it.
+- `just android install <serial>` writes this box's computers onto the device. To show made-up computers on an emulator, push a hand-written list in [the product page's format](../android.md#the-computer-list) with `adb -s <serial> push computers.toml /sdcard/Android/data/com.mimux.android/files/`. Computers named in it that do not answer show as asleep or off.
+- Check Brazilian Portuguese on a dedicated emulator that supports `adb root`. Android 8.1 uses the system language for the app. Record the original locale with `adb -s <serial> shell getprop persist.sys.locale`. Run `adb -s <serial> root`, then `adb -s <serial> shell setprop persist.sys.locale pt-BR`, `adb -s <serial> shell stop` and `adb -s <serial> shell start`. The locale can persist across restarts. Restore the original value the same way and run `adb -s <serial> unroot` when done.
+- Use a physical phone with its owner's permission. Before installing Mimux, check that the device supports the APK's ABI and minimum API level shown by `aapt2 dump badging <apk>`.
 
 To check [self-update](android.md#self-update-over-tailscale), start with an older signed build and keep the phone off USB during publication so the recipe leaves the install to the app.
 Compare the version code from the server's [release route](backend.md#android-app-releases) with `adb -s <serial> shell dumpsys package com.mimux.android` before and after [installing from the home screen](../android.md#updating-over-tailscale). Check that the installed code advanced to the offered one and that [the wake relay](android.md#wake-relay) returned to the foreground without reopening Mimux.
@@ -69,8 +69,7 @@ Each runs, in headless Chromium at phone size, in English with a light theme and
 Use `just up` for an isolated served client and `just build-client --release` for a release artifact.
 `just up`'s hermetic server has no terminal adapter, so it serves no project workspace; [`mimux-dev demo`](cli.md#demo) serves its sample projects' workspaces through direct shells, and for tmux or another setup, check workspace behavior against a non-hermetic debug server whose `HOME` and `XDG_*` directories are temporary, whose `TMUX_TMPDIR` points a private tmux at a temporary directory, with stub `systemd-run`, `systemctl` and `tailscale` first on `PATH` and an explicit `MIMUX_CONFIG`.
 
-Desktop Chromium checks do not establish physical-phone or installed iOS PWA behavior; the owner's phone is an iPhone 11 on iOS 27.
-Verify those on the device when the change depends on them.
+When a change depends on physical-phone behavior or an installed iOS PWA, verify it on the device. Desktop Chromium checks cannot establish either.
 
 ## Native platforms
 
@@ -86,7 +85,7 @@ A fixture server gets a `DBUS_SYSTEM_BUS_ADDRESS` with no bus behind it, so its 
 Claude Code started with the user's `HOME` and a redirected `XDG_DATA_HOME` installs itself into that directory and repoints the user's `~/.local/bin/claude` at the copy, which breaks `claude` in every shell once the directory is deleted.
 A check that needs a real harness runs it with the user's environment unchanged apart from Mimux's own variables.
 Xvfb's software OpenGL does not establish hardware-driver behavior, and a private headless compositor has none of the user's monitors, scales, or settings; changes to OpenGL setup also need a user-authorized check in a real session.
-Focusing, minimizing, sending input to, restarting, or changing the user's running application requires user authorization; [the root update rule](../../AGENTS.md#rules) already authorizes its deployment restarts.
+Get user authorization before focusing, minimizing, sending input to, restarting, or changing an application in a live session. This includes restarts triggered by [deployment](../../AGENTS.md#deployment).
 Xvfb checks cover X11 clients, such as the pet and the oracle's Ghostty.
 
 mimux-gui's scenes, GTK tests, renderer oracle, and Mimux Shell checks run in a private headless GNOME Shell or on Xvfb, as [mimux-gui checks](gui-checks.md) describe.

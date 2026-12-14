@@ -103,7 +103,7 @@ The server prepares immutable import content before taking its mutation guard, w
 An explicitly empty Markdown body creates an empty draft or clears an existing body; omission on edit leaves it unchanged.
 These operations bypass marker-section parsing and task-body preset loading, retain every supplied body byte, and keep metadata under the usual task mutation rules.
 `TaskBodyWrite` distinguishes rendered content that receives file framing from verbatim content that retains its exact bytes for creation and guarded patches.
-See [task bodies](../task-bodies.md) for command examples, shorthand conflicts, and shell quoting.
+See [task bodies](../../tasks/task-bodies.md) for command examples, shorthand conflicts, and shell quoting.
 
 Every task record carries an opaque `ContentRevision` issued by its persistence adapter.
 Obsidian uses BLAKE3 over every exact byte of the complete task file, including formatting, whitespace, byte-order marks, line endings, and comments.

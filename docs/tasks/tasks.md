@@ -36,7 +36,7 @@ project: "my-app"
 ...
 ```
 
-Section markers, titles, heading levels and item styles come from `task_body` presets in the [user settings](../config/config.example.toml).
+Section markers, titles, heading levels and item styles come from `task_body` presets in the [user settings](../../config/tasks/config.example.toml).
 
 ## Editing
 

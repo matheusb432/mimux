@@ -63,7 +63,8 @@ Service-worker activation finishes after cache cleanup; it must not await page n
 Share their constants across declarations, parsing, and URL construction.
 Keep fixed section parsing in `const fn`; slot numbers, project validation, app IDs, and URL decoding run at runtime.
 A slot that names a machine resolves once the box the app calls has named itself, since only then is it known whether that machine is this box.
-A slot holds a session's number: `…/projects/wrk/2/terminal` on the box the app calls, `…/projects/wrk/tower:2/terminal` on tower; a session's [tool companions](terminal/browser-controls.md#tool-companions) show in its tab and have no slot of their own.
+Slots number a project's sessions from 1. For example, `…/projects/ink/2/terminal` opens the second session on the box the app calls, and `…/projects/ink/cedar:2/terminal` opens the second session on the host named `cedar`.
+A session's [tool companions](terminal/browser-controls.md#tool-companions) show in its tab and have no slot of their own.
 A configured app's section is `apps/<id>`, with a `link` query naming where its frame is; only app sections carry it, and an unusable link opens the app's root rather than failing the route.
 Project settings keep the `settings` route segment, but no drawer mode selects them: the gear at the end of the tab rail, which [the terminal tabs](../../crates/mimux-browser/src/views/terminal/ui/terminal_tabs.rs) show while the active context belongs to a project, pushes the context's settings route.
 

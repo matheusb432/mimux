@@ -1,5 +1,8 @@
 # Mimux
 
+Before starting work, read `AGENTS.local.md` if present in the main checkout (the first path in `git worktree list`), including when working in a linked worktree.
+Keep personal instructions in that ignored file.
+
 Mimux is a phone terminal and file viewer with a Rust server, installed CLI, and Leptos CSR client; its server also hosts gtl's git module and pwf's tasks module.
 
 Use Cargo for Rust dependencies and `just` as the repository command interface.
@@ -32,24 +35,10 @@ The git module's `gtl-*` crates are gtl's CLI, terminal UI, and server role, whi
 The tasks module's `pwf-*` crates are pwf's CLI, terminal UI, Neovim and MCP children, and server role, which mimux-server hosts; [Tasks](docs/agents/tasks/README.md) owns their boundaries.
 [The architecture gate](xtask/src/verbs/check_structure.rs) owns crate roles, modules, and allowed dependency edges, through its `PACKAGE_ROLES`, `module_of` and `allowed` definitions, and runs in `just check`; [crate instructions](crates/AGENTS.md) own the boundary rules.
 
-## Rules
+## Deployment
 
-- Never edit the [README](./README.md).
-- Run `just update` from the main checkout without asking once a verified change to the CLI, server, mimux-gui, Mimux Shell, gtl, pwf, mimux-pet, or the Android app is committed on `main`.
-  It reinstalls them here and on the other box, restarts a running server and Clawd on the new build, and stops a running quake window, which Mimux Shell starts again hidden, and a running Ask window, which the recipe starts again minimized when it ran in GNOME.
-  Last, on a box building with the Android toolchain, it publishes the signed Android app for phones to download from this box's server, even with no phone attached.
-  It also updates [eligible USB phones](docs/agents/android.md#updating-the-phone) over adb, rewriting their computer list from this box's configuration and restarting the app and its wake relay.
-  This permits Clawd to redraw his windows on the live display, the quake and Ask windows to close, the Ask window to start again minimized there, and the app to restart and its computer list to be rewritten on the phone; terminal sessions reattach, and the Ask window's conversations keep running in their sessions, so run it without waiting for a quiet moment.
-  When the other box is asleep, the update can't reach it: leave it asleep and say in your report that it still needs the update.
-  A change to mimux-pet alone needs only `just pet update`, which updates this box.
-- Write artifacts such as screenshots, logs, reports, and audition mockups with their media and scripts under `.artifacts/<topic>/` in the main checkout, the first path `git worktree list` prints, even from a worktree, so they outlive it.
-  Recipes and tools that write their own `.artifacts/` output keep writing it in the checkout that runs them.
-- For several pictures, use the contact sheets GUI scene recipes write, or tile one with `just contact-sheet`.
-- Keep specifications and implementation plans in their pwf task's files: the plan beside the task and other documents in its docs folder.
-
-### Git guidance
-
-- Land a task developed on another branch with `pwf task land` after squashing its commits into one per major outcome.
+`just update` can restart running applications, install on remote hosts and [update connected phones](docs/agents/android.md#updating-the-phone).
+Run it with the owner's authorization. The verification gates do not require deployment.
 
 ## Task guides
 

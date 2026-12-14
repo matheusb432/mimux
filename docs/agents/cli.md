@@ -52,9 +52,10 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 
 ## Implementation boundaries
 
-The `mimux` distribution crate supplies the installed binaries; Cargo owns binary installation and replacement.
-The CLI and server crates build `mimux-cli` and `mimux-dev` for checkout commands and integration tests; the distribution supplies the public `mimux` and `mimux-server` commands.
-On Linux, the [root install recipe](../../justfile) also installs `mimux-gui` from its own crate; the root update recipe runs it, then its other-box step, which runs [`mimux project deliver`](../cli-api.md#delivering-builds-to-the-other-boxes), which sends this box's built files to the other box, where the recipe installs them without compiling.
+The `mimux` distribution crate supplies the public `mimux` and `mimux-server` commands.
+The CLI and server crates build `mimux-cli` and `mimux-dev` for checkout commands and integration tests.
+The [`just install` recipe](../../justfile) installs locally. On Linux it replaces executables with `install` and includes `mimux-gui` from its own crate by default. Other platforms use `cargo install`.
+After the local install on Linux, `just update` runs [`mimux project deliver`](../cli-api.md#delivering-builds-to-the-other-boxes) if the restarted server answers. When the project enables build delivery, eligible hosts install the built files without recompiling.
 The [distribution](../../crates/mimux/Cargo.toml) and [CLI](../../crates/mimux-cli/Cargo.toml) manifests own install features.
 The [settings picker](../gui/configuration.md#settings-picker) reads and changes server-owned resources, such as profile membership, through `mimux-client` as the PWA does.
 It asks mimux-gui's session window over [the settings bus](../../crates/mimux-wire/src/ghostty/desktop_bus.rs) only for desktop-local state and actions, such as open tabs, previews, and catalog refreshes; [the bus client](../../crates/mimux-client/src/desktop_bus.rs) fails a call the window leaves unanswered past the window's own reply timeout.

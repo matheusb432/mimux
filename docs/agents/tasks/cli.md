@@ -64,7 +64,7 @@ With `--body <MARKDOWN>`, those positional words supply the title and the body i
 `--body` conflicts with the shorthand flags `--replace-body` and `--append-body` (`-a`).
 `--replace-body` replaces the title and body using shorthand; `--title` replaces only the title and may accompany `--append-body`.
 `pwf task edit --report` and `--commits` amend a done or cancelled task; [`task.md`](task.md#lifecycle) owns which edits closed tasks accept.
-[`task.md`](task.md) owns the content rules, and [task bodies](../task-bodies.md) provides command examples and shell quoting guidance.
+[`task.md`](task.md) owns the content rules, and [task bodies](../../tasks/task-bodies.md) provides command examples and shell quoting guidance.
 
 `pwf task sections [PROJECT]` prints `Preset: <name>`, one `<marker>  <heading>  <item style>` row per section, and the shorthand rules.
 Omitting the project selects the global preset, and paused projects apply their override.

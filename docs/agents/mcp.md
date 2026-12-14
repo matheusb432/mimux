@@ -103,4 +103,4 @@ Session and dispatch round trips run a private tmux on the fixture's `TMUX_TMPDI
 The monitor round trip needs no tmux: a stand-in on the tmux lifecycle names the test process as the tmux server and a `sleep` as a session's only pane.
 Focus on them with `just test -p mimux-mcp` and `just test -p mimux --test integration mcp::`.
 When a deliberate schema change fails the byte gate, set the cap a little above the size the assertion reports.
-Live checks against the user's server and window follow [the root update rule](../../AGENTS.md#rules) and [native platform rules](verification.md#native-platforms).
+Use an isolated server and a private display for window checks under the [native platform rules](verification.md#native-platforms). Checking a registration with `status` requires no changes to the running server or window.

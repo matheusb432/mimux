@@ -18,4 +18,4 @@ Cover OS access controls, success, validation and status mapping, every confirma
 Unix IPC changes require live-owner collision, stale recovery, private permissions, symlink/non-socket rejection, and replacement-safe cleanup tests.
 mimux's gates run on Linux; Windows and macOS code paths are not compiled there.
 
-After a verified change, `just update` installs `pwf`, `pwf-nvim`, `pwf-mcp`, and mimux-server on both boxes; smoke-test the installed `pwf` against the restarted server.
+After [deployment](../../../AGENTS.md#deployment), smoke-test the installed `pwf` against the restarted server.

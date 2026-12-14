@@ -80,7 +80,7 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
 
 ## Registration
 
-Follow the [root installation policy](../../../AGENTS.md#rules).
+See [deployment](../../../AGENTS.md#deployment) before installing.
 mimux's `just update` installs matching `pwf`, `pwf-mcp`, and mimux-server executables from this checkout.
 `mimux agents install` registers `pwf-mcp` for Claude Code and Codex as [MCP registration](../mcp.md#registration) describes.
 

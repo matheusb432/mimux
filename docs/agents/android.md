@@ -37,7 +37,7 @@ A box without the Android toolchain skips this step, as does a box installing an
 
 [The build counter](../../xtask/src/verbs/android/version.rs) reserves increasing Android version codes across checkouts on this box, even for builds started in the same second. Reusing a build keeps its code.
 The version name includes a [source fingerprint](../../xtask/src/verbs/android/source_fingerprint.rs) after `+`. It covers the files Git tracks or would track, as they are on disk, under `mimux-android` and the workspace packages it builds against, plus workspace build files.
-[The update recipe](../../xtask/src/verbs/android.rs) builds for the home phone's CPU architecture (ABI), `armeabi-v7a`. It can reuse this checkout's last Gradle release if its fingerprint matches and its APKs are present, including that ABI.
+[The update recipe](../../xtask/src/verbs/android.rs) builds for 32-bit ARM (ABI `armeabi-v7a`). It can reuse this checkout's last Gradle release if its fingerprint matches and its APKs are present, including that ABI.
 For reuse, the build must match or supersede both the published version and the versions found on eligible USB phones.
 [The publisher](../../xtask/src/verbs/android/release.rs) reads Gradle's `output-metadata.json` and passes the release's APKs to [the server's local publish command](backend.md#android-app-releases).
 For both publishing and writing the computer list, [the server helper](../../xtask/src/verbs/android/server.rs) uses the binary `just update` supplies in `MIMUX_SERVER_EXE` or builds the checkout's server into `target/install`.
@@ -104,28 +104,23 @@ Slint's royalty-free licence asks for its `AboutSlint` credit on an About screen
 - [The page](../../crates/mimux-android/src/relay/page.rs), with [its style](../../crates/mimux-android/src/relay/page.css) and [its script](../../crates/mimux-android/src/relay/page.js), draws the Cards look from the theme's tokens; [its wording](../../crates/mimux-android/src/relay/wording.rs) takes Brazilian Portuguese from the app's `.po` file, which also holds the page's own messages.
 - [The Java classes](../../crates/mimux-android/android/app/src/main/java/com/mimux/android): `MainActivity` extends `NativeActivity` and starts `RelayService`, the foreground service that holds a Wi-Fi lock and calls the library's `startRelay` over JNI with the external files directory, which holds the computer list, and the internal files directory, which holds the certificates; [`BootReceiver`](../../crates/mimux-android/android/app/src/main/java/com/mimux/android/BootReceiver.java) starts the service at boot and on `MY_PACKAGE_REPLACED` after an update. [The manifest](../../crates/mimux-android/android/app/src/main/AndroidManifest.xml) declares them, the `specialUse` service type, and their permissions, and [its resources](../../crates/mimux-android/android/app/src/main/res) hold the notification's words and icon.
 
-The app is exempt from battery optimisation on the home phone, so Doze leaves its network open with the screen off.
-After installing the app on a phone for the first time, exempt it with:
+Android's Doze mode can suspend the relay's network access while the screen is off.
+After the first install, run this command on an authorised device to exempt Mimux from battery optimisation.
 
 ```sh
 adb -s <serial> shell dumpsys deviceidle whitelist +com.mimux.android
 ```
 
-`adb shell dumpsys deviceidle whitelist` lists the exempt apps.
+`adb -s <serial> shell dumpsys deviceidle whitelist` lists the exempt apps.
+A device manufacturer's power manager can still put the app to sleep. The relay is unreachable if Wi-Fi drops, even while the service holds its Wi-Fi lock.
 
-Measured on the home phone:
-
-- After a reboot of the phone, `BootReceiver` started the relay with no app opened, and its page answered 18 s after boot completed.
-- Through 24 h 22 min on battery, while Doze reached light idle only, the relay's process and foreground service ran without a restart and held the Wi-Fi lock. The screen stayed off for the first 23 h 41 min, until the app was opened by hand from the launcher, and the listener logged page reads only after that opening. Wi-Fi dropped once for 16 min despite the lock and came back at one of Doze's maintenance windows; the page cannot be reached during such a drop.
-- The phone's own power monitor, separate from battery optimisation, can put apps to sleep; Mimux is exempt from it on the home phone.
-
-Checks:
+### Relay checks
 
 - [The relay tests](../../crates/mimux-android/tests/relay.rs) drive the listener over TCP on the loopback address, in front of [a fixture](../../crates/mimux-android/tests/support/relay_fixture.rs) whose networks, looks, and packets are stand-ins and whose certificates live in a directory of its own; `just test` runs them.
 - [The WebTransport tests](../../crates/mimux-android/tests/relay_web_transport.rs) reach that fixture with a native wtransport client that pins the hashes `GET /certificates` lists: admission by origin and path, hello, reads and wakes, the wake limit shared with the page, the session cap, certificates that outlive a restart from the same directory, and the certificate served once the relay's clock enters a new week; `just test` runs them too. The schedule's and the session book's decisions have unit tests beside them, with fixed times.
-- `just android page-check` runs [the page check](../../crates/mimux-android/tests/relay_page.rs) in headless WebKit at the iPhone 11's size against that fixture, in both languages and colour schemes, through a wake's progress and outcome and off the home network.
+- `just android page-check` runs [the page check](../../crates/mimux-android/tests/relay_page.rs) in headless WebKit at a phone viewport of 414 × 896 CSS pixels against that fixture, in both languages and colour schemes, through a wake's progress and outcome and off the home network.
 - [The web app's home phone and device lock checks](verification.md#client-and-browser-changes) start the relay through the library's public `Relay::start`, `RelaySettings`, and `WatchPorts` from [their own stand-in](../../benchmarks/browser/src/home_phone_relay.rs), so the library also builds on a desktop host outside its tests.
-- On a device, `adb shell dumpsys activity services com.mimux.android` shows `RelayService` with `isForeground=true`, and the app's log says `wake relay: Listening` with the address, or `NoTailnetAddress` on an emulator, which has no tailnet, then `the wake relay takes WebTransport sessions at` the same address. `curl http://<address>/certificates` from a box on the tailnet lists the certificates.
+- On a device, check for `RelayService` with `isForeground=true` in `adb -s <serial> shell dumpsys activity services com.mimux.android`. Without a tailnet address, the app logs `NoTailnetAddress`. With one, look for `wake relay: Listening` and `the wake relay takes WebTransport sessions at` with the same address. From a box on the tailnet, `curl http://<address>/certificates` lists the certificates.
 
 ## Release key
 
