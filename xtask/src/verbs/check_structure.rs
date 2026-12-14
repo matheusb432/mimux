@@ -285,8 +285,7 @@ enum Role {
     LocalTransport,
     /// Marks that compile away outside benchmark builds, which any crate may place.
     Instrumentation,
-    /// An adapter the server shares with native apps, which take it without the server's other
-    /// adapters.
+    /// An adapter shared across process roots without pulling in the rest of infrastructure.
     SharedAdapter,
     Unclassified,
 }
@@ -329,6 +328,7 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux-browser", Role::Client),
     ("mimux-cli", Role::Cli),
     ("mimux-client", Role::RpcClient),
+    ("mimux-codex-locks", Role::SharedAdapter),
     ("mimux-gui", Role::NativeClient),
     ("mimux-gui-tests", Role::TestHarness),
     ("mimux-i18n", Role::Frontend),
@@ -404,7 +404,7 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
             "application may depend only on models, wire, or backend libraries"
         }
         (Role::Infra, _) => {
-            "infra may depend only on application, models, wire, backend libraries, migration, or native-service adapters"
+            "infra may depend only on application, models, wire, backend libraries, migration, native-service adapters, or shared adapters"
         }
         (Role::Migrator, _) => "migration library may not depend on workspace crates",
         (Role::Server, _) => {
@@ -419,7 +419,7 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
         (Role::Distribution, _) => "distribution may depend only on installed process-root crates",
         (Role::Transport, _) => "transport may depend only on wire",
         (Role::Mcp, _) => {
-            "the MCP server may depend only on models, wire, frontend libraries, and the reusable gRPC client"
+            "the MCP server may depend only on models, wire, frontend libraries, the reusable gRPC client, or shared adapters"
         }
         (Role::Frontend | Role::RpcClient, _) => {
             "frontend crates may not depend on the client process root"
@@ -512,6 +512,7 @@ fn allowed(source: Role, target: Role) -> bool {
                 | Role::BackendLibrary
                 | Role::NativeService
                 | Role::Migrator
+                | Role::SharedAdapter
         ),
         Role::Server => matches!(
             target,
@@ -563,7 +564,7 @@ fn allowed(source: Role, target: Role) -> bool {
         ),
         Role::Mcp => matches!(
             target,
-            Role::Models | Role::Wire | Role::RpcClient | Role::Frontend
+            Role::Models | Role::Wire | Role::RpcClient | Role::Frontend | Role::SharedAdapter
         ),
         Role::NativeClient => matches!(
             target,
@@ -836,8 +837,10 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_adapter_serves_the_server_and_native_apps_without_the_servers_other_adapters() {
+    fn shared_adapters_serve_infra_and_process_roots_without_exposing_infra_to_clients() {
         for (source, target) in [
+            ("mimux-infra", "mimux-codex-locks"),
+            ("pwf-mcp", "mimux-codex-locks"),
             ("mimux-server", "mimux-wake-on-lan"),
             ("mimux-gui", "mimux-wake-on-lan"),
             ("mimux-wake-on-lan", "mimux-application"),
@@ -846,6 +849,9 @@ mod tests {
             assert_eq!(edge(source, target), None, "{source} -> {target}");
         }
         for (source, target) in [
+            ("mimux-codex-locks", "mimux-infra"),
+            ("pwf-mcp", "mimux-infra"),
+            ("pwf-infra", "mimux-codex-locks"),
             ("mimux-wake-on-lan", "mimux-infra"),
             ("mimux-wake-on-lan", "mimux-wire"),
             ("mimux-cli", "mimux-wake-on-lan"),

@@ -389,7 +389,7 @@ async fn launch_inline(
     let available = executable.is_some();
     let command = launch.prepare(executable).await?;
     if let Some(thread) = &command.codex_thread {
-        remember_codex_thread(thread, &inline.environment);
+        remember_codex_thread(thread, &inline.environment, &working_directory);
     }
     if let Some(setup_command) = &inline.setup
         && available
@@ -409,6 +409,7 @@ async fn launch_inline(
 fn remember_codex_thread(
     thread: &CodexThreadId,
     environment: &std::collections::HashMap<String, String>,
+    working_directory: &std::path::Path,
 ) {
     let Some(launch) = environment.get(SessionLaunchContext::ENVIRONMENT_VARIABLE) else {
         return;
@@ -422,6 +423,7 @@ fn remember_codex_thread(
     let state = AgentSessionState {
         launch: launch.clone(),
         base_commit: None,
+        working_directory: Some(working_directory.to_path_buf()),
     };
     if let Err(error) = state.store_to(&path) {
         eprintln!(

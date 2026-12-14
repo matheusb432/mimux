@@ -28,9 +28,10 @@ pub(crate) struct Parameters {
 
 pub(crate) async fn execute(
     client: &PwfClient,
+    directory: Option<&std::path::Path>,
     parameters: Parameters,
 ) -> Result<String, ToolError> {
-    let project_id = project::require(client, parameters.project.as_deref()).await?;
+    let project_id = project::require(client, parameters.project.as_deref(), directory).await?;
     let request_id = pwf_client::generate_request_id()
         .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
     let created = client

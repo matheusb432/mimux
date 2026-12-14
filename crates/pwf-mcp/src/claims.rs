@@ -1,10 +1,15 @@
-//! Claims this agent process holds, kept alive by one server stream per task.
+//! Claims one agent holds, kept alive by one server stream per task.
 //!
-//! A claim lasts while its stream stays open, so the server releases it when this process exits.
+//! A claim lasts while its stream stays open, so the server releases it when the agent exits.
 //! After a lost connection, including a server restart, the process restores its claims with
 //! capped backoff until they are released or the process exits.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use pwf_client::{ClientError, Code, PwfClient, pb, task::TaskClaimStream};
 use pwf_models::{claim::ConversationId, session::SessionLaunchContext};
@@ -91,29 +96,20 @@ struct HeldTask {
     keeper: JoinHandle<()>,
 }
 
+impl Drop for HeldTask {
+    fn drop(&mut self) {
+        self.keeper.abort();
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ClaimHolder {
     held: Mutex<HashMap<String, HeldTask>>,
 }
 
 impl ClaimHolder {
-    pub(crate) async fn claim(
-        self: &Arc<Self>,
-        client: Arc<PwfClient>,
-        task_id: String,
-        claimant: Claimant,
-        takeover: bool,
-        context: &RequestContext<RoleServer>,
-    ) -> Result<ClaimResult, ToolError> {
-        self.claim_with_base(
-            client,
-            task_id,
-            claimant,
-            takeover,
-            current_commit().await,
-            Some(context),
-        )
-        .await
+    pub(super) fn is_idle(&self) -> bool {
+        self.held.try_lock().is_ok_and(|held| held.is_empty())
     }
 
     pub(crate) async fn claim_with_base(
@@ -142,7 +138,7 @@ impl ClaimHolder {
                 ));
             }
         };
-        let holder = Arc::clone(self);
+        let holder = Arc::downgrade(self);
         let keeper_task_id = claim.task_id.clone();
         let mut held = self.held.lock().await;
         if context.is_some_and(|context| context.ct.is_cancelled()) {
@@ -150,39 +146,37 @@ impl ClaimHolder {
         }
         let keeper = tokio::spawn(async move {
             keep(client, stream, request).await;
-            holder.held.lock().await.remove(&keeper_task_id);
+            if let Some(holder) = holder.upgrade() {
+                holder.held.lock().await.remove(&keeper_task_id);
+            }
         });
-        if let Some(previous) = held.insert(
+        held.insert(
             claim.task_id.clone(),
             HeldTask {
                 base_commit,
                 keeper,
             },
-        ) {
-            previous.keeper.abort();
-        }
+        );
         Ok(ClaimResult::Granted(claim))
     }
 
     /// Closes the claim stream, which releases the claim on the server.
     pub(crate) async fn release(&self, task_id: &str) -> bool {
-        match self.held.lock().await.remove(task_id) {
-            Some(task) => {
-                task.keeper.abort();
-                true
-            }
-            None => false,
-        }
+        self.held.lock().await.remove(task_id).is_some()
     }
 
     pub(crate) async fn holds(&self, task_id: &str) -> bool {
         self.held.lock().await.contains_key(task_id)
     }
 
-    /// Returns `base..HEAD` when commits were added since this process claimed the task.
-    pub(crate) async fn commits_since_claim(&self, task_id: &str) -> Option<String> {
+    /// Returns `base..HEAD` when commits were added since the caller claimed the task.
+    pub(crate) async fn commits_since_claim(
+        &self,
+        task_id: &str,
+        directory: Option<&Path>,
+    ) -> Option<String> {
         let base = self.held.lock().await.get(task_id)?.base_commit.clone()?;
-        let head = current_commit().await?;
+        let head = current_commit(directory?).await?;
         (head != base).then(|| format!("{base}..{head}"))
     }
 }
@@ -279,14 +273,15 @@ async fn reclaim(client: &PwfClient, request: &pb::ClaimTaskRequest) -> Option<T
 /// A task owns the Git process so that a caller's cancellation or the timeout kills it and waits
 /// for its exit. Tokio reaps a dropped child only when its runtime next wakes for another reason,
 /// which would leave a cancelled lookup's process behind until the agent's next request.
-pub(super) async fn current_commit() -> Option<String> {
+pub(super) async fn current_commit(directory: &Path) -> Option<String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    tokio::spawn(read_commit(sender));
+    tokio::spawn(read_commit(directory.to_path_buf(), sender));
     receiver.await.ok().flatten()
 }
 
-async fn read_commit(mut sender: tokio::sync::oneshot::Sender<Option<String>>) {
+async fn read_commit(directory: PathBuf, mut sender: tokio::sync::oneshot::Sender<Option<String>>) {
     let Ok(mut git) = tokio::process::Command::new("git")
+        .current_dir(directory)
         .args(["rev-parse", "--short=12", "HEAD"])
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())

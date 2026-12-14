@@ -324,8 +324,8 @@ fn projects_list_and_show_note_paths() -> anyhow::Result<()> {
 }
 
 #[test]
-fn task_land_refuses_until_landing_is_on_then_lands_the_worktree_it_runs_in() -> anyhow::Result<()>
-{
+fn task_land_refuses_until_landing_is_on_then_lands_the_worktree_the_caller_names()
+-> anyhow::Result<()> {
     let fixture = Fixture::with_server()?;
     let project = fixture.add_project("ALP", "Alpha")?;
     let git = |directory: &std::path::Path, arguments: &[&str]| -> anyhow::Result<String> {
@@ -366,7 +366,7 @@ fn task_land_refuses_until_landing_is_on_then_lands_the_worktree_it_runs_in() ->
             "add",
             "--quiet",
             "-b",
-            "alp1",
+            "feature",
             &worktree_argument,
             "HEAD",
         ],
@@ -375,10 +375,14 @@ fn task_land_refuses_until_landing_is_on_then_lands_the_worktree_it_runs_in() ->
     git(&worktree, &["add", "one.txt"])?;
     git(&worktree, &["commit", "--quiet", "-m", "add one"])?;
     let head = git(&worktree, &["rev-parse", "HEAD"])?;
-    let mut mcp = fixture.mcp(&worktree)?;
+    let mut mcp = fixture.mcp_as("codex-mcp-client", &fixture.path(""), &[])?;
+    let meta = json!({
+        "threadId": "thread-land",
+        "x-codex-turn-metadata": {"workspaces": {(worktree_argument): {}}}
+    });
     let land = json!({"ids": ["alp1"], "report": "Shipped."});
 
-    let refused = mcp.call("task_land", &land)?;
+    let refused = mcp.call_with_meta("task_land", &land, &meta)?;
     assert!(
         refused.is_error && refused.text.contains("landing is off for project ALP"),
         "{refused:?}"
@@ -386,9 +390,9 @@ fn task_land_refuses_until_landing_is_on_then_lands_the_worktree_it_runs_in() ->
 
     fixture.pwf(&["project", "edit", "ALP", "--land", "builtin"])?;
     assert_eq!(
-        mcp.ok("task_land", &land)?,
+        mcp.call_with_meta("task_land", &land, &meta)?.text,
         format!(
-            "landed alp1 on main at {} (1 commit); ALP-0001 closed; worktree removed, continue \
+            "landed feature on main at {} (1 commit); ALP-0001 closed; worktree removed, continue \
              in {}\n",
             &head[..12],
             project.source.display()
@@ -937,12 +941,17 @@ fn codex_threads_pwf_launched_claim_their_tasks_through_a_shared_child() -> anyh
         &thread("thread-launched"),
     )?;
     ensure!(!outcome.is_error, "{}", outcome.text);
-    wait_for(
-        &mut shared,
-        "task_get",
-        &json!({"id": "ALP-0001", "body": false}),
-        |text| text.contains("(this agent)"),
+    assert!(outcome.text.contains("(this agent)"), "{}", outcome.text);
+    let other = shared.call_with_meta(
+        "task_claim",
+        &json!({"id": "ALP-0001", "release": true}),
+        &thread("thread-elsewhere"),
     )?;
+    assert!(
+        other.text.contains("not claimed by this agent"),
+        "{}",
+        other.text
+    );
     assert_eq!(claim_of("ALP-0001")?["agent"], "codex");
     assert_eq!(claim_of("ALP-0001")?["session_id"], "3f9c2e");
 
@@ -961,6 +970,108 @@ fn codex_threads_pwf_launched_claim_their_tasks_through_a_shared_child() -> anyh
     ensure!(!claimed.is_error, "{}", claimed.text);
     assert_eq!(claim_of("ALP-0003")?["agent"], "codex");
     assert_eq!(claim_of("ALP-0003")?["session_id"], serde_json::Value::Null);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_claims_record_commits_in_the_callers_checkout() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::with_server()?;
+    let project = fixture.add_project("ALP", "Alpha")?;
+    for title in ["Dispatched work", "Other checkout"] {
+        fixture.pwf(&["task", "add", "ALP", title])?;
+    }
+    let associations = fixture.path("xdg-state/pwf/agent-sessions/codex");
+    fs::create_dir_all(&associations)?;
+    fs::write(
+        associations.join("main-thread.json"),
+        json!({"launch": "3f9c2e:codex:ALP-0001", "working_directory": project.source}).to_string(),
+    )?;
+    let bin = fixture.path("bin");
+    fs::create_dir_all(&bin)?;
+    fs::write(bin.join("git"), "#!/bin/sh\n/bin/cat head\n")?;
+    fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755))?;
+    let checkout = fixture.path("other");
+    fs::create_dir(&checkout)?;
+    fs::write(project.source.join("head"), "aaaaaaaaaaaa")?;
+    fs::write(checkout.join("head"), "bbbbbbbbbbbb")?;
+    let mut shared = fixture.mcp_as(
+        "codex-mcp-client",
+        &fixture.path(""),
+        &[("PATH", bin.as_os_str())],
+    )?;
+    let main = json!({"threadId": "main-thread"});
+    let child = json!({"threadId": "child", "sessionId": "main-thread"});
+    let other = json!({
+        "threadId": "other",
+        "x-codex-turn-metadata": {"workspaces": {(checkout.to_string_lossy().as_ref()): {}}}
+    });
+    let found = shared.call_with_meta("task_find", &json!({}), &child)?;
+    assert!(found.text.starts_with("scope: ALP "), "{}", found.text);
+    let claimed = shared.call_with_meta("task_claim", &json!({"id":"alp2"}), &other)?;
+    ensure!(!claimed.is_error, "{}", claimed.text);
+    fs::write(project.source.join("head"), "cccccccccccc")?;
+    fs::write(checkout.join("head"), "dddddddddddd")?;
+    for (id, meta, commits) in [
+        ("alp1", main, "aaaaaaaaaaaa..cccccccccccc"),
+        ("alp2", other, "bbbbbbbbbbbb..dddddddddddd"),
+    ] {
+        let done = shared.call_with_meta(
+            "task_update",
+            &json!({"id":id,"status":"done","report":"Completed."}),
+            &meta,
+        )?;
+        ensure!(!done.is_error, "{}", done.text);
+        let task = shared.ok("task_get", &json!({"id":id}))?;
+        assert!(task.contains(commits), "{task}");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unloading_a_codex_thread_releases_its_claims_and_resume_restores_the_dispatch()
+-> anyhow::Result<()> {
+    let fixture = Fixture::with_server()?;
+    let project = fixture.add_project("ALP", "Alpha")?;
+    for title in ["Dispatched", "Manual", "Independent"] {
+        fixture.pwf(&["task", "add", "ALP", title])?;
+    }
+    let associations = fixture.path("xdg-state/pwf/agent-sessions/codex");
+    fs::create_dir_all(&associations)?;
+    fs::write(
+        associations.join("first.json"),
+        r#"{"launch":"3f9c2e:codex:ALP-0001"}"#,
+    )?;
+    let locks = fixture.path("home/.codex/thread-writer-locks");
+    fs::create_dir_all(&locks)?;
+    let first = fs::File::create(locks.join("first.lock"))?;
+    first.lock()?;
+    let second = fs::File::create(locks.join("second.lock"))?;
+    second.lock()?;
+    let mut shared = fixture.mcp_as("codex-mcp-client", &project.source, &[])?;
+    let mut observer = fixture.mcp(&project.source)?;
+    let thread = json!({"threadId": "first"});
+    for (id, meta) in [
+        ("alp2", thread.clone()),
+        ("alp3", json!({"threadId": "second"})),
+    ] {
+        let claim = shared.call_with_meta("task_claim", &json!({"id":id}), &meta)?;
+        ensure!(!claim.is_error, "{}", claim.text);
+    }
+    let running = json!({"running":true});
+    wait_for(&mut observer, "task_find", &running, |text| {
+        text.contains("ALP-0001") && text.contains("ALP-0002") && text.contains("ALP-0003")
+    })?;
+    first.unlock()?;
+    wait_for(&mut observer, "task_find", &running, |text| {
+        !text.contains("ALP-0001") && !text.contains("ALP-0002") && text.contains("ALP-0003")
+    })?;
+    first.lock()?;
+    let resumed = shared.call_with_meta("task_get", &json!({"id":"alp1"}), &thread)?;
+    assert!(resumed.text.contains("(this agent)"), "{}", resumed.text);
     Ok(())
 }
 

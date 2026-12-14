@@ -12,6 +12,7 @@
 | Pure syntax highlighting | [AST parser](../../crates/mimux-ast-parser/src/lib.rs) |
 | Database, filesystem, multiplexer, PTY, and SSH adapters | [Infrastructure](../../crates/mimux-infra/src/lib.rs) |
 | Native current-user service registration and lifecycle | [Native service](../../crates/mimux-native-service/src/lib.rs) |
+| Codex home lookup and Linux thread writer lock snapshots shared by infrastructure and pwf-mcp | [Codex locks](../../crates/mimux-codex-locks/src/lib.rs) |
 | Sending Wake-on-LAN packets over UDP, an adapter the server shares with native apps | [Wake-on-LAN sender](../../crates/mimux-wake-on-lan/src/lib.rs) |
 | Whether a client offers to wake a host, how its wake goes, and when the host counts as answering, for the phone, mimux-gui, and `mimux wake --wait` | [Wake progress](../../crates/mimux-models/src/terminal/remote_host/wake_progress.rs) |
 | Embedded migration catalog and ledger validation | [Migrator](../../crates/mimux-migrator/src/lib.rs) |

@@ -36,6 +36,14 @@ fn modules_meet_only_through_process_roots_and_inner_layers_stay_framework_free(
     package(directory.path(), "sqlx", &[]);
     package(&crates, "gtl-stage-trace", &[]);
     package(&crates, "mimux-local-transport", &[]);
+    package(&crates, "mimux-codex-locks", &[]);
+    for consumer in ["mimux-infra", "pwf-mcp"] {
+        package(
+            &crates,
+            consumer,
+            &[("mimux-codex-locks", "../mimux-codex-locks")],
+        );
+    }
     package(
         &crates,
         "mimux-models",

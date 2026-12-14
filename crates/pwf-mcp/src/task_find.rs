@@ -33,13 +33,14 @@ pub(crate) struct Parameters {
 
 pub(crate) async fn execute(
     client: &PwfClient,
+    directory: Option<&std::path::Path>,
     parameters: Parameters,
 ) -> Result<String, ToolError> {
     let limit = parameters
         .limit
         .unwrap_or(LIMIT_DEFAULT)
         .clamp(1, LIMIT_MAX);
-    let project_id = project::resolve(client, parameters.project.as_deref()).await?;
+    let project_id = project::resolve(client, parameters.project.as_deref(), directory).await?;
     let mut output = String::new();
     if parameters.project.is_none()
         && let Some(project_id) = &project_id

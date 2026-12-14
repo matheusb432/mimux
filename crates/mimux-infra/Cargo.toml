@@ -21,6 +21,7 @@ getrandom = { workspace = true }
 hmac = "0.13"
 sha2 = { workspace = true }
 mimux-application = { workspace = true }
+mimux-codex-locks = { workspace = true }
 mimux-replica-application = { workspace = true }
 mimux-replica-infra = { workspace = true }
 mimux-replica-models = { workspace = true }

@@ -83,6 +83,7 @@ pub(super) const MCP_SERVERS: [McpServerEntry; 2] = [
         arguments: &[],
         codex_environment: &[
             "PWF_SESSION",
+            "CODEX_HOME",
             "MIMUX_PORT",
             "MIMUX_CONFIG",
             "MIMUX_RUNTIME_DIR",

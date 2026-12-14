@@ -8092,6 +8092,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mimux-codex-locks"
+version = "0.1.0"
+
+[[package]]
 name = "mimux-gui"
 version = "0.1.0"
 dependencies = [
@@ -8198,6 +8202,7 @@ dependencies = [
  "jiff",
  "libc",
  "mimux-application",
+ "mimux-codex-locks",
  "mimux-migrator",
  "mimux-models",
  "mimux-native-service",
@@ -10482,6 +10487,7 @@ name = "pwf-mcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "mimux-codex-locks",
  "pwf-client",
  "pwf-land",
  "pwf-models",

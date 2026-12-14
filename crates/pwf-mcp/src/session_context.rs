@@ -75,9 +75,7 @@ impl SessionContext {
         })
     }
 
-    /// The dispatch pwf recorded for a Codex thread it launched, which a resumed thread claims
-    /// again without takeover. It keeps no commit baseline: an MCP child of Codex's shared
-    /// app-server daemon serves several threads and runs in none of their directories.
+    /// A new claim on resume uses the calling thread's checkout without taking over.
     pub(super) const fn restored_codex(launch: SessionLaunchContext) -> Self {
         Self {
             launch,
@@ -88,15 +86,16 @@ impl SessionContext {
     }
 
     /// Saves a fresh dispatch's baseline, or reuses the one recorded before a resume.
-    pub(super) async fn prepare_base_commit(&self) -> Option<String> {
-        if !self.takeover {
+    pub(super) async fn prepare_base_commit(&self, directory: Option<&Path>) -> Option<String> {
+        if !self.takeover && self.launch.agent == Agent::Claude {
             return self.base_commit.clone();
         }
-        let base_commit = crate::claims::current_commit().await;
+        let base_commit = crate::claims::current_commit(directory?).await;
         if let Some(path) = &self.path {
             let stored = AgentSessionState {
                 launch: self.launch.to_string(),
                 base_commit: base_commit.clone(),
+                working_directory: None,
             };
             if let Err(error) = stored.store_to(path) {
                 eprintln!("pwf-mcp: cannot save {}: {error:#}", path.display());
@@ -108,15 +107,22 @@ impl SessionContext {
 
 /// The Codex threads a tool call names in its request metadata, the calling thread's first.
 pub(super) fn codex_threads(meta: &RequestMetaObject) -> Vec<CodexThreadId> {
-    CODEX_META_KEYS
+    let mut threads: Vec<_> = CODEX_META_KEYS
         .iter()
         .filter_map(|key| meta.get(*key)?.as_str())
         .filter_map(|value| CodexThreadId::try_new(value.to_owned()).ok())
-        .collect()
+        .collect();
+    threads.dedup();
+    threads
+}
+
+pub(super) struct CodexDispatch {
+    pub(super) launch: SessionLaunchContext,
+    pub(super) directory: Option<PathBuf>,
 }
 
 /// Reads the dispatch pwf recorded when it launched the Codex thread `thread`, if it did.
-pub(super) fn codex_thread_launch(thread: &CodexThreadId) -> Option<SessionLaunchContext> {
+pub(super) fn codex_thread_launch(thread: &CodexThreadId) -> Option<CodexDispatch> {
     let path = AgentSessionState::codex_thread_path(thread)?;
     read_context_of(&path, Agent::Codex)
         .inspect_err(|error| {
@@ -124,7 +130,10 @@ pub(super) fn codex_thread_launch(thread: &CodexThreadId) -> Option<SessionLaunc
         })
         .ok()
         .flatten()
-        .map(|(launch, _)| launch)
+        .map(|(launch, saved)| CodexDispatch {
+            launch,
+            directory: saved.working_directory.filter(|path| path.is_absolute()),
+        })
 }
 
 /// Reads the Claude conversation ID that Claude Code gives its MCP children.
@@ -157,13 +166,13 @@ fn parse_launch(value: &str) -> anyhow::Result<SessionLaunchContext> {
 }
 
 fn read_context(path: &Path) -> anyhow::Result<Option<(SessionLaunchContext, Option<String>)>> {
-    read_context_of(path, Agent::Claude)
+    Ok(read_context_of(path, Agent::Claude)?.map(|(launch, saved)| (launch, saved.base_commit)))
 }
 
 fn read_context_of(
     path: &Path,
     agent: Agent,
-) -> anyhow::Result<Option<(SessionLaunchContext, Option<String>)>> {
+) -> anyhow::Result<Option<(SessionLaunchContext, AgentSessionState)>> {
     let Some(stored) = AgentSessionState::load_from(path)? else {
         return Ok(None);
     };
@@ -180,7 +189,7 @@ fn read_context_of(
                 && value.bytes().all(|byte| byte.is_ascii_hexdigit())),
         "invalid saved base commit"
     );
-    Ok(Some((launch, stored.base_commit)))
+    Ok(Some((launch, stored)))
 }
 
 #[cfg(test)]
@@ -195,6 +204,7 @@ mod tests {
         AgentSessionState {
             launch: launch.to_string(),
             base_commit: Some("aaaaaaaaaaaa".into()),
+            working_directory: None,
         }
         .store_to(&path)?;
 

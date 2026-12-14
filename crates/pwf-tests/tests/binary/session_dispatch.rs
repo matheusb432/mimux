@@ -491,6 +491,10 @@ fn a_codex_session_creates_its_thread_on_the_cli_host_and_resumes_it() -> anyhow
             ))?)?;
         let launch = association["launch"].as_str().unwrap_or_default();
         assert!(launch.ends_with(":codex:FOO-0001"), "{association}");
+        assert_eq!(
+            association["working_directory"],
+            serde_json::json!(fixture.directory().join("project"))
+        );
     }
     Ok(())
 }

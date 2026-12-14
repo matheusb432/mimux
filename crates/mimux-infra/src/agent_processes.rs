@@ -16,11 +16,10 @@ mod processes;
 
 pub use claude_sessions::{ClaudeSessionFile, read_claude_sessions};
 pub use codex_locks::codex_thread_liveness;
+pub use mimux_codex_locks::default_codex_home;
 pub use processes::{
     AgentProcess, ClaudeProcessEnvironment, claude_process_environment, process_liveness,
 };
-
-const CODEX_DEFAULT_HOME_NAME: &str = ".codex";
 
 /// The homes where this machine's harnesses keep their records, besides the Claude homes that
 /// threads report.
@@ -30,15 +29,6 @@ pub struct AgentHomes {
     pub claude: Vec<ClaudeHome>,
     /// Codex homes whose thread writer locks tell which threads a process holds.
     pub codex: Vec<PathBuf>,
-}
-
-/// `CODEX_HOME` when it is absolute, else `~/.codex`.
-#[must_use]
-pub fn default_codex_home() -> Option<PathBuf> {
-    std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
-        .or_else(|| dirs::home_dir().map(|home| home.join(CODEX_DEFAULT_HOME_NAME)))
 }
 
 impl AgentHomes {

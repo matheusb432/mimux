@@ -1,0 +1,11 @@
+[package]
+name = "mimux-codex-locks"
+version.workspace = true
+edition.workspace = true
+description = "Reads Codex thread writer locks from the Linux kernel lock table."
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

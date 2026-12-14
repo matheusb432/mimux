@@ -62,6 +62,7 @@ fn render_groups(groups: &[pb::TaskGroup], output: &mut String) {
 pub(crate) async fn resolve(
     client: &PwfClient,
     supplied: Option<&str>,
+    directory: Option<&std::path::Path>,
 ) -> Result<Option<ProjectId>, ToolError> {
     if let Some(supplied) = supplied {
         let project = select(client, supplied.to_string()).await?;
@@ -71,7 +72,7 @@ pub(crate) async fn resolve(
             .map(Some)
             .map_err(|_| ToolError::UnexpectedResponse("invalid project ID"));
     }
-    let Ok(directory) = std::env::current_dir() else {
+    let Some(directory) = directory else {
         return Ok(None);
     };
     let projects = client
@@ -82,7 +83,7 @@ pub(crate) async fn resolve(
         .await?
         .projects;
     Ok(
-        pwf_client::project::project_for_directory(&projects, &directory)
+        pwf_client::project::project_for_directory(&projects, directory)
             .and_then(|project| project.id.parse().ok()),
     )
 }
@@ -91,8 +92,9 @@ pub(crate) async fn resolve(
 pub(crate) async fn require(
     client: &PwfClient,
     supplied: Option<&str>,
+    directory: Option<&std::path::Path>,
 ) -> Result<ProjectId, ToolError> {
-    resolve(client, supplied).await?.ok_or_else(|| {
+    resolve(client, supplied, directory).await?.ok_or_else(|| {
         ToolError::InvalidInput(
             "project is required outside a registered project directory".to_string(),
         )

@@ -9,6 +9,7 @@ autotests = false
 
 [dependencies]
 anyhow = { workspace = true }
+mimux-codex-locks = { workspace = true }
 pwf-client = { workspace = true }
 pwf-land = { workspace = true }
 pwf-models = { workspace = true }

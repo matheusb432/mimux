@@ -5,6 +5,7 @@
 //! agents spend few tokens on them.
 
 mod claims;
+mod codex;
 mod note_add;
 mod project;
 mod session_context;
@@ -16,14 +17,11 @@ mod task_land;
 mod task_update;
 mod vocabulary;
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use claims::{ClaimHolder, Claimant};
 use pwf_client::{ClientError, ConnectError, PwfClient};
-use pwf_models::{
-    claim::ConversationId,
-    session::{CodexThreadId, SessionLaunchContext},
-};
+use pwf_models::{claim::ConversationId, session::SessionLaunchContext};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     handler::server::{
@@ -53,9 +51,6 @@ Close finished work with task_update status=done and a report (commits since the
 const TOOL_META_KEY_ALWAYS_LOAD: &str = "anthropic/alwaysLoad";
 
 const SESSION_CONNECT_ATTEMPTS_MAX: u32 = 10;
-/// The most Codex threads whose dispatch one process remembers; Codex's shared app-server daemon
-/// can serve many threads through one MCP child.
-const CODEX_THREADS_KNOWN_MAX: usize = 256;
 const SESSION_CONNECT_DELAY: Duration = Duration::from_secs(1);
 
 /// Serves MCP requests on stdio until the agent closes the channel.
@@ -73,7 +68,8 @@ pub async fn run() -> anyhow::Result<()> {
         conversation_id,
     );
     if let Some(context) = context {
-        tokio::spawn(claim_session_tasks(tools.clone(), context));
+        let launched = tools.clone();
+        tokio::spawn(async move { claim_session_tasks(&launched, context).await });
     }
     let service = tools.serve(stdio()).await?;
     service.waiting().await?;
@@ -81,8 +77,10 @@ pub async fn run() -> anyhow::Result<()> {
 }
 
 /// Only a fresh dispatch may replace another holder; a resumed conversation keeps its baseline.
-async fn claim_session_tasks(tools: Tools, context: SessionContext) {
-    let base_commit = context.prepare_base_commit().await;
+async fn claim_session_tasks(tools: &Tools, context: SessionContext) {
+    let base_commit = context
+        .prepare_base_commit(tools.directory.as_deref())
+        .await;
     let mut attempts = 0;
     let client = loop {
         match tools.client().await {
@@ -154,15 +152,10 @@ struct Tools {
     session: Option<SessionLaunchContext>,
     /// The Claude conversation this process serves, named in its claims.
     conversation_id: Option<ConversationId>,
-    /// Each Codex thread a call named, with the dispatch pwf recorded when it launched that
-    /// thread, or `None` for a thread pwf did not launch.
-    codex_threads: Arc<Mutex<HashMap<CodexThreadId, Option<SessionLaunchContext>>>>,
-    tool_router: ToolRouter<Self>,
+    directory: Option<PathBuf>,
+    codex_threads: Arc<codex::CodexThreads>,
+    tool_router: Arc<ToolRouter<Self>>,
 }
-
-/// The dispatch of the Codex thread a tool call came from, which pwf launched.
-#[derive(Clone)]
-struct CodexThreadSession(SessionLaunchContext);
 
 impl Tools {
     fn new(session: Option<SessionLaunchContext>, conversation_id: Option<ConversationId>) -> Self {
@@ -171,8 +164,9 @@ impl Tools {
             claims: Arc::default(),
             session,
             conversation_id,
+            directory: std::env::current_dir().ok(),
             codex_threads: Arc::default(),
-            tool_router: Self::tool_router_always_loaded(),
+            tool_router: Arc::new(Self::tool_router_always_loaded()),
         }
     }
 
@@ -188,55 +182,11 @@ impl Tools {
         router
     }
 
-    /// The dispatch of the first of `threads` that pwf launched. A dispatch other than the one
-    /// this process started with claims its tasks again, once per thread.
-    async fn codex_thread_session(
-        &self,
-        threads: Vec<CodexThreadId>,
-    ) -> Option<SessionLaunchContext> {
-        let mut known = self.codex_threads.lock().await;
-        for thread in threads {
-            let launch = match known.get(&thread) {
-                Some(launch) => launch.clone(),
-                None => self.learn_codex_thread(&mut known, thread),
-            };
-            if launch.is_some() {
-                return launch;
-            }
-        }
-        None
-    }
-
-    fn learn_codex_thread(
-        &self,
-        known: &mut HashMap<CodexThreadId, Option<SessionLaunchContext>>,
-        thread: CodexThreadId,
-    ) -> Option<SessionLaunchContext> {
-        let launch = session_context::codex_thread_launch(&thread);
-        if let Some(launch) = &launch
-            && self.session.as_ref() != Some(launch)
-        {
-            tokio::spawn(claim_session_tasks(
-                self.clone(),
-                SessionContext::restored_codex(launch.clone()),
-            ));
-        }
-        if known.len() < CODEX_THREADS_KNOWN_MAX {
-            known.insert(thread, launch.clone());
-        }
-        launch
-    }
-
     /// Claims as the calling Codex thread's dispatch, else as the dispatched session this process
     /// started with, otherwise as the connected agent.
     fn claimant(&self, context: &RequestContext<RoleServer>) -> Claimant {
         let conversation_id = self.conversation_id.as_ref();
-        let session = context
-            .extensions
-            .get::<CodexThreadSession>()
-            .map(|thread| &thread.0)
-            .or(self.session.as_ref());
-        session.map_or_else(
+        self.session.as_ref().map_or_else(
             || {
                 Claimant::from_client_name(
                     context
@@ -295,7 +245,14 @@ impl Tools {
         &self,
         Parameters(parameters): Parameters<task_find::Parameters>,
     ) -> Result<CallToolResult, ErrorData> {
-        let outcome = async { task_find::execute(&*self.client().await?, parameters).await };
+        let outcome = async {
+            task_find::execute(
+                &*self.client().await?,
+                self.directory.as_deref(),
+                parameters,
+            )
+            .await
+        };
         Ok(respond(outcome.await))
     }
 
@@ -304,7 +261,14 @@ impl Tools {
         &self,
         Parameters(parameters): Parameters<task_add::Parameters>,
     ) -> Result<CallToolResult, ErrorData> {
-        let outcome = async { task_add::execute(&*self.client().await?, parameters).await };
+        let outcome = async {
+            task_add::execute(
+                &*self.client().await?,
+                self.directory.as_deref(),
+                parameters,
+            )
+            .await
+        };
         Ok(respond(outcome.await))
     }
 
@@ -315,8 +279,15 @@ impl Tools {
         &self,
         Parameters(parameters): Parameters<task_update::Parameters>,
     ) -> Result<CallToolResult, ErrorData> {
-        let outcome =
-            async { task_update::execute(&*self.client().await?, &self.claims, parameters).await };
+        let outcome = async {
+            task_update::execute(
+                &*self.client().await?,
+                &self.claims,
+                self.directory.as_deref(),
+                parameters,
+            )
+            .await
+        };
         Ok(respond(outcome.await))
     }
 
@@ -327,7 +298,14 @@ impl Tools {
         &self,
         Parameters(parameters): Parameters<task_land::Parameters>,
     ) -> Result<CallToolResult, ErrorData> {
-        let outcome = async { task_land::execute(&*self.client().await?, parameters).await };
+        let outcome = async {
+            task_land::execute(
+                &*self.client().await?,
+                self.directory.as_deref(),
+                parameters,
+            )
+            .await
+        };
         Ok(respond(outcome.await))
     }
 
@@ -348,6 +326,7 @@ impl Tools {
                     self.client().await?,
                     &self.claims,
                     claimant,
+                    self.directory.as_deref(),
                     parameters,
                     &context,
                 ).await
@@ -373,7 +352,14 @@ impl Tools {
         &self,
         Parameters(parameters): Parameters<note_add::Parameters>,
     ) -> Result<CallToolResult, ErrorData> {
-        let outcome = async { note_add::execute(&*self.client().await?, parameters).await };
+        let outcome = async {
+            note_add::execute(
+                &*self.client().await?,
+                self.directory.as_deref(),
+                parameters,
+            )
+            .await
+        };
         Ok(respond(outcome.await))
     }
 }
@@ -390,16 +376,14 @@ impl ServerHandler for Tools {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        mut context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let threads = session_context::codex_threads(&context.meta);
-        if !threads.is_empty()
-            && let Some(session) = self.codex_thread_session(threads).await
-        {
-            context.extensions.insert(CodexThreadSession(session));
-        }
+        let caller = match self.for_call(&context.meta).await {
+            Ok(caller) => caller,
+            Err(error) => return Ok(respond(Err(error)).into()),
+        };
         self.tool_router
-            .call(ToolCallContext::new(self, request, context))
+            .call(ToolCallContext::new(&caller, request, context))
             .await
     }
 

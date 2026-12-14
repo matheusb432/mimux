@@ -17,6 +17,8 @@ const CONTEXT_BYTES_MAX: usize = 1024;
 pub struct AgentSessionState {
     pub launch: String,
     pub base_commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -137,6 +139,7 @@ mod tests {
         let mut state = AgentSessionState {
             launch: "3f9c2e:claude:ALP-0001".into(),
             base_commit: None,
+            working_directory: None,
         };
         state.store_to(&path)?;
         state.launch = "x".repeat(CONTEXT_BYTES_MAX + 1);

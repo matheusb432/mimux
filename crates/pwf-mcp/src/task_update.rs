@@ -42,6 +42,7 @@ pub(crate) struct Parameters {
 pub(crate) async fn execute(
     client: &PwfClient,
     claims: &ClaimHolder,
+    directory: Option<&std::path::Path>,
     parameters: Parameters,
 ) -> Result<String, ToolError> {
     let id = vocabulary::task_id(&parameters.id)?.into_string();
@@ -66,7 +67,7 @@ pub(crate) async fn execute(
     if let Some(status) = parameters.status {
         let commits = match (status, parameters.commits) {
             (_, Some(commits)) => Some(commits),
-            (Status::Done, None) => claims.commits_since_claim(&id).await,
+            (Status::Done, None) => claims.commits_since_claim(&id, directory).await,
             (_, None) => None,
         };
         let commits: Vec<String> = commits.into_iter().collect();

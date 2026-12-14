@@ -25,6 +25,7 @@ pub(crate) async fn execute(
     client: Arc<PwfClient>,
     holder: &Arc<ClaimHolder>,
     claimant: Claimant,
+    directory: Option<&std::path::Path>,
     parameters: Parameters,
     context: &RequestContext<RoleServer>,
 ) -> Result<String, ToolError> {
@@ -40,8 +41,12 @@ pub(crate) async fn execute(
         return Ok(format!("{id} is already claimed by this agent\n"));
     }
     let takeover = parameters.takeover.unwrap_or(false);
+    let base_commit = match directory {
+        Some(directory) => crate::claims::current_commit(directory).await,
+        None => None,
+    };
     let claimed = holder
-        .claim(client, id, claimant, takeover, context)
+        .claim_with_base(client, id, claimant, takeover, base_commit, Some(context))
         .await?;
     Ok(match claimed {
         ClaimResult::Granted(claim) => format!(
