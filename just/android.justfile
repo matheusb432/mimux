@@ -10,11 +10,19 @@ signing_properties := env('MIMUX_ANDROID_SIGNING', '')
 _default:
     @just --list android
 
-# Build the release APKs for the given ABIs, all of them by default, signed with the release key whose properties file MIMUX_ANDROID_SIGNING names, into the Gradle project's app/build/outputs/apk/release/, with the fingerprint of their sources after a + in their version name.
+# Build the release APKs for the given ABIs, all of them by default, signed with the release key whose properties file MIMUX_ANDROID_SIGNING names, into the Gradle project's app/build/outputs/apk/release/, with the fingerprint of their sources after a + in their version name and a new version code for each build.
 [script('bash')]
 build *abis:
     set -Eeuo pipefail
     just android _require-toolchain
+    version_code=$(cargo run --quiet -p xtask -- android version-code)
+    just android _build "$version_code" "$@"
+
+[script('bash')]
+_build version_code *abis:
+    set -Eeuo pipefail
+    version_code=$1
+    shift
     [[ -n {{ quote(signing_properties) }} ]] || { echo "release builds need MIMUX_ANDROID_SIGNING set to the release key's properties file" >&2; exit 1; }
     [[ -f {{ quote(signing_properties) }} ]] || { echo "no release key properties file at {{ signing_properties }}, which MIMUX_ANDROID_SIGNING names" >&2; exit 1; }
     abis=("$@")
@@ -22,7 +30,8 @@ build *abis:
     source_fingerprint=$(cargo run --quiet -p xtask -- android source-fingerprint)
     just android _rust-library "${abis[@]}"
     (IFS=,; {{ gradle_project }}/gradlew -p {{ gradle_project }} --quiet -Pmimux.abis="${abis[*]}" \
-      -Pmimux.signing={{ quote(signing_properties) }} -Pmimux.sourceFingerprint="$source_fingerprint" assembleRelease)
+      -Pmimux.signing={{ quote(signing_properties) }} -Pmimux.sourceFingerprint="$source_fingerprint" \
+      -Pmimux.versionCode="$version_code" assembleRelease)
     for abi in "${abis[@]}"; do ls {{ gradle_project }}/app/build/outputs/apk/release/app-"$abi"-release.apk; done
 
 # Build the APK for the device with this adb serial and install it there, replacing an earlier install, then write the device's computer list as `computers` does.
@@ -30,7 +39,7 @@ install serial:
     just android _install "$1"
     just android computers "$1"
 
-# Update the app on each phone attached over USB that already has it, when its sources changed since the build there: exempt it from battery optimisation again, write its computer list, build and install it, and check that its wake relay runs. Prints why in one line when it skips.
+# Publish a build of these sources to this box's server, where phones update themselves from, reusing a current build when its APKs are present and its version is suitable; then update the app on each phone attached over USB that already has it, when its sources changed since the build there: exempt it from battery optimisation again, write its computer list, install the build, and check that its wake relay runs. Prints why in one line when it skips.
 update:
     @cargo run --quiet -p xtask -- android update
 
@@ -99,7 +108,9 @@ _cargo-ndk *arguments:
 _install serial:
     set -Eeuo pipefail
     abi=$(just android _device-abi "$1")
-    just android build "$abi"
+    just android _require-toolchain
+    version_code=$(cargo run --quiet -p xtask -- android version-code "$1")
+    just android _build "$version_code" "$abi"
     timeout 600 adb -s "$1" install -r {{ gradle_project }}/app/build/outputs/apk/release/app-"$abi"-release.apk
 
 _application-id:

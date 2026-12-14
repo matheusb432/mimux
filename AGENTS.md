@@ -37,7 +37,8 @@ The tasks module's `pwf-*` crates are pwf's CLI, terminal UI, Neovim and MCP chi
 - Never edit the [README](./README.md).
 - Run `just update` from the main checkout without asking once a verified change to the CLI, server, mimux-gui, Mimux Shell, gtl, pwf, mimux-pet, or the Android app is committed on `main`.
   It reinstalls them here and on the other box, restarts a running server and Clawd on the new build, and stops a running quake window, which Mimux Shell starts again hidden, and a running Ask window, which the recipe starts again minimized when it ran in GNOME.
-  Last, on a box with the Android toolchain, it reinstalls the Android app over adb on the home phone when the app's sources changed since the build there, which writes the phone's computer list from this box's configuration and restarts the app and its wake relay on the phone; [the Android guide](docs/agents/android.md#updating-the-phone) owns which phones it updates.
+  Last, on a box building with the Android toolchain, it publishes the signed Android app for phones to download from this box's server, even with no phone attached.
+  It also updates [eligible USB phones](docs/agents/android.md#updating-the-phone) over adb, rewriting their computer list from this box's configuration and restarting the app and its wake relay.
   This permits Clawd to redraw his windows on the live display, the quake and Ask windows to close, the Ask window to start again minimized there, and the app to restart and its computer list to be rewritten on the phone; terminal sessions reattach, and the Ask window's conversations keep running in their sessions, so run it without waiting for a quiet moment.
   When the other box is asleep, the update can't reach it: leave it asleep and say in your report that it still needs the update.
   A change to mimux-pet alone needs only `just pet update`, which updates this box.

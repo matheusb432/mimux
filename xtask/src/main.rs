@@ -24,6 +24,9 @@ fn run(cli: cli::Cli) -> Result<()> {
             cli::AndroidCommand::Computers { serial } => {
                 verbs::android::write_computers(&root, serial)
             }
+            cli::AndroidCommand::VersionCode { serial } => {
+                verbs::android::print_version_code(&root, serial)
+            }
             cli::AndroidCommand::SourceFingerprint => {
                 verbs::android::print_source_fingerprint(&root)
             }

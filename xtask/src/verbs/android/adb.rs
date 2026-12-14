@@ -4,10 +4,12 @@ use std::{fmt, path::Path, process::Output, time::Duration};
 
 use anyhow::{Context as _, Result, bail};
 
-use super::SourceFingerprint;
+use super::version::{Version, VersionCode};
 
 pub(super) const PROGRAM: &str = "adb";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounds an install, which copies the APK to the device and has it verify the APK.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct AdbSerial(String);
@@ -106,9 +108,18 @@ fn devices_from_listing(listing: &str) -> Vec<AdbDevice> {
         .collect()
 }
 
-fn version_name_from_package_dump(dump: &str) -> Option<&str> {
-    dump.lines()
-        .find_map(|line| line.trim().strip_prefix("versionName="))
+fn version_from_package_dump(dump: &str) -> Result<Version> {
+    let field = |prefix: &str| {
+        dump.lines()
+            .find_map(|line| line.trim().strip_prefix(prefix))
+    };
+    let code = field("versionCode=")
+        .and_then(|value| value.split_whitespace().next())
+        .context("the installed app has no version code")?;
+    Ok(Version {
+        version_code: VersionCode::try_from(code.parse::<u32>()?)?,
+        version_name: field("versionName=").unwrap_or_default().to_owned(),
+    })
 }
 
 /// Whether `dumpsys activity services` lists the app's relay service as a foreground service.
@@ -148,13 +159,13 @@ pub(super) async fn has_package(
         .any(|line| line.starts_with("package:")))
 }
 
-/// The fingerprint in the installed app's version name, which builds before fingerprints lack.
-pub(super) async fn installed_fingerprint(
+pub(super) async fn installed_version(
     serial: &AdbSerial,
     application_id: &ApplicationId,
-) -> Result<Option<SourceFingerprint>> {
+) -> Result<Version> {
     let dump = shell(serial, &["dumpsys", "package", &application_id.to_string()]).await?;
-    Ok(version_name_from_package_dump(&dump).and_then(SourceFingerprint::from_version_name))
+    version_from_package_dump(&dump)
+        .with_context(|| format!("reading {application_id} on {serial}"))
 }
 
 pub(super) async fn relay_in_foreground(
@@ -213,8 +224,28 @@ pub(super) async fn shell(serial: &AdbSerial, command: &[&str]) -> Result<String
     checked(&arguments).await
 }
 
+/// Installs the APK at `apk` over the app on the device, keeping the app's data.
+pub(super) async fn install(serial: &AdbSerial, apk: &Path) -> Result<()> {
+    checked_within(
+        INSTALL_TIMEOUT,
+        &[
+            "-s",
+            serial.as_ref(),
+            "install",
+            "-r",
+            &apk.to_string_lossy(),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn checked(arguments: &[&str]) -> Result<String> {
-    let output = run(arguments).await?;
+    checked_within(COMMAND_TIMEOUT, arguments).await
+}
+
+async fn checked_within(timeout: Duration, arguments: &[&str]) -> Result<String> {
+    let output = run_within(timeout, arguments).await?;
     if !output.status.success() {
         bail!(
             "{PROGRAM} {} failed: {}{}",
@@ -227,8 +258,12 @@ async fn checked(arguments: &[&str]) -> Result<String> {
 }
 
 async fn run(arguments: &[&str]) -> Result<Output> {
+    run_within(COMMAND_TIMEOUT, arguments).await
+}
+
+async fn run_within(timeout: Duration, arguments: &[&str]) -> Result<Output> {
     tokio::time::timeout(
-        COMMAND_TIMEOUT,
+        timeout,
         tokio::process::Command::new(PROGRAM)
             .args(arguments)
             .kill_on_drop(true)
@@ -239,7 +274,7 @@ async fn run(arguments: &[&str]) -> Result<Output> {
         format!(
             "{PROGRAM} {} did not finish within {}s",
             arguments.join(" "),
-            COMMAND_TIMEOUT.as_secs()
+            timeout.as_secs()
         )
     })?
     .with_context(|| format!("{PROGRAM} could not start"))
@@ -279,7 +314,7 @@ R58M123ABC             unauthorized usb:1-2 transport_id:4
     }
 
     #[test]
-    fn the_version_name_comes_from_the_package_dump() {
+    fn the_installed_version_comes_from_the_package_dump() {
         let dump = "\
 Packages:
   Package [com.mimux.android] (f3a1c2):
@@ -289,8 +324,11 @@ Packages:
 ";
 
         assert_eq!(
-            version_name_from_package_dump(dump),
-            Some("0.1.0+0123456789ab")
+            version_from_package_dump(dump).unwrap(),
+            Version {
+                version_name: "0.1.0+0123456789ab".to_owned(),
+                version_code: VersionCode::try_from(1).unwrap(),
+            }
         );
     }
 

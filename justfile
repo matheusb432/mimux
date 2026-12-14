@@ -390,7 +390,7 @@ install *args:
     if chosen gnome-shell; then just gui shell-install; fi
     if chosen cli; then echo "$uninstall_hint"; fi
 
-# Run `just install`, then the maintainer's steps across boxes: restart a running server on its new build and a running Clawd, stop a running quake and Ask window, and start an Ask window that ran in GNOME again minimized; then, while the server runs, deliver to the other box, through `mimux project deliver`, which installs this box's built files there without compiling when that box fast-forwards to this commit and can run them; and last `just android update`, which updates the Android app on an attached phone whose build is of other sources, failing the update once the rest is done when it fails. `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
+# Install here, restart a running server and Clawd, stop running quake and Ask windows and reopen Ask minimized on GNOME. With the server running, `mimux project deliver` installs the built files on the other box if it can fast-forward to this commit and run them. Finally, `just android update` publishes the signed app here if the Android toolchain is available and updates eligible USB phones. `--force` replaces a build on the other box with commits this checkout lacks. Other arguments reach the Cargo build.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -472,10 +472,10 @@ update *args:
     # The Android app comes last, so whether it updates, skips, or fails leaves the steps above as
     # they were; a failure still fails the update once they are done.
     if [[ -n ${MIMUX_BUILD_DELIVERY_PREBUILT:-} ]]; then
-        echo "Android app: skipped; this box installs another box's build without compiling, so \`just android update\` on the box the phone is attached to updates it."
-    # The phone's computer list comes from this build's server.
+        echo "Android app: skipped; this box installs another box's build without compiling, so \`just android update\` on a box with the Android toolchain publishes the app."
+    # This build's server publishes the app and writes the computer list for USB installs.
     elif ! MIMUX_SERVER_EXE="$build/mimux-server" just android update; then
-        echo "Android app: the update failed, so the phone keeps its build; run \`just android update\` again." >&2
+        echo "Android app: the Android step failed; run \`just android update\` again." >&2
         exit 1
     fi
 

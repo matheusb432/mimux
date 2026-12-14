@@ -6,11 +6,14 @@ plugins {
 
 // The ABIs whose Rust libraries `just android build` put in jniLibs; each gets its own APK.
 val abis = providers.gradleProperty("mimux.abis").get().split(",")
-// The release key's properties file, outside the repository, which `just android build` names.
 // The fingerprint of the build's sources, which `just android update` reads back from the installed
 // app to tell whether its sources changed.
 val sourceFingerprint = providers.gradleProperty("mimux.sourceFingerprint").orNull
+// The release key's properties file lives outside the repository.
 val signingProperties = providers.gradleProperty("mimux.signing").orNull?.let(::file)
+// Lint configures the project without signing or reserving a build number.
+val buildVersionCode = providers.gradleProperty("mimux.versionCode").orNull?.toInt()
+    ?: if (signingProperties == null) 1 else error("Signed builds need mimux.versionCode")
 
 android {
     namespace = "com.mimux.android"
@@ -22,7 +25,7 @@ android {
         applicationId = providers.gradleProperty("mimux.applicationId").get()
         minSdk = providers.gradleProperty("mimux.minSdk").get().toInt()
         targetSdk = 37
-        versionCode = 1
+        versionCode = buildVersionCode
         versionName = listOfNotNull("0.1.0", sourceFingerprint).joinToString("+")
     }
 

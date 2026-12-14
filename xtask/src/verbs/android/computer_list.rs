@@ -1,20 +1,13 @@
 //! Writes the computer list onto a device: the checkout's server builds it from this box's Mimux
 //! configuration, keeping the kinds of the list the device holds, and adb carries both lists.
 
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context as _, Result, bail};
 
 use super::adb::{self, AdbSerial, ApplicationId};
 
 const FILE_NAME: &str = "computers.toml";
-/// Names the server binary to run, as `just update` does with the one it built; without it the
-/// checkout's server is built first.
-const SERVER_EXECUTABLE_VARIABLE: &str = "MIMUX_SERVER_EXE";
 /// Bounds the server's run, which asks `ssh` and Tailscale with bounds of their own per host.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -30,7 +23,7 @@ pub(super) async fn write(
     serial: &AdbSerial,
     application_id: &ApplicationId,
 ) -> Result<()> {
-    let server = server_executable(root)?;
+    let server = super::server::executable(root)?;
     let directory = tempfile::tempdir()?;
     let present = directory.path().join("present.toml");
     let written = directory.path().join(FILE_NAME);
@@ -74,33 +67,6 @@ pub(super) async fn write(
     adb::push(serial, &written, &device_path).await?;
     println!("Android app: {serial}: wrote {device_path}");
     Ok(())
-}
-
-/// The server binary that `SERVER_EXECUTABLE_VARIABLE` names, or the checkout's, built here into
-/// the target directory `just update` builds into.
-fn server_executable(root: &Path) -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os(SERVER_EXECUTABLE_VARIABLE) {
-        return Ok(PathBuf::from(path));
-    }
-    let status = Command::new("cargo")
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "--target-dir",
-            "target/install",
-            "-p",
-            "mimux",
-            "--bin",
-            "mimux-server",
-        ])
-        .current_dir(root)
-        .status()
-        .context("cargo could not start")?;
-    if !status.success() {
-        bail!("building mimux-server failed");
-    }
-    Ok(root.join("target/install/release/mimux-server"))
 }
 
 #[cfg(test)]

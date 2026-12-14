@@ -54,7 +54,7 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum AndroidCommand {
-    /// Update the app on each phone attached over USB that has it, when its sources changed.
+    /// Publish the app and update attached USB phones whose sources changed.
     Update,
     /// Write the computer list onto a device from this box's Mimux configuration.
     Computers {
@@ -63,6 +63,8 @@ pub enum AndroidCommand {
     },
     /// Print the fingerprint of the sources an Android build compiles.
     SourceFingerprint,
+    /// Reserve a new build number, also considering the app on a target device.
+    VersionCode { serial: Option<String> },
 }
 
 #[derive(clap::Args)]
