@@ -71,6 +71,12 @@ impl AgentDialogQueue {
         call: Option<AgentToolUseId>,
         asked_at: AgentTime,
     ) {
+        if self.open.iter().any(|open| {
+            open.asked_at == asked_at
+                && matches!(&open.dialog, AgentQueuedDialog::Permission { step: queued, .. } if queued == &step)
+        }) {
+            return;
+        }
         self.insert(AgentQueuedDialog::Permission { step, call }, asked_at);
     }
 
@@ -180,9 +186,10 @@ impl AgentDialogQueue {
     }
 
     /// Drops the queued permission requests of `call`, which ended, by any thread.
-    pub(super) fn finish_permissions(&mut self, call: &AgentToolUseId) {
+    pub(super) fn finish_permissions(&mut self, call: &AgentToolUseId, at: AgentTime) {
         self.open.retain(|open| {
-            !matches!(&open.dialog, AgentQueuedDialog::Permission { call: Some(asked), .. } if asked == call)
+            at < open.asked_at
+                || !matches!(&open.dialog, AgentQueuedDialog::Permission { call: Some(asked), .. } if asked == call)
         });
     }
 

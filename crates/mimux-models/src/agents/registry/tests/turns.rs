@@ -380,3 +380,171 @@ fn code_output_starts_a_turn_only_when_idle() {
         Some(AgentTime::from_unix_micros(5))
     );
 }
+
+#[test]
+fn a_late_stop_closes_the_wait_once_without_rewinding_the_thread() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(2, tool_started("script", "REPL", None)));
+    registry.apply(report(
+        3,
+        AgentEvent::QuestionsAsked {
+            questions: questions(),
+            tool_use: tool_use("ask"),
+        },
+    ));
+    registry.apply(report(6, AgentEvent::AnswerFinished));
+    registry.take_dirty(&host());
+
+    assert_eq!(
+        registry.apply(report_in("main", 2, 4, stopped())),
+        AgentReportOutcome::RaisesAttention
+    );
+    let finished = registry.take_dirty(&host()).pop().unwrap();
+    assert_eq!(
+        finished.activity,
+        AgentActivity::Done(Some(AgentTurnEnding::Answered))
+    );
+    assert_eq!(finished.pane, TerminalPaneId::new(1));
+    assert_eq!(finished.reported_at, at(6));
+    assert_eq!(finished.activity_changed_at, at(4));
+    assert_eq!(
+        registry.apply(report(4, stopped())),
+        AgentReportOutcome::Ignored
+    );
+    assert_eq!(registry.take_dirty(&host()), []);
+    let done = status(&mut registry);
+    assert_eq!(done.running_tool, None);
+    assert_eq!(done.step, None);
+}
+
+#[test]
+fn a_late_turn_end_clears_even_a_later_stamped_wait_but_leaves_a_new_turn_alone() {
+    for (end, ending) in [
+        (stopped(), AgentTurnEnding::Answered),
+        (AgentEvent::Idle, AgentTurnEnding::Aborted),
+    ] {
+        let mut registry = AgentRegistry::default();
+        registry.apply(report(1, AgentEvent::PromptSubmitted));
+        registry.apply(report(4, AgentEvent::InputRequested(text("waiting"))));
+        registry.apply(report(3, end.clone()));
+        let done = status(&mut registry);
+        assert_eq!(done.activity, AgentActivity::Done(Some(ending)));
+        assert_eq!(done.activity_changed_at, at(4));
+
+        registry.apply(report(5, AgentEvent::CodeOutputDelivered));
+        registry.apply(report(6, tool_started("build", "Bash", None)));
+        assert_eq!(registry.apply(report(3, end)), AgentReportOutcome::Ignored);
+        assert_eq!(activity(&registry), AgentActivity::Working);
+    }
+}
+
+#[test]
+fn late_reports_from_an_earlier_turn_leave_a_new_request_alone() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(5, AgentEvent::PromptSubmitted));
+    let write = step("Write", "notes.txt");
+    registry.apply(report(6, AgentEvent::PermissionRequested(write.clone())));
+    for event in [
+        AgentEvent::PermissionRequested(step("Read", "old")),
+        stopped(),
+        AgentEvent::Idle,
+    ] {
+        assert_eq!(
+            registry.apply(report(2, event)),
+            AgentReportOutcome::Ignored
+        );
+    }
+    assert_eq!(
+        activity(&registry),
+        AgentActivity::Waiting(AgentPending::Permission(write))
+    );
+}
+
+#[test]
+fn a_late_permission_waits_on_the_call_that_started_before_it() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(2, tool_started("write", "Write", None)));
+    registry.apply(report(4, tool_started("other", "Write", Some("worker"))));
+    let write = step("Write", "notes.txt");
+    let permission = report(3, AgentEvent::PermissionRequested(write.clone()));
+    assert_eq!(
+        registry.apply(permission.clone()),
+        AgentReportOutcome::RaisesAttention
+    );
+    registry.apply(report(5, tool_finished("other", Some("worker"))));
+    assert_eq!(
+        activity(&registry),
+        AgentActivity::Waiting(AgentPending::Permission(write))
+    );
+    registry.apply(report(7, AgentEvent::AnswerFinished));
+    assert_eq!(
+        registry.apply(report(6, tool_finished("write", None))),
+        AgentReportOutcome::Changed
+    );
+    assert_eq!(activity(&registry), AgentActivity::Working);
+    assert_eq!(registry.apply(permission), AgentReportOutcome::Ignored);
+}
+
+#[test]
+fn a_late_permission_stays_closed_after_its_call_or_turn_ended() {
+    for end in [
+        tool_finished("write", None),
+        stopped(),
+        AgentEvent::PromptSubmitted,
+    ] {
+        let mut registry = AgentRegistry::default();
+        registry.apply(report(1, AgentEvent::PromptSubmitted));
+        registry.apply(report(2, tool_started("write", "Write", None)));
+        registry.apply(report(4, end));
+        let before = activity(&registry);
+        assert_eq!(
+            registry.apply(report(
+                3,
+                AgentEvent::PermissionRequested(step("Write", "file"))
+            )),
+            AgentReportOutcome::Ignored
+        );
+        assert_eq!(activity(&registry), before);
+    }
+}
+
+#[test]
+fn an_answered_permission_is_not_reopened_by_a_replay() {
+    for (answer, expected) in [
+        (AgentAnswer::AllowOnce, AgentActivity::Working),
+        (
+            AgentAnswer::Deny,
+            AgentActivity::Done(Some(AgentTurnEnding::Aborted)),
+        ),
+    ] {
+        let mut registry = AgentRegistry::default();
+        registry.apply(report(1, AgentEvent::PromptSubmitted));
+        let permission = report(2, AgentEvent::PermissionRequested(step("Read", "notes")));
+        registry.apply(permission.clone());
+        let revision = registry.agents[&thread("main")].revision;
+        registry.record_answer(&thread("main"), revision, &answer, at(3));
+        assert!(!registry.apply(permission.clone()).changed());
+        registry.apply(report(4, AgentEvent::AnswerFinished));
+        assert_eq!(registry.apply(permission), AgentReportOutcome::Ignored);
+        assert_eq!(activity(&registry), expected);
+    }
+}
+
+#[test]
+fn a_permission_without_a_start_survives_a_different_tools_completion() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(3, tool_started("read", "Read", Some("worker"))));
+    registry.apply(report(4, tool_finished("read", Some("worker"))));
+    let request = report(2, AgentEvent::PermissionRequested(step("Write", "file")));
+    assert_eq!(
+        registry.apply(request.clone()),
+        AgentReportOutcome::RaisesAttention
+    );
+    registry.apply(report(5, tool_finished("write", None)));
+    assert_eq!(activity(&registry), AgentActivity::Working);
+    assert_eq!(registry.apply(request), AgentReportOutcome::Ignored);
+}

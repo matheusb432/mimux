@@ -271,3 +271,25 @@ fn only_a_turn_that_works_or_delegates_goes_silent() {
     registry.apply(report(3, stopped()));
     assert_eq!(silenced(&mut registry, late), ["main"]);
 }
+
+#[test]
+fn a_late_failure_retries_once_and_a_stale_end_cannot_cancel_it() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(SECOND, AgentEvent::PromptSubmitted));
+    registry.apply(report(4 * SECOND, AgentEvent::AnswerFinished));
+    assert_eq!(
+        registry.apply(report(3 * SECOND, lost_connection())),
+        AgentReportOutcome::Changed
+    );
+    assert!(status(&mut registry).retrying);
+    assert_eq!(
+        registry.apply(report(2 * SECOND, stopped())),
+        AgentReportOutcome::Ignored
+    );
+    assert_eq!(due(&mut registry, 18 * SECOND), [1]);
+    assert_eq!(
+        registry.apply(report(3 * SECOND, lost_connection())),
+        AgentReportOutcome::Ignored
+    );
+    assert_eq!(due(&mut registry, 100 * SECOND), Vec::<u8>::new());
+}

@@ -7,10 +7,10 @@ pub use continues::{AGENT_TURN_CONTINUES_MAX, AgentContinue};
 pub use reconciliation::{AgentProcessLiveness, ClaudeLiveSession, ClaudeSessionStatus};
 
 use super::{
-    AGENTS_MAX, AgentActivity, AgentActivityRevision, AgentDialogScreen, AgentEvent, AgentHostName,
-    AgentOwnerEpoch, AgentPending, AgentQuestions, AgentReport, AgentSessionEndReason,
-    AgentSessionStartSource, AgentStatus, AgentStatusLine, AgentStatuses, AgentStep,
-    AgentSubagents, AgentTask, AgentTaskId, AgentTaskIds, AgentTaskSummary, AgentThread,
+    AGENTS_MAX, AgentActivity, AgentActivityRevision, AgentDialogScreen, AgentEvent, AgentHarness,
+    AgentHostName, AgentOwnerEpoch, AgentPending, AgentQuestions, AgentReport,
+    AgentSessionEndReason, AgentSessionStartSource, AgentStatus, AgentStatusLine, AgentStatuses,
+    AgentStep, AgentSubagents, AgentTask, AgentTaskId, AgentTaskIds, AgentTaskSummary, AgentThread,
     AgentThreadAdoption, AgentThreadEnd, AgentThreadEndReason, AgentThreadKey,
     AgentThreadOwnership, AgentThreadVersion, AgentTime, AgentToolName, AgentToolUseId,
     AgentTurnEnding, AgentTurnQuestions, AgentTypedAnswer, AgentWorkingDirectory, ClaudeHome,
@@ -23,6 +23,7 @@ use crate::{
 
 mod continues;
 mod dialog_queue;
+mod permissions;
 mod reconciliation;
 mod silence;
 
@@ -92,15 +93,14 @@ pub(super) struct AgentRecord {
     typed_answer: Option<AgentTypedAnswer>,
     /// What a done or failed agent returns to once a background subagent's request is answered.
     idle_before_wait: Option<AgentActivity>,
-    /// The latest started call, which a permission request for the same tool waits on.
-    started_tool_use: Option<(AgentToolName, AgentToolUseId)>,
+    permissions: permissions::AgentPermissionCalls,
     step: Option<AgentStep>,
     /// The main thread's calls that have not finished, oldest first.
     running_tools: Vec<(AgentToolUseId, AgentToolName)>,
     /// The main thread's question calls, which permission requests and late reports pair with,
     /// and the permission requests queued behind them.
     dialogs: dialog_queue::AgentDialogQueue,
-    /// When the turn last ended, which closed the question dialogs asked before it.
+    /// The last turn end, which closed the requests made through that time.
     turn_ended_at: Option<AgentTime>,
     answering: bool,
     subagents: AgentSubagents,
@@ -151,7 +151,7 @@ impl AgentRecord {
             awaited_tool_use: None,
             typed_answer: None,
             idle_before_wait: None,
-            started_tool_use: None,
+            permissions: permissions::AgentPermissionCalls::default(),
             step: None,
             running_tools: Vec::new(),
             dialogs: dialog_queue::AgentDialogQueue::default(),
@@ -209,6 +209,11 @@ impl AgentRecord {
         let record = Self {
             session,
             working_directory,
+            turn_ended_at: matches!(
+                activity,
+                AgentActivity::Done(Some(_)) | AgentActivity::Errored(_)
+            )
+            .then_some(activity_changed_at),
             typed_answer: typed_answer.filter(|_| matches!(activity, AgentActivity::Waiting(_))),
             activity,
             revision: version.activity_revision,
@@ -325,8 +330,8 @@ impl AgentRecord {
     }
 
     pub(super) fn end_turn(&mut self, activity: AgentActivity, at: AgentTime) -> (bool, bool) {
+        let at = at.max(self.activity_changed_at);
         self.turn_ended_at = Some(at);
-        self.started_tool_use = None;
         let step_changed = self.step.take().is_some();
         let calls_changed = self.stop_calls();
         let (changed, needs_owner) = self.set_activity(activity, at);
@@ -338,6 +343,7 @@ impl AgentRecord {
         let changed = !self.running_tools.is_empty() || self.answering;
         self.running_tools.clear();
         self.dialogs.stop();
+        self.permissions = permissions::AgentPermissionCalls::default();
         self.answering = false;
         changed
     }
@@ -405,11 +411,6 @@ impl AgentRecord {
         tool_use: Option<AgentToolUseId>,
         at: AgentTime,
     ) -> (bool, bool) {
-        let over = self.turn_started_at.is_some_and(|started| at < started)
-            || self.turn_ended_at.is_some_and(|ended| at < ended);
-        if over {
-            return (false, false);
-        }
         let open = match tool_use {
             Some(call) => self.dialogs.ask(call, questions, at),
             None => self.dialogs.asks(&questions),
@@ -460,6 +461,9 @@ impl AgentRecord {
     /// Leaves an answered request for the next dialog Claude Code shows, or else for the
     /// activity the request interrupted.
     pub(super) fn leave_wait(&mut self, at: AgentTime) -> (bool, bool) {
+        if self.waits_on_permission() {
+            self.permissions.answer(at);
+        }
         if let Some((step, call)) = self.dialogs.take_front_permission() {
             return self.wait_on_next(AgentPending::Permission(step), call, at);
         }
@@ -511,11 +515,16 @@ impl AgentRecord {
     /// Waits on a permission request, or queues it behind the question dialogs Claude Code
     /// shows first, as it shows its requests in the order they came.
     fn request_permission(&mut self, step: AgentStep, at: AgentTime) -> (bool, bool) {
-        let awaited = self
-            .started_tool_use
-            .as_ref()
-            .filter(|(tool, _)| *tool == step.tool)
-            .map(|(_, tool_use)| tool_use.clone());
+        if self.turn_ended_at.is_some_and(|ended| at <= ended)
+            || (self.waits_on_permission() && at <= self.activity_changed_at)
+        {
+            return (false, false);
+        }
+        let permissions::PermissionMatch::Open(awaited) =
+            self.permissions.permission_for(&step.tool, at)
+        else {
+            return (false, false);
+        };
         let behind_questions = matches!(
             self.activity,
             AgentActivity::Waiting(AgentPending::Questions(_))
@@ -524,61 +533,32 @@ impl AgentRecord {
             self.dialogs.queue_permission(step, awaited, at);
             return (false, false);
         }
-        self.wait(AgentPending::Permission(step), awaited, at)
+        self.wait(
+            AgentPending::Permission(step),
+            awaited,
+            at.max(self.activity_changed_at),
+        )
     }
 
-    /// Applies a call's end reported after a later report: it retires the call and answers the
-    /// questions that wait on it, or that wait on no known call when no running call ends. A
-    /// permission request's call is a guess that can predate the request, so its late end answers
-    /// nothing.
-    fn finish_late(
+    /// A parallel call can report ahead of the dialog or turn end. Keep the newer
+    /// report's pane, environment and timestamp while applying the event to its turn.
+    fn apply_late(
         &mut self,
-        tool_use: &AgentToolUseId,
-        by_subagent: bool,
+        event: AgentEvent,
         at: AgentTime,
+        harness: AgentHarness,
     ) -> (bool, bool) {
-        let retired = self.retire_call(tool_use);
-        if !by_subagent {
-            self.dialogs.finish(tool_use, at);
+        if self.turn_started_at.is_some_and(|started| at < started)
+            || self.turn_ended_at.is_some_and(|ended| at <= ended)
+        {
+            return (false, false);
         }
-        let answered = matches!(
-            self.activity,
-            AgentActivity::Waiting(AgentPending::Questions(_))
-        ) && self
-            .awaited_tool_use
-            .as_ref()
-            .map_or(!(by_subagent || retired), |awaited| awaited == tool_use);
-        if !answered {
-            return (retired, false);
-        }
-        let (changed, needs_owner) = self.leave_wait(at.max(self.activity_changed_at));
-        (changed || retired, needs_owner)
-    }
-
-    /// Applies an event observed before the record's latest report, which only a call's end or a
-    /// question still moves: parallel calls finish in any order, and a script's calls and its
-    /// subagents report at once. Returns whether it changed the agent, and whether it raises
-    /// attention.
-    fn apply_late(&mut self, event: AgentEvent, at: AgentTime) -> (bool, bool) {
         match event {
-            AgentEvent::ToolFinished {
-                interrupted: true,
-                subagent: None,
-                ..
-            } => {
-                let current =
-                    !self.is_idle() && self.turn_started_at.is_none_or(|started| started <= at);
-                if !current {
-                    return (false, false);
-                }
-                let at = at.max(self.activity_changed_at);
-                self.end_turn(AgentActivity::Done(Some(AgentTurnEnding::Aborted)), at)
-            }
-            AgentEvent::ToolFinished {
-                tool_use: Some(tool_use),
-                subagent,
-                ..
-            } => self.finish_late(&tool_use, subagent.is_some(), at),
+            AgentEvent::TurnStopped { .. }
+            | AgentEvent::TurnFailed(_)
+            | AgentEvent::Idle
+            | AgentEvent::ToolFinished { .. }
+            | AgentEvent::PermissionRequested(_) => self.apply_with_continues(event, at, harness),
             AgentEvent::QuestionsAsked {
                 questions,
                 tool_use,
@@ -630,7 +610,7 @@ impl AgentRecord {
         at: AgentTime,
     ) -> (bool, bool) {
         if let Some(tool_use) = &tool_use {
-            self.started_tool_use = Some((step.tool.clone(), tool_use.clone()));
+            self.permissions.start(&step.tool, tool_use, at);
         }
         if by_subagent && self.is_idle() {
             return (false, false);
@@ -671,11 +651,12 @@ impl AgentRecord {
         by_subagent: bool,
         at: AgentTime,
     ) -> (bool, bool) {
+        self.permissions.finish(tool_use, at);
         if let Some(tool_use) = tool_use {
             if !by_subagent {
                 self.dialogs.finish(tool_use, at);
             }
-            self.dialogs.finish_permissions(tool_use);
+            self.dialogs.finish_permissions(tool_use, at);
         }
         if matches!(
             self.activity,
@@ -686,30 +667,31 @@ impl AgentRecord {
         if interrupted && !by_subagent {
             return self.end_turn(AgentActivity::Done(Some(AgentTurnEnding::Aborted)), at);
         }
-        if self
-            .started_tool_use
-            .as_ref()
-            .is_some_and(|(_, started)| tool_use == Some(started))
-        {
-            self.started_tool_use = None;
-        }
         let calls_changed = tool_use.is_some_and(|tool_use| self.retire_call(tool_use));
-        let answers_pending = match &self.awaited_tool_use {
-            Some(awaited) => tool_use == Some(awaited),
-            // Only the main thread asks questions, and a call known to run is not a question's.
-            None => {
-                !(matches!(
-                    self.activity,
-                    AgentActivity::Waiting(AgentPending::Questions(_))
-                ) && (by_subagent || calls_changed))
+        let late = at < self.reported_at;
+        let (changed, needs_owner) = if let AgentActivity::Waiting(pending) = &self.activity {
+            let matches_call = self
+                .awaited_tool_use
+                .as_ref()
+                .map(|awaited| tool_use == Some(awaited));
+            let answers = match pending {
+                // A running main-thread call or a subagent's call cannot be the question's.
+                AgentPending::Questions(_) => {
+                    (!late || tool_use.is_some())
+                        && matches_call.unwrap_or(!(by_subagent || calls_changed))
+                }
+                // The call is inferred. An end stamped before the request cannot answer it.
+                AgentPending::Permission(_) => {
+                    at >= self.activity_changed_at && matches_call.unwrap_or(true)
+                }
+                AgentPending::Input(_) => !late,
+            };
+            if !answers {
+                return (calls_changed, false);
             }
-        };
-        let waiting = matches!(self.activity, AgentActivity::Waiting(_));
-        if (by_subagent && self.is_idle()) || (waiting && !answers_pending) {
+            self.leave_wait(at.max(self.activity_changed_at))
+        } else if late || (by_subagent && self.is_idle()) {
             return (calls_changed, false);
-        }
-        let (changed, needs_owner) = if waiting {
-            self.leave_wait(at)
         } else {
             self.set_activity(AgentActivity::Working, at)
         };
@@ -721,11 +703,22 @@ impl AgentRecord {
         self.turn_started_at = Some(at);
         self.turn_ended_at = None;
         self.step = None;
-        // A call denied in the terminal never reports its end.
-        self.started_tool_use = None;
         let calls_changed = self.stop_calls();
         let (changed, needs_owner) = self.set_activity(AgentActivity::Working, at);
         (changed || restarted || calls_changed, needs_owner)
+    }
+
+    fn apply_with_continues(
+        &mut self,
+        event: AgentEvent,
+        at: AgentTime,
+        harness: AgentHarness,
+    ) -> (bool, bool) {
+        let turn_move = continues::AgentTurnMove::from_event(&event);
+        let (changed, raises_attention) = self.apply(event, at);
+        let continuing =
+            turn_move.is_some_and(|turn_move| self.follow_continues(turn_move, harness, at));
+        (changed, raises_attention && !continuing)
     }
 
     /// Returns whether the event changed the agent, and whether it raises attention on its
@@ -995,7 +988,7 @@ impl AgentRegistry {
                 .agents
                 .get_mut(&thread)
                 .map_or((false, false), |record| {
-                    record.apply_late(event, observed_at)
+                    record.apply_late(event, observed_at, thread.harness)
                 });
             return if raises_attention {
                 AgentReportOutcome::RaisesAttention
@@ -1049,11 +1042,8 @@ impl AgentRegistry {
         record.tasks = tasks;
         record.claude_home = claude_home;
         record.working_directory = working_directory;
-        let turn_move = continues::AgentTurnMove::from_event(&event);
-        let (changed, raises_attention) = record.apply(event, observed_at);
-        let continuing = turn_move
-            .is_some_and(|turn_move| record.follow_continues(turn_move, harness, observed_at));
-        if raises_attention && !continuing {
+        let (changed, raises_attention) = record.apply_with_continues(event, observed_at, harness);
+        if raises_attention {
             AgentReportOutcome::RaisesAttention
         } else if changed || environment_changed || pane_changed || inferred {
             AgentReportOutcome::Changed

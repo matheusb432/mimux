@@ -543,3 +543,46 @@ fn an_answer_to_a_dialog_the_screen_does_not_show_is_refused_when_no_known_reque
         assert_eq!(registry.agents[&thread("main")].revision, revision);
     }
 }
+
+#[test]
+fn a_late_permission_queues_once_and_survives_an_unrelated_call_ending() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(2, asked(Some("ask"))));
+    registry.apply(report(3, tool_started("write", "Write", None)));
+    registry.apply(report(5, tool_started("other", "Read", Some("worker"))));
+    registry.apply(report(6, tool_finished("other", Some("worker"))));
+    let write = step("Write", "notes.txt");
+    let permission = report(4, AgentEvent::PermissionRequested(write.clone()));
+    registry.apply(permission.clone());
+    registry.apply(permission);
+    assert_eq!(waiting_on(&registry), Some((questions(), tool_use("ask"))));
+    assert_eq!(
+        registry.apply(report(7, tool_finished("ask", None))),
+        AgentReportOutcome::RaisesAttention
+    );
+    assert_eq!(
+        activity(&registry),
+        AgentActivity::Waiting(AgentPending::Permission(write))
+    );
+    let revision = registry.agents[&thread("main")].revision;
+    registry.record_answer(&thread("main"), revision, &AgentAnswer::AllowOnce, at(8));
+    assert_eq!(activity(&registry), AgentActivity::Working);
+}
+
+#[test]
+fn a_late_completion_removes_the_queued_permission_that_waited_on_it() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(report(1, AgentEvent::PromptSubmitted));
+    registry.apply(report(2, asked(Some("ask"))));
+    registry.apply(report(3, tool_started("write", "Write", None)));
+    registry.apply(report(6, AgentEvent::AnswerFinished));
+    registry.apply(report(
+        4,
+        AgentEvent::PermissionRequested(step("Write", "file")),
+    ));
+    registry.apply(report(5, tool_finished("write", None)));
+    assert_eq!(waiting_on(&registry), Some((questions(), tool_use("ask"))));
+    registry.apply(report(7, tool_finished("ask", None)));
+    assert_eq!(activity(&registry), AgentActivity::Working);
+}
