@@ -4,6 +4,7 @@
 pub mod agent_processes;
 pub mod agent_transcripts;
 pub mod agent_turn_questions;
+pub mod android_app_releases;
 pub mod apps;
 pub mod autostart;
 pub mod build_delivery;

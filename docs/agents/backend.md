@@ -14,7 +14,8 @@ An optimized server binary embeds them, and a debug one reads its checkout's cli
 
 mimux-server serves gRPC on two listeners: the loopback TCP listener, behind bearer authentication and with gRPC-Web, for the browser and paired devices, and [the local socket](../../crates/mimux-server/src/local_socket.rs) for this user's own clients: the `mimux` CLI, the MCP server, mimux-gui, mimux-pet, and the modules' clients, such as `pwf`, `pwf-nvim`, `pwf-mcp`, `gtl` and gtl's terminal UI.
 The socket serves core's services and those of every module that started, with health and reflection; its private directory and socket permissions admit only this user, so its requests act as this computer's own, without a credential.
-On the TCP listeners, [connection security](../../crates/mimux-server/src/connections.rs) asks every route for a credential, every module's services included, except the pairing RPCs a browser calls before pairing, which it lists; file preview and app paths carry grants as their credentials, and requests no route answers go to the client assets, which reads (`GET`, `HEAD` and `OPTIONS`) reach without a credential.
+On the TCP listeners, [connection security](../../crates/mimux-server/src/connections.rs) requires a credential by default, including for module services. File preview and app paths carry grants as their credentials.
+Requests without a credential can reach the listed pre-pairing RPCs, the client asset fallback (`GET`, `HEAD` and `OPTIONS`) and [Android app releases](#android-app-releases).
 A device with a [passcode](../connections.md#devices-with-a-passcode) is locked unless its request carries an unlock token for it in the `Mimux-Unlock` header; a locked device reaches only the routes connection security lists for it, and every other route refuses it with `DEVICE_LOCKED`, or with HTTP 403 and `Mimux-Error-Reason: device_locked` outside gRPC. An unlocked device's access ends when its token expires, and with it the streams, app pages, and file previews opened under it.
 [The passcode adapter](../../crates/mimux-infra/src/connections.rs) owns the passcode hash and the unlock token's encoding, [the attempt limiter](../../crates/mimux-server/src/connections/unlock_attempts.rs) the wrong passcodes each box allows, [the pairing limiter](../../crates/mimux-server/src/connections/pairing_attempts.rs) the pairing attempts each client and every client together may make, [the loopback host check](../../crates/mimux-server/src/connections/loopback_hosts.rs) the hosts the loopback listener answers and how it learns this box's Tailscale name, [the LAN host check](../../crates/mimux-server/src/connections/lan_hosts.rs) the hosts the LAN listener answers and how often it reads this computer's LAN addresses, and [the wake relay certificate reader](../../crates/mimux-server/src/wake_relay_certificates.rs) how often the server reads the configured wake relay's certificates, which it passes on with the relay's address.
 A port names one whole server instance, so the socket follows the port as the loopback listener does.
@@ -26,6 +27,18 @@ Test harnesses that start servers point `MIMUX_RUNTIME_DIR` into their own direc
 [The gRPC composition](../../crates/mimux-server/src/grpc.rs) builds each listener's routes with admission limits of their own, so the modules' long-lived streams on one listener leave the other its own, and stamps the socket's health answers with pwf's release, which pwf's clients require.
 When the socket cannot be bound, such as while another server holds it, the server serves on the loopback listener alone and logs why.
 Terminal and other WebTransport streams stay on the loopback side: a client that opened its stream connection over the socket presents its instance's loopback origin, `http://127.0.0.1:<port>`, to the stream listener. Pairing a device through `mimux devices pair` uses the loopback listener with the host credential, since pairing reads the browser origin only that listener carries.
+
+## Android app releases
+
+[The HTTP router](../../crates/mimux-server/src/http.rs) serves two [read-only routes](../../crates/mimux-server/src/http/android_app.rs). Connection security exempts `GET` and `HEAD` on these two matched routes from pairing and unlocking. This applies on loopback (including Tailscale Serve) and the optional LAN listener. The listeners still check the host.
+Keep private data out of these routes. The phone gets [its computer list](android.md#the-computer-list) separately, and Android checks the [release signature](android.md#release-key) before replacing the app.
+
+- `/android-app/release` returns [JSON](../../crates/mimux-wire/src/android_app.rs) with the current version name, version code and APK sizes by CPU architecture (ABI).
+- `/android-app/releases/{version_code}/{abi}` streams that release's APK for the requested ABI.
+
+Both send `Cache-Control: no-store`. Missing releases and APKs return 404, including when a newer release has replaced the one a phone requested. A store error returns 500.
+[The local `mimux-server android-app publish` command](../../crates/mimux-server/src/android_app.rs) [refuses an older version code](../../crates/mimux-application/src/android_app/publish_android_app_release.rs) and accepts a retry of the current code when the version name, ABIs and APK contents match. A competing publisher that finds the store busy or changed must retry.
+[The store](../../crates/mimux-infra/src/android_app_releases.rs) writes the APKs under [the data root](../../crates/mimux-server/src/paths.rs) in `mimux/android-app/`, replaces `release.json` by rename and removes superseded APKs. The server reads the file on request, so publishing needs no restart.
 
 ## Diagnostics
 

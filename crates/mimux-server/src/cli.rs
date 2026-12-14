@@ -199,6 +199,10 @@ pub enum Cmd {
     /// `just android computers`.
     #[command(hide = true)]
     PhoneComputers(crate::phone_computer_list::PhoneComputersArgs),
+    /// Manages the build of Mimux's Android app this box's server offers phones, for
+    /// `just android update`.
+    #[command(subcommand, hide = true)]
+    AndroidApp(crate::android_app::AndroidAppCommand),
     /// Prints, as JSON for `mimux doctor`, the releases of the modules this build hosts and what
     /// its configuration readers refuse.
     #[command(hide = true)]

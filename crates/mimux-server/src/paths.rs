@@ -17,6 +17,12 @@ impl DataRoot {
     pub fn as_path(&self) -> &Path {
         &self.0
     }
+
+    /// The directory of the Android app's build that the server offers phones.
+    #[must_use]
+    pub fn android_app_releases(&self) -> PathBuf {
+        self.0.join("mimux").join("android-app")
+    }
 }
 
 /// Selects the application data root by explicit precedence.

@@ -1,6 +1,7 @@
 //! Shared HTTP, gRPC, WebTransport, and local desktop contracts.
 
 pub mod agents;
+pub mod android_app;
 pub mod apps;
 pub mod ask;
 pub mod claude_usage;

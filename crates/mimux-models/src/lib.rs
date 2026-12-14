@@ -1,6 +1,7 @@
 //! Shared entities and value objects without runtime or I/O dependencies.
 
 pub mod agents;
+pub mod android_app;
 pub mod appearance_icons;
 pub mod apps;
 pub mod ask;

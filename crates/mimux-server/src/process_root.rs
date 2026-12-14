@@ -79,6 +79,14 @@ pub async fn run(client: crate::EmbeddedClient) -> anyhow::Result<()> {
             );
             crate::phone_computer_list::run(arguments, &state_directory).await
         }
+        Some(Cmd::AndroidApp(command)) => {
+            let data_root = application_data_root(
+                cli.serve.hermetic,
+                &std::env::current_dir()?,
+                cfg!(debug_assertions),
+            );
+            crate::android_app::run(command, &data_root).await
+        }
         Some(Cmd::Data(command)) => {
             let data_root = application_data_root(
                 cli.serve.hermetic,
@@ -419,7 +427,11 @@ async fn serve(
     let state = compose_usage(state, hermetic, claude_accounts)
         .with_agent_transcripts(transcripts)
         .with_resource_monitors(state_directory.resource_monitors());
-    let state = compose_home(state, hermetic, &config_path, home);
+    let state = compose_home(state, hermetic, &config_path, home).with_android_app_releases(
+        mimux_infra::android_app_releases::AndroidAppReleaseDirectory::new(
+            data_root.android_app_releases(),
+        ),
+    );
     let transport = bind_stream_listener(&arguments, port).await?;
     serve_connections(
         state,

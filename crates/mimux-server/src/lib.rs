@@ -2,6 +2,7 @@
 
 mod agent_transcripts;
 mod agents;
+mod android_app;
 mod app_items;
 mod apps;
 mod build_delivery;

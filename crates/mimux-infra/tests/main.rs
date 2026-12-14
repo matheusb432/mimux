@@ -2,6 +2,7 @@
 
 mod agent_threads;
 mod agent_transcripts;
+mod android_app_releases;
 mod database;
 #[cfg(target_os = "linux")]
 mod desktop_idle_suspend;

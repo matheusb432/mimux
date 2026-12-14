@@ -1,6 +1,6 @@
 # Private Mimux access with Tailscale
 
-Mimux keeps its primary HTTP listener on loopback. Tailscale Serve can publish that listener as a private HTTPS address for devices in the same tailnet. Optional [LAN access](connections.md) uses a separate listener. Both routes require browser pairing.
+Mimux keeps its primary HTTP listener on loopback. Tailscale Serve can publish that listener as a private HTTPS address for devices in the same tailnet. Optional [LAN access](connections.md) uses a separate listener. Both require pairing for access to your workspace. The [Android app's update information and signed downloads](android.md#updating-over-tailscale) are available without pairing on both listeners.
 
 Mimux does not install, authenticate, or administer Tailscale. It never enables Tailscale Funnel. The `mimux` CLI manages only the node-level HTTPS root handler that targets the configured Mimux port.
 

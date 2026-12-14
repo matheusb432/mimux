@@ -458,6 +458,7 @@ enum CredentialCarrier {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RequestHandler {
     Route,
+    AndroidApp,
     ClientAssets,
 }
 
@@ -465,14 +466,16 @@ impl RequestHandler {
     /// Axum names the matched route only for a request one of its routes answers, including in
     /// middleware the router's `layer` applies.
     fn from_request(request: &Request) -> Self {
-        if request
+        match request
             .extensions()
             .get::<axum::extract::MatchedPath>()
-            .is_some()
+            .map(axum::extract::MatchedPath::as_str)
         {
-            Self::Route
-        } else {
-            Self::ClientAssets
+            Some(mimux_wire::android_app::RELEASE_PATH | mimux_wire::android_app::APK_ROUTE) => {
+                Self::AndroidApp
+            }
+            Some(_) => Self::Route,
+            None => Self::ClientAssets,
         }
     }
 }
@@ -507,9 +510,10 @@ enum ProtectedRoute {
 }
 
 impl ProtectedRoute {
-    /// Protects every request except reads of the client assets, which return `None`, and
-    /// [`PUBLIC_RPC_PATHS`], so a route nothing lists, such as a new module's service, needs a
-    /// credential.
+    /// Protects every request except reads of the client assets and of the Android app's builds,
+    /// which return `None`, and [`PUBLIC_RPC_PATHS`], so a route nothing lists, such as a new
+    /// module's service, needs a credential. A phone checks for builds before anything pairs it,
+    /// and Android installs one only when its signature matches the installed app's.
     fn classify(method: &Method, path: &str, handler: RequestHandler) -> Option<Self> {
         if path.starts_with(mimux_wire::apps::MOUNT_PREFIX) {
             return Some(Self::MountedApp);
@@ -524,6 +528,9 @@ impl ProtectedRoute {
             }
             if path.starts_with(mimux_wire::file_preview::MOUNT_PREFIX) {
                 return Some(Self::MountedFilePreview);
+            }
+            if handler == RequestHandler::AndroidApp {
+                return None;
             }
         }
         if handler == RequestHandler::ClientAssets && (read || *method == Method::OPTIONS) {
@@ -995,6 +1002,24 @@ mod tests {
     }
 
     #[test]
+    fn public_android_downloads_do_not_exempt_writes_or_other_routes() {
+        for (method, path, handler) in [
+            (Method::GET, "/android-app/private", RequestHandler::Route),
+            (
+                Method::POST,
+                mimux_wire::android_app::RELEASE_PATH,
+                RequestHandler::AndroidApp,
+            ),
+        ] {
+            assert_eq!(
+                ProtectedRoute::classify(&method, path, handler),
+                Some(ProtectedRoute::Rpc),
+                "{method} {path}"
+            );
+        }
+    }
+
+    #[test]
     fn locked_devices_reach_only_the_pairing_check_unlocking_and_pairing_again() {
         use RequestHandler::Route;
         for (method, path, admitted) in [
@@ -1028,7 +1053,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_requests_no_route_answers_go_to_the_client_assets() {
+    async fn the_matched_route_distinguishes_public_reads_from_protected_routes() {
         use tower::ServiceExt as _;
 
         let router = axum::Router::new()
@@ -1036,6 +1061,15 @@ mod tests {
                 "/future.v1.Service/{*rest}",
                 axum::routing::any(|| async {}),
             )
+            .route(
+                mimux_wire::android_app::RELEASE_PATH,
+                axum::routing::get(|| async {}),
+            )
+            .route(
+                mimux_wire::android_app::APK_ROUTE,
+                axum::routing::get(|| async {}),
+            )
+            .route("/android-app/private", axum::routing::get(|| async {}))
             .fallback(|| async {})
             .layer(axum::middleware::from_fn(
                 |request: Request, _next: Next| async move {
@@ -1059,6 +1093,17 @@ mod tests {
                 RequestHandler::ClientAssets,
             ),
             (Method::GET, "/", RequestHandler::ClientAssets),
+            (
+                Method::GET,
+                mimux_wire::android_app::RELEASE_PATH,
+                RequestHandler::AndroidApp,
+            ),
+            (
+                Method::GET,
+                "/android-app/releases/1/x86",
+                RequestHandler::AndroidApp,
+            ),
+            (Method::GET, "/android-app/private", RequestHandler::Route),
         ] {
             let request = Request::builder()
                 .method(&method)

@@ -194,6 +194,9 @@ pub struct AppState {
     pub(crate) sleep_holds: crate::sleep_hold::SleepHoldState,
     /// The wake relay's certificates as this machine last read them.
     pub(crate) wake_relay_certificates: crate::wake_relay_certificates::WakeRelayCertificateList,
+    /// The Android app's build the server offers phones; without it the server offers none.
+    pub(crate) android_app_releases:
+        Option<mimux_infra::android_app_releases::AndroidAppReleaseDirectory>,
 }
 
 impl AppState {
@@ -274,7 +277,18 @@ impl AppState {
             sleep_holds: crate::sleep_hold::SleepHoldState::default(),
             wake_relay_certificates:
                 crate::wake_relay_certificates::WakeRelayCertificateList::default(),
+            android_app_releases: None,
         }
+    }
+
+    /// Offers phones the Android app's build that `directory` holds.
+    #[must_use]
+    pub(crate) fn with_android_app_releases(
+        mut self,
+        directory: mimux_infra::android_app_releases::AndroidAppReleaseDirectory,
+    ) -> Self {
+        self.android_app_releases = Some(directory);
+        self
     }
 
     /// Records resource monitors under `directory`, attributing usage to the sessions of the

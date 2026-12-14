@@ -118,6 +118,8 @@ After stopping the service, import refuses with a conflict, before the swap, whi
 
 ## Tailscale constraints
 
+The HTTPS root mapping also serves [Android app releases](backend.md#android-app-releases) without pairing. [The phone](android.md#self-update-over-tailscale) uses the same HTTPS origins as the web app, so it needs no additional Serve handler.
+
 [CLI instructions](../../crates/mimux-cli/AGENTS.md#effects-and-output) own Tailscale effect boundaries.
 The [command runner](../../crates/mimux-cli/src/process.rs) shares one deadline across execution and output collection, including pipes retained by descendants.
 [Handler classification](../../crates/mimux-cli/src/tailscale.rs) accepts equivalent loopback targets and refuses foreign roots, Funnel, TCP forwarding on 443, and mixed 443 handlers without a force path.

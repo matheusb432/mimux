@@ -3,6 +3,7 @@
 //! retain checked SQL. The process root composes concrete capabilities.
 
 pub mod agents;
+pub mod android_app;
 pub mod apps;
 pub mod build_delivery;
 pub mod claude_usage;
