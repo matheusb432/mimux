@@ -44,7 +44,8 @@ pub struct Computer {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ComputerState {
     Awake,
-    /// Not looked for yet, or the phone could not try any of its addresses.
+    Checking,
+    /// The phone could not determine whether the computer is awake.
     Unknown,
     /// Asleep or off; `since` is when it was last seen awake, when the app knows.
     Asleep {
@@ -105,6 +106,7 @@ impl HomeState {
             .map(|computer| {
                 let state = match computer.state {
                     ComputerState::Awake => "awake".to_owned(),
+                    ComputerState::Checking => "checking".to_owned(),
                     ComputerState::Unknown => "unknown".to_owned(),
                     ComputerState::Asleep { .. } => "asleep or off".to_owned(),
                     ComputerState::Waking { .. } => "waking".to_owned(),
@@ -154,6 +156,7 @@ impl Computer {
         };
         match self.state {
             ComputerState::Awake => view.status = ComputerStatus::Awake,
+            ComputerState::Checking => view.status = ComputerStatus::Checking,
             ComputerState::Unknown => view.status = ComputerStatus::Unknown,
             ComputerState::Asleep { since } => {
                 view.status = ComputerStatus::Asleep;

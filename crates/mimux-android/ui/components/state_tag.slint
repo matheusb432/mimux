@@ -5,6 +5,7 @@ import { Tone, Tones } from "tone.slint";
 export component StateTag inherits Rectangle {
     in property <Tone> tone: Tone.neutral;
     in property <string> text;
+    in property <bool> pulsing;
     height: 24px;
     horizontal-stretch: 0;
     border-radius: self.height / 2;
@@ -23,6 +24,7 @@ export component StateTag inherits Rectangle {
                 height: 6px;
                 border-radius: 3px;
                 background: Tones.foreground(root.tone);
+                opacity: root.pulsing ? 0.65 + 0.35 * cos(animation-tick() / 800ms * 360deg) : 1;
             }
         }
         Text {

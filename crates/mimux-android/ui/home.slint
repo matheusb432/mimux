@@ -9,7 +9,7 @@ import { Tone } from "components/tone.slint";
 
 export enum ComputerKind { desktop, laptop }
 
-export enum ComputerStatus { awake, asleep, unknown, waking, woke, wake-failed }
+export enum ComputerStatus { awake, asleep, checking, unknown, waking, woke, wake-failed }
 
 // Whether the phone is on its computers' home network, or cannot tell.
 export enum NetworkStatus { home, elsewhere, unknown }
@@ -199,13 +199,15 @@ component ComputerCard inherits Rectangle {
                 HorizontalLayout {
                     alignment: start;
                     StateTag {
+                        pulsing: root.status == ComputerStatus.checking;
                         tone: root.status == ComputerStatus.awake || root.status == ComputerStatus.woke ? Tone.success
-                            : root.status == ComputerStatus.waking ? Tone.accent
+                            : self.pulsing || root.status == ComputerStatus.waking ? Tone.accent
                             : root.status == ComputerStatus.wake-failed ? Tone.danger
                             : Tone.neutral;
                         text: root.status == ComputerStatus.asleep ? @tr("Asleep or off")
                             : root.status == ComputerStatus.waking ? @tr("Waking")
                             : root.status == ComputerStatus.wake-failed ? @tr("Didn't wake")
+                            : root.status == ComputerStatus.checking ? @tr("Checking…")
                             : root.status == ComputerStatus.unknown ? @tr("Unknown")
                             : @tr("Awake");
                     }
@@ -213,7 +215,7 @@ component ComputerCard inherits Rectangle {
             }
         }
 
-        if root.status == ComputerStatus.asleep || root.status == ComputerStatus.unknown: Button {
+        if root.status == ComputerStatus.asleep || root.status == ComputerStatus.checking || root.status == ComputerStatus.unknown: Button {
             text: @tr("Wake {}", root.computer.name);
             icon: IconName.power;
             enabled: root.computer.can-wake;

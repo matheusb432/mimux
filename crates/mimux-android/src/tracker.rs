@@ -14,7 +14,7 @@ use mimux_models::{
 use crate::{
     boot_clock::BootInstant,
     home::{Computer, ComputerState, HomeState, PhoneNetwork},
-    probe::Reach,
+    probe::{PROBE_TIMEOUT, PROBE_TIMEOUT_HOME, Reach},
 };
 
 /// How often the app looks for a computer it woke until it answers.
@@ -47,6 +47,7 @@ struct TrackedComputer {
 pub struct ProbeRequest {
     pub name: PhoneComputerName,
     pub addresses: ProbeAddresses,
+    pub timeout: Duration,
 }
 
 /// What a press of Wake leads to.
@@ -111,12 +112,12 @@ impl ComputerTracker {
     /// leaves how an earlier wake ended behind.
     pub fn look_again(&mut self) {
         for computer in &mut self.computers {
-            computer.probe_started_at = None;
-            computer.state = match computer.state {
-                ComputerState::Woke { .. } => ComputerState::Awake,
-                ComputerState::WakeFailed { .. } => ComputerState::Asleep { since: None },
-                state => state,
-            };
+            if !computer.probing {
+                computer.probe_started_at = None;
+            }
+            if computer.wake_sent_at.is_none() {
+                computer.state = ComputerState::Checking;
+            }
         }
     }
 
@@ -142,6 +143,11 @@ impl ComputerTracker {
                 ProbeRequest {
                     name: computer.listed.name.clone(),
                     addresses: computer.listed.addresses.clone(),
+                    timeout: if computer.route.is_some() {
+                        PROBE_TIMEOUT_HOME
+                    } else {
+                        PROBE_TIMEOUT
+                    },
                 }
             })
             .collect()
@@ -197,6 +203,7 @@ impl ComputerTracker {
         if !matches!(
             computer.state,
             ComputerState::Asleep { .. }
+                | ComputerState::Checking
                 | ComputerState::Unknown
                 | ComputerState::WakeFailed { .. }
         ) {
@@ -527,6 +534,48 @@ addresses = ["notebook"]
     }
 
     #[test]
+    fn home_checks_finish_quickly_and_reopening_does_not_queue_duplicate_checks() {
+        let now = BootInstant::now();
+        let mut tracker = at_home_with_desk_asleep(now);
+        tracker.look_again();
+        let requests = tracker.probes_due(now);
+        assert_eq!(requests.len(), 2);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.timeout < Duration::from_secs(1))
+        );
+        tracker.look_again();
+        assert_eq!(tracker.probes_due(now), Vec::new());
+        tracker.probed(&name("desk"), Reach::Answered, now);
+        assert_eq!(tracker.probes_due(now), Vec::new());
+        tracker.read_networks(Some(&[wifi(CAFE_GATEWAY)]));
+        tracker.look_again();
+        assert_eq!(tracker.probes_due(now)[0].timeout, crate::PROBE_TIMEOUT);
+    }
+
+    #[test]
+    fn resume_hides_old_answers_and_allows_wake_before_either_answer() {
+        let now = BootInstant::now();
+        let mut tracker = at_home_with_desk_asleep(now);
+        tracker.look_again();
+        assert_eq!(tracker.probes_due(now).len(), 2);
+        assert_eq!(state_of(&tracker, "desk"), ComputerState::Checking);
+        assert_eq!(state_of(&tracker, "notebook"), ComputerState::Checking);
+        assert!(matches!(
+            tracker.request_wake(&name("notebook"), now),
+            WakeDecision::Send(_)
+        ));
+        tracker.probed(&name("notebook"), Reach::Silent, now);
+        assert!(matches!(
+            state_of(&tracker, "notebook"),
+            ComputerState::Waking { .. }
+        ));
+        tracker.probed(&name("desk"), Reach::Answered, now);
+        assert_eq!(state_of(&tracker, "desk"), ComputerState::Awake);
+    }
+
+    #[test]
     fn returning_to_the_front_leaves_how_a_wake_ended_behind_but_not_a_wake_in_progress() {
         let sent = BootInstant::now();
         let mut tracker = at_home_with_desk_asleep(sent);
@@ -538,16 +587,13 @@ addresses = ["notebook"]
         );
 
         tracker.look_again();
-        assert_eq!(state_of(&tracker, "desk"), ComputerState::Awake);
+        assert_eq!(state_of(&tracker, "desk"), ComputerState::Checking);
 
         let mut failed = at_home_with_desk_asleep(sent);
         failed.request_wake(&name("desk"), sent);
         failed.tick(sent + WAKE_WAIT_MAX);
         failed.look_again();
-        assert_eq!(
-            state_of(&failed, "desk"),
-            ComputerState::Asleep { since: None }
-        );
+        assert_eq!(state_of(&failed, "desk"), ComputerState::Checking);
 
         let mut waking = at_home_with_desk_asleep(sent);
         waking.request_wake(&name("desk"), sent);

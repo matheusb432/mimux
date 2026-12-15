@@ -12,6 +12,7 @@ const PORTUGUESE_CATALOGUE: &str = include_str!("../../lang/pt_BR/LC_MESSAGES/mi
 pub mod message {
     pub const AWAKE: &str = "Awake";
     pub const ASLEEP_OR_OFF: &str = "Asleep or off";
+    pub const CHECKING: &str = "Checking…";
     pub const UNKNOWN: &str = "Unknown";
     pub const WAKING: &str = "Waking";
     pub const DIDNT_WAKE: &str = "Didn't wake";
@@ -42,9 +43,10 @@ pub mod message {
 
     /// Every message above, for the check that each has its translation.
     #[cfg(test)]
-    pub const ALL: [&str; 27] = [
+    pub const ALL: [&str; 28] = [
         AWAKE,
         ASLEEP_OR_OFF,
+        CHECKING,
         UNKNOWN,
         WAKING,
         DIDNT_WAKE,

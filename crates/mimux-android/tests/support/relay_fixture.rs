@@ -70,7 +70,7 @@ impl WatchPorts for StandIns {
         Ok(lock(&self.0.network).clone().into_iter().collect())
     }
 
-    fn probe(&self, addresses: &ProbeAddresses) -> Reach {
+    fn probe(&self, addresses: &ProbeAddresses, _timeout: Duration) -> Reach {
         let reach = lock(&self.0.reach);
         addresses
             .as_slice()

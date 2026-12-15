@@ -8,7 +8,10 @@ use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    sync::OnceLock,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -20,7 +23,7 @@ use jni::{
 use mimux_models::phone_computer_list::PhoneComputerName;
 use slint::{
     ComponentHandle as _,
-    android::android_activity::{MainEvent, PollEvent},
+    android::android_activity::{AndroidAppWaker, MainEvent, PollEvent},
 };
 use updater::UPDATE;
 
@@ -122,18 +125,24 @@ fn run(app: slint::android::AndroidApp) -> Result<(), Box<dyn std::error::Error>
         .internal_data_path()
         .map(|directory| ThemeSettingFile::in_directory(&directory));
     let watch = watch(app.external_data_path().as_deref()).clone();
+    let waker = app.create_waker();
     let home_slot: Rc<RefCell<Option<Rc<HomeScreen>>>> = Rc::default();
     let listener_slot = home_slot.clone();
     slint::android::init_with_event_listener(app, move |event| {
-        let PollEvent::Main(event) = event else {
-            return;
-        };
         let Some(home) = listener_slot.borrow().clone() else {
             return;
         };
         match event {
-            MainEvent::Resume { .. } => home.resume(),
-            MainEvent::Pause => home.pause(),
+            PollEvent::Main(MainEvent::Resume { .. }) => home.resume(),
+            PollEvent::Main(MainEvent::Pause) => home.pause(),
+            PollEvent::Wake
+                if home.changed.swap(false, Ordering::Relaxed) && home.timer.running() =>
+            {
+                let status = UPDATE
+                    .get()
+                    .map_or_else(UpdateStatus::default, |update| update.status());
+                home.show((home.watch.snapshot(), relay_status(), status));
+            }
             _ => {}
         }
     })?;
@@ -147,7 +156,7 @@ fn run(app: slint::android::AndroidApp) -> Result<(), Box<dyn std::error::Error>
             log::warn!("the app has no data directory, so its theme setting lasts until it stops");
         }
     }
-    let home = HomeScreen::start(&window, watch);
+    let home = HomeScreen::start(&window, watch, waker);
     *home_slot.borrow_mut() = Some(home.clone());
     home.resume();
     report_first_frame(&window);
@@ -162,15 +171,19 @@ struct HomeScreen {
     watch: ComputerWatch,
     shown: RefCell<Option<(HomeState, RelayStatus, UpdateStatus)>>,
     timer: slint::Timer,
+    waker: AndroidAppWaker,
+    changed: Arc<AtomicBool>,
 }
 
 impl HomeScreen {
-    fn start(window: &AppWindow, watch: ComputerWatch) -> Rc<Self> {
+    fn start(window: &AppWindow, watch: ComputerWatch, waker: AndroidAppWaker) -> Rc<Self> {
         let home = Rc::new(Self {
             window: window.as_weak(),
             watch,
             shown: RefCell::default(),
             timer: slint::Timer::default(),
+            waker,
+            changed: Arc::default(),
         });
         HomeState::default().show(window);
         relay_status().show(window);
@@ -190,6 +203,15 @@ impl HomeScreen {
 
     /// Reads the list again and looks for every computer, as the app comes to the front.
     fn resume(self: &Rc<Self>) {
+        if self.timer.running() {
+            return;
+        }
+        let waker = self.waker.clone();
+        let changed = self.changed.clone();
+        self.watch.set_on_change(Some(Box::new(move || {
+            changed.store(true, Ordering::Relaxed);
+            waker.wake();
+        })));
         self.watch.look_again();
         self.tick(true);
         let weak: Weak<Self> = Rc::downgrade(self);
@@ -203,6 +225,7 @@ impl HomeScreen {
 
     fn pause(&self) {
         self.timer.stop();
+        self.watch.set_on_change(None);
     }
 
     fn tick(&self, came_to_front: bool) {

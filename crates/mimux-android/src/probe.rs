@@ -3,7 +3,7 @@
 
 use std::{
     io,
-    net::{TcpStream, ToSocketAddrs as _},
+    net::{SocketAddr, TcpStream, ToSocketAddrs as _},
     sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
@@ -15,6 +15,8 @@ use mimux_models::phone_computer_list::ProbeAddresses;
 pub const PROBE_PORT: u16 = 22;
 /// How long one look for a computer waits for an answer at all its addresses together.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// On the home network a second local attempt fits within a short check.
+pub(super) const PROBE_TIMEOUT_HOME: Duration = Duration::from_millis(700);
 /// How long past the connections' deadline a look waits for their outcomes to arrive, so a
 /// connection that fails at its deadline still counts.
 const OUTCOME_GRACE: Duration = Duration::from_millis(250);
@@ -97,7 +99,7 @@ fn probe_address(host: &str, port: u16, deadline: Instant) -> Reach {
             outcomes.push(Reach::Silent);
             break;
         }
-        let connection = TcpStream::connect_timeout(&address, remaining);
+        let connection = connect(&address, remaining, deadline);
         let outcome = Reach::of_connection(&connection);
         if let Err(error) = &connection {
             log::debug!("looking for {host} at {address}: {error} -> {outcome:?}");
@@ -108,6 +110,23 @@ fn probe_address(host: &str, port: u16, deadline: Instant) -> Reach {
         outcomes.push(outcome);
     }
     Reach::combine(outcomes)
+}
+
+fn connect(address: &SocketAddr, remaining: Duration, deadline: Instant) -> io::Result<TcpStream> {
+    // A short local check would otherwise finish before TCP retransmits a lost packet.
+    if remaining > PROBE_TIMEOUT_HOME || remaining <= PROBE_TIMEOUT_HOME / 2 {
+        return TcpStream::connect_timeout(address, remaining);
+    }
+    let result = TcpStream::connect_timeout(address, remaining / 2);
+    let left = deadline.saturating_duration_since(Instant::now());
+    if result
+        .as_ref()
+        .is_err_and(|error| error.kind() == io::ErrorKind::TimedOut)
+        && !left.is_zero()
+    {
+        return TcpStream::connect_timeout(address, left);
+    }
+    result
 }
 
 #[cfg(test)]

@@ -115,13 +115,7 @@ pub fn computers(home: &HomeState, wording: Wording) -> String {
     for computer in &home.computers {
         let name = escape(computer.name.as_str());
         let disabled = if can_wake { "" } else { " disabled" };
-        let (tone, tag) = match computer.state {
-            ComputerState::Awake | ComputerState::Woke { .. } => ("success", message::AWAKE),
-            ComputerState::Unknown => ("neutral", message::UNKNOWN),
-            ComputerState::Asleep { .. } => ("neutral", message::ASLEEP_OR_OFF),
-            ComputerState::Waking { .. } => ("accent", message::WAKING),
-            ComputerState::WakeFailed { .. } => ("danger", message::DIDNT_WAKE),
-        };
+        let (tone, tag) = state_tag(computer.state);
         let aside = match computer.state {
             ComputerState::Asleep { since: Some(since) } => format!(
                 r#"<span class="aside">{}</span>"#,
@@ -134,11 +128,13 @@ pub fn computers(home: &HomeState, wording: Wording) -> String {
             _ => String::new(),
         };
         let action = match computer.state {
-            ComputerState::Asleep { .. } | ComputerState::Unknown => format!(
-                r#"<button class="button" type="button" data-wake="{name}"{disabled}>{power}<span>{label}</span></button>"#,
-                power = icon(POWER_ICON),
-                label = escape(&wording.say(message::WAKE, &[computer.name.as_str()])),
-            ),
+            ComputerState::Asleep { .. } | ComputerState::Checking | ComputerState::Unknown => {
+                format!(
+                    r#"<button class="button" type="button" data-wake="{name}"{disabled}>{power}<span>{label}</span></button>"#,
+                    power = icon(POWER_ICON),
+                    label = escape(&wording.say(message::WAKE, &[computer.name.as_str()])),
+                )
+            }
             ComputerState::Waking { elapsed } => {
                 let typical = PHONE_WAKE_DURATION_TYPICAL.as_secs();
                 let percent = (elapsed.as_secs_f32() / PHONE_WAKE_DURATION_TYPICAL.as_secs_f32()
@@ -218,6 +214,17 @@ const RELAY_ICON: &str = "M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6
 
 const STYLE: &str = include_str!("page.css");
 const SCRIPT: &str = include_str!("page.js");
+
+fn state_tag(state: ComputerState) -> (&'static str, &'static str) {
+    match state {
+        ComputerState::Awake | ComputerState::Woke { .. } => ("success", message::AWAKE),
+        ComputerState::Checking => ("accent", message::CHECKING),
+        ComputerState::Unknown => ("neutral", message::UNKNOWN),
+        ComputerState::Asleep { .. } => ("neutral", message::ASLEEP_OR_OFF),
+        ComputerState::Waking { .. } => ("accent", message::WAKING),
+        ComputerState::WakeFailed { .. } => ("danger", message::DIDNT_WAKE),
+    }
+}
 
 #[cfg(test)]
 mod tests {

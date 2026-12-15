@@ -24,7 +24,7 @@ use crate::{
     computer_list::{ComputerListFile, ComputerListVersion},
     home::HomeState,
     phone_network::{ReadPhoneNetworksError, read_phone_networks},
-    probe::{PROBE_PORT, PROBE_TIMEOUT, Reach, probe},
+    probe::{PROBE_PORT, Reach, probe},
     tracker::{ComputerTracker, WakeDecision},
 };
 
@@ -36,7 +36,7 @@ pub const WATCH_READ_GAP_MAX: Duration = Duration::from_secs(60);
 /// wake packets.
 pub trait WatchPorts: Send + Sync + 'static {
     fn read_networks(&self) -> Result<Vec<LocalNetwork>, ReadPhoneNetworksError>;
-    fn probe(&self, addresses: &ProbeAddresses) -> Reach;
+    fn probe(&self, addresses: &ProbeAddresses, timeout: Duration) -> Reach;
     fn send_wake(&self, command: SendWakePacket) -> Result<(), WakePacketSendError>;
 }
 
@@ -49,8 +49,8 @@ impl WatchPorts for PhonePorts {
         read_phone_networks()
     }
 
-    fn probe(&self, addresses: &ProbeAddresses) -> Reach {
-        probe(addresses, PROBE_PORT, PROBE_TIMEOUT)
+    fn probe(&self, addresses: &ProbeAddresses, timeout: Duration) -> Reach {
+        probe(addresses, PROBE_PORT, timeout)
     }
 
     fn send_wake(&self, command: SendWakePacket) -> Result<(), WakePacketSendError> {
@@ -93,6 +93,7 @@ struct WatchState {
     page_origins: Option<Vec<HttpsConnectionOrigin>>,
     networks_readable: Option<bool>,
     logged_summary: String,
+    on_change: Option<Box<dyn Fn() + Send>>,
 }
 
 impl ComputerWatch {
@@ -106,6 +107,19 @@ impl ComputerWatch {
                 state: Mutex::default(),
             }),
         }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn set_on_change(&self, notify: Option<Box<dyn Fn() + Send>>) {
+        self.shared.lock().on_change = notify;
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn snapshot(&self) -> HomeState {
+        let mut state = self.shared.lock();
+        let home = state.tracker.home_state();
+        state.log_summary(&home);
+        home
     }
 
     /// Reads the list again and makes a look for every computer due, as when the app comes to the
@@ -154,11 +168,12 @@ impl ComputerWatch {
         for request in due {
             let shared = Arc::clone(&self.shared);
             thread::spawn(move || {
-                let reach = shared.ports.probe(&request.addresses);
-                shared
-                    .lock()
+                let reach = shared.ports.probe(&request.addresses, request.timeout);
+                let mut state = shared.lock();
+                state
                     .tracker
                     .probed(&request.name, reach, BootInstant::now());
+                state.notify_change();
             });
         }
         state
@@ -258,12 +273,20 @@ impl Shared {
                 name.as_str(),
                 error_chain(&error)
             );
-            self.lock().tracker.wake_not_sent(name);
+            let mut state = self.lock();
+            state.tracker.wake_not_sent(name);
+            state.notify_change();
         }
     }
 }
 
 impl WatchState {
+    fn notify_change(&self) {
+        if let Some(notify) = &self.on_change {
+            notify();
+        }
+    }
+
     fn take_networks(&mut self, networks: Result<&[LocalNetwork], &ReadPhoneNetworksError>) {
         let readable = networks.is_ok();
         if self.networks_readable.replace(readable) != Some(readable) {

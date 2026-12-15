@@ -30,6 +30,9 @@ msgstr "Paper quando o celular está claro, Mimux quando está escuro"
 msgid "Awake"
 msgstr "Ligado"
 
+msgid "Checking…"
+msgstr "Verificando…"
+
 msgid "Asleep or off"
 msgstr "Em suspensão ou desligado"
 

@@ -7,8 +7,9 @@ It runs beside the PWA, which stays the terminal client, and opens on a home scr
 
 ## Screens
 
-- **Home** shows a card for each computer in [the phone's computer list](#the-computer-list), with its state as a tag: **Awake**, **Asleep or off**, **Unknown**, **Waking**, or **Didn't wake**.
-  A computer asleep, off or unknown has a **Wake** button in its card, and [waking](#waking) shows its progress in the card.
+- **Home** shows a card for each computer in [the phone's computer list](#the-computer-list), with its state as a tag: **Checking…**, **Awake**, **Asleep or off**, **Unknown**, **Waking**, or **Didn't wake**.
+  On opening or returning to the app, each card shows **Checking…** until its own result arrives. A [wake](#waking) in progress stays visible.
+  You can press **Wake** during the check or when the computer is asleep, off or unknown.
   The cards scroll when they outgrow the screen.
   A phone with no computer list, or an empty one, says how to add computers.
   The gear button at its top opens **Settings**.
@@ -40,7 +41,7 @@ To refresh the list after a configuration change or add missing server addresses
 
 ## Waking
 
-The app looks for each computer when it comes to the front and every quarter minute while it shows the home screen: it opens a TCP connection to the SSH port at each of the computer's addresses at once, for a few seconds.
+The app looks for each computer when it comes to the front and every quarter minute while it shows the home screen: it opens a TCP connection to the SSH port at each of the computer's addresses at once. At home it retries a missed connection within a short check. Away from home it allows a few seconds for slower routes.
 A computer that accepts or refuses is awake; one that never answers, or whose local address does not answer, is asleep or off; when the phone could try none of its addresses, as offline, it is unknown.
 
 Wake sends the computer's wake packet out of the phone's Wi-Fi interface, from its address there to that network's broadcast address, as `mimux wake` does, so Tailscale's VPN on the phone does not carry it.

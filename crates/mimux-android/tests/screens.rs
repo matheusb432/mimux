@@ -1,7 +1,9 @@
 use std::{cell::RefCell, rc::Rc};
 
 use i_slint_backend_testing::ElementHandle;
-use mimux_android::{AppWindow, Language, Screen, Theme, ThemeName, ThemeSetting, UpdateStatus};
+use mimux_android::{
+    AppWindow, ComputerState, Language, Screen, Theme, ThemeName, ThemeSetting, UpdateStatus,
+};
 use slint::{
     ComponentHandle as _, LogicalPosition, LogicalSize,
     language::ColorScheme,
@@ -139,6 +141,27 @@ fn a_computer_asleep_wakes_from_its_button_only_on_the_home_network() {
         ["tower"],
         "a wake off the home network went out"
     );
+}
+
+#[test]
+fn a_computer_can_be_woken_while_its_status_is_being_checked() {
+    let window = open_app_window(Language::English).unwrap();
+    let requests = wake_requests(&window);
+    let mut home = Sample::AllAwake.state().unwrap();
+    home.computers[0].state = ComputerState::Checking;
+    home.show(&window);
+
+    let count = |label: &str| ElementHandle::find_by_accessible_label(&window, label).count();
+    assert_eq!(count("Checking…"), 1);
+    assert_eq!(count("Awake"), 1);
+    Language::BrazilianPortuguese.select().unwrap();
+    assert_eq!(count("Verificando…"), 1);
+    press(&window, "Acordar tower").unwrap();
+    assert_eq!(*requests.borrow(), ["tower"]);
+
+    Sample::AllAwake.state().unwrap().show(&window);
+    assert_eq!(count("Verificando…"), 0);
+    assert_eq!(count("Acordar tower"), 0);
 }
 
 #[test]
