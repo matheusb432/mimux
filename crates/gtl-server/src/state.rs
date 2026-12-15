@@ -85,7 +85,11 @@ impl AppState {
                 database.clone(),
             )
             .context("starting the worktree status cache")?,
-            project_branches: crate::project_branches::ProjectBranchesHub::new(box_sync.peers),
+            project_branches: crate::project_branches::ProjectBranchesHub::new(
+                box_sync.peers,
+                box_sync.box_sync_default,
+                box_sync.periodic_fetch,
+            ),
             peer_checkouts: box_sync.peer_checkouts,
             project_branch_watches: Arc::new(tokio::sync::Semaphore::new(16)),
             artifacts: StoreArtifacts,

@@ -21,6 +21,10 @@ service ProjectService {
 
   // Changes the fields the request carries of a git project's push-all exclusion and tag patterns.
   rpc UpdateProjectSettings(UpdateProjectSettingsRequest) returns (UpdateProjectSettingsResponse);
+
+  // Sets or clears a git project's box sync override on this machine.
+  rpc UpdateProjectBoxSync(UpdateProjectBoxSyncRequest) returns (UpdateProjectBoxSyncResponse);
+
   // Resolves the directory source of a managed project, including a paused project.
   rpc GetProjectRepository(GetProjectRepositoryRequest) returns (GetProjectRepositoryResponse);
 
@@ -79,6 +83,8 @@ message ProjectBranches {
     RepositoryAbsentStatus absent = 3;
     ProjectCheckout present = 4;
   }
+  optional bool box_sync = 5;
+  bool box_sync_default = 6;
 }
 
 message ProjectCheckout {
@@ -280,6 +286,14 @@ message UpdateProjectSettingsRequest {
 }
 
 message UpdateProjectSettingsResponse {}
+
+message UpdateProjectBoxSyncRequest {
+  string project_id = 1;
+  // Absent clears the override and restores this machine's global setting.
+  optional bool enabled = 2;
+}
+
+message UpdateProjectBoxSyncResponse {}
 
 message GetProjectResponse {
   reserved 5, 7;

@@ -52,6 +52,11 @@ CREATE TABLE git_legacy_projects (
     unmanaged_at TEXT
 ) STRICT;
 
+CREATE TABLE git_project_box_sync (
+    project_id TEXT PRIMARY KEY REFERENCES git_project_settings(project_id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+) STRICT;
+
 CREATE TABLE git_project_settings (
     project_id TEXT PRIMARY KEY
         CHECK (length(project_id) BETWEEN 2 AND 4 AND project_id NOT GLOB '*[^A-Z]*'),

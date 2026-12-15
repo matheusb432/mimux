@@ -6,6 +6,8 @@
 //!
 //! The panel draws a [`BranchesView`] and reports clicks as [`BranchesPanelCommand`]s.
 
+mod box_sync;
+
 use std::{cell::RefCell, rc::Rc};
 
 use gtk4::prelude::*;
@@ -16,8 +18,10 @@ use mimux_gui::window_shell::agents::{
 };
 use mimux_models::ProjectIcon;
 
+use self::box_sync::BoxSyncMenu;
 use crate::{
     appearance_icon::{AppearanceIconImage, project_icon},
+    overlay_layer::OverlayLayer,
     side_panel_view::SlotPanel,
     stage_card::hint_wrap::HintWrap,
 };
@@ -37,6 +41,10 @@ const UP_TO_DATE_NAME_CHARS_MAX: i32 = 16;
 pub(crate) enum BranchesPanelCommand {
     /// Pushes the project's branch to GitHub.
     PushBranch(ProjectId),
+    UpdateBoxSync {
+        project: ProjectId,
+        enabled: Option<bool>,
+    },
     /// Asks what Push all would push, for the owner to confirm.
     AskPushAll,
     ConfirmPushAll,
@@ -51,6 +59,7 @@ pub(crate) struct BranchesPanel {
     summary: gtk4::Label,
     push_all: gtk4::Button,
     confirm: ConfirmCard,
+    box_sync: Rc<BoxSyncMenu>,
     notice: gtk4::Label,
     placeholder: gtk4::Label,
     cards: gtk4::Box,
@@ -62,7 +71,7 @@ pub(crate) struct BranchesPanel {
 }
 
 impl BranchesPanel {
-    pub(crate) fn new(handler: BranchesPanelHandler) -> Rc<Self> {
+    pub(crate) fn new(layer: &OverlayLayer, handler: BranchesPanelHandler) -> Rc<Self> {
         let summary = gtk4::Label::builder()
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .hexpand(true)
@@ -135,6 +144,7 @@ impl BranchesPanel {
             summary,
             push_all,
             confirm,
+            box_sync: BoxSyncMenu::new(layer, handler.clone()),
             notice,
             placeholder,
             cards,
@@ -179,9 +189,9 @@ impl BranchesPanel {
         self.drawn.replace(Some(view.clone()));
     }
 
-    /// A card for each row with something to see or a push's outcome to tell, and a chip for each
-    /// of the rest.
+    /// A card for each row with changes or a notice, and a chip for each of the rest.
     fn show_rows(&self, rows: &[BranchRowView]) {
+        self.box_sync.follow(rows);
         while let Some(child) = self.cards.first_child() {
             self.cards.remove(&child);
         }
@@ -193,7 +203,9 @@ impl BranchesPanel {
             self.cards.append(&self.card(row));
         }
         for row in &up_to_date {
-            self.up_to_date_chips.append(&up_to_date_chip(row));
+            let chip = up_to_date_chip(row);
+            self.up_to_date_chips
+                .append(&self.box_sync.button(row, Some(&chip)));
         }
         self.cards.set_visible(!cards.is_empty());
         self.up_to_date_heading
@@ -235,6 +247,7 @@ impl BranchesPanel {
         top.append(icon.widget());
         top.append(&name);
         top.append(&branch);
+        top.append(&self.box_sync.button(view, None));
         if view.push != BranchPush::Hidden {
             top.append(&self.push_button(view));
         }
@@ -404,14 +417,7 @@ fn worktree_rows(view: &BranchRowView) -> gtk4::Box {
 
 /// An up-to-date project as a small chip of its icon and name.
 fn up_to_date_chip(view: &BranchRowView) -> gtk4::Box {
-    let chip = horizontal_box(5, "branch-up-to-date-chip");
-    chip.set_tooltip_text(Some(&match &view.branch {
-        Some(branch) => format!(
-            "{} ({}) on {branch}: nothing uncommitted, and level with its remotes",
-            view.name, view.project
-        ),
-        None => format!("{} ({})", view.name, view.project),
-    }));
+    let chip = horizontal_box(5, "branch-up-to-date-content");
     chip.append(&project_icon(
         view.appearance.icon(),
         view.appearance.color(),

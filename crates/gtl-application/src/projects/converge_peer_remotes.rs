@@ -44,8 +44,7 @@ impl fmt::Display for PeerConfigChange {
     }
 }
 
-/// Converges the checkout's box remotes, returning the writes it made, none when it had
-/// converged already.
+/// Reports the planned writes before changing the checkout's Git configuration.
 ///
 /// # Errors
 ///
@@ -55,13 +54,17 @@ pub fn execute(
     request: &ConvergePeerRemotes<'_>,
     git: &impl GitClient,
     peer_checkouts: &dyn PeerCheckouts,
-) -> anyhow::Result<Vec<PeerConfigChange>> {
+    announce: impl FnOnce(&[PeerConfigChange]),
+) -> anyhow::Result<()> {
     let read = read_config(request, git, peer_checkouts)?;
     let changes = plan(&read);
+    if !changes.is_empty() {
+        announce(&changes);
+    }
     for change in &changes {
         apply(git, request.checkout, change)?;
     }
-    Ok(changes)
+    Ok(())
 }
 
 /// The configuration convergence compares, beside the values it wants.
@@ -341,7 +344,8 @@ mod tests {
             ScriptedGitClient::applied("refs/heads/main"),
         ]);
         let tower = remote_name("tower");
-        let changes = converge_peer_remotes::execute(
+        let mut changes = Vec::new();
+        converge_peer_remotes::execute(
             &ConvergePeerRemotes {
                 checkout: &repository_root("/home/u/repo"),
                 peers: std::slice::from_ref(&tower),
@@ -349,6 +353,7 @@ mod tests {
             },
             &git,
             &SshPeers,
+            |planned| changes.extend_from_slice(planned),
         )
         .unwrap();
         assert_eq!(changes, Vec::new());
@@ -362,7 +367,8 @@ mod tests {
             ScriptedGitClient::applied(PUSH_ACCEPTANCE),
             ScriptedGitClient::applied(""),
         ]);
-        let changes = converge_peer_remotes::execute(
+        let mut changes = Vec::new();
+        converge_peer_remotes::execute(
             &ConvergePeerRemotes {
                 checkout: &repository_root("/home/u/repo"),
                 peers: &[remote_name("gus")],
@@ -370,6 +376,7 @@ mod tests {
             },
             &git,
             &SshPeers,
+            |planned| changes.extend_from_slice(planned),
         )
         .unwrap();
         assert_eq!(
@@ -397,6 +404,12 @@ mod tests {
             },
             &git,
             &SshPeers,
+            |planned| {
+                assert_eq!(
+                    planned[0].to_string(),
+                    "set receive.denyCurrentBranch to updateInstead"
+                );
+            },
         )
         .unwrap_err();
         assert_eq!(

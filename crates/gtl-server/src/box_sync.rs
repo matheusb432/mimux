@@ -61,18 +61,20 @@ pub(crate) fn peer_copies(shared: &[SharedCheckout]) -> BTreeMap<RepositoryRoot,
 /// Asks each peer which of `projects`' checkouts on this box it holds too, and which branches
 /// and tags each holds, once per peer, and pairs each such checkout with the peers' copies of it.
 /// An unreachable peer holds none.
-pub(crate) async fn shared_checkouts(
+pub(crate) async fn shared_checkouts<'a>(
     state: &AppState,
-    projects: &[ViewerProject],
+    projects: impl Iterator<Item = &'a ViewerProject>,
 ) -> Vec<SharedCheckout> {
     let peers = state.project_branches.peers.remotes().to_vec();
     if peers.is_empty() {
         return Vec::new();
     }
     let candidates = projects
-        .iter()
         .map(|project| (project.path.clone(), project.id.clone()))
         .collect::<BTreeMap<_, _>>();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
     let git = state.git;
     let peer_checkouts = state.peer_checkouts.clone();
     let probed = tokio::task::spawn_blocking(move || {
@@ -142,19 +144,18 @@ pub(crate) async fn converge_remotes(state: &AppState, shared: &[SharedCheckout]
             },
             &state.git,
             state.peer_checkouts.as_ref(),
-        );
-        match converged {
-            Ok(changes) if changes.is_empty() => {}
-            Ok(changes) => tracing::info!(
+            |changes| tracing::info!(
                 project = %checkout.project,
                 changes = ?changes.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                "converged a checkout's box remotes"
+                "box sync will apply these local Git changes, fetch peer updates and fast-forward clean branches, running post-merge hooks"
             ),
-            Err(error) => tracing::warn!(
+        );
+        if let Err(error) = converged {
+            tracing::warn!(
                 project = %checkout.project,
                 error = format!("{error:#}"),
                 "converging a checkout's box remotes failed"
-            ),
+            );
         }
     })
     .await;
@@ -172,6 +173,10 @@ pub(crate) async fn fast_forward(state: &AppState, shared: &[SharedCheckout]) {
                 },
                 &state.git,
                 state.peer_checkouts.as_ref(),
+                |branch, behind| tracing::info!(
+                    project = %checkout.project, %peer, %branch, commits = behind.into_inner(),
+                    "box sync will copy missing Git LFS objects and fast-forward the checkout, running post-merge hooks"
+                ),
             );
             log_fast_forward(&checkout.project, peer, outcome);
         }

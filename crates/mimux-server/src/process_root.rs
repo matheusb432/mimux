@@ -339,6 +339,23 @@ fn configured_push_contact(
     })
 }
 
+async fn open_application_database(
+    database_path: &std::path::Path,
+    local_machine: &mimux_models::MachineName,
+) -> anyhow::Result<sqlx::SqlitePool> {
+    let pool = mimux_infra::db::build_runtime_pool(database_path)
+        .await
+        .with_context(|| {
+            format!(
+                "migrating application database at {}",
+                database_path.display()
+            )
+        })?;
+    adopt_local_machine_name(&pool, local_machine).await?;
+    open_replica_store(&mimux_infra::app_db::SqliteAppDb::new(pool.clone())).await?;
+    Ok(pool)
+}
+
 async fn serve(
     arguments: ServeArgs,
     working_directory: &std::path::Path,
@@ -351,19 +368,11 @@ async fn serve(
     let hermetic = isolation.is_hermetic();
     let config_path = ServerConfigPath::from_environment(hermetic)?;
     let local_machine = crate::remote_hosts::configured_machine_name(&config_path)?;
+    let git_config = mimux_infra::remote_hosts::read_git(config_path.as_path())?;
 
     let data_root = application_data_root(hermetic, working_directory, debug_build);
     let database_path = mimux_infra::db::database_path_in(data_root.as_path());
-    let pool = mimux_infra::db::build_runtime_pool(&database_path)
-        .await
-        .with_context(|| {
-            format!(
-                "migrating application database at {}",
-                database_path.display()
-            )
-        })?;
-    adopt_local_machine_name(&pool, &local_machine).await?;
-    open_replica_store(&mimux_infra::app_db::SqliteAppDb::new(pool.clone())).await?;
+    let pool = open_application_database(&database_path, &local_machine).await?;
     let configured_lifecycle = saved_startup_lifecycle(&pool).await?;
     let resolved_lifecycle = resolve_terminal_shell_lifecycle(arguments.mux, configured_lifecycle);
     let terminal_adapter_lifecycle = isolation.terminal_adapter_lifecycle(resolved_lifecycle);
@@ -441,6 +450,7 @@ async fn serve(
             transport,
         },
         isolation,
+        git_config,
         &data_root,
         &database_path,
     )
@@ -495,31 +505,19 @@ async fn serve_connections(
     state: AppState,
     listeners: Listeners,
     isolation: ServeIsolation,
+    git_config: mimux_infra::remote_hosts::GitConfig,
     data_root: &crate::paths::DataRoot,
     database_path: &std::path::Path,
 ) -> anyhow::Result<()> {
     let hermetic = isolation.is_hermetic();
     let shutdown = tokio_util::sync::CancellationToken::new();
-    let peers = gtl_server::GitPeers::from_box_names(
-        state
-            .remote_hosts
-            .configured()
-            .iter()
-            .map(|host| host.as_ref().to_owned()),
-    )
-    .with_upstream(
-        state
-            .remote_hosts
-            .upstream()
-            .map(|host| host.as_ref().to_owned()),
-    );
     let git_module = start_git_module(
         &state,
         hermetic,
         listeners.bound_address.port(),
         data_root.as_path(),
         database_path,
-        peers,
+        git_config,
     )
     .await;
     if let Some(git_module) = &git_module {
@@ -681,10 +679,23 @@ async fn start_git_module(
     port: u16,
     application_data_root: &std::path::Path,
     database_path: &std::path::Path,
-    peers: gtl_server::GitPeers,
+    git_config: mimux_infra::remote_hosts::GitConfig,
 ) -> Option<crate::git_module::GitModuleHost> {
     let data_root =
         crate::git_module::GitDataRoot::from_environment(hermetic, application_data_root);
+    let peers = gtl_server::GitPeers::from_box_names(
+        state
+            .remote_hosts
+            .configured()
+            .iter()
+            .map(|host| host.as_ref().to_owned()),
+    )
+    .with_upstream(
+        state
+            .remote_hosts
+            .upstream()
+            .map(|host| host.as_ref().to_owned()),
+    );
     let settings = git_settings(hermetic, application_data_root);
     let catalogue = crate::git_module::CoreProjectCatalogue::start(state);
     let host = crate::git_module::GitModuleHost::start(
@@ -694,6 +705,8 @@ async fn start_git_module(
         settings,
         gtl_server::GitBoxSync {
             peers,
+            box_sync_default: git_config.box_sync,
+            periodic_fetch: git_config.periodic_fetch,
             peer_checkouts: std::sync::Arc::new(gtl_server::SshPeerCheckouts::new()),
         },
         crate::git_module::diff_window(hermetic, port),

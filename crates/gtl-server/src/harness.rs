@@ -58,6 +58,7 @@ impl ServerHarness {
             peers,
             Arc::new(LocalPeerCheckouts::default()),
             catalogue,
+            false,
         )
         .await
     }
@@ -70,6 +71,7 @@ impl ServerHarness {
         peers: crate::GitPeers,
         peer_checkouts: SharedPeerCheckouts,
         catalogue: Arc<InMemoryProjectCatalogue>,
+        box_sync_default: bool,
     ) -> anyhow::Result<Self> {
         let endpoint = LocalEndpoint::from_runtime_directory(
             data_root.join("runtime"),
@@ -88,6 +90,8 @@ impl ServerHarness {
             crate::GitBoxSync {
                 peers,
                 peer_checkouts,
+                box_sync_default,
+                periodic_fetch: true,
             },
             None,
         )

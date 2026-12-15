@@ -27,7 +27,7 @@ pub(super) enum NoticeTarget {
     Panel,
     Agent(AgentKey),
     Item(AppItemKey),
-    /// A project's row in the Branches zone, for its last push.
+    /// A project's row in the Branches panel, for push and box sync notices.
     Branch(gtl_models::projects::catalogue::ProjectId),
     /// The Branches zone's own line, for Push all.
     Branches,

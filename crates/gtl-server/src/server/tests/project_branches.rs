@@ -334,6 +334,7 @@ async fn a_fetch_round_converges_box_remotes_and_fast_forwards_only_clean_checko
             (gus.clone(), gus_root.clone()),
         ])),
         Arc::default(),
+        true,
     )
     .await?;
     let mut client = ProjectServiceClient::new(server.native_channel());
@@ -351,6 +352,20 @@ async fn a_fetch_round_converges_box_remotes_and_fast_forwards_only_clean_checko
         create_project(&mut client, id, &title, repository.path()).await?;
     }
 
+    client
+        .update_project_box_sync(v1::UpdateProjectBoxSyncRequest {
+            project_id: "CLN".into(),
+            enabled: Some(false),
+        })
+        .await?;
+    server.run_fetch_round().await;
+    assert_eq!(clean.git(&["remote"]), "");
+    client
+        .update_project_box_sync(v1::UpdateProjectBoxSyncRequest {
+            project_id: "CLN".into(),
+            enabled: None,
+        })
+        .await?;
     server.run_fetch_round().await;
 
     let peer_url = |root: &Path, repository: &TestRepository| {
@@ -481,6 +496,7 @@ async fn a_fetch_round_fetches_a_peer_only_while_its_copy_holds_something_new_an
             tower_root.clone(),
         )])),
         Arc::default(),
+        false,
     )
     .await?;
     let mut client = ProjectServiceClient::new(server.native_channel());
@@ -489,6 +505,27 @@ async fn a_fetch_round_fetches_a_peer_only_while_its_copy_holds_something_new_an
     // Git writes this file on each fetch, and the checkout has no `origin` to fetch.
     let fetch_record = local.path().join(".git/FETCH_HEAD");
 
+    let mut stream = client
+        .watch_project_branches(v1::WatchProjectBranchesRequest::default())
+        .await?
+        .into_inner();
+    let inherited = await_project(&mut stream, "SHR", |_| true).await?;
+    assert_eq!(inherited.box_sync, None);
+    assert!(!inherited.box_sync_default);
+
+    let original = head(&local);
+    server.run_fetch_round().await;
+    assert_eq!(head(&local), original);
+    assert_eq!(local.git(&["remote"]), "gus");
+    assert!(!fetch_record.exists());
+
+    client
+        .update_project_box_sync(v1::UpdateProjectBoxSyncRequest {
+            project_id: "SHR".into(),
+            enabled: Some(true),
+        })
+        .await?;
+    await_project(&mut stream, "SHR", |project| project.box_sync == Some(true)).await?;
     server.run_fetch_round().await;
     assert_eq!(head(&local), head(&on_tower));
     assert_eq!(
@@ -504,7 +541,25 @@ async fn a_fetch_round_fetches_a_peer_only_while_its_copy_holds_something_new_an
         "the tower's copy holds nothing this box has not fetched"
     );
 
+    let previous = head(&local);
+    client
+        .update_project_box_sync(v1::UpdateProjectBoxSyncRequest {
+            project_id: "SHR".into(),
+            enabled: None,
+        })
+        .await?;
+    await_project(&mut stream, "SHR", |project| project.box_sync.is_none()).await?;
+    drop(stream);
     let landed = on_tower.commit_all("landed later");
+    server.run_fetch_round().await;
+    assert_eq!(head(&local), previous);
+    assert!(!fetch_record.exists());
+    client
+        .update_project_box_sync(v1::UpdateProjectBoxSyncRequest {
+            project_id: "SHR".into(),
+            enabled: Some(true),
+        })
+        .await?;
     server.run_fetch_round().await;
     assert_eq!(head(&local), landed);
     server.stop().await?;

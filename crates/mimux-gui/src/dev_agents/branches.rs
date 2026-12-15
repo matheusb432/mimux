@@ -24,6 +24,7 @@ use crate::{
     branches_panel::BranchesPanel,
     dev_glass_light::{self, GlassLightPreset},
     dev_scene, motion,
+    overlay_layer::OverlayLayer,
     side_panel_view::{SLOT_WIDTH_DEFAULT_PX, SlotPanel},
     style::{self, ChromeColors},
 };
@@ -44,23 +45,25 @@ pub(super) fn run(
             );
             dev_glass_light::load(&display, light);
         }
-        let panel = BranchesPanel::new(std::rc::Rc::new(|_| {}));
+        let layer = OverlayLayer::new();
+        let panel = BranchesPanel::new(&layer, std::rc::Rc::new(|_| {}));
         panel.show(&view);
         let widget = panel.widget();
         widget.set_size_request(SLOT_WIDTH_DEFAULT_PX, WINDOW_HEIGHT_PX);
+        layer.set_child(&widget);
         let window = gtk4::ApplicationWindow::builder()
             .application(application)
             .decorated(false)
             .default_width(SLOT_WIDTH_DEFAULT_PX)
             .default_height(WINDOW_HEIGHT_PX)
-            .child(&widget)
+            .child(layer.widget())
             .build();
         window.present();
         let exit = exit.clone();
         let captured = window.clone();
         motion::after_frames(window.upcast_ref(), Duration::ZERO, move || {
             glib::spawn_future_local(async move {
-                let _kept = panel;
+                let _kept = (panel, layer);
                 glib::timeout_future(SETTLE_DURATION).await;
                 exit.report(dev_scene::write_picture(&captured, &output).await);
                 captured.close();
@@ -151,6 +154,9 @@ fn row((id, name, icon, (red, green, blue)): Project) -> anyhow::Result<BranchRo
         up_to_date: true,
         marks: Vec::new(),
         push: BranchPush::Hidden,
+        box_sync: None,
+        box_sync_default: false,
+        box_sync_saving: false,
         notice: None,
         worktrees: Vec::new(),
     })
@@ -174,6 +180,7 @@ pub(super) fn view(confirming: bool) -> anyhow::Result<BranchesView> {
         }
     };
     look("atlas", &|row| {
+        row.box_sync = Some(true);
         row.marks = vec![
             BranchMark::Changes {
                 tracked: 2,
@@ -190,6 +197,7 @@ pub(super) fn view(confirming: bool) -> anyhow::Result<BranchesView> {
         row.push = BranchPush::Offered;
     });
     look("ember", &|row| {
+        row.box_sync = Some(true);
         row.marks = vec![remote(other_box(), 1, 0)];
         row.notice = Some("Pushed ember main".to_owned());
     });

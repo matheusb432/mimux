@@ -319,6 +319,8 @@ mod tests {
 
     fn project(id: &str, remotes: Vec<(&str, RemoteDivergence)>, changed: u64) -> ProjectBranches {
         ProjectBranches {
+            box_sync: None,
+            box_sync_default: false,
             id: ProjectId::try_new(id).unwrap(),
             name: ProjectName::try_new(id.to_lowercase()).unwrap(),
             checkout: ProjectCheckout::Present {
@@ -348,6 +350,8 @@ mod tests {
             ),
             project("CD", vec![("origin", counted(0, 0))], 0),
             ProjectBranches {
+                box_sync: None,
+                box_sync_default: false,
                 id: ProjectId::try_new("EF").unwrap(),
                 name: ProjectName::try_new("ef").unwrap(),
                 checkout: ProjectCheckout::Absent,

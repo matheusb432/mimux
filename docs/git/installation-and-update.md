@@ -3,6 +3,7 @@
 `gtl` and its alias `git-tools` come with Mimux on Linux and install into `~/.local/bin`, as
 [installing Mimux](../platform-installation.md#installing) describes. mimux-server hosts gtl's
 server role as its git module, so gtl works while Mimux's server runs.
+See [syncing Git checkouts](../connections.md#syncing-git-checkouts) for background Git operations and [build delivery](../cli-api.md#delivering-builds-to-the-other-boxes) for what `just update` sends to configured hosts.
 
 Diffs and the projects dashboard open in mimux-gui's [git window](../gui/git.md), which installs
 beside them. The public git-tools releases still package the standalone CLI, server and

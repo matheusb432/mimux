@@ -118,7 +118,11 @@ pub struct BranchRowView {
     /// What there is to see; empty while up to date.
     pub marks: Vec<BranchMark>,
     pub push: BranchPush,
-    /// What the last push of this branch did, for a while.
+    /// This box's override, or the server default when absent.
+    pub box_sync: Option<bool>,
+    pub box_sync_default: bool,
+    pub box_sync_saving: bool,
+    /// A push outcome or a failed change to box sync.
     pub notice: Option<String>,
     pub worktrees: Vec<WorktreeLineView>,
 }
@@ -516,7 +520,11 @@ fn worktree_lines(linked: &LinkedWorktrees) -> Vec<WorktreeLineView> {
 }
 
 /// The project's row, or `None` when its checkout is not on this machine.
-fn project_row(project: &ProjectBranches, pushing: bool) -> Option<BranchRowView> {
+fn project_row(
+    project: &ProjectBranches,
+    pushing: bool,
+    box_sync_saving: bool,
+) -> Option<BranchRowView> {
     let ProjectCheckout::Present {
         head,
         changes,
@@ -535,7 +543,11 @@ fn project_row(project: &ProjectBranches, pushing: bool) -> Option<BranchRowView
     };
     let branch = match head {
         CheckoutHead::Branch { name, remotes } => {
-            let peers = project.checkout.peer_syncs();
+            let peers = if project.box_sync.unwrap_or(project.box_sync_default) {
+                project.checkout.peer_syncs()
+            } else {
+                Vec::new()
+            };
             for remote in remotes {
                 marks.push(remote_mark(remote));
                 if let Some(peer) = peers.iter().find(|peer| peer.remote == remote.remote) {
@@ -562,6 +574,9 @@ fn project_row(project: &ProjectBranches, pushing: bool) -> Option<BranchRowView
         appearance: ProjectAppearance::default(),
         branch,
         up_to_date: !project.checkout.needs_look(),
+        box_sync: project.box_sync,
+        box_sync_default: project.box_sync_default,
+        box_sync_saving,
         marks,
         push: match (pushing, push_offered) {
             (true, _) => BranchPush::Pushing,
@@ -620,6 +635,30 @@ impl AgentsPanel {
     /// Takes the git module's latest branch state, whole.
     pub fn observe_branches(&mut self, snapshot: ProjectBranchesSnapshot) {
         self.branches.observe(snapshot);
+    }
+
+    fn box_sync_saving(&self, project: &ProjectId) -> bool {
+        self.pending
+            .values()
+            .any(|pending| matches!(pending, Pending::UpdateBoxSync(id) if id == project))
+    }
+
+    pub(super) fn update_box_sync(
+        &mut self,
+        project: &ProjectId,
+        enabled: Option<bool>,
+    ) -> Option<AgentRequest> {
+        if self.box_sync_saving(project) {
+            return None;
+        }
+        self.clear_notice(&NoticeTarget::Branch(project.clone()));
+        Some(self.request(
+            Pending::UpdateBoxSync(project.clone()),
+            AgentRequestKind::UpdateBoxSync {
+                project: project.clone(),
+                enabled,
+            },
+        ))
     }
 
     /// Pushes `project`'s branch to GitHub; `None` while it or Push all is pushing.
@@ -721,7 +760,11 @@ impl AgentsPanel {
             .projects()
             .iter()
             .filter_map(|project| {
-                let mut row = project_row(project, self.branches.pushing.contains(&project.id))?;
+                let mut row = project_row(
+                    project,
+                    self.branches.pushing.contains(&project.id),
+                    self.box_sync_saving(&project.id),
+                )?;
                 row.notice = self.notice_for(&NoticeTarget::Branch(project.id.clone()), now);
                 Some(row)
             })
@@ -783,6 +826,8 @@ mod tests {
         ProjectBranches {
             id: id(raw),
             name: ProjectName::try_new(raw.to_lowercase()).unwrap(),
+            box_sync: None,
+            box_sync_default: true,
             checkout: ProjectCheckout::Present {
                 head: CheckoutHead::Branch {
                     name: BranchName::try_new("main".to_owned()).unwrap(),
@@ -830,6 +875,8 @@ mod tests {
             ProjectBranches {
                 id: id("GONE"),
                 name: ProjectName::try_new("gone".to_owned()).unwrap(),
+                box_sync: None,
+                box_sync_default: false,
                 checkout: ProjectCheckout::Absent,
             },
         ]);
@@ -928,6 +975,74 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn peer_comparisons_survive_when_sync_is_off_but_held_chips_follow_effective_sync() {
+        for (setting, default, held) in [
+            (None, false, false),
+            (Some(false), true, false),
+            (Some(true), false, true),
+        ] {
+            let mut checkout = project("MAP", StatusChanges::Clean, vec![remote("peer", 1, 2)]);
+            checkout.box_sync = setting;
+            checkout.box_sync_default = default;
+            let view = panel(vec![checkout]).branches_view(now());
+            let row = &view.rows[0];
+            assert!(!row.up_to_date);
+            assert_eq!(row.marks[0].chip().label, "↑1 ↓2 peer");
+            assert_eq!(row.marks.len(), if held { 2 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn an_up_to_date_project_can_override_sync_either_way_and_return_to_the_default() {
+        let mut checkout = project("MAP", StatusChanges::Clean, vec![]);
+        let mut panel = panel(vec![checkout.clone()]);
+        for enabled in [Some(false), Some(true), None] {
+            let request = panel.update_box_sync(&checkout.id, enabled).unwrap();
+            assert_eq!(
+                request.kind,
+                AgentRequestKind::UpdateBoxSync {
+                    project: checkout.id.clone(),
+                    enabled,
+                }
+            );
+            assert!(panel.branches_view(now()).rows[0].box_sync_saving);
+            assert!(panel.update_box_sync(&checkout.id, enabled).is_none());
+            panel.reply(
+                AgentReply {
+                    id: request.id,
+                    outcome: AgentOutcome::Done,
+                },
+                now(),
+            );
+            checkout.box_sync = enabled;
+            panel.observe_branches(ProjectBranchesSnapshot::new(vec![checkout.clone()]));
+            let row = &panel.branches_view(now()).rows[0];
+            assert!(row.up_to_date);
+            assert!(!row.box_sync_saving);
+            assert_eq!(row.box_sync, enabled);
+            assert!(row.box_sync_default);
+        }
+    }
+
+    #[test]
+    fn a_failed_sync_change_keeps_the_watched_setting_and_allows_retry() {
+        let mut panel = panel(vec![project("MAP", StatusChanges::Clean, vec![])]);
+        let request = panel.update_box_sync(&id("MAP"), Some(false)).unwrap();
+        panel.reply(
+            AgentReply {
+                id: request.id,
+                outcome: AgentOutcome::Failed("offline".to_owned()),
+            },
+            now(),
+        );
+        let row = &panel.branches_view(now()).rows[0];
+        assert_eq!(row.box_sync, None);
+        assert!(row.notice.as_ref().unwrap().contains("offline"));
+        assert!(panel.update_box_sync(&id("MAP"), Some(false)).is_some());
+        assert!(panel.branches_view(now()).rows[0].notice.is_none());
     }
 
     #[test]

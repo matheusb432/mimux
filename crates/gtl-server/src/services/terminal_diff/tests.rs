@@ -81,6 +81,8 @@ async fn state(data: &Path) -> TestResult<AppState> {
         TomlSettingsStore::new(None),
         crate::GitBoxSync {
             peers: crate::GitPeers::default(),
+            box_sync_default: false,
+            periodic_fetch: true,
             peer_checkouts: std::sync::Arc::new(gtl_infra::testing::LocalPeerCheckouts::default()),
         },
     )?)

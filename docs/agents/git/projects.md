@@ -1,6 +1,6 @@
 # Managed projects
 
-Core's `project` table is the one project list; the git module keeps only `git_project_settings`, one row per project ID, and reads titles, directories, remotes, colors, groups and pause through [the project catalogue port](../../../crates/gtl-application/src/ports/project_catalogue.rs), which [the host](../../../crates/mimux-server/src/git_module/catalogue.rs) implements over core's operations.
+Core's `project` table is the one project list; the git module keeps `git_project_settings`, one row per project ID, and reads titles, directories, remotes, colors, groups and pause through [the project catalogue port](../../../crates/gtl-application/src/ports/project_catalogue.rs), which [the host](../../../crates/mimux-server/src/git_module/catalogue.rs) implements over core's operations.
 A git project is a catalogue project with a settings row: core's other projects stay out of gtl, and a settings row whose project core lacks waits for it.
 Deleting a core project drops its settings row and status in the same write, as [Backend](../backend.md#application-database-stores) describes; recent renders keep naming the project.
 SQL that orders or pages projects joins the settings to the catalogue's projects through the `catalogue` table expression [`with_catalogue`](../../../crates/gtl-application/src/projects/catalogue.rs) binds; no foreign key crosses to core.
@@ -41,7 +41,8 @@ Pause and resume change core's project through the port, so every module and the
 These operations do not change repository files.
 Preview reports a prospective change; apply commits before responding.
 
-Each settings row is a `git.project_settings` record that [the module's record kinds](../../../crates/gtl-infra/src/record_kinds.rs) replicate between boxes; capture triggers in the git catalog stamp local writes, and mimux-server registers the kinds with the replica layer beside core's and the tasks module's.
+[Box sync overrides](project-status.md#box-sync) live in `git_project_box_sync` and stay local to this machine.
+Each `git_project_settings` row is a `git.project_settings` record that [the module's record kinds](../../../crates/gtl-infra/src/record_kinds.rs) replicate between boxes; capture triggers in the git catalog stamp local writes, and mimux-server registers the kinds with the replica layer beside core's and the tasks module's.
 `git_legacy_projects` holds what core needs to register the projects this module held before core's list replaced its catalogue; mimux-server's startup registration reads and empties it.
 Diff history uses `render_sources`, which can include remote sources, and records the project whose directory a render read without a foreign key.
 History pruning must only remove render sources.

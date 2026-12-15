@@ -51,6 +51,7 @@ pub fn execute(
     request: &FastForwardFromPeer<'_>,
     git: &impl GitClient,
     peer_checkouts: &dyn PeerCheckouts,
+    announce: impl FnOnce(&BranchName, CommitCount),
 ) -> anyhow::Result<PeerFastForward> {
     let FastForwardFromPeer { checkout, peer } = *request;
     let GitHead::Branch(branch) = git.current_branch(checkout)? else {
@@ -63,6 +64,7 @@ pub fn execute(
     let PeerSync::FastForward { behind } = sync else {
         return Ok(PeerFastForward::Left(sync));
     };
+    announce(&branch, behind);
     peer_checkouts
         .copy_lfs_objects(peer, checkout)
         .map_err(|error| error.context("copying the peer's Git LFS objects"))?;
@@ -132,6 +134,7 @@ mod tests {
             },
             git,
             copies,
+            |_, _| {},
         )
         .unwrap()
     }

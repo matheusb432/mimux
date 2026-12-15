@@ -2,6 +2,7 @@
 
 use gtl_models::{paths::ProjectName, projects::ProjectRepository, settings::PushAllExclusions};
 
+pub mod box_sync;
 pub mod branches;
 pub mod build_recipes;
 pub mod catalogue;
@@ -29,6 +30,7 @@ pub mod render_project_diff;
 pub mod select_comparison_repositories;
 pub mod set_project_status;
 pub mod status_index;
+pub mod update_project_box_sync;
 pub mod update_project_comparison;
 pub mod update_project_favorite;
 pub mod update_project_settings;

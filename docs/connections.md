@@ -132,7 +132,7 @@ hosts = ["notebook", "build-box"]
 upstream = "notebook"
 ```
 
-`upstream`, which is optional and must name one of `hosts`, is the machine whose branches this machine's checkouts track; `mimux workspace status` shows it.
+`upstream`, which is optional and must name one of `hosts`, is the machine whose branches [box sync](#syncing-git-checkouts) sets this machine’s checkouts to track. `mimux workspace status` shows it.
 
 Each entry is a destination from your SSH configuration, so its `HostName`, `User`, keys, and connection sharing apply. [The configuration reader](../crates/mimux-infra/src/remote_hosts.rs) rejects malformed or repeated entries; the server ignores an unreadable list and logs why. The server does not start without `name`, which `mimux setup` and `mimux connect` write when it is missing, as [installation](platform-installation.md) describes; it names this machine to the others: saved tabs and agent threads name the machine that runs them, so each alias must be the `name` that machine's own configuration gives it. A host that announces another name is refused, its thread replication shows why, and the server logs a warning; a `hosts` list that names this machine warns when the server starts. `mimux data export` omits `remote.name`, `remote.hosts`, and `remote.upstream`, carries this machine's tabs as the receiving machine's and leaves out its tabs on other machines, and `mimux data import` keeps the receiving machine's.
 
@@ -180,6 +180,25 @@ wake_relay = "http://home-phone:7979/"
 ```
 
 The computer tells paired devices the address when they check their pairing, with the relay's listener and certificate fingerprints once it has them, and the app keeps what the computer it uses gave, for when none answers. The app's home phone screen lists the computers the phone knows, each with whether it is awake, asleep or off, waking, or did not wake, and wakes one with Wake, showing how long a wake usually takes and how long this one has taken, how long a computer took to wake, or that it did not answer and to check its cable. It talks to the phone directly over WebTransport while it shows, pinned to the certificate fingerprints the app keeps, so it works while no computer answers, and says when the phone is not on the home Wi-Fi, where a wake would not reach the computers. The status mark's details open it while no computer answers, through the checks and retries that follow; Connections' computers card opens it whenever the app keeps a relay; and a device's lock screen opens it with Wake a computer, without the passcode. While the phone does not answer, the screen shows none of the computers' states, which would be out of date; it reopens a session the phone ended after a while without showing that, and tries the relay's configured name when the address the phone last reported does not answer. When the browser has no WebTransport, the app keeps no fingerprint valid now, or the phone does not answer or runs another version, the screen also links to the relay's own page, which the browser opens in a new tab. Without `wake_relay` the app offers no home phone, and a computer that names none makes the app forget the one it kept. [The configuration reader](../crates/mimux-infra/src/remote_hosts.rs) rejects an address that is not an `http` or `https` URL naming a host, or that carries credentials or a fragment, which the server then ignores while it keeps `hosts`.
+
+## Syncing Git checkouts
+
+Listing a host for terminal access leaves box sync off on a new installation. To opt in for one project, open the [Branches panel](gui/branches.md), select its **Sync off** button, review the Git changes and choose **On**. **Off** excludes the project even when the server default is on. **Server default** removes the override. These choices are local to the computer running the server. When upgrading, existing Git projects keep sync enabled as a local override.
+
+To sync new projects by default on this computer, set the following in Mimux's `config.toml` and restart the server.
+
+```toml
+[git]
+box_sync = true
+```
+
+Mimux checks active projects against the same absolute paths on the SSH hosts in `[remote] hosts`. Each computer pulls changes into its own checkout, so enable sync on both computers for changes to travel both ways. Use hosts and checkouts you trust. The server logs planned configuration changes before writing them.
+
+- Mimux adds or corrects a Git remote named after each host that has a copy, clears any separate push URL for it and fetches updates. It sets `receive.denyCurrentBranch=updateInstead`, which lets a push update a clean checked-out branch.
+- If `remote.upstream` has the project, the local branch tracks its branch of the same name.
+- When a clean branch is behind, Mimux copies missing Git LFS objects and runs `git merge --ff-only`. This can run the repository's `post-merge` hook. Dirty or diverged checkouts stay in place. Turning sync off stops future sync rounds for that project and leaves existing Git settings in place.
+
+Separately, Mimux fetches `origin` for active Git projects about every 30 minutes to keep branch counts current. Set `periodic_fetch = false` under `[git]` and restart the server to stop those scheduled fetches. Opening Branches still requests a refresh. [Build delivery](cli-api.md#delivering-builds-to-the-other-boxes) runs when invoked and has its own project setting.
 
 ## One workspace on several machines
 

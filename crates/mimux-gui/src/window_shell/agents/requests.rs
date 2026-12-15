@@ -55,6 +55,11 @@ pub enum AgentRequestKind {
     },
     /// Pushes the project's checked-out branch to GitHub.
     PushBranch(gtl_models::projects::catalogue::ProjectId),
+    /// Sets this box's override, or clears it to follow the server default.
+    UpdateBoxSync {
+        project: gtl_models::projects::catalogue::ProjectId,
+        enabled: Option<bool>,
+    },
     /// Asks what Push all would push, without pushing.
     PlanPushAll,
     /// Pushes every project's branch push-all exclusions leave in.
@@ -127,6 +132,7 @@ pub(super) enum Pending {
     Resume(AgentKey),
     Peek,
     PushBranch(gtl_models::projects::catalogue::ProjectId),
+    UpdateBoxSync(gtl_models::projects::catalogue::ProjectId),
     PlanPushAll,
     PushAll,
     SearchClosed,
@@ -252,6 +258,13 @@ impl AgentsPanel {
             }
             (Pending::Peek, outcome) => self.land_peek(reply.id, outcome),
             (Pending::SearchClosed, outcome) => self.land_closed_search(reply.id, outcome),
+            (Pending::UpdateBoxSync(project), AgentOutcome::Failed(message)) => {
+                self.show_notice(
+                    NoticeTarget::Branch(project),
+                    format!("Couldn't save box sync: {message}"),
+                    now,
+                );
+            }
             (
                 pending @ (Pending::PushBranch(_) | Pending::PlanPushAll | Pending::PushAll),
                 outcome,
@@ -280,7 +293,7 @@ impl AgentsPanel {
             }
             (Pending::Resume(key), outcome) => self.resume_failed(key, outcome, now),
             (
-                Pending::Answer(_) | Pending::Open(_),
+                Pending::Answer(_) | Pending::Open(_) | Pending::UpdateBoxSync(_),
                 AgentOutcome::Done
                 | AgentOutcome::Resumed(_)
                 | AgentOutcome::RevealFailed(_)

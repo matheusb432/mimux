@@ -145,6 +145,33 @@ impl ProjectService for ProjectGrpcService {
         Ok(Response::new(v1::UpdateProjectSettingsResponse {}))
     }
 
+    async fn update_project_box_sync(
+        &self,
+        request: Request<v1::UpdateProjectBoxSyncRequest>,
+    ) -> Result<Response<v1::UpdateProjectBoxSyncResponse>, Status> {
+        use gtl_application::projects::update_project_box_sync::{self, UpdateProjectBoxSync};
+
+        let request = request.into_inner();
+        let request = UpdateProjectBoxSync {
+            project_id: request
+                .project_id
+                .try_into()
+                .map_err(|_| invalid_request("project_id"))?,
+            enabled: request.enabled,
+        };
+        let mut connection = self
+            .state
+            .database
+            .connection()
+            .await
+            .map_err(|error| catalogue::lock_error(&error))?;
+        update_project_box_sync::execute(&request, &mut connection)
+            .await
+            .into_grpc()?;
+        self.state.project_branches.pushed(request.project_id);
+        Ok(Response::new(v1::UpdateProjectBoxSyncResponse {}))
+    }
+
     async fn create_project(
         &self,
         request: Request<v1::CreateProjectRequest>,

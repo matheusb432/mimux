@@ -199,6 +199,15 @@ impl WindowShell {
         self.send_agent_request(|agents| agents.push_branch(project));
     }
 
+    /// Sets the project's box sync override here. Passing `None` restores the server default.
+    pub fn update_box_sync(
+        &mut self,
+        project: &gtl_models::projects::catalogue::ProjectId,
+        enabled: Option<bool>,
+    ) {
+        self.send_agent_request(|agents| agents.update_box_sync(project, enabled));
+    }
+
     /// Asks what Push all would push, for the owner to confirm.
     pub fn ask_push_all(&mut self) {
         self.send_agent_request(AgentsPanel::ask_push_all);

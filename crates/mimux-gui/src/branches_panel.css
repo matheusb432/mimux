@@ -152,12 +152,6 @@
   color: rgba(255, 255, 255, 0.5);
 }
 
-.branch-up-to-date-chip {
-  padding: 2px 9px 2px 6px;
-  border-radius: 999px;
-  background-color: rgba(255, 255, 255, 0.05);
-}
-
 .branch-up-to-date-chip image {
   opacity: 0.7;
 }
@@ -171,6 +165,7 @@
    it, and Cancel quiet. Each sets every property a GTK theme paints buttons with. */
 
 button.branch-push,
+button.branch-sync,
 button.branches-push-all,
 button.branches-pill {
   min-width: 0;
@@ -185,6 +180,38 @@ button.branches-pill {
   box-shadow: none;
   text-shadow: none;
   transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+button.branch-sync {
+  padding: 2px 8px 3px 8px;
+  color: rgba(255, 255, 255, 0.7);
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+button.branch-sync.enabled {
+  color: #a6cff8;
+}
+
+button.branch-up-to-date-chip {
+  padding: 2px 9px 2px 6px;
+  font-size: 1em;
+  font-weight: normal;
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+button.branch-sync:hover {
+  background-color: rgba(255, 255, 255, 0.15);
+}
+
+.branch-sync-state {
+  font-size: 0.76em;
+  font-weight: 600;
+}
+
+.box-sync-preview {
+  margin: 2px 10px 10px 10px;
+  font-size: 0.9em;
+  color: rgba(255, 255, 255, 0.8);
 }
 
 button.branch-push,
@@ -232,6 +259,7 @@ button.branches-push-all:disabled {
 }
 
 button.branch-push:focus-visible,
+button.branch-sync:focus-visible,
 button.branches-push-all:focus-visible,
 button.branches-pill:focus-visible {
   outline: 1px solid rgba(255, 255, 255, 0.6);

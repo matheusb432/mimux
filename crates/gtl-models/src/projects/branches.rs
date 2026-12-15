@@ -226,6 +226,9 @@ pub struct ProjectBranches {
     pub id: ProjectId,
     pub name: ProjectName,
     pub checkout: ProjectCheckout,
+    /// This machine's override. None inherits its configured default.
+    pub box_sync: Option<bool>,
+    pub box_sync_default: bool,
 }
 
 /// Every followed project's branch state, ordered by project ID.

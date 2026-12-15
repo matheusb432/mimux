@@ -78,6 +78,9 @@ pub(crate) fn answer_off_loop(
         AgentRequestKind::PushBranch(project) => {
             tokio::spawn(push_branch(access, id, project, commands));
         }
+        AgentRequestKind::UpdateBoxSync { project, enabled } => {
+            tokio::spawn(update_box_sync(access, id, project, enabled, commands));
+        }
         AgentRequestKind::PlanPushAll => {
             tokio::spawn(push_all(access, id, GitEffect::DryRun, commands));
         }
@@ -120,6 +123,29 @@ async fn search_closed(
             listings: page.threads,
             next_page_token,
         })
+    })
+    .await;
+    reply(&commands, id, result).await;
+}
+
+async fn update_box_sync(
+    access: ServerAccess,
+    id: AgentRequestId,
+    project: gtl_models::projects::catalogue::ProjectId,
+    enabled: Option<bool>,
+    commands: mpsc::Sender<ShellCommand>,
+) {
+    let result = bounded(async {
+        let client = access.connect().await?;
+        client
+            .git_projects()
+            .update_project_box_sync(request(gtl_wire::v1::UpdateProjectBoxSyncRequest {
+                project_id: project.to_string(),
+                enabled,
+            }))
+            .await
+            .map_err(|status| anyhow::anyhow!("{}", status.message()))?;
+        Ok(AgentOutcome::Done)
     })
     .await;
     reply(&commands, id, result).await;

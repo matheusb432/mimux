@@ -42,6 +42,8 @@ pub fn decode_snapshot(
 fn encode_project(project: &ProjectBranches) -> v1::ProjectBranches {
     v1::ProjectBranches {
         project_id: project.id.to_string(),
+        box_sync: project.box_sync,
+        box_sync_default: project.box_sync_default,
         project_name: project.name.to_string(),
         checkout: Some(match &project.checkout {
             ProjectCheckout::Absent => {
@@ -76,6 +78,8 @@ fn decode_project(
         id: ProjectId::try_new(project.project_id).map_err(|_| ProjectBranchesCodecError)?,
         name: ProjectName::try_new(project.project_name).map_err(|_| ProjectBranchesCodecError)?,
         checkout,
+        box_sync: project.box_sync,
+        box_sync_default: project.box_sync_default,
     })
 }
 
@@ -184,6 +188,8 @@ mod tests {
         };
         ProjectBranchesSnapshot::new(vec![
             ProjectBranches {
+                box_sync: Some(false),
+                box_sync_default: true,
                 id: ProjectId::try_new("MUX".to_owned()).unwrap(),
                 name: ProjectName::try_new("mimux".to_owned()).unwrap(),
                 checkout: ProjectCheckout::Present {
@@ -225,6 +231,8 @@ mod tests {
                 },
             },
             ProjectBranches {
+                box_sync: None,
+                box_sync_default: false,
                 id: ProjectId::try_new("LOOM".to_owned()).unwrap(),
                 name: ProjectName::try_new("loom".to_owned()).unwrap(),
                 checkout: ProjectCheckout::Absent,

@@ -72,7 +72,8 @@ The [update operation](../crates/mimux-application/src/projects/update_project.r
 ### Delivering builds to the other boxes
 
 `project deliver [--artifact PATH]... [--force] [--build-there] [--dry-run] [-- COMMAND...]` brings this box's commit of the checkout holding the current directory to the same checkout on each host `remote.hosts` lists, and installs this box's build of it there; [Connections](connections.md) describes `remote.hosts` and `remote.name`.
-Projects' `just update` recipes run it after installing locally.
+Running the command requests delivery even when [background checkout sync](connections.md#syncing-git-checkouts) is off. Projects such as Mimux invoke it from `just update` after installing locally. Use `just install` for a local Mimux install.
+New projects allow delivery by default.
 The project's `build_delivery` setting switches it: while it is `off` for the managed project holding the current directory, or holding its counterpart when the directory is in a worktree `<checkout>.<name>` beside the checkout, the command says so and exits 0 without contacting another box.
 It reads the setting from the running server, so it fails while the server is unreachable.
 

@@ -239,7 +239,7 @@ impl Chrome {
         frame.keep_stage_below(parts.stage, column);
         let branches = capabilities
             .agents_panel
-            .then(|| add_branches_panel(session, &slot));
+            .then(|| add_branches_panel(session, &slot, parts.layer));
         Self {
             frame,
             window,

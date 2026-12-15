@@ -163,6 +163,8 @@ impl GitPeers {
 #[derive(Clone)]
 pub struct GitBoxSync {
     pub peers: GitPeers,
+    pub box_sync_default: bool,
+    pub periodic_fetch: bool,
     pub peer_checkouts: gtl_application::ports::SharedPeerCheckouts,
 }
 
@@ -181,6 +183,8 @@ enum PushedBranches {
 pub(crate) struct ProjectBranchesHub {
     snapshot: watch::Sender<SharedSnapshot>,
     pub(crate) peers: GitPeers,
+    box_sync_default: bool,
+    periodic_fetch: bool,
     remotes: BranchRemotes,
     /// Wakes the worker when a watcher joins, a push finished, or a fetch round ended.
     wake: Arc<Notify>,
@@ -196,8 +200,10 @@ pub(crate) struct ProjectBranchesHub {
 }
 
 impl ProjectBranchesHub {
-    pub(crate) fn new(peers: GitPeers) -> Self {
+    pub(crate) fn new(peers: GitPeers, box_sync_default: bool, periodic_fetch: bool) -> Self {
         Self {
+            box_sync_default,
+            periodic_fetch,
             snapshot: watch::Sender::new(None),
             remotes: BranchRemotes::new(peers.remotes.iter().cloned()),
             peers,
@@ -397,24 +403,34 @@ async fn read_default_scope(state: &AppState) -> DefaultScopeRead {
     }
 }
 
-/// Every active project; none when the catalogue cannot be read.
-async fn active_projects(state: &AppState) -> Vec<ViewerProject> {
+#[derive(Default)]
+struct ActiveProjects {
+    projects: Vec<ViewerProject>,
+    overrides: BTreeMap<ProjectId, bool>,
+}
+
+/// A failed settings read must leave even globally opted-in checkouts alone.
+async fn active_projects(state: &AppState) -> ActiveProjects {
     let projects = async {
         let catalogue = state.database.catalogue_projects().await?;
         let mut connection = state.database.connection().await?;
-        list_viewer_projects::by_status(
+        let projects = list_viewer_projects::by_status(
             ProjectStatusFilter::Active,
             None,
             &catalogue,
             &mut connection,
         )
-        .await
-        .map_err(anyhow::Error::from)
+        .await?;
+        let overrides = gtl_application::projects::box_sync::overrides(&mut connection).await?;
+        Ok::<_, anyhow::Error>(ActiveProjects {
+            projects,
+            overrides,
+        })
     }
     .await;
     projects.unwrap_or_else(|error| {
         tracing::warn!(error = ?error, "project catalogue unavailable for branch state");
-        Vec::new()
+        ActiveProjects::default()
     })
 }
 
@@ -445,14 +461,21 @@ struct OriginFetches {
 impl OriginFetches {
     /// Whether a round `cause` brings at `now` fetches `origin`; `None` when the round should
     /// not run.
-    fn plan(&self, cause: RoundCause, now: tokio::time::Instant) -> Option<RoundOrigin> {
+    fn plan(
+        &self,
+        cause: RoundCause,
+        periodic_fetch: bool,
+        now: tokio::time::Instant,
+    ) -> Option<RoundOrigin> {
         let since_last = |spacing| {
             self.last_ended
                 .is_none_or(|ended| now.saturating_duration_since(ended) >= spacing)
         };
         match cause {
             RoundCause::Requested => Some(RoundOrigin::Fetch),
-            RoundCause::Schedule if since_last(ORIGIN_FETCH_INTERVAL) => Some(RoundOrigin::Fetch),
+            RoundCause::Schedule if periodic_fetch && since_last(ORIGIN_FETCH_INTERVAL) => {
+                Some(RoundOrigin::Fetch)
+            }
             RoundCause::Schedule => Some(RoundOrigin::Skip),
             RoundCause::PanelOpened if since_last(ORIGIN_FETCH_ON_OPEN_SPACING) => {
                 Some(RoundOrigin::Fetch)
@@ -486,7 +509,9 @@ async fn run_rounds<Round: Future<Output = ()>>(
     let mut next_scheduled = settled;
     loop {
         let cause = wait_for_round(hub, &mut requests, next_scheduled, settled).await;
-        let Some(origin) = origin_fetches.plan(cause, tokio::time::Instant::now()) else {
+        let Some(origin) =
+            origin_fetches.plan(cause, hub.periodic_fetch, tokio::time::Instant::now())
+        else {
             continue;
         };
         let request = *requests.borrow_and_update();
@@ -522,8 +547,17 @@ async fn wait_for_round(
 /// that moved, and every active project's `origin` unless `origin` skips it, then fast-forwards
 /// those checkouts from the peers.
 async fn fetch_round(state: &AppState, origin: RoundOrigin) {
-    let projects = active_projects(state).await;
-    let shared = crate::box_sync::shared_checkouts(state, &projects).await;
+    let ActiveProjects {
+        projects,
+        overrides,
+    } = active_projects(state).await;
+    let enabled = projects.iter().filter(|project| {
+        overrides
+            .get(&project.id)
+            .copied()
+            .unwrap_or(state.project_branches.box_sync_default)
+    });
+    let shared = crate::box_sync::shared_checkouts(state, enabled).await;
     crate::box_sync::converge_remotes(state, &shared).await;
     fetch_projects(state, projects, &shared, origin).await;
     crate::box_sync::fast_forward(state, &shared).await;
@@ -650,7 +684,10 @@ async fn follow(state: AppState) {
             hub.wake.notified().await;
             continue;
         }
-        let projects = active_projects(&state).await;
+        let ActiveProjects {
+            projects,
+            overrides,
+        } = active_projects(&state).await;
         let default_scope = read_default_scope(&state).await;
         let ids = projects
             .iter()
@@ -683,7 +720,16 @@ async fn follow(state: AppState) {
         }
         let read = BranchesRead {
             projects: ProjectBranchesSnapshot::new(
-                followed.values().filter_map(branches_of).collect(),
+                followed
+                    .values()
+                    .filter_map(|entry| {
+                        branches_of(
+                            entry,
+                            overrides.get(&entry.project.id).copied(),
+                            hub.box_sync_default,
+                        )
+                    })
+                    .collect(),
             ),
             default_scope,
         };
@@ -886,7 +932,11 @@ fn read_linked(
     (!worktrees.is_empty()).then_some(LinkedWorktrees { base, worktrees })
 }
 
-fn branches_of(entry: &Followed) -> Option<ProjectBranches> {
+fn branches_of(
+    entry: &Followed,
+    box_sync: Option<bool>,
+    box_sync_default: bool,
+) -> Option<ProjectBranches> {
     let checkout = match entry.status.as_ref()? {
         RepositoryStatus::Absent => ProjectCheckout::Absent,
         RepositoryStatus::Present { changes, .. } => ProjectCheckout::Present {
@@ -896,6 +946,8 @@ fn branches_of(entry: &Followed) -> Option<ProjectBranches> {
         },
     };
     Some(ProjectBranches {
+        box_sync,
+        box_sync_default,
         id: entry.project.id.clone(),
         name: entry.project.name.clone(),
         checkout,
@@ -998,9 +1050,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn disabling_periodic_fetch_keeps_peer_rounds_and_panel_refreshes() {
+        let fetches = OriginFetches::default();
+        let now = tokio::time::Instant::now();
+        assert_eq!(
+            fetches.plan(RoundCause::Schedule, false, now),
+            Some(RoundOrigin::Skip)
+        );
+        assert_eq!(
+            fetches.plan(RoundCause::PanelOpened, false, now),
+            Some(RoundOrigin::Fetch)
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn github_is_fetched_every_half_hour_and_on_a_settled_spaced_panel_opening() {
-        let hub = ProjectBranchesHub::new(GitPeers::default());
+        let hub = ProjectBranchesHub::new(GitPeers::default(), false, true);
         let start = tokio::time::Instant::now();
         let origin_fetches = Arc::new(Mutex::new(Vec::new()));
         let rounds = tokio::spawn(run_fake_rounds(

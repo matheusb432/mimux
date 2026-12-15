@@ -1397,6 +1397,68 @@ async fn project_favorites_reject_invalid_or_unavailable_projects() -> TestResul
 
 #[tokio::test]
 #[serial(server_tracing)]
+async fn project_box_sync_distinguishes_explicit_choices_from_inheritance() -> TestResult {
+    use gtl_application::projects::box_sync::overrides;
+    use gtl_models::projects::catalogue::ProjectId;
+
+    let directory = tempfile::tempdir()?;
+    let server = ServerHarness::start(directory.path(), None).await?;
+    let mut projects = ProjectServiceClient::new(server.native_channel());
+    projects.create_project(creation("ALP", "Alpha")).await?;
+    projects.create_project(creation("BET", "Beta")).await?;
+    let database = SqliteAppState::open_for_test(directory.path()).await?;
+    let mut connection = database.connection().await?;
+    assert!(overrides(&mut connection).await?.is_empty());
+
+    let alpha = ProjectId::try_new("ALP")?;
+    let beta = ProjectId::try_new("BET")?;
+    projects
+        .update_project_box_sync(v1::UpdateProjectBoxSyncRequest {
+            project_id: beta.to_string(),
+            enabled: Some(true),
+        })
+        .await?;
+    for enabled in [Some(false), Some(true), None, None] {
+        projects
+            .update_project_box_sync(v1::UpdateProjectBoxSyncRequest {
+                project_id: alpha.to_string(),
+                enabled,
+            })
+            .await?;
+        let stored = overrides(&mut connection).await?;
+        assert_eq!(stored.get(&alpha).copied(), enabled);
+        assert_eq!(stored.get(&beta), Some(&true));
+    }
+    server.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(server_tracing)]
+async fn project_box_sync_rejects_invalid_and_unknown_projects() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let server = ServerHarness::start(directory.path(), None).await?;
+    let mut projects = ProjectServiceClient::new(server.native_channel());
+    for (id, enabled, code) in [
+        ("invalid", Some(true), tonic::Code::InvalidArgument),
+        ("NO", Some(true), tonic::Code::NotFound),
+        ("NO", None, tonic::Code::NotFound),
+    ] {
+        let error = projects
+            .update_project_box_sync(v1::UpdateProjectBoxSyncRequest {
+                project_id: id.into(),
+                enabled,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), code);
+    }
+    server.stop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(server_tracing)]
 async fn project_scope_reads_the_active_profile_and_refuses_changes() -> TestResult {
     use gtl_models::{
         failure::{Failure, ProjectFailure},

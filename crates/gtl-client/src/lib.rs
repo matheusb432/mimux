@@ -214,6 +214,7 @@ impl GtlClient {
         project_client.get_project(v1::GetProjectRequest) -> v1::GetProjectResponse;
         project_client.get_project_settings(v1::GetProjectSettingsRequest) -> v1::GetProjectSettingsResponse;
         project_client.update_project_settings(v1::UpdateProjectSettingsRequest) -> v1::UpdateProjectSettingsResponse;
+        project_client.update_project_box_sync(v1::UpdateProjectBoxSyncRequest) -> v1::UpdateProjectBoxSyncResponse;
         project_client.list_active_projects(v1::ListActiveProjectsRequest) -> v1::ListActiveProjectsResponse;
         project_client.update_project_scope(v1::UpdateProjectScopeRequest) -> v1::UpdateProjectScopeResponse;
         project_client.pause_project(v1::PauseProjectRequest) -> v1::PauseProjectResponse;

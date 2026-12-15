@@ -3,6 +3,60 @@
 use super::*;
 
 #[tokio::test]
+async fn box_sync_upgrade_enables_existing_projects_and_new_projects_inherit() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_migration_pool(&path).await.unwrap();
+    sqlx::migrate!("../mimux-migrator/migrations")
+        .run(&pool)
+        .await
+        .unwrap();
+    let git = sqlx::migrate!("../mimux-migrator/migrations_git");
+    let mut previous = sqlx::migrate::Migrator::with_migrations(
+        git.iter()
+            .filter(|migration| migration.version < 3)
+            .cloned()
+            .collect(),
+    );
+    previous.dangerous_set_table_name("_sqlx_migrations_git");
+    previous.run(&pool).await.unwrap();
+    sqlx::query("INSERT INTO git_project_settings (project_id) VALUES ('ALP'), ('BET')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    mimux_infra::db::migrate_database(&path, &pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO git_project_settings (project_id) VALUES ('GAM')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    mimux_infra::db::migrate_database(&path, &pool)
+        .await
+        .unwrap();
+    let overrides: Vec<(String, bool)> =
+        sqlx::query_as("SELECT project_id, enabled FROM git_project_box_sync ORDER BY project_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        overrides,
+        [("ALP".to_owned(), true), ("BET".to_owned(), true)]
+    );
+
+    sqlx::query("DELETE FROM git_project_settings WHERE project_id = 'ALP'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let remaining: Vec<String> = sqlx::query_scalar("SELECT project_id FROM git_project_box_sync")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, ["BET"]);
+}
+
+#[tokio::test]
 async fn navigation_controls_upgrade_preserves_layouts_and_action_appearance() {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)

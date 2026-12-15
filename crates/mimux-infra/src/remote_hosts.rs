@@ -35,6 +35,8 @@ pub enum RemoteHostsConfigError {
     InvalidWake { path: PathBuf, detail: String },
     #[error("`remote.wake_relay` in `{}` {detail}", path.display())]
     InvalidWakeRelay { path: PathBuf, detail: String },
+    #[error("`git` in `{}` {detail}", path.display())]
+    InvalidGit { path: PathBuf, detail: String },
     #[error("the platform user configuration directory is unavailable; set MIMUX_CONFIG")]
     NoConfigDirectory,
 }
@@ -73,6 +75,39 @@ pub fn read(path: &Path) -> Result<RemoteHostsConfig, RemoteHostsConfigError> {
         }
     })?;
     Ok(RemoteHostsConfig { hosts, upstream })
+}
+
+/// Background Git operations configured independently of SSH session access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GitConfig {
+    pub box_sync: bool,
+    pub periodic_fetch: bool,
+}
+
+pub fn read_git(path: &Path) -> Result<GitConfig, RemoteHostsConfigError> {
+    let document = read_document(path)?.unwrap_or_default();
+    let invalid = |detail| RemoteHostsConfigError::InvalidGit {
+        path: path.to_owned(),
+        detail,
+    };
+    let git = document
+        .get("git")
+        .map(|item| {
+            item.as_table_like()
+                .ok_or_else(|| invalid("must be a table".to_owned()))
+        })
+        .transpose()?;
+    let setting = |key: &str, default| {
+        git.and_then(|table| table.get(key))
+            .map_or(Ok(default), |item| {
+                item.as_bool()
+                    .ok_or_else(|| invalid(format!("setting `{key}` must be true or false")))
+            })
+    };
+    Ok(GitConfig {
+        box_sync: setting("box_sync", false)?,
+        periodic_fetch: setting("periodic_fetch", true)?,
+    })
 }
 
 /// Reads `remote.name`, the name this machine's peers' SSH aliases give it; a missing file or key
@@ -276,6 +311,36 @@ fn parse(document: &toml_edit::DocumentMut) -> Result<Vec<RemoteHost>, String> {
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_settings_are_independent_of_terminal_peers_and_require_booleans() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("config.toml");
+        std::fs::write(&file, "[remote]\nhosts = ['desk']").unwrap();
+        assert_eq!(
+            read_git(&file).unwrap(),
+            GitConfig {
+                box_sync: false,
+                periodic_fetch: true
+            }
+        );
+        std::fs::write(&file, "[git]\nbox_sync = true\nperiodic_fetch = false").unwrap();
+        assert_eq!(
+            read_git(&file).unwrap(),
+            GitConfig {
+                box_sync: true,
+                periodic_fetch: false
+            }
+        );
+        for invalid in [
+            "git = true",
+            "git.box_sync = 1",
+            "git.periodic_fetch = 'no'",
+        ] {
+            std::fs::write(&file, invalid).unwrap();
+            assert!(read_git(&file).is_err());
+        }
+    }
 
     fn hosts(text: &str) -> Result<Vec<String>, String> {
         parse(&text.parse().unwrap()).map(|hosts| hosts.iter().map(ToString::to_string).collect())
