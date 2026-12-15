@@ -147,20 +147,59 @@ impl fmt::Display for AskLauncher {
 )]
 pub struct AskLauncherError;
 
+/// An explicit `claude --permission-mode` argument. Even `default` overrides the account's mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AskPermissionMode {
+    Default,
+    Manual,
+    AcceptEdits,
+    Plan,
+    Auto,
+    DontAsk,
+    BypassPermissions,
+}
+
+impl AskPermissionMode {
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Default,
+            Self::Manual,
+            Self::AcceptEdits,
+            Self::Plan,
+            Self::Auto,
+            Self::DontAsk,
+            Self::BypassPermissions,
+        ]
+        .into_iter()
+        .find(|mode| mode.as_str() == name)
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Manual => "manual",
+            Self::AcceptEdits => "acceptEdits",
+            Self::Plan => "plan",
+            Self::Auto => "auto",
+            Self::DontAsk => "dontAsk",
+            Self::BypassPermissions => "bypassPermissions",
+        }
+    }
+}
+
 /// What `[ask]` in Mimux's configuration sets for the next conversation.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AskSettings {
     pub launcher: AskLauncher,
     pub model: AskModel,
+    pub permission_mode: Option<AskPermissionMode>,
 }
 
-/// The line typed into a new scratch session's shell to start a conversation:
-/// ` clear; exec env MIMUX_ASK_CONTEXT_FILE=<file> <launcher> --permission-mode bypassPermissions
-/// --model <model> --name <label>`, then `--add-dir <directory>` for a project's. The launcher
-/// selects the Claude home; the leading space keeps the line out of shells' history, `clear`
-/// wipes the echoed line before Claude Code paints, and `exec` ends the session with the
-/// conversation. The permission mode is on the line because Claude
-/// Code ignores `bypassPermissions` in the Ask home's project settings.
+/// The line typed into a new scratch session's shell to start a conversation. The leading space
+/// lets shells omit it from history, `clear` wipes the echoed line before Claude Code paints,
+/// and `exec` ends the session with the conversation. Without a permission override, the Claude
+/// home selected by the launcher keeps its own mode.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AskLaunchCommand(TerminalCommandLine);
 
@@ -184,13 +223,18 @@ impl AskLaunchCommand {
             .to_str()
             .ok_or(AskLaunchCommandError::ContextFileNotUtf8)?;
         let mut line = format!(
-            " clear; exec env {ASK_CONTEXT_FILE_VARIABLE}={} {} --permission-mode bypassPermissions \
-             --model {} --name {}",
+            " clear; exec env {ASK_CONTEXT_FILE_VARIABLE}={} {}",
             shell_word(context_file),
             shell_word(settings.launcher.as_str()),
-            shell_word(settings.model.as_str()),
-            shell_word(&conversation.label()),
         );
+        if let Some(mode) = settings.permission_mode {
+            line.push_str(" --permission-mode ");
+            line.push_str(mode.as_str());
+        }
+        line.push_str(" --model ");
+        line.push_str(&shell_word(settings.model.as_str()));
+        line.push_str(" --name ");
+        line.push_str(&shell_word(&conversation.label()));
         if let AskConversation::Project { path, .. } = conversation {
             let path = path
                 .as_path()
@@ -269,14 +313,45 @@ mod tests {
     }
 
     #[test]
-    fn the_plain_conversation_mounts_nothing() {
+    fn the_plain_conversation_mounts_nothing_and_inherits_claude_permissions() {
         assert_eq!(
             launch(&AskConversation::Plain).unwrap(),
             format!(
-                " clear; exec env MIMUX_ASK_CONTEXT_FILE={CONTEXT_FILE} claude --permission-mode \
-                 bypassPermissions --model claude-sonnet-5-5 --name ask"
+                " clear; exec env MIMUX_ASK_CONTEXT_FILE={CONTEXT_FILE} claude \
+                 --model claude-sonnet-5-5 --name ask"
             )
         );
+    }
+
+    #[test]
+    fn a_configured_permission_mode_overrides_claude_settings_even_for_default() {
+        for name in [
+            "default",
+            "manual",
+            "acceptEdits",
+            "plan",
+            "auto",
+            "dontAsk",
+            "bypassPermissions",
+        ] {
+            let settings = AskSettings {
+                permission_mode: AskPermissionMode::from_name(name),
+                ..AskSettings::default()
+            };
+            let command = AskLaunchCommand::try_new(
+                &AskConversation::Plain,
+                &settings,
+                Path::new(CONTEXT_FILE),
+            )
+            .unwrap();
+            assert_eq!(
+                command.as_str(),
+                format!(
+                    " clear; exec env MIMUX_ASK_CONTEXT_FILE={CONTEXT_FILE} claude \
+                     --permission-mode {name} --model claude-sonnet-5-5 --name ask"
+                )
+            );
+        }
     }
 
     #[test]
@@ -284,6 +359,7 @@ mod tests {
         let settings = AskSettings {
             launcher: AskLauncher::try_new("claude-[ana]".to_owned()).unwrap(),
             model: AskModel::try_new("claude-opus-5-5[1m]".to_owned()).unwrap(),
+            permission_mode: Some(AskPermissionMode::BypassPermissions),
         };
         let command = AskLaunchCommand::try_new(
             &project("Ana's notes", "/home/ana/my notes"),

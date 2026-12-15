@@ -73,9 +73,8 @@ pub struct AskOptions {
     /// The window's client, which its appearance editor shares.
     pub client: RpcDesktopClient,
     pub port: ConfiguredServerPort,
-    /// Mimux's configuration file, which names the conversations' launcher and model; the task
-    /// keeps its state beside it under `gui/<port>/` and reads the Ask home's overrides in
-    /// `ask-overrides/` beside it.
+    /// Mimux's configuration file. Beside it the task keeps its state under `gui/<port>/`
+    /// and reads the Ask home's overrides from `ask-overrides/`.
     pub configuration: PathBuf,
     /// The conversations' working directory, which the task writes the persona and settings into.
     pub home: PathBuf,
@@ -85,7 +84,7 @@ pub struct AskOptions {
 pub struct AskTask {
     access: ServerAccess,
     client: RpcDesktopClient,
-    /// Mimux's configuration file, which names the conversations' launcher and model.
+    /// Mimux's configuration file, read before starting a conversation.
     configuration: PathBuf,
     home: ProjectPath,
     overrides: AskHomeOverrides,

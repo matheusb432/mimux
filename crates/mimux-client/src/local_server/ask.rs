@@ -1,10 +1,8 @@
-//! The Ask window's settings: `ask.launcher` and `ask.model` in Mimux's configuration, else
-//! [`ASK_LAUNCHER_DEFAULT`](mimux_models::ask::ASK_LAUNCHER_DEFAULT) and
-//! [`ASK_MODEL_DEFAULT`](mimux_models::ask::ASK_MODEL_DEFAULT).
+//! The Ask window's launcher, model and optional permission override in Mimux's configuration.
 
 use std::path::{Path, PathBuf};
 
-use mimux_models::ask::{AskLauncher, AskModel, AskSettings};
+use mimux_models::ask::{AskLauncher, AskModel, AskPermissionMode, AskSettings};
 use thiserror::Error;
 use toml_edit::{DocumentMut, Item, Table, TableLike};
 
@@ -13,6 +11,7 @@ use super::{LocalServerError, read_configuration};
 const ASK_TABLE: &str = "ask";
 const ASK_LAUNCHER_KEY: &str = "launcher";
 const ASK_MODEL_KEY: &str = "model";
+const ASK_PERMISSION_MODE_KEY: &str = "permission_mode";
 
 #[derive(Debug, Error)]
 pub enum AskSettingsReadError {
@@ -32,20 +31,31 @@ pub enum AskSettingsReadError {
         mimux_models::ask::ASK_MODEL_DEFAULT
     )]
     ModelInvalid { configuration: PathBuf },
+    #[error(
+        "`ask.permission_mode` in `{}` must name a Claude Code permission mode, such as `plan`",
+        configuration.display()
+    )]
+    PermissionModeInvalid { configuration: PathBuf },
 }
 
-/// Reads `ask.launcher` and `ask.model` from the configuration at `configuration`. It reads a
-/// file, so call it where blocking is allowed.
+/// Reads the `[ask]` table from a file, so call it where blocking is allowed.
 pub fn read_ask_settings(configuration: &Path) -> Result<AskSettings, AskSettingsReadError> {
-    let document = read_configuration(configuration)?;
+    configured_ask_settings(&read_configuration(configuration)?, configuration)
+}
+
+fn configured_ask_settings(
+    document: &DocumentMut,
+    configuration: &Path,
+) -> Result<AskSettings, AskSettingsReadError> {
     Ok(AskSettings {
-        launcher: configured_ask_launcher(&document, configuration)?,
-        model: configured_ask_model(&document, configuration)?,
+        launcher: configured_ask_launcher(document, configuration)?,
+        model: configured_ask_model(document, configuration)?,
+        permission_mode: configured_ask_permission_mode(document, configuration)?,
     })
 }
 
-/// Reads `ask.launcher` alone, so an invalid model does not hide it. It reads a file, so call it
-/// where blocking is allowed.
+/// Reads `ask.launcher` independently of the other settings. It reads a file, so call it where
+/// blocking is allowed.
 pub fn read_ask_launcher(configuration: &Path) -> Result<AskLauncher, AskSettingsReadError> {
     configured_ask_launcher(&read_configuration(configuration)?, configuration)
 }
@@ -105,6 +115,23 @@ fn configured_ask_model(
         })
 }
 
+fn configured_ask_permission_mode(
+    document: &DocumentMut,
+    configuration: &Path,
+) -> Result<Option<AskPermissionMode>, AskSettingsReadError> {
+    let Some(mode) =
+        ask_table(document, configuration)?.and_then(|ask| ask.get(ASK_PERMISSION_MODE_KEY))
+    else {
+        return Ok(None);
+    };
+    mode.as_str()
+        .and_then(AskPermissionMode::from_name)
+        .map(Some)
+        .ok_or_else(|| AskSettingsReadError::PermissionModeInvalid {
+            configuration: configuration.to_owned(),
+        })
+}
+
 fn ask_table<'document>(
     document: &'document DocumentMut,
     configuration: &Path,
@@ -127,11 +154,25 @@ mod tests {
 
     fn read(contents: &str) -> Result<AskSettings, AskSettingsReadError> {
         let document = contents.parse().unwrap();
-        let path = Path::new(PATH);
-        Ok(AskSettings {
-            launcher: configured_ask_launcher(&document, path)?,
-            model: configured_ask_model(&document, path)?,
-        })
+        configured_ask_settings(&document, Path::new(PATH))
+    }
+
+    #[test]
+    fn a_permission_override_must_name_a_claude_mode() {
+        let settings = read("[ask]\npermission_mode = 'bypassPermissions'\n").unwrap();
+        assert_eq!(
+            settings.permission_mode,
+            Some(AskPermissionMode::BypassPermissions)
+        );
+        for invalid in ["true", "''", "'unknown'", "'plan --model opus'"] {
+            assert!(
+                matches!(
+                    read(&format!("[ask]\npermission_mode = {invalid}\n")),
+                    Err(AskSettingsReadError::PermissionModeInvalid { .. })
+                ),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]
@@ -142,6 +183,7 @@ mod tests {
         let settings = read("[ask]\nmodel = 'opus'\nlauncher = 'claude-alt'\n").unwrap();
         assert_eq!(settings.model.as_str(), "opus");
         assert_eq!(settings.launcher.as_str(), "claude-alt");
+        assert_eq!(settings.permission_mode, None);
         assert!(matches!(
             read("ask = 1\n"),
             Err(AskSettingsReadError::TableInvalid { .. })

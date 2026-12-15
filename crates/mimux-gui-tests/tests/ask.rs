@@ -483,7 +483,7 @@ async fn an_invalid_model_is_named_and_starts_no_conversation_until_corrected() 
 
     std::fs::write(
         &configuration,
-        "[ask]\nmodel = 'opus'\nlauncher = 'claude-alt'\n",
+        "[ask]\nmodel = 'opus'\nlauncher = 'claude-alt'\npermission_mode = 'plan'\n",
     )
     .unwrap();
     fixture.window.shell.summon(Some(viewed("notes", None)));
@@ -491,7 +491,7 @@ async fn an_invalid_model_is_named_and_starts_no_conversation_until_corrected() 
     assert!(
         fixture
             .tmux_calls()
-            .contains("claude-alt --permission-mode bypassPermissions --model opus"),
+            .contains("claude-alt --permission-mode plan --model opus"),
         "{}",
         fixture.tmux_calls()
     );
