@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{TAILSCALE_SERVE_READ_INTERVAL, TAILSCALE_SERVE_READ_SPACING_MIN, TailscaleServe};
 use crate::{
-    webtransport::{ListenerAddressChoice, TransportRuntime, test_support::StandInLanAddresses},
+    webtransport::{ListenerAddressChoice, TransportRuntime},
     workspace_replication::WorkspaceReplication,
 };
 
@@ -39,7 +39,6 @@ impl Following {
                 loopback: Ipv4Addr::LOCALHOST.into(),
             },
             0,
-            Arc::new(StandInLanAddresses::default()),
         )
         .await?;
         let report = TailscaleServeReport {

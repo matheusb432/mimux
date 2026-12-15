@@ -1,13 +1,9 @@
-//! The UDP addresses the stream listener binds: loopback, and the addresses of each access route
-//! that is enabled, Tailscale Serve and LAN access, bound again as those change.
+//! The stream listener binds loopback and follows the addresses mapped by Tailscale Serve.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
 };
 
 use anyhow::Context as _;
@@ -21,16 +17,6 @@ use wtransport::{
 
 #[cfg(test)]
 mod tests;
-
-/// The access routes besides loopback that are enabled, whose addresses the listener binds.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct AccessRoutes {
-    /// This machine's Tailscale addresses while Tailscale Serve maps its HTTPS address to this
-    /// server.
-    pub(crate) tailscale_serve: Option<TailscaleNodeAddresses>,
-    /// The LAN listener serves.
-    pub(crate) lan: bool,
-}
 
 /// Which addresses the stream listener binds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,12 +41,9 @@ impl ListenerAddressChoice {
         matches!(self, Self::Routed { .. })
     }
 
-    /// The addresses to bind while `routes` are enabled, reading the LAN addresses from
-    /// `lan_addresses` while LAN access is on.
     pub(crate) fn addresses(
         self,
-        routes: &AccessRoutes,
-        lan_addresses: &dyn LanAddresses,
+        tailscale_serve: Option<&TailscaleNodeAddresses>,
     ) -> BTreeSet<IpAddr> {
         match self {
             Self::Fixed(address) => BTreeSet::from([address]),
@@ -70,49 +53,10 @@ impl ListenerAddressChoice {
                     IpAddr::V4(Ipv4Addr::LOCALHOST),
                     IpAddr::V6(Ipv6Addr::LOCALHOST),
                 ]);
-                if let Some(tailscale_addresses) = &routes.tailscale_serve {
+                if let Some(tailscale_addresses) = tailscale_serve {
                     addresses.extend(tailscale_addresses.as_slice());
                 }
-                if routes.lan {
-                    addresses.extend(lan_addresses.current());
-                }
                 addresses
-            }
-        }
-    }
-}
-
-/// Reads the addresses at which LAN access reaches this machine.
-pub(crate) trait LanAddresses: Send + Sync {
-    /// The addresses the LAN listener lists as its origins now.
-    fn current(&self) -> Vec<IpAddr>;
-}
-
-/// This machine's LAN addresses, as the system lists its interfaces now.
-#[derive(Default)]
-pub(crate) struct SystemLanAddresses {
-    /// Whether the last read failed, so the next failure in a row logs only at debug level.
-    read_failed: AtomicBool,
-}
-
-impl LanAddresses for SystemLanAddresses {
-    fn current(&self) -> Vec<IpAddr> {
-        match mimux_infra::connections::lan_addresses::addresses() {
-            Ok(addresses) => {
-                self.read_failed.store(false, Ordering::Relaxed);
-                addresses.into_iter().map(IpAddr::V4).collect()
-            }
-            Err(error) => {
-                if self.read_failed.swap(true, Ordering::Relaxed) {
-                    tracing::debug!(%error, "reading this machine's LAN addresses failed again");
-                } else {
-                    tracing::warn!(
-                        %error,
-                        "reading this machine's LAN addresses failed; the stream listener binds none \
-                         until a later read succeeds"
-                    );
-                }
-                Vec::new()
             }
         }
     }

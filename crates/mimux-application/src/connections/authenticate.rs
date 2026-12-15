@@ -1,4 +1,4 @@
-use mimux_models::connections::PairedDevice;
+use mimux_models::connections::{ConnectionOrigin, PairedDevice, StoredDeviceOrigin};
 
 use super::{ConnectionError, DevicePasscodeState};
 
@@ -40,13 +40,17 @@ pub async fn execute(
         return Ok(None);
     };
     let (id, label, origin, created_at, salt, hash, unlock_key, changed_at) = row;
+    // A peer can bring a remote HTTP pairing back through workspace replication.
+    let Ok(origin) = ConnectionOrigin::try_from(StoredDeviceOrigin::parse(&origin)?) else {
+        return Ok(None);
+    };
     let passcode = DevicePasscodeState::from_row(
         changed_at
             .map(|changed_at| super::decode_passcode_row((salt, hash, unlock_key, changed_at)))
             .transpose()?,
     )?;
     Ok(Some(AuthenticatedPairedDevice {
-        device: super::decode_device((id, label, origin, created_at), passcode.is_set())?,
+        device: super::decode_device(id, label, origin, created_at, passcode.is_set())?,
         passcode,
     }))
 }

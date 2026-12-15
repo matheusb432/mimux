@@ -88,6 +88,10 @@ mod browser {
 
         fn call(&mut self, mut request: http::Request<tonic::body::Body>) -> Self::Future {
             let destination = self.route.destination();
+            let endpoint = match destination.browser_endpoint() {
+                Ok(endpoint) => endpoint.to_owned(),
+                Err(status) => return Box::pin(async move { Err(status.into()) }),
+            };
             if let Some(authorization) = destination.authorization() {
                 request
                     .headers_mut()
@@ -103,7 +107,6 @@ mod browser {
                 Some(timeout) => self.options.clone().timeout(timeout),
                 None => self.options.clone(),
             };
-            let endpoint = destination.endpoint().to_owned();
             let response = Client::new_with_options(endpoint.clone(), options).call(request);
             let route = self.route.clone();
             Box::pin(async move {

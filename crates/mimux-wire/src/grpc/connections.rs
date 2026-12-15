@@ -4,9 +4,9 @@ use mimux_models::{
     MachineName,
     connections::{
         ConnectionAuthentication, ConnectionAuthenticationAccess, ConnectionLabel,
-        ConnectionOrigin, DeviceLockState, HttpsConnectionOrigin, LanAccessIssue, LanStatus,
-        PairedDeviceId, PairingCredential, PairingGrant, PairingState, TailscaleAccess,
-        TailscaleUnavailable, TailscaleUnavailableReason, WorkspaceGateway,
+        ConnectionOrigin, DeviceLockState, HttpsConnectionOrigin, PairedDeviceId,
+        PairingCredential, PairingGrant, PairingState, TailscaleAccess, TailscaleUnavailable,
+        TailscaleUnavailableReason, WorkspaceGateway,
         build_identity::BuildIdentity,
         device_lock::{DeviceUnlock, UnlockToken},
         wake_relay::{
@@ -18,65 +18,6 @@ use mimux_models::{
 
 use super::DecodeModelError;
 use crate::pb;
-
-impl From<LanStatus> for pb::LanAccess {
-    fn from(status: LanStatus) -> Self {
-        Self {
-            enabled: status.enabled,
-            configured_enabled: status.configured_enabled,
-            port: u32::from(status.port),
-            ip_origins: status
-                .ip_origins
-                .iter()
-                .map(|origin| origin.as_str().to_owned())
-                .collect(),
-            issue: status.issue.map(|issue| {
-                i32::from(match issue {
-                    LanAccessIssue::PortUnavailable => pb::LanAccessIssue::PortUnavailable,
-                    LanAccessIssue::RestartSettingUnsaved => {
-                        pb::LanAccessIssue::RestartSettingUnsaved
-                    }
-                })
-            }),
-        }
-    }
-}
-
-impl TryFrom<pb::LanAccess> for LanStatus {
-    type Error = DecodeModelError;
-
-    fn try_from(access: pb::LanAccess) -> Result<Self, Self::Error> {
-        let issue = access
-            .issue
-            .map(|issue| {
-                match pb::LanAccessIssue::try_from(issue)
-                    .map_err(|_| DecodeModelError::UnknownEnum("lan.issue"))?
-                {
-                    pb::LanAccessIssue::PortUnavailable => Ok(LanAccessIssue::PortUnavailable),
-                    pb::LanAccessIssue::RestartSettingUnsaved => {
-                        Ok(LanAccessIssue::RestartSettingUnsaved)
-                    }
-                    pb::LanAccessIssue::Unspecified => {
-                        Err(DecodeModelError::InvalidField("lan.issue"))
-                    }
-                }
-            })
-            .transpose()?;
-        Ok(Self {
-            enabled: access.enabled,
-            configured_enabled: access.configured_enabled,
-            port: u16::try_from(access.port)
-                .map_err(|_| DecodeModelError::InvalidField("lan.port"))?,
-            ip_origins: access
-                .ip_origins
-                .iter()
-                .map(|origin| ConnectionOrigin::parse(origin))
-                .collect::<Result<_, _>>()
-                .map_err(|_| DecodeModelError::InvalidField("lan.ip_origins"))?,
-            issue,
-        })
-    }
-}
 
 impl From<ConnectionAuthentication> for pb::GetConnectionAuthenticationResponse {
     fn from(authentication: ConnectionAuthentication) -> Self {
@@ -956,38 +897,16 @@ mod tests {
     }
 
     #[test]
-    fn lan_status_rejects_invalid_ports_origins_and_issues() {
-        let valid = pb::LanAccess {
-            enabled: true,
-            port: 7682,
-            ip_origins: vec!["http://192.168.1.20:7682".to_owned()],
-            issue: Some(i32::from(pb::LanAccessIssue::PortUnavailable)),
-            ..pb::LanAccess::default()
+    fn pairing_grants_reject_remote_http_addresses() {
+        let grant = pb::IssuePairingCredentialResponse {
+            origin: "http://192.0.2.8:7682".to_owned(),
+            credential: "123456".to_owned(),
+            expires_at_unix_seconds: 123,
         };
-        assert_eq!(
-            LanStatus::try_from(valid.clone()).unwrap().issue,
-            Some(LanAccessIssue::PortUnavailable)
-        );
-        for invalid in [
-            pb::LanAccess {
-                port: 70_000,
-                ..valid.clone()
-            },
-            pb::LanAccess {
-                ip_origins: vec!["192.168.1.20".to_owned()],
-                ..valid.clone()
-            },
-            pb::LanAccess {
-                issue: Some(0),
-                ..valid.clone()
-            },
-            pb::LanAccess {
-                issue: Some(999),
-                ..valid
-            },
-        ] {
-            assert!(LanStatus::try_from(invalid).is_err());
-        }
+        assert!(matches!(
+            PairingGrant::try_from(grant),
+            Err(DecodeModelError::InvalidField("pairing_grant.origin"))
+        ));
     }
 
     #[test]

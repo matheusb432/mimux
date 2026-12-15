@@ -1,7 +1,7 @@
 # Local apps
 
 A local app is a program on this computer that serves web pages on its own Unix socket, such as Heron, the made-up app the examples here configure.
-Mimux opens the apps its configuration names on your paired devices, over its Tailscale HTTPS and LAN addresses, without the app ever listening on a network.
+Mimux opens the apps its configuration names on your paired devices, over its Tailscale HTTPS address, without the app ever listening on a network.
 
 ## Configuring an app
 

@@ -233,21 +233,19 @@ Key material uses JSON byte arrays.
 [Push models](../crates/mimux-models/src/push_notifications.rs) validate endpoints, origins, and key shapes.
 The CLI manages server subscription records; browser permission and service-worker registration belong to the browser.
 
-## Connections: seven database mutations
+## Connections: five database mutations
 
 [Browser owner](../crates/mimux-browser/src/views/connections/connections_view.rs), [pairing browser owner](../crates/mimux-browser/src/views/connections/authentication_gate.rs), [RPC contract](../crates/mimux-wire/proto/mimux/v1/connection_service.proto), [CLI owner](../crates/mimux-cli/src/connections.rs).
 
 | RPC | CLI action | Persisted effect |
 | -- | -- | -- |
-| `EnableLanAccess` | `lan enable [--listen-port PORT]` | Starts LAN access and saves its restart preference and port. |
-| `DisableLanAccess` | `lan disable` | Stops LAN access and clears its restart preference. |
-| `IssuePairingCredential` | `pair --via local/lan/tailscale [--passcode-stdin]` | Creates an expiring grant and replaces unused grants for the same origin; with a passcode, the grant keeps its hash for the device it pairs. |
+| `IssuePairingCredential` | `pair --via local/tailscale [--passcode-stdin]` | Creates an expiring grant and replaces unused grants for the same origin; with a passcode, the grant keeps its hash for the device it pairs. |
 | `PairDevice` | `devices pair JSON [--origin ORIGIN]` | Consumes the grant and creates a paired-device record, with its passcode when the grant has one. |
 | `RevokePairedDevice` | `devices revoke ID` | Removes the device and closes its active connections. |
 | `SetPairedDevicePasscode` | `devices passcode set ID` | Stores a hash of the device's new passcode and a fresh unlock key, which replicate with the device, and closes its active connections. |
 | `ClearPairedDevicePasscode` | `devices passcode clear ID` | Records when the device's passcode was cleared, which replicates with the device, and closes its active connections. |
 
-Use `lan status --json`, `devices list --json`, and `pair --json` for the existing connection reports; `devices list --json` marks a device that needs a passcode with `passcode_required`.
+Use `devices list --json` and `pair --json` for the existing connection reports; `devices list --json` marks a device that needs a passcode with `passcode_required`.
 Only this computer's own clients may call `pair --passcode-stdin` and `devices passcode`; [Devices with a passcode](connections.md#devices-with-a-passcode) describes how they take the passcode and what it locks.
 For native loopback pairing, issue a local grant, extract its credential from the URL fragment, then exchange it:
 

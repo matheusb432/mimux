@@ -1,11 +1,13 @@
 use leptos_i18n::td_string;
 use mimux_i18n::Locale;
-use mimux_models::connections::{TailscaleAccess, TailscaleUnavailableReason};
+use mimux_models::connections::{
+    HttpsConnectionOrigin, TailscaleAccess, TailscaleUnavailableReason,
+};
 
 /// Tailscale HTTPS access as the Connections screen presents it.
 #[derive(Clone, Debug)]
 pub(super) enum SecureAccess {
-    Enabled,
+    Enabled(HttpsConnectionOrigin),
     Available,
     /// Tailscale needs work on this computer; `diagnostic` is the CLI's technical detail.
     NeedsSetup {
@@ -17,14 +19,14 @@ pub(super) enum SecureAccess {
 impl SecureAccess {
     /// Reports whether the Tailscale toggle can change the mapping.
     pub(super) const fn can_toggle(&self) -> bool {
-        matches!(self, Self::Enabled | Self::Available)
+        matches!(self, Self::Enabled(_) | Self::Available)
     }
 }
 
 impl From<TailscaleAccess> for SecureAccess {
     fn from(access: TailscaleAccess) -> Self {
         match access {
-            TailscaleAccess::Enabled(_) => Self::Enabled,
+            TailscaleAccess::Enabled(origin) => Self::Enabled(origin),
             TailscaleAccess::Available => Self::Available,
             TailscaleAccess::Conflict(diagnostic) => Self::NeedsSetup {
                 setup: SecureAccessSetup::Conflict,
@@ -107,7 +109,7 @@ mod tests {
     fn setup(access: TailscaleAccess) -> Option<SecureAccessSetup> {
         match SecureAccess::from(access) {
             SecureAccess::NeedsSetup { setup, .. } => Some(setup),
-            SecureAccess::Enabled | SecureAccess::Available => None,
+            SecureAccess::Enabled(_) | SecureAccess::Available => None,
         }
     }
 
@@ -172,14 +174,10 @@ mod tests {
     #[test]
     fn usable_tailscale_needs_no_setup() {
         assert_eq!(setup(TailscaleAccess::Available), None);
-        assert_eq!(
-            setup(TailscaleAccess::Enabled(
-                mimux_models::connections::HttpsConnectionOrigin::try_new(
-                    "https://box.example.ts.net"
-                )
-                .unwrap()
-            )),
-            None
-        );
+        let origin = HttpsConnectionOrigin::try_new("https://box.example.ts.net").unwrap();
+        assert!(matches!(
+            SecureAccess::from(TailscaleAccess::Enabled(origin.clone())),
+            SecureAccess::Enabled(address) if address == origin
+        ));
     }
 }

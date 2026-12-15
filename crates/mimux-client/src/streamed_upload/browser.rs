@@ -32,7 +32,11 @@ impl MimuxClient {
             )));
         }
         let destination = self.route.destination();
-        let url = format!("{}{}", destination.endpoint(), upload.method_path());
+        let url = format!(
+            "{}{}",
+            destination.browser_endpoint()?,
+            upload.method_path()
+        );
         let timeout = upload.timeout();
         let unlock = self.route.unlock();
         let mut pending = PendingUpload::send(

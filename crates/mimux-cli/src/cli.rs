@@ -45,8 +45,6 @@ pub enum Command {
     /// Ctrl-C deletes it. `--port` chooses its port, which defaults to the demo's own rather than
     /// `MIMUX_PORT` or the config.
     Demo,
-    /// Manage local network access without restarting terminals.
-    Lan(LanArgs),
     /// Print a 15-minute pairing code, link, and QR for another device.
     Pair(PairArgs),
     /// Pair, list, or revoke device credentials.
@@ -163,33 +161,13 @@ pub struct ConnectArgs {
 }
 
 #[derive(Debug, Args)]
-pub struct LanArgs {
-    #[command(subcommand)]
-    pub command: LanCommand,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum LanCommand {
-    /// Enable unencrypted access from private IPv4 networks.
-    Enable {
-        /// LAN listener port. Reuses the saved port or selects one on first use.
-        #[arg(long, value_parser = parse_port)]
-        listen_port: Option<ConfiguredServerPort>,
-    },
-    /// Report LAN listener and IP addresses.
-    Status(StatusArgs),
-    /// Stop LAN access and detach its clients, preserving named shells.
-    Disable,
-}
-
-#[derive(Debug, Args)]
 pub struct PairArgs {
     /// Choose the enabled connection to pair through.
-    #[arg(long, value_enum, default_value = "lan")]
+    #[arg(long, value_enum, default_value = "tailscale")]
     pub via: PairRoute,
-    /// Select a reported address, such as an IP fallback.
-    #[arg(long)]
-    pub origin: Option<String>,
+    /// Require this address to match the selected connection.
+    #[arg(long, value_parser = crate::connections::parse_origin)]
+    pub origin: Option<mimux_models::connections::ConnectionOrigin>,
     /// Emit the pairing URL and expiry as JSON.
     #[arg(long)]
     pub json: bool,
@@ -202,7 +180,6 @@ pub struct PairArgs {
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum PairRoute {
     Local,
-    Lan,
     Tailscale,
 }
 
@@ -397,6 +374,18 @@ fn parse_port(value: &str) -> Result<ConfiguredServerPort, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pairing_defaults_to_tailscale() {
+        let cli = Cli::try_parse_from(["mimux", "pair"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Pair(PairArgs {
+                via: PairRoute::Tailscale,
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn parses_server_and_tailscale_status_json() {

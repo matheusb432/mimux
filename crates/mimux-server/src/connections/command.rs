@@ -7,8 +7,7 @@ use std::{
 use anyhow::Context as _;
 use clap::{Args, Subcommand, ValueEnum};
 use mimux_models::connections::{
-    ConnectionOrigin, LanAccessIssue, LanStatus, PairingGrant, TailscaleAccess,
-    device_lock::DevicePasscode,
+    ConnectionOrigin, PairingGrant, TailscaleAccess, device_lock::DevicePasscode,
 };
 use mimux_wire::pb::{self, connection_service_client::ConnectionServiceClient};
 use tonic::{Request, transport::Endpoint};
@@ -31,12 +30,8 @@ enum ConnectionCommand {
         #[arg(long)]
         no_open: bool,
     },
-    Lan {
-        #[command(subcommand)]
-        command: LanCommand,
-    },
     Pair {
-        #[arg(long, value_enum, default_value = "lan")]
+        #[arg(long, value_enum, default_value = "tailscale")]
         via: PairRoute,
         #[arg(long)]
         origin: Option<String>,
@@ -53,19 +48,6 @@ enum ConnectionCommand {
 }
 
 #[derive(Debug, Subcommand)]
-enum LanCommand {
-    Enable {
-        #[arg(long)]
-        listen_port: Option<u16>,
-    },
-    Status {
-        #[arg(long)]
-        json: bool,
-    },
-    Disable,
-}
-
-#[derive(Debug, Subcommand)]
 enum DeviceCommand {
     List {
         #[arg(long)]
@@ -79,7 +61,6 @@ enum DeviceCommand {
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum PairRoute {
     Local,
-    Lan,
     Tailscale,
 }
 
@@ -124,10 +105,8 @@ pub(crate) async fn run(arguments: ConnectionArgs) -> anyhow::Result<()> {
                 .into_inner();
             let local_origin = ConnectionOrigin::parse(&status.local_origin)
                 .context("the server reported an invalid local origin")?;
-            let lan = lan_status(status.lan)?;
             let origin = match tailscale_access(&mut client).await? {
                 TailscaleAccess::Enabled(origin) => Some(origin.into_origin()),
-                _ if lan.enabled => lan.ip_origins.into_iter().next(),
                 _ => None,
             };
             let grant = issue_phone_pairing(&mut client, origin, color).await?;
@@ -155,7 +134,6 @@ pub(crate) async fn run(arguments: ConnectionArgs) -> anyhow::Result<()> {
                 println!("\nConnections opened on this computer.");
             }
         }
-        ConnectionCommand::Lan { command } => run_lan(&mut client, command).await?,
         ConnectionCommand::Pair {
             via,
             origin,
@@ -168,22 +146,6 @@ pub(crate) async fn run(arguments: ConnectionArgs) -> anyhow::Result<()> {
         ConnectionCommand::Devices { command } => run_devices(&mut client, command).await?,
     }
     Ok(())
-}
-
-fn lan_status(lan: Option<pb::LanAccess>) -> anyhow::Result<LanStatus> {
-    Ok(LanStatus::try_from(lan.context("missing LAN status")?)?)
-}
-
-fn lan_issue_message(issue: LanAccessIssue, port: u16) -> String {
-    match issue {
-        LanAccessIssue::PortUnavailable => {
-            format!("LAN port {port} is unavailable. Choose another port and retry.")
-        }
-        LanAccessIssue::RestartSettingUnsaved => {
-            "LAN stopped, but its restart setting could not be saved. Retry disabling LAN."
-                .to_owned()
-        }
-    }
 }
 
 async fn tailscale_access(client: &mut ConnectionClient) -> anyhow::Result<TailscaleAccess> {
@@ -230,66 +192,12 @@ async fn issue_phone_pairing(
     color: bool,
 ) -> anyhow::Result<Option<PairingGrant>> {
     let Some(origin) = origin else {
-        println!("Enable network access in Connections to create a phone pairing code.");
+        println!("Enable Tailscale HTTPS in Connections to create a phone pairing code.");
         return Ok(None);
     };
     let grant = issue_pairing(client, &origin, None).await?;
     print_pairing(&grant, "Pair a device", color)?;
     Ok(Some(grant))
-}
-
-async fn run_lan(client: &mut ConnectionClient, command: LanCommand) -> anyhow::Result<()> {
-    match command {
-        LanCommand::Enable { listen_port } => {
-            client
-                .enable_lan_access(pb::EnableLanAccessRequest {
-                    port: listen_port.map(u32::from),
-                })
-                .await?;
-            println!("LAN access enabled (unencrypted HTTP). Run `mimux pair` to connect a phone.");
-        }
-        LanCommand::Disable => {
-            client
-                .disable_lan_access(pb::DisableLanAccessRequest {})
-                .await?;
-            println!(
-                "LAN access disabled. Named shells remain available through other connections."
-            );
-        }
-        LanCommand::Status { json } => {
-            let lan = lan_status(
-                client
-                    .get_connection_status(pb::GetConnectionStatusRequest {})
-                    .await?
-                    .into_inner()
-                    .lan,
-            )?;
-            let ip_origins = lan
-                .ip_origins
-                .iter()
-                .map(ConnectionOrigin::as_str)
-                .collect::<Vec<_>>();
-            if json {
-                println!(
-                    "{}",
-                    serde_json::json!({"schema_version":1,"enabled":lan.enabled,"configured_enabled":lan.configured_enabled,"port":lan.port,"ip_origins":ip_origins,"issue":lan.issue.map(LanAccessIssue::code)})
-                );
-            } else {
-                println!(
-                    "LAN access: {}\nPort: {}",
-                    if lan.enabled { "enabled" } else { "disabled" },
-                    lan.port
-                );
-                for origin in ip_origins {
-                    println!("URL: {origin}");
-                }
-                if let Some(issue) = lan.issue {
-                    println!("Problem: {}", lan_issue_message(issue, lan.port));
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 async fn run_pair(
@@ -321,30 +229,6 @@ async fn run_pair(
                 );
             }
             local
-        }
-        PairRoute::Lan => {
-            let lan = lan_status(
-                client
-                    .get_connection_status(pb::GetConnectionStatusRequest {})
-                    .await?
-                    .into_inner()
-                    .lan,
-            )?;
-            anyhow::ensure!(
-                lan.enabled,
-                "LAN access is disabled; run `mimux lan enable` first"
-            );
-            if let Some(origin) = &requested {
-                anyhow::ensure!(
-                    lan.ip_origins.contains(origin),
-                    "the selected origin is not a reported LAN address"
-                );
-            }
-            requested
-                .or_else(|| lan.ip_origins.into_iter().next())
-                .context(
-                    "No local network address is available. Join Wi-Fi or Ethernet and retry.",
-                )?
         }
         PairRoute::Tailscale => {
             let TailscaleAccess::Enabled(https_origin) = tailscale_access(client).await? else {

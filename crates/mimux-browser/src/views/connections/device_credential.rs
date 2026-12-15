@@ -829,7 +829,7 @@ mod tests {
     #[test]
     fn stored_legacy_credentials_skip_invalid_lines() {
         let stored = format!(
-            "{} {}\nnot a line\nnot-an-origin {}",
+            "{} {}\nnot a line\nnot-an-origin {2}\nhttp://192.0.2.8:7682 {2}",
             origin("gus").as_str(),
             "2".repeat(64),
             "3".repeat(64)

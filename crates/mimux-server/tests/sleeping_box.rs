@@ -129,7 +129,7 @@ async fn a_paused_box_is_silent_on_every_path_until_it_resumes() {
         .unwrap();
     StreamConnection::connect(
         support::stream_bootstrap_at(notebook_https).await,
-        &origin(notebook_https),
+        &support::stream_origin(notebook_https),
     )
     .await
     .unwrap();
@@ -153,7 +153,7 @@ async fn a_paused_box_is_silent_on_every_path_until_it_resumes() {
     );
     let streaming = timeout(
         SILENCE_WAIT,
-        StreamConnection::connect(paused_bootstrap, &origin(notebook_https)),
+        StreamConnection::connect(paused_bootstrap, &support::stream_origin(notebook_https)),
     )
     .await;
     assert!(
@@ -193,7 +193,7 @@ async fn a_paused_box_is_silent_on_every_path_until_it_resumes() {
         .unwrap();
     StreamConnection::connect(
         support::stream_bootstrap_at(notebook_https).await,
-        &origin(notebook_https),
+        &support::stream_origin(notebook_https),
     )
     .await
     .unwrap();
@@ -1442,7 +1442,7 @@ async fn go_to_sleep(
 ) -> (Duration, Duration) {
     let client = StreamConnection::connect(
         support::stream_bootstrap_at(notebook_https).await,
-        &origin(notebook_https),
+        &support::stream_origin(notebook_https),
     )
     .await
     .unwrap();
@@ -2064,10 +2064,6 @@ async fn wait_for_listing_within(
         "the watching server listed notebook as {last:?}"
     );
     found.unwrap()
-}
-
-fn origin(address: SocketAddr) -> String {
-    format!("http://{address}")
 }
 
 fn write_executable(path: &Path, content: &str) {

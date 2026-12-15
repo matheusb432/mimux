@@ -42,6 +42,7 @@ async fn mount(
 ) -> Result<(ConnectionCredential, FilePreviewPath), RequestError> {
     let window = web_sys::window().ok_or(RequestError::Transport)?;
     let request = web_sys::RequestInit::new();
+    request.set_redirect(web_sys::RequestRedirect::Error);
     request.set_referrer_policy(web_sys::ReferrerPolicy::Origin);
     request.set_credentials(web_sys::RequestCredentials::Include);
     let headers = web_sys::Headers::new().map_err(|_| RequestError::Transport)?;

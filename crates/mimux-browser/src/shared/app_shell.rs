@@ -76,8 +76,7 @@ pub(crate) async fn take_shell_fallbacks() -> Vec<(ClientEventTime, ServiceWorke
     fallbacks
 }
 
-/// The service worker that controls the page; insecure contexts, such as a page loaded over plain
-/// HTTP on the LAN, have none.
+/// The service worker that controls the page, if one has taken control.
 fn controlling_worker() -> Option<web_sys::ServiceWorker> {
     let navigator = web_sys::window()?.navigator();
     if !js_sys::Reflect::has(&navigator, &JsValue::from_str("serviceWorker")).unwrap_or(false) {

@@ -222,7 +222,6 @@ pub fn host_credential(directory: &Path) -> anyhow::Result<ConnectionCredential>
     }
 }
 
-pub mod lan_addresses;
 pub mod tailscale;
 pub mod wake_relay_certificates;
 

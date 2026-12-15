@@ -713,13 +713,6 @@ pub(super) fn PairingForm() -> impl IntoView {
                     <p class="connection-description">
                         {t_string!(i18n, connections.browser_access)}
                     </p>
-                    <Show when=move || {
-                        web_sys::window().is_some_and(|window| !window.is_secure_context())
-                    }>
-                        <p class="connection-description">
-                            {t_string!(i18n, connections.lan_hint)}
-                        </p>
-                    </Show>
                     <PairingFields session />
                 </Show>
                 <Show when=move || session.state.get() == AuthenticationState::Disconnected>

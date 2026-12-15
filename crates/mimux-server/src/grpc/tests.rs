@@ -127,12 +127,8 @@ impl TestServer {
                 loopback: std::net::Ipv4Addr::LOCALHOST.into(),
             },
             0,
-            Arc::new(crate::webtransport::test_support::StandInLanAddresses::default()),
         )
         .await?;
-        let lan =
-            crate::connections::lan::LanRuntime::new(state.database.clone(), transport.clone())
-                .await?;
         let db = state.db.clone();
         let grpc_api = GrpcApi::build(
             state.clone(),
@@ -142,7 +138,7 @@ impl TestServer {
             },
         )
         .await?
-        .with_connections(security, lan, transport, state.local_machine.clone());
+        .with_connections(security, transport, state.local_machine.clone());
         let (router, _local_router, health) = grpc_api.into_parts();
         let (shutdown, shutdown_receiver) = oneshot::channel();
         let task = tokio::spawn(async move {

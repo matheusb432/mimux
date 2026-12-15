@@ -17,7 +17,7 @@ async fn tailscale_rpcs_configure_and_pair_an_existing_https_connection() {
         status(&mut client).await,
         tailscale_access::State::Available(true)
     );
-    let origin = "https://fixture.test.ts.net";
+    let origin = TAILSCALE_ORIGIN;
     let enabled = client
         .enable_tailscale_access(EnableTailscaleAccessRequest {})
         .await
@@ -43,18 +43,11 @@ async fn tailscale_rpcs_configure_and_pair_an_existing_https_connection() {
         .unwrap()
         .into_inner();
     assert_eq!(grant.origin, origin);
-    let channel =
-        tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
-            .unwrap()
-            .origin(origin.parse().unwrap())
-            .connect()
-            .await
-            .unwrap();
-    let mut phone = ConnectionServiceClient::new(channel);
+    let mut phone = tailnet_client(server.port()).await;
     let mut request = tonic::Request::new(PairDeviceRequest {
         credential: grant.credential,
         label: "HTTPS phone".to_owned(),
-        credential_in_response: false,
+        credential_in_response: true,
     });
     request
         .metadata_mut()
@@ -68,6 +61,7 @@ async fn tailscale_rpcs_configure_and_pair_an_existing_https_connection() {
         .unwrap();
     assert!(cookie.contains("; Secure"));
     assert!(cookie.contains("; HttpOnly; SameSite=Strict"));
+    assert_https_device_access(&mut phone, &response.into_inner().device_credential).await;
     let devices = client
         .list_paired_devices(ListPairedDevicesRequest {})
         .await
@@ -104,6 +98,113 @@ async fn tailscale_rpcs_configure_and_pair_an_existing_https_connection() {
         calls
             .lines()
             .all(|call| call.starts_with(&format!("--port {} tailscale ", server.port())))
+    );
+}
+
+async fn assert_https_device_access(
+    phone: &mut ConnectionServiceClient<tonic::transport::Channel>,
+    credential: &str,
+) {
+    phone
+        .list_paired_devices(with_bearer(ListPairedDevicesRequest {}, credential))
+        .await
+        .unwrap();
+    let mut plain = with_bearer(OpenStreamConnectionRequest {}, credential);
+    plain.metadata_mut().insert(
+        "origin",
+        format!("http://{}", tailscale_host()).parse().unwrap(),
+    );
+    assert_eq!(
+        phone
+            .open_stream_connection(plain)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::Unauthenticated
+    );
+    let mut open = with_bearer(OpenStreamConnectionRequest {}, credential);
+    open.metadata_mut()
+        .insert("origin", TAILSCALE_ORIGIN.parse().unwrap());
+    let ticket = phone
+        .open_stream_connection(open)
+        .await
+        .unwrap()
+        .into_inner();
+    let stream = url::Url::parse(&ticket.url).unwrap();
+    assert_eq!(stream.host_str(), Some(tailscale_host()));
+    assert!(
+        stream
+            .query_pairs()
+            .any(|(key, value)| key == "ticket" && !value.is_empty())
+    );
+}
+
+/// Tailscale Serve forwards to loopback with the HTTPS authority.
+async fn tailnet_client(port: u16) -> ConnectionServiceClient<tonic::transport::Channel> {
+    let channel = tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{port}"))
+        .unwrap()
+        .origin(TAILSCALE_ORIGIN.parse().unwrap())
+        .connect()
+        .await
+        .unwrap();
+    ConnectionServiceClient::new(channel)
+}
+
+fn with_bearer<T>(message: T, credential: &str) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(message);
+    request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {credential}").parse().unwrap(),
+    );
+    request
+}
+
+#[tokio::test]
+async fn a_stored_lan_credential_without_an_origin_cannot_access_a_peer_or_get_a_ticket() {
+    let installation = enabled_installation();
+    let server = spawn(installation.path());
+    // A joined box may receive the device from an older peer after startup.
+    let data_home = installation.path().join(".run/dev-state/data");
+    let pool = mimux_infra::db::build_runtime_pool(&mimux_infra::db::database_path_in(&data_home))
+        .await
+        .unwrap();
+    let credential = mimux_infra::connections::generate_credential().unwrap();
+    sqlx::query(
+        "INSERT INTO paired_device (device_id, credential_hash, label, origin, created_at) \
+         VALUES (lower(hex(randomblob(16))), ?, 'Old phone', 'http://192.0.2.25:7682', 1)",
+    )
+    .bind(mimux_infra::connections::credential_hash(&credential).as_slice())
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let mut local = ConnectionServiceClient::new(support::connect(server.port()).await);
+    let devices = local
+        .list_paired_devices(ListPairedDevicesRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .devices;
+    assert_eq!(devices[0].origin, "http://192.0.2.25:7682");
+
+    let mut phone = tailnet_client(server.port()).await;
+    let bearer = credential.expose();
+    assert_eq!(
+        phone
+            .list_paired_devices(with_bearer(ListPairedDevicesRequest {}, bearer))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::Unauthenticated
+    );
+    assert_eq!(
+        phone
+            .open_stream_connection(with_bearer(OpenStreamConnectionRequest {}, bearer))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::Unauthenticated
     );
 }
 
@@ -371,14 +472,7 @@ async fn tailnet_devices_and_this_computer_spend_their_own_pairing_attempts_unde
     let endpoint =
         tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
             .unwrap();
-    let mut tailnet = ConnectionServiceClient::new(
-        endpoint
-            .clone()
-            .origin(TAILSCALE_ORIGIN.parse().unwrap())
-            .connect()
-            .await
-            .unwrap(),
-    );
+    let mut tailnet = tailnet_client(server.port()).await;
     let localhost = format!("http://localhost:{}", server.port());
     let mut local = ConnectionServiceClient::new(
         endpoint

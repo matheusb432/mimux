@@ -65,7 +65,7 @@ features = [
   "UrlSearchParams", "Element", "NodeList", "DomRect", "Performance",
   "ReadableStream", "ReadableStreamDefaultReader", "WritableStream", "WritableStreamDefaultWriter", "Event", "PageTransitionEvent", "PopStateEvent", "PopStateEventInit",
   "FontFaceSet", "HtmlDialogElement", "Selection",
-  "Navigator", "Headers", "Response", "RequestInit", "ReferrerPolicy", "Screen", "Clipboard", "ClipboardEvent", "DataTransfer",
+  "Navigator", "Headers", "Response", "RequestInit", "RequestRedirect", "ReferrerPolicy", "Screen", "Clipboard", "ClipboardEvent", "DataTransfer",
   "InputEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "Touch", "TouchEvent", "TouchList", "HtmlTextAreaElement",
   "VisualViewport", "MediaQueryList", "ScrollBehavior", "ScrollIntoViewOptions", "ScrollLogicalPosition", "ScrollToOptions", "WheelEvent",
   "ServiceWorker", "ServiceWorkerContainer", "ServiceWorkerRegistration", "MessageChannel", "MessagePort", "PushManager", "PushSubscription",

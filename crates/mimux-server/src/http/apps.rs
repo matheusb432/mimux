@@ -869,12 +869,12 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
         let app = stub_app(&socket);
         let connection = crate::connections::ConnectionAccess::host();
-        let cancellation = connection.cancellation.listener.clone();
+        let cancellation = connection.cancellation.clone();
         let log = CapturedLog::default();
         let _capture = log.capture();
         let cancel_once_the_app_is_reached = async {
             let accepted = listener.accept().await.unwrap();
-            cancellation.cancel();
+            cancellation.cancel_device();
             accepted
         };
 

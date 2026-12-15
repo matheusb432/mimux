@@ -112,33 +112,25 @@ async fn session_survives_unknown_frame_on_control_stream() -> anyhow::Result<()
 /// Linux routes all of 127.0.0.0/8 to loopback.
 #[cfg(target_os = "linux")]
 mod access_routes {
-    use std::{
-        net::{IpAddr, Ipv4Addr, SocketAddr},
-        sync::Arc,
-        time::Duration,
-    };
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     use anyhow::Context as _;
     use mimux_models::connections::{
         HttpsConnectionOrigin, TailscaleAccess, TailscaleNodeAddresses, TailscaleServeReport,
         TailscaleUnavailable, TailscaleUnavailableReason,
     };
-    use tokio_util::sync::CancellationToken;
     use wtransport::{ClientConfig, Endpoint};
 
     use super::STEP_TIMEOUT;
     use crate::webtransport::{
-        ListenerAddressChoice, ROUTE_ADDRESSES_CHECK_INTERVAL, TransportRuntime,
-        test_support::{StandInLanAddresses, udp_port_held, udp_port_released},
+        ListenerAddressChoice, TransportRuntime,
+        test_support::{udp_port_held, udp_port_released},
     };
 
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
     const ROUTED: ListenerAddressChoice = ListenerAddressChoice::Routed { loopback: LOOPBACK };
     const TAILSCALE_STAND_IN: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
     const TAILSCALE_STAND_IN_NEXT: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 5));
-    const LAN_STAND_IN: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 3));
-    const LAN_STAND_IN_NEXT: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 4));
-
     /// A report that Tailscale Serve maps this server, on a node with `addresses`.
     fn tailscale_serve_enabled<const N: usize>(
         addresses: [IpAddr; N],
@@ -153,24 +145,15 @@ mod access_routes {
 
     #[tokio::test]
     async fn listeners_follow_the_access_routes_as_they_change() -> anyhow::Result<()> {
-        let runtime = TransportRuntime::bind(
-            ROUTED,
-            0,
-            Arc::new(StandInLanAddresses::new(vec![LAN_STAND_IN])),
-        )
-        .await?;
+        let runtime = TransportRuntime::bind(ROUTED, 0).await?;
         let port = runtime.port();
         assert!(udp_port_held(LOOPBACK, port));
         assert!(!udp_port_held(TAILSCALE_STAND_IN, port));
-        assert!(!udp_port_held(LAN_STAND_IN, port));
 
         runtime
             .note_tailscale_serve(&tailscale_serve_enabled([TAILSCALE_STAND_IN])?)
             .await;
         assert!(udp_port_held(TAILSCALE_STAND_IN, port));
-        assert!(!udp_port_held(LAN_STAND_IN, port));
-        runtime.note_lan_access(true).await;
-        assert!(udp_port_held(LAN_STAND_IN, port));
 
         for silent in [
             TailscaleAccess::Conflict("another service owns the root handler".to_owned()),
@@ -197,67 +180,29 @@ mod access_routes {
             .note_tailscale_serve(&TailscaleAccess::Available.into())
             .await;
         assert!(udp_port_released(TAILSCALE_STAND_IN_NEXT, port).await);
-        assert!(udp_port_held(LAN_STAND_IN, port));
-        runtime.note_lan_access(false).await;
-        assert!(udp_port_released(LAN_STAND_IN, port).await);
         assert!(udp_port_held(LOOPBACK, port));
-        Ok(())
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn listeners_move_to_a_routes_new_address_at_the_next_check() -> anyhow::Result<()> {
-        let lan_addresses = Arc::new(StandInLanAddresses::new(vec![LAN_STAND_IN]));
-        let runtime = TransportRuntime::bind(ROUTED, 0, lan_addresses.clone()).await?;
-        let port = runtime.port();
-        runtime.note_lan_access(true).await;
-        let shutdown = CancellationToken::new();
-        let follower = tokio::spawn(Arc::clone(&runtime).follow_route_addresses(shutdown.clone()));
-
-        lan_addresses.set(vec![LAN_STAND_IN_NEXT]);
-        tokio::time::sleep(ROUTE_ADDRESSES_CHECK_INTERVAL.saturating_sub(Duration::from_secs(1)))
-            .await;
-        assert!(
-            !udp_port_held(LAN_STAND_IN_NEXT, port),
-            "the listeners move at the next check"
-        );
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        assert!(udp_port_held(LAN_STAND_IN_NEXT, port));
-        assert!(udp_port_released(LAN_STAND_IN, port).await);
-
-        shutdown.cancel();
-        follower.await?;
         Ok(())
     }
 
     #[tokio::test]
     async fn a_fixed_listener_ignores_the_access_routes() -> anyhow::Result<()> {
-        let runtime = TransportRuntime::bind(
-            ListenerAddressChoice::Fixed(TAILSCALE_STAND_IN),
-            0,
-            Arc::new(StandInLanAddresses::new(vec![LAN_STAND_IN])),
-        )
-        .await?;
+        let runtime =
+            TransportRuntime::bind(ListenerAddressChoice::Fixed(TAILSCALE_STAND_IN), 0).await?;
         let port = runtime.port();
         runtime
-            .note_tailscale_serve(&tailscale_serve_enabled([LAN_STAND_IN_NEXT])?)
+            .note_tailscale_serve(&tailscale_serve_enabled([TAILSCALE_STAND_IN_NEXT])?)
             .await;
-        runtime.note_lan_access(true).await;
         assert!(udp_port_held(TAILSCALE_STAND_IN, port));
-        assert!(!udp_port_held(LAN_STAND_IN_NEXT, port));
-        assert!(!udp_port_held(LAN_STAND_IN, port));
+        assert!(!udp_port_held(TAILSCALE_STAND_IN_NEXT, port));
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_routes_listener_forwards_sessions_and_its_end_closes_their_connections()
-    -> anyhow::Result<()> {
-        let runtime = TransportRuntime::bind(
-            ROUTED,
-            0,
-            Arc::new(StandInLanAddresses::new(vec![LAN_STAND_IN])),
-        )
-        .await?;
-        runtime.note_lan_access(true).await;
+    async fn disabling_tailscale_serve_closes_connections_on_its_listener() -> anyhow::Result<()> {
+        let runtime = TransportRuntime::bind(ROUTED, 0).await?;
+        runtime
+            .note_tailscale_serve(&tailscale_serve_enabled([TAILSCALE_STAND_IN])?)
+            .await;
         let mut sessions = runtime
             .incoming_sessions
             .lock()
@@ -279,7 +224,7 @@ mod access_routes {
                 .with_server_certificate_hashes([certificate_hash])
                 .build(),
         )?;
-        let url = format!("https://{LAN_STAND_IN}:{}/streams", runtime.port());
+        let url = format!("https://{TAILSCALE_STAND_IN}:{}/streams", runtime.port());
         let (client_connection, _server_connection) = tokio::time::timeout(STEP_TIMEOUT, async {
             tokio::try_join!(
                 async { anyhow::Ok(client.connect(url.as_str()).await?) },
@@ -287,18 +232,20 @@ mod access_routes {
                     let incoming = sessions
                         .recv()
                         .await
-                        .context("the LAN listener forwards the session")?;
+                        .context("the Tailscale listener forwards the session")?;
                     anyhow::Ok(incoming.await?.accept().await?)
                 },
             )
         })
         .await
-        .context("the session opens through the LAN listener")??;
+        .context("the session opens through the Tailscale listener")??;
 
-        runtime.note_lan_access(false).await;
+        runtime
+            .note_tailscale_serve(&TailscaleAccess::Available.into())
+            .await;
         tokio::time::timeout(STEP_TIMEOUT, client_connection.closed())
             .await
-            .context("ending LAN access closes the connection it carried")?;
+            .context("disabling Tailscale Serve closes the connection it carried")?;
         Ok(())
     }
 }
@@ -311,7 +258,7 @@ fn only_a_client_that_reaches_this_server_by_name_asks_for_tailscale() -> anyhow
         ("http://localhost:7681", false),
         ("http://127.0.0.1:7681", false),
         ("http://[::1]:7681", false),
-        ("http://192.168.1.20:7682", false),
+        ("https://192.0.2.20", false),
     ] {
         assert_eq!(
             reaches_by_name(&ConnectionOrigin::parse(origin)?),

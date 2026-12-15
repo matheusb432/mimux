@@ -44,7 +44,6 @@ pub(crate) mod pairing_watch;
 #[derive(Clone)]
 pub(crate) struct ConnectionApi {
     pub(crate) security: ConnectionSecurity,
-    pub(crate) lan: std::sync::Arc<crate::connections::lan::LanRuntime>,
     pub(crate) transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
     pub(crate) local_machine: mimux_models::MachineName,
     pub(crate) workspace: crate::workspace_replication::WorkspaceReplication,
@@ -138,38 +137,7 @@ impl ConnectionService for ConnectionApi {
     ) -> Result<Response<pb::GetConnectionStatusResponse>, Status> {
         Ok(Response::new(pb::GetConnectionStatusResponse {
             local_origin: self.security.local_origin.as_str().to_owned(),
-            lan: Some(self.lan.status().await.into()),
         }))
-    }
-    async fn enable_lan_access(
-        &self,
-        request: Request<pb::EnableLanAccessRequest>,
-    ) -> Result<Response<pb::EnableLanAccessResponse>, Status> {
-        let port = request
-            .into_inner()
-            .port
-            .map(|port| {
-                u16::try_from(port)
-                    .ok()
-                    .filter(|port| *port > 0)
-                    .ok_or_else(|| {
-                        connection_error(
-                            Code::InvalidArgument,
-                            "Use a LAN port between 1 and 65535.",
-                            ErrorReason::InvalidArgument,
-                        )
-                    })
-            })
-            .transpose()?;
-        self.lan.enable(port).await?;
-        Ok(Response::new(pb::EnableLanAccessResponse {}))
-    }
-    async fn disable_lan_access(
-        &self,
-        _: Request<pb::DisableLanAccessRequest>,
-    ) -> Result<Response<pb::DisableLanAccessResponse>, Status> {
-        self.lan.disable().await?;
-        Ok(Response::new(pb::DisableLanAccessResponse {}))
     }
 
     async fn get_connection_authentication(
@@ -256,7 +224,7 @@ impl ConnectionService for ConnectionApi {
                 ErrorReason::InvalidArgument,
             )
         })?;
-        if origin != self.security.local_origin && !self.lan.permits_origin(&origin).await {
+        if origin != self.security.local_origin {
             let tailscale = self.security.tailscale_status().await;
             self.tailscale_serve.note(&tailscale).await;
             if !matches!(tailscale.access, mimux_models::connections::TailscaleAccess::Enabled(ref allowed) if allowed.as_origin() == &origin)

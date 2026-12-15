@@ -16,7 +16,7 @@ const SNAPSHOT_WAIT_MAX: Duration = Duration::from_secs(60);
 const SQLITE_COMPANION_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// Each machine keeps its own pairing and push identity, its paired devices' passcodes among it,
-/// its LAN access, its own active profile, the events its browsers reported, and its tabs on other
+/// its own active profile, the events its browsers reported, and its tabs on other
 /// machines. A snapshot names its machine's tabs by no machine, as they were before the database
 /// recorded its machine's name, so they become the importing machine's tabs once its server names
 /// them. Agent threads stay, since each names its owner, but the agent store's identity and its
@@ -92,7 +92,7 @@ const PROFILE_ID_KEEP_STATEMENTS: [&str; 10] = [
 /// the snapshot lacks reach them as tombstones, while a device keeps its version and a revocation
 /// still on its way from a peer stands; the store comes last, since its triggers stamp writes once
 /// it exists.
-const MACHINE_STATE_COPY_STATEMENTS: [&str; 13] = [
+const MACHINE_STATE_COPY_STATEMENTS: [&str; 12] = [
     "INSERT INTO main.paired_device (device_id, credential_hash, label, origin, created_at) \
      SELECT device_id, credential_hash, label, origin, created_at FROM live.paired_device",
     "INSERT INTO main.paired_device_passcode \
@@ -135,8 +135,6 @@ const MACHINE_STATE_COPY_STATEMENTS: [&str; 13] = [
            SELECT name FROM live.local_machine WHERE local_machine_id = 1 \
        ) \
        AND live_tab.project_id IN (SELECT project_id FROM main.project)",
-    "INSERT INTO main.lan_configuration (singleton, enabled, port) \
-     SELECT singleton, enabled, port FROM live.lan_configuration",
     "INSERT INTO main.replica_record \
      (kind, key, version_hlc, version_machine, sync_rev, deleted) \
      SELECT kind, key, version_hlc, version_machine, sync_rev, deleted \

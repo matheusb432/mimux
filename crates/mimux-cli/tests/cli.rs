@@ -56,7 +56,6 @@ fn help_exposes_the_installation_and_access_commands() -> TestResult {
         "uninstall",
         "connect",
         "demo",
-        "lan",
         "pair",
         "devices",
         "project",
@@ -958,7 +957,16 @@ fn mimux_server_listener_fixture() {
 fn connection_commands_validate_arguments_before_effects() -> TestResult {
     let fixture = CliFixture::new()?;
     for args in [
-        &["lan", "enable", "--listen-port", "0"][..],
+        &["lan", "enable"][..],
+        &["pair", "--via", "lan"][..],
+        &["pair", "--origin", "http://192.0.2.1:7682"][..],
+        &[
+            "devices",
+            "pair",
+            r#"{"credential":"123456","label":"CLI"}"#,
+            "--origin",
+            "http://192.0.2.1:7682",
+        ][..],
         &["pair", "--via", "internet"][..],
         &["devices", "revoke"][..],
     ] {
@@ -969,7 +977,6 @@ fn connection_commands_validate_arguments_before_effects() -> TestResult {
     assert_eq!(fixture.command_log(), "");
     for args in [
         &["connect", "--help"][..],
-        &["lan", "--help"][..],
         &["pair", "--help"][..],
         &["devices", "--help"][..],
     ] {

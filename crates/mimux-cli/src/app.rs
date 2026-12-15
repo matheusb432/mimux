@@ -45,9 +45,6 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
         Command::Connect(arguments) => {
             crate::connections::connect(cli.port, arguments.no_open, arguments.name).await
         }
-        Command::Lan(arguments) => {
-            crate::connections::lan(resolved_port(cli.port)?, arguments.command)
-        }
         Command::Demo => crate::demo::run(cli.port),
         // Both read a passcode from stdin, when given one, before the configuration.
         Command::Pair(arguments) => crate::connections::pair(cli.port, arguments).await,

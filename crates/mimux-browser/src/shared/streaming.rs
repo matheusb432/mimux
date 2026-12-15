@@ -129,8 +129,7 @@ fn mark_session_closed(generation: SessionGeneration) {
     wake(OPEN_SESSION.with(|open| open.borrow_mut().close(generation)));
 }
 
-/// Pages without WebTransport, such as plain LAN HTTP, cannot open a session, so they never ask
-/// the server for one.
+/// Pages without WebTransport skip stream session requests.
 pub(crate) fn webtransport_available() -> bool {
     crate::shared::web_transport::available()
 }

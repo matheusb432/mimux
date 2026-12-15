@@ -26,7 +26,6 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) mod app_grants;
 pub(crate) mod file_previews;
-mod lan_hosts;
 pub(crate) mod loopback_hosts;
 pub(crate) mod pairing_attempts;
 pub(crate) mod refusal_log;
@@ -94,13 +93,16 @@ pub(crate) struct ConnectionCancellation {
     device: CancellationToken,
     /// When the unlock token that admitted the access stops unlocking its device.
     unlock_expires_at: Option<jiff::Timestamp>,
-    pub(crate) listener: CancellationToken,
 }
 
 impl ConnectionCancellation {
+    #[cfg(test)]
+    pub(crate) fn cancel_device(&self) {
+        self.device.cancel();
+    }
+
     pub(crate) fn is_cancelled(&self) -> bool {
         self.device.is_cancelled()
-            || self.listener.is_cancelled()
             || self
                 .unlock_expires_at
                 .is_some_and(|expires_at| jiff::Timestamp::now() >= expires_at)
@@ -109,7 +111,6 @@ impl ConnectionCancellation {
     pub(crate) async fn cancelled(&self) {
         tokio::select! {
             () = self.device.cancelled() => {},
-            () = self.listener.cancelled() => {},
             () = unlock_expiry(self.unlock_expires_at) => {},
         }
     }
@@ -128,9 +129,6 @@ async fn unlock_expiry(expires_at: Option<jiff::Timestamp>) {
         tokio::time::sleep(remaining.unsigned_abs().min(UNLOCK_EXPIRY_CHECK_INTERVAL)).await;
     }
 }
-
-#[derive(Clone)]
-pub(crate) struct ListenerCancellation(pub(crate) CancellationToken);
 
 /// The calling page and this server as that page reached it, which differ when one installed
 /// client calls several computers.
@@ -259,6 +257,10 @@ impl ConnectionSecurity {
         headers: &axum::http::HeaderMap,
         origin: Option<&ConnectionRequestOrigin>,
     ) -> Result<Option<ConnectionAccess>, ConnectionError> {
+        // A rejected page origin must not fall back to native bearer authentication.
+        if origin.is_none() && headers.contains_key(header::ORIGIN) {
+            return Ok(None);
+        }
         let bearer = headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
@@ -336,7 +338,6 @@ impl ConnectionSecurity {
                 cancellation: ConnectionCancellation {
                     device: cancellation,
                     unlock_expires_at,
-                    listener: CancellationToken::new(),
                 },
             }));
         }
@@ -711,12 +712,9 @@ pub(crate) async fn protect(
                 .lock()
                 .await
                 .authorize(&credential, authority, Instant::now());
-        let Some(mut preview) = preview else {
+        let Some(preview) = preview else {
             return route.reject(ProtectRejection::PreviewUnavailable);
         };
-        if let Some(listener) = request.extensions().get::<ListenerCancellation>() {
-            preview.connection.cancellation.listener = listener.0.clone();
-        }
         request.extensions_mut().insert(preview.connection.clone());
         request.extensions_mut().insert(preview);
         request.extensions_mut().insert(credential);
@@ -752,10 +750,7 @@ pub(crate) async fn protect(
         {
             return route.reject(ProtectRejection::DeviceLocked);
         }
-        Some(mut access) => {
-            if let Some(listener) = request.extensions().get::<ListenerCancellation>() {
-                access.cancellation.listener = listener.0.clone();
-            }
+        Some(access) => {
             request.extensions_mut().insert(access);
             request.extensions_mut().insert(security.clone());
         }
@@ -797,16 +792,13 @@ async fn authorize_app_request(
         .lock()
         .await
         .authorize(&credential, authority.as_deref(), now);
-    let mut grant = match grant {
+    let grant = match grant {
         Ok(grant) => grant,
         Err(refusal) => {
             log_app_grant_refusal(security, refusal, authority.as_deref(), now).await;
             return app_grant_gone(&request);
         }
     };
-    if let Some(listener) = request.extensions().get::<ListenerCancellation>() {
-        grant.access.connection.cancellation.listener = listener.0.clone();
-    }
     request.extensions_mut().insert(grant);
     next.run(request).await
 }
@@ -860,7 +852,6 @@ fn authority_for_log(authority: &str) -> &str {
 }
 
 pub mod command;
-pub(crate) mod lan;
 
 #[cfg(test)]
 mod tests {

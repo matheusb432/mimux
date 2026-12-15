@@ -286,81 +286,25 @@ async fn short_pairing_codes_limit_online_guesses() {
     }
 }
 
-// The network lab runs only on Linux.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread")]
-async fn each_lan_device_spends_its_own_pairing_attempts() {
-    use super::{enable_lan_access_at, run_on};
-    let Some(mut lab) = support::network_lab::NetworkLab::enter(
-        "connection_access::pairing::each_lan_device_spends_its_own_pairing_attempts",
-    ) else {
-        return;
-    };
-    let phone = lab.add_box("phone");
-    let tablet = lab.add_box("tablet");
-    let workspace = tempfile::tempdir().unwrap();
-    support::migrate_data_home(&workspace.path().join(".run/dev-state/data"));
-    let server = spawn_hermetic(workspace.path());
-    let lan_port = enable_lan_access_at(server.port(), phone.hub_address()).await;
-    let lan = format!("http://{}:{lan_port}", phone.hub_address());
-    let phone_guesses = run_on(&phone, async {
-        let mut codes = Vec::new();
-        for _ in 0..6 {
-            codes.push(guess_lan_pairing_code(&lan).await);
-        }
-        codes
-    });
-    let mut expected = vec![tonic::Code::Unauthenticated; 5];
-    expected.push(tonic::Code::ResourceExhausted);
-    assert_eq!(phone_guesses, expected);
-    assert_eq!(
-        run_on(&tablet, guess_lan_pairing_code(&lan)),
-        tonic::Code::Unauthenticated,
-        "another LAN device keeps its own attempts"
-    );
-}
-
-/// Guesses a pairing code from a page at `lan`, the LAN listener's origin, as a device on the LAN
-/// does.
-#[cfg(target_os = "linux")]
-async fn guess_lan_pairing_code(lan: &str) -> tonic::Code {
-    use mimux_wire::pb::{PairDeviceRequest, connection_service_client::ConnectionServiceClient};
-    let mut client = ConnectionServiceClient::new(
-        tonic::transport::Endpoint::from_shared(lan.to_owned())
-            .unwrap()
-            .connect()
-            .await
-            .unwrap(),
-    );
-    client
-        .pair_device(super::from_page(
-            PairDeviceRequest {
-                credential: "000000".to_owned(),
-                label: "Guess".to_owned(),
-                credential_in_response: false,
-            },
-            lan,
-        ))
-        .await
-        .unwrap_err()
-        .code()
-}
-
+#[cfg(unix)]
 #[tokio::test]
 async fn connect_prints_a_persisted_phone_code_and_shares_it_with_connections() {
     use mimux_wire::pb::*;
-    let workspace = tempfile::tempdir().unwrap();
+    let workspace = support::tailscale_installation::TailscaleInstallation::enabled_at(
+        "https://desk.example.ts.net",
+    );
     let data_home = workspace.path().join(".run/dev-state/data");
     support::migrate_data_home(&data_home);
-    let server = spawn_hermetic(workspace.path());
-    let host = mimux_infra::connections::read_host_credential(&data_home.join("mimux")).unwrap();
-    let mut client = anonymous_client(server.port()).await;
-    let mut enable = tonic::Request::new(EnableLanAccessRequest { port: None });
-    enable.metadata_mut().insert(
-        "authorization",
-        format!("Bearer {}", host.expose()).parse().unwrap(),
-    );
-    client.enable_lan_access(enable).await.unwrap();
+    let start = |port: u16| {
+        workspace
+            .server_command(workspace.path(), &[])
+            .args(["--hermetic", "--port", &port.to_string()])
+            .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let server = support::spawn_on_free_port(start);
     let output = support::server_command(workspace.path(), &[])
         .args([
             "connections",
@@ -401,12 +345,15 @@ async fn connect_prints_a_persisted_phone_code_and_shares_it_with_connections() 
     let parameters = url::form_urlencoded::parse(fragment.as_bytes())
         .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(parameters.get("grant_url").unwrap(), url);
-    let server = restart_hermetic(server, workspace.path());
-    let channel = tonic::transport::Endpoint::from_shared(origin.to_owned())
-        .unwrap()
-        .connect()
-        .await
-        .unwrap();
+    assert_eq!(origin, "https://desk.example.ts.net");
+    let server = server.restart(start);
+    let channel =
+        tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
+            .unwrap()
+            .origin(origin.parse().unwrap())
+            .connect()
+            .await
+            .unwrap();
     let mut phone = connection_service_client::ConnectionServiceClient::new(channel);
     let mut exchange = tonic::Request::new(PairDeviceRequest {
         credential: code.to_owned(),

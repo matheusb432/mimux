@@ -12,7 +12,6 @@ use anyhow::Result;
 use criterion::Criterion;
 use fixture::Fixture;
 use mimux_application::{
-    connections::get_lan_configuration,
     profile_terminal_tabs::get_profile_terminal_tabs::{self, GetProfileTerminalTabs},
     profiles::{
         delete_profile::{self, DeleteProfile},
@@ -190,31 +189,8 @@ fn bench_settings(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
     Ok(())
 }
 
-fn bench_connections_push(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
+fn bench_push(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
     let fixture = || runtime.block_on(Fixture::new(8, ACTION_COUNT_SMALL));
-    bench_operation(
-        c,
-        "sqlite/connections/lan-existing",
-        runtime,
-        fixture()?,
-        async |_| Ok(()),
-        async |(), fixture| Ok(get_lan_configuration::execute(&fixture.pool).await?),
-        |configuration| assert!(!configuration.enabled),
-    )?;
-    bench_operation(
-        c,
-        "sqlite/connections/lan-missing",
-        runtime,
-        fixture()?,
-        async |fixture| {
-            sqlx::query("DELETE FROM lan_configuration")
-                .execute(&fixture.pool)
-                .await?;
-            Ok(())
-        },
-        async |(), fixture| Ok(get_lan_configuration::execute(&fixture.pool).await?),
-        |configuration| assert!(!configuration.enabled),
-    )?;
     let gateway = WebPushGateway::new(None)?;
     bench_operation(
         c,
@@ -543,7 +519,7 @@ fn main() -> Result<()> {
         .measurement_time(Duration::from_secs(3))
         .configure_from_args();
     bench_settings(&mut criterion, &runtime)?;
-    bench_connections_push(&mut criterion, &runtime)?;
+    bench_push(&mut criterion, &runtime)?;
     bench_action_reads(&mut criterion, &runtime)?;
     bench_workspace_reads(&mut criterion, &runtime)?;
     bench_keybar_writes(&mut criterion, &runtime)?;

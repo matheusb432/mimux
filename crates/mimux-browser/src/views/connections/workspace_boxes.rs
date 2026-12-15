@@ -456,6 +456,20 @@ mod tests {
     }
 
     #[test]
+    fn saved_http_addresses_cannot_route_calls_to_another_machine() {
+        let remote = "http://192.0.2.8:7682";
+        let page = "http://127.0.0.1:7681";
+        let peer = origin("notebook");
+        let saved = format!("{remote}\n{page}\n{}", peer.as_str());
+        let Ok(boxes) = saved.parse::<StoredBoxes>();
+        let Ok(legacy) = saved.parse::<StoredOrigins>();
+        let expected = format!("{page}\n{}", peer.as_str());
+        assert_eq!(boxes.to_string(), expected);
+        assert_eq!(legacy.to_string(), expected);
+        assert!(remote.parse::<StoredOrigin>().is_err());
+    }
+
+    #[test]
     fn stored_boxes_round_trip_and_skip_invalid_lines() {
         let stored = format!(
             "{} tower\nnot an origin\n{} bad:name\n{}",

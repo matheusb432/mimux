@@ -1,4 +1,4 @@
-//! Runs direct shells without a multiplexer: lifecycle settings, reconnects, LAN switches,
+//! Runs direct shells without a multiplexer: lifecycle settings, reconnects,
 //! quick-read, creation, and deletion.
 
 use std::{path::Path, time::Duration};
@@ -268,52 +268,25 @@ async fn global_shell_lifecycle_preserves_named_sessions_across_websocket_reconn
 }
 
 #[tokio::test]
-async fn lan_switches_preserve_direct_shell_process_and_state() {
-    use mimux_wire::pb::{
-        DisableLanAccessRequest, EnableLanAccessRequest,
-        connection_service_client::ConnectionServiceClient,
-    };
+async fn reconnect_preserves_the_direct_shell_and_its_background_job() {
     let cwd = tempfile::tempdir().unwrap();
     let project = cwd.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let (tmux_stub, _) = common::stub_tmux_marks_calls();
     let server = spawn_direct_shell_server(cwd.path(), &project, tmux_stub.path()).await;
     let mut socket = connect_named_terminal(server.port(), "work").await;
-    send_terminal_input(&mut socket, b"export MIMUX_LAN_MARKER=preserved; sleep 120 & printf 'MIMUX_LAN_STATE=%s,%s,%s\\n' \"$$\" \"$!\" \"$PWD\"\n".to_vec()).await;
+    send_terminal_input(&mut socket, b"export MIMUX_JOB_MARKER=preserved; sleep 120 & printf 'MIMUX_JOB_STATE=%s,%s,%s\\n' \"$$\" \"$!\" \"$PWD\"\n".to_vec()).await;
     let initial = collect_terminal_output(&mut socket, Duration::from_secs(3), |output| {
         direct_shell_state(output, &project).is_some()
     })
     .await;
     let marker = direct_shell_state(&initial, &project).unwrap();
-    let mut controls = ConnectionServiceClient::new(server.channel.clone());
-    controls
-        .enable_lan_access(EnableLanAccessRequest { port: None })
-        .await
-        .unwrap();
     socket.close().await.unwrap();
-    let mut reconnected_with_lan_on = connect_named_terminal(server.port(), "work").await;
-    send_terminal_input(
-        &mut reconnected_with_lan_on,
-        b"kill -0 \"$!\" && printf 'MIMUX_LAN_CHECK=%s,%s,%s,%s\\n' \"$$\" \"$!\" \"$PWD\" \"$MIMUX_LAN_MARKER\"\n"
-            .to_vec(),
-    )
-    .await;
-    let expected = format!("MIMUX_LAN_CHECK={marker},preserved");
-    let checked = collect_terminal_output(
-        &mut reconnected_with_lan_on,
-        Duration::from_secs(3),
-        |output| String::from_utf8_lossy(output).contains(&expected),
-    )
-    .await;
-    assert!(String::from_utf8_lossy(&checked).contains(&expected));
-    controls
-        .disable_lan_access(DisableLanAccessRequest {})
-        .await
-        .unwrap();
+    let expected = format!("MIMUX_JOB_CHECK={marker},preserved");
     let mut reconnected = connect_named_terminal(server.port(), "work").await;
     send_terminal_input(
         &mut reconnected,
-        b"kill -0 \"$!\" && printf 'MIMUX_LAN_CHECK=%s,%s,%s,%s\\n' \"$$\" \"$!\" \"$PWD\" \"$MIMUX_LAN_MARKER\"\n"
+        b"kill -0 \"$!\" && printf 'MIMUX_JOB_CHECK=%s,%s,%s,%s\\n' \"$$\" \"$!\" \"$PWD\" \"$MIMUX_JOB_MARKER\"\n"
             .to_vec(),
     )
     .await;
@@ -459,7 +432,7 @@ async fn deleting_a_direct_shell_ends_its_attachment_and_preserves_other_session
 
 fn direct_shell_state(output: &[u8], project: &std::path::Path) -> Option<String> {
     String::from_utf8_lossy(output).lines().find_map(|line| {
-        let (_, value) = line.split_once("MIMUX_LAN_STATE=")?;
+        let (_, value) = line.split_once("MIMUX_JOB_STATE=")?;
         let value = value.trim();
         let mut fields = value.split(',');
         fields.next()?.parse::<u32>().ok()?;

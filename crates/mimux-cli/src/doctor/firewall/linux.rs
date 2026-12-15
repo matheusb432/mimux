@@ -34,8 +34,7 @@ fn ufw_check(port: ConfiguredServerPort, configuration: Option<&str>) -> Check {
             ),
             format!(
                 "Let phones on the tailnet in with \
-                 `sudo ufw allow in on tailscale0 to any port {port} proto udp`, and phones on the \
-                 LAN through a rule of the same port while LAN access is on."
+                 `sudo ufw allow in on tailscale0 to any port {port} proto udp`."
             ),
         )
     } else {

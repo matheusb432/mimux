@@ -461,7 +461,8 @@ async fn serve(
 }
 
 /// Binds the WebTransport listener at the address `--webtransport-interface` names, or else at
-/// loopback, beside the HTTP listener, and at the access routes' addresses as they are enabled.
+/// loopback, beside the HTTP listener, and at this machine's Tailscale addresses while Serve maps
+/// it.
 async fn bind_stream_listener(
     arguments: &ServeArgs,
     port: u16,
@@ -476,7 +477,6 @@ async fn bind_stream_listener(
             crate::webtransport::ListenerAddressChoice::Fixed,
         ),
         arguments.webtransport_port.unwrap_or(port),
-        std::sync::Arc::new(crate::webtransport::SystemLanAddresses::default()),
     )
     .await
 }
@@ -527,7 +527,7 @@ async fn serve_connections(
         git_module.attach(&state);
     }
     let tasks_module = start_tasks_module(&state, hermetic, data_root.as_path(), &shutdown).await;
-    let (application, local_application, grpc_health, lan, security) = compose_connections(
+    let (application, local_application, grpc_health, security) = compose_connections(
         &state,
         database_path,
         listeners.bound_address,
@@ -542,16 +542,11 @@ async fn serve_connections(
         },
     )
     .await?;
-    // The LAN listener serves `application` too, and admits requests by their peer's address and
-    // the LAN address they name instead.
-    // Both admissions sit outside the application's traffic counting, so what they refuse is not
-    // counted as traffic.
-    let loopback_application = (*application)
-        .clone()
-        .layer(axum::middleware::from_fn_with_state(
-            security.clone(),
-            crate::connections::loopback_hosts::admit_loopback,
-        ));
+    // Host admission sits outside traffic counting so refused hosts do not count as traffic.
+    let loopback_application = application.layer(axum::middleware::from_fn_with_state(
+        security.clone(),
+        crate::connections::loopback_hosts::admit_loopback,
+    ));
     let connections_shutdown = tokio_util::sync::CancellationToken::new();
     let power_worker =
         spawn_power_announcement(&state, &listeners.transport, &connections_shutdown);
@@ -595,7 +590,6 @@ async fn serve_connections(
     if let Some(tasks_module) = tasks_module {
         tasks_module.stop().await;
     }
-    lan.shutdown().await;
     let database_closed = db.shutdown().await;
     result
         .and(connections_joined)
@@ -999,10 +993,9 @@ async fn compose_connections(
     transport: &std::sync::Arc<crate::webtransport::TransportRuntime>,
     modules: ModuleRoutes,
 ) -> anyhow::Result<(
-    std::sync::Arc<axum::Router>,
+    axum::Router,
     axum::Router,
     crate::grpc::GrpcHealth,
-    std::sync::Arc<crate::connections::lan::LanRuntime>,
     crate::connections::ConnectionSecurity,
 )> {
     let credential_directory = database_path
@@ -1023,13 +1016,10 @@ async fn compose_connections(
         origin,
         tailscale,
     );
-    let lan =
-        crate::connections::lan::LanRuntime::new(state.database.clone(), transport.clone()).await?;
     let grpc_api = crate::grpc::GrpcApi::build(state.clone(), modules)
         .await?
         .with_connections(
             security.clone(),
-            lan.clone(),
             transport.clone(),
             state.local_machine.clone(),
         );
@@ -1055,9 +1045,7 @@ async fn compose_connections(
                 .layer(protect)
                 .layer(count_traffic),
         );
-    let application = std::sync::Arc::new(application);
-    lan.initialize(&application).await?;
-    Ok((application, local_application, grpc_health, lan, security))
+    Ok((application, local_application, grpc_health, security))
 }
 
 /// The activity monitor and the client of the lifecycle that supplies this machine's activity.

@@ -12,7 +12,7 @@ use mimux_wire::pb;
 
 use crate::{
     app::{configured_port, resolved_port},
-    cli::{DeviceCommand, DevicePasscodeCommand, LanCommand, PairArgs, PairRoute},
+    cli::{DeviceCommand, DevicePasscodeCommand, PairArgs, PairRoute},
     config::UserConfig,
     error::Error,
     json::{DecodeJson, Json},
@@ -41,8 +41,9 @@ pub(crate) struct PairDeviceArguments {
     origin: Option<ConnectionOrigin>,
 }
 
-fn parse_origin(value: &str) -> Result<ConnectionOrigin, String> {
-    ConnectionOrigin::parse(value).map_err(|error| error.to_string())
+pub(crate) fn parse_origin(value: &str) -> Result<ConnectionOrigin, String> {
+    ConnectionOrigin::parse(value)
+        .map_err(|_| "Use an HTTPS origin or a loopback HTTP origin.".to_owned())
 }
 
 #[derive(Clone, Debug)]
@@ -179,36 +180,10 @@ async fn start(
     }
 }
 
-pub fn lan(port: ConfiguredServerPort, command: LanCommand) -> Result<Outcome, Error> {
-    let mut arguments = vec!["lan".to_owned()];
-    match command {
-        LanCommand::Enable { listen_port } => {
-            arguments.push("enable".to_owned());
-            if let Some(port) = listen_port {
-                arguments.extend(["--listen-port".to_owned(), port.to_string()]);
-            }
-        }
-        LanCommand::Disable => arguments.push("disable".to_owned()),
-        LanCommand::Status(status) => {
-            arguments.push("status".to_owned());
-            if status.json {
-                arguments.push("--json".to_owned());
-            }
-        }
-    }
-    delegate(port, arguments)
-}
-
 pub async fn pair(
     port: Option<ConfiguredServerPort>,
     arguments: PairArgs,
 ) -> Result<Outcome, Error> {
-    let origin = arguments
-        .origin
-        .as_deref()
-        .map(ConnectionOrigin::parse)
-        .transpose()
-        .map_err(|_| Error::InvalidInvocation("The selected origin is invalid.".to_owned()))?;
     let passcode = if arguments.passcode_stdin {
         Some(passcode::read().await?)
     } else {
@@ -220,12 +195,11 @@ pub async fn pair(
         "--via".to_owned(),
         match arguments.via {
             PairRoute::Local => "local",
-            PairRoute::Lan => "lan",
             PairRoute::Tailscale => "tailscale",
         }
         .to_owned(),
     ];
-    if let Some(origin) = origin {
+    if let Some(origin) = arguments.origin {
         delegated.extend(["--origin".to_owned(), origin.as_str().to_owned()]);
     }
     if arguments.json {

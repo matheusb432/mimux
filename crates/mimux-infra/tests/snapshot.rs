@@ -440,11 +440,9 @@ async fn count_on(database: &Path, statement: &'static str) -> i64 {
     count
 }
 
-/// Each machine keeps its LAN access and its workspace store, whose records and peers name this
-/// machine's replication; an import marks the target's store to restamp, so the snapshot's
-/// workspace reaches its peers.
+/// An import marks the target's workspace store to restamp so the snapshot reaches its peers.
 #[tokio::test]
-async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
+async fn handoff_keeps_the_workspace_store_and_discards_obsolete_listener_settings() {
     let directory = tempfile::tempdir().unwrap();
     let source = migrated_database(&directory.path().join("source"), &["work"], None).await;
     record_local_machine(&source, "tower").await;
@@ -502,7 +500,7 @@ async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
     .await;
     execute_on(
         &receiver,
-        "INSERT INTO lan_configuration (singleton, enabled, port) VALUES (1, 0, 7690)",
+        "INSERT INTO lan_configuration (singleton, enabled, port) VALUES (1, 1, 7690)",
     )
     .await;
     let staged = directory.path().join("staged.db");
@@ -535,12 +533,8 @@ async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
         1
     );
     assert_eq!(
-        count_on(
-            &staged,
-            "SELECT count(*) FROM lan_configuration WHERE enabled = 0 AND port = 7690"
-        )
-        .await,
-        1
+        count_on(&staged, "SELECT count(*) FROM lan_configuration").await,
+        0
     );
 }
 

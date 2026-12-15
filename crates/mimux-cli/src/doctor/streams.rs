@@ -192,7 +192,7 @@ fn unavailable_check(unavailable: &TailscaleUnavailable) -> Check {
         TailscaleUnavailableReason::NotInstalled => {
             return Check::skip(
                 CheckId::Tailscale,
-                "Tailscale is not installed, so phones can reach Mimux only through LAN access.",
+                "Install Tailscale to connect a phone to Mimux over HTTPS.",
             );
         }
         TailscaleUnavailableReason::NotConnected => {

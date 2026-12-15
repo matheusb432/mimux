@@ -24,7 +24,6 @@ pub(crate) mod host_wake;
 pub(crate) mod host_wake_action;
 pub(crate) mod page_start;
 mod pair_device;
-mod pairing_address;
 mod pairing_code;
 mod pasted_pairing;
 mod remote_ssh_hosts;
@@ -56,12 +55,6 @@ fn connection_api_error_message(locale: Locale, error: &ErrorDetail) -> String {
         }
         ErrorReason::ConnectionAddressUnavailable => {
             td_string!(locale, errors.api.connections.address_unavailable)
-        }
-        ErrorReason::LanPortUnavailable => {
-            td_string!(locale, errors.api.connections.lan_port_unavailable)
-        }
-        ErrorReason::LanEnabledOnAnotherPort => {
-            td_string!(locale, errors.api.connections.lan_enabled_on_another_port)
         }
         ErrorReason::Busy => td_string!(locale, errors.api.connections.starting),
         ErrorReason::InvalidArgument => td_string!(locale, errors.client.invalid_request),

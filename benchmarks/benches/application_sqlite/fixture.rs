@@ -1,5 +1,4 @@
 use anyhow::{Result, ensure};
-use mimux_application::connections::get_lan_configuration;
 use mimux_infra::{app_db::SqliteAppDb, db};
 use mimux_models::{ProjectMuxSessionName, ProjectSessionIndex};
 use sqlx::{Sqlite, SqlitePool, pool::PoolConnection};
@@ -96,7 +95,6 @@ impl Fixture {
         sqlx::query("INSERT INTO push_subscription (endpoint, app_origin, p256dh, auth) VALUES ('https://push.example.test/subscription', 'https://mimux.example.test', zeroblob(65), zeroblob(16))")
             .execute(&mut *transaction).await?;
         transaction.commit().await?;
-        get_lan_configuration::execute(&pool).await?;
         let journal: String = sqlx::query_scalar("PRAGMA journal_mode")
             .fetch_one(&mut *connection)
             .await?;

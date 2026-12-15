@@ -248,7 +248,6 @@ impl GrpcApi {
     pub(crate) fn with_connections(
         mut self,
         security: crate::connections::ConnectionSecurity,
-        lan: std::sync::Arc<crate::connections::lan::LanRuntime>,
         transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
         local_machine: mimux_models::MachineName,
     ) -> Self {
@@ -266,7 +265,6 @@ impl GrpcApi {
         self.local_router = self.local_router.merge(workspace);
         let service = ConnectionServiceServer::new(connections::ConnectionApi {
             security,
-            lan,
             tailscale_serve: crate::tailscale_serve::TailscaleServe::new(
                 self.state.workspace.clone(),
                 transport.clone(),

@@ -12,16 +12,23 @@ use std::{
 
 use mimux_models::{
     MachineName,
-    connections::{ConnectionCredential, device_lock::UnlockToken},
+    connections::{ConnectionCredential, ConnectionOrigin, device_lock::UnlockToken},
 };
 
 /// The box a call goes to: its endpoint, what the call authorizes itself with there, and the
 /// box's machine name, which an absent host in its answers names.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GatewayDestination {
-    endpoint: String,
+    endpoint: GatewayEndpoint,
     authorization: Option<http::HeaderValue>,
     machine: Option<MachineName>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum GatewayEndpoint {
+    Web(ConnectionOrigin),
+    /// Native clients also name endpoints such as local sockets.
+    Other(String),
 }
 
 impl GatewayDestination {
@@ -34,8 +41,15 @@ impl GatewayDestination {
         credential: Option<&ConnectionCredential>,
         machine: Option<MachineName>,
     ) -> Self {
+        let Ok(origin) = ConnectionOrigin::parse(&endpoint) else {
+            return Self {
+                endpoint: GatewayEndpoint::Other(endpoint),
+                authorization: None,
+                machine,
+            };
+        };
         Self {
-            endpoint,
+            endpoint: GatewayEndpoint::Web(origin),
             authorization: credential.and_then(|credential| {
                 let mut authorization =
                     http::HeaderValue::from_str(&format!("Bearer {}", credential.expose())).ok()?;
@@ -48,7 +62,20 @@ impl GatewayDestination {
 
     #[must_use]
     pub fn endpoint(&self) -> &str {
-        &self.endpoint
+        match &self.endpoint {
+            GatewayEndpoint::Web(origin) => origin.as_str(),
+            GatewayEndpoint::Other(endpoint) => endpoint,
+        }
+    }
+
+    #[cfg(any(test, feature = "grpc-web"))]
+    pub(crate) fn browser_endpoint(&self) -> Result<&str, tonic::Status> {
+        match &self.endpoint {
+            GatewayEndpoint::Web(origin) => Ok(origin.as_str()),
+            GatewayEndpoint::Other(_) => Err(tonic::Status::invalid_argument(
+                "Mimux requires HTTPS outside loopback.",
+            )),
+        }
     }
 
     #[must_use]
@@ -169,6 +196,19 @@ impl GatewayRoute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_calls_refuse_remote_http_before_sending_credentials() {
+        let credential = ConnectionCredential::parse("1".repeat(64)).unwrap();
+        let destination =
+            |endpoint: &str| GatewayDestination::new(endpoint.to_owned(), Some(&credential), None);
+        let remote = destination("http://192.0.2.8:7682");
+        assert!(remote.browser_endpoint().is_err());
+        assert!(remote.authorization().is_none());
+        let local = destination("http://localhost:7681/");
+        assert_eq!(local.browser_endpoint().unwrap(), "http://localhost:7681");
+        assert!(local.authorization().is_some());
+    }
 
     #[test]
     fn every_clone_of_a_route_follows_it() {

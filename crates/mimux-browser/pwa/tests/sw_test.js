@@ -340,6 +340,17 @@ test("a newer or unordered build from the serving box replaces the held client",
   }
 });
 
+test("an update cannot fetch a remote client over plain HTTP", async () => {
+  const worker = startWorker(() => shellResponse("other"));
+  expect(
+    await worker.cacheNewestShell({
+      type: CACHE_NEWEST_SHELL_MESSAGE,
+      origin: "http://192.0.2.8:7682",
+    }),
+  ).toEqual([]);
+  expect(worker.requested).toEqual([]);
+});
+
 test("a box that does not answer leaves the held client and reports the failure", async () => {
   const worker = await workerHoldingTheOtherBoxsNewerBuild(undefined);
 

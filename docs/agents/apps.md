@@ -140,4 +140,4 @@ After changes to Mimux's proxy, frames or items feeds, run `just e2e-local-app`.
 WebKit lacks WebTransport, so its flow opens an item from the tab's list rather than Home activity.
 To check a real app, pass `just e2e-local-app <adapter>` an executable that prepares and stops it as [the fixture](../../benchmarks/browser/src/bin/local_app_check/fixture.rs) describes; keep an adapter that names your own paths out of the repository, such as in a `*.local.*` file, which Git ignores.
 
-Installed iOS PWA behavior needs a physical-phone check after installation: Terminal/app switching preserves place and playback; audio and video seeking work; an item acted on from the desktop updates on the phone; events recover after lock/unlock; both Tailscale and LAN origins work.
+Installed iOS PWA behavior needs a physical-phone check after installation: Terminal/app switching preserves place and playback; audio and video seeking work; an item acted on from the desktop updates on the phone; events recover after lock/unlock.

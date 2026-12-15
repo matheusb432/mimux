@@ -480,6 +480,14 @@ pub async fn stream_bootstrap(port: u16) -> mimux_wire::pb::OpenStreamConnection
     stream_bootstrap_at(loopback(port)).await
 }
 
+pub fn stream_origin(address: SocketAddr) -> String {
+    if address.ip().is_loopback() {
+        format!("http://{address}")
+    } else {
+        format!("https://{address}")
+    }
+}
+
 /// Opens a stream connection as a page served at `address` does, whose WebTransport address
 /// names the same host.
 pub async fn stream_bootstrap_at(
@@ -488,7 +496,7 @@ pub async fn stream_bootstrap_at(
     let mut request = tonic::Request::new(mimux_wire::pb::OpenStreamConnectionRequest {});
     request
         .metadata_mut()
-        .insert("origin", format!("http://{address}").parse().unwrap());
+        .insert("origin", stream_origin(address).parse().unwrap());
     mimux_wire::pb::connection_service_client::ConnectionServiceClient::new(
         connect_at(address).await,
     )
@@ -500,7 +508,7 @@ pub async fn stream_bootstrap_at(
 
 pub async fn stream_connection(port: u16) -> streaming::StreamConnection {
     let bootstrap = stream_bootstrap(port).await;
-    streaming::StreamConnection::connect(bootstrap, &format!("http://127.0.0.1:{port}"))
+    streaming::StreamConnection::connect(bootstrap, &stream_origin(loopback(port)))
         .await
         .unwrap()
 }

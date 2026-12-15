@@ -171,8 +171,13 @@ pub struct AuthenticatedDevice {
     pub label: ConnectionLabel,
 }
 
+/// An HTTPS origin or a loopback HTTP origin.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectionOrigin(url::Url);
+
+/// A device list can include remote HTTP pairings so their owners can revoke them.
+#[derive(Clone, Debug)]
+pub struct StoredDeviceOrigin(url::Url);
 
 /// A connection origin whose scheme is HTTPS.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -252,7 +257,7 @@ impl ConnectionLabel {
     }
 }
 
-impl ConnectionOrigin {
+impl StoredDeviceOrigin {
     pub fn parse(value: &str) -> Result<Self, ConnectionValueError> {
         if value.len() > 256 {
             return Err(ConnectionValueError);
@@ -269,6 +274,39 @@ impl ConnectionOrigin {
             return Err(ConnectionValueError);
         }
         Ok(Self(url))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str().trim_end_matches('/')
+    }
+}
+
+impl TryFrom<StoredDeviceOrigin> for ConnectionOrigin {
+    type Error = ConnectionValueError;
+
+    fn try_from(origin: StoredDeviceOrigin) -> Result<Self, Self::Error> {
+        let url = origin.0;
+        if url.scheme() == "http" {
+            let loopback = match url.host().ok_or(ConnectionValueError)? {
+                url::Host::Ipv4(address) => address.is_loopback(),
+                url::Host::Ipv6(address) => IpAddr::V6(address).to_canonical().is_loopback(),
+                url::Host::Domain(name) => {
+                    let name = name.strip_suffix('.').unwrap_or(name);
+                    name == "localhost" || name.ends_with(".localhost")
+                }
+            };
+            if !loopback {
+                return Err(ConnectionValueError);
+            }
+        }
+        Ok(Self(url))
+    }
+}
+
+impl ConnectionOrigin {
+    pub fn parse(value: &str) -> Result<Self, ConnectionValueError> {
+        Self::try_from(StoredDeviceOrigin::parse(value)?)
     }
 
     #[must_use]
@@ -376,10 +414,10 @@ pub struct WorkspaceGateway {
 }
 
 #[derive(Clone, Debug)]
-pub struct PairedDevice {
+pub struct PairedDevice<Origin = ConnectionOrigin> {
     pub id: PairedDeviceId,
     pub label: ConnectionLabel,
-    pub origin: ConnectionOrigin,
+    pub origin: Origin,
     pub created_at: i64,
     /// Whether the device must unlock with its passcode.
     pub passcode_required: bool,
@@ -442,45 +480,6 @@ pub enum PairingState {
     Expired,
     /// The code was replaced by a newer code or never existed.
     Unavailable,
-}
-
-#[derive(Clone, Debug)]
-pub struct LanConfiguration {
-    pub enabled: bool,
-    pub port: u16,
-}
-
-/// Running state of optional LAN access.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LanStatus {
-    /// The LAN listener is running.
-    pub enabled: bool,
-    /// LAN access restarts with the server.
-    pub configured_enabled: bool,
-    pub port: u16,
-    /// Addresses phones can open while the listener runs.
-    pub ip_origins: Vec<ConnectionOrigin>,
-    pub issue: Option<LanAccessIssue>,
-}
-
-/// Last LAN activation or deactivation problem.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LanAccessIssue {
-    /// Another process holds the LAN port.
-    PortUnavailable,
-    /// LAN stopped, but its restart preference could not be saved.
-    RestartSettingUnsaved,
-}
-
-impl LanAccessIssue {
-    /// Stable machine-readable name for CLI reports.
-    #[must_use]
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::PortUnavailable => "port_unavailable",
-            Self::RestartSettingUnsaved => "restart_setting_unsaved",
-        }
-    }
 }
 
 /// Longest time one `mimux tailscale` invocation may spend on all of its `tailscale` calls.
@@ -626,21 +625,51 @@ mod tests {
     #[test]
     fn pairing_urls_round_trip_and_reject_other_links() {
         let grant = PairingGrant {
-            origin: ConnectionOrigin::parse("http://192.168.1.20:7682").unwrap(),
+            origin: ConnectionOrigin::parse("http://127.0.0.1:7681").unwrap(),
             credential: PairingCredential::parse("123456".to_owned()).unwrap(),
             expires_at_unix_seconds: 0,
         };
-        assert_eq!(grant.url(), "http://192.168.1.20:7682/#pair=123456");
+        assert_eq!(grant.url(), "http://127.0.0.1:7681/#pair=123456");
         let (origin, credential) = parse_pairing_url(&grant.url()).unwrap();
         assert_eq!(origin, grant.origin);
         assert_eq!(credential.expose(), "123456");
         for url in [
-            "http://192.168.1.20:7682/",
-            "http://192.168.1.20:7682/#pair=12345",
+            "http://127.0.0.1:7681/",
+            "http://127.0.0.1:7681/#pair=12345",
+            "http://192.0.2.8:7682/#pair=123456",
             "not an origin/#pair=123456",
         ] {
             assert!(parse_pairing_url(url).is_err());
         }
+    }
+
+    #[test]
+    fn connections_require_https_outside_loopback() {
+        for address in [
+            "https://desk.example",
+            "https://192.0.2.8:443",
+            "http://127.0.0.2:7681",
+            "http://[::1]:7681",
+            "http://[::ffff:127.0.0.1]:7681",
+            "http://localhost",
+            "http://desk.LOCALHOST.:7681",
+        ] {
+            assert!(ConnectionOrigin::parse(address).is_ok(), "{address}");
+        }
+        for address in [
+            "http://192.168.1.20:7682",
+            "http://[fd00::1]",
+            "http://[::ffff:192.0.2.8]",
+            "http://localhost.example",
+            "http://notlocalhost",
+            "http://127.0.0.1.example",
+            "http://desk.example",
+        ] {
+            assert!(ConnectionOrigin::parse(address).is_err(), "{address}");
+        }
+        let local = ConnectionOrigin::parse("http://localhost").unwrap();
+        assert!(local.with_authority("192.0.2.8:7682").is_err());
+        assert!(HttpsConnectionOrigin::try_from(local).is_err());
     }
 
     #[test]

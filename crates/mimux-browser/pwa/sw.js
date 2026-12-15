@@ -101,7 +101,11 @@ async function fetchFromBox(boxOrigin, path, init) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), BOX_FETCH_TIMEOUT_MS);
   try {
-    const response = await fetch(new URL(path, boxOrigin), { ...init, signal: controller.signal });
+    const response = await fetch(new URL(path, boxOrigin), {
+      ...init,
+      redirect: 'error',
+      signal: controller.signal,
+    });
     if (!response.ok) throw new Error(`${path} is unavailable from ${boxOrigin}`);
     return await localResponse(response);
   } finally {
@@ -229,7 +233,7 @@ function requestedBoxOrigin(data) {
   if (data?.type !== CACHE_NEWEST_SHELL_MESSAGE || typeof data.origin !== 'string') return null;
   try {
     const url = new URL(data.origin);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : null;
+    return url.protocol === 'https:' || url.origin === self.location.origin ? url.origin : null;
   } catch {
     return null;
   }

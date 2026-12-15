@@ -60,7 +60,7 @@ pub enum LocalServerError {
     #[error("connecting to Mimux failed: {}", describe_with_causes(.0))]
     Unreachable(ConnectError),
     #[error("connecting to Mimux's loopback listener failed: {0}")]
-    LoopbackUnreachable(tonic::transport::Error),
+    LoopbackUnreachable(crate::AuthenticatedConnectError),
 }
 
 /// Bounds connecting to a server's local socket, which answers at once or not at all.

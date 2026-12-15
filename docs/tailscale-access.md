@@ -1,6 +1,6 @@
 # Private Mimux access with Tailscale
 
-Mimux keeps its primary HTTP listener on loopback. Tailscale Serve can publish that listener as a private HTTPS address for devices in the same tailnet. Optional [LAN access](connections.md) uses a separate listener. Both require pairing for access to your workspace. The [Android app's update information and signed downloads](android.md#updating-over-tailscale) are available without pairing on both listeners.
+Mimux keeps its primary HTTP listener on loopback. Tailscale Serve can publish that listener as a private HTTPS address for devices in the same tailnet. Both addresses require [pairing](connections.md) for access to your workspace. The [Android app's update information and signed downloads](android.md#updating-over-tailscale) are available without pairing at either address.
 
 Mimux does not install, authenticate, or administer Tailscale. It never enables Tailscale Funnel. The `mimux` CLI manages only the node-level HTTPS root handler that targets the configured Mimux port.
 
@@ -36,7 +36,7 @@ mimux tailscale status
 mimux status
 ```
 
-The root Serve mapping carries the embedded browser client and ordinary RPCs. Terminals, activity, profile tabs, and pairing updates use a shared WebTransport connection directly to the computer over UDP, normally port 7681. Permit that port on `tailscale0`; Tailscale Serve does not proxy it. The application supplies its certificate hashes and one-use connection ticket automatically. Run `mimux pair --via tailscale` or choose Pair through Tailscale in Connections and enter the pairing code in the phone PWA. LAN and HTTPS origins pair separately. See [the WebTransport phone test steps](connections.md#webtransport-streams).
+The root Serve mapping carries the embedded browser client and ordinary RPCs. Terminals, activity, profile tabs, and pairing updates use a shared WebTransport connection directly to the computer over UDP, normally port 7681. Permit that port on `tailscale0`; Tailscale Serve does not proxy it. The application supplies its certificate hashes and one-use connection ticket automatically. Run `mimux pair --via tailscale` or choose Pair through Tailscale in Connections and enter the pairing code in the phone PWA. See [the WebTransport phone test steps](connections.md#webtransport-streams).
 
 Disable only the Mimux mapping explicitly:
 
@@ -153,4 +153,4 @@ tailscale status
 tailscale serve status
 ```
 
-Mimux does not change Tailscale installation, login, auth keys, tailnet ACLs, grants, DNS settings, certificates, or operator permissions. LAN access is separately opt-in through Connections or `mimux lan enable`. Tailscale management never enables LAN or a public endpoint.
+Mimux does not change Tailscale installation, login, auth keys, tailnet ACLs, grants, DNS settings, certificates, or operator permissions. Tailscale management does not enable a public endpoint.

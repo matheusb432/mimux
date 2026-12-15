@@ -244,6 +244,54 @@ async fn an_adoption_that_refuses_a_record_changes_nothing_and_joins_no_peer() {
 }
 
 #[tokio::test]
+async fn a_replicated_remote_http_pairing_can_be_revoked_but_cannot_authenticate() {
+    use mimux_application::connections::{authenticate, list_devices, revoke_device};
+
+    let database = database().await;
+    let device = |byte: u8, origin: &str| {
+        (
+            PairedDeviceId::parse(format!("{byte:02x}").repeat(16)).unwrap(),
+            PairedDeviceValue {
+                credential_hash: [byte; 32],
+                label: format!("Phone {byte}"),
+                origin: origin.to_owned(),
+                created_at: i64::from(byte),
+            },
+        )
+    };
+    let added = add_devices(
+        &database,
+        vec![
+            device(1, "http://192.168.1.20:7682"),
+            device(2, "https://desk.example"),
+            device(3, "http://127.0.0.1:7681"),
+        ],
+        false,
+    )
+    .await;
+    assert!(added.committed, "{added:?}");
+    let devices = list_devices::execute(list_devices::ListDevices, &database.pool)
+        .await
+        .unwrap();
+    assert_eq!(devices.len(), 3);
+    assert_eq!(devices[0].origin.as_str(), "http://192.168.1.20:7682");
+    for (byte, allowed) in [(1, false), (2, true), (3, true)] {
+        let authenticated = authenticate::execute([byte; 32], &database.pool)
+            .await
+            .unwrap();
+        assert_eq!(authenticated.is_some(), allowed, "device {byte}");
+    }
+    revoke_device::execute(devices[0].id.clone(), &database.pool)
+        .await
+        .unwrap();
+    let remaining = list_devices::execute(list_devices::ListDevices, &database.pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), 2);
+    assert!(remaining.iter().all(|device| device.id != devices[0].id));
+}
+
+#[tokio::test]
 async fn adding_the_other_boxs_devices_stamps_them_here_and_a_rehearsal_writes_nothing() {
     let database = database().await;
     sqlx::query(

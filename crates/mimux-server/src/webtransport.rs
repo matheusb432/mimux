@@ -14,7 +14,9 @@ use std::{
 use futures_util::{SinkExt as _, StreamExt as _};
 use held_updates::answer_held;
 use mimux_models::{
-    connections::{ConnectionOrigin, TailscaleAccess, TailscaleServeReport},
+    connections::{
+        ConnectionOrigin, TailscaleAccess, TailscaleNodeAddresses, TailscaleServeReport,
+    },
     resource_monitors::traffic::{TrafficClient, TrafficStreamKind},
 };
 use mimux_wire::{
@@ -30,8 +32,8 @@ use tonic::Status;
 use tracing::Instrument as _;
 use wtransport::{Identity, ServerConfig, endpoint::IncomingSession, error::ConnectionError};
 
-use self::listeners::{AccessRoutes, StreamListeners};
-pub(crate) use self::listeners::{LanAddresses, ListenerAddressChoice, SystemLanAddresses};
+pub(crate) use self::listeners::ListenerAddressChoice;
+use self::listeners::StreamListeners;
 use crate::{
     connections::{
         ConnectionAccess, ConnectionRequestOrigin, ConnectionSecurity, refusal_log::RefusalLog,
@@ -52,7 +54,7 @@ mod modules;
 mod phone_card;
 mod remote_hosts;
 mod terminal;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
@@ -209,14 +211,13 @@ struct Certificates {
 /// What the listeners serve and where they listen, changed together.
 struct Listening {
     certificates: Certificates,
-    routes: AccessRoutes,
+    tailscale_serve: Option<TailscaleNodeAddresses>,
     listeners: StreamListeners,
 }
 
 pub(crate) struct TransportRuntime {
     port: u16,
     address_choice: ListenerAddressChoice,
-    lan_addresses: Arc<dyn LanAddresses>,
     listening: Mutex<Listening>,
     /// The sessions every listener accepts, which [`Self::run`] takes.
     incoming_sessions: std::sync::Mutex<Option<mpsc::Receiver<IncomingSession>>>,
@@ -251,8 +252,7 @@ const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const CONNECTIONS_OPEN_MAX: usize = 64;
 /// Sessions the listeners accepted that wait for the accept loop.
 const INCOMING_SESSIONS_QUEUED_MAX: usize = 16;
-/// How often the listeners follow a change of the addresses the enabled access routes reach, such
-/// as a new LAN address, and retry an address that did not bind.
+/// How often the listeners retry addresses that did not bind.
 const ROUTE_ADDRESSES_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const STREAMS_PER_CONNECTION_MAX: usize = 64;
 const SESSION_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -277,11 +277,10 @@ fn configuration(address: SocketAddr, identity: Identity) -> anyhow::Result<Serv
 
 impl TransportRuntime {
     /// Binds the listeners `address_choice` names with no access route enabled yet, on `port`,
-    /// or one the system picks for 0, reading the LAN addresses from `lan_addresses`.
+    /// or one the system picks for 0.
     pub(crate) async fn bind(
         address_choice: ListenerAddressChoice,
         port: u16,
-        lan_addresses: Arc<dyn LanAddresses>,
     ) -> anyhow::Result<Arc<Self>> {
         let current = identity()?;
         let next = identity()?;
@@ -290,10 +289,9 @@ impl TransportRuntime {
         let runtime = Arc::new(Self {
             port: listeners.port(),
             address_choice,
-            lan_addresses,
             listening: Mutex::new(Listening {
                 certificates: Certificates { current, next },
-                routes: AccessRoutes::default(),
+                tailscale_serve: None,
                 listeners,
             }),
             incoming_sessions: std::sync::Mutex::new(Some(incoming_sessions)),
@@ -307,12 +305,6 @@ impl TransportRuntime {
         Ok(runtime)
     }
 
-    /// Binds this machine's LAN addresses while the LAN listener serves, and closes the
-    /// listeners there, with their connections, once it stops.
-    pub(crate) async fn note_lan_access(&self, serving: bool) {
-        self.change_routes(|routes| routes.lan = serving).await;
-    }
-
     /// Binds the Tailscale addresses `report` lists while it says Tailscale Serve maps this
     /// server, and closes the listeners at the others, with their connections; an unavailable or
     /// conflicting access says nothing about the mapping and keeps what was known.
@@ -322,8 +314,9 @@ impl TransportRuntime {
             TailscaleAccess::Available => None,
             TailscaleAccess::Conflict(_) | TailscaleAccess::Unavailable(_) => return,
         };
-        self.change_routes(|routes| routes.tailscale_serve = tailscale_serve)
-            .await;
+        let mut listening = self.listening.lock().await;
+        listening.tailscale_serve = tailscale_serve;
+        self.bind_listening(&mut listening).await;
     }
 
     /// Asks for the Tailscale Serve mapping to be read again soon, as a client that reaches this
@@ -337,12 +330,6 @@ impl TransportRuntime {
         self.tailscale_serve_read_requests.notified().await;
     }
 
-    async fn change_routes(&self, change: impl FnOnce(&mut AccessRoutes)) {
-        let mut listening = self.listening.lock().await;
-        change(&mut listening.routes);
-        self.bind_listening(&mut listening).await;
-    }
-
     /// Binds what the enabled access routes reach now and closes the listeners elsewhere.
     async fn bind_routes(&self) {
         let mut listening = self.listening.lock().await;
@@ -352,15 +339,14 @@ impl TransportRuntime {
     async fn bind_listening(&self, listening: &mut Listening) {
         let addresses = self
             .address_choice
-            .addresses(&listening.routes, self.lan_addresses.as_ref());
+            .addresses(listening.tailscale_serve.as_ref());
         listening
             .listeners
             .bind_only(&addresses, &listening.certificates.current)
             .await;
     }
 
-    /// Follows a change of the addresses the enabled access routes reach, such as a new LAN
-    /// address, and retries an address that did not bind, every few seconds until `shutdown`.
+    /// Retries addresses that did not bind until `shutdown`.
     async fn follow_route_addresses(
         self: Arc<Self>,
         shutdown: tokio_util::sync::CancellationToken,
@@ -463,7 +449,7 @@ impl TransportRuntime {
         );
         let listening = self.listening.lock().await;
         if self.address_choice.follows_routes()
-            && listening.routes.tailscale_serve.is_none()
+            && listening.tailscale_serve.is_none()
             && reaches_by_name(&origin.server)
         {
             self.request_tailscale_serve_read();

@@ -34,7 +34,7 @@ use crate::{
     },
 };
 
-/// While the stream stays down, as on plain LAN HTTP, catalogs reload this often instead.
+/// While the stream stays down, catalogs reload this often instead.
 const STREAM_DOWN_RELOAD_INTERVAL_MS: Millis = 30 * 60 * 1_000;
 
 /// Caches reads of the catalogs that [`follow_catalog_changes`] reloads for the page's life:

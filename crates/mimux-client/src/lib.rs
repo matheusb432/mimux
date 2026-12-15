@@ -214,7 +214,6 @@ impl RpcError {
                 | ErrorReason::PairingCapacityReached
                 | ErrorReason::UploadDestinationChanged
                 | ErrorReason::Busy
-                | ErrorReason::LanEnabledOnAnotherPort
                 | ErrorReason::TailscaleConflict
                 | ErrorReason::ProjectUpdateWarningsUnacknowledged
                 | ErrorReason::TerminalCommandNotTyped
@@ -228,7 +227,6 @@ impl RpcError {
                 | ErrorReason::TerminalUnavailable
                 | ErrorReason::TailscaleUnavailable
                 | ErrorReason::ConnectionAddressUnavailable
-                | ErrorReason::LanPortUnavailable
                 | ErrorReason::PairingAttemptsExhausted
                 | ErrorReason::ResourceMonitorUnavailable
                 | ErrorReason::TaskTrackerNotInstalled
@@ -511,6 +509,15 @@ pub struct MimuxClient {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Error)]
+pub enum AuthenticatedConnectError {
+    #[error("Mimux requires an HTTPS or loopback HTTP origin")]
+    InvalidOrigin(#[from] mimux_models::connections::ConnectionValueError),
+    #[error(transparent)]
+    Transport(#[from] tonic::transport::Error),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl MimuxClient {
     /// Connects to a native gRPC endpoint.
     pub async fn connect(endpoint: String) -> Result<Self, tonic::transport::Error> {
@@ -527,7 +534,9 @@ impl MimuxClient {
     pub async fn connect_authenticated(
         endpoint: String,
         authorization: tonic::metadata::MetadataValue<tonic::metadata::Ascii>,
-    ) -> Result<Self, tonic::transport::Error> {
+    ) -> Result<Self, AuthenticatedConnectError> {
+        let origin = mimux_models::connections::ConnectionOrigin::parse(&endpoint)?;
+        let endpoint = origin.as_str().to_owned();
         let channel = Endpoint::from_shared(endpoint.clone())?
             .connect_timeout(CONNECT_TIMEOUT)
             .connect()
@@ -611,7 +620,9 @@ impl MimuxClient {
         Self::new(
             deadline::Deadlines::new(
                 route.clone(),
-                tonic_web_wasm_client::options::FetchOptions::new().credentials(cookies),
+                tonic_web_wasm_client::options::FetchOptions::new()
+                    .credentials(cookies)
+                    .redirect(tonic_web_wasm_client::options::Redirect::Error),
             ),
             route,
         )
@@ -842,6 +853,20 @@ impl MimuxClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn authenticated_connections_reject_remote_http_before_connecting() {
+        let result = MimuxClient::connect_authenticated(
+            "http://192.0.2.8:7682".to_owned(),
+            "Bearer test".parse().unwrap(),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(AuthenticatedConnectError::InvalidOrigin(_))
+        ));
+    }
 
     fn deadline<T>(
         request: &Request<T>,

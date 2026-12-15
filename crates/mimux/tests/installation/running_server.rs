@@ -106,33 +106,20 @@ fn connection_commands_control_the_running_server_without_restarting_it() -> Tes
         assert_eq!(server.child.id(), pid);
     }
     assert!(!fixture.systemctl_log.exists());
-    let enabled = fixture.run(executable, &["--port", &port, "lan", "enable"])?;
-    assert!(
-        enabled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&enabled.stderr)
-    );
-    let status = fixture.run(executable, &["--port", &port, "lan", "status", "--json"])?;
-    assert!(
-        status.status.success(),
-        "{}",
-        String::from_utf8_lossy(&status.stderr)
-    );
-    let status: serde_json::Value = serde_json::from_slice(&status.stdout)?;
-    assert_eq!(status["schema_version"], 1);
-    assert_eq!(status["enabled"], true);
-    let paired = fixture.run(executable, &["--port", &port, "pair", "--json"])?;
+    let paired = fixture.run(
+        executable,
+        &["--port", &port, "pair", "--via", "local", "--json"],
+    )?;
     assert!(paired.status.success(), "{}", stderr(&paired));
     let grant: serde_json::Value = serde_json::from_slice(&paired.stdout)?;
     assert_eq!(grant["schema_version"], 1);
-    assert!(grant["url"].as_str().unwrap().contains("/#pair="));
+    assert!(
+        grant["url"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("http://127.0.0.1:{port}/#pair="))
+    );
     assert!(grant["expires_at_unix_seconds"].as_i64().unwrap() > 0);
-    let invalid = fixture.run(
-        executable,
-        &["--port", &port, "pair", "--origin", "http://example.com"],
-    )?;
-    assert_eq!(invalid.status.code(), Some(5));
-    assert!(stderr(&invalid).contains("not a reported LAN address"));
     let devices = fixture.run(executable, &["--port", &port, "devices", "list", "--json"])?;
     assert!(
         devices.status.success(),
@@ -143,8 +130,6 @@ fn connection_commands_control_the_running_server_without_restarting_it() -> Tes
         serde_json::from_slice::<serde_json::Value>(&devices.stdout)?["devices"],
         serde_json::json!([])
     );
-    let disabled = fixture.run(executable, &["--port", &port, "lan", "disable"])?;
-    assert!(disabled.status.success());
     assert!(server.child.try_wait()?.is_none());
     assert_eq!(server.child.id(), pid);
     Ok(())

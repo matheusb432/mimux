@@ -1,9 +1,9 @@
 use leptos::{prelude::*, task::spawn_local};
-use leptos_i18n::{t_string, td_string};
+use leptos_i18n::t_string;
 use mimux_client::{MimuxClient, request};
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::connections::{
-    ConnectionOrigin, LanAccessIssue, LanStatus, PairedDeviceId, PairingGrant, TailscaleAccess,
+    ConnectionOrigin, HttpsConnectionOrigin, PairedDeviceId, PairingGrant, TailscaleAccess,
 };
 use mimux_wire::pb;
 
@@ -12,7 +12,6 @@ use super::{
     connection_log::ConnectionLog,
     connection_status::AuthenticationState,
     connections_tour,
-    pairing_address::{PairingAddress, pairing_addresses},
     pairing_code::PairingCode,
     remote_ssh_hosts::RemoteSshHosts,
     secure_access_setup::SecureAccess,
@@ -32,7 +31,6 @@ use crate::shared::{
         lucide_icon::LucideIcon,
         screen::Screen,
         screen_body::{ScreenBody, ScreenBodyPresentation},
-        select::{Select, SelectOption},
         toggle::Toggle,
     },
 };
@@ -51,9 +49,7 @@ struct ConnectionControls {
 
 #[derive(Clone, PartialEq, Eq)]
 enum ConnectionAction {
-    EnableLan,
-    DisableLan,
-    Pair(ConnectionOrigin),
+    Pair(HttpsConnectionOrigin),
     EnableTailscale,
     DisableTailscale,
     Revoke(PairedDeviceId),
@@ -61,10 +57,7 @@ enum ConnectionAction {
 
 impl ConnectionAction {
     const fn changes_network_access(&self) -> bool {
-        matches!(
-            self,
-            Self::EnableLan | Self::DisableLan | Self::EnableTailscale | Self::DisableTailscale
-        )
+        matches!(self, Self::EnableTailscale | Self::DisableTailscale)
     }
 }
 
@@ -190,7 +183,6 @@ pub(crate) fn ConnectionsView(on_back: Callback<()>) -> impl IntoView {
 #[component]
 fn ConnectionSettings(controls: ConnectionControls) -> impl IntoView {
     let i18n = use_i18n();
-    let selected = RwSignal::new(None::<ConnectionOrigin>);
     let status = LocalResource::new(move || {
         controls.refresh.get();
         let mut client = controls.client.get_value().connections();
@@ -202,10 +194,6 @@ fn ConnectionSettings(controls: ConnectionControls) -> impl IntoView {
                 .into_inner();
             let local_origin = ConnectionOrigin::parse(&status.local_origin)
                 .map_err(|_| RequestError::InvalidResponse)?;
-            let lan = status
-                .lan
-                .and_then(|lan| LanStatus::try_from(lan).ok())
-                .ok_or(RequestError::InvalidResponse)?;
             let tailscale = client
                 .get_tailscale_access(request(pb::GetTailscaleAccessRequest {}))
                 .await
@@ -216,7 +204,6 @@ fn ConnectionSettings(controls: ConnectionControls) -> impl IntoView {
                 .ok_or(RequestError::InvalidResponse)?;
             Ok::<_, RequestError>(ConnectionSnapshot {
                 local_origin,
-                lan,
                 tailscale,
             })
         }
@@ -224,7 +211,7 @@ fn ConnectionSettings(controls: ConnectionControls) -> impl IntoView {
     view! {
         {move || match status.get() {
             Some(Ok(snapshot)) => {
-                view! { <ConnectionSettingsLoaded snapshot controls selected /> }.into_any()
+                view! { <ConnectionSettingsLoaded snapshot controls /> }.into_any()
             }
             Some(Err(error)) => {
                 view! {
@@ -247,7 +234,6 @@ fn ConnectionSettings(controls: ConnectionControls) -> impl IntoView {
 #[derive(Clone)]
 struct ConnectionSnapshot {
     local_origin: ConnectionOrigin,
-    lan: LanStatus,
     tailscale: TailscaleAccess,
 }
 
@@ -255,43 +241,24 @@ struct ConnectionSnapshot {
 fn ConnectionSettingsLoaded(
     snapshot: ConnectionSnapshot,
     controls: ConnectionControls,
-    selected: RwSignal<Option<ConnectionOrigin>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let ConnectionSnapshot {
         local_origin,
-        lan,
         tailscale,
     } = snapshot;
-    let addresses = StoredValue::new(pairing_addresses(&tailscale, &lan));
     let secure_access = SecureAccess::from(tailscale);
     view! {
-        <PairDeviceCard addresses secure_access=secure_access.clone() controls selected />
+        <PairDeviceCard secure_access=secure_access.clone() controls />
         <Eyebrow>{t_string!(i18n, connections.network_access)}</Eyebrow>
-        <NetworkAccessCard lan secure_access local_origin addresses controls />
+        <NetworkAccessCard secure_access local_origin controls />
     }
 }
 
 #[component]
-fn PairDeviceCard(
-    addresses: StoredValue<Vec<PairingAddress>>,
-    secure_access: SecureAccess,
-    controls: ConnectionControls,
-    selected: RwSignal<Option<ConnectionOrigin>>,
-) -> impl IntoView {
+fn PairDeviceCard(secure_access: SecureAccess, controls: ConnectionControls) -> impl IntoView {
     let i18n = use_i18n();
-    let address = Signal::derive(move || {
-        selected.with(|selected| {
-            addresses.with_value(|addresses| {
-                addresses
-                    .iter()
-                    .find(|address| Some(&address.origin) == selected.as_ref())
-                    .or_else(|| addresses.first())
-                    .cloned()
-            })
-        })
-    });
-    let has_address = Signal::derive(move || address.with(Option::is_some));
+    let enabled = matches!(secure_access, SecureAccess::Enabled(_));
     view! {
         <Card attr:data-tour=connections_tour::PAIR_ANCHOR.value()>
             <div class="connection-section">
@@ -300,45 +267,14 @@ fn PairDeviceCard(
                         {t_string!(i18n, connections.connect_device)}
                     </h2>
                     <p class="connection-description">
-                        {move || {
-                            if has_address.get() {
-                                t_string!(i18n, connections.pair_description)
-                            } else {
-                                t_string!(i18n, connections.setup_description)
-                            }
+                        {if enabled {
+                            t_string!(i18n, connections.pair_description)
+                        } else {
+                            t_string!(i18n, connections.setup_description)
                         }}
                     </p>
                 </div>
-                <Show
-                    when=move || has_address.get()
-                    fallback=move || {
-                        view! {
-                            <SecureAccessPrompt secure_access=secure_access.clone() controls />
-                        }
-                    }
-                >
-                    <PairingAddressPicker addresses address controls selected />
-                    <div class="connection-actions">
-                        <Button
-                            loading=Signal::derive(move || {
-                                controls
-                                    .pending
-                                    .with(|action| {
-                                        matches!(action, Some(ConnectionAction::Pair(_)))
-                                    })
-                            })
-                            disabled=controls.busy()
-                            test_id="create-pairing-code"
-                            on_click=Callback::new(move |()| {
-                                if let Some(address) = address.get_untracked() {
-                                    controls.run(ConnectionAction::Pair(address.origin));
-                                }
-                            })
-                        >
-                            {t_string!(i18n, connections.pair_device)}
-                        </Button>
-                    </div>
-                </Show>
+                <PairingAction secure_access controls />
                 {move || {
                     controls
                         .grant
@@ -362,152 +298,17 @@ fn PairDeviceCard(
 }
 
 #[component]
-fn PairingAddressPicker(
-    addresses: StoredValue<Vec<PairingAddress>>,
-    address: Signal<Option<PairingAddress>>,
-    controls: ConnectionControls,
-    selected: RwSignal<Option<ConnectionOrigin>>,
-) -> impl IntoView {
-    let i18n = use_i18n();
-    let options = Signal::derive(move || {
-        addresses.with_value(|addresses| {
-            addresses
-                .iter()
-                .map(|address| {
-                    SelectOption::new(address.origin.as_str().to_owned(), address.label(), false)
-                })
-                .collect()
-        })
-    });
-    let origin = Signal::derive(move || {
-        address.with(|address| {
-            address
-                .as_ref()
-                .map_or_else(String::new, |address| address.origin.as_str().to_owned())
-        })
-    });
-    let secure = Signal::derive(move || {
-        address.with(|address| {
-            address
-                .as_ref()
-                .is_some_and(|address| address.origin.is_secure())
-        })
-    });
-    view! {
-        <Show when=move || addresses.with_value(|addresses| addresses.len() > 1)>
-            <label class="connection-description" for="pairing-address">
-                {t_string!(i18n, connections.address)}
-            </label>
-            <Select
-                id="pairing-address"
-                options
-                selected_value=origin
-                aria_label=t_string!(i18n, connections.address)
-                disabled=controls.busy()
-                on_change=Callback::new(move |value: String| {
-                    selected
-                        .set(
-                            addresses
-                                .with_value(|addresses| {
-                                    addresses
-                                        .iter()
-                                        .find(|address| address.origin.as_str() == value)
-                                        .map(|address| address.origin.clone())
-                                }),
-                        );
-                    controls.grant.set(None);
-                })
-            />
-        </Show>
-        <Show when=move || controls.grant.with(Option::is_none)>
-            <p class="connection-address">{move || origin.get()}</p>
-        </Show>
-        <p class="connection-description">
-            {move || {
-                if secure.get() {
-                    t_string!(i18n, connections.https_hint)
-                } else {
-                    t_string!(i18n, connections.http_hint)
-                }
-            }}
-        </p>
-    }
-}
-
-#[component]
 fn NetworkAccessCard(
-    lan: LanStatus,
     secure_access: SecureAccess,
     local_origin: ConnectionOrigin,
-    addresses: StoredValue<Vec<PairingAddress>>,
     controls: ConnectionControls,
 ) -> impl IntoView {
-    let tailscale_enabled = matches!(secure_access, SecureAccess::Enabled);
-    let tailscale_toggleable = secure_access.can_toggle();
-    let tailscale_diagnostic = match &secure_access {
-        SecureAccess::NeedsSetup { diagnostic, .. } => Some(diagnostic.clone()),
-        SecureAccess::Enabled | SecureAccess::Available => None,
-    };
-    let prompt_secure_access =
-        !tailscale_enabled && addresses.with_value(|addresses| !addresses.is_empty());
+    let enabled = matches!(secure_access, SecureAccess::Enabled(_));
     view! {
         <Card attr:data-tour=connections_tour::NETWORK_ANCHOR.value()>
-            <LanAccessRow enabled=lan.enabled controls />
-            <TailscaleAccessRow
-                enabled=tailscale_enabled
-                toggleable=tailscale_toggleable
-                controls
-            />
-            {prompt_secure_access
-                .then(|| {
-                    view! {
-                        <div class="connection-section">
-                            <SecureAccessPrompt secure_access controls />
-                        </div>
-                    }
-                })}
-            <TechnicalDetails local_origin addresses lan_issue=lan.issue tailscale_diagnostic />
+            <TailscaleAccessRow enabled toggleable=secure_access.can_toggle() controls />
+            <TechnicalDetails local_origin secure_access />
         </Card>
-    }
-}
-
-#[component]
-fn LanAccessRow(enabled: bool, controls: ConnectionControls) -> impl IntoView {
-    let i18n = use_i18n();
-    view! {
-        <div class="connection-setting-row">
-            <div>
-                <h2 class="connection-heading">{t_string!(i18n, connections.local_network)}</h2>
-                <p class="connection-description">
-                    {t_string!(i18n, connections.local_network_hint)}
-                </p>
-            </div>
-            <Toggle
-                checked=Signal::derive(move || enabled)
-                aria_label=t_string!(i18n, connections.local_network_access)
-                disabled=controls.busy()
-                aria_busy=Signal::derive(move || {
-                    controls
-                        .pending
-                        .with(|action| {
-                            matches!(
-                                action,
-                                Some(ConnectionAction::EnableLan | ConnectionAction::DisableLan)
-                            )
-                        })
-                })
-                on_change=Callback::new(move |enabled| {
-                    controls
-                        .run(
-                            if enabled {
-                                ConnectionAction::EnableLan
-                            } else {
-                                ConnectionAction::DisableLan
-                            },
-                        );
-                })
-            />
-        </div>
     }
 }
 
@@ -565,12 +366,7 @@ fn TailscaleAccessRow(
 }
 
 #[component]
-fn TechnicalDetails(
-    local_origin: ConnectionOrigin,
-    addresses: StoredValue<Vec<PairingAddress>>,
-    lan_issue: Option<LanAccessIssue>,
-    tailscale_diagnostic: Option<String>,
-) -> impl IntoView {
+fn TechnicalDetails(local_origin: ConnectionOrigin, secure_access: SecureAccess) -> impl IntoView {
     let i18n = use_i18n();
     view! {
         <details class="connection-section">
@@ -580,33 +376,50 @@ fn TechnicalDetails(
             <p class="connection-description">
                 {t_string!(i18n, connections.this_computer, origin = local_origin.as_str())}
             </p>
-            {addresses
-                .get_value()
-                .into_iter()
-                .map(|address| {
-                    view! { <p class="connection-address">{address.origin.as_str().to_owned()}</p> }
-                })
-                .collect_view()}
-            {lan_issue
-                .map(|issue| {
-                    view! {
-                        <p class="connection-error">
-                            {lan_issue_message(i18n.get_locale(), issue)}
-                        </p>
-                    }
-                })}
-            {tailscale_diagnostic
-                .map(|diagnostic| view! { <p class="connection-description">{diagnostic}</p> })}
-            <p class="connection-description">{t_string!(i18n, connections.http_warning)}</p>
+            {match secure_access {
+                SecureAccess::Enabled(origin) => {
+                    view! { <p class="connection-address">{origin.as_str().to_owned()}</p> }
+                        .into_any()
+                }
+                SecureAccess::NeedsSetup { diagnostic, .. } => {
+                    view! { <p class="connection-description">{diagnostic}</p> }.into_any()
+                }
+                SecureAccess::Available => ().into_any(),
+            }}
         </details>
     }
 }
 
 #[component]
-fn SecureAccessPrompt(secure_access: SecureAccess, controls: ConnectionControls) -> impl IntoView {
+fn PairingAction(secure_access: SecureAccess, controls: ConnectionControls) -> impl IntoView {
     let i18n = use_i18n();
     match secure_access {
-        SecureAccess::Enabled => ().into_any(),
+        SecureAccess::Enabled(origin) => {
+            let address = origin.as_str().to_owned();
+            let pairing = view! {
+                <Show when=move || controls.grant.with(Option::is_none)>
+                    <p class="connection-address">{address.clone()}</p>
+                </Show>
+                <p class="connection-description">{t_string!(i18n, connections.https_hint)}</p>
+                <div class="connection-actions">
+                    <Button
+                        loading=Signal::derive(move || {
+                            controls
+                                .pending
+                                .with(|action| matches!(action, Some(ConnectionAction::Pair(_))))
+                        })
+                        disabled=controls.busy()
+                        test_id="create-pairing-code"
+                        on_click=Callback::new(move |()| {
+                            controls.run(ConnectionAction::Pair(origin.clone()));
+                        })
+                    >
+                        {t_string!(i18n, connections.pair_device)}
+                    </Button>
+                </div>
+            };
+            pairing.into_any()
+        }
         SecureAccess::Available => view! {
             <Button
                 loading=controls.busy()
@@ -647,17 +460,6 @@ fn SecureAccessPrompt(secure_access: SecureAccess, controls: ConnectionControls)
     }
 }
 
-fn lan_issue_message(locale: Locale, issue: LanAccessIssue) -> &'static str {
-    match issue {
-        LanAccessIssue::PortUnavailable => {
-            td_string!(locale, errors.api.connections.lan_port_unavailable)
-        }
-        LanAccessIssue::RestartSettingUnsaved => {
-            td_string!(locale, connections.lan_restart_setting_unsaved)
-        }
-    }
-}
-
 async fn perform_action(
     client: &mut pb::connection_service_client::ConnectionServiceClient<
         mimux_client::ClientTransport,
@@ -665,16 +467,6 @@ async fn perform_action(
     action: ConnectionAction,
 ) -> Result<Option<pb::IssuePairingCredentialResponse>, tonic::Status> {
     match action {
-        ConnectionAction::EnableLan => {
-            client
-                .enable_lan_access(request(pb::EnableLanAccessRequest { port: None }))
-                .await?;
-        }
-        ConnectionAction::DisableLan => {
-            client
-                .disable_lan_access(request(pb::DisableLanAccessRequest {}))
-                .await?;
-        }
         ConnectionAction::Pair(origin) => {
             let grant = client
                 .issue_pairing_credential(request(pb::IssuePairingCredentialRequest {

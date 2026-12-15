@@ -11,8 +11,6 @@ service ConnectionService {
   rpc EnableTailscaleAccess(EnableTailscaleAccessRequest) returns (EnableTailscaleAccessResponse);
   rpc DisableTailscaleAccess(DisableTailscaleAccessRequest) returns (DisableTailscaleAccessResponse);
   rpc GetConnectionStatus(GetConnectionStatusRequest) returns (GetConnectionStatusResponse);
-  rpc EnableLanAccess(EnableLanAccessRequest) returns (EnableLanAccessResponse);
-  rpc DisableLanAccess(DisableLanAccessRequest) returns (DisableLanAccessResponse);
   rpc GetConnectionAuthentication(GetConnectionAuthenticationRequest) returns (GetConnectionAuthenticationResponse);
   rpc IssuePairingCredential(IssuePairingCredentialRequest) returns (IssuePairingCredentialResponse);
   rpc GetPairingStatus(GetPairingStatusRequest) returns (GetPairingStatusResponse);
@@ -495,30 +493,9 @@ message RevokePairedDeviceResponse {}
 message GetConnectionStatusRequest {}
 message GetConnectionStatusResponse {
   string local_origin = 1;
-  LanAccess lan = 2;
+  reserved 2;
+  reserved "lan";
 }
-message LanAccess {
-  bool enabled = 1;
-  bool configured_enabled = 2;
-  uint32 port = 3;
-  reserved 4, 5, 7, 8;
-  reserved "hostname", "hostname_origin", "discovery_note", "error";
-  repeated string ip_origins = 6;
-  optional LanAccessIssue issue = 9;
-}
-enum LanAccessIssue {
-  LAN_ACCESS_ISSUE_UNSPECIFIED = 0;
-  // Another process holds the LAN port.
-  LAN_ACCESS_ISSUE_PORT_UNAVAILABLE = 1;
-  // LAN stopped, but its restart preference could not be saved.
-  LAN_ACCESS_ISSUE_RESTART_SETTING_UNSAVED = 2;
-}
-message EnableLanAccessRequest {
-  optional uint32 port = 1;
-}
-message EnableLanAccessResponse {}
-message DisableLanAccessRequest {}
-message DisableLanAccessResponse {}
 
 message GetTailscaleAccessRequest {}
 message GetTailscaleAccessResponse {

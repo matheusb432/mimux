@@ -111,15 +111,14 @@ const SHELL_PATH: &str = "index.html";
 
 /// The app page runs only its own scripts, embeds no plugins, and only its own origin may frame
 /// it. The page calls the workspace's other boxes, their WebTransport ports, and a home phone's
-/// relay at origins it learns while it runs, and shows their app and file preview frames, media,
-/// and Markdown's web images, so those directives admit any HTTP or HTTPS origin. Leptos writes
+/// relay over HTTPS. Frames, media and Markdown images can also use HTTP. Leptos writes
 /// `style` attributes and xterm.js adds `<style>` elements, so styles may be inline; neither
 /// runs script.
 const SHELL_CONTENT_SECURITY_POLICY: HeaderValue = HeaderValue::from_static(concat!(
     "default-src 'self'; ",
     "script-src 'self' 'wasm-unsafe-eval'; ",
     "style-src 'self' 'unsafe-inline'; ",
-    "connect-src 'self' https: http:; ",
+    "connect-src 'self' https:; ",
     "frame-src 'self' https: http:; ",
     "img-src 'self' data: blob: https: http:; ",
     "media-src 'self' blob: https: http:; ",

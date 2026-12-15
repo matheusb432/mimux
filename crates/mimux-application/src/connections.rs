@@ -1,5 +1,5 @@
 use mimux_models::{
-    connections::{ConnectionLabel, ConnectionOrigin, PairedDevice, PairedDeviceId},
+    connections::{ConnectionLabel, PairedDevice, PairedDeviceId},
     workspace::{PairedDevicePasscodeSecretsValue, PairedDevicePasscodeValue},
 };
 use thiserror::Error;
@@ -133,17 +133,18 @@ async fn write_passcode(
     Ok(())
 }
 
-fn decode_device(
-    row: (String, String, String, i64),
+fn decode_device<Origin>(
+    id: String,
+    label: String,
+    origin: Origin,
+    created_at: i64,
     passcode_required: bool,
-) -> Result<PairedDevice, ConnectionError> {
+) -> Result<PairedDevice<Origin>, ConnectionError> {
     Ok(PairedDevice {
-        id: PairedDeviceId::parse(row.0)?,
-        label: ConnectionLabel::parse(row.1)?,
-        origin: ConnectionOrigin::parse(&row.2)?,
-        created_at: row.3,
+        id: PairedDeviceId::parse(id)?,
+        label: ConnectionLabel::parse(label)?,
+        origin,
+        created_at,
         passcode_required,
     })
 }
-pub mod get_lan_configuration;
-pub mod save_lan_configuration;
