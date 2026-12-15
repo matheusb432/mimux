@@ -30,7 +30,6 @@ import {
 } from "../mimux-shell@mimux.github.io/policy/placement.js";
 import {
   applicationObjectPath,
-  askApplicationIdBeside,
   defaultQuakeId,
   isAskApplicationId,
   quakePort,
@@ -98,10 +97,6 @@ test("quake ids name a port, and the default quake prefers the configured port",
     "io.github.mimux.Gui.Quake.p7900",
   );
   expect(defaultQuakeId({ configuredPort: 0, installedIds: [] })).toBeNull();
-  expect(askApplicationIdBeside("io.github.mimux.Gui.Quake.p7900")).toBe(
-    "io.github.mimux.Gui.Ask.p7900",
-  );
-  expect(askApplicationIdBeside(null)).toBeNull();
   expect(
     sessionWindowApplicationIdBeside("io.github.mimux.Gui.Quake.p7900"),
   ).toBe("io.github.mimux.Gui.p7900");

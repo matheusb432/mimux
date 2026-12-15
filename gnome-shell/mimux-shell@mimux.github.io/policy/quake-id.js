@@ -28,12 +28,6 @@ export function isAskApplicationId(applicationId) {
   return match !== null && Number(match[1]) <= 65535;
 }
 
-/** The application id of the Ask window on the port of the quake `quakeId`, or null. */
-export function askApplicationIdBeside(quakeId) {
-  const port = quakePort(quakeId);
-  return port === null ? null : `io.github.mimux.Gui.Ask.p${port}`;
-}
-
 /** The application id of the session window on the port of the quake `quakeId`, or null. */
 export function sessionWindowApplicationIdBeside(quakeId) {
   const port = quakePort(quakeId);

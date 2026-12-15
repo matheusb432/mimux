@@ -1,6 +1,6 @@
 # GNOME Shell extension
 
-Mimux Shell, the extension in [`gnome-shell/mimux-shell@mimux.github.io`](../../gnome-shell/mimux-shell@mimux.github.io), docks, shows, and hides the quake window, shows the agents in its needs-you inbox in the top bar and notifications, starts the Ask window minimized at login and keeps it out of the window lists while minimized, and places mimux-gui's copies on the clipboard.
+Mimux Shell, the extension in [`gnome-shell/mimux-shell@mimux.github.io`](../../gnome-shell/mimux-shell@mimux.github.io), docks, shows, and hides the quake window, shows the agents in its needs-you inbox in the top bar and notifications, keeps the Ask window out of the window lists while minimized, and places mimux-gui's copies on the clipboard.
 [The GUI guide](../gui/quake.md#mimux-shell) owns its user-facing behavior and setup.
 
 ## Boundary

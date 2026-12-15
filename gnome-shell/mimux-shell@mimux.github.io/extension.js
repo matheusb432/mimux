@@ -1,6 +1,5 @@
-// Mimux's GNOME Shell extension: docks, shows, and hides the quake terminal, starts the Ask window
-// hidden at login, keeps it out of the window lists while hidden, and shows it when it asks, and
-// copies mimux-gui's text. The quake's policy lives in mimux-gui, which serves it as
+// Mimux's GNOME Shell extension: docks, shows, and hides the quake terminal, keeps the Ask window
+// out of the window lists while hidden and shows it when it asks, and copies mimux-gui's text. The quake's policy lives in mimux-gui, which serves it as
 // `io.github.mimux.Quake1`; the extension executes it and serves `io.github.mimux.Shell1` for the
 // quake, the Ask window, mimux-gui's copies, the CLI, and scripts.
 
@@ -22,7 +21,6 @@ import {
 import { delay, MonitorConnectors } from "./monitors.js";
 import { CopySelection, copyRequest } from "./policy/copy.js";
 import {
-  askApplicationIdBeside,
   defaultQuakeId,
   isAskApplicationId,
   QUAKE_ID_NAMESPACE,
@@ -51,9 +49,7 @@ const SHELL_INTERFACE_XML = `<node>
     </signal>
   </interface>
 </node>`;
-/** The quake and Ask entries' action that starts their window hidden. */
-const BACKGROUND_ACTION = "background";
-/** How long after login the quake and the Ask window start hidden, so they do not compete with it. */
+/** How long after login the quake starts hidden, so it does not compete with it. */
 const PRELAUNCH_DELAY_MS = 3000;
 /** How long a window's application id may take to arrive, as on Wayland after its creation. */
 const IDENTITY_WAIT_MS = 2000;
@@ -397,30 +393,7 @@ export default class MimuxShell extends Extension {
       if (id !== null && this._quake(id).state === QuakeState.ABSENT) {
         this._quake(id).launch("hidden");
       }
-      this._launchAskHidden(askApplicationIdBeside(id));
     });
-  }
-
-  /**
-   * Starts the Ask window `applicationId` minimized through its entry's background action, which
-   * leaves a running one as it is, so the first summon raises a window that already drew. An entry
-   * written by a build without the action starts nothing.
-   */
-  _launchAskHidden(applicationId) {
-    if (applicationId === null) {
-      return;
-    }
-    const app = Shell.AppSystem.get_default().lookup_app(
-      `${applicationId}.desktop`,
-    );
-    if (!app?.app_info.list_actions().includes(BACKGROUND_ACTION)) {
-      return;
-    }
-    try {
-      app.launch_action(BACKGROUND_ACTION, global.get_current_time(), -1);
-    } catch (error) {
-      console.warn(`mimux-shell: launching ${applicationId}: ${error.message}`);
-    }
   }
 
   // The default quake's agents that need the owner.

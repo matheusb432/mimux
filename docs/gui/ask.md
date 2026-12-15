@@ -14,8 +14,8 @@ It needs [Claude Code](https://code.claude.com/docs/en/overview) installed on th
 - Otherwise it reads, through the `context` action each session and quake window publishes on the session bus, which of the port's windows has focus and the session its shown tab shows. When that tab belongs to a project, the Ask window shows the project's conversation; when it does not, or no Mimux window has focus, it shows the plain one. It raises the window, starting the Ask window when none runs.
 
 `mimux-gui ask` raises a running Ask window as it is, and starts one on the plain conversation.
+Nothing starts the Ask window at login; the first toggle starts it.
 `mimux-gui ask --background` starts one minimized and on no conversation, so it sets up its renderer off screen and the first toggle only raises it; it leaves a running Ask window as it is, and exits without the recovery window while the server does not answer. GNOME keeps such a window off screen from its first frame; desktops without minimizing, such as Hyprland, would show it.
-
 Each conversation runs Claude Code in a session outside every project on this machine, named `ask` for the plain one and `ask-<session>` after a project's main session, with a number added while that name runs, in the Ask home.
 [The launch command](../../crates/mimux-models/src/ask.rs) runs the configured launcher there, a program that starts Claude Code and passes its arguments on, such as `claude` or an account's wrapper, which picks the Claude home.
 It starts Claude Code without permission prompts, with the configured model and named after the conversation's label; a project's conversation also mounts the project's directory, whose `CLAUDE.md` loads.

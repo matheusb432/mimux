@@ -10,8 +10,8 @@ use mimux_wire::desktop_entry::{DesktopAction, DesktopEntry};
 
 use crate::window_role::{ApplicationId, WindowKind, WindowRole};
 
-/// The quake and Ask entries' action that the GNOME Shell extension runs to start their window
-/// hidden.
+/// The quake and git entries' action that starts their window in the background; the GNOME Shell
+/// extension runs the quake's to start it hidden.
 pub(crate) const BACKGROUND_ACTION: &str = "background";
 
 /// One role's logo, which the role's entries name by its absolute path.
@@ -90,7 +90,7 @@ pub(crate) struct LauncherEntry {
 
 impl LauncherEntry {
     /// The entry runs `executable` with the same configuration and port, so a launcher click, or
-    /// for the quake and Ask windows the GNOME extension, raises or starts this role's window. Only
+    /// for the quake window the GNOME extension, raises or starts this role's window. Only
     /// the session window's entry shows in application menus: the extension launches the quake,
     /// since it places the window, and a keybinding toggles the Ask window.
     pub(crate) fn new(
@@ -147,10 +147,9 @@ impl LauncherEntry {
                 kind,
                 WindowKind::Terminal(WindowRole::Quake | WindowRole::Ask)
             ),
-            actions: if kind == WindowKind::Terminal(WindowRole::Main) {
-                &[]
-            } else {
-                &background
+            actions: match kind {
+                WindowKind::Terminal(WindowRole::Quake) | WindowKind::Git => &background,
+                WindowKind::Terminal(WindowRole::Main | WindowRole::Ask) => &[],
             },
         };
         Ok(Self {
@@ -302,15 +301,18 @@ mod tests {
                 == "Exec=env MIMUX_CONFIG=/home/dev/.config/mimux/config.toml /opt/mimux/bin/mimux-gui --port 7681 git"),
             "{git}"
         );
-        for (role, subcommand) in [(WindowRole::Quake, "quake"), (WindowRole::Ask, "ask")] {
-            let contents = role_entry(role, data).contents;
-            assert!(
-                contents.ends_with(&format!(
-                    "Actions=background;\n\n[Desktop Action background]\nName=Start hidden\nExec=env MIMUX_CONFIG=/home/dev/.config/mimux/config.toml /opt/mimux/bin/mimux-gui --port 7681 {subcommand} --background\n"
-                )),
-                "the extension starts the window hidden through its action\n{contents}"
-            );
-        }
+        let quake = role_entry(WindowRole::Quake, data).contents;
+        assert!(
+            quake.ends_with(
+                "Actions=background;\n\n[Desktop Action background]\nName=Start hidden\nExec=env MIMUX_CONFIG=/home/dev/.config/mimux/config.toml /opt/mimux/bin/mimux-gui --port 7681 quake --background\n"
+            ),
+            "the extension starts the quake hidden through its action\n{quake}"
+        );
+        let ask = role_entry(WindowRole::Ask, data).contents;
+        assert!(
+            !ask.contains("Actions="),
+            "the extension finds no action that starts the Ask window\n{ask}"
+        );
     }
 
     #[test]
