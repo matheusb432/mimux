@@ -139,6 +139,7 @@ SQLx checks queries online against the disposable database prepared by [database
 Infrastructure applies the embedded catalog while constructing the runtime pool, before binding listeners or reading application state; the server then records its machine name in the database, as [Terminal](terminal/tabs.md#tab-intent-and-navigation) describes.
 A database lock serializes startup; each SQLx migration is transactional, and ledger validation rejects dirty, unknown, or changed entries in either ledger.
 The installed server migrates its database on startup; there is no separate installed migrator.
+When [setup](cli.md#configuration-and-lifecycle) left first-run choices and no database exists, [first start](../../crates/mimux-server/src/process_root/first_run.rs) migrates a temporary database beside the destination, applies the choices through the settings, profile and project operations, and installs the completed database without replacing an existing one.
 
 Core's projects are the one project list, which the tasks and git modules read through their project catalogue ports and keep only their project settings beside.
 On each start, each module registers in core the projects only it knew, from its `<module>_legacy_projects` table, through [the tasks catalogue](../../crates/mimux-server/src/tasks_module/catalogue.rs) and [the git catalogue](../../crates/mimux-server/src/git_module/catalogue.rs).

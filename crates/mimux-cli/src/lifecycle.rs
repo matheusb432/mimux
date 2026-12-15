@@ -22,6 +22,8 @@ use crate::{
     process::{self, CommandOutput, CommandRunner},
 };
 
+mod first_run;
+
 const SERVER_BINARY: &str = "mimux-server";
 /// Bounds each `--version` call that checks an executable Mimux runs, so a hung one fails the
 /// check rather than hanging setup or `mimux doctor`.
@@ -36,15 +38,24 @@ pub async fn setup(
     port: ConfiguredServerPort,
     configuration: &mut UserConfig,
     requested_name: Option<MachineName>,
+    non_interactive: bool,
 ) -> Result<Outcome, Error> {
     let runtime = Runtime::locate()?;
     runtime.validate()?;
     let machine_name = crate::machine_name::choose_for(configuration, requested_name)?;
     let database_path = database_path()?;
-    let settings = setup_settings(&database_path).await?;
-    if let Some(multiplexer) = settings.multiplexer {
-        require_multiplexer(multiplexer)?;
-    }
+    let (autostart_enabled, first_run) = match setup_settings(&database_path).await? {
+        Some(settings) => {
+            if let Some(multiplexer) = settings.multiplexer {
+                require_multiplexer(multiplexer)?;
+            }
+            (settings.autostart_enabled, None)
+        }
+        None => (
+            false,
+            Some(first_run::choose(&database_path, non_interactive)?),
+        ),
+    };
 
     let service = MimuxService::new(&runtime.server, port.get());
     let status = MimuxService::status().map_err(|error| native_service_error(&error))?;
@@ -54,21 +65,29 @@ pub async fn setup(
 
     configuration.save_server_port(port)?;
     crate::machine_name::save(configuration, &machine_name)?;
+    let mut initial = String::new();
+    if let Some(choices) = first_run {
+        first_run::save(&database_path, &choices)?;
+        initial = format!(
+            "First start: {} terminals, Default profile\n",
+            choices.lifecycle.as_str()
+        );
+    }
     if status != ServiceStatus::NotInstalled {
         MimuxService::unregister().map_err(|error| native_service_error(&error))?;
     }
     service
-        .register(settings.autostart_enabled)
+        .register(autostart_enabled)
         .map_err(|error| native_service_error(&error))?;
 
-    let autostart = if settings.autostart_enabled {
+    let autostart = if autostart_enabled {
         "enabled"
     } else {
         "disabled"
     };
 
     Ok(Outcome::success(format!(
-        "Mimux setup complete.\nConfiguration: {}\n{machine_name}\nService: registered and stopped\nAutostart: {autostart}\nNext: mimux up",
+        "Mimux setup complete.\nConfiguration: {}\n{machine_name}\n{initial}Service: registered and stopped\nAutostart: {autostart}\nNext: mimux up",
         configuration.path().display(),
     )))
 }
@@ -154,14 +173,14 @@ async fn set_autostart_consistently(
     Ok(())
 }
 
-async fn setup_settings(database_path: &Path) -> Result<SetupSettings, Error> {
+async fn setup_settings(database_path: &Path) -> Result<Option<SetupSettings>, Error> {
     if !database_path.try_exists().map_err(|error| {
         Error::Unexpected(format!(
             "checking the Mimux database path `{}` failed: {error}",
             database_path.display()
         ))
     })? {
-        return Ok(SetupSettings::default());
+        return Ok(None);
     }
     let mut connection = connect_database(database_path).await?;
     let columns: Vec<String> =
@@ -173,7 +192,7 @@ async fn setup_settings(database_path: &Path) -> Result<SetupSettings, Error> {
         .iter()
         .any(|column| column == "terminal_shell_lifecycle")
     {
-        return Ok(SetupSettings::default());
+        return Ok(Some(SetupSettings::default()));
     }
     let saved_lifecycle: String = sqlx::query_scalar(
         "SELECT terminal_shell_lifecycle FROM system_settings WHERE system_settings_id = 1",
@@ -193,10 +212,10 @@ async fn setup_settings(database_path: &Path) -> Result<SetupSettings, Error> {
     } else {
         false
     };
-    Ok(SetupSettings {
+    Ok(Some(SetupSettings {
         multiplexer: lifecycle_multiplexer(&saved_lifecycle),
         autostart_enabled,
-    })
+    }))
 }
 
 #[derive(Default)]
@@ -228,12 +247,14 @@ const fn multiplexer_version_flag(multiplexer: TerminalMultiplexer) -> &'static 
     }
 }
 
-/// The multiplexer the database at `database_path` selects, read without creating or migrating
-/// it; none for direct shells or while no database exists.
+/// The multiplexer selected in the database or, before it exists, by setup.
 pub(crate) async fn saved_multiplexer(
     database_path: &Path,
 ) -> Result<Option<TerminalMultiplexer>, Error> {
-    Ok(setup_settings(database_path).await?.multiplexer)
+    match setup_settings(database_path).await? {
+        Some(settings) => Ok(settings.multiplexer),
+        None => Ok(first_run::pending(database_path)?.and_then(|run| run.lifecycle.multiplexer())),
+    }
 }
 
 async fn connect_database(path: &Path) -> Result<SqliteConnection, Error> {

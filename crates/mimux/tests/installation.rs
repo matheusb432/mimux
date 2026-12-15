@@ -20,6 +20,7 @@ static TEST_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../mimux-migrato
 
 struct Fixture {
     directory: tempfile::TempDir,
+    home: PathBuf,
     bin_directory: PathBuf,
     config: PathBuf,
     data_home: PathBuf,
@@ -39,11 +40,12 @@ impl Fixture {
             systemctl_log: directory.path().join("systemctl.log"),
             service_state: directory.path().join("service.state"),
             xdg_config_home: directory.path().join("xdg-config"),
+            home,
             bin_directory,
             directory,
         };
         fs::create_dir_all(&fixture.bin_directory)?;
-        fs::create_dir_all(home)?;
+        fs::create_dir_all(&fixture.home)?;
         fixture.write_executable(
             "tmux",
             "#!/bin/sh\n[ \"$*\" = \"-V\" ] && { printf 'tmux 3.5a\\n'; exit 0; }\nexit 64\n",
@@ -66,7 +68,7 @@ impl Fixture {
         command
             .env_clear()
             .env("PATH", self.path()?)
-            .env("HOME", self.directory.path().join("home"))
+            .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.xdg_config_home)
             .env("XDG_DATA_HOME", &self.data_home)
             .env("XDG_STATE_HOME", self.directory.path().join("state"))

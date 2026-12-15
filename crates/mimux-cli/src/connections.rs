@@ -157,7 +157,7 @@ async fn start(
     let service = mimux_native_service::MimuxService::status()
         .map_err(|error| Error::Unavailable(error.to_string()))?;
     if service == mimux_native_service::ServiceStatus::NotInstalled {
-        crate::lifecycle::setup(port, configuration, None).await?;
+        crate::lifecycle::setup(port, configuration, None, true).await?;
     }
     crate::lifecycle::up()?;
     let deadline = Instant::now() + SERVER_READY_WAIT_MAX;

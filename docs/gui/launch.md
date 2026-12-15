@@ -4,11 +4,11 @@
 
 `mimux-gui --help` lists its commands and options: the session window by default, `open`, `settings`, `status`, `stop`, and the `quake` and `ask` windows.
 
-The workspace and the quake use a local server with the tmux or herdr-core terminal lifecycle and at least one profile, and the Ask window one with either lifecycle.
+The session, quake, and Ask windows need a local server running tmux or herdr-core and a profile. The quake and Ask use a profile for their appearance editor.
+If the server answers but needs [setup](#finish-setup), the window guides you through it. An unknown `--profile` still reports a launch error.
 The window connects to the [local socket](../agents/backend.md#local-socket) of the instance its port names, as CLI commands do.
 When no server answers on that socket, the session and Ask windows open a recovery window holding the lost-server panel with Retry now, Start server, and the error behind Details. It retries and opens the workspace once the server answers, keeping the requested session or Settings tab.
 The quake opens its own window instead and shows the panel there, with a [local shell](quake.md#without-a-server) on offer, until the server answers, as it also does when the server stops answering after the launch check, such as while it restarts.
-A server on direct shells or without a profile, or an unknown `--profile`, still reports a launch error.
 A server that refuses the quake only on one of its later attempts turns the panel to say the server refused this window and why, with the error behind Details, and the header to read Server refused the window; the quake then tries again only on Retry now or Start server, and Local shell stays on offer.
 [Local server discovery](../../crates/mimux-client/src/local_server.rs) owns the configuration, database, and port selection shared with the CLI.
 
@@ -30,6 +30,16 @@ It takes no `--profile`; [the launch](../../crates/mimux-gui/src/application.rs)
 
 `mimux-gui status` also prints the window's process id, `mimux-gui stop` succeeds when no window runs, and neither opens a display.
 `mimux-gui quake`, `mimux-gui quake status`, and `mimux-gui quake stop` do the same for the port's [quake window](quake.md#quake-window), and `mimux-gui ask`, `mimux-gui ask status`, and `mimux-gui ask stop` for its [Ask window](ask.md#ask-window).
+
+## Finish setup
+
+Open `mimux-gui` to finish setup. The panel shows the steps your server still needs. A background launch skips the window if setup is pending.
+
+1. If the server runs direct shells, choose **Use tmux** or **Use herdr-core**. Install the corresponding program (`tmux` or `hc`) first. The choice applies to the whole server. With tmux, Mimux sees your existing tmux sessions and its sessions appear in `tmux ls`.
+2. If a choice is saved but the server still runs direct shells, save your work before choosing **Restart server**. Restarting ends direct shells and disconnects clients. If you started the server outside the Mimux user service, restart it yourself and choose **Check again**.
+3. If there is no active profile, choose **Create profile**. Mimux activates the first existing profile or creates **Default** with your active projects. You can [edit the profile](catalog-editor.md) later.
+
+The window continues the original launch when the server is ready. **Check again** also picks up setup completed elsewhere. Closing the panel cancels the launch and keeps any choices already saved.
 
 ## Logs, settings, and launcher entries
 

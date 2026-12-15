@@ -59,7 +59,7 @@ smoke bin_directory port='7681':
 
     "$mimux" --version
     "$server" --version
-    "$mimux" setup
+    "$mimux" setup --non-interactive
     wait_for_status 3
     "$mimux" up
     wait_for_status 0

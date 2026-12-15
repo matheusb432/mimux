@@ -70,7 +70,7 @@ pub enum Command {
     Forward(crate::forward::Arguments),
     #[command(about = "Export or import portable Mimux data for cross-machine handoff.")]
     Data(DataArgs),
-    /// Validate prerequisites, name this machine, and register the stopped user service.
+    /// Choose how terminals run on first setup, name this machine and register the stopped service.
     Setup(SetupArgs),
     /// Start the registered Mimux user service.
     Up,
@@ -140,6 +140,10 @@ pub struct TailscaleActionArgs {
 
 #[derive(Debug, Args)]
 pub struct SetupArgs {
+    /// Skip first-run questions. Use tmux when available on Unix, otherwise plain shells.
+    /// Leave the new Default profile empty.
+    #[arg(long)]
+    pub non_interactive: bool,
     /// Name this machine, as `remote.name` in the configuration. Without it, a configured name
     /// stays, and a missing one comes from this computer's host name while `remote.hosts` lists
     /// no other machine.
@@ -482,7 +486,10 @@ mod tests {
     fn parses_setup_lifecycle_and_autostart_commands() {
         assert!(matches!(
             Cli::try_parse_from(["mimux", "setup"]).unwrap().command,
-            Command::Setup(SetupArgs { name: None })
+            Command::Setup(SetupArgs {
+                name: None,
+                non_interactive: false
+            })
         ));
         assert!(Cli::try_parse_from(["mimux", "setup", "--name", "my desk"]).is_err());
         assert!(matches!(

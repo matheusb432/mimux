@@ -1,5 +1,8 @@
-//! Starts the registered Mimux service from the lost-server panel, as `mimux up` does.
+//! Starts the registered Mimux service and restarts it after a lifecycle change.
 
+use anyhow::Context as _;
+use mimux_client::local_server::LocalEndpoint;
+use mimux_models::connections::ConfiguredServerPort;
 use mimux_native_service::{MimuxService, ServiceStatus};
 
 /// How a start request ended.
@@ -34,6 +37,49 @@ pub(crate) fn start_service() -> ServerStart {
     }
 }
 
+/// A manually started server can run beside the registered service on another port. Check
+/// which service owns the answering socket before stopping anything.
+pub(crate) async fn restart_service(port: ConfiguredServerPort) -> anyhow::Result<()> {
+    let endpoint = LocalEndpoint::for_port(port)?;
+    let socket = tokio::net::UnixStream::connect(endpoint.path()).await?;
+    let pid = socket.peer_cred()?.pid();
+    let service_pid = service_command(&["show", "--property=MainPID", "--value"]).await?;
+    anyhow::ensure!(
+        service_owns_socket(&service_pid, pid),
+        "This server runs outside the Mimux user service. Restart the server on port {port} \
+         manually, then choose Check again."
+    );
+    drop(socket);
+    // A separate stop and start could strand the server if the window closes during the stop.
+    service_command(&["try-restart"]).await?;
+    Ok(())
+}
+
+fn service_owns_socket(main_pid: &str, peer_pid: Option<i32>) -> bool {
+    peer_pid.is_some_and(|pid| pid > 0 && main_pid.trim().parse::<i32>() == Ok(pid))
+}
+
+async fn service_command(arguments: &[&str]) -> anyhow::Result<String> {
+    let output = tokio::process::Command::new("systemctl")
+        .arg("--user")
+        .args(arguments)
+        .arg("mimux.service")
+        .env_remove("GDK_DEBUG")
+        .env_remove("GDK_DISABLE")
+        .env_remove("GSK_RENDERER")
+        .kill_on_drop(true)
+        .output()
+        .await
+        .context("contacting the Mimux user service manager")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "The service manager reported {}. {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
 impl ServerStart {
     pub(crate) fn notice(&self) -> StartNotice {
         match self {
@@ -61,6 +107,15 @@ impl ServerStart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_requires_the_running_service_to_own_the_selected_socket() {
+        assert!(service_owns_socket("837\n", Some(837)));
+        assert!(!service_owns_socket("837\n", Some(843)));
+        assert!(!service_owns_socket("0\n", Some(0)));
+        assert!(!service_owns_socket("", None));
+        assert!(!service_owns_socket("unknown", Some(837)));
+    }
 
     #[test]
     fn a_started_or_running_service_waits_for_the_server_and_retries() {

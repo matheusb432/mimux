@@ -24,6 +24,8 @@ use crate::{
     state::{AppState, ConfiguredAutostartManager, DynTerminal, StreamState},
 };
 
+mod first_run;
+
 /// How long the local socket lets its open requests finish once shutdown starts.
 const LOCAL_SOCKET_SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(2);
 
@@ -343,6 +345,7 @@ async fn open_application_database(
     database_path: &std::path::Path,
     local_machine: &mimux_models::MachineName,
 ) -> anyhow::Result<sqlx::SqlitePool> {
+    first_run::initialize(database_path).await?;
     let pool = mimux_infra::db::build_runtime_pool(database_path)
         .await
         .with_context(|| {

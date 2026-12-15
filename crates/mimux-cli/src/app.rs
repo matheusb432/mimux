@@ -84,7 +84,13 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
         Command::Setup(arguments) => {
             let mut configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;
-            crate::lifecycle::setup(port, &mut configuration, arguments.name).await
+            crate::lifecycle::setup(
+                port,
+                &mut configuration,
+                arguments.name,
+                arguments.non_interactive,
+            )
+            .await
         }
         Command::Up => crate::lifecycle::up(),
         Command::Down => crate::lifecycle::down(),

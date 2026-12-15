@@ -71,7 +71,8 @@ The terminal session verbs take `--host` for a configured host, which the server
 ## Configuration and lifecycle
 
 Setup validates the matching sibling `mimux-server` and prerequisites, and chooses this machine's name through [the machine name choice](../../crates/mimux-cli/src/machine_name.rs), before stopping an existing service.
-Validate tmux, or herdr-core's `hc`, only when the database selects that lifecycle; missing settings use shell.
+Without a database, [first-run setup](../../crates/mimux-cli/src/lifecycle/first_run.rs) probes the available terminal programs and saves [the choices](../../crates/mimux-wire/src/first_run.rs) beside the database path for [server startup](backend.md#database-lifecycle). [Platform installation](../platform-installation.md#setup) describes the prompts and defaults.
+With a database, validate the multiplexer its saved lifecycle selects. Missing settings in an older database use shell.
 Setup registers the service without starting it and preserves persisted autostart; autostart is opt-in.
 On Linux, [the unit](../../crates/mimux-native-service/src/platform/linux.rs) sends the initial stop signal to the server, so its terminal streams end as lost before the attachments it started exit, and clients reattach once it returns.
 [`just ship`](../../xtask/src/verbs/ship.rs) deploys copies of the release executables and registers the service from them, so later builds cannot change what a restart runs.

@@ -3,6 +3,119 @@
 
 use super::*;
 
+fn first_run_fixture() -> TestResult<Fixture> {
+    let mut fixture = Fixture::new()?;
+    fixture.home = fixture.directory.path().to_owned();
+    for program in ["systemd-run", "claude", "codex"] {
+        fixture.write_executable(program, "#!/bin/sh\nexit 64\n")?;
+    }
+    fixture.write_executable(
+        "hc",
+        "#!/bin/sh\n[ \"$*\" = \"--version\" ] || exit 64\nprintf 'hc 1.0\\n'\n",
+    )?;
+    Ok(fixture)
+}
+
+fn setup_in_terminal(fixture: &Fixture, directory: &Path, answers: &str) -> TestResult<Output> {
+    use std::io::Write as _;
+
+    let pty = nix::pty::openpty(None, None)?;
+    let mut controller = fs::File::from(pty.master);
+    let terminal = fs::File::from(pty.slave);
+    controller.write_all(answers.as_bytes())?;
+    Ok(fixture
+        .command(Path::new("timeout"))?
+        .args(["30", env!("CARGO_BIN_EXE_mimux"), "setup", "--name", "desk"])
+        .current_dir(directory)
+        .stdin(terminal.try_clone()?)
+        .stdout(terminal)
+        .output()?)
+}
+
+#[test]
+fn scripted_setup_prefers_tmux_and_skips_the_directory_even_with_hc() -> TestResult {
+    for lifecycle in ["tmux", "shell"] {
+        let fixture = first_run_fixture()?;
+        if lifecycle == "shell" {
+            fixture.write_executable("tmux", "#!/bin/sh\nexit 64\n")?;
+        }
+        let setup = fixture.run(Path::new(env!("CARGO_BIN_EXE_mimux")), &["setup"])?;
+        assert!(setup.status.success(), "{}", stderr(&setup));
+        assert!(setup.stderr.is_empty(), "{}", stderr(&setup));
+        let server = fixture.start_server()?;
+        let settings = fixture.api_json(server.port, &["settings", "get"])?;
+        assert_eq!(settings["configured_terminal_shell_lifecycle"], lifecycle);
+        assert_eq!(settings["active_terminal_shell_lifecycle"], lifecycle);
+        let active = fixture.api_json(server.port, &["profile", "active"])?;
+        assert_eq!(active["name"], "Default");
+        assert_eq!(active["projects"], serde_json::json!([]));
+    }
+    Ok(())
+}
+
+#[test]
+fn interactive_setup_adds_the_chosen_directory_once_and_keeps_later_edits() -> TestResult {
+    let fixture = first_run_fixture()?;
+    let directory = fixture.home.join("my-project");
+    fs::create_dir(&directory)?;
+    let setup = setup_in_terminal(&fixture, &directory, "shell\nyes\n")?;
+    let prompt = stderr(&setup);
+    assert!(setup.status.success(), "{prompt}");
+    assert!(prompt.contains("tmux ls"), "{prompt}");
+    assert!(prompt.contains("herdr-core"), "{prompt}");
+    assert!(prompt.contains("my-project"), "{prompt}");
+    let server = fixture.start_server()?;
+    let port = server.port;
+    let settings = fixture.api_json(port, &["settings", "get"])?;
+    assert_eq!(settings["active_terminal_shell_lifecycle"], "shell");
+    let active = fixture.api_json(port, &["profile", "active"])?;
+    assert_eq!(active["projects"], serde_json::json!(["MPRJ"]));
+    let project = fixture.api_json(port, &["project", "get", "MPRJ"])?;
+    assert_eq!(project["directory"], directory.to_string_lossy().as_ref());
+    assert_eq!(project["mux_session_name"], "mprj");
+
+    fixture.api_success(port, &["settings", "shell-lifecycle", "tmux"])?;
+    let id = result_id(&active)?;
+    fixture.api_success(port, &["profile", "projects", "remove", &id, "MPRJ"])?;
+    drop(server);
+    let repeated = setup_in_terminal(&fixture, &directory, "\x04")?;
+    assert!(repeated.status.success(), "{}", stderr(&repeated));
+    assert!(repeated.stderr.is_empty(), "{}", stderr(&repeated));
+    let server = fixture.start_server()?;
+    let settings = fixture.api_json(server.port, &["settings", "get"])?;
+    assert_eq!(settings["active_terminal_shell_lifecycle"], "tmux");
+    let active = fixture.api_json(server.port, &["profile", "active"])?;
+    assert_eq!(result_id(&active)?, id);
+    assert_eq!(active["projects"], serde_json::json!([]));
+    Ok(())
+}
+
+#[test]
+fn interactive_setup_accepts_the_default_or_herdr_core_and_can_skip_the_project() -> TestResult {
+    for (answers, lifecycle) in [("\n\n", "tmux"), ("herdr-core\nn\n", "herdr-core")] {
+        let fixture = first_run_fixture()?;
+        let setup = setup_in_terminal(&fixture, &fixture.home, answers)?;
+        assert!(setup.status.success(), "{}", stderr(&setup));
+        let server = fixture.start_server()?;
+        let settings = fixture.api_json(server.port, &["settings", "get"])?;
+        assert_eq!(settings["active_terminal_shell_lifecycle"], lifecycle);
+        let active = fixture.api_json(server.port, &["profile", "active"])?;
+        assert_eq!(active["projects"], serde_json::json!([]));
+    }
+    Ok(())
+}
+
+#[test]
+fn interactive_setup_refuses_an_unavailable_lifecycle_before_registration() -> TestResult {
+    let fixture = first_run_fixture()?;
+    fixture.write_executable("hc", "#!/bin/sh\nexit 64\n")?;
+    let setup = setup_in_terminal(&fixture, &fixture.home, "herdr-core\n\x04")?;
+    assert_eq!(setup.status.code(), Some(2), "{}", stderr(&setup));
+    assert!(!fixture.config.exists());
+    assert!(!fixture.systemctl_log.exists());
+    Ok(())
+}
+
 #[test]
 fn terminal_attach_help_needs_no_configuration_or_service() -> TestResult {
     let fixture = Fixture::new()?;

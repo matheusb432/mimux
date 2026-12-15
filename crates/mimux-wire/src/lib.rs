@@ -10,6 +10,7 @@ pub mod desktop_entry;
 pub mod device_lock;
 pub mod feed_fingerprint;
 pub mod file_preview;
+pub mod first_run;
 pub mod ghostty;
 pub mod phone_computer_list;
 pub mod phone_relay;

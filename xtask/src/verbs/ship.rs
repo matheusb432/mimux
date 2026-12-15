@@ -119,7 +119,11 @@ fn deployment(root: &Path) -> Deployment {
             ["down"],
         ),
         start: [
-            Step::new("set up Mimux", &deployed_cli, ["setup"]),
+            Step::new(
+                "set up Mimux",
+                &deployed_cli,
+                ["setup", "--non-interactive"],
+            ),
             Step::new("start Mimux", deployed_cli, ["up"]),
         ],
     }
@@ -213,7 +217,10 @@ mod tests {
         assert_eq!(
             start.map(|step| (step.program, step.args)),
             [
-                (deployed_cli.clone(), vec!["setup".to_owned()]),
+                (
+                    deployed_cli.clone(),
+                    vec!["setup".to_owned(), "--non-interactive".to_owned()],
+                ),
                 (deployed_cli, vec!["up".to_owned()]),
             ]
         );

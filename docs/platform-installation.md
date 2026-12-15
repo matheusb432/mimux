@@ -26,7 +26,15 @@ Setup prints the name it gives this machine, `remote.name` in the configuration,
 
 Setup leaves autostart disabled. Enable or disable it explicitly with `mimux autostart enable` and `mimux autostart disable`, or use Settings > System after the server has started. These actions change the native login-start definition and the matching `system_settings` row. They do not start or stop the current server process.
 
-New databases select the direct-shell lifecycle. An existing database keeps its current choice. Windows requires no multiplexer for the default path.
+On a new Linux or macOS installation, run `mimux setup` in a terminal from the folder you want to work in. It asks what should run your terminals.
+
+- Press Enter for `tmux` when installed. Mimux uses your normal tmux server, so your existing sessions appear in Mimux and Mimux sessions appear in `tmux ls`.
+- Choose `herdr-core` when its `hc` command is available. Like tmux, it keeps sessions running across server restarts and supports mimux-gui, agent status and attention push.
+- Choose `shell` for plain shells that end with the server. This is the default when tmux is unavailable. See [Switching lifecycles](#switching-lifecycles) to change it later.
+
+Setup then offers to add the current folder as your first project. Type `yes` to include it or press Enter to skip it. Run `mimux up` to start the service. On that first start, Mimux saves the terminal choice and creates and activates the `Default` profile with the project if you accepted it.
+
+`mimux setup --non-interactive`, setup with redirected input or output, and setup through `mimux connect` skip the questions. For a fresh install they choose tmux when available and plain shells otherwise, and leave the profile empty. Windows uses plain shells without prompting. With an existing database, setup preserves your terminal choice, profiles and projects.
 
 ## Switching lifecycles
 

@@ -202,23 +202,10 @@ fn run_primary(
 ) -> anyhow::Result<glib::ExitCode> {
     libadwaita::StyleManager::default().set_color_scheme(libadwaita::ColorScheme::ForceDark);
     let entry = register_launcher_entries(&launch)?;
-    let unreachable = if launch.role == WindowRole::Quake {
-        quake_server_unreachable(launch.port)?
-    } else if launch.background {
-        if let Err(error) = server_check::check(launch.port, None) {
-            anyhow::ensure!(can_retry(&error), error);
-            eprintln!(
-                "mimux-gui: not starting the {} window in the background, since the server on port {} does not answer: {error:#}",
-                launch.role.launcher_name(),
-                launch.port
-            );
-            return Ok(glib::ExitCode::SUCCESS);
-        }
-        None
-    } else if !startup::check(application, launch.port, launch.profile.as_deref())? {
-        return Ok(glib::ExitCode::SUCCESS);
-    } else {
-        None
+    let unreachable = match startup::check(application, &launch)? {
+        startup::LaunchState::Ready => None,
+        startup::LaunchState::QuakeOffline(cause) => Some(cause),
+        startup::LaunchState::Cancelled => return Ok(glib::ExitCode::SUCCESS),
     };
     timing.finish(LaunchStep::ServerChecked);
     let backend = Backend::new()?;
@@ -332,20 +319,6 @@ fn start_window(
         }
         started => started,
     }
-}
-
-/// Why the quake's server does not answer, which the quake starts without, waiting for it; a
-/// server that answers but refuses the window, such as one rejecting the credential, fails the
-/// launch.
-fn quake_server_unreachable(port: ConfiguredServerPort) -> anyhow::Result<Option<String>> {
-    let Err(error) = server_check::check(port, None) else {
-        return Ok(None);
-    };
-    anyhow::ensure!(can_retry(&error), error);
-    eprintln!(
-        "mimux-gui: the server on port {port} does not answer, so the quake starts without it and connects once it answers: {error:#}"
-    );
-    Ok(Some(format!("{error:#}")))
 }
 
 /// Registers the launch's role's entry, and the session window the quake's too, returning the
@@ -494,7 +467,7 @@ fn raise_existing(
     launch: &Launch,
 ) -> anyhow::Result<glib::ExitCode> {
     if let Some(profile) = &launch.profile {
-        server_check::check(launch.port, Some(profile))?;
+        server_check::check(launch.port, Some(profile), server_check::Action::Check)?;
         application.activate_action(SELECT_PROFILE_ACTION, Some(&profile.to_variant()));
     }
     if let Some(session) = &launch.session {
