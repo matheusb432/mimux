@@ -5,13 +5,17 @@
 use std::{
     io::{PipeReader, Read as _},
     num::NonZeroUsize,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use anyhow::Context as _;
 use mimux_application::ports::IdleSuspendInhibitor as _;
 use mimux_infra::desktop_idle_suspend::DesktopIdleSuspendInhibitor;
-use mimux_models::agents::AgentsWorking;
+use mimux_models::{agents::AgentsWorking, system_settings::PowerSource};
 use tokio::sync::mpsc;
 
 use super::logind_sleep_inhibitor::start_bus;
@@ -237,6 +241,37 @@ async fn has_owner(bus: &zbus::Connection, name: &str) -> anyhow::Result<bool> {
         .await?
         .body()
         .deserialize()?)
+}
+
+struct FakePowerSupply(Arc<AtomicBool>);
+
+#[zbus::interface(name = "org.freedesktop.UPower")]
+impl FakePowerSupply {
+    #[zbus(property)]
+    fn on_battery(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[tokio::test]
+async fn sleep_policy_tracks_the_power_source_and_defaults_to_external_power() -> anyhow::Result<()>
+{
+    let (_daemon, system) = start_bus()?;
+    let desktop = DesktopIdleSuspendInhibitor::at_addresses(system.clone(), None, None);
+    assert_eq!(desktop.power_source().await, PowerSource::PluggedIn);
+    let battery = Arc::new(AtomicBool::new(true));
+    let _service = zbus::connection::Builder::address(system.as_str())?
+        .name("org.freedesktop.UPower")?
+        .serve_at(
+            "/org/freedesktop/UPower",
+            FakePowerSupply(Arc::clone(&battery)),
+        )?
+        .build()
+        .await?;
+    assert_eq!(desktop.power_source().await, PowerSource::Battery);
+    battery.store(false, Ordering::Relaxed);
+    assert_eq!(desktop.power_source().await, PowerSource::PluggedIn);
+    Ok(())
 }
 
 #[tokio::test]

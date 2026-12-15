@@ -1287,14 +1287,24 @@ fn spawn_sleep_hold(
     state: &AppState,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> Option<tokio::task::JoinHandle<()>> {
+    let (mode, active) = tokio::sync::watch::channel(mimux_models::system_settings::KeepAwake::Off);
+    let settings = crate::sleep_hold::follow_settings(
+        state.database.clone(),
+        state.committed_changes.subscribe(),
+        mimux_infra::desktop_idle_suspend::DesktopIdleSuspendInhibitor::system(),
+        mode,
+        cancellation.clone(),
+    );
     let agents = crate::sleep_hold::follow_agents(
         mimux_infra::desktop_idle_suspend::DesktopIdleSuspendInhibitor::system(),
         state.agents.subscribe_local(),
+        active.clone(),
         state.sleep_holds.clone(),
         cancellation.clone(),
     );
     let terminal_use = crate::sleep_hold::follow_terminal_use(
         mimux_infra::desktop_idle_suspend::DesktopIdleSuspendInhibitor::system(),
+        active,
         state.sleep_holds.clone(),
         cancellation.clone(),
     );
@@ -1313,7 +1323,7 @@ fn spawn_sleep_hold(
         cancellation.clone(),
     );
     Some(tokio::spawn(async move {
-        tokio::join!(agents, terminal_use, peers);
+        tokio::join!(settings, agents, terminal_use, peers);
     }))
 }
 

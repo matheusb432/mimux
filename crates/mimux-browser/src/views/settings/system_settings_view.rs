@@ -7,6 +7,7 @@ use mimux_i18n::{
 };
 use mimux_models::{
     FileIconTheme, TerminalMultiplexer, TerminalShellLifecycle, TerminalTabTitleMode,
+    system_settings::{KeepAwake, PowerSource},
 };
 use mimux_ui_contracts::test_ids;
 
@@ -43,7 +44,7 @@ use crate::{
             network_saving_preference::NetworkSavingPreference,
             push_device::{self, PushDeviceError, PushDeviceState},
             system_settings::{
-                SystemSettingsContext, set_autostart, set_file_icon_theme,
+                SystemSettingsContext, set_autostart, set_file_icon_theme, set_keep_awake,
                 set_terminal_shell_lifecycle, set_terminal_tab_title_mode,
             },
             workspace_rail_storage::WorkspaceRailPreference,
@@ -406,6 +407,72 @@ fn AutostartSetting(state: SystemSettingsContext) -> impl IntoView {
             </SettingsRow>
         </Card>
         <Note>{move || t_string!(i18n, system_settings.autostart_note)}</Note>
+    }
+}
+
+#[component]
+fn KeepAwakeSetting(state: SystemSettingsContext, source: PowerSource) -> impl IntoView {
+    let i18n = use_i18n();
+    let save = save_computer_setting(
+        state,
+        move |client, mode| async move { set_keep_awake(&client, source, mode).await },
+        SaveToasts {
+            log_context: "saving sleep setting",
+            saved: |locale, _| td_string!(locale, system_settings.keep_awake_saved).to_owned(),
+            failed: |locale| td_string!(locale, system_settings.keep_awake_save_failed).to_owned(),
+        },
+    );
+    let id = match source {
+        PowerSource::PluggedIn => "keep-awake",
+        PowerSource::Battery => "keep-awake-on-battery",
+    };
+    let label = Signal::derive(move || match source {
+        PowerSource::PluggedIn => t_string!(i18n, system_settings.keep_awake_plugged_in).to_owned(),
+        PowerSource::Battery => t_string!(i18n, system_settings.keep_awake_on_battery).to_owned(),
+    });
+    let options = Memo::new(move |_| {
+        KeepAwake::ALL
+            .map(|mode| {
+                let text = match mode {
+                    KeepAwake::AgentsAndTerminals => {
+                        t_string!(i18n, system_settings.keep_awake_both)
+                    }
+                    KeepAwake::Terminals => t_string!(i18n, system_settings.keep_awake_terminals),
+                    KeepAwake::Off => t_string!(i18n, system_settings.keep_awake_off),
+                };
+                SelectOption::new(mode.as_str(), text, false)
+            })
+            .to_vec()
+    });
+    let selected_value = Signal::derive(move || {
+        state
+            .snapshot
+            .get()
+            .map_or_default(|settings| settings.keep_awake)
+            .mode(source)
+            .as_str()
+            .to_owned()
+    });
+    let disabled = Signal::derive(move || state.snapshot.get().is_none() || save.pending().get());
+
+    view! {
+        <SettingsRow presentation=SettingsRowPresentation::Field>
+            <FieldLabel for_id=id label />
+            <div class="settings-choice-field">
+                <Select
+                    id=id
+                    options=options.into()
+                    selected_value
+                    disabled
+                    aria_label=label
+                    on_change=Callback::new(move |value: String| {
+                        if let Ok(mode) = KeepAwake::try_from(value.as_str()) {
+                            save.dispatch_local(mode);
+                        }
+                    })
+                />
+            </div>
+        </SettingsRow>
     }
 }
 
@@ -853,6 +920,12 @@ pub(crate) fn SystemSettingsView() -> impl IntoView {
                     </h2>
                     <Note>{move || t_string!(i18n, system_settings.scope_computer_hint)}</Note>
                     <AutostartSetting state />
+                    <Eyebrow>{move || t_string!(i18n, system_settings.keep_awake)}</Eyebrow>
+                    <Card>
+                        <KeepAwakeSetting state source=PowerSource::PluggedIn />
+                        <KeepAwakeSetting state source=PowerSource::Battery />
+                    </Card>
+                    <Note>{move || t_string!(i18n, system_settings.keep_awake_note)}</Note>
                     <FileIconThemeSetting state />
                     <TerminalTabTitleModeSetting state />
                     <TerminalShellLifecycleSetting state />

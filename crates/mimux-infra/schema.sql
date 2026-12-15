@@ -350,7 +350,9 @@ CREATE TABLE "system_settings" (
     default_terminal_layout_id INTEGER NOT NULL REFERENCES terminal_layout ON DELETE RESTRICT,
     terminal_tab_title_mode TEXT NOT NULL DEFAULT 'name'
         CHECK (terminal_tab_title_mode IN ('name', 'terminal', 'name_and_terminal'))
-) STRICT;
+, keep_awake TEXT NOT NULL DEFAULT 'agents_and_terminals'
+CHECK (keep_awake IN ('agents_and_terminals', 'terminals', 'off')), keep_awake_on_battery TEXT NOT NULL DEFAULT 'terminals'
+CHECK (keep_awake_on_battery IN ('agents_and_terminals', 'terminals', 'off'))) STRICT;
 
 CREATE TABLE terminal_action (
     terminal_action_id INTEGER PRIMARY KEY,

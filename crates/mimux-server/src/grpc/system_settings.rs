@@ -5,6 +5,7 @@ use mimux_application::system_settings::{
     get_system_settings::{self, GetSystemSettingsError},
     set_autostart::{self, SetAutostartError},
     set_file_icon_theme::{self, SetFileIconThemeError},
+    set_keep_awake,
     set_terminal_shell_lifecycle::{self, SetTerminalShellLifecycleError},
     set_terminal_tab_title_mode::{self, SetTerminalTabTitleModeError},
 };
@@ -14,10 +15,10 @@ use mimux_wire::{
     pb::{
         DisableAutostartRequest, DisableAutostartResponse, EnableAutostartRequest,
         EnableAutostartResponse, ErrorReason, GetSystemSettingsRequest, GetSystemSettingsResponse,
-        SetFileIconThemeRequest, SetFileIconThemeResponse, SetTerminalShellLifecycleRequest,
-        SetTerminalShellLifecycleResponse, SetTerminalTabTitleModeRequest,
-        SetTerminalTabTitleModeResponse, WatchSystemSettingsResponse,
-        system_settings_service_server::SystemSettingsService,
+        SetFileIconThemeRequest, SetFileIconThemeResponse, SetKeepAwakeRequest,
+        SetKeepAwakeResponse, SetTerminalShellLifecycleRequest, SetTerminalShellLifecycleResponse,
+        SetTerminalTabTitleModeRequest, SetTerminalTabTitleModeResponse,
+        WatchSystemSettingsResponse, system_settings_service_server::SystemSettingsService,
     },
 };
 use tokio::sync::broadcast::error::RecvError;
@@ -87,6 +88,12 @@ fn encode_settings(
             active_terminal_shell_lifecycle,
         )),
         autostart_enabled: settings.autostart_enabled(),
+        keep_awake: i32::from(mimux_wire::pb::KeepAwake::from(
+            settings.keep_awake().plugged_in,
+        )),
+        keep_awake_on_battery: i32::from(mimux_wire::pb::KeepAwake::from(
+            settings.keep_awake().on_battery,
+        )),
         file_icon_theme: i32::from(mimux_wire::pb::FileIconTheme::from(
             settings.file_icon_theme(),
         )),
@@ -207,6 +214,27 @@ impl SystemSettingsService for SystemSettingsApi {
         Ok(Response::new(SetTerminalTabTitleModeResponse {
             settings: Some(self.changed_settings(settings)),
         }))
+    }
+
+    async fn set_keep_awake(
+        &self,
+        request: Request<SetKeepAwakeRequest>,
+    ) -> Result<Response<SetKeepAwakeResponse>, Status> {
+        let (source, mode) = request
+            .into_inner()
+            .decode_setting()
+            .map_err(|_| invalid_argument("keep_awake"))?;
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        set_keep_awake::execute(
+            set_keep_awake::SetKeepAwake { source, mode },
+            &mut connection,
+        )
+        .await
+        .map_err(|error| unexpected_settings_status("saving sleep setting failed", &error))?;
+        self.state
+            .committed_changes
+            .publish(CommittedChange::SystemSettings);
+        Ok(Response::new(SetKeepAwakeResponse {}))
     }
 
     async fn enable_autostart(

@@ -36,6 +36,7 @@ use mimux_application::ports::{IdleSuspendInhibitor, SleepInhibitor, SleepInhibi
 use mimux_models::{
     agents::AgentsWorking,
     sleep_hold::{IdleSuspend, IdleSuspendCountStart, IdleSuspendDelay},
+    system_settings::PowerSource,
 };
 use zbus::zvariant::OwnedValue;
 
@@ -166,8 +167,7 @@ impl DesktopIdleSuspendInhibitor {
     /// GNOME's idle-suspend delay for the power source the machine runs on, as `gsettings` reads
     /// it; `None` when GNOME does not idle-suspend it or the settings cannot be read.
     async fn gnome_idle_suspend_delay(&self) -> Option<IdleSuspendDelay> {
-        let on_battery = self.on_battery().await;
-        let (action_key, timeout_key) = if on_battery {
+        let (action_key, timeout_key) = if self.power_source().await == PowerSource::Battery {
             (
                 "sleep-inactive-battery-type",
                 "sleep-inactive-battery-timeout",
@@ -182,10 +182,10 @@ impl DesktopIdleSuspendInhibitor {
         }
     }
 
-    /// Whether the machine runs on its battery, as `UPower` says; on its charger when it cannot.
-    async fn on_battery(&self) -> bool {
+    /// Uses external power when `UPower` cannot report the power source.
+    pub async fn power_source(&self) -> PowerSource {
         let Ok(system) = self.system.connect().await else {
-            return false;
+            return PowerSource::PluggedIn;
         };
         let reply = system
             .call_method(
@@ -196,11 +196,16 @@ impl DesktopIdleSuspendInhibitor {
                 &(UPOWER_NAME, "OnBattery"),
             )
             .await;
-        reply
+        if reply
             .ok()
             .and_then(|reply| reply.body().deserialize::<OwnedValue>().ok())
             .and_then(|value| bool::try_from(value).ok())
-            .unwrap_or(false)
+            == Some(true)
+        {
+            PowerSource::Battery
+        } else {
+            PowerSource::PluggedIn
+        }
     }
 }
 

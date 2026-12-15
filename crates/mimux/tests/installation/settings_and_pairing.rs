@@ -9,6 +9,11 @@ fn settings_and_push_api_commands_use_the_persisted_server_state() -> TestResult
     let fixture = Fixture::new()?;
     let server = fixture.start_server()?;
     let port = server.port;
+    fixture.api_success(port, &["settings", "keep-awake", "off"])?;
+    fixture.api_success(
+        port,
+        &["settings", "keep-awake-on-battery", "agents_and_terminals"],
+    )?;
     fixture.api_success(port, &["settings", "file-icon-theme", "material"])?;
     fixture.api_success(
         port,
@@ -23,6 +28,8 @@ fn settings_and_push_api_commands_use_the_persisted_server_state() -> TestResult
     fixture.api_success(port, &["settings", "autostart", "disable"])?;
     fixture.api_success(port, &["settings", "shell-lifecycle", "shell"])?;
     let settings = fixture.api_json(port, &["settings", "get"])?;
+    assert_eq!(settings["keep_awake"], "off");
+    assert_eq!(settings["keep_awake_on_battery"], "agents_and_terminals");
     assert_eq!(settings["file_icon_theme"], "material");
     assert_eq!(settings["terminal_tab_title_mode"], "name_and_terminal");
     assert_eq!(settings["configured_terminal_shell_lifecycle"], "shell");

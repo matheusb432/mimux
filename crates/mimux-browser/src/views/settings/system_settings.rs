@@ -2,7 +2,10 @@
 
 use leptos::prelude::*;
 use mimux_client::{MimuxClient, request};
-use mimux_models::{FileIconTheme, GatewayMachine, TerminalShellLifecycle, TerminalTabTitleMode};
+use mimux_models::{
+    FileIconTheme, GatewayMachine, TerminalShellLifecycle, TerminalTabTitleMode,
+    system_settings::{KeepAwake, KeepAwakeSettings, PowerSource},
+};
 use mimux_wire::{
     decode_file_icon_theme, decode_terminal_shell_lifecycle, decode_terminal_tab_title_mode,
     pb::{
@@ -31,6 +34,7 @@ pub(crate) struct SystemSettingsSnapshot {
     pub(crate) active_terminal_shell_lifecycle: TerminalShellLifecycle,
     pub(crate) autostart_enabled: bool,
     pub(crate) file_icon_theme: FileIconTheme,
+    pub(crate) keep_awake: KeepAwakeSettings,
     pub(crate) terminal_tab_title_mode: TerminalTabTitleMode,
 }
 
@@ -225,7 +229,7 @@ impl VisibleFeed for SettingsStream {
                 self.context.disconnect();
                 self.fallback_read_requested = true;
             }
-            // A page without streams, such as one on plain LAN HTTP, reads once per return.
+            // A page without streams reads once per return.
             StreamAttemptEnd::OpeningFailed => {
                 if !self.fallback_read_requested {
                     self.context.refresh();
@@ -296,6 +300,20 @@ pub(crate) async fn set_terminal_tab_title_mode(
     decode_settings(response.settings)
 }
 
+pub(crate) async fn set_keep_awake(
+    client: &MimuxClient,
+    source: PowerSource,
+    mode: KeepAwake,
+) -> Result<(), RequestError> {
+    client
+        .system_settings()
+        .set_keep_awake(request(mimux_wire::pb::SetKeepAwakeRequest::new(
+            source, mode,
+        )))
+        .await?;
+    Ok(())
+}
+
 pub(crate) async fn set_file_icon_theme(
     grpc_client: &MimuxClient,
     file_icon_theme: FileIconTheme,
@@ -324,6 +342,9 @@ fn decode_settings(
         )
         .map_err(|_| RequestError::InvalidResponse)?,
         autostart_enabled: settings.autostart_enabled,
+        keep_awake: settings
+            .keep_awake_settings()
+            .map_err(|_| RequestError::InvalidResponse)?,
         file_icon_theme: decode_file_icon_theme(settings.file_icon_theme)
             .map_err(|_| RequestError::InvalidResponse)?,
         terminal_tab_title_mode: decode_terminal_tab_title_mode(settings.terminal_tab_title_mode)
@@ -341,6 +362,7 @@ mod tests {
             active_terminal_shell_lifecycle: TerminalShellLifecycle::Shell,
             autostart_enabled,
             file_icon_theme: FileIconTheme::default(),
+            keep_awake: KeepAwakeSettings::default(),
             terminal_tab_title_mode: TerminalTabTitleMode::default(),
         }
     }

@@ -202,7 +202,7 @@ Control edits require `expected_revision` and `changes`; omitted title/variants 
 Layouts reject deletion of the default, and referenced menus/keybars/controls or actions can return an in-use conflict.
 Placement changes must leave each menu and keybar valid; removing its only entry is rejected by the [placement operation](../crates/mimux-application/src/terminal_actions/replace_terminal_action_placements.rs).
 
-## System settings: five database mutations
+## System settings: six database mutations
 
 [Browser owner](../crates/mimux-browser/src/views/settings/system_settings.rs), [RPC contract](../crates/mimux-wire/proto/mimux/v1/system_settings_service.proto), [CLI owner](../crates/mimux-cli/src/settings.rs).
 
@@ -211,10 +211,11 @@ Placement changes must leave each menu and keybar valid; removing its only entry
 | `SetTerminalShellLifecycle` | `settings shell-lifecycle VALUE` | Persists the lifecycle for the next server start. |
 | `SetFileIconTheme` | `settings file-icon-theme VALUE` | Persists the file-icon catalog selection. |
 | `SetTerminalTabTitleMode` | `settings terminal-tab-title VALUE` | Persists what every client's terminal tabs show. |
+| `SetKeepAwake` | `settings keep-awake VALUE` or `settings keep-awake-on-battery VALUE` | Changes the [Linux sleep policy](connections.md#keeping-a-linux-computer-awake) for one power source. |
 | `EnableAutostart` | `settings autostart enable` | Enables native login startup and persists the preference. |
 | `DisableAutostart` | `settings autostart disable` | Disables native login startup and persists the preference. |
 
-`settings get` reports both configured and active terminal lifecycles, icon theme, terminal tab title mode, and autostart.
+`settings get` reports both configured and active terminal lifecycles, icon theme, terminal tab title mode, `keep_awake`, `keep_awake_on_battery`, and autostart.
 [System-setting models](../crates/mimux-models/src/system_settings.rs) own accepted selections.
 The existing top-level `autostart enable/disable` commands also work when the server is stopped; `settings autostart` calls the PWA's RPCs through the running server.
 

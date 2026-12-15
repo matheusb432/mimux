@@ -96,7 +96,33 @@ A round status mark sits at the end of the app bar on every screen but Connectio
 
 The installed app runs the version it last received in full from the computer that served it, which it starts when that computer takes more than a second to send the app; when it has none, it waits for that computer. Update that computer, then open the app while it answers so the new version is cached for when it is off.
 
-A computer stays awake while an agent works in one of its Mimux sessions, and while one of its terminals is in use from the app or another computer: input typed into such a terminal holds off the computer's idle suspend, GNOME's or hypridle's, and leaves its screen blanking and locking alone. A GNOME computer suspends once its idle-suspend delay has passed on GNOME's idle count with none of these holding its suspend off: a working agent, a terminal in use, which counts there for a minute past the last input, or for the delay when that is shorter, and a program that holds GNOME's suspend or idleness off, such as a playing video. GNOME restarts its idle count on use of the computer's own keyboard and mouse, on a wake from suspend, and when what is held off through it changes, such as when the last of those holds ends. A sleep block held through logind as the count reaches the delay refuses GNOME's suspend, which GNOME then gives up and tries again after the next such local use or wake. Another program's block does that, and so does the block working agents hold while GNOME's session manager holds nothing for them, which Mimux asks it for again every minute. An SSH session, a client that only reads, such as the app or a window left open on it, and an agent that runs outside a Mimux session do not keep a computer awake. Under hypridle, which counts only from that local use, a terminal's hold lasts until the delay has passed since the last input. While a computer shows its login screen, as after a logout, a terminal's hold is a weak logind sleep block that lasts a few minutes past the last input, so a login-screen suspend service that polls logind for sleep blocks, such as one that checks about once a minute and suspends once it has found none for the idle-suspend delay, sees it; under such a service, the computer sleeps about that delay after the last input, which Mimux reads from GNOME's idle-suspend setting. The login screen counts as in front even while a desktop session runs behind it, and the weak block does not stop the suspend of a desktop session someone then logs in to. A computer whose desktop does not idle-suspend it holds nothing for its terminals. The status mark's details list each computer a hold keeps awake and why, with when its desktop may suspend it at the earliest, such as "tower stays awake while a terminal there is in use, until about 15:02" or "gus stays awake while 2 agents work", and `mimux status` says what keeps its own computer awake.
+### Keeping a Linux computer awake
+
+In **Settings > System**, choose what keeps this computer awake when plugged in and on battery. The settings apply to the computer running the session. Changes apply without restarting Mimux. Desktops without a battery use the plugged-in setting. Mimux also uses that setting if UPower, the Linux power service, cannot report the power source.
+
+| Mode | What keeps the computer awake | Default for |
+| --- | --- | --- |
+| `agents_and_terminals` | Working agents in Mimux sessions and typing into terminals from the app or another computer | Plugged in |
+| `terminals` | Remote typing, including from a phone | Battery |
+| `off` | Neither activity | |
+
+The first command shows both settings. The next two switch off both holds.
+
+```sh
+mimux settings get
+mimux settings keep-awake off
+mimux settings keep-awake-on-battery off
+```
+
+Use any mode in the table in place of `off`. With the battery default, a laptop left alone can sleep while an agent works. The agent pauses until the laptop wakes and an in-flight request may fail. Other programs can still prevent sleep. These settings leave screen blanking and locking alone.
+
+Reading an open terminal, connecting over SSH or running an agent outside Mimux does not count. The status mark shows which computers Mimux is keeping awake, why and the earliest their desktops might suspend. Run `mimux status` for this computer.
+
+Remote typing delays automatic sleep on desktops configured to suspend when idle. The timing depends on the desktop.
+
+- **GNOME** starts its idle timer again when the hold ends, after up to a minute without typing or the idle delay if shorter. Local input and waking also reset the timer. If another program blocks a suspend request through logind, the Linux login manager, GNOME may wait until local input or a wake before trying again. This can also happen if GNOME's session manager cannot take the hold for a working agent.
+- **hypridle** counts from local activity, so Mimux keeps the hold for the idle delay after the last remote input.
+- **Login screen** uses a temporary logind block that a login-screen suspend service can detect for a few minutes after typing stops. Mimux estimates sleep time from GNOME's idle delay. The block applies while the login screen is in front, even over a running desktop, and lets a desktop you log in to suspend normally.
 
 ## Sessions on other hosts
 

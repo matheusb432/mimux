@@ -30,7 +30,9 @@ pub async fn execute(
             terminal_shell_lifecycle AS "terminal_shell_lifecycle!",
             autostart_enabled AS "autostart_enabled!: bool",
             file_icon_theme AS "file_icon_theme!",
-            terminal_tab_title_mode AS "terminal_tab_title_mode!"
+            terminal_tab_title_mode AS "terminal_tab_title_mode!",
+            keep_awake AS "keep_awake!",
+            keep_awake_on_battery AS "keep_awake_on_battery!"
         "#,
         file_icon_theme.as_str(),
     )

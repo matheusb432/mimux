@@ -176,6 +176,86 @@ pub struct TerminalShellLifecycleError {
     value: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PowerSource {
+    PluggedIn,
+    Battery,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeepAwake {
+    AgentsAndTerminals,
+    Terminals,
+    Off,
+}
+
+impl KeepAwake {
+    pub const ALL: [Self; 3] = [Self::AgentsAndTerminals, Self::Terminals, Self::Off];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AgentsAndTerminals => "agents_and_terminals",
+            Self::Terminals => "terminals",
+            Self::Off => "off",
+        }
+    }
+
+    #[must_use]
+    pub const fn holds_for_agents(self) -> bool {
+        matches!(self, Self::AgentsAndTerminals)
+    }
+
+    #[must_use]
+    pub const fn holds_for_terminals(self) -> bool {
+        matches!(self, Self::AgentsAndTerminals | Self::Terminals)
+    }
+}
+
+impl TryFrom<&str> for KeepAwake {
+    type Error = KeepAwakeError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::ALL
+            .into_iter()
+            .find(|mode| mode.as_str() == value)
+            .ok_or_else(|| KeepAwakeError {
+                value: value.to_owned(),
+            })
+    }
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+#[error("unsupported keep-awake mode: {value} (expected agents_and_terminals, terminals or off)")]
+pub struct KeepAwakeError {
+    value: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeepAwakeSettings {
+    pub plugged_in: KeepAwake,
+    pub on_battery: KeepAwake,
+}
+
+impl KeepAwakeSettings {
+    #[must_use]
+    pub const fn mode(self, source: PowerSource) -> KeepAwake {
+        match source {
+            PowerSource::PluggedIn => self.plugged_in,
+            PowerSource::Battery => self.on_battery,
+        }
+    }
+}
+
+impl Default for KeepAwakeSettings {
+    fn default() -> Self {
+        Self {
+            plugged_in: KeepAwake::AgentsAndTerminals,
+            on_battery: KeepAwake::Terminals,
+        }
+    }
+}
+
 /// Global settings shared by every profile and client device.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SystemSettings {
@@ -183,6 +263,7 @@ pub struct SystemSettings {
     autostart_enabled: bool,
     file_icon_theme: FileIconTheme,
     terminal_tab_title_mode: TerminalTabTitleMode,
+    keep_awake: KeepAwakeSettings,
 }
 
 impl SystemSettings {
@@ -192,12 +273,14 @@ impl SystemSettings {
         autostart_enabled: bool,
         file_icon_theme: FileIconTheme,
         terminal_tab_title_mode: TerminalTabTitleMode,
+        keep_awake: KeepAwakeSettings,
     ) -> Self {
         Self {
             terminal_shell_lifecycle,
             autostart_enabled,
             file_icon_theme,
             terminal_tab_title_mode,
+            keep_awake,
         }
     }
 
@@ -217,6 +300,11 @@ impl SystemSettings {
     }
 
     #[must_use]
+    pub const fn keep_awake(self) -> KeepAwakeSettings {
+        self.keep_awake
+    }
+
+    #[must_use]
     pub const fn terminal_tab_title_mode(self) -> TerminalTabTitleMode {
         self.terminal_tab_title_mode
     }
@@ -229,6 +317,7 @@ impl Default for SystemSettings {
             false,
             FileIconTheme::default(),
             TerminalTabTitleMode::default(),
+            KeepAwakeSettings::default(),
         )
     }
 }
@@ -236,6 +325,36 @@ impl Default for SystemSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sleep_holds_follow_the_power_source_and_the_selected_activity() {
+        let settings = SystemSettings::default().keep_awake();
+        assert_eq!(
+            settings.mode(PowerSource::PluggedIn),
+            KeepAwake::AgentsAndTerminals
+        );
+        assert_eq!(settings.mode(PowerSource::Battery), KeepAwake::Terminals);
+        let custom = KeepAwakeSettings {
+            plugged_in: KeepAwake::Off,
+            on_battery: KeepAwake::AgentsAndTerminals,
+        };
+        assert_eq!(custom.mode(PowerSource::PluggedIn), KeepAwake::Off);
+        assert_eq!(
+            custom.mode(PowerSource::Battery),
+            KeepAwake::AgentsAndTerminals
+        );
+
+        for (mode, agents, terminals) in [
+            (KeepAwake::AgentsAndTerminals, true, true),
+            (KeepAwake::Terminals, false, true),
+            (KeepAwake::Off, false, false),
+        ] {
+            assert_eq!(mode.holds_for_agents(), agents);
+            assert_eq!(mode.holds_for_terminals(), terminals);
+            assert_eq!(KeepAwake::try_from(mode.as_str()), Ok(mode));
+        }
+        assert!(KeepAwake::try_from("agents").is_err());
+    }
 
     #[test]
     fn file_icon_theme_storage_values_are_closed_and_default_to_catppuccin_latte() {
@@ -302,6 +421,7 @@ mod tests {
                 false,
                 FileIconTheme::CatppuccinLatte,
                 TerminalTabTitleMode::Name,
+                KeepAwakeSettings::default(),
             )
         );
     }

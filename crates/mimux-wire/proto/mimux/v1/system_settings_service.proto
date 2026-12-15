@@ -7,6 +7,7 @@ service SystemSettingsService {
   rpc SetTerminalShellLifecycle(SetTerminalShellLifecycleRequest) returns (SetTerminalShellLifecycleResponse);
   rpc SetFileIconTheme(SetFileIconThemeRequest) returns (SetFileIconThemeResponse);
   rpc SetTerminalTabTitleMode(SetTerminalTabTitleModeRequest) returns (SetTerminalTabTitleModeResponse);
+  rpc SetKeepAwake(SetKeepAwakeRequest) returns (SetKeepAwakeResponse);
   rpc EnableAutostart(EnableAutostartRequest) returns (EnableAutostartResponse);
   rpc DisableAutostart(DisableAutostartRequest) returns (DisableAutostartResponse);
 }
@@ -41,6 +42,15 @@ message SetTerminalTabTitleModeResponse {
   SystemSettings settings = 1;
 }
 
+message SetKeepAwakeRequest {
+  oneof source {
+    KeepAwake keep_awake = 1;
+    KeepAwake keep_awake_on_battery = 2;
+  }
+}
+
+message SetKeepAwakeResponse {}
+
 message EnableAutostartRequest {}
 
 message EnableAutostartResponse {}
@@ -55,6 +65,15 @@ message SystemSettings {
   bool autostart_enabled = 3;
   FileIconTheme file_icon_theme = 4;
   TerminalTabTitleMode terminal_tab_title_mode = 5;
+  KeepAwake keep_awake = 6;
+  KeepAwake keep_awake_on_battery = 7;
+}
+
+enum KeepAwake {
+  KEEP_AWAKE_UNSPECIFIED = 0;
+  KEEP_AWAKE_AGENTS_AND_TERMINALS = 1;
+  KEEP_AWAKE_TERMINALS = 2;
+  KEEP_AWAKE_OFF = 3;
 }
 
 enum TerminalShellLifecycle {

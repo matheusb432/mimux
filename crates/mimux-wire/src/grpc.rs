@@ -39,6 +39,7 @@ use mimux_models::{
         upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
     },
     rgb_color::RgbColor,
+    system_settings::{KeepAwake, KeepAwakeSettings, PowerSource},
     terminal_controls::TerminalControlsId,
     terminal_keybar::{TerminalKeybar, TerminalKeybarId, TerminalKeybarTitle},
     terminal_layout::{
@@ -720,6 +721,61 @@ pub fn decode_file_icon_theme(value: i32) -> Result<FileIconTheme, DecodeModelEr
         pb::FileIconTheme::CatppuccinLatte => Ok(FileIconTheme::CatppuccinLatte),
         pb::FileIconTheme::CatppuccinMacchiato => Ok(FileIconTheme::CatppuccinMacchiato),
         pb::FileIconTheme::Material => Ok(FileIconTheme::Material),
+    }
+}
+
+impl From<KeepAwake> for pb::KeepAwake {
+    fn from(mode: KeepAwake) -> Self {
+        match mode {
+            KeepAwake::AgentsAndTerminals => Self::AgentsAndTerminals,
+            KeepAwake::Terminals => Self::Terminals,
+            KeepAwake::Off => Self::Off,
+        }
+    }
+}
+
+fn decode_keep_awake(value: i32) -> Result<KeepAwake, DecodeModelError> {
+    match pb::KeepAwake::try_from(value) {
+        Ok(pb::KeepAwake::AgentsAndTerminals) => Ok(KeepAwake::AgentsAndTerminals),
+        Ok(pb::KeepAwake::Terminals) => Ok(KeepAwake::Terminals),
+        Ok(pb::KeepAwake::Off) => Ok(KeepAwake::Off),
+        Ok(pb::KeepAwake::Unspecified) | Err(_) => Err(DecodeModelError::UnknownEnum("keep_awake")),
+    }
+}
+
+impl pb::SystemSettings {
+    pub fn keep_awake_settings(&self) -> Result<KeepAwakeSettings, DecodeModelError> {
+        Ok(KeepAwakeSettings {
+            plugged_in: decode_keep_awake(self.keep_awake)?,
+            on_battery: decode_keep_awake(self.keep_awake_on_battery)?,
+        })
+    }
+}
+
+impl pb::SetKeepAwakeRequest {
+    #[must_use]
+    pub fn new(source: PowerSource, mode: KeepAwake) -> Self {
+        use pb::set_keep_awake_request::Source;
+        let mode = i32::from(pb::KeepAwake::from(mode));
+        Self {
+            source: Some(match source {
+                PowerSource::PluggedIn => Source::KeepAwake(mode),
+                PowerSource::Battery => Source::KeepAwakeOnBattery(mode),
+            }),
+        }
+    }
+
+    pub fn decode_setting(self) -> Result<(PowerSource, KeepAwake), DecodeModelError> {
+        use pb::set_keep_awake_request::Source;
+        match self.source {
+            Some(Source::KeepAwake(value)) => {
+                Ok((PowerSource::PluggedIn, decode_keep_awake(value)?))
+            }
+            Some(Source::KeepAwakeOnBattery(value)) => {
+                Ok((PowerSource::Battery, decode_keep_awake(value)?))
+            }
+            None => Err(DecodeModelError::MissingField("source")),
+        }
     }
 }
 

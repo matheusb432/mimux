@@ -321,6 +321,51 @@ async fn file_icon_theme_mutation_is_validated_and_visible_through_system_settin
 }
 
 #[tokio::test]
+async fn sleep_settings_change_independently_and_reach_watchers() -> TestResult {
+    use mimux_wire::pb::{KeepAwake, SetKeepAwakeRequest, set_keep_awake_request::Source};
+
+    let server = TestServer::start().await?;
+    let mut settings = SystemSettingsServiceClient::new(server.channel.clone());
+    let mut updates = super::system_settings::watch(&server.state).await?;
+    let mut next_modes = async || -> TestResult<(i32, i32)> {
+        let update = tokio::time::timeout(Duration::from_secs(5), updates.next())
+            .await?
+            .ok_or("settings stream ended")??
+            .settings
+            .ok_or("settings update was empty")?;
+        Ok((update.keep_awake, update.keep_awake_on_battery))
+    };
+    let both = i32::from(KeepAwake::AgentsAndTerminals);
+    let terminals = i32::from(KeepAwake::Terminals);
+    let off = i32::from(KeepAwake::Off);
+    assert_eq!(next_modes().await?, (both, terminals));
+    for source in [
+        None,
+        Some(Source::KeepAwake(0)),
+        Some(Source::KeepAwakeOnBattery(99)),
+    ] {
+        let error = settings
+            .set_keep_awake(SetKeepAwakeRequest { source })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), Code::InvalidArgument);
+    }
+    settings
+        .set_keep_awake(SetKeepAwakeRequest {
+            source: Some(Source::KeepAwake(off)),
+        })
+        .await?;
+    assert_eq!(next_modes().await?, (off, terminals));
+    settings
+        .set_keep_awake(SetKeepAwakeRequest {
+            source: Some(Source::KeepAwakeOnBattery(both)),
+        })
+        .await?;
+    assert_eq!(next_modes().await?, (off, both));
+    server.stop().await
+}
+
+#[tokio::test]
 async fn saved_terminal_tab_title_modes_reach_settings_watchers() -> TestResult {
     let server = TestServer::start().await?;
     let mut settings = SystemSettingsServiceClient::new(server.channel.clone());

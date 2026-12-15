@@ -1,11 +1,15 @@
 //! Global application settings operations.
 
 use anyhow::Context as _;
-use mimux_models::{FileIconTheme, SystemSettings, TerminalShellLifecycle, TerminalTabTitleMode};
+use mimux_models::{
+    FileIconTheme, SystemSettings, TerminalShellLifecycle, TerminalTabTitleMode,
+    system_settings::{KeepAwake, KeepAwakeSettings},
+};
 
 pub mod get_system_settings;
 pub mod set_autostart;
 pub mod set_file_icon_theme;
+pub mod set_keep_awake;
 pub mod set_terminal_shell_lifecycle;
 pub mod set_terminal_tab_title_mode;
 
@@ -14,6 +18,8 @@ struct SystemSettingsRow {
     autostart_enabled: bool,
     file_icon_theme: String,
     terminal_tab_title_mode: String,
+    keep_awake: String,
+    keep_awake_on_battery: String,
 }
 
 pub(crate) async fn load(
@@ -26,7 +32,9 @@ pub(crate) async fn load(
             terminal_shell_lifecycle AS "terminal_shell_lifecycle!",
             autostart_enabled AS "autostart_enabled: bool",
             file_icon_theme AS "file_icon_theme!",
-            terminal_tab_title_mode AS "terminal_tab_title_mode!"
+            terminal_tab_title_mode AS "terminal_tab_title_mode!",
+            keep_awake AS "keep_awake!",
+            keep_awake_on_battery AS "keep_awake_on_battery!"
         FROM system_settings
         WHERE system_settings_id = 1
         "#,
@@ -52,5 +60,11 @@ fn decode(row: &SystemSettingsRow) -> anyhow::Result<SystemSettings> {
         row.autostart_enabled,
         file_icon_theme,
         terminal_tab_title_mode,
+        KeepAwakeSettings {
+            plugged_in: KeepAwake::try_from(row.keep_awake.as_str())
+                .context("reading the plugged-in sleep setting")?,
+            on_battery: KeepAwake::try_from(row.keep_awake_on_battery.as_str())
+                .context("reading the battery sleep setting")?,
+        },
     ))
 }

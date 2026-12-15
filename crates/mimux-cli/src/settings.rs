@@ -1,7 +1,9 @@
 use clap::{Args, Subcommand};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
-    FileIconTheme, TerminalShellLifecycle, TerminalTabTitleMode, connections::ConfiguredServerPort,
+    FileIconTheme, TerminalShellLifecycle, TerminalTabTitleMode,
+    connections::ConfiguredServerPort,
+    system_settings::{KeepAwake, PowerSource},
 };
 use mimux_wire::pb;
 use serde_json::json;
@@ -29,6 +31,16 @@ enum Command {
     },
     /// Get persisted settings and the active terminal lifecycle as JSON.
     Get,
+    /// Set `agents_and_terminals`, `terminals`, or `off` for Linux on external power.
+    KeepAwake {
+        #[arg(value_parser = parse_keep_awake)]
+        mode: KeepAwake,
+    },
+    /// Set `agents_and_terminals`, `terminals`, or `off` for Linux on battery.
+    KeepAwakeOnBattery {
+        #[arg(value_parser = parse_keep_awake)]
+        mode: KeepAwake,
+    },
     /// Select shell, tmux, or herdr-core for the next server start.
     ShellLifecycle {
         #[arg(value_parser = parse_lifecycle)]
@@ -44,6 +56,10 @@ enum Command {
         #[arg(value_parser = parse_tab_title_mode)]
         mode: TerminalTabTitleMode,
     },
+}
+
+fn parse_keep_awake(value: &str) -> Result<KeepAwake, String> {
+    KeepAwake::try_from(value).map_err(|error| error.to_string())
 }
 
 fn parse_lifecycle(value: &str) -> Result<TerminalShellLifecycle, String> {
@@ -89,6 +105,12 @@ pub(crate) async fn run(
             }
         }
         Command::Get => get(&client).await,
+        Command::KeepAwake { mode } => {
+            set_keep_awake(&client, PowerSource::PluggedIn, mode, arguments.json).await
+        }
+        Command::KeepAwakeOnBattery { mode } => {
+            set_keep_awake(&client, PowerSource::Battery, mode, arguments.json).await
+        }
         Command::ShellLifecycle { lifecycle } => {
             client
                 .system_settings()
@@ -154,6 +176,31 @@ pub(crate) async fn run(
     }
 }
 
+async fn set_keep_awake(
+    client: &MimuxClient,
+    source: PowerSource,
+    mode: KeepAwake,
+    json: bool,
+) -> Result<Outcome, Error> {
+    client
+        .system_settings()
+        .set_keep_awake(request(pb::SetKeepAwakeRequest::new(source, mode)))
+        .await
+        .map_err(|status| rpc::error(&status))?;
+    let (key, label) = match source {
+        PowerSource::PluggedIn => ("keep_awake", "when plugged in"),
+        PowerSource::Battery => ("keep_awake_on_battery", "on battery"),
+    };
+    if json {
+        Outcome::json(ExitCode::Success, &json!({(key): mode.as_str()}))
+    } else {
+        Ok(Outcome::success(format!(
+            "Keep awake {label}: {}",
+            mode.as_str()
+        )))
+    }
+}
+
 async fn get(client: &MimuxClient) -> Result<Outcome, Error> {
     let settings = client
         .system_settings()
@@ -163,6 +210,9 @@ async fn get(client: &MimuxClient) -> Result<Outcome, Error> {
         .into_inner()
         .settings
         .ok_or_else(|| Error::Unexpected("Mimux omitted system settings".into()))?;
+    let keep_awake = settings
+        .keep_awake_settings()
+        .map_err(|error| Error::Unexpected(error.to_string()))?;
     let configured =
         mimux_wire::decode_terminal_shell_lifecycle(settings.configured_terminal_shell_lifecycle)
             .map_err(|error| Error::Unexpected(error.to_string()))?;
@@ -176,6 +226,14 @@ async fn get(client: &MimuxClient) -> Result<Outcome, Error> {
             .map_err(|error| Error::Unexpected(error.to_string()))?;
     Outcome::json(
         ExitCode::Success,
-        &json!({"configured_terminal_shell_lifecycle": configured.as_str(), "active_terminal_shell_lifecycle": active.as_str(), "autostart_enabled": settings.autostart_enabled, "file_icon_theme": theme.as_str(), "terminal_tab_title_mode": tab_title_mode.as_str()}),
+        &json!({
+            "configured_terminal_shell_lifecycle": configured.as_str(),
+            "active_terminal_shell_lifecycle": active.as_str(),
+            "autostart_enabled": settings.autostart_enabled,
+            "file_icon_theme": theme.as_str(),
+            "terminal_tab_title_mode": tab_title_mode.as_str(),
+            "keep_awake": keep_awake.plugged_in.as_str(),
+            "keep_awake_on_battery": keep_awake.on_battery.as_str(),
+        }),
     )
 }

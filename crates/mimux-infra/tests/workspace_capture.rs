@@ -330,6 +330,11 @@ async fn only_shared_settings_and_device_writes_stamp_their_records() {
         "UPDATE system_settings SET terminal_shell_lifecycle = 'tmux'",
     )
     .await;
+    run_statement(
+        &pool,
+        "UPDATE system_settings SET keep_awake = 'off', keep_awake_on_battery = 'off'",
+    )
+    .await;
     run_statement(&pool, "UPDATE profile_state SET active_profile_id = NULL").await;
     assert_eq!(
         sync_rev(&pool).await,
@@ -437,6 +442,8 @@ const UNSTAMPED_COLUMNS: [(&str, &[&str]); 4] = [
             "system_settings_id",
             "terminal_shell_lifecycle",
             "autostart_enabled",
+            "keep_awake",
+            "keep_awake_on_battery",
         ],
     ),
     (
