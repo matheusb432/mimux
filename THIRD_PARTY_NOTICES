@@ -1,4 +1,138 @@
+Mimux third-party notices
+=========================
+
+These credits cover the Mimux applications. The components included vary
+by application. See THIRD_PARTY_LICENSES in the release archive for the
+license texts.
+
+Terminal engine and color names
+-------------------------------
+
+Mimux links a patched build of Ghostty 1.4.0's terminal library
+(libghostty-vt.a, MIT). The patches expose mouse shift capture and
+terminal visibility through the C API. The terminal renderer includes
+a Rust port of Ghostty's sprite drawing code.
+  https://github.com/ghostty-org/ghostty/tree/83fb95624b0439ee660c2679b43b38c8b63769cd
+
+The static library includes the following components.
+
+  simdutf 9.0.0 (MIT), as bundled in Ghostty's pkg/simdutf/vendor.
+  Its simdutf.h includes modified CPU detection code from Torch
+  (BSD 3-Clause) and credits Google Fuchsia for UTF-8 validation code
+  (Apache License 2.0).
+  https://github.com/simdutf/simdutf/tree/v9.0.0
+
+  Highway (Apache License 2.0).
+  Copyright (c) The Highway Project Authors. All rights reserved.
+  https://github.com/google/highway/tree/66486a10623fa0d72fe91260f96c892e41aceb06
+
+  Wuffs (MIT), including release/c/wuffs-v0.4.c.
+  Copyright 2017 The Wuffs Authors.
+  https://github.com/google/wuffs/tree/7411f488fe2e2c205c3d3b3d28638b7356522930
+
+  uucode (MIT) and tables derived from the Unicode Character Database
+  18.0.0 (Unicode License v3).
+  https://github.com/jacobsandlund/uucode/tree/ea62149739404a73c202b48a33bf6dd2af4bd9b0
+  https://www.unicode.org/license.txt
+
+  Ghostty and uucode use Bjoern Hoehrmann's UTF-8 decoder (MIT).
+  https://bjoern.hoehrmann.de/utf-8/decoder/dfa/
+
+  Zig 0.17.0 compiler runtime (compiler_rt, MIT), including routines
+  ported from musl (MIT).
+  https://ziglang.org/download/
+  https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT
+
+Mimux and Ghostty use the X.Org X11 color names. The table in
+Ghostty's src/terminal/res/rgb.txt matches X.Org rgb 1.1.0 apart
+from spacing. The MIT/X11 notices from The Open Group and Oracle
+come from the package's COPYING file.
+  https://www.x.org/releases/individual/app/rgb-1.1.0.tar.xz
+
+Browser terminal and styles
+---------------------------
+
+@xterm/xterm 6.0.0 (JavaScript and CSS) and @xterm/addon-fit 0.11.0
+share the MIT terms in the xterm.js license. The packages and stylesheet
+carry these additional credits.
+
+  @xterm/xterm
+  Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+  Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
+  Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
+  https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/LICENSE
+
+  xterm.css
+  Copyright (c) 2014 The xterm.js authors. All rights reserved.
+  Copyright (c) 2012-2013, Christopher Jeffrey (MIT License)
+  Originally based on Fabrice Bellard's JavaScript VT100 for JSLinux.
+  Copyright (c) 2011 Fabrice Bellard
+  https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/css/xterm.css
+
+  @xterm/addon-fit
+  Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+  https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.11.0/LICENSE
+
+The browser's base style reset derives from Tailwind CSS v4.3.2 (MIT).
+  https://github.com/tailwindlabs/tailwindcss/tree/v4.3.2
+
+Fonts
+-----
+
+Inter 4.001 (SIL Open Font License 1.1). The browser uses the Google
+Fonts Latin subset. Android uses Latin subsets of four static weights.
+  Copyright 2016 The Inter Project Authors
+  https://github.com/rsms/inter
+  https://github.com/google/fonts/tree/main/ofl/inter
+
+Maple Mono Normal v7.9 (SIL Open Font License 1.1). Mimux subsets
+Regular, Medium and Bold for the browser terminal and converts them
+to WOFF2.
+  https://github.com/subframe7536/maple-font/releases/tag/v7.9
+
+The native terminal embeds these fallback fonts.
+
+  Noto Color Emoji 2.051 and Noto Emoji 3.005 (SIL Open Font License 1.1),
+  from Ghostty's src/font/res.
+  https://github.com/googlefonts/noto-emoji
+
+  Symbols Nerd Font Regular, NerdFontsSymbolsOnly v3.4.0 (MIT).
+  Copyright (c) 2016, Ryan McIntyre
+  https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.4.0
+
+Icons
+-----
+
+The browser uses selected file and folder icons and custom associations
+from two MIT-licensed themes.
+
+  Catppuccin Icons for VSCode v1.26.0 (Latte and Macchiato)
+  https://github.com/catppuccin/vscode-icons/tree/b6915da9f6889b683a110aa747de96c2820a537d
+
+  Material Icon Theme v5.38.1
+  https://github.com/material-extensions/vscode-material-icon-theme/tree/448ab3977ef83b817c2c722ce7cd5034d195b39f
+
+The browser and native GUI use Lucide icons through icondata. The Android
+app adapts Lucide paths for Slint. Lucide's license includes the ISC
+notice for Lucide and the MIT notice for icons derived from Feather.
+  https://github.com/lucide-icons/lucide/blob/4efd7845f98665cbc764c055fa90f3ac526ffc90/LICENSE
+
+Android toolkit
+---------------
+
+Mimux uses Slint 1.19.1 under the Slint Royalty-free Desktop, Mobile,
+and Web Applications License 2.0 (LicenseRef-Slint-Royalty-free-2.0).
+The Android app displays the AboutSlint widget under Settings > About.
+
+Mimux's own license does not cover Slint. Forks distributing the Android
+app under the same Slint terms must keep the attribution or use the
+alternative badge described in section 2, and follow the limitations in
+section 3. Slint also offers GPL-3.0-only and the Slint Software License
+(LicenseRef-Slint-Software-3.0) as separate options.
+  https://github.com/slint-ui/slint/blob/v1.19.1/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md
+
 Agent marks
+-----------
 
 Mimux uses these marks to identify the software running in a session.
 Mimux is independent of Anthropic and OpenAI. Neither company sponsors

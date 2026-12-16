@@ -1,0 +1,25 @@
+# Crates missing a standalone MIT text in the published package.
+# Credits from the repository license at the crate's .cargo_vcs_info.json revision.
+any_spawner const_str_slice_concat either_of hydration_context leptos leptos_config leptos_dom leptos_hot_reload leptos_macro leptos_meta leptos_router leptos_router_macro leptos_server next_tuple oco_ref or_poisoned reactive_graph reactive_stores reactive_stores_macro server_fn server_fn_macro server_fn_macro_default tachys throw_error | Copyright (c) 2022 Greg Johnston
+blake2b_simd | Copyright (c) 2018 Jack O'Connor
+httlib-huffman | Copyright (c) 2020 Kristijan Sedlak
+icondata icondata_core icondata_lu | Copyright (c) 2023 Charles Edward Gagnon
+lazy-regex-proc_macros | Copyright (c) 2018 Canop
+leptos-fetch | Copyright (c) 2025 Zak Stucke
+leptos-fetch | Copyright (c) 2023 Nico Burniske
+leptos-fetch | Copyright (c) 2022 Greg Johnston
+leptos_i18n leptos_i18n_codegen leptos_i18n_macro leptos_i18n_parser | Copyright (c) 2023 Baptiste de Montangon
+mermaid-text | Copyright (c) 2026 leboiko
+rstml | Copyright 2020 stoically@protonmail.com
+rstml | Copyright 2023 vldm <me@vldm.cc>
+tonic-prost | Copyright (c) 2025 Lucio Franco
+tree-sitter-cpp tree-sitter-html tree-sitter-json | Copyright (c) 2014 Max Brunsfeld
+tree-sitter-md | Copyright (c) 2021 Matthias Deiml
+tree-sitter-toml-ng | Copyright (c) Ika <ikatyang@gmail.com> (https://github.com/ikatyang)
+tree-sitter-typescript | Copyright (c) 2017 Max Brunsfeld
+
+# Where upstream supplies no copyright line, credit the published authors.
+convert_case_extras | Author: rutrum
+encoding-utils | Author: a632079
+erased | Authors: Jonathan Brouwer and Jonathan Dönszelmann
+kinded kinded_macros nutype nutype_macros | Author: Serhii Potapov

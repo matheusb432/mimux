@@ -45,6 +45,8 @@ pub enum Command {
     Up(UpArgs),
     /// Download the pinned Maple Mono release and regenerate the browser fonts.
     UpdateFonts,
+    /// Generate the notices shipped with each release artifact.
+    Licenses { target: String },
     /// Compile the client SCSS stylesheet with the native Rust compiler.
     Styles,
     /// Rasterize the hand-authored SVG icon into its committed PWA PNGs.

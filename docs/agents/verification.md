@@ -73,6 +73,14 @@ Use `just up` for an isolated served client and `just build-client --release` fo
 
 When a change depends on physical-phone behavior or an installed iOS PWA, verify it on the device. Desktop Chromium checks cannot establish either.
 
+## Release notices
+
+With cargo-about 0.9.3 installed and the dependencies fetched by `cargo fetch --locked`, run `just licenses <target>` for the archive's Rust target. Omitting the target uses the host.
+Copy the contents of `target/licenses/<target>/core/` into the command-line archive and `desktop/` into the desktop archive. Each directory contains `LICENSE`, `THIRD_PARTY_NOTICES` and `THIRD_PARTY_LICENSES`. The sibling directories cover individual programs. The Mimux pair includes the browser compiled for WebAssembly, and pwf includes its Neovim and MCP helpers.
+
+The [generator](../../xtask/src/verbs/licenses.rs) scans locked packages offline with [cargo-about policy](../../about.toml) and a [plain-text template](../../about.hbs). Check [MIT credits](../../licenses/mit-credits) against the upstream revision recorded in a crate's `.cargo_vcs_info.json` when the published package lacks its own text. Review the [handwritten notices](../../THIRD_PARTY_NOTICES) and the generator's asset lists when changing bundled files or native libraries.
+To check reproducibility, compare the hashes of the generated files across two runs for the same target.
+
 ## Native platforms
 
 Run desktop interaction checks in isolated, headless instances with disposable state and a private display and session bus.

@@ -23,6 +23,11 @@ build *args:
     @{{ if os() == "linux" { "just share-zig-cc" } else { "true" } }}
     @cargo run --quiet -p xtask -- build {{ args }}
 
+# Generate release notices in target/licenses/<target> with cargo-about.
+[group('build')]
+licenses target=`rustc --print host-tuple`:
+    @cargo run --locked --quiet -p xtask -- licenses "$1"
+
 # Build only the Leptos client.
 [group('build')]
 build-client *args:

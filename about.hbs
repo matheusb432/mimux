@@ -1,0 +1,25 @@
+{{#each licenses}}
+{{{name}}} ({{{id}}})
+{{#each used_by}}
+  {{{crate.name}}} {{{crate.version}}}
+{{#if (eq ../id "MPL-2.0")}}
+    Source: https://crates.io/api/v1/crates/{{{crate.name}}}/{{{crate.version}}}/download
+{{/if}}
+{{/each}}
+
+{{#if source_path}}
+{{{text}}}
+{{else}}
+{{#if (eq id "MIT")}}
+{{#each used_by}}
+{{#if crate.source}}
+@mit {{{crate.name}}}
+{{/if}}
+{{/each}}
+@license
+{{else}}
+{{{text}}}
+{{/if}}
+{{/if}}
+
+{{/each}}
