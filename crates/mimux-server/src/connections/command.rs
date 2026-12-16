@@ -266,11 +266,7 @@ async fn run_pair(
 fn print_pairing(grant: &PairingGrant, title: &str, color: bool) -> anyhow::Result<()> {
     let url = grant.url();
     let code = grant.credential.expose();
-    let qr = qrcode::QrCode::new(url.as_bytes())?
-        .render::<qrcode::render::unicode::Dense1x2>()
-        .dark_color(qrcode::render::unicode::Dense1x2::Light)
-        .light_color(qrcode::render::unicode::Dense1x2::Dark)
-        .build();
+    let qr = crate::cli::terminal_qr_code(&url)?;
     let title = if color {
         format!("\x1b[1;38;5;208m{title}\x1b[0m")
     } else {

@@ -141,6 +141,7 @@ component RelayLine {
 component ComputerCard inherits Rectangle {
     in property <ComputerView> computer;
     callback wake-requested();
+    callback edit-requested();
 
     property <ComputerStatus> status: computer.status;
     background: Theme.colors.surface;
@@ -213,9 +214,17 @@ component ComputerCard inherits Rectangle {
                     }
                 }
             }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: IconName.edit;
+                    label: @tr("Edit {}", root.computer.name);
+                    clicked => { root.edit-requested(); }
+                }
+            }
         }
 
-        if root.status == ComputerStatus.asleep || root.status == ComputerStatus.checking || root.status == ComputerStatus.unknown: Button {
+        if root.status == ComputerStatus.asleep || root.status == ComputerStatus.unknown: Button {
             text: @tr("Wake {}", root.computer.name);
             icon: IconName.power;
             enabled: root.computer.can-wake;
@@ -269,6 +278,7 @@ component ComputerCard inherits Rectangle {
 }
 
 component NoComputers inherits VerticalLayout {
+    callback add-requested();
     alignment: center;
     padding-left: 8 * Spacing.step;
     padding-right: 8 * Spacing.step;
@@ -298,11 +308,15 @@ component NoComputers inherits VerticalLayout {
         wrap: word-wrap;
     }
     Text {
-        text: @tr("Connect this phone by USB to a computer that runs Mimux and install the app from there. The install adds your computers.");
+        text: @tr("Scan a Mimux QR code or enter the network details by hand.");
         color: Theme.colors.dim;
         font-size: Typography.sm;
         horizontal-alignment: center;
         wrap: word-wrap;
+    }
+    Button {
+        text: @tr("Add computer");
+        clicked => { root.add-requested(); }
     }
 }
 
@@ -311,6 +325,7 @@ export component HomeScreen {
     in property <RelayView> relay;
     in property <UpdateView> update;
     callback settings-requested();
+    callback edit-requested(string);
     callback wake-requested(name: string);
     callback update-requested();
 
@@ -338,6 +353,7 @@ export component HomeScreen {
             }
         }
         if root.view.computers.length == 0: NoComputers {
+            add-requested => { root.edit-requested(""); }
             vertical-stretch: 1;
         }
         if root.view.computers.length > 0: list-scroll := Flickable {
@@ -365,9 +381,15 @@ export component HomeScreen {
                 }
                 for computer in root.view.computers: ComputerCard {
                     computer: computer;
+                    edit-requested => { root.edit-requested(computer.name); }
                     wake-requested => {
                         root.wake-requested(computer.name);
                     }
+                }
+                Button {
+                    text: @tr("Add computer");
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.edit-requested(""); }
                 }
             }
         }

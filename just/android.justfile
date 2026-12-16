@@ -3,8 +3,7 @@ set working-directory := '..'
 set positional-arguments
 
 gradle_project := 'crates/mimux-android/android'
-# 32-bit ARM phones, and the x86 and x86_64 of the api27 and api37 emulators.
-abis_supported := 'armeabi-v7a x86 x86_64'
+abis_supported := 'armeabi-v7a arm64-v8a x86 x86_64'
 signing_properties := env('MIMUX_ANDROID_SIGNING', '')
 
 _default:
@@ -39,7 +38,7 @@ install serial:
     just android _install "$1"
     just android computers "$1"
 
-# Publish a build of these sources to this box's server, where phones update themselves from, reusing a current build when its APKs are present and its version is suitable; then update the app on each phone attached over USB that already has it, when its sources changed since the build there: exempt it from battery optimisation again, write its computer list, install the build, and check that its wake relay runs. Prints why in one line when it skips.
+# Publish a build of these sources to this box's server, where phones update themselves from, reusing a current build when its APKs are present and its version is suitable; then update the app on each phone attached over USB that already has it, when its sources changed since the build there: exempt it from battery optimisation again, refresh a USB-managed computer list, install the build, and check that its wake relay runs. Prints why in one line when it skips.
 update:
     @cargo run --quiet -p xtask -- android update
 

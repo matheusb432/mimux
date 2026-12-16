@@ -17,13 +17,25 @@ fn device_directory(application_id: &ApplicationId) -> String {
     format!("/sdcard/Android/data/{application_id}/files")
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Sync {
+    Explicit,
+    Automatic,
+}
+
+impl Sync {
+    fn preserves(self, present: &[u8]) -> bool {
+        matches!(self, Self::Automatic) && present.starts_with(b"# Managed by Mimux for Android.\n")
+    }
+}
+
 /// Writes the list onto the device at `serial`, printing each line of the server's report.
 pub(super) async fn write(
     root: &Path,
     serial: &AdbSerial,
     application_id: &ApplicationId,
+    sync: Sync,
 ) -> Result<()> {
-    let server = super::server::executable(root)?;
     let directory = tempfile::tempdir()?;
     let present = directory.path().join("present.toml");
     let written = directory.path().join(FILE_NAME);
@@ -32,7 +44,12 @@ pub(super) async fn write(
     let has_present = adb::file_exists(serial, &device_path).await?;
     if has_present {
         adb::pull(serial, &device_path, &present).await?;
+        if sync.preserves(&std::fs::read(&present)?) {
+            println!("Android app: {serial}: keeping the list saved on the phone");
+            return Ok(());
+        }
     }
+    let server = super::server::executable(root)?;
     let mut command = tokio::process::Command::new(&server);
     command
         .current_dir(root)
@@ -72,6 +89,14 @@ pub(super) async fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_updates_preserve_even_an_empty_list_saved_on_the_phone() {
+        let edited = b"# Managed by Mimux for Android.\ncomputers = []\n";
+        assert!(Sync::Automatic.preserves(edited));
+        assert!(!Sync::Explicit.preserves(edited));
+        assert!(!Sync::Automatic.preserves(b"# Written from desk's Mimux configuration.\n"));
+    }
 
     #[test]
     fn the_list_lives_in_the_apps_external_files_directory() {

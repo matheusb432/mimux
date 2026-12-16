@@ -37,14 +37,14 @@ A box without the Android toolchain skips this step, as does a box installing an
 
 [The build counter](../../xtask/src/verbs/android/version.rs) reserves increasing Android version codes across checkouts on this box, even for builds started in the same second. Reusing a build keeps its code.
 The version name includes a [source fingerprint](../../xtask/src/verbs/android/source_fingerprint.rs) after `+`. It covers the files Git tracks or would track, as they are on disk, under `mimux-android` and the workspace packages it builds against, plus workspace build files.
-[The update recipe](../../xtask/src/verbs/android.rs) builds for 32-bit ARM (ABI `armeabi-v7a`). It can reuse this checkout's last Gradle release if its fingerprint matches and its APKs are present, including that ABI.
+[The update recipe](../../xtask/src/verbs/android.rs) publishes both ARM builds. It can reuse this checkout's last Gradle release if its fingerprint matches and its APKs are present for both architectures.
 For reuse, the build must match or supersede both the published version and the versions found on eligible USB phones.
 [The publisher](../../xtask/src/verbs/android/release.rs) reads Gradle's `output-metadata.json` and passes the release's APKs to [the server's local publish command](backend.md#android-app-releases).
 For both publishing and writing the computer list, [the server helper](../../xtask/src/verbs/android/server.rs) uses the binary `just update` supplies in `MIMUX_SERVER_EXE` or builds the checkout's server into `target/install`.
 
 ### Self-update over Tailscale
 
-[The app](../../crates/mimux-android/src/update.rs) checks the HTTPS servers named by `page_origins` in [the computer list](#the-computer-list) at startup, periodically while in front and on return after a gap. Checks do not overlap. With no origins listed, the phone contacts no update server.
+[The app](../../crates/mimux-android/src/update.rs) checks the HTTPS servers named by `page_origins` in [the computer list](#the-computer-list) at startup, when the server list changes, periodically while in front and on return after a gap. Checks do not overlap. With no origins listed, the phone contacts no update server.
 It offers the highest version code above the installed code with an APK for the installed app's ABI. The first server wins a tie.
 [The home screen](../../crates/mimux-android/ui/home.slint) shows the version name and [the steps to install it](../android.md#updating-over-tailscale).
 
@@ -56,12 +56,15 @@ Tapping **Update** opens Android's install permission setting if needed. With pe
 ### USB updates
 
 After publishing, the recipe installs the same build over adb on USB phones that already have the app and whose installed fingerprint differs. It skips emulators and wireless adb devices.
-It renews [the battery optimisation exemption](#wake-relay) and writes [the computer list](#the-computer-list) before installing, so a failed write leaves the old build in place for a retry.
+It renews [the battery optimisation exemption](#wake-relay) and refreshes [USB-managed computer lists](#the-computer-list) before installing, so a failed write leaves the old build in place for a retry.
 It waits for `RelayService` to reach the foreground. If that takes too long it opens the app to start the service, checks again and presses Home.
 
 ## The computer list
 
-`just android install`, `just android computers <serial>` and [USB updates](#usb-updates) write `computers.toml` over adb through [the writer](../../xtask/src/verbs/android/computer_list.rs), which pulls the device's present list, runs the checkout's `mimux-server phone-computers` on it and pushes the result.
+[In-app setup](../android.md#the-computer-list) uses [the editor](../../crates/mimux-android/src/editor.rs) to save a reviewed list by rename. The first comment marks the file as phone-managed so automatic USB updates preserve it. Explicit USB sync replaces that file.
+`mimux wake --qr` uses the server's `phone-computers --qr` to encode a fresh list as TOML. [The camera bridge](../../crates/mimux-android/src/android/scanner.rs) opens the embedded ZXing scanner through MainActivity and returns the decoded text to Slint for review.
+
+`just android install`, `just android computers <serial>` and [USB updates of USB-managed lists](#usb-updates) write `computers.toml` over adb through [the writer](../../xtask/src/verbs/android/computer_list.rs), which pulls the device's present list, runs the checkout's `mimux-server phone-computers` on it and pushes the result.
 [The server's command](../../crates/mimux-server/src/phone_computer_list.rs) lists each machine whose [wake entry](../connections.md#waking-a-host) this box's `[remote]` configuration holds, this box's own entry first, at the addresses the app looks at: for another host, the home-network address the server kept for it and the Tailscale address of the machine its `ssh` configuration connects to, or that name when Tailscale does not list the machine; for this box, its own address on the network the wake entry names and its own Tailscale address.
 It prints one line for each machine it leaves out, without a wake entry or an address, and the list holds no other computers.
 It also writes `page_origins`, the pages whose WebTransport sessions [the relay](#wake-relay) admits: the Tailscale HTTPS origin, `https://` and the `MagicDNS` name, of this box and of each `[remote]` host whose `ssh` configuration connects to a machine Tailscale lists, as Mimux's Tailscale Serve mapping serves the app there; when Tailscale's status is unreadable or names none of them, it keeps the pages the device's present list names, or leaves the key out when that list names none, and says which.

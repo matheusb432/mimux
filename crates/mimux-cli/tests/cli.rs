@@ -139,12 +139,27 @@ fn wake_parses_its_host_before_effects() -> TestResult {
         &["wake"][..],
         &["wake", "-oProxyCommand=x"],
         &["wake", "a:b"],
+        &["wake", "--qr", "desk"],
+        &["wake", "--qr", "--wait"],
     ] {
         let output = fixture.run(arguments)?;
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
         assert_eq!(output.stdout, b"", "{arguments:?}");
     }
     assert_eq!(fixture.command_log(), "");
+    Ok(())
+}
+
+#[test]
+fn wake_qr_uses_the_installed_computer_list_writer_without_a_running_service() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let installed = CliBesideServer::new()?;
+    let output = fixture
+        .command_of(&installed.cli())?
+        .args(["wake", "--qr"])
+        .output()?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(fixture.command_log(), "phone-computers --qr\n");
     Ok(())
 }
 

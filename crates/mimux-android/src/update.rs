@@ -259,6 +259,7 @@ struct Shared<P> {
 
 #[derive(Default)]
 struct State {
+    servers: Vec<HttpsConnectionOrigin>,
     schedule: UpdateCheckSchedule,
     status: UpdateStatus,
 }
@@ -288,7 +289,12 @@ impl<P: UpdatePorts> AppUpdate<P> {
     ) {
         {
             let mut state = self.shared.lock();
-            if !state.schedule.due(now, came_to_front) {
+            if state.servers != servers {
+                state.servers.clone_from(&servers);
+                state.status = std::mem::take(&mut state.status).after_check(None);
+                state.schedule.last_started = None;
+            }
+            if servers.is_empty() || !state.schedule.due(now, came_to_front) {
                 return;
             }
             state.schedule.start(now);
@@ -348,7 +354,9 @@ impl<P: UpdatePorts> Shared<P> {
         }
         let mut state = self.lock();
         state.schedule.finish();
-        state.status = std::mem::take(&mut state.status).after_check(offer);
+        if state.servers == servers {
+            state.status = std::mem::take(&mut state.status).after_check(offer);
+        }
     }
 
     fn install(&self, offer: UpdateOffer) {
@@ -584,6 +592,20 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn editing_trusted_servers_refreshes_offers_without_waiting_for_the_next_check() {
+        let update = update(Ok(InstallStart::Confirming));
+        let now = BootInstant::now();
+        update.check_if_due(now, true, vec![origin("tower.ts.net")]);
+        assert!(
+            wait_for(&update, |status| status.installable().is_some())
+                .installable()
+                .is_some()
+        );
+        update.check_if_due(now, false, vec![]);
+        assert_eq!(update.status(), UpdateStatus::Current);
     }
 
     #[test]

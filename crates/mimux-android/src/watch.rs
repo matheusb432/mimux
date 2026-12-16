@@ -30,7 +30,7 @@ use crate::{
 
 /// A read this long after the one before counts as a return, which reads the list again and looks
 /// for every computer at once, since what the watch knew has gone stale.
-pub const WATCH_READ_GAP_MAX: Duration = Duration::from_secs(60);
+pub const WATCH_READ_GAP_MAX: Duration = crate::tracker::PROBE_INTERVAL_IDLE;
 
 /// What the watch reaches outside the process through: the phone's networks, the looks, and the
 /// wake packets.
@@ -172,7 +172,7 @@ impl ComputerWatch {
                 let mut state = shared.lock();
                 state
                     .tracker
-                    .probed(&request.name, reach, BootInstant::now());
+                    .finish_probe(&request, reach, BootInstant::now());
                 state.notify_change();
             });
         }

@@ -88,7 +88,7 @@ pub enum Command {
     Uninstall(crate::uninstall::Arguments),
     /// Replicate the workspace with the other boxes.
     Workspace(crate::workspace::Arguments),
-    /// Wake a configured host over Wake-on-LAN from this machine's network.
+    /// Wake a configured host or show a QR code for Android setup.
     Wake(crate::wake::Arguments),
 }
 

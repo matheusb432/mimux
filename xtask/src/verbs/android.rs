@@ -22,8 +22,7 @@ use release::{BuildHistory, BuiltRelease};
 use source_fingerprint::SourceFingerprint;
 use version::Version;
 
-/// The home phone runs 32-bit ARM builds.
-const PUBLISHED_ABIS: &[&str] = &["armeabi-v7a"];
+const PUBLISHED_ABIS: &[&str] = &["armeabi-v7a", "arm64-v8a"];
 
 const RELAY_FOREGROUND_TIMEOUT: Duration = Duration::from_secs(30);
 const RELAY_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -59,7 +58,12 @@ pub(crate) fn write_computers(root: &Path, serial: String) -> Result<()> {
     }
     let serial = AdbSerial::new(serial)?;
     let application_id = ApplicationId::new(just_output(root, &["android", "_application-id"])?)?;
-    runtime()?.block_on(computer_list::write(root, &serial, &application_id))
+    runtime()?.block_on(computer_list::write(
+        root,
+        &serial,
+        &application_id,
+        computer_list::Sync::Explicit,
+    ))
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -165,7 +169,7 @@ fn release_of_sources(
         })
 }
 
-/// Writes the phone's `computers.toml` from this box's configuration, then installs the published
+/// Refreshes a USB-managed list from this box's configuration, then installs the published
 /// build over the app, which keeps its data and its external files; writing first leaves the phone
 /// on its old build when the write fails, so the next update retries it.
 async fn update_phone(
@@ -186,7 +190,7 @@ async fn update_phone(
         ],
     )
     .await?;
-    computer_list::write(root, serial, application_id).await?;
+    computer_list::write(root, serial, application_id, computer_list::Sync::Automatic).await?;
     let abi = just_output(root, &["android", "_device-abi", serial.as_ref()])?;
     let Some(apk) = release.apks.get(&abi) else {
         bail!("{serial} runs {abi}, which the published build has no APK for");

@@ -153,8 +153,17 @@ impl ComputerTracker {
             .collect()
     }
 
-    /// Takes what a look for `name` found at `now`.
-    pub fn probed(&mut self, name: &PhoneComputerName, reach: Reach, now: BootInstant) {
+    /// An edited computer can have a fresh check in flight when the old addresses answer.
+    pub fn finish_probe(&mut self, request: &ProbeRequest, reach: Reach, now: BootInstant) {
+        if self
+            .computer_mut(&request.name)
+            .is_some_and(|computer| computer.listed.addresses == request.addresses)
+        {
+            self.probed(&request.name, reach, now);
+        }
+    }
+
+    fn probed(&mut self, name: &PhoneComputerName, reach: Reach, now: BootInstant) {
         let Some(computer) = self.computer_mut(name) else {
             return;
         };
@@ -609,6 +618,33 @@ addresses = ["notebook"]
             waking.probes_due(sent + Duration::from_secs(5)).len(),
             2,
             "every computer is looked for at once"
+        );
+    }
+
+    #[test]
+    fn an_answer_for_an_old_address_cannot_finish_the_replacement_check() {
+        let now = BootInstant::now();
+        let mut tracker = ComputerTracker::default();
+        tracker.follow(&list());
+        let old = tracker.probes_due(now).remove(0);
+        let edited = phone_computer_list_from_toml(&format!(
+            r#"[[computers]]
+name = "desk"
+mac = "02:00:00:00:00:0a"
+home_gateway_mac = "{HOME_GATEWAY}"
+addresses = ["desk"]
+"#
+        ))
+        .unwrap();
+        tracker.follow(&edited);
+        tracker.look_again();
+        let current = tracker.probes_due(now).remove(0);
+        tracker.finish_probe(&old, Reach::Answered, now);
+        assert_eq!(state_of(&tracker, "desk"), ComputerState::Checking);
+        tracker.finish_probe(&current, Reach::Silent, now);
+        assert_eq!(
+            state_of(&tracker, "desk"),
+            ComputerState::Asleep { since: None }
         );
     }
 

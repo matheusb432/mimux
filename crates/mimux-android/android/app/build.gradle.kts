@@ -4,6 +4,13 @@ plugins {
     id("com.android.application")
 }
 
+dependencies {
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.zxing:core:3.5.4")
+    // CaptureActivity uses AndroidX for its runtime camera permission request.
+    implementation("androidx.core:core:1.20.0")
+}
+
 // The ABIs whose Rust libraries `just android build` put in jniLibs; each gets its own APK.
 val abis = providers.gradleProperty("mimux.abis").get().split(",")
 // The fingerprint of the build's sources, which `just android update` reads back from the installed

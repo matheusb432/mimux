@@ -1,0 +1,201 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme, Typography, Spacing, Radii } from "theme.slint";
+import { AppBar } from "components/app_bar.slint";
+import { Button, ButtonVariant } from "components/button.slint";
+import { IconName } from "components/icon.slint";
+
+export struct ComputerForm {
+    name: string,
+    laptop: bool,
+    mac: string,
+    gateway: string,
+    addresses: string,
+    origins: string,
+}
+
+export struct ImportReview {
+    computers: [ComputerForm],
+    origins: [string],
+}
+
+export enum EditorProblem {
+    none, read, write, changed, duplicate, name, mac, gateway, addresses, origins, scan, invalid-code,
+}
+
+component Label inherits Text {
+    color: Theme.colors.dim;
+    font-size: Typography.sm;
+    wrap: word-wrap;
+}
+
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> hint;
+    callback changed-value(string);
+    spacing: Spacing.step;
+    Label { text: root.label; }
+    LineEdit {
+        min-height: Spacing.touch-target;
+        accessible-label: root.label;
+        placeholder-text: root.hint;
+        text: root.value;
+        edited(value) => { root.changed-value(value); }
+    }
+}
+
+export component ComputerEditor inherits VerticalLayout {
+    in-out property <ComputerForm> form;
+    in property <bool> editing;
+    in property <EditorProblem> problem;
+    in property <ImportReview> review;
+    private property <bool> reviewing: root.review.computers.length > 0;
+    private property <bool> removing;
+    callback back-requested();
+    callback save-requested(bool);
+    callback scan-requested();
+
+    AppBar {
+        title: root.reviewing ? @tr("Review import") : root.editing ? @tr("Edit computer") : @tr("Add computer");
+        has-back: true;
+        back-label: @tr("Back");
+        back-requested => { root.back-requested(); }
+    }
+
+    scroll := Flickable {
+        vertical-stretch: 1;
+        content-width: self.width;
+        content-height: max(self.height, content.preferred-height);
+        content := VerticalLayout {
+            alignment: start;
+            width: scroll.width;
+            padding: Spacing.page-inline;
+            spacing: 3 * Spacing.step;
+            if root.reviewing: VerticalLayout {
+                spacing: 3 * Spacing.step;
+                Label { text: @tr("Computers with matching names will be updated. Others will stay on this phone."); }
+                for computer in root.review.computers: Rectangle {
+                    background: Theme.colors.surface;
+                    border-radius: Radii.xl;
+                    VerticalLayout {
+                        padding: 3 * Spacing.step;
+                        spacing: Spacing.step;
+                        Label {
+                            text: computer.name;
+                            font-weight: Typography.weight-semibold;
+                            color: Theme.colors.text;
+                        }
+                        Label { text: computer.addresses; }
+                        Label { text: @tr("Computer MAC") + " · " + computer.mac; }
+                        Label { text: @tr("Router MAC") + " · " + computer.gateway; }
+                    }
+                }
+                if root.review.origins.length > 0: Label {
+                    text: @tr("Trust these servers for wake requests and app updates?");
+                }
+                for origin in root.review.origins: Label {
+                    text: origin;
+                    color: Theme.colors.text;
+                }
+            }
+            if !root.reviewing && !root.editing: VerticalLayout {
+                spacing: 2 * Spacing.step;
+                Button {
+                    text: @tr("Scan QR code");
+                    variant: ButtonVariant.secondary;
+                    clicked => { root.scan-requested(); }
+                }
+                Label {
+                    text: @tr("Run mimux wake --qr on your computer, or fill in the fields below.");
+                }
+            }
+            if !root.reviewing: VerticalLayout {
+                spacing: 3 * Spacing.step;
+                Field {
+                    label: @tr("Computer name");
+                    value: root.form.name;
+                    changed-value(value) => { root.form.name = value; }
+                }
+                HorizontalLayout {
+                    spacing: 2 * Spacing.step;
+                    Button {
+                        text: @tr("Desktop");
+                        icon: IconName.desktop;
+                        variant: root.form.laptop ? ButtonVariant.secondary : ButtonVariant.primary;
+                        clicked => { root.form.laptop = false; }
+                    }
+                    Button {
+                        text: @tr("Laptop");
+                        icon: IconName.laptop;
+                        variant: root.form.laptop ? ButtonVariant.primary : ButtonVariant.secondary;
+                        clicked => { root.form.laptop = true; }
+                    }
+                }
+                Field {
+                    label: @tr("Computer MAC");
+                    hint: "02:00:00:00:00:0a";
+                    value: root.form.mac;
+                    changed-value(value) => { root.form.mac = value; }
+                }
+                Field {
+                    label: @tr("Router MAC");
+                    hint: "02:00:00:00:00:01";
+                    value: root.form.gateway;
+                    changed-value(value) => { root.form.gateway = value; }
+                }
+                Field {
+                    label: @tr("IP addresses or host names, comma-separated");
+                    hint: "192.0.2.10, desk.local";
+                    value: root.form.addresses;
+                    changed-value(value) => { root.form.addresses = value; }
+                }
+                Field {
+                    label: @tr("Trusted servers for all computers (optional)");
+                    hint: "https://desk.example.test";
+                    value: root.form.origins;
+                    changed-value(value) => { root.form.origins = value; }
+                }
+                Label {
+                    text: @tr("These servers can request wakes and offer app updates. Separate URLs with commas.");
+                }
+            }
+        }
+    }
+
+    VerticalLayout {
+        padding: Spacing.page-inline;
+        spacing: 2 * Spacing.step;
+        if root.problem != EditorProblem.none: Label {
+            color: Theme.colors.danger;
+            text: root.problem == EditorProblem.read ? @tr("Can't open the computer list.")
+                : root.problem == EditorProblem.write ? @tr("Couldn't save the list. Try again.")
+                : root.problem == EditorProblem.changed ? @tr("The list changed. Go back and reopen it.")
+                : root.problem == EditorProblem.duplicate ? @tr("A computer already has this name.")
+                : root.problem == EditorProblem.name ? @tr("Enter a computer name.")
+                : root.problem == EditorProblem.mac ? @tr("Check the computer MAC address.")
+                : root.problem == EditorProblem.gateway ? @tr("Check the router MAC address.")
+                : root.problem == EditorProblem.addresses ? @tr("Enter valid IP addresses or host names.")
+                : root.problem == EditorProblem.origins ? @tr("Enter HTTPS addresses without paths.")
+                : root.problem == EditorProblem.scan ? @tr("Couldn't scan. Check camera access and try again.")
+                : @tr("This QR code has no valid Mimux computers.");
+        }
+        HorizontalLayout {
+            spacing: 2 * Spacing.step;
+            if root.editing: Button {
+                text: root.removing ? @tr("Cancel") : @tr("Remove");
+                variant: ButtonVariant.secondary;
+                clicked => { root.removing = !root.removing; }
+            }
+            if root.reviewing: Button {
+                text: @tr("Import");
+                enabled: root.problem != EditorProblem.changed;
+                clicked => { root.save-requested(false); }
+            }
+            if !root.reviewing: Button {
+                text: root.removing ? @tr("Confirm removal") : @tr("Save");
+                enabled: root.problem != EditorProblem.read && root.problem != EditorProblem.changed;
+                clicked => { root.save-requested(root.removing); }
+            }
+        }
+    }
+}

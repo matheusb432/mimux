@@ -13,7 +13,8 @@ use mimux_models::{
     connections::HttpsConnectionOrigin,
     phone_computer_list::{PhoneComputerKind, PhoneComputerList, ProbeAddress},
 };
-use mimux_wire::phone_computer_list::phone_computer_list_from_toml;
+use mimux_wire::phone_computer_list::{phone_computer_list_from_toml, phone_computer_list_to_toml};
+use qrcode::render::unicode::Dense1x2;
 
 use crate::support;
 
@@ -165,6 +166,44 @@ fn addresses(list: &PhoneComputerList, position: usize) -> Vec<&str> {
         .iter()
         .map(ProbeAddress::as_str)
         .collect()
+}
+
+#[test]
+fn qr_encodes_the_same_computers_and_page_origins_as_a_fresh_install() {
+    let fixture = PhoneComputersFixture::new();
+    let list = fixture.write(None).list;
+    let code = qrcode::QrCode::new(phone_computer_list_to_toml(&list).unwrap())
+        .unwrap()
+        .render::<Dense1x2>()
+        .dark_color(Dense1x2::Light)
+        .light_color(Dense1x2::Dark)
+        .build();
+    let output = support::server_command(&fixture.root, &[fixture.executables.as_path()])
+        .args(["phone-computers", "--qr"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&code));
+}
+
+#[test]
+fn qr_refuses_a_configuration_with_no_wake_targets() {
+    let fixture = PhoneComputersFixture::new();
+    std::fs::write(
+        fixture.root.join("xdg-config/mimux/config.toml"),
+        "[remote]\nname = \"test-host\"\n",
+    )
+    .unwrap();
+    let output = support::server_command(&fixture.root, &[fixture.executables.as_path()])
+        .args(["phone-computers", "--qr"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("No computers to import"));
 }
 
 #[test]

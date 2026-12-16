@@ -29,7 +29,7 @@ pub mod message {
     pub const PAGE_NETWORK_UNKNOWN: &str = "The phone can't tell which network it is on";
     pub const PAGE_NETWORK_UNKNOWN_BODY: &str = "The phone doesn't let the app see the network's router, so the app can't check that a wake would reach your computers.";
     pub const PAGE_NO_COMPUTERS: &str = "No computers on the phone yet";
-    pub const PAGE_NO_COMPUTERS_BODY: &str = "Connect the phone by USB to a computer that runs Mimux and install the app from there. The install adds your computers.";
+    pub const PAGE_NO_COMPUTERS_BODY: &str = "In Mimux on the home phone, add a computer by hand or scan the QR code from mimux wake --qr.";
     pub const PAGE_SERVED_BY: &str = "Served by the phone at home";
     pub const PAGE_SERVED_BY_BODY: &str = "It sends each wake on the home Wi-Fi.";
     pub const PAGE_UNANSWERED: &str =

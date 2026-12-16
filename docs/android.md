@@ -9,7 +9,7 @@ It runs beside the PWA, which stays the terminal client, and opens on a home scr
 
 - **Home** shows a card for each computer in [the phone's computer list](#the-computer-list), with its state as a tag: **Checking…**, **Awake**, **Asleep or off**, **Unknown**, **Waking**, or **Didn't wake**.
   On opening or returning to the app, each card shows **Checking…** until its own result arrives. A [wake](#waking) in progress stays visible.
-  You can press **Wake** during the check or when the computer is asleep, off or unknown.
+  When the check finishes, a computer that is asleep, off or unknown offers **Wake**.
   The cards scroll when they outgrow the screen.
   A phone with no computer list, or an empty one, says how to add computers.
   The gear button at its top opens **Settings**.
@@ -20,7 +20,25 @@ It runs beside the PWA, which stays the terminal client, and opens on a home scr
 
 ## The computer list
 
-The computers the app shows and wakes come from `computers.toml` in the app's external files directory, `/sdcard/Android/data/com.mimux.android/files/`, which adb writes without root on Android 8.1 and on current Android:
+After [installing the APK](#installing), open Mimux and tap **Add computer**. You can set up the list without a USB cable or adb.
+
+### Scan from a computer
+
+1. On a computer with [wake entries](connections.md#waking-a-host), run `mimux wake --qr`. Check the names printed above the code. Zoom out until the whole code fits without wrapping.
+2. Tap **Scan QR code** on the phone, allow camera access and point it at the terminal.
+3. Review the computers and the HTTPS servers you want to trust for wake requests and app updates. Tap **Import** to save, or go back to cancel.
+
+Scanning adds computers and servers to the list. A matching computer name updates its network details and keeps its desktop or laptop icon. Computers missing from the code stay on the phone.
+
+### Add by hand
+
+Enter the computer name, choose **Desktop** or **Laptop**, and copy the two MAC addresses from the computer's [wake entry](connections.md#waking-a-host). Use the computer's network card for **Computer MAC** and the home gateway for **Router MAC**. Enter the IP addresses or host names the phone can reach, separated by commas. For example, use `192.168.1.10, desk`.
+The optional trusted servers apply to the whole list. Enter HTTPS addresses such as `https://desk.example.ts.net`, separated by commas. Tap **Save**.
+Use the edit button on a card to change a computer or remove it after confirmation.
+
+### File and USB sync
+
+The app stores `computers.toml` in its external files directory, `/sdcard/Android/data/com.mimux.android/files/`. A list with one computer looks like this.
 
 ```toml
 [[computers]]
@@ -36,8 +54,7 @@ addresses = ["192.168.1.10", "desk"]
 `addresses` are IP addresses or host names, such as a tailnet name, where the app looks for the computer.
 An optional `page_origins = ["https://desk.example.ts.net", …]` before the computers names the web app's pages whose sessions [the wake relay](#wake-relay) admits and the servers the app checks for [updates](#updating-over-tailscale).
 The app reads the list again each time it comes to the front, and within seconds of the file changing while the home screen or [the relay's page](#wake-relay) shows the computers, so a new list shows without a reinstall; keys it does not know are ignored, and a list it cannot parse leaves the home screen without computers and logs why under the `mimux` tag.
-A box writes the list from the wake entries of [its Mimux configuration](connections.md#waking-a-host) when it [installs or updates the app over adb](#installing). [The agent guide](agents/android.md#the-computer-list) says what it writes.
-To refresh the list after a configuration change or add missing server addresses, run `just android computers <adb serial>` from that box.
+Automatic USB updates keep lists saved or imported on the phone. To replace the list with the computer's [wake configuration](agents/android.md#the-computer-list) and resume automatic sync, run `just android computers <adb serial>` from that computer.
 
 ## Waking
 
@@ -95,9 +112,15 @@ It reads the phone's language each time it starts.
 
 The app runs on Android 8.1 (API level 27) and newer, the minimum [the build's properties](../crates/mimux-android/android/gradle.properties) set.
 For the relay to stay reachable with the screen off, the app is exempt from Android's battery optimisation, which [the agent guide](agents/android.md#wake-relay) sets over adb.
-It builds for 32-bit ARM phones (`armeabi-v7a`) and for x86 and x86_64, which Android's emulators run; a phone that runs only 64-bit apps cannot install it.
+Release APKs cover 32-bit ARM (`armeabi-v7a`) and 64-bit ARM (`arm64-v8a`). The build also supports x86 and x86_64 emulators. See [Waking](#waking) for the network restriction on Android 10 and later.
 
 ## Installing
+
+Open the signed APK for your phone on Android and confirm the installation. If Android asks, allow the app that opened the APK to install apps. Open Mimux and [add your computers](#the-computer-list).
+
+To get the APK from a Mimux server that [publishes builds](agents/android.md#publishing-a-release), open `/android-app/release` on that server over Tailscale, then download `/android-app/releases/{version_code}/{abi}` using the listed version code and your phone's architecture. For example, a 64-bit ARM phone uses `arm64-v8a`.
+
+### Installing over USB
 
 A box with [the Android toolchain](agents/android.md#what-builds-where) builds and installs the app over adb:
 
@@ -107,7 +130,7 @@ just android install <adb serial>
 
 `adb devices -l` lists the serials of the attached phone and running emulators.
 The install also writes [the computer list](#the-computer-list).
-Once the app is installed on a phone attached over USB, `just update` on that box reinstalls it whenever its sources changed, writes the computer list again, and starts the wake relay again.
+Once the app is installed on a phone attached over USB, `just update` on that box reinstalls it whenever its sources changed, refreshes the list if it is still USB-managed, and starts the wake relay again.
 The build signs the app with the release key whose properties file `MIMUX_ANDROID_SIGNING` names, so a later install replaces the app in place; a build signed with another key installs only after the app is uninstalled.
 When that variable is unset or names a missing file, the build stops before compiling the app.
 [The agent guide](agents/android.md) covers building, checking, and the key.

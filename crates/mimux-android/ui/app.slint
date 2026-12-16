@@ -1,14 +1,16 @@
+import { ComputerEditor, ComputerForm, EditorProblem, ImportReview } from "editor.slint";
 import { AboutScreen } from "about.slint";
 import { ComputerKind, ComputerStatus, ComputerView, HomeScreen, HomeView, NetworkStatus, RelayState, RelayView, UpdateState, UpdateView } from "home.slint";
 import { SettingsScreen } from "settings.slint";
 import { Theme, ThemeColors, ThemeName, ThemeSetting, Typography } from "theme.slint";
 
-export { ComputerKind, ComputerStatus, ComputerView, HomeView, NetworkStatus, RelayState, RelayView, Theme, ThemeColors, ThemeName, ThemeSetting, UpdateState, UpdateView }
+export { ComputerForm, EditorProblem, ImportReview, ComputerKind, ComputerStatus, ComputerView, HomeView, NetworkStatus, RelayState, RelayView, Theme, ThemeColors, ThemeName, ThemeSetting, UpdateState, UpdateView }
 
 export enum Screen {
     home,
     settings,
     about,
+    editor,
 }
 
 export component AppWindow inherits Window {
@@ -16,6 +18,14 @@ export component AppWindow inherits Window {
     in property <HomeView> home;
     in property <RelayView> relay;
     in property <UpdateView> update;
+    in-out property <ComputerForm> form;
+    in property <bool> editing;
+    in property <ImportReview> review;
+    in property <EditorProblem> problem;
+    callback edit-requested(string);
+    callback save-requested(bool);
+    callback scan-requested();
+    callback scanned(string);
     callback wake-requested(name: string);
     callback update-requested();
     callback theme-chosen(setting: ThemeSetting);
@@ -29,7 +39,7 @@ export component AppWindow inherits Window {
 
     // The screen that leaves takes the focused element with it, so the key scope takes focus back
     // to keep receiving the Back key.
-    function show(screen: Screen) {
+    public function show(screen: Screen) {
         root.screen = screen;
         keys.focus();
     }
@@ -44,7 +54,7 @@ export component AppWindow inherits Window {
                 root.show(Screen.settings);
                 return accept;
             }
-            if (root.screen == Screen.settings) {
+            if (root.screen == Screen.settings || root.screen == Screen.editor) {
                 root.show(Screen.home);
                 return accept;
             }
@@ -66,9 +76,19 @@ export component AppWindow inherits Window {
                 settings-requested => {
                     root.show(Screen.settings);
                 }
+                edit-requested(name) => { root.edit-requested(name); }
                 wake-requested(name) => {
                     root.wake-requested(name);
                 }
+            }
+            if root.screen == Screen.editor: ComputerEditor {
+                form <=> root.form;
+                editing: root.editing;
+                review: root.review;
+                problem: root.problem;
+                back-requested => { root.show(Screen.home); }
+                save-requested(remove) => { root.save-requested(remove); }
+                scan-requested => { root.scan-requested(); }
             }
             if root.screen == Screen.settings: SettingsScreen {
                 back-requested => {

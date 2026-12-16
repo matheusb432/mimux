@@ -13,6 +13,7 @@ mod screens {
 
 mod boot_clock;
 mod computer_list;
+mod editor;
 mod home;
 mod language;
 mod phone_network;

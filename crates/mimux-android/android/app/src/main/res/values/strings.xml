@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="scan_computers">Point the camera at the QR code from %1$s</string>
     <string name="relay_channel">Wake relay</string>
     <string name="relay_channel_description">Shows while this phone lets your other devices wake a computer.</string>
     <string name="relay_notification_title">Wake relay</string>

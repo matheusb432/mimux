@@ -41,7 +41,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | The Ask conversations' `UserPromptSubmit` hook, `mimux ask context` | [Ask commands](../../crates/mimux-cli/src/ask.rs), over [the context pointer](../../crates/mimux-wire/src/ask.rs) the Ask window writes |
 | Machine output and exit status | [Output](../../crates/mimux-cli/src/output.rs) and [errors](../../crates/mimux-cli/src/error.rs) |
 | Local app listing | [App commands](../../crates/mimux-cli/src/apps.rs); [Apps](apps.md) owns the contract |
-| Waking a configured host and waiting for it to answer | [Wake command](../../crates/mimux-cli/src/wake.rs); [Waking a host](../connections.md#waking-a-host) owns the contract |
+| Waking a configured host and exporting Android setup | [Wake command](../../crates/mimux-cli/src/wake.rs) follows [Waking a host](../connections.md#waking-a-host). Its QR mode runs the installed server's [computer list writer](android.md#the-computer-list) without contacting the service. |
 | The MCP server coding agents run as `mimux mcp` | [MCP crate](../../crates/mimux-mcp/src/lib.rs); [MCP](mcp.md) owns the contract |
 | The phone card's switch and status, `mimux phone-card` | [Phone card commands](../../crates/mimux-cli/src/phone_card.rs); [Backend](backend.md#phone-card) owns the contract |
 | Resource monitor recordings, reports, waits, and snapshots | [Monitor commands](../../crates/mimux-cli/src/monitor.rs); [Backend](backend.md#resource-monitors) owns the contract |

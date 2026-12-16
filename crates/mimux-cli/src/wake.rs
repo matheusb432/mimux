@@ -1,5 +1,7 @@
-//! `mimux wake <host> [--wait]`: has this machine's server send a configured host's Wake-on-LAN
-//! packet, and with `--wait`, follows the server's listing of the host until it answers.
+//! `mimux wake` sends a wake packet through the running server or exports the phone's computer
+//! list through the installed server executable.
+
+use std::time::Duration;
 
 use clap::Args;
 use mimux_client::{MimuxClient, RpcError, request, streaming::StreamConnection};
@@ -10,23 +12,53 @@ use mimux_models::{
 use mimux_wire::pb::{self, ErrorReason};
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::{error::Error, output::Outcome, rpc};
+use crate::{
+    error::Error,
+    output::{ExitCode, Outcome},
+    process::CommandRunner,
+    rpc,
+};
 
 #[derive(Debug, Args)]
 pub(crate) struct Arguments {
     /// A configured host, as `remote.hosts` names it, whose wake target `remote.wake` gives.
-    #[arg(value_parser = crate::terminal::parse_remote_host)]
-    host: RemoteHost,
+    #[arg(required_unless_present = "qr", value_parser = crate::terminal::parse_remote_host)]
+    host: Option<RemoteHost>,
     /// Wait up to three minutes for the host's Mimux to answer.
     #[arg(long)]
     wait: bool,
+    /// Print a QR code with the configured computers for Mimux on Android.
+    #[arg(long, conflicts_with_all = ["host", "wait"])]
+    qr: bool,
+}
+
+fn phone_setup() -> Result<Outcome, Error> {
+    let server = crate::lifecycle::installed_server()?;
+    let output = CommandRunner::new(Duration::from_secs(40))
+        .run(
+            server,
+            &["phone-computers".to_owned(), "--qr".to_owned()],
+            &[],
+        )
+        .map_err(|error| Error::Unavailable(error.to_string()))?;
+    if !output.status.success() {
+        return Err(Error::Unavailable(output.diagnostic()));
+    }
+    Ok(Outcome {
+        code: ExitCode::Success,
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
 }
 
 pub(crate) async fn run(
-    port: ConfiguredServerPort,
+    port: Option<ConfiguredServerPort>,
     arguments: Arguments,
 ) -> Result<Outcome, Error> {
-    let Arguments { host, wait } = arguments;
+    let Some(host) = arguments.host else {
+        return phone_setup();
+    };
+    let port = crate::app::resolved_port(port)?;
     let client = rpc::connect(port).await?;
     let sent = client
         .terminal_sessions()
@@ -38,7 +70,7 @@ pub(crate) async fn run(
         .into_inner();
     let progress = RemoteHostWakeProgress::Sending.sent(time_now());
     let message = format!("sent a wake packet to {host} on {}", sent.interface);
-    if !wait {
+    if !arguments.wait {
         return Ok(Outcome::success(message));
     }
     eprintln!(

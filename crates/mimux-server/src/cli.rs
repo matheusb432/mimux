@@ -7,6 +7,15 @@ use std::net::IpAddr;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
+use qrcode::render::unicode::Dense1x2;
+
+pub(crate) fn terminal_qr_code(text: &str) -> qrcode::QrResult<String> {
+    Ok(qrcode::QrCode::new(text)?
+        .render::<Dense1x2>()
+        .dark_color(Dense1x2::Light)
+        .light_color(Dense1x2::Dark)
+        .build())
+}
 
 /// Selects the terminal multiplexer adapter.
 ///
@@ -195,8 +204,7 @@ pub enum Cmd {
     /// Delivers this box's build to the other boxes for `mimux project deliver`.
     #[command(hide = true)]
     Deliver(crate::build_delivery::DeliverArgs),
-    /// Writes the computer list for Mimux's Android app from this box's configuration, for
-    /// `just android computers`.
+    /// Exports the Android computer list for `mimux wake --qr` and the Android recipes.
     #[command(hide = true)]
     PhoneComputers(crate::phone_computer_list::PhoneComputersArgs),
     /// Manages the build of Mimux's Android app this box's server offers phones, for

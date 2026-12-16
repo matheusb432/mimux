@@ -1,6 +1,6 @@
 // Line icons on a 24-unit grid, drawn after the Lucide set the web app uses.
 
-export enum IconName { none, power, refresh, wifi-off, desktop, laptop, plug, settings, back, check, chevron-right, relay }
+export enum IconName { none, power, refresh, wifi-off, desktop, laptop, plug, settings, back, check, chevron-right, edit, relay }
 
 export component Icon inherits Path {
     in property <IconName> name;
@@ -25,6 +25,7 @@ export component Icon inherits Path {
         : name == IconName.back ? "M12 19 5 12l7-7M19 12H5"
         : name == IconName.check ? "M20 6 9 17l-5-5"
         : name == IconName.chevron-right ? "M9 18l6-6-6-6"
+        : name == IconName.edit ? "M14 6l4 4M3 21l5-1 13-13a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L4 16z"
         : name == IconName.relay ? "M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M14 12a2 2 0 1 1-4 0a2 2 0 1 1 4 0zM16.2 7.8c2.3 2.3 2.3 6.1 0 8.5M19.1 4.9C23 8.8 23 15.1 19.1 19"
         : "";
 }

@@ -2,6 +2,7 @@
 //! the relay's foreground service calls `startRelay` as it starts, at boot or when the app opens.
 //! Both share one watch of the computers in the process.
 
+mod scanner;
 mod updater;
 
 use std::{
@@ -125,6 +126,7 @@ fn run(app: slint::android::AndroidApp) -> Result<(), Box<dyn std::error::Error>
         .internal_data_path()
         .map(|directory| ThemeSettingFile::in_directory(&directory));
     let watch = watch(app.external_data_path().as_deref()).clone();
+    let scanner_app = app.clone();
     let waker = app.create_waker();
     let home_slot: Rc<RefCell<Option<Rc<HomeScreen>>>> = Rc::default();
     let listener_slot = home_slot.clone();
@@ -140,7 +142,7 @@ fn run(app: slint::android::AndroidApp) -> Result<(), Box<dyn std::error::Error>
             {
                 let status = UPDATE
                     .get()
-                    .map_or_else(UpdateStatus::default, |update| update.status());
+                    .map_or_else(UpdateStatus::default, crate::update::AppUpdate::status);
                 home.show((home.watch.snapshot(), relay_status(), status));
             }
             _ => {}
@@ -157,6 +159,29 @@ fn run(app: slint::android::AndroidApp) -> Result<(), Box<dyn std::error::Error>
         }
     }
     let home = HomeScreen::start(&window, watch, waker);
+    let file = scanner_app
+        .external_data_path()
+        .as_deref()
+        .map(ComputerListFile::in_directory);
+    let weak_home = Rc::downgrade(&home);
+    ComputerListFile::connect_editor(&window, file, move || {
+        if let Some(home) = weak_home.upgrade() {
+            home.watch.look_again();
+            home.tick(false);
+        }
+    });
+    let weak = window.as_weak();
+    window.on_scan_requested(move || {
+        let weak = weak.clone();
+        scanner::scan(&scanner_app, move |result| {
+            let Some(window) = weak.upgrade() else { return };
+            match result {
+                Ok(Some(text)) => window.invoke_scanned(text.into()),
+                Ok(None) => {}
+                Err(()) => window.set_problem(crate::screens::EditorProblem::Scan),
+            }
+        });
+    });
     *home_slot.borrow_mut() = Some(home.clone());
     home.resume();
     report_first_frame(&window);

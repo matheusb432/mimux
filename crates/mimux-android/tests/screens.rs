@@ -144,9 +144,8 @@ fn a_computer_asleep_wakes_from_its_button_only_on_the_home_network() {
 }
 
 #[test]
-fn a_computer_can_be_woken_while_its_status_is_being_checked() {
+fn a_computer_being_checked_does_not_offer_a_premature_wake() {
     let window = open_app_window(Language::English).unwrap();
-    let requests = wake_requests(&window);
     let mut home = Sample::AllAwake.state().unwrap();
     home.computers[0].state = ComputerState::Checking;
     home.show(&window);
@@ -156,8 +155,7 @@ fn a_computer_can_be_woken_while_its_status_is_being_checked() {
     assert_eq!(count("Awake"), 1);
     Language::BrazilianPortuguese.select().unwrap();
     assert_eq!(count("Verificando…"), 1);
-    press(&window, "Acordar tower").unwrap();
-    assert_eq!(*requests.borrow(), ["tower"]);
+    assert_eq!(count("Acordar tower"), 0);
 
     Sample::AllAwake.state().unwrap().show(&window);
     assert_eq!(count("Verificando…"), 0);
@@ -362,4 +360,83 @@ fn every_update_state_speaks_brazilian_portuguese() {
         status.show(&window);
         assert!(shows(&window, title), "{status:?}");
     }
+}
+
+#[test]
+fn manual_setup_persists_edits_and_requires_confirmation_to_remove() {
+    let window = open_app_window(Language::English).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let file = mimux_android::ComputerListFile::in_directory(directory.path());
+    mimux_android::ComputerListFile::connect_editor(&window, Some(file.clone()), || {});
+    press(&window, "Add computer").unwrap();
+    press(&window, "Save").unwrap();
+    assert!(shows(&window, "Enter a computer name."));
+    assert!(file.load().unwrap().is_none());
+
+    let mut form = window.get_form();
+    form.name = "desk".into();
+    form.mac = "02:00:00:00:00:0a".into();
+    form.gateway = "02:00:00:00:00:01".into();
+    form.addresses = "desk.local, 192.0.2.10".into();
+    form.origins = "https://desk.example.test".into();
+    window.set_form(form);
+    press(&window, "Laptop").unwrap();
+    press(&window, "Save").unwrap();
+    assert_eq!(window.get_screen(), Screen::Home);
+    let saved = file.load().unwrap().unwrap();
+    assert!(
+        std::fs::read_to_string(file.path())
+            .unwrap()
+            .starts_with("# Managed by Mimux for Android.\n")
+    );
+    assert_eq!(saved.computers()[0].addresses.as_slice().len(), 2);
+    assert_eq!(saved.page_origins().unwrap().len(), 1);
+
+    window.invoke_edit_requested("desk".into());
+    let mut edited = window.get_form();
+    assert!(edited.laptop);
+    edited.name = "studio".into();
+    window.set_form(edited);
+    press(&window, "Save").unwrap();
+    let renamed = file.load().unwrap().unwrap();
+    assert_eq!(renamed.computers().len(), 1);
+    assert_eq!(renamed.computers()[0].name.as_str(), "studio");
+
+    window.invoke_edit_requested("studio".into());
+    press(&window, "Remove").unwrap();
+    assert_eq!(file.load().unwrap().unwrap(), renamed);
+    press(&window, "Confirm removal").unwrap();
+    assert_eq!(file.load().unwrap().unwrap().computers(), []);
+}
+
+#[test]
+fn scanning_a_list_requires_review_before_trusting_its_servers() {
+    let window = open_app_window(Language::English).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let file = mimux_android::ComputerListFile::in_directory(directory.path());
+    mimux_android::ComputerListFile::connect_editor(&window, Some(file.clone()), || {});
+    press(&window, "Add computer").unwrap();
+    window.invoke_scanned("unrelated".into());
+    assert!(shows(&window, "This QR code has no valid Mimux computers."));
+    window.invoke_scanned(
+        r#"
+page_origins = ["https://lab.example.test"]
+[[computers]]
+name = "lab"
+mac = "02:00:00:00:00:0a"
+home_gateway_mac = "02:00:00:00:00:01"
+addresses = ["192.0.2.10"]
+"#
+        .into(),
+    );
+    assert!(shows(&window, "lab"));
+    assert!(shows(&window, "https://lab.example.test"));
+    assert!(file.load().unwrap().is_none());
+    press(&window, "Import").unwrap();
+    let saved = file.load().unwrap().unwrap();
+    assert_eq!(saved.computers()[0].name.as_str(), "lab");
+    assert_eq!(
+        saved.page_origins().unwrap()[0].as_str(),
+        "https://lab.example.test"
+    );
 }

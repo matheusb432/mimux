@@ -1,6 +1,4 @@
-//! `mimux-server phone-computers`, which the `android` recipes run: writes the computer list for
-//! Mimux's Android app from this box's `[remote]` configuration, and says which machines it leaves
-//! out.
+//! `mimux-server phone-computers` exports this box's wake configuration as a QR code or a file.
 
 use std::{
     collections::HashMap,
@@ -30,8 +28,11 @@ pub struct PhoneComputersArgs {
     #[arg(long, value_name = "FILE")]
     present: Option<PathBuf>,
     /// Where to write the new list.
-    #[arg(long, value_name = "FILE")]
-    output: PathBuf,
+    #[arg(long, value_name = "FILE", required_unless_present = "qr")]
+    output: Option<PathBuf>,
+    /// Print the list as a QR code.
+    #[arg(long, conflicts_with_all = ["output", "present"])]
+    qr: bool,
 }
 
 /// What this box knows of where each configured machine is, read once.
@@ -100,12 +101,11 @@ pub(crate) async fn run(
              Tailscale names neither this box nor its hosts, and the phone's list names none"
         ),
     }
-    let text = format!(
-        "# Written from {this_box}'s Mimux configuration.\n{}",
-        phone_computer_list_to_toml(&list)?
-    );
-    std::fs::write(&arguments.output, text)
-        .with_context(|| format!("writing {}", arguments.output.display()))?;
+    let text = phone_computer_list_to_toml(&list)?;
+    if let Some(output) = arguments.output {
+        let file = format!("# Written from {this_box}'s Mimux configuration.\n{text}");
+        std::fs::write(&output, file).with_context(|| format!("writing {}", output.display()))?;
+    }
     let names = list
         .computers()
         .iter()
@@ -115,6 +115,15 @@ pub(crate) async fn run(
         println!("the list holds no computers");
     } else {
         println!("computers on the list: {}", names.join(", "));
+    }
+    if arguments.qr {
+        anyhow::ensure!(
+            !names.is_empty(),
+            "No computers to import. Check remote.wake and the addresses for its hosts."
+        );
+        let code = crate::cli::terminal_qr_code(&text)
+            .context("The list does not fit in a QR code. Add computers manually in Mimux.")?;
+        println!("Scan with Mimux on Android. Zoom out if the code wraps.\n\n{code}");
     }
     Ok(())
 }

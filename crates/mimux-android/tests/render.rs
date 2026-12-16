@@ -92,7 +92,11 @@ fn every_home_state_and_screen_draws_in_both_languages_and_one_state_in_every_th
             frames.push((name.clone(), renderer.draw(&name).unwrap()));
         }
         UpdateStatus::Current.show(window);
-        for (screen, screen_name) in [(Screen::Settings, "settings"), (Screen::About, "about")] {
+        for (screen, screen_name) in [
+            (Screen::Editor, "editor"),
+            (Screen::Settings, "settings"),
+            (Screen::About, "about"),
+        ] {
             window.set_screen(screen);
             let name = format!("{screen_name}-{language_name}");
             frames.push((name.clone(), renderer.draw(&name).unwrap()));

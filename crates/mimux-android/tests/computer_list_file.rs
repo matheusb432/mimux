@@ -40,3 +40,36 @@ fn a_list_file_that_does_not_parse_fails_to_load() {
         "{error}"
     );
 }
+
+#[test]
+fn reimport_updates_matching_names_but_keeps_local_choices_and_other_computers() {
+    use mimux_android::AppWindow;
+    use mimux_models::phone_computer_list::PhoneComputerKind;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let window = AppWindow::new().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let file = ComputerListFile::in_directory(directory.path());
+    let local = format!(
+        "page_origins = [\"https://desk.example.test\"]\n{ONE_COMPUTER}kind = \"laptop\"\n{}",
+        ONE_COMPUTER.replace("desk", "lab")
+    );
+    std::fs::write(file.path(), local).unwrap();
+    ComputerListFile::connect_editor(&window, Some(file.clone()), || {});
+    window.invoke_edit_requested("".into());
+    let incoming = format!(
+        "page_origins = [\"https://studio.example.test\"]\n{}",
+        ONE_COMPUTER.replace("192.168.1.10", "desk.local")
+    );
+    window.invoke_scanned(incoming.into());
+    window.invoke_save_requested(false);
+
+    let saved = file.load().unwrap().unwrap();
+    assert_eq!(saved.computers().len(), 2);
+    let desk = &saved.computers()[0];
+    let lab = &saved.computers()[1];
+    assert_eq!(desk.kind, PhoneComputerKind::Laptop);
+    assert_eq!(desk.addresses.as_slice()[0].as_str(), "desk.local");
+    assert_eq!(lab.name.as_str(), "lab");
+    assert_eq!(saved.page_origins().unwrap().len(), 2);
+}

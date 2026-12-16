@@ -66,9 +66,6 @@ msgstr "Tentar de novo"
 msgid "No computers on this phone yet"
 msgstr "Nenhum computador neste celular ainda"
 
-msgid "Connect this phone by USB to a computer that runs Mimux and install the app from there. The install adds your computers."
-msgstr "Conecte este celular por USB a um computador com o Mimux e instale o app por lá. A instalação adiciona seus computadores."
-
 msgid "Not on the home Wi-Fi"
 msgstr "Fora do Wi-Fi de casa"
 
@@ -120,8 +117,8 @@ msgstr "O celular não deixa o app ver o roteador da rede, então o app não con
 msgid "No computers on the phone yet"
 msgstr "Nenhum computador no celular ainda"
 
-msgid "Connect the phone by USB to a computer that runs Mimux and install the app from there. The install adds your computers."
-msgstr "Conecte o celular por USB a um computador com o Mimux e instale o app por lá. A instalação adiciona seus computadores."
+msgid "In Mimux on the home phone, add a computer by hand or scan the QR code from mimux wake --qr."
+msgstr "No Mimux do celular de casa, adicione um computador manualmente ou leia o código QR de mimux wake --qr."
 
 msgid "Served by the phone at home"
 msgstr "Servida pelo celular de casa"
@@ -182,3 +179,102 @@ msgstr "Confira se o computador está ligado e se este celular está no Tailscal
 
 msgid "Update"
 msgstr "Atualizar"
+
+msgid "Scan a Mimux QR code or enter the network details by hand."
+msgstr "Leia um código QR do Mimux ou insira os dados de rede à mão."
+
+msgid "Edit {}"
+msgstr "Editar {}"
+
+msgid "Review import"
+msgstr "Revisar importação"
+
+msgid "Edit computer"
+msgstr "Editar computador"
+
+msgid "Add computer"
+msgstr "Adicionar computador"
+
+msgid "Computers with matching names will be updated. Others will stay on this phone."
+msgstr "Os computadores de mesmo nome serão atualizados. Os demais ficarão neste celular."
+
+msgid "Computer MAC"
+msgstr "MAC do computador"
+
+msgid "Router MAC"
+msgstr "MAC do roteador"
+
+msgid "Trust these servers for wake requests and app updates?"
+msgstr "Confiar nestes servidores para acordar computadores e oferecer atualizações do app?"
+
+msgid "Scan QR code"
+msgstr "Ler código QR"
+
+msgid "Run mimux wake --qr on your computer, or fill in the fields below."
+msgstr "Execute mimux wake --qr no computador ou preencha os campos abaixo."
+
+msgid "Computer name"
+msgstr "Nome do computador"
+
+msgid "Desktop"
+msgstr "Desktop"
+
+msgid "Laptop"
+msgstr "Notebook"
+
+msgid "IP addresses or host names, comma-separated"
+msgstr "Endereços IP ou nomes de rede, separados por vírgulas"
+
+msgid "Trusted servers for all computers (optional)"
+msgstr "Servidores de confiança para todos os computadores (opcional)"
+
+msgid "These servers can request wakes and offer app updates. Separate URLs with commas."
+msgstr "Estes servidores podem acordar computadores e oferecer atualizações do app. Separe os endereços por vírgulas."
+
+msgid "Can't open the computer list."
+msgstr "Não foi possível abrir a lista de computadores."
+
+msgid "Couldn't save the list. Try again."
+msgstr "Não foi possível salvar a lista. Tente de novo."
+
+msgid "The list changed. Go back and reopen it."
+msgstr "A lista mudou. Volte e abra de novo."
+
+msgid "A computer already has this name."
+msgstr "Já existe um computador com esse nome."
+
+msgid "Enter a computer name."
+msgstr "Insira o nome do computador."
+
+msgid "Check the computer MAC address."
+msgstr "Confira o endereço MAC do computador."
+
+msgid "Check the router MAC address."
+msgstr "Confira o endereço MAC do roteador."
+
+msgid "Enter valid IP addresses or host names."
+msgstr "Insira endereços IP ou nomes de rede válidos."
+
+msgid "Enter HTTPS addresses without paths."
+msgstr "Insira endereços HTTPS sem caminhos."
+
+msgid "Couldn't scan. Check camera access and try again."
+msgstr "Não foi possível ler o código. Confira a permissão da câmera e tente de novo."
+
+msgid "This QR code has no valid Mimux computers."
+msgstr "Este código QR não tem computadores válidos do Mimux."
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Remove"
+msgstr "Remover"
+
+msgid "Confirm removal"
+msgstr "Confirmar remoção"
+
+msgid "Import"
+msgstr "Importar"
+
+msgid "Save"
+msgstr "Salvar"

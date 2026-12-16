@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="scan_computers">Aponte a câmera para o código QR gerado por %1$s</string>
     <string name="relay_channel">Acordar à distância</string>
     <string name="relay_channel_description">Aparece enquanto este celular deixa seus outros aparelhos acordarem um computador.</string>
     <string name="relay_notification_title">Acordar à distância</string>
