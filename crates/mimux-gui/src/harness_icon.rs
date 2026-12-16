@@ -47,7 +47,7 @@ pub(crate) fn snapshot_mark(
     snapshot.translate(&graphene::Point::new(-shape.x, -shape.y));
     snapshot.append_fill(
         &shape.path,
-        shape.fill_rule,
+        gsk::FillRule::Winding,
         shape.color.as_ref().unwrap_or(text_color),
     );
     snapshot.restore();
@@ -62,7 +62,6 @@ pub(crate) fn mark_color(harness: AgentHarness) -> Option<gdk::RGBA> {
 #[derive(Clone)]
 struct MarkShape {
     path: gsk::Path,
-    fill_rule: gsk::FillRule,
     color: Option<gdk::RGBA>,
     x: f32,
     y: f32,
@@ -111,11 +110,6 @@ impl MarkShape {
             .transpose()?;
         Ok(Self {
             path: gsk::Path::parse(mark.path).map_err(|error| error.to_string())?,
-            fill_rule: if mark.even_odd {
-                gsk::FillRule::EvenOdd
-            } else {
-                gsk::FillRule::Winding
-            },
             color,
             x,
             y,
@@ -202,16 +196,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_marks_parse_onto_their_view_boxes() {
-        let claude = MarkShape::parse(AgentHarness::ClaudeCode.mark()).unwrap();
-        assert_eq!((claude.width, claude.height), (256.0, 257.0));
-        assert!(claude.color.is_some());
-        let codex = MarkShape::parse(AgentHarness::Codex.mark()).unwrap();
-        assert_eq!((codex.x, codex.width), (100.0, 411.0));
-        assert_eq!(codex.fill_rule, gsk::FillRule::EvenOdd);
-        assert!(
-            codex.color.is_none(),
-            "the OpenAI mark takes the text's color"
-        );
+    fn both_marks_fill_their_badges_without_clipping() {
+        for harness in [AgentHarness::ClaudeCode, AgentHarness::Codex] {
+            let shape = MarkShape::parse(harness.mark()).unwrap();
+            let bounds = shape.path.bounds().unwrap();
+            let badge = graphene::Rect::new(shape.x, shape.y, shape.width, shape.height);
+            assert!(badge.contains_rect(&bounds), "{harness:?}: {bounds:?}");
+            assert!(bounds.width() >= shape.width * 0.96);
+            assert!(bounds.height() >= shape.height * 0.96);
+            assert_eq!(shape.color.is_some(), harness == AgentHarness::ClaudeCode);
+        }
     }
 }

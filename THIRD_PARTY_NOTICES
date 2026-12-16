@@ -1,0 +1,21 @@
+Agent marks
+
+Mimux uses these marks to identify the software running in a session.
+Mimux is independent of Anthropic and OpenAI. Neither company sponsors
+or endorses Mimux.
+
+Claude Code
+  Claude Spark is a mark of Anthropic, PBC.
+  Source: https://www.anthropic.com/press-kit
+  File: Claude logos/3 Claude Spark/SVG/Claude Spark - Clay.svg
+  SHA-256: 6d53db4be375e899c937c26cf16684a80d6e869b1928d72b37748bef2560e219
+  Mimux uses the supplied path, view box and clay color.
+
+Codex
+  The OpenAI Blossom is a mark of OpenAI.
+  Source: https://openai.com/brand/ (Download OpenAI logos)
+  File: OpenAI-logos/SVGs/OAI_OpenAI-Blossom_Black.svg
+  SHA-256: 75c1e9fffa5e8c437bec1d67197a73992bca45d166c6ff23215185dea8fae92a
+  Mimux draws the supplied path in the surrounding text color and uses
+  a fitted view box of 174 174 368 368 within the original 0 0 716 716
+  canvas to keep the symbol legible at small sizes.

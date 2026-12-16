@@ -10,7 +10,6 @@ pub(super) fn HarnessMark(harness: AgentHarness) -> impl IntoView {
         AgentHarness::ClaudeCode => "Claude Code",
         AgentHarness::Codex => "Codex",
     };
-    let rule = mark.even_odd.then_some("evenodd");
     view! {
         <svg
             class="harness-mark"
@@ -20,12 +19,7 @@ pub(super) fn HarnessMark(harness: AgentHarness) -> impl IntoView {
             aria-label=name
         >
             <title>{name}</title>
-            <path
-                d=mark.path
-                fill=mark.color.unwrap_or("currentColor")
-                fill-rule=rule
-                clip-rule=rule
-            />
+            <path d=mark.path fill=mark.color.unwrap_or("currentColor") />
         </svg>
     }
 }
