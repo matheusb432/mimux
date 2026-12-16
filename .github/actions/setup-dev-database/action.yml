@@ -1,0 +1,16 @@
+name: Prepare the development database
+description: Restore or migrate the SQLite database used by SQLx at compile time
+
+runs:
+  using: composite
+  steps:
+    - name: Cache the migrated database
+      id: database
+      uses: actions/cache@v5
+      with:
+        path: .run/dev-state/data/mimux/mimux.db
+        key: mimux-dev-${{ runner.os }}-${{ hashFiles('crates/mimux-migrator/migrations*/*.sql', 'xtask/src/verbs/database.rs', 'xtask/src/sqlx_cli.rs') }}
+    - name: Apply the development migrations
+      if: steps.database.outputs.cache-hit != 'true'
+      shell: bash
+      run: just infra migrate-dev

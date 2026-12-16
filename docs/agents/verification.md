@@ -93,6 +93,8 @@ mimux-gui's scenes, GTK tests, renderer oracle, and Mimux Shell checks run in a 
 
 Linux gates do not compile macOS or Windows conditional code.
 The manually dispatched [macOS](../../.github/workflows/macos.yml) and [Windows](../../.github/workflows/windows.yml) workflows build installed binaries, exercise native lifecycle, and run host tests and Clippy.
+CI and release jobs that compile SQLx queries use the [development database action](../../.github/actions/setup-dev-database/action.yml) after tool installation and before compilation.
+It restores the SQLite file for the runner OS, migration catalogs and setup code, or runs `just infra migrate-dev` on a cache miss.
 [The CLI smoke recipe](../../just/cli.justfile) replaces user service registration and autostart; use disposable hosts for it.
 [The install recipe's test](../../xtask/tests/install_recipe.rs) runs the root `install` recipe with stand-ins for the commands it runs, which covers its choice of components and where it puts them; check a change to its build by installing into a disposable `HOME`, with its `XDG_*` directories beneath it, and a disposable `--prefix`; pass the real `CARGO_HOME`, `RUSTUP_HOME`, and `XDG_CACHE_HOME` through, so the build reuses the toolchain and caches, and leave the session's display and bus variables out.
 

@@ -37,9 +37,10 @@ jobs:
         with:
           cache-bin: false
           cache-on-failure: true
+      - uses: ./.github/actions/setup-dev-database
       - name: Build and install from the source checkout
         id: install
-        run: just cli update --root .artifacts/install
+        run: just cli install-prepared --root .artifacts/install
       - name: Exercise the installed lifecycle
         run: just --yes cli smoke .artifacts/install/bin
       - name: Upload installed executables

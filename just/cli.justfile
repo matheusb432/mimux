@@ -11,6 +11,11 @@ _default:
 update *args:
     @{{ if os() == "linux" { "just share-zig-cc" } else { "true" } }}
     @just infra migrate-dev
+    @just cli install-prepared {{ args }}
+
+# Install the CLI and server after the development database has been prepared.
+[group('cli')]
+install-prepared *args:
     @just frontend build --release
     @cargo install --path crates/mimux --locked --force --target-dir target/install {{ args }}
     @echo '`mimux uninstall` removes Mimux again, and with `--purge` also its configuration, data, logs, and caches.'
