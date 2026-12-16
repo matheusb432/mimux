@@ -5,7 +5,7 @@ edition.workspace = true
 description = "Application layer for Mimux: one cqrsy operation per feature-slice file, plus the ports those operations call. No concrete adapters, no framework types."
 license.workspace = true
 repository.workspace = true
-publish = ["crates-io"]
+publish.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }

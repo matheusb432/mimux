@@ -5,7 +5,7 @@ edition.workspace = true
 description = "Embedded SQLite migration catalog and runner for Mimux."
 license.workspace = true
 repository.workspace = true
-publish = ["crates-io"]
+publish.workspace = true
 
 [lib]
 name = "mimux_migrator"

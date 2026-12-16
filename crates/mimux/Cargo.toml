@@ -6,7 +6,7 @@ description = "Installable Mimux command and server."
 license.workspace = true
 repository.workspace = true
 readme = "../../README.md"
-publish = ["crates-io"]
+publish.workspace = true
 autotests = false
 
 [[test]]

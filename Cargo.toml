@@ -216,30 +216,30 @@ web-push-native = { version = "=0.5.0", default-features = false, features = ["v
 web-sys = "0.3"
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 zstd = { version = "0.13.3", default-features = false }
-mimux-wire = { version = "=0.1.0", path = "crates/mimux-wire" }
-mimux-models = { version = "=0.1.0", path = "crates/mimux-models" }
-mimux-ast-parser = { version = "=0.1.0", path = "crates/mimux-ast-parser" }
-mimux-i18n = { version = "=0.1.0", path = "crates/mimux-i18n" }
-mimux-application = { version = "=0.1.0", path = "crates/mimux-application" }
-mimux-infra = { version = "=0.1.0", path = "crates/mimux-infra" }
-mimux-replica-models = { version = "=0.1.0", path = "crates/mimux-replica-models" }
-mimux-replica-application = { version = "=0.1.0", path = "crates/mimux-replica-application" }
-mimux-replica-infra = { version = "=0.1.0", path = "crates/mimux-replica-infra" }
-mimux-native-service = { version = "=0.1.0", path = "crates/mimux-native-service" }
-mimux-codex-locks = { version = "=0.1.0", path = "crates/mimux-codex-locks" }
-mimux-wake-on-lan = { version = "=0.1.0", path = "crates/mimux-wake-on-lan" }
-mimux-migrator = { version = "=0.1.0", path = "crates/mimux-migrator" }
-mimux-server = { version = "=0.1.0", path = "crates/mimux-server" }
-mimux-cli = { version = "=0.1.0", path = "crates/mimux-cli", default-features = false }
-mimux-client = { version = "=0.1.0", path = "crates/mimux-client" }
-mimux-mcp = { version = "=0.1.0", path = "crates/mimux-mcp" }
-mimux-local-transport = { version = "=0.1.0", path = "crates/mimux-local-transport" }
-mimux-transport = { version = "=0.1.0", path = "crates/mimux-transport" }
-mimux-terminal-engine = { version = "=0.1.0", path = "crates/mimux-terminal-engine" }
-mimux-ui-contracts = { version = "=0.1.0", path = "crates/mimux-ui-contracts" }
-mimux-terminal-renderer = { version = "=0.1.0", path = "crates/mimux-terminal-renderer" }
-mimux-terminal-oracle = { version = "=0.1.0", path = "crates/mimux-terminal-oracle" }
-mimux-benchmarks = { version = "=0.1.0", path = "benchmarks" }
+mimux-wire = { path = "crates/mimux-wire" }
+mimux-models = { path = "crates/mimux-models" }
+mimux-ast-parser = { path = "crates/mimux-ast-parser" }
+mimux-i18n = { path = "crates/mimux-i18n" }
+mimux-application = { path = "crates/mimux-application" }
+mimux-infra = { path = "crates/mimux-infra" }
+mimux-replica-models = { path = "crates/mimux-replica-models" }
+mimux-replica-application = { path = "crates/mimux-replica-application" }
+mimux-replica-infra = { path = "crates/mimux-replica-infra" }
+mimux-native-service = { path = "crates/mimux-native-service" }
+mimux-codex-locks = { path = "crates/mimux-codex-locks" }
+mimux-wake-on-lan = { path = "crates/mimux-wake-on-lan" }
+mimux-migrator = { path = "crates/mimux-migrator" }
+mimux-server = { path = "crates/mimux-server" }
+mimux-cli = { path = "crates/mimux-cli", default-features = false }
+mimux-client = { path = "crates/mimux-client" }
+mimux-mcp = { path = "crates/mimux-mcp" }
+mimux-local-transport = { path = "crates/mimux-local-transport" }
+mimux-transport = { path = "crates/mimux-transport" }
+mimux-terminal-engine = { path = "crates/mimux-terminal-engine" }
+mimux-ui-contracts = { path = "crates/mimux-ui-contracts" }
+mimux-terminal-renderer = { path = "crates/mimux-terminal-renderer" }
+mimux-terminal-oracle = { path = "crates/mimux-terminal-oracle" }
+mimux-benchmarks = { path = "benchmarks" }
 assert_cmd = "2"
 base64 = "0.22.1"
 blake3 = "1.8.7"

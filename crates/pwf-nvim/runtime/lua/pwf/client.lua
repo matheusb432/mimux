@@ -43,7 +43,7 @@ local function start()
   vim.list_extend(command, { "--protocol", tostring(PROTOCOL_VERSION) })
   if vim.fn.executable(command[1]) ~= 1 then
     return nil,
-      ("%s is not executable; install pwf-nvim with `cargo install pwf-app --locked --features nvim`"):format(
+      ("%s is not executable. Install pwf-nvim from https://github.com/mimux/mimux/releases"):format(
         command[1]
       )
   end

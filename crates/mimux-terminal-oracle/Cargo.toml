@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 description = "Renders VT fixtures in Ghostty 1.4.0 and in Mimux's native renderer and compares the pixels."
 license.workspace = true
-publish = false
+repository.workspace = true
+publish.workspace = true
 autotests = false
 
 [[test]]

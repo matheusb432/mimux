@@ -5,7 +5,7 @@ edition.workspace = true
 description = "Mimux's Android app: its Slint screens, their state, and the Android entry point."
 license.workspace = true
 repository.workspace = true
-publish = false
+publish.workspace = true
 autotests = false
 
 [[test]]

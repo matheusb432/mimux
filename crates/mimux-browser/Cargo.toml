@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 description = "Phone UI for remote terminal sessions and file browsing."
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

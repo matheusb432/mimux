@@ -4,6 +4,7 @@ version = "0.2.0"
 edition.workspace = true
 description = "The git module: gtl's server role, which mimux-server hosts."
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [features]

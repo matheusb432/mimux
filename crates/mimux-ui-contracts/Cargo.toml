@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 description = "Browser identifiers shared by the Mimux client and performance workloads."
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [lints]

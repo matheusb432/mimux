@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 description = "Compile-time English and Brazilian Portuguese translations for Mimux."
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

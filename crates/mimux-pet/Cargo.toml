@@ -5,7 +5,7 @@ edition.workspace = true
 description = "Mimo, a pixel-art desktop pet that reacts to Claude Code and Codex sessions."
 license.workspace = true
 repository.workspace = true
-publish = false
+publish.workspace = true
 
 # The pet draws on X11 and reads Linux's /proc, so it builds only on Linux.
 [target.'cfg(target_os = "linux")'.dependencies]

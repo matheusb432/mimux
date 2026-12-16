@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 description = "Sans-I/O client connection state machine for mimux-browser."
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [lints]

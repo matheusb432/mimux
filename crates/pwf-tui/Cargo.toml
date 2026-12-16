@@ -3,6 +3,7 @@ name = "pwf-tui"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 description = "Keyboard-driven task and note frontend for pwf"
 

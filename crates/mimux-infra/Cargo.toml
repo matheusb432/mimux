@@ -5,7 +5,7 @@ edition.workspace = true
 description = "Infrastructure layer for Mimux: the application database and concrete adapters for terminal multiplexers, PTYs, and the local filesystem."
 license.workspace = true
 repository.workspace = true
-publish = ["crates-io"]
+publish.workspace = true
 autotests = false
 
 [[test]]

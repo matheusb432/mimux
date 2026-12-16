@@ -5,7 +5,7 @@ edition.workspace = true
 description = "Native user-service adapter shared by Mimux process roots."
 license.workspace = true
 repository.workspace = true
-publish = ["crates-io"]
+publish.workspace = true
 
 [dependencies]
 thiserror = { workspace = true }

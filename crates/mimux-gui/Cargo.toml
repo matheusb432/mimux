@@ -5,7 +5,7 @@ edition.workspace = true
 description = "Native Linux terminal application for Mimux."
 license.workspace = true
 repository.workspace = true
-publish = false
+publish.workspace = true
 
 [lib]
 name = "mimux_gui"

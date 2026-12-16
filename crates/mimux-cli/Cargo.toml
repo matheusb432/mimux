@@ -5,7 +5,7 @@ edition.workspace = true
 description = "Installed command-line interface for Mimux operations."
 license.workspace = true
 repository.workspace = true
-publish = ["crates-io"]
+publish.workspace = true
 autotests = false
 
 [[test]]

@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 description = "Integration tests that drive mimux-gui workers against a real Mimux server."
 license.workspace = true
-publish = false
+repository.workspace = true
+publish.workspace = true
 autotests = false
 
 # Integration tests start this binary by path, which Cargo exposes only for the package's own
