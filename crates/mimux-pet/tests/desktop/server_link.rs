@@ -68,7 +68,7 @@ exec "$0.real" "$@"
     .with_context(|| {
         format!(
             "GUI log: {}",
-            fs::read_to_string(desktop.directory.path().join("clawd-stage/desk.log"))
+            fs::read_to_string(desktop.directory.path().join("mimux-pet/desk.log"))
                 .unwrap_or_default()
         )
     })?;
@@ -98,7 +98,7 @@ exec "$0.real" "$@"
     .with_context(|| {
         format!(
             "GUI log: {}",
-            fs::read_to_string(desktop.directory.path().join("clawd-stage/desk.log"))
+            fs::read_to_string(desktop.directory.path().join("mimux-pet/desk.log"))
                 .unwrap_or_default()
         )
     })?;

@@ -272,7 +272,7 @@ impl Desktop {
         self.pet.0.kill()?;
         self.pet.0.wait()?;
         // A killed pet cannot withdraw what it published, which would read as the new pet's.
-        let published = self.directory.path().join("clawd-stage/desk-settings.json");
+        let published = self.directory.path().join("mimux-pet/desk-settings.json");
         if let Err(error) = fs::remove_file(published)
             && error.kind() != io::ErrorKind::NotFound
         {

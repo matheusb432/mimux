@@ -8,7 +8,7 @@ use std::{
     fs::{self, File},
     io::Read,
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
-    path::Path,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -36,6 +36,7 @@ const NEXT_LOGIN_NOTICE: &str = "No graphical session runs, so Clawd will start 
 
 /// The pet that holds the single-instance lock, as its process was started.
 pub struct RunningPet {
+    directory: PathBuf,
     pid: Pid,
     arguments: Vec<OsString>,
     environment: Vec<(OsString, OsString)>,
@@ -51,7 +52,16 @@ impl RunningPet {
 /// The pet that holds the lock, or `None` while none runs. A holder that is not a `pet` command,
 /// such as a `show` checking for one, is no pet to restart.
 pub fn running_pet() -> anyhow::Result<Option<RunningPet>> {
-    let lock = lock_path(&runtime_directory()?);
+    let directory = runtime_directory()?;
+    if let Some(pet) = running_pet_in(&directory)? {
+        return Ok(Some(pet));
+    }
+    // A first update can find the previous build holding its lock under the old name.
+    running_pet_in(&directory.with_file_name("clawd-stage"))
+}
+
+fn running_pet_in(directory: &Path) -> anyhow::Result<Option<RunningPet>> {
+    let lock = lock_path(directory);
     let metadata = match fs::metadata(&lock) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -94,6 +104,7 @@ pub fn running_pet() -> anyhow::Result<Option<RunningPet>> {
     })
     .collect();
     Ok(Some(RunningPet {
+        directory: directory.to_owned(),
         pid,
         arguments,
         environment,
@@ -105,9 +116,9 @@ pub fn running_pet() -> anyhow::Result<Option<RunningPet>> {
 /// session ended, is reported rather than failed, so an update goes on.
 pub fn restart(pet: &RunningPet, size: FrameSize) -> anyhow::Result<()> {
     let runtime_directory = runtime_directory()?;
-    let was_hidden = hidden_flag_path(&runtime_directory).exists();
+    let was_hidden = hidden_flag_path(&pet.directory).exists();
     signal_stop(pet.pid)?;
-    wait_for_stop(&lock_path(&runtime_directory))?;
+    wait_for_stop(&lock_path(&pet.directory))?;
     match spawn_detached_pet(size, &runtime_directory, Some(&pet.environment))? {
         PetStart::Shown => {}
         PetStart::WaitingForMonitor => println!("{MONITOR_WAKE_NOTICE}"),

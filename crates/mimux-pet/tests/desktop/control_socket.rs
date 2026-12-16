@@ -10,7 +10,7 @@ impl Desktop {
     /// he has carried it out.
     pub(super) fn request(&self, request: &str) -> anyhow::Result<()> {
         let handled_before = self.requests_handled()?;
-        let socket_path = self.directory.path().join("clawd-stage/desk.sock");
+        let socket_path = self.directory.path().join("mimux-pet/desk.sock");
         let socket = UnixDatagram::unbound()?;
         wait_for("Clawd takes settings requests", || {
             match socket.send_to(request.as_bytes(), &socket_path) {
@@ -41,7 +41,7 @@ impl Desktop {
 
     /// The value at `key` of what Clawd last published, or `None` while he publishes nothing.
     pub(super) fn published_value(&self, key: &str) -> anyhow::Result<Option<serde_json::Value>> {
-        let path = self.directory.path().join("clawd-stage/desk-settings.json");
+        let path = self.directory.path().join("mimux-pet/desk-settings.json");
         let Ok(text) = fs::read_to_string(&path) else {
             return Ok(None);
         };

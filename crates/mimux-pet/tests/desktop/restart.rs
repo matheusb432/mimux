@@ -6,9 +6,9 @@ use mimux_client::local_server::pet_control;
 
 use super::{BODY_PIXELS, Desktop, Process, wait_for};
 
-/// A stand-in for a pet whose session has ended, run as `python3 pet` so its command line reads as
-/// a pet's: it holds the single-instance lock, then marks itself ready, until it is stopped or 30
-/// seconds pass.
+/// A stand-in for a pet using the legacy lock path whose session has ended, run as `python3 pet` so
+/// its command line reads as a pet's: it holds the single-instance lock, then marks itself ready,
+/// until it is stopped or 30 seconds pass.
 const SESSIONLESS_PET_STAND_IN: &str = r#"import fcntl, os, time
 directory = os.path.join(os.environ["XDG_RUNTIME_DIR"], "clawd-stage")
 os.makedirs(directory, mode=0o700, exist_ok=True)
@@ -85,7 +85,7 @@ fn restart_replaces_the_running_pet_in_place_and_keeps_a_hidden_one_hidden() -> 
         Ok(desktop
             .directory
             .path()
-            .join("clawd-stage/desk.sock")
+            .join("mimux-pet/desk.sock")
             .exists()
             .then_some(()))
     })?;
@@ -177,7 +177,7 @@ fn restart_does_nothing_while_no_pet_runs() -> anyhow::Result<()> {
 fn while_every_monitor_sleeps_show_and_restart_say_so_and_clawd_appears_once_one_wakes()
 -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
-    let runtime = desktop.directory.path().join("clawd-stage");
+    let runtime = desktop.directory.path().join("mimux-pet");
     wait_for("pet appears", || desktop.window(b"Clawd"))?;
     desktop.stop()?;
     let lit = desktop.turn_displays_off()?;
@@ -252,7 +252,7 @@ fn restart_says_clawd_starts_at_the_next_login_once_no_session_serves_his_displa
         "No graphical session runs, so Clawd will start at the next login.\n"
     );
     wait_for("restart stops the pet", || Ok(stand_in.0.try_wait()?))?;
-    let log = fs::read_to_string(directory.path().join("clawd-stage/desk.log"))?;
+    let log = fs::read_to_string(directory.path().join("mimux-pet/desk.log"))?;
     assert!(log.contains("no graphical session runs"), "{log}");
 
     let output = sessionless(env!("CARGO_BIN_EXE_mimux-pet"))

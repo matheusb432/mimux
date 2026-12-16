@@ -39,7 +39,7 @@ Run it after changing an act or a drawing and look at the frames, since unit tes
 | Directory | Owner |
 | -- | -- |
 | `$XDG_STATE_HOME/mimux-pet` | [The shared state directory](../../crates/mimux-client/src/local_server/pet_state.rs), which [the pet's saved state](../../crates/mimux-pet/src/desk/saved.rs) and the settings picker use |
-| `$XDG_RUNTIME_DIR/clawd-stage` | `RUNTIME_DIRECTORY_NAME` in [the desk](../../crates/mimux-pet/src/desk.rs) and [the launch](../../crates/mimux-pet/src/desk/launch.rs) |
+| `$XDG_RUNTIME_DIR/mimux-pet` | [The pet control client](../../crates/mimux-client/src/local_server/pet_control.rs) |
 
 ## Shared usage display choices
 

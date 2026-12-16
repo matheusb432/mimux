@@ -19,7 +19,7 @@ use std::{
 };
 
 use anyhow::Context;
-use mimux_client::local_server::pet_control::MONITOR_WAKE_NOTICE;
+use mimux_client::local_server::pet_control::{self, MONITOR_WAKE_NOTICE};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::OFlags,
@@ -27,7 +27,7 @@ use rustix::{
 };
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-use super::{LOG_FILE_NAME, RUNTIME_DIRECTORY_NAME, window::DeskWindow};
+use super::{LOG_FILE_NAME, window::DeskWindow};
 use crate::{
     FrameSize, executable,
     lock_file::{HeldLock, take_exclusive_lock},
@@ -138,13 +138,8 @@ pub(super) fn watch_stop_signals() -> anyhow::Result<Arc<AtomicBool>> {
 /// it. It lives only under `XDG_RUNTIME_DIR`, which belongs to the user alone: a shared temporary
 /// directory would let another user plant it first.
 pub fn runtime_directory() -> anyhow::Result<PathBuf> {
-    let root = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|root| root.is_absolute())
-        .context(
-            "Clawd keeps his lock and socket in XDG_RUNTIME_DIR, which is unset or relative",
-        )?;
-    let directory = root.join(RUNTIME_DIRECTORY_NAME);
+    let directory = pet_control::runtime_directory()
+        .context("The pet needs an absolute XDG_RUNTIME_DIR for its lock and socket")?;
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)

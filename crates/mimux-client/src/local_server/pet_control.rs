@@ -22,7 +22,7 @@ pub fn runtime_directory() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .map(|path| path.join("clawd-stage"))
+        .map(|path| path.join("mimux-pet"))
 }
 
 fn settings_path(directory: &Path) -> PathBuf {

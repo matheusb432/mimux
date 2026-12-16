@@ -318,7 +318,7 @@ async fn pet_controls_reach_the_running_pet(
     calls: &mut mpsc::UnboundedReceiver<Call>,
 ) -> anyhow::Result<()> {
     let mut pet = Picker::start(address, &["--section", "pet"])?;
-    let runtime = pet.directory.path().join("clawd-stage");
+    let runtime = pet.directory.path().join("mimux-pet");
     std::fs::create_dir(&runtime)?;
     let socket = tokio::net::UnixDatagram::bind(runtime.join("desk.sock"))?;
     std::fs::write(

@@ -83,7 +83,7 @@ fn launch_reports_display_failure_and_preview_is_rejected() -> anyhow::Result<()
             "{error}"
         );
     }
-    let previous_log = fs::read_to_string(directory.path().join("clawd-stage/desk.log.1"))?;
+    let previous_log = fs::read_to_string(directory.path().join("mimux-pet/desk.log.1"))?;
     assert!(
         previous_log.contains("could not connect to the X server"),
         "{previous_log}"

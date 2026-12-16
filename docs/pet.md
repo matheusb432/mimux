@@ -69,7 +69,7 @@ Account visibility and mimux-gui’s sidebar choices live in the picker’s **Us
 Accounts and remote hosts are configured in Mimux’s `config.toml`.
 Clawd has no separate settings window or tray icon.
 
-The picker sends pet controls through `$XDG_RUNTIME_DIR/clawd-stage/desk.sock` and reads the current settings from `desk-settings.json` beside it.
+The picker sends pet controls through `$XDG_RUNTIME_DIR/mimux-pet/desk.sock` and reads the current settings from `desk-settings.json` beside it.
 
 ## Usage widget
 
@@ -194,7 +194,7 @@ Usage the server holds for too long without a new sample reads as `—`.
 | Location | Holds |
 | -- | -- |
 | `$XDG_STATE_HOME/mimux-pet` (`~/.local/state/mimux-pet`) | Clawd's size, monitor, position, and walking bounds, the widget's placement, and account display choices |
-| `$XDG_RUNTIME_DIR/clawd-stage` | The single-instance lock, control socket, published settings, and `desk.log` |
+| `$XDG_RUNTIME_DIR/mimux-pet` | The single-instance lock, control socket, published settings, and `desk.log` |
 
 Clawd does not start without `XDG_RUNTIME_DIR`, since a shared temporary directory could hold another user's files under that name.
 Diagnostics go to `desk.log`; a launch keeps the previous pet's log as `desk.log.1`.

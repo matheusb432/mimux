@@ -78,8 +78,6 @@ use crate::{
     stage::Stage,
 };
 
-/// Holds Clawd's single-instance lock, control socket, published settings, and log.
-const RUNTIME_DIRECTORY_NAME: &str = "clawd-stage";
 /// Clawd takes a new pose this often and holds it between, as sprite animation does; a held
 /// pose sends the X server nothing.
 const POSE_INTERVAL: Duration = Duration::from_millis(100);
