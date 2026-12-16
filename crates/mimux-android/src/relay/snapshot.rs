@@ -32,7 +32,8 @@ pub(super) fn relay_state(home: &HomeState) -> Result<PhoneRelayState, RepeatedP
                 },
                 state: match computer.state {
                     ComputerState::Awake => PhoneComputerState::Awake,
-                    ComputerState::Checking | ComputerState::Unknown => PhoneComputerState::Unknown,
+                    ComputerState::Checking => PhoneComputerState::Checking,
+                    ComputerState::Unknown => PhoneComputerState::Unknown,
                     ComputerState::Asleep { .. } => PhoneComputerState::Asleep,
                     ComputerState::Waking { elapsed } => PhoneComputerState::Waking { elapsed },
                     ComputerState::Woke { after } => PhoneComputerState::Woke { after },

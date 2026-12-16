@@ -2,7 +2,7 @@
 //! computers the phone wakes and what each is doing, and how a wake the page asked for went.
 //!
 //! A page opens a session at [`PHONE_RELAY_SESSION_PATH`] and drives it. On a watch stream it
-//! sends a hello, then a read every [`PHONE_RELAY_READ_INTERVAL`] while it shows the computers;
+//! sends a hello, then reads while it shows the computers, more often during the initial checks;
 //! the relay answers the hello with its certificates and its state, and each read with its state,
 //! preceded by its certificates when they changed. On a wake stream the page sends one wake and the
 //! relay answers one outcome.
@@ -23,7 +23,10 @@ pub const PHONE_RELAY_SESSION_PATH: &str = "/relay";
 /// The path at which the relay's HTTP listener lists its certificates.
 pub const PHONE_RELAY_CERTIFICATES_PATH: &str = "/certificates";
 
-/// How often a page showing the computers asks for their state.
+/// How often a page follows up while the phone checks the computers' initial state.
+pub const PHONE_RELAY_CHECKING_READ_INTERVAL: Duration = Duration::from_millis(150);
+
+/// How often a page showing the computers asks for their state after the checks finish.
 pub const PHONE_RELAY_READ_INTERVAL: Duration = Duration::from_secs(2);
 
 /// How long a page waits for the answer to a read before it counts the session lost.
@@ -46,7 +49,9 @@ pub enum PhoneNetwork {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PhoneComputerState {
     Awake,
-    /// Not looked for yet, or the phone could not try any of its addresses.
+    /// The phone is checking its addresses.
+    Checking,
+    /// The phone could not try any of its addresses.
     Unknown,
     /// Asleep or off.
     Asleep,

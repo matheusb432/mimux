@@ -85,7 +85,7 @@ pub(super) fn LockScreen(lock: DeviceLock) -> impl IntoView {
                     view! {
                         <HomePhoneView
                             on_back=Callback::new(move |()| waking.set(false))
-                            without_status=true
+                            locked=true
                         />
                     }
                         .into_any()

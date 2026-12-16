@@ -171,7 +171,11 @@ fn off_the_home_network_a_wake_is_refused_and_repeated_wakes_stop_at_the_limit()
     let fixture = RelayFixture::start().unwrap();
     let address = fixture.listening().unwrap();
     fixture.set_gateway(CAFE_GATEWAY).unwrap();
-    let cards = cards_once_they_show(&fixture, "The phone is not on the home Wi-Fi", "en").unwrap();
+    let cards = cards_once_they_show(&fixture, "Asleep or off", "en").unwrap();
+    assert!(
+        cards.contains("The phone is not on the home Wi-Fi"),
+        "{cards}"
+    );
     assert!(cards.contains(r#"data-wake="tower" disabled"#), "{cards}");
 
     for _ in 0..WAKE_REQUESTS_MAX {

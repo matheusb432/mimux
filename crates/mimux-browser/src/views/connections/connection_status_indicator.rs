@@ -1,4 +1,4 @@
-//! The connection status in every screen's app bar but Connections', from the pairing check, the
+//! The app bar's connection status from the pairing check, the
 //! boxes' reachability, and the snapshot the app shows until its box answers, with the details it
 //! opens.
 
@@ -13,12 +13,12 @@ use super::{
         OtherBoxes, RetryOutcome, kept_awake_boxes, reported_unavailable_hosts,
     },
     connection_status_mark::{
-        AppUpdate, ConnectionStatusActions, ConnectionStatusDetails, ConnectionStatusMark,
+        AppUpdate, ConnectionDetails, ConnectionDetailsPresentation, ConnectionStatusActions,
+        ConnectionStatusDetails, ConnectionStatusMark,
     },
     gateway::Gateway,
     gateway_monitor::GatewayReachabilityStatus,
     saved_data_age::follow_saved_data_age,
-    wake_relay::WakeRelayOffer,
 };
 use crate::shared::{
     snapshot_store::SnapshotStore, ui::app_bar::AppBarStatus, unsaved_changes::use_guarded_navigate,
@@ -45,15 +45,6 @@ pub(crate) fn provide_connection_status() -> impl IntoView {
     let status = classified_status(session, reachability, showing_saved_data);
     let dismissed = RwSignal::new(None::<ConnectionStatus>);
     let shown = shown_status(status, dismissed);
-    // The details keep the last status they explained while open, so a retry that succeeds
-    // reports its outcome instead of emptying them.
-    let explained = Memo::new(move |previous: Option<&ConnectionStatus>| {
-        let status = shown.get();
-        match (status, previous) {
-            (ConnectionStatus::Hidden, Some(previous)) => previous.clone(),
-            (status, _) => status,
-        }
-    });
     let open = RwSignal::new(false);
     let retry = retry_outcome(session, reachability);
     close_after_reconnecting(retry, open);
@@ -68,43 +59,36 @@ pub(crate) fn provide_connection_status() -> impl IntoView {
         retry,
         app_update,
     );
+    let gateway = expect_context::<Gateway>();
+    let computers = crate::views::home_phone::home_phone_view::use_open_home_phone();
     let on_open = Callback::new(move |()| {
         if !retry.get_untracked().is_pending() {
             retry.set(RetryOutcome::Idle);
         }
-        open.set(true);
+        if untrack(|| status.with(|status| status.opens_computers(gateway.wake_relay().is_some())))
+        {
+            computers();
+        } else {
+            open.set(true);
+        }
     });
-    provide_context(wake_relay_offer(status));
+    provide_context(ConnectionDetails {
+        status,
+        saved_data,
+        retry,
+        error: session.error,
+        app_update,
+        kept_awake,
+        actions,
+    });
     provide_context(ShownConnectionTone(Signal::derive(move || {
         shown.with(ConnectionStatus::tone)
     })));
     provide_context(AppBarStatus(ViewFn::from(move || {
         view! { <ConnectionStatusMark status=shown saved_data on_open /> }
     })));
-    view! {
-        <ConnectionStatusDetails
-            open
-            status=explained
-            saved_data
-            retry
-            error=session.error
-            app_update
-            kept_awake
-            actions
-        />
-    }
-}
-
-/// Offers the home phone while the app keeps a wake relay and `status`, shown or not, as on
-/// Connections, says no box answers.
-fn wake_relay_offer(status: Memo<ConnectionStatus>) -> WakeRelayOffer {
-    let gateway = expect_context::<Gateway>();
-    let offered = Memo::new(move |offered_before: Option<&bool>| {
-        status.with(|status| status.offers_wake_relay(offered_before.copied().unwrap_or_default()))
-    });
-    WakeRelayOffer(Signal::derive(move || {
-        offered.get() && gateway.wake_relay().is_some()
-    }))
+    let presentation = ConnectionDetailsPresentation::Dialog { open };
+    view! { <ConnectionStatusDetails presentation /> }
 }
 
 fn kept_awake(session: ConnectionSession) -> Memo<Vec<KeptAwakeBox>> {
@@ -199,6 +183,7 @@ fn close_after_reconnecting(retry: RwSignal<RetryOutcome>, open: RwSignal<bool>)
             gloo_timers::future::TimeoutFuture::new(CONNECTED_OUTCOME_MS).await;
             if retry.try_get_untracked() == Some(RetryOutcome::Connected) {
                 open.try_set(false);
+                retry.try_set(RetryOutcome::Idle);
             }
         });
     });

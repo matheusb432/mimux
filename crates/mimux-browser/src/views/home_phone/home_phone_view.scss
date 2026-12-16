@@ -2,6 +2,7 @@
 
 @mixin styles {
   .home-phone {
+    margin-bottom: ui.space(4);
     display: flex;
     min-width: 0;
     flex-direction: column;
@@ -81,7 +82,7 @@
     flex-wrap: wrap;
     gap: ui.space(2);
 
-    > .ui-button {
+    .ui-button {
       gap: ui.space(2);
     }
   }
@@ -288,7 +289,7 @@
     align-items: flex-start;
     gap: ui.space(1.5);
 
-    > .ui-button {
+    .ui-button {
       gap: ui.space(2);
       text-decoration: none;
     }

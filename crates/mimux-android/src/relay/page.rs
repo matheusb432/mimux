@@ -5,7 +5,9 @@
 
 use std::{fmt::Write as _, time::Duration};
 
-use mimux_models::phone_relay::PHONE_WAKE_DURATION_TYPICAL;
+use mimux_models::phone_relay::{
+    PHONE_RELAY_CHECKING_READ_INTERVAL, PHONE_RELAY_READ_INTERVAL, PHONE_WAKE_DURATION_TYPICAL,
+};
 
 use crate::{
     home::{ComputerState, HomeState, PhoneNetwork},
@@ -14,7 +16,7 @@ use crate::{
 };
 
 /// How often the page asks for its cards again while it shows.
-pub const PAGE_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+pub const PAGE_REFRESH_INTERVAL: Duration = PHONE_RELAY_READ_INTERVAL;
 
 /// The Inter weights the page draws in, by the path the relay serves each at.
 pub const FONTS: [(&str, &[u8]); 4] = [
@@ -44,6 +46,7 @@ pub const COMPUTERS_PATH: &str = "/computers";
 pub fn page(home: &HomeState, wording: Wording) -> String {
     let say = |text: &str| escape(&wording.say(text, &[]));
     let refresh_milliseconds = PAGE_REFRESH_INTERVAL.as_millis();
+    let checking_milliseconds = PHONE_RELAY_CHECKING_READ_INTERVAL.as_millis();
     format!(
         r##"<!doctype html>
 <html lang="{language}">
@@ -57,7 +60,7 @@ pub fn page(home: &HomeState, wording: Wording) -> String {
 <title>Mimux</title>
 <style>{STYLE}</style>
 </head>
-<body data-unanswered="{unanswered}" data-refresh-ms="{refresh_milliseconds}">
+<body data-unanswered="{unanswered}" data-refresh-ms="{refresh_milliseconds}" data-checking-ms="{checking_milliseconds}">
 <header class="app-bar"><h1>Mimux</h1></header>
 <main>
 <div id="computers">{computers}</div>
@@ -128,7 +131,7 @@ pub fn computers(home: &HomeState, wording: Wording) -> String {
             _ => String::new(),
         };
         let action = match computer.state {
-            ComputerState::Asleep { .. } | ComputerState::Checking | ComputerState::Unknown => {
+            ComputerState::Asleep { .. } | ComputerState::Unknown => {
                 format!(
                     r#"<button class="button" type="button" data-wake="{name}"{disabled}>{power}<span>{label}</span></button>"#,
                     power = icon(POWER_ICON),
@@ -160,7 +163,9 @@ pub fn computers(home: &HomeState, wording: Wording) -> String {
                 refresh = icon(REFRESH_ICON),
                 label = say(message::TRY_AGAIN),
             ),
-            ComputerState::Awake | ComputerState::Woke { .. } => String::new(),
+            ComputerState::Awake | ComputerState::Woke { .. } | ComputerState::Checking => {
+                String::new()
+            }
         };
         let kind_icon = if computer.kind == ComputerKind::Laptop {
             LAPTOP_ICON
@@ -169,7 +174,8 @@ pub fn computers(home: &HomeState, wording: Wording) -> String {
         };
         let _ = write!(
             html,
-            r#"<article class="card"><div class="card-head"><div class="kind">{kind}</div><div class="identity"><div class="name-row"><h2 class="name">{name}</h2>{aside}</div><span class="tag tone-{tone}">{tag}</span></div></div>{action}</article>"#,
+            r#"<article class="card" aria-busy="{checking}"><div class="card-head"><div class="kind">{kind}</div><div class="identity"><div class="name-row"><h2 class="name">{name}</h2>{aside}</div><span class="tag tone-{tone}">{tag}</span></div></div>{action}</article>"#,
+            checking = computer.state == ComputerState::Checking,
             kind = icon(kind_icon),
             tag = say(tag),
         );

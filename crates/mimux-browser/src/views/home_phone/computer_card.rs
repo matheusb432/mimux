@@ -13,6 +13,7 @@ use mimux_transport::Millis;
 pub(crate) enum ComputerTag {
     Awake,
     AsleepOrOff,
+    Checking,
     Unknown,
     Waking,
     DidntWake,
@@ -24,6 +25,7 @@ impl ComputerTag {
         match self {
             Self::Awake => "awake",
             Self::AsleepOrOff => "asleep",
+            Self::Checking => "checking",
             Self::Unknown => "unknown",
             Self::Waking => "waking",
             Self::DidntWake => "didnt-wake",
@@ -34,7 +36,7 @@ impl ComputerTag {
 /// What a computer's card offers beneath its name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ComputerOffer {
-    /// It answers, so there is nothing to do.
+    /// It answers or the check is still running.
     Nothing,
     /// Wake, which the phone sends only from the home Wi-Fi.
     Wake { allowed: bool },
@@ -52,6 +54,19 @@ pub(crate) struct ComputerCard {
     pub(crate) woke_after: Option<Duration>,
 }
 
+impl ComputerCard {
+    pub(super) fn waking(elapsed: Duration) -> Self {
+        Self {
+            tag: ComputerTag::Waking,
+            offer: ComputerOffer::Waking {
+                elapsed,
+                percent: percent_of_usual_wait(elapsed),
+            },
+            woke_after: None,
+        }
+    }
+}
+
 /// The card at `now` of a computer in `state` on a phone on `network`, as the relay said at
 /// `received_at`. A wake this page sent at `wake_sent_at`, after that state arrived, shows the
 /// computer waking until the relay says otherwise; one sent before it is already in the state.
@@ -67,22 +82,17 @@ pub(crate) fn computer_card(
     let wake_sent = wake_sent_at
         .filter(|sent_at| *sent_at >= received_at)
         .map(|sent_at| Duration::from_millis(now.saturating_sub(sent_at)));
-    let waking = |elapsed: Duration| ComputerCard {
-        tag: ComputerTag::Waking,
-        offer: ComputerOffer::Waking {
-            elapsed,
-            percent: percent_of_usual_wait(elapsed),
-        },
-        woke_after: None,
-    };
     match (state, wake_sent) {
         (
             PhoneComputerState::Asleep
+            | PhoneComputerState::Checking
             | PhoneComputerState::Unknown
             | PhoneComputerState::WakeFailed { .. },
             Some(sent),
-        ) => waking(sent),
-        (PhoneComputerState::Waking { elapsed }, _) => waking(elapsed.saturating_add(since_state)),
+        ) => ComputerCard::waking(sent),
+        (PhoneComputerState::Waking { elapsed }, _) => {
+            ComputerCard::waking(elapsed.saturating_add(since_state))
+        }
         (PhoneComputerState::Awake, _) => ComputerCard {
             tag: ComputerTag::Awake,
             offer: ComputerOffer::Nothing,
@@ -96,6 +106,11 @@ pub(crate) fn computer_card(
         (PhoneComputerState::Asleep, None) => ComputerCard {
             tag: ComputerTag::AsleepOrOff,
             offer: ComputerOffer::Wake { allowed },
+            woke_after: None,
+        },
+        (PhoneComputerState::Checking, None) => ComputerCard {
+            tag: ComputerTag::Checking,
+            offer: ComputerOffer::Nothing,
             woke_after: None,
         },
         (PhoneComputerState::Unknown, None) => ComputerCard {
@@ -185,6 +200,13 @@ mod tests {
             None,
             RECEIVED_AT + since_state * 1_000,
         )
+    }
+
+    #[test]
+    fn a_check_in_progress_does_not_offer_to_wake_a_potentially_awake_computer() {
+        let card = card_after(PhoneComputerState::Checking, PhoneNetwork::Home, 0);
+        assert_eq!(card.tag, ComputerTag::Checking);
+        assert_eq!(card.offer, ComputerOffer::Nothing);
     }
 
     #[test]

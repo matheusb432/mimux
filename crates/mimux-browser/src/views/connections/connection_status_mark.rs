@@ -14,10 +14,8 @@ use super::{
     connection_status::{
         AnnouncedDown, ConnectionStatus, ConnectionStatusTone, KeptAwakeBox, RetryOutcome,
     },
-    host_wake_action::HostWakeAction,
     saved_data_age::SavedDataAge,
     version_notice::{VersionMismatch, VersionRemedy},
-    wake_relay::{HomePhoneLink, WakeRelayOffer},
 };
 use crate::shared::{
     device_time::device_time,
@@ -82,108 +80,157 @@ pub(crate) enum AppUpdate {
     Failed,
 }
 
-/// Explains `status` and offers what the user can do about it, with a retry whose pending state
-/// and outcome stay visible.
+/// The workspace's connection details. The device lock provides no workspace.
+#[derive(Clone, Copy)]
+pub(super) struct ConnectionDetails {
+    pub(super) status: Memo<ConnectionStatus>,
+    pub(super) saved_data: Signal<Option<SavedDataAge>>,
+    pub(super) retry: RwSignal<RetryOutcome>,
+    pub(super) error: RwSignal<Option<String>>,
+    pub(super) app_update: RwSignal<AppUpdate>,
+    pub(super) kept_awake: Memo<Vec<KeptAwakeBox>>,
+    pub(super) actions: ConnectionStatusActions,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ConnectionDetailsPresentation {
+    Dialog { open: RwSignal<bool> },
+    Computers { on_back: Callback<()> },
+}
+
+/// Explains the current status below the computers, or in a dialog for a standalone notice.
 #[component]
 pub(crate) fn ConnectionStatusDetails(
-    open: RwSignal<bool>,
-    #[prop(into)] status: Signal<ConnectionStatus>,
-    #[prop(into)] saved_data: Signal<Option<SavedDataAge>>,
-    #[prop(into)] retry: Signal<RetryOutcome>,
-    /// The last check's failure, which a retry clears when it starts.
-    #[prop(into)]
-    error: Signal<Option<String>>,
-    #[prop(into)] app_update: Signal<AppUpdate>,
-    /// The boxes that holds keep awake.
-    #[prop(into)]
-    kept_awake: Signal<Vec<KeptAwakeBox>>,
-    actions: ConnectionStatusActions,
+    presentation: ConnectionDetailsPresentation,
 ) -> impl IntoView {
+    let ConnectionDetails {
+        status,
+        saved_data,
+        retry,
+        error,
+        app_update,
+        kept_awake,
+        mut actions,
+    } = expect_context::<ConnectionDetails>();
+    if let ConnectionDetailsPresentation::Computers { on_back } = presentation {
+        let dismiss = actions.dismiss;
+        actions.dismiss = Callback::new(move |()| {
+            dismiss.run(());
+            on_back.run(());
+        });
+    }
     let i18n = use_i18n();
     let connected = move || retry.get() == RetryOutcome::Connected;
+    let inline = matches!(
+        presentation,
+        ConnectionDetailsPresentation::Computers { .. }
+    );
     let title = Signal::derive(move || {
         if connected() {
             return t_string!(i18n, connections.status_connected).to_owned();
         }
         status.with(|status| status_label(i18n.get_locale(), status))
     });
-    let home_phone_offered =
-        use_context::<WakeRelayOffer>().map_or_else(|| Signal::stored(false), |offer| offer.0);
-    view! {
-        <DialogRoot open>
-            <DialogModal title description=String::new() close_label=t_string!(i18n, common.close)>
-                <div
-                    class="connection-status-details"
-                    data-tone=move || status.with(|status| tone_name(status.tone()))
-                >
-                    <p class="connection-description">
-                        {move || {
-                            if connected() {
-                                t_string!(i18n, connections.status_connected_description).to_owned()
-                            } else {
-                                status.with(|status| status_description(i18n.get_locale(), status))
-                            }
-                        }}
-                    </p>
-                    <Show when=move || saved_data.with(Option::is_some) && !connected()>
-                        <p class="connection-status-saved">
-                            <strong>{t_string!(i18n, connections.status_saved_data)}</strong>
-                            " · "
-                            {move || {
-                                saved_data
-                                    .get()
-                                    .map(|age| {
-                                        let locale = i18n.get_locale();
-                                        saved_data_saved_at(
-                                            locale,
-                                            &device_time(locale)(age.saved_moment()),
-                                            age.elapsed,
-                                        )
-                                    })
-                            }}
-                            " "
-                            {t_string!(i18n, connections.status_saved_data_description)}
-                        </p>
-                    </Show>
+    let content = move || {
+        view! {
+            <div
+                class="connection-status-details"
+                data-tone=move || status.with(|status| tone_name(status.tone()))
+            >
+                <Show when=move || inline && !title.get().is_empty()>
+                    <h2 class="connection-status-title">{move || title.get()}</h2>
+                </Show>
+                <p class="connection-description">
                     {move || {
-                        status
-                            .with(|status| match status {
-                                ConnectionStatus::DifferentVersion { computer, mismatch, .. } => {
-                                    Some(
-                                        view! {
-                                            <VersionComparison
-                                                computer=computer.clone()
-                                                mismatch=mismatch.clone()
-                                            />
-                                        },
-                                    )
-                                }
-                                _ => None,
-                            })
+                        if connected() {
+                            t_string!(i18n, connections.status_connected_description).to_owned()
+                        } else {
+                            status.with(|status| status_description(i18n.get_locale(), status))
+                        }
                     }}
-                    <HostWakeAction
-                        host=Signal::derive(move || status.with(status_wake_host))
-                        variant=ButtonVariant::Secondary
-                    />
-                    <HomePhoneLink
-                        shown=home_phone_offered
-                        on_follow=Callback::new(move |()| open.set(false))
-                    />
-                    <AppUpdateFailure status app_update />
-                    <RetryOutcomeLine retry error />
-                    <KeptAwakeBoxes boxes=kept_awake />
-                    <div class="connection-status-actions">
-                        <StatusActions status retry app_update actions />
-                    </div>
+                </p>
+                <SavedDataNotice saved_data retry />
+                {move || {
+                    status
+                        .with(|status| match status {
+                            ConnectionStatus::DifferentVersion { computer, mismatch, .. } => {
+                                Some(
+                                    view! {
+                                        <VersionComparison
+                                            computer=computer.clone()
+                                            mismatch=mismatch.clone()
+                                        />
+                                    },
+                                )
+                            }
+                            _ => None,
+                        })
+                }}
+                <AppUpdateFailure status app_update />
+                <RetryOutcomeLine retry error />
+                <KeptAwakeBoxes boxes=kept_awake />
+                <div class="connection-status-actions">
+                    <StatusActions status retry app_update actions />
                 </div>
-            </DialogModal>
-        </DialogRoot>
+            </div>
+        }
+    };
+    if let ConnectionDetailsPresentation::Dialog { open } = presentation {
+        view! {
+            <DialogRoot open>
+                <DialogModal
+                    title
+                    description=String::new()
+                    close_label=t_string!(i18n, common.close)
+                >
+                    <Show when=move || open.get()>{content()}</Show>
+                </DialogModal>
+            </DialogRoot>
+        }
+        .into_any()
+    } else {
+        view! {
+            <Show when=move || {
+                status.with(|status| status.tone().is_some()) || connected()
+                    || kept_awake.with(|boxes| !boxes.is_empty())
+            }>{content()}</Show>
+        }
+        .into_any()
+    }
+}
+
+#[component]
+fn SavedDataNotice(
+    saved_data: Signal<Option<SavedDataAge>>,
+    #[prop(into)] retry: Signal<RetryOutcome>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    move || {
+        if retry.get() == RetryOutcome::Connected {
+            return None;
+        }
+        let age = saved_data.get()?;
+        let locale = i18n.get_locale();
+        let saved_at = saved_data_saved_at(
+            locale,
+            &device_time(locale)(age.saved_moment()),
+            age.elapsed,
+        );
+        Some(view! {
+            <p class="connection-status-saved">
+                <strong>{t_string!(i18n, connections.status_saved_data)}</strong>
+                " · "
+                {saved_at}
+                " "
+                {t_string!(i18n, connections.status_saved_data_description)}
+            </p>
+        })
     }
 }
 
 /// Says what keeps each of `boxes` awake, apart from the status itself.
 #[component]
-fn KeptAwakeBoxes(boxes: Signal<Vec<KeptAwakeBox>>) -> impl IntoView {
+fn KeptAwakeBoxes(#[prop(into)] boxes: Signal<Vec<KeptAwakeBox>>) -> impl IntoView {
     let i18n = use_i18n();
     move || {
         let locale = i18n.get_locale();
@@ -209,7 +256,10 @@ fn KeptAwakeBoxes(boxes: Signal<Vec<KeptAwakeBox>>) -> impl IntoView {
 }
 
 #[component]
-fn RetryOutcomeLine(retry: Signal<RetryOutcome>, error: Signal<Option<String>>) -> impl IntoView {
+fn RetryOutcomeLine(
+    #[prop(into)] retry: Signal<RetryOutcome>,
+    #[prop(into)] error: Signal<Option<String>>,
+) -> impl IntoView {
     let i18n = use_i18n();
     move || match retry.get() {
         RetryOutcome::Idle => error
@@ -308,8 +358,8 @@ fn committed_at_label(locale: Locale, build: &BuildIdentity) -> String {
 
 #[component]
 fn AppUpdateFailure(
-    status: Signal<ConnectionStatus>,
-    app_update: Signal<AppUpdate>,
+    #[prop(into)] status: Signal<ConnectionStatus>,
+    #[prop(into)] app_update: Signal<AppUpdate>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     move || {
@@ -333,9 +383,9 @@ fn AppUpdateFailure(
 
 #[component]
 fn StatusActions(
-    status: Signal<ConnectionStatus>,
-    retry: Signal<RetryOutcome>,
-    app_update: Signal<AppUpdate>,
+    #[prop(into)] status: Signal<ConnectionStatus>,
+    #[prop(into)] retry: Signal<RetryOutcome>,
+    #[prop(into)] app_update: Signal<AppUpdate>,
     actions: ConnectionStatusActions,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -700,16 +750,4 @@ fn last_seen_states(
         .map(|host| host_unavailable_brief(locale, host, device_time(locale)))
         .chain(gateway_state)
         .collect()
-}
-
-/// The host the details offer to wake: one the box the app calls holds as not answering, or the
-/// box the app moved off.
-fn status_wake_host(status: &ConnectionStatus) -> Option<mimux_models::RemoteHost> {
-    match status {
-        ConnectionStatus::HostUnavailable { first, .. } => Some(first.host().clone()),
-        ConnectionStatus::MovedFrom { off, .. } => {
-            mimux_models::RemoteHost::try_new(off.clone()).ok()
-        }
-        _ => None,
-    }
 }

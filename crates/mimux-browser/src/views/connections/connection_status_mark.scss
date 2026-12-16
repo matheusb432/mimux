@@ -9,6 +9,10 @@
     border-left: 3px solid var(--line);
     padding-left: ui.space(3);
 
+    .connection-description:empty {
+      display: none;
+    }
+
     &[data-tone="warning"] {
       border-left-color: var(--warning);
     }
@@ -21,6 +25,12 @@
     &[data-tone="progress"] {
       border-left-color: var(--accent);
     }
+  }
+
+  .connection-status-title {
+    @include ui.type(base);
+    margin: 0;
+    font-weight: var(--font-weight-semibold);
   }
 
   .connection-status-saved {

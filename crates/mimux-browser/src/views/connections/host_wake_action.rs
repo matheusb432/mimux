@@ -14,7 +14,10 @@ use super::{
     host_wake::{HostWakes, box_that_can_wake},
 };
 use crate::{
-    shared::ui::button::{Button, ButtonVariant},
+    shared::ui::{
+        button::{Button, ButtonVariant},
+        lucide_icon::LucideIcon,
+    },
     views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext,
 };
 
@@ -37,6 +40,7 @@ const fn progress_name(progress: RemoteHostWakeProgress) -> &'static str {
 pub(crate) fn HostWakeAction(
     #[prop(into)] host: Signal<Option<RemoteHost>>,
     #[prop(optional)] variant: ButtonVariant,
+    #[prop(optional)] with_icon: bool,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let host_wakes = expect_context::<HostWakes>();
@@ -109,6 +113,7 @@ pub(crate) fn HostWakeAction(
             <div class="host-wake" data-host=move || host.get().map(|host| host.to_string())>
                 <Show when=move || offered.get()>
                     <Button variant loading=pending test_id=test_ids::HOST_WAKE.value() on_click>
+                        {with_icon.then(|| view! { <LucideIcon icon=icondata::LuPower size=18 /> })}
                         {label}
                     </Button>
                 </Show>

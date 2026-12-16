@@ -198,6 +198,9 @@ struct RawComputer {
     name: String,
     kind: RawKind,
     state: RawState,
+    // A client without this field still understands the computer as unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    checking: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     elapsed_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,7 +312,11 @@ impl From<PhoneNetwork> for RawNetwork {
 impl RawComputer {
     fn parse(self) -> Result<PhoneRelayComputer, PhoneRelayJsonError> {
         let milliseconds = Duration::from_millis;
+        if self.checking && !matches!(self.state, RawState::Unknown) {
+            return Err(PhoneRelayJsonError::Invalid("computers.state"));
+        }
         let state = match (self.state, self.elapsed_ms, self.after_ms, self.waited_ms) {
+            (RawState::Unknown, None, None, None) if self.checking => PhoneComputerState::Checking,
             (RawState::Awake, None, None, None) => PhoneComputerState::Awake,
             (RawState::Unknown, None, None, None) => PhoneComputerState::Unknown,
             (RawState::Asleep, None, None, None) => PhoneComputerState::Asleep,
@@ -341,7 +348,9 @@ impl From<&PhoneRelayComputer> for RawComputer {
         let milliseconds = |duration: Duration| Some(whole_milliseconds(duration));
         let (state, elapsed_ms, after_ms, waited_ms) = match computer.state {
             PhoneComputerState::Awake => (RawState::Awake, None, None, None),
-            PhoneComputerState::Unknown => (RawState::Unknown, None, None, None),
+            PhoneComputerState::Checking | PhoneComputerState::Unknown => {
+                (RawState::Unknown, None, None, None)
+            }
             PhoneComputerState::Asleep => (RawState::Asleep, None, None, None),
             PhoneComputerState::Waking { elapsed } => {
                 (RawState::Waking, milliseconds(elapsed), None, None)
@@ -358,6 +367,7 @@ impl From<&PhoneRelayComputer> for RawComputer {
                 PhoneComputerKind::Laptop => RawKind::Laptop,
             },
             state,
+            checking: computer.state == PhoneComputerState::Checking,
             elapsed_ms,
             after_ms,
             waited_ms,
@@ -475,6 +485,7 @@ mod tests {
                 ),
                 computer("nas", PhoneComputerState::Asleep),
                 computer("pi", PhoneComputerState::Unknown),
+                computer("study", PhoneComputerState::Checking),
                 computer("desk", PhoneComputerState::Awake),
             ],
         )
@@ -561,6 +572,10 @@ mod tests {
         };
         let hash = "ab".repeat(32);
         for (json, field) in [
+            (
+                state(r#"{"name":"tower","kind":"desktop","state":"awake","checking":true}"#),
+                "computers.state",
+            ),
             (
                 state(r#"{"name":"tower","kind":"desktop","state":"waking"}"#),
                 "computers.state",

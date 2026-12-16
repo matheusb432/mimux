@@ -10,14 +10,21 @@ use super::{
     wake_relay::HomePhoneLink,
     workspace_boxes_list::{WorkspaceBoxList, WorkspaceBoxRow},
 };
+use crate::views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext;
 
 /// Lists the known boxes, checking every one when it opens and on request, moves the app to one
-/// the user picks, and opens the home phone screen whenever the app keeps a wake relay.
+/// the user picks, and opens the computer list for the server's hosts and the phone's computers.
 #[component]
 pub(super) fn WorkspaceBoxesCard() -> impl IntoView {
     let gateway = expect_context::<Gateway>();
     let session = expect_context::<ConnectionSession>();
     let reachability = expect_context::<GatewayReachabilityStatus>();
+    let available = expect_context::<AvailableTerminalSessionsContext>();
+    let show_computers = Signal::derive(move || {
+        gateway.wake_relay().is_some()
+            || (session.state.get() == super::connection_status::AuthenticationState::Paired
+                && !available.remote_hosts().is_empty())
+    });
     reachability.check_every_box();
     let rows = Signal::derive(move || {
         let in_use = gateway.origin();
@@ -40,7 +47,7 @@ pub(super) fn WorkspaceBoxesCard() -> impl IntoView {
             on_check=Callback::new(move |()| reachability.check_every_box())
             on_use=Callback::new(move |origin| reachability.use_box(origin))
         >
-            <HomePhoneLink shown=Signal::derive(move || gateway.wake_relay().is_some()) />
+            <HomePhoneLink shown=show_computers />
         </WorkspaceBoxList>
     }
 }

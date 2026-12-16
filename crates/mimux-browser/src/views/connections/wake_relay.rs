@@ -1,6 +1,4 @@
-//! The way into the home phone screen from the connection status and Connections. The home
-//! phone's wake relay wakes the computers while none of them answers, and the app keeps the relay
-//! the computer it uses named, so the screen works exactly when no computer answers.
+//! Connections opens the same computer list as the app bar.
 
 use leptos::prelude::*;
 use leptos_i18n::t_string;
@@ -12,17 +10,9 @@ use crate::{
     views::home_phone::{HOME_PHONE_PATH, home_phone_view::use_open_home_phone},
 };
 
-/// Whether the status details offer the home phone now: while no computer answers and the app
-/// keeps a relay.
-#[derive(Clone, Copy)]
-pub(crate) struct WakeRelayOffer(pub(crate) Signal<bool>);
-
-/// Opens the home phone screen while `shown`, running `on_follow` first, as a dialog that closes.
+/// Opens the computer list from Connections.
 #[component]
-pub(crate) fn HomePhoneLink(
-    #[prop(into)] shown: Signal<bool>,
-    #[prop(optional)] on_follow: Option<Callback<()>>,
-) -> impl IntoView {
+pub(crate) fn HomePhoneLink(#[prop(into)] shown: Signal<bool>) -> impl IntoView {
     let i18n = use_i18n();
     let open = use_open_home_phone();
     move || {
@@ -38,14 +28,11 @@ pub(crate) fn HomePhoneLink(
                         data-testid=test_ids::HOME_PHONE_LINK.value()
                         on:click=move |event| {
                             event.prevent_default();
-                            if let Some(on_follow) = on_follow {
-                                on_follow.run(());
-                            }
                             open();
                         }
                     >
-                        <LucideIcon icon=icondata::LuSmartphone size=18 />
-                        <span>{t_string!(i18n, connections.wake_relay)}</span>
+                        <LucideIcon icon=icondata::LuPower size=18 />
+                        <span>{t_string!(i18n, device_lock.wake_computer)}</span>
                     </a>
                 </div>
             }

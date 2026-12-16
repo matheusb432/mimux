@@ -1,6 +1,6 @@
 //! The home phone screen's own WebTransport session to the wake relay, apart from the session to
 //! the box the app calls: it opens while the screen shows and the page is visible, asks for the
-//! computers' state every [`PHONE_RELAY_READ_INTERVAL`], and counts the session lost when a read
+//! computers' state more often while checks are pending, and counts the session lost when a read
 //! goes unanswered for [`PHONE_RELAY_READ_ANSWER_WAIT_MAX`]. A session that ran a while and
 //! answered reopens at once and unseen, as the relay ends each one after a time; otherwise the
 //! screen forgets the computers' last state, reopens after a growing delay, and tries the relay's
@@ -22,8 +22,9 @@ use mimux_models::{
     connections::wake_relay::{CertificateSha256, WakeRelay},
     phone_computer_list::PhoneComputerName,
     phone_relay::{
-        PHONE_RELAY_PROTOCOL, PHONE_RELAY_READ_ANSWER_WAIT_MAX, PHONE_RELAY_READ_INTERVAL,
-        PhoneRelayClientFrame, PhoneRelayServerFrame, PhoneRelayState, PhoneWakeOutcome,
+        PHONE_RELAY_CHECKING_READ_INTERVAL, PHONE_RELAY_PROTOCOL, PHONE_RELAY_READ_ANSWER_WAIT_MAX,
+        PHONE_RELAY_READ_INTERVAL, PhoneComputerState, PhoneRelayClientFrame,
+        PhoneRelayServerFrame, PhoneRelayState, PhoneWakeOutcome,
     },
 };
 use mimux_transport::Millis;
@@ -181,7 +182,7 @@ const fn after_lost(answered: bool, open_ms: Millis) -> AfterLost {
 struct ReadClock {
     /// When the unanswered read went out, while one waits.
     waiting_since: Option<Millis>,
-    answered_at: Millis,
+    read_due: Millis,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -195,7 +196,7 @@ impl ReadClock {
     const fn hello_sent(now: Millis) -> Self {
         Self {
             waiting_since: Some(now),
-            answered_at: now,
+            read_due: now,
         }
     }
 
@@ -203,25 +204,27 @@ impl ReadClock {
         self.waiting_since = Some(now);
     }
 
-    const fn answered(&mut self, now: Millis) {
+    fn answered(&mut self, now: Millis, checking: bool) {
+        // The relay starts the probes as it takes the first snapshot.
+        let interval = if checking {
+            PHONE_RELAY_CHECKING_READ_INTERVAL
+        } else {
+            PHONE_RELAY_READ_INTERVAL
+        };
         self.waiting_since = None;
-        self.answered_at = now;
+        self.read_due = now.saturating_add(duration_ms(interval));
     }
 
     fn next(&self, now: Millis) -> ReadStep {
         let wait_max = duration_ms(PHONE_RELAY_READ_ANSWER_WAIT_MAX);
-        let interval = duration_ms(PHONE_RELAY_READ_INTERVAL);
         match self.waiting_since {
             Some(sent) if now.saturating_sub(sent) >= wait_max => ReadStep::Lost,
             Some(sent) => ReadStep::Wait {
                 ms: sent.saturating_add(wait_max).saturating_sub(now),
             },
-            None if now.saturating_sub(self.answered_at) >= interval => ReadStep::Send,
+            None if now >= self.read_due => ReadStep::Send,
             None => ReadStep::Wait {
-                ms: self
-                    .answered_at
-                    .saturating_add(interval)
-                    .saturating_sub(now),
+                ms: self.read_due.saturating_sub(now),
             },
         }
     }
@@ -486,7 +489,11 @@ impl RelaySession {
                 }
                 Ok(PhoneRelayServerFrame::State(state)) => {
                     let now = now_ms();
-                    clock.answered(now);
+                    let checking = state
+                        .computers()
+                        .iter()
+                        .any(|computer| computer.state == PhoneComputerState::Checking);
+                    clock.answered(now, checking);
                     answered = true;
                     self.state.try_set(Some(ReceivedState {
                         state,
@@ -714,11 +721,21 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_check_gets_a_quick_follow_up_then_normal_reads_resume() {
+        let mut clock = ReadClock::hello_sent(0);
+        clock.answered(100, true);
+        assert_eq!(clock.next(300), ReadStep::Send);
+        clock.read_sent(300);
+        clock.answered(400, false);
+        assert_eq!(clock.next(600), ReadStep::Wait { ms: 1_800 });
+    }
+
+    #[test]
     fn reads_follow_each_answer_after_the_interval_and_a_silent_read_loses_the_session() {
         let mut clock = ReadClock::hello_sent(1_000);
         assert_eq!(clock.next(1_000), ReadStep::Wait { ms: 6_000 });
         assert_eq!(clock.next(7_000), ReadStep::Lost);
-        clock.answered(1_500);
+        clock.answered(1_500, false);
         assert_eq!(clock.next(2_000), ReadStep::Wait { ms: 1_500 });
         assert_eq!(clock.next(3_500), ReadStep::Send);
         clock.read_sent(3_500);

@@ -281,6 +281,7 @@ async fn a_page_learns_the_certificates_and_the_state_and_each_read_follows_the_
     let (mut watch, certificates, state) = session.watch().await.unwrap();
 
     assert_eq!(certificates, listed);
+    assert_eq!(state_of(&state, "gus"), Some(PhoneComputerState::Checking));
     let computers = state
         .computers()
         .iter()

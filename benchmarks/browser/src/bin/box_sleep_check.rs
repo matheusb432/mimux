@@ -31,7 +31,10 @@ use mimux_browser_benchmarks::{
     browser::{self, Engine},
 };
 use mimux_client::{MimuxClient, request};
-use playwright_rs::{expect, protocol::Page};
+use playwright_rs::{
+    expect,
+    protocol::{FetchOptions, FulfillOptions, GrantPermissionsOptions, Page, Route},
+};
 use tokio::sync::mpsc;
 use zbus::object_server::SignalEmitter;
 
@@ -99,6 +102,7 @@ struct Words {
     /// What the details say once no box answers, around the time tower went to sleep.
     gone_starts: &'static str,
     gone_ends: &'static str,
+    asleep: &'static str,
     wake: &'static str,
     waking: &'static str,
 }
@@ -130,6 +134,7 @@ const ENGLISH: Words = Words {
     moved_details: "so Mimux continues on gus",
     gone_starts: "tower went to sleep at ",
     gone_ends: " (idle). It reconnects once tower",
+    asleep: "Asleep or off",
     wake: "Wake tower",
     waking: "Waking tower… usually about 30 s",
 };
@@ -142,6 +147,7 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     moved_details: "então o Mimux continua em gus",
     gone_starts: "tower entrou em suspensão às ",
     gone_ends: " por inatividade. Ele reconecta quando tower",
+    asleep: "Em suspensão ou desligado",
     wake: "Acordar tower",
     waking: "Acordando tower… costuma levar uns 30 s",
 };
@@ -223,6 +229,7 @@ impl Check<'_> {
             None => browser::open().await?,
             Some(locale) => browser::open_with(|options| options.locale(locale.to_owned())).await?,
         };
+        allow_loopback_peer(&session, &tower, &gus).await?;
         let check = Check {
             tower: &tower,
             artifacts,
@@ -248,7 +255,8 @@ impl Check<'_> {
         gus: &ServerProcess,
     ) -> Result<Duration> {
         let words = self.words;
-        page.goto(&self.tower.url("/"), None).await?;
+        page.goto(&self.tower.url("/manifest.webmanifest"), None)
+            .await?;
         let boxes = format!("{} tower\n{} gus", self.tower.origin(), gus.origin());
         // Stands in for an app paired with tower that learned gus from the workspace before;
         // no binding writes another origin's storage before the app reads it.
@@ -260,7 +268,7 @@ impl Check<'_> {
             Some(&(credential, boxes, self.tower.origin())),
         )
         .await?;
-        page.reload(None).await?;
+        page.goto(&self.tower.url("/"), None).await?;
         self.wait_for_log("WebTransport connection opened")
             .await
             .context("the app streams from tower before it sleeps")?;
@@ -303,7 +311,13 @@ impl Check<'_> {
             .to_contain_text(words.moved_details)
             .await
             .context("the status details say the app continues on gus")?;
-        let wake = page.locator(r#".connection-status-details [data-testid="host-wake"]"#);
+        let tower = page.locator(r#"[data-testid="home-phone-computer"][data-computer="tower"]"#);
+        expect(tower.clone())
+            .with_timeout(WAIT_MAX)
+            .to_contain_text(words.asleep)
+            .await
+            .context("the computer card reflects tower's sleep announcement")?;
+        let wake = tower.locator(r#"[data-testid="host-wake"]"#);
         expect(wake.clone())
             .with_timeout(WAIT_MAX)
             .to_have_text(words.wake)
@@ -311,14 +325,14 @@ impl Check<'_> {
             .context("the status details offer to wake tower once gus lists it not answering")?;
         self.screenshot(page, "moved-status-details").await?;
         wake.click(None).await?;
-        let status = page.locator(r#".connection-status-details [data-testid="host-wake-status"]"#);
+        let status = tower.locator(r#"[data-testid="home-phone-waking"]"#);
         expect(status.clone())
             .with_timeout(WAIT_MAX)
-            .to_have_attribute("data-progress", "waiting")
+            .to_be_visible()
             .await
             .context("gus sent tower's wake packet")?;
         expect(status)
-            .to_have_text(words.waking)
+            .to_contain_text(words.waking)
             .await
             .context("the status details say the app is waking tower")?;
         self.screenshot(page, "moved-waking-details").await?;
@@ -405,6 +419,66 @@ impl Check<'_> {
             );
         }
     }
+}
+
+async fn allow_loopback_peer(
+    session: &browser::Session,
+    tower: &ServerProcess,
+    gus: &ServerProcess,
+) -> Result<()> {
+    // Chromium treats an intercepted navigation as a public page, even on loopback.
+    session
+        .context
+        .grant_permissions(
+            &["local-network-access"],
+            GrantPermissionsOptions::default().origin(tower.origin()),
+        )
+        .await?;
+    let peer = gus.origin();
+    session
+        .context
+        .route(&tower.url("/"), move |route| {
+            let peer = peer.clone();
+            async move { serve_shell_for_loopback_peer(route, &peer).await }
+        })
+        .await?;
+    Ok(())
+}
+
+/// The tailnet serves the other box over HTTPS. Admit the check's plain HTTP loopback
+/// peer on its own port in the shell's connect-src, keeping its other restrictions.
+async fn serve_shell_for_loopback_peer(route: Route, peer: &str) -> playwright_rs::Result<()> {
+    let shell = route
+        .fetch(
+            FetchOptions::builder()
+                .headers(std::collections::HashMap::from([(
+                    "accept-encoding".to_owned(),
+                    "identity".to_owned(),
+                )]))
+                .build(),
+        )
+        .await?;
+    let headers = shell
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            let value = if name.eq_ignore_ascii_case("content-security-policy") {
+                value.replacen("connect-src ", &format!("connect-src {peer} "), 1)
+            } else {
+                value.clone()
+            };
+            (name.clone(), value)
+        })
+        .collect();
+    route
+        .fulfill(
+            FulfillOptions::builder()
+                .status(shell.status())
+                .headers(headers)
+                .body(shell.body().to_vec())
+                .build(),
+        )
+        .await
 }
 
 /// Holds a server stopped as a suspended machine's processes are, until dropped.

@@ -6,7 +6,7 @@
 //! While the server answers, Connections' computers card opens the screen in the app, which reaches
 //! the relay over WebTransport by the certificates the server handed on and shows tower asleep with
 //! its Wake and gus awake; its back returns to Connections. Once the server goes silent, the status
-//! mark's details open the same screen, which still reaches the relay. Wake sends tower's packets
+//! mark opens the same screen, which still reaches the relay. Wake sends tower's packets
 //! and shows its progress, and tower answering shows how long it took. With the phone away from the
 //! home Wi-Fi the screen says so and disables Wake. With the relay gone the screen says it cannot
 //! reach the phone and offers Try again and the relay's own page; with the page's clock past every
@@ -120,10 +120,10 @@ const ENGLISH: Words = Words {
     suffix: "-en-light",
     browser_locale: None,
     theme: "paper",
-    wake_relay: "Wake through the home phone",
+    wake_relay: "Wake a computer",
     back: "Back",
     settings: "Settings",
-    title: "Home phone",
+    title: "Computers",
     connected: "Connected",
     unreachable: "Can't reach the home phone",
     certificates_stale: "The phone's certificates are out of date. Open Mimux while a computer answers.",
@@ -140,10 +140,10 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     suffix: "-pt-br-dark",
     browser_locale: Some("pt-BR"),
     theme: "mimux",
-    wake_relay: "Acordar pelo celular de casa",
+    wake_relay: "Acordar um computador",
     back: "Voltar",
     settings: "Configurações",
-    title: "Celular de casa",
+    title: "Computadores",
     connected: "Conectado",
     unreachable: "Não foi possível alcançar o celular de casa",
     certificates_stale: "Os certificados do celular estão desatualizados. Abra o Mimux enquanto um computador responde.",
@@ -164,6 +164,7 @@ async fn run(artifacts: &Path, words: &Words) -> Result<()> {
     let relay = HomePhoneRelay::start(ConnectionOrigin::parse(&page_origin)?)?;
     let server = app::start(ServerOptions {
         port: Some(port),
+        machine_name: Some(GUS.name.to_owned()),
         config: Some(format!("wake_relay = \"{}\"\n", relay.page())),
         log_path: Some(artifacts.join(format!("home-phone-server{}.log", words.suffix))),
         ..ServerOptions::default()
@@ -223,6 +224,8 @@ struct Check<'run> {
 
 impl Check<'_> {
     async fn run(&mut self, certificates_end: Timestamp) -> Result<()> {
+        // The relay cannot see the server that the app is using.
+        self.relay()?.set_awake(GUS, false);
         self.open_from_connections().await?;
         self.open_while_nothing_answers().await?;
         self.wake_tower().await?;
@@ -244,7 +247,9 @@ impl Check<'_> {
         self.expect_screen().await?;
         self.expect_connected().await?;
         self.expect_computer(TOWER, self.words.asleep).await?;
-        self.expect_computer(GUS, self.words.awake).await?;
+        self.expect_computer(GUS, self.words.awake)
+            .await
+            .context("the answering server stays awake even while the phone cannot see it")?;
         expect(self.wake_button(TOWER))
             .to_have_text(self.words.wake_tower)
             .await
@@ -278,23 +283,23 @@ impl Check<'_> {
             .to_have_attribute("data-state", "nothing-answers")
             .await
             .context("with the only box silent, the mark says no computer answers")?;
-        self.open_from_status_details(true).await?;
+        self.open_from_status(true).await?;
         self.expect_connected()
             .await
             .context("the home phone screen reaches the relay while no computer answers")?;
+        self.expect_computer(GUS, self.words.asleep).await?;
         self.expect_computer(TOWER, self.words.asleep).await
     }
 
-    async fn open_from_status_details(&self, screenshot: bool) -> Result<()> {
+    async fn open_from_status(&self, screenshot: bool) -> Result<()> {
         let page = &self.session.page;
         page.locator(STATUS_MARK).click(None).await?;
-        let link = page.locator(format!("{STATUS_DETAILS} {HOME_PHONE_LINK}"));
-        expect_in_app_link(&link, self.words, "the status details").await?;
+        self.expect_screen().await?;
+        expect(page.locator(STATUS_DETAILS)).to_be_visible().await?;
         if screenshot {
             self.screenshot("status-details").await?;
         }
-        link.click(None).await?;
-        self.expect_screen().await
+        Ok(())
     }
 
     /// Wake sends tower's packets through the relay and shows its progress until tower answers.
@@ -387,7 +392,7 @@ impl Check<'_> {
             .clock()
             .set_system_time(u64::try_from(stale_at.as_millisecond())?)
             .await?;
-        self.open_from_status_details(false).await?;
+        self.open_from_status(false).await?;
         expect(self.session.page.locator(HOME_PHONE_CONNECTION))
             .to_have_text(self.words.certificates_stale)
             .await

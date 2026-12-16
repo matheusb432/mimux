@@ -4,6 +4,8 @@
   const message = document.getElementById("message");
   const unanswered = document.body.dataset.unanswered;
   const refreshMilliseconds = Number(document.body.dataset.refreshMs);
+  const checkingMilliseconds = Number(document.body.dataset.checkingMs);
+  let refreshTimer;
   let shownCards = null;
   let refreshing = false;
 
@@ -11,6 +13,13 @@
     message.textContent = text;
     message.hidden = !text;
   };
+
+  function scheduleRefresh() {
+    clearTimeout(refreshTimer);
+    if (document.hidden) return;
+    const checking = computers.querySelector('[aria-busy="true"]');
+    refreshTimer = setTimeout(refresh, checking ? checkingMilliseconds : refreshMilliseconds);
+  }
 
   async function refresh() {
     if (document.hidden || refreshing) return;
@@ -28,6 +37,7 @@
       say(unanswered);
     } finally {
       refreshing = false;
+      scheduleRefresh();
     }
   }
 
@@ -50,5 +60,5 @@
   });
 
   document.addEventListener("visibilitychange", refresh);
-  setInterval(refresh, refreshMilliseconds);
+  scheduleRefresh();
 })();

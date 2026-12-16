@@ -30,8 +30,8 @@
 //! and so does deleting one of its sessions then.
 //! With `notebook` asleep and then the server itself silent, the mark says the computers stopped
 //! answering, naming what each was last seen doing, instead of blaming the phone's network, and its
-//! details and Connections link to the wake relay the server's configuration names, which
-//! Connections leaves out while the server answers. A second server whose configuration names no
+//! computer list and the one reached from Connections link to the relay page when a secure
+//! session cannot start. A second server whose configuration names no
 //! wake relay goes silent too, and neither its details nor Connections link to one. A tab whose
 //! project session runs nowhere starts it without asking: here it attaches; on `notebook`, whose
 //! Mimux has no checkout of `work`, the tab says so; and where `notebook`'s Mimux fails without
@@ -280,7 +280,7 @@ const ENGLISH: Words = Words {
     wake: "Wake notebook",
     waking: "Waking notebook… usually about 30 s",
     wake_other_network: "benchmark-host isn't on notebook's home network, so it can't wake it.",
-    wake_relay: "Wake through the home phone",
+    wake_relay: "Wake a computer",
     relay_page: "Open the home phone's page",
     connections: "Connections",
 };
@@ -308,7 +308,7 @@ const BRAZILIAN_PORTUGUESE: Words = Words {
     wake: "Acordar notebook",
     waking: "Acordando notebook… costuma levar uns 30 s",
     wake_other_network: "benchmark-host não está na rede de casa de notebook, então não consegue acordá-lo.",
-    wake_relay: "Acordar pelo celular de casa",
+    wake_relay: "Acordar um computador",
     relay_page: "Abrir a página do celular de casa",
     connections: "Conexões",
 };
@@ -815,12 +815,13 @@ impl Check<'_> {
             .to_contain_text(words.details_last_reached)
             .await
             .context("the status details say when notebook was last reached")?;
-        expect(page.locator(r#".connection-status-details [data-testid="host-wake"]"#))
+        expect(page.locator(r#"[data-testid="home-phone-computer"][data-computer="notebook"] [data-testid="host-wake"]"#))
             .to_have_text(words.wake)
             .await
             .context("the status details offer to wake notebook")?;
         self.screenshot(page, "asleep-status-details").await?;
-        page.keyboard().press("Escape", None).await?;
+        page.go_back(None).await?;
+        expect(mark).to_be_visible().await?;
         page.go_back(None).await?;
         expect_page(page)
             .to_have_url_regex(MAIN_TAB_URL)
@@ -1124,7 +1125,9 @@ impl Check<'_> {
         expect(page.locator(".connection-status-details .connection-description"))
             .to_contain_text(words.went_away_host)
             .await?;
-        expect_home_phone_link(page, STATUS_DETAILS, words).await?;
+        expect(page.locator(HOME_PHONE_RELAY_PAGE))
+            .to_be_visible()
+            .await?;
         self.screenshot(page, "went-away-status-details").await?;
         connections_button(page, words).click(None).await?;
         expect_home_phone_link(page, WORKSPACE_BOXES, words).await?;

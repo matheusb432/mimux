@@ -6,6 +6,7 @@ use leptos_router::{NavigateOptions, hooks::use_location, location::State};
 use leptos_use_interval_fn::use_interval_fn;
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
+    RemoteHostTime,
     phone_computer_list::{PhoneComputerKind, PhoneComputerName},
     phone_relay::{PHONE_WAKE_DURATION_TYPICAL, PhoneNetwork},
 };
@@ -15,19 +16,27 @@ use mimux_ui_contracts::test_ids;
 use super::{
     computer_card::{ComputerCard, ComputerOffer, ComputerTag, WakeNotice, computer_card},
     relay_session::{PageWake, RelayConnection, RelaySession},
+    workspace::{WorkspaceComputers, combined_card, workspace_computers},
 };
-use crate::shared::{
-    foreground::now_ms,
-    ui::{
-        app_bar::AppBar,
-        button::{Button, ButtonVariant},
-        card::{Card, CardPresentation},
-        lucide_icon::LucideIcon,
-        notice_panel::NoticePanel,
-        screen::Screen,
-        screen_body::{ScreenBody, ScreenBodyPresentation},
+use crate::{
+    shared::{
+        foreground::now_ms,
+        ui::{
+            app_bar::AppBar,
+            button::{Button, ButtonVariant},
+            card::{Card, CardPresentation},
+            lucide_icon::LucideIcon,
+            notice_panel::NoticePanel,
+            screen::Screen,
+            screen_body::{ScreenBody, ScreenBodyPresentation},
+        },
+        unsaved_changes::use_guarded_navigate,
+        wall_clock,
     },
-    unsaved_changes::use_guarded_navigate,
+    views::connections::{
+        connection_status_mark::{ConnectionDetailsPresentation, ConnectionStatusDetails},
+        host_wake_action::HostWakeAction,
+    },
 };
 
 /// How often the screen redraws the time a wake has taken.
@@ -62,23 +71,24 @@ pub(crate) fn opened_over_another_screen() -> bool {
         .with_untracked(|state| state.to_js_value().is_string())
 }
 
-/// The home phone screen, whose back runs `on_back`; the lock screen shows it `without_status`,
-/// since no connection status runs there.
+/// The lock screen opens the relay alone, without the workspace or its status.
 #[component]
 pub(crate) fn HomePhoneView(
     on_back: Callback<()>,
-    #[prop(optional)] without_status: bool,
+    #[prop(optional)] locked: bool,
 ) -> impl IntoView {
     let i18n = use_i18n();
+    let presentation = ConnectionDetailsPresentation::Computers { on_back };
     view! {
         <Screen>
             <AppBar
-                title=Signal::derive(move || t_string!(i18n, home_phone.title).to_owned())
+                title=Signal::derive(move || t_string!(i18n, connections.computers).to_owned())
                 on_back
-                without_status
+                without_status=true
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
-                <HomePhoneIsland />
+                <HomePhoneIsland locked />
+                {(!locked).then(|| view! { <ConnectionStatusDetails presentation /> })}
             </ScreenBody>
         </Screen>
     }
@@ -87,9 +97,10 @@ pub(crate) fn HomePhoneView(
 /// The home phone's computers with their states and Wake actions, and how the session to the
 /// phone stands.
 #[component]
-fn HomePhoneIsland() -> impl IntoView {
+fn HomePhoneIsland(locked: bool) -> impl IntoView {
     let i18n = use_i18n();
     let session = RelaySession::follow();
+    let workspace = workspace_computers(locked);
     let now = RwSignal::new(now_ms());
     let _ = use_interval_fn(move || now.set(now_ms()), CLOCK_TICK_MS);
     let host = Memo::new(move |_| {
@@ -103,16 +114,22 @@ fn HomePhoneIsland() -> impl IntoView {
         })
     });
     let names = Memo::new(move |_| {
+        let mut names = workspace.with(|computers| {
+            computers
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        });
         session.state.with(|received| {
-            received.as_ref().map_or_else(Vec::new, |received| {
-                received
-                    .state
-                    .computers()
-                    .iter()
-                    .map(|computer| computer.name.clone())
-                    .collect::<Vec<_>>()
-            })
-        })
+            if let Some(received) = received {
+                for computer in received.state.computers() {
+                    if !names.contains(&computer.name) {
+                        names.push(computer.name.clone());
+                    }
+                }
+            }
+        });
+        names
     });
     let network = Memo::new(move |_| {
         session
@@ -126,23 +143,26 @@ fn HomePhoneIsland() -> impl IntoView {
             data-testid=test_ids::HOME_PHONE.value()
             data-connection=move || connection.get().as_str()
         >
-            <div class="home-phone-status" role="status">
-                <span class="home-phone-status-mark" aria-hidden="true">
-                    <LucideIcon icon=icondata::LuSmartphone size=18 />
-                </span>
-                <span class="home-phone-host">
-                    {move || {
-                        host.get().unwrap_or_else(|| t_string!(i18n, home_phone.title).to_owned())
-                    }}
-                </span>
-                <span
-                    class="home-phone-connection"
-                    data-testid=test_ids::HOME_PHONE_CONNECTION.value()
-                    data-connection=move || connection.get().as_str()
-                >
-                    {move || connection_label(i18n.get_locale(), connection.get())}
-                </span>
-            </div>
+            <Show when=move || session.relay.with(Option::is_some) || names.with(Vec::is_empty)>
+                <div class="home-phone-status" role="status">
+                    <span class="home-phone-status-mark" aria-hidden="true">
+                        <LucideIcon icon=icondata::LuSmartphone size=18 />
+                    </span>
+                    <span class="home-phone-host">
+                        {move || {
+                            host.get()
+                                .unwrap_or_else(|| t_string!(i18n, home_phone.title).to_owned())
+                        }}
+                    </span>
+                    <span
+                        class="home-phone-connection"
+                        data-testid=test_ids::HOME_PHONE_CONNECTION.value()
+                        data-connection=move || connection.get().as_str()
+                    >
+                        {move || connection_label(i18n.get_locale(), connection.get())}
+                    </span>
+                </div>
+            </Show>
             <Show when=move || connection.get().offers_retry()>
                 <div class="home-phone-actions">
                     <Button
@@ -189,7 +209,9 @@ fn HomePhoneIsland() -> impl IntoView {
                 <For
                     each=move || names.get()
                     key=PhoneComputerName::clone
-                    children=move |name| view! { <ComputerRow name session now=now.into() /> }
+                    children=move |name| {
+                        view! { <ComputerRow name session workspace now=now.into() /> }
+                    }
                 />
             </div>
             {move || {
@@ -236,13 +258,14 @@ fn HomePhoneIsland() -> impl IntoView {
 fn ComputerRow(
     name: PhoneComputerName,
     session: RelaySession,
+    workspace: WorkspaceComputers,
     now: Signal<Millis>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let row_name = name.clone();
     let shown = Memo::new(move |_| {
         let now = now.get();
-        session.state.with(|received| {
+        let phone = session.state.with(|received| {
             let received = received.as_ref()?;
             let computer = received
                 .state
@@ -265,6 +288,18 @@ fn ComputerRow(
                     now,
                 ),
             ))
+        });
+        workspace.with(|computers| {
+            let state = computers
+                .iter()
+                .find_map(|(name, state)| (*name == row_name).then_some(state));
+            let kind = phone.map_or_default(|(kind, _)| kind);
+            let (card, server) = combined_card(
+                state,
+                phone.map(|(_, card)| card),
+                RemoteHostTime::from_unix_millis(wall_clock::now_unix_ms()),
+            )?;
+            Some((kind, card, server))
         })
     });
     let notice_name = name.clone();
@@ -291,7 +326,7 @@ fn ComputerRow(
     let wake_name = StoredValue::new(name.clone());
     let wake = Callback::new(move |()| session.wake(wake_name.get_value()));
     move || {
-        let (kind, card) = shown.get()?;
+        let (kind, card, server) = shown.get()?;
         let label = label.clone();
         let notice_computer = label.clone();
         let locale = i18n.get_locale();
@@ -325,7 +360,23 @@ fn ComputerRow(
                                 }
                             })}
                     </div>
-                    <ComputerAction card computer=label.clone() asking wake />
+                    {match server {
+                        Some(host) => {
+                            view! {
+                                <div class="home-phone-actions">
+                                    <HostWakeAction
+                                        host=Signal::stored(Some(host))
+                                        with_icon=true
+                                    />
+                                </div>
+                            }
+                                .into_any()
+                        }
+                        None => {
+                            view! { <ComputerAction card computer=label.clone() asking wake /> }
+                                .into_any()
+                        }
+                    }}
                     {move || {
                         notice
                             .get()
@@ -466,6 +517,7 @@ fn tag_label(locale: Locale, tag: ComputerTag) -> &'static str {
     match tag {
         ComputerTag::Awake => td_string!(locale, home_phone.awake),
         ComputerTag::AsleepOrOff => td_string!(locale, home_phone.asleep_or_off),
+        ComputerTag::Checking => td_string!(locale, home_phone.checking),
         ComputerTag::Unknown => td_string!(locale, home_phone.unknown),
         ComputerTag::Waking => td_string!(locale, home_phone.waking),
         ComputerTag::DidntWake => td_string!(locale, home_phone.didnt_wake),
