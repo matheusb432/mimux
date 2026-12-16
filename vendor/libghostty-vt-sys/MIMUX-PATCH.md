@@ -3,7 +3,8 @@
 This directory is `crates/libghostty-vt-sys` from upstream [libghostty-rs](https://github.com/uzaaft/libghostty-rs) master at commit `0ef80413de1326685743378efbfa06d849e041a7`, whose manifest declares 0.2.1.
 The sibling [`libghostty-vt`](../libghostty-vt/MIMUX-PATCH.md) safe wrapper depends on it by path.
 `src/lib.rs` and `README.md` are upstream's; `src/bindings.rs` is regenerated for the pinned Ghostty commit.
-`LICENSE` is the crate's MIT license and `LICENSE-GHOSTTY` covers Ghostty's headers, from which `src/bindings.rs` is generated.
+The crate shares the [wrapper's licensing](../libghostty-vt/MIMUX-PATCH.md) and carries both [MIT](LICENSE) and [Apache-2.0](LICENSE-APACHE) texts.
+[`LICENSE-GHOSTTY`](LICENSE-GHOSTTY) covers Ghostty's headers, from which `src/bindings.rs` is generated.
 `rustfmt.toml` turns formatting off here, so `cargo fmt --all` leaves upstream's sources as they are.
 
 ## Problem

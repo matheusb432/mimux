@@ -13,5 +13,6 @@ Each copy's `MIMUX-PATCH.md` owns its exact base, what it changes and why, and h
 
 ## Adding or refreshing a fork
 
+Check the license declaration and carry the corresponding texts and notices from the pinned revision, including those at the upstream repository root.
 Give each copy a `MIMUX-PATCH.md` that names its upstream source and exact base, lists every change with its reason, and says how to upgrade or remove the copy, and give it a row here.
 List the directory in the [workspace manifest](../../Cargo.toml)'s `exclude`, which keeps it out of the workspace's members.

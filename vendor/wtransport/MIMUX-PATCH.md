@@ -1,6 +1,7 @@
 # Mimux patch to wtransport 0.7.2
 
 This directory is the published `wtransport` 0.7.2 crate (upstream commit recorded in `.cargo_vcs_info.json`) with one change, applied through `[patch.crates-io]` in the workspace manifest.
+[`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE) come from the root of [wtransport](https://github.com/BiagioFesta/wtransport) at that commit.
 Remove the directory and the patch entry once an upstream release includes an equivalent fix.
 `rustfmt.toml` turns formatting off here, so `cargo fmt --all` leaves upstream's sources as they are.
 

@@ -1,5 +1,11 @@
-Fonts copied unchanged from an upstream distribution. The Maple Mono files here are generated
-subsets; `just frontend update-fonts` documents their source.
+maple-mono-regular.woff2, maple-mono-medium.woff2, maple-mono-bold.woff2
+  Maple Mono Normal v7.9, Regular (400), Medium (500) and Bold (700), from
+  https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMonoNormal-TTF.zip
+  SHA-256 394bb22b577e2fe3d098778d4b17bbee5cbb73cdf715363250bb847bd71b877f.
+  `just frontend update-fonts` verifies the archive and uses FontTools to subset the TTFs
+  to the console character ranges in xtask/src/verbs/fonts.rs and encode them as WOFF2.
+  SIL Open Font License 1.1, from LICENSE.txt in the archive, with no Reserved Font Name
+  declared. See LICENSE-MAPLE-MONO.
 
 inter-latin.woff2
   Inter 4.001 (git-66647c0bb, https://github.com/rsms/inter), the Latin subset Google Fonts serves

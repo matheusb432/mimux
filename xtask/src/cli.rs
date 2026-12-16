@@ -43,8 +43,7 @@ pub enum Command {
     Ship(ShipArgs),
     /// Run the hot-reloading hermetic development server.
     Up(UpArgs),
-    /// Regenerate the embedded Maple Mono font assets from the TTF files in the folder
-    /// `MIMUX_FONT_SRC_DIR` names.
+    /// Download the pinned Maple Mono release and regenerate the browser fonts.
     UpdateFonts,
     /// Compile the client SCSS stylesheet with the native Rust compiler.
     Styles,

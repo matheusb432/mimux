@@ -1,11 +1,11 @@
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};
 
-const FONT_SOURCE_DIRECTORY_VARIABLE: &str = "MIMUX_FONT_SRC_DIR";
+const MAPLE_ARCHIVE_URL: &str =
+    "https://github.com/subframe7536/maple-font/releases/download/v7.9/MapleMonoNormal-TTF.zip";
+const MAPLE_ARCHIVE_SHA256: &str =
+    "394bb22b577e2fe3d098778d4b17bbee5cbb73cdf715363250bb847bd71b877f";
 
 const UNICODES: &str = "U+0020-007E,U+00A0-00FF,U+2000-206F,U+2190-21FF,U+2212,U+2500-25FF,U+2600-26FF,U+2713-2717,U+FB00-FB06";
 
@@ -101,20 +101,13 @@ fn build_assets<'face>(
 
 fn subset_with_uvx(src_dir: &Path, face: &Face) -> Result<Vec<u8>> {
     let ttf = src_dir.join(face.source_file_name);
-    if !ttf.is_file() {
-        bail!(
-            "font source not found: {}; {FONT_SOURCE_DIRECTORY_VARIABLE} names the folder holding \
-             Maple Mono's TTF files",
-            ttf.display()
-        );
-    }
     let out = tempfile::Builder::new()
         .prefix("maple-")
         .suffix(".woff2")
         .tempfile()
         .context("creating temp woff2")?;
-    let status = std::process::Command::new("uvx")
-        .args(["--from", "fonttools[woff]", "pyftsubset"])
+    let status = Command::new("uvx")
+        .args(["--from", "fonttools[woff]==4.63.0", "pyftsubset"])
         .arg(&ttf)
         .arg(format!("--unicodes={UNICODES}"))
         .arg("--layout-features=*")
@@ -129,25 +122,76 @@ fn subset_with_uvx(src_dir: &Path, face: &Face) -> Result<Vec<u8>> {
             status.code().unwrap_or(-1)
         );
     }
-    std::fs::read(out.path())
+    fs::read(out.path())
         .with_context(|| format!("reading subset woff2 for {}", face.source_file_name))
 }
 
-fn font_source_directory(variable: Option<OsString>) -> Result<PathBuf> {
-    match variable {
-        Some(directory) if !directory.is_empty() => Ok(PathBuf::from(directory)),
-        _ => {
-            let file_names = FACES
-                .iter()
-                .map(|face| face.source_file_name)
-                .collect::<Vec<_>>()
-                .join(", ");
-            bail!(
-                "set {FONT_SOURCE_DIRECTORY_VARIABLE} to the folder holding Maple Mono's \
-                 {file_names} from https://github.com/subframe7536/maple-font"
-            )
-        }
+fn check_license(upstream: &str, bundled: &str) -> Result<()> {
+    // The OFL body discusses Reserved Font Names even when the copyright holder declares none.
+    let (notice, _) = upstream
+        .split_once("PREAMBLE")
+        .context("unrecognized Maple Mono license header")?;
+    let notice = notice.to_ascii_lowercase();
+    if notice.contains("reserved") || notice.contains("rfn") {
+        bail!("check the Maple Mono Reserved Font Name before keeping the subset names");
     }
+    if upstream != bundled {
+        bail!("review the Maple Mono release license and update LICENSE-MAPLE-MONO");
+    }
+    Ok(())
+}
+
+fn download_sources(directory: &Path, asset_dir: &Path) -> Result<()> {
+    let status = Command::new("curl")
+        .current_dir(directory)
+        .args([
+            "-q",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-time",
+            "60",
+            "--max-filesize",
+            "10000000",
+            "--output",
+            "maple.zip",
+            MAPLE_ARCHIVE_URL,
+        ])
+        .status()
+        .context("running curl to download Maple Mono")?;
+    if !status.success() {
+        bail!("downloading {MAPLE_ARCHIVE_URL} failed ({status})");
+    }
+
+    fs::write(
+        directory.join("maple.sha256"),
+        format!("{MAPLE_ARCHIVE_SHA256}  maple.zip\n"),
+    )?;
+    let status = Command::new("sha256sum")
+        .current_dir(directory)
+        .args(["--check", "maple.sha256"])
+        .status()
+        .context("running sha256sum for Maple Mono")?;
+    if !status.success() {
+        bail!("Maple Mono archive failed SHA-256 verification");
+    }
+
+    let status = Command::new("unzip")
+        .current_dir(directory)
+        .args(["-q", "maple.zip", "LICENSE.txt"])
+        .args(FACES.iter().map(|face| face.source_file_name))
+        .status()
+        .context("running unzip for Maple Mono")?;
+    if !status.success() {
+        bail!("extracting Maple Mono fonts and license failed ({status})");
+    }
+    check_license(
+        &fs::read_to_string(directory.join("LICENSE.txt"))
+            .context("reading Maple Mono release license")?,
+        &fs::read_to_string(asset_dir.join("LICENSE-MAPLE-MONO"))
+            .context("reading LICENSE-MAPLE-MONO")?,
+    )
 }
 
 pub fn exec(root: &Path) -> Result<()> {
@@ -156,22 +200,22 @@ pub fn exec(root: &Path) -> Result<()> {
             "uvx not found - install uv (https://docs.astral.sh/uv/); it fetches fonttools on demand"
         );
     }
-    let source_directory = font_source_directory(std::env::var_os(FONT_SOURCE_DIRECTORY_VARIABLE))?;
-    let assets = build_assets(FACES, &|face| subset_with_uvx(&source_directory, face))?;
     let client_dir = root.join("crates/mimux-browser/src/app");
     let asset_dir = client_dir.join("assets/fonts");
-    std::fs::create_dir_all(&asset_dir)
-        .with_context(|| format!("creating {}", asset_dir.display()))?;
+    let source_directory = tempfile::tempdir().context("creating Maple Mono download directory")?;
+    download_sources(source_directory.path(), &asset_dir)?;
+    let assets = build_assets(FACES, &|face| {
+        subset_with_uvx(source_directory.path(), face)
+    })?;
     for generated in &assets {
         let out = asset_dir.join(generated.face.asset_file_name);
-        std::fs::write(&out, &generated.woff2_bytes)
+        fs::write(&out, &generated.woff2_bytes)
             .with_context(|| format!("writing {}", out.display()))?;
     }
 
     let css = build_css(FACES);
     let stylesheet = client_dir.join("styles/maple-mono.css");
-    std::fs::write(&stylesheet, &css)
-        .with_context(|| format!("writing {}", stylesheet.display()))?;
+    fs::write(&stylesheet, &css).with_context(|| format!("writing {}", stylesheet.display()))?;
     println!(
         "Regenerated {} and {} WOFF2 assets",
         stylesheet.display(),
@@ -239,23 +283,24 @@ mod tests {
     }
 
     #[test]
-    fn the_font_source_directory_is_the_one_the_variable_names() {
-        assert_eq!(
-            font_source_directory(Some(OsString::from("/fonts/maple"))).unwrap(),
-            PathBuf::from("/fonts/maple")
-        );
+    fn maple_license_allows_the_existing_subset_names() {
+        let license =
+            include_str!("../../../crates/mimux-browser/src/app/assets/fonts/LICENSE-MAPLE-MONO");
+        check_license(license, license).unwrap();
     }
 
     #[test]
-    fn a_missing_or_empty_font_source_variable_names_the_variable_and_the_files() {
-        for variable in [None, Some(OsString::new())] {
-            let message = font_source_directory(variable).unwrap_err().to_string();
-            assert!(
-                message.contains(FONT_SOURCE_DIRECTORY_VARIABLE),
-                "{message}"
-            );
-            assert!(message.contains("MapleMonoNormal-Bold.ttf"), "{message}");
-        }
+    fn a_name_reservation_blocks_subsetting_even_if_the_local_license_matches() {
+        let license = "Copyright 2026 Example Fonts, with Reserved Font Name Example.\nPREAMBLE";
+        let error = check_license(license, license).unwrap_err();
+        assert!(error.to_string().contains("Reserved Font Name"));
+    }
+
+    #[test]
+    fn an_unrecognized_or_changed_license_blocks_subsetting() {
+        assert!(check_license("unknown", "unknown").is_err());
+        let license = "Copyright 2026 Example Fonts\nPREAMBLE";
+        assert!(check_license(license, "different").is_err());
     }
 
     #[test]
