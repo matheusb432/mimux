@@ -351,6 +351,15 @@ async fn pet_controls_reach_the_running_pet(
             },
         "Pet size did not reach the control socket"
     );
+    pet.type_keys(b"\x1b[B\x1b[C")?;
+    let count = timeout(DEADLINE, socket.recv(&mut request)).await??;
+    anyhow::ensure!(
+        serde_json::from_slice::<mimux_wire::pet::DeskRequest>(&request[..count])?
+            == mimux_wire::pet::DeskRequest::SetLook {
+                look: mimux_wire::pet::PetLook::MintSprout,
+            },
+        "Pet look should advance from the default when the published settings omit the look"
+    );
     pet.type_keys(b"\x03")?;
     pet.exited().await?;
     Ok(())

@@ -1,12 +1,13 @@
-//! Draws a frame of Clawd, his props, and his marks on one grid of art pixels, as 8-bit sprites
+//! Draws a frame of Mimo, his props, and his marks on one grid of art pixels, as 8-bit sprites
 //! are: he, each prop, each mark, and his badge get a dark outline one art pixel wide over his
 //! shadow or the surf's water, then the grid fills whole screen pixels per art pixel.
 
-mod clawd;
+mod mimo;
 mod props;
 
 use std::{collections::HashSet, num::NonZeroUsize};
 
+use mimux_wire::pet::PetLook;
 pub use props::board_top;
 
 use crate::{
@@ -16,13 +17,9 @@ use crate::{
     sprites::{self, Sprite},
 };
 
-pub const BODY: Rgba = Rgba::rgb(0xd7, 0x77, 0x57);
-const BODY_SHADE: Rgba = Rgba::rgb(0xb4, 0x5c, 0x40);
-const BODY_LIGHT: Rgba = Rgba::rgb(0xec, 0x9c, 0x7e);
-const OUTLINE: Rgba = Rgba::rgb(0x2e, 0x18, 0x10);
-const EYE: Rgba = Rgba::rgb(0x1a, 0x12, 0x10);
+const OUTLINE: Rgba = Rgba::rgb(0x14, 0x15, 0x25);
 const WHITE: Rgba = Rgba::rgb(0xff, 0xff, 0xff);
-const BLUSH: Rgba = Rgba::rgb(0xf2, 0x8f, 0x8f);
+const BLUSH: Rgba = Rgba::rgb(0xff, 0x87, 0x8d);
 pub const SAND: Rgba = Rgba::rgb(0xf5, 0xe0, 0xdc);
 const SHADOW: Rgba = Rgba {
     red: 0,
@@ -66,6 +63,7 @@ impl Layout {
 }
 
 pub struct Scene<'marks> {
+    pub look: PetLook,
     pub pose: Pose,
     pub prop: Option<Prop>,
     pub marks: &'marks [Mark],
@@ -74,7 +72,7 @@ pub struct Scene<'marks> {
     pub is_unplugged: bool,
 }
 
-/// How many sessions finished a turn the user has not acknowledged, counted on a badge at Clawd's
+/// How many sessions finished a turn the user has not acknowledged, counted on a badge at Mimo's
 /// top right.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DoneBadge {
@@ -93,7 +91,7 @@ impl DoneBadge {
 
 /// Where the hand on `side` ends, for whatever it holds.
 pub(crate) fn hand(pose: &Pose, side: Side) -> (i32, i32) {
-    clawd::hand(pose, side)
+    mimo::hand(pose, side)
 }
 
 pub(crate) fn paint_into(layout: Layout, scene: &Scene, canvas: &mut Canvas) {
@@ -112,7 +110,7 @@ pub(crate) fn paint_into(layout: Layout, scene: &Scene, canvas: &mut Canvas) {
             grid.put_outlined(&layer);
         }
     }
-    grid.put_outlined(&clawd::cells(pose));
+    grid.put_outlined(&mimo::cells(pose, scene.look));
     if let Some(prop) = scene.prop {
         for layer in props::in_front(pose, prop) {
             grid.put_outlined(&layer);
@@ -122,7 +120,7 @@ pub(crate) fn paint_into(layout: Layout, scene: &Scene, canvas: &mut Canvas) {
         grid.put_outlined(&props::done_badge(pose, done_badge.count_sprite()));
     }
     for mark in scene.marks {
-        grid.put_outlined(&props::mark(pose, mark));
+        grid.put_outlined(&props::mark(pose, scene.look, mark));
     }
     grid.fill(layout, canvas);
 }
@@ -250,6 +248,7 @@ mod tests {
 
     fn scene(pose: Pose) -> Scene<'static> {
         Scene {
+            look: PetLook::default(),
             pose,
             prop: None,
             marks: &[],
@@ -274,21 +273,21 @@ mod tests {
     }
 
     #[test]
-    fn clawd_stands_as_the_logo_lit_on_top_shaded_below_and_outlined() {
+    fn the_three_looks_have_distinct_silhouettes_and_keep_the_same_footing() {
         let layout = Layout::new(288, 80);
-        let canvas = paint(layout, &scene(Pose::standing(20)));
-        let scale = 4;
-        let ground = 76;
-        let body_left = (20 - 6) * scale;
-        let body_bottom = ground - 2 * scale;
-        let body_top = body_bottom - 8 * scale;
-
-        assert_eq!(canvas.pixel(body_left + 1, body_top + 1), BODY_LIGHT);
-        assert_eq!(canvas.pixel(body_left + 1, body_bottom - 1), BODY_SHADE);
-        assert_eq!(canvas.pixel(body_left + 1, body_top + 2 * scale), BODY);
-        assert_eq!(canvas.pixel(body_left + 1, body_top - 1), OUTLINE);
-        let eye_column = body_left + 2 * scale;
-        assert_eq!(canvas.pixel(eye_column + 1, body_top + 2 * scale + 1), EYE);
+        let mut frame = scene(Pose::standing(20));
+        for (look, top, color) in [
+            (PetLook::VioletRadioBot, 14, Rgba::rgb(0x99, 0x80, 0xf5)),
+            (PetLook::MintSprout, 14, Rgba::rgb(0x48, 0xd6, 0xbd)),
+            (PetLook::CoralOwl, 11, Rgba::rgb(0xee, 0x73, 0x61)),
+        ] {
+            frame.look = look;
+            let canvas = paint(layout, &frame);
+            let ring = pixels_of(&canvas, OUTLINE);
+            assert_eq!(ring.iter().map(|&(_, y)| y).min(), Some(76 - (top + 1) * 4));
+            assert_eq!(ring.iter().map(|&(_, y)| y).max(), Some(79));
+            assert_ne!(pixels_of(&canvas, color), [] as [(usize, usize); 0]);
+        }
     }
 
     #[test]
@@ -299,7 +298,7 @@ mod tests {
         pose.arms = [Arm::Upright, Arm::Press];
         pose.eyes = Eyes::Wide;
         pose.lift = 3;
-        let marks = [Mark::over_head(Glyph::Question, BODY, 2)];
+        let marks = [Mark::over_head(Glyph::Question, SAND, 2)];
         let canvas = paint(
             layout,
             &Scene {
@@ -326,7 +325,7 @@ mod tests {
         let eye_columns = |facing| {
             let mut pose = Pose::standing(20);
             pose.facing = facing;
-            let mut columns: Vec<usize> = pixels_of(&paint(layout, &scene(pose)), EYE)
+            let mut columns: Vec<usize> = pixels_of(&paint(layout, &scene(pose)), mimo::RADIO_EYE)
                 .into_iter()
                 .map(|(x, _)| x)
                 .collect();
@@ -341,13 +340,13 @@ mod tests {
         assert!(left.iter().max() < front.iter().max());
         let mut turned = Pose::standing(20);
         turned.facing = Facing::Right;
-        let cells = clawd::cells(&turned);
+        let cells = mimo::cells(&turned, PetLook::default());
         assert!(cells.iter().all(|&(x, _, _)| x >= 20 - 7));
         assert!(cells.iter().any(|&(x, _, _)| x == 20 + 7));
     }
 
     #[test]
-    fn a_lost_server_trails_a_cord_from_clawds_back_to_a_plug_on_the_floor() {
+    fn a_lost_server_trails_a_cord_from_mimos_back_to_a_plug_on_the_floor() {
         let layout = Layout::new(288, 80);
         let mut facing_right = Pose::standing(30);
         facing_right.facing = Facing::Right;
@@ -407,17 +406,12 @@ mod tests {
     }
 
     #[test]
-    fn a_sitting_clawd_folds_his_legs_away() {
+    fn a_sitting_mimo_folds_his_legs_away() {
         let mut sitting = Pose::standing(20);
         sitting.legs = Legs::Tucked;
-        let cells = clawd::cells(&sitting);
+        let cells = mimo::cells(&sitting, PetLook::default());
 
         assert_eq!(cells.iter().map(|&(_, y, _)| y).min(), Some(0));
-        assert!(
-            cells
-                .iter()
-                .all(|&(_, _, color)| color != BODY || cells.len() > 90)
-        );
     }
 
     #[test]
@@ -425,18 +419,18 @@ mod tests {
         let mut holding = Pose::standing(30);
         holding.facing = Facing::Left;
         holding.arms = [Arm::Hold, Arm::Rest];
-        let hand = clawd::hand(&holding, Side::Left);
+        let hand = mimo::hand(&holding, Side::Left);
         let laptop = props::in_front(&holding, Prop::LaptopInHand { side: Side::Left });
 
         assert!(laptop[0].iter().all(|&(x, y, _)| x <= hand.0 && y > hand.1));
-        let mark = Mark::new(Glyph::Dot, BODY, Anchor::Head, (0, 1));
+        let mark = Mark::new(Glyph::Dot, SAND, Anchor::Head, (0, 1));
         let jumped = Pose {
             lift: 4,
             ..Pose::standing(30)
         };
         assert_eq!(
-            props::mark(&jumped, &mark)[0].1,
-            props::mark(&Pose::standing(30), &mark)[0].1 + 4
+            props::mark(&jumped, PetLook::CoralOwl, &mark)[0].1,
+            props::mark(&Pose::standing(30), PetLook::CoralOwl, &mark)[0].1 + 4
         );
     }
 }

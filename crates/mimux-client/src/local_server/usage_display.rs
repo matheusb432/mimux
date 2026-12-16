@@ -180,7 +180,7 @@ pub enum SaveUsageWidgetError {
     },
 }
 
-/// Changes the saved fields under the lock. A file that is not one Clawd wrote counts as empty.
+/// Changes the saved fields under the lock. A file that is not one Mimo wrote counts as empty.
 fn update(
     state: &PetStateDirectory,
     change: impl FnOnce(&mut Map<String, Value>) -> Result<(), SaveUsageWidgetError>,

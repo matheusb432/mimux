@@ -1,4 +1,4 @@
-//! Clawd's floor and walking range, and how they and his windows follow monitors.
+//! Mimo's floor and walking range, and how they and his windows follow monitors.
 
 use x11rb::protocol::xproto::{ConnectionExt as _, GetGeometryReply};
 
@@ -11,8 +11,8 @@ use super::{
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn floor_and_walk_range_survive_resizing_dragging_and_restart() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("widget appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("widget appears", || desktop.window(b"Mimo usage"))?;
     let widget_original = desktop.settled_line(widget)?;
     let original = desktop.conn.get_geometry(pet)?.reply()?;
     assert_eq!(original.y + i16::try_from(original.height)?, 768);
@@ -40,9 +40,9 @@ fn floor_and_walk_range_survive_resizing_dragging_and_restart() -> anyhow::Resul
     );
     desktop.assert_line_bounds(widget, &widget_original)?;
     desktop.restart()?;
-    let pet = wait_for("bounded pet returns", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("bounded pet returns", || desktop.window(b"Mimo"))?;
     let widget = wait_for("independent widget returns", || {
-        desktop.window(b"Clawd usage")
+        desktop.window(b"Mimo usage")
     })?;
     desktop.scaled_frame(pet, 400, 120, 200)?;
     desktop.assert_bounds(pet, &scaled)?;
@@ -50,7 +50,7 @@ fn floor_and_walk_range_survive_resizing_dragging_and_restart() -> anyhow::Resul
 
     desktop.request(CHOOSE_WALK_RANGE)?;
     wait_for("range picker opens", || {
-        desktop.window(b"Clawd walking bounds")
+        desktop.window(b"Mimo walking bounds")
     })?;
     desktop.input(&[
         "mousemove",
@@ -67,7 +67,7 @@ fn floor_and_walk_range_survive_resizing_dragging_and_restart() -> anyhow::Resul
     desktop.input(&["key", "Escape"])?;
     wait_for("cancel closes the picker", || {
         Ok(desktop
-            .window(b"Clawd walking bounds")?
+            .window(b"Mimo walking bounds")?
             .is_none()
             .then_some(()))
     })?;
@@ -75,12 +75,12 @@ fn floor_and_walk_range_survive_resizing_dragging_and_restart() -> anyhow::Resul
 
     desktop.point_at_pet(pet)?;
     desktop.hold_drag_by(-300, -100)?;
-    wait_for("Clawd can be picked up outside the range", || {
+    wait_for("Mimo can be picked up outside the range", || {
         let geometry = desktop.conn.get_geometry(pet)?.reply()?;
         Ok(((geometry.x, geometry.y) == (-200, 160)).then_some(()))
     })?;
     desktop.release_held_drag()?;
-    wait_for("Clawd lands back inside his saved bounds", || {
+    wait_for("Mimo lands back inside his saved bounds", || {
         let geometry = desktop.conn.get_geometry(pet)?.reply()?;
         Ok(((geometry.x, geometry.y) == (100, 260)).then_some(()))
     })?;
@@ -103,7 +103,7 @@ fn floor_and_walk_range_survive_resizing_dragging_and_restart() -> anyhow::Resul
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn dropping_on_another_monitor_keeps_the_default_walking_width() -> anyhow::Result<()> {
     let mut desktop = Desktop::with_monitors()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     desktop.drop_at(pet, 1600, 400)?;
     let landed = wait_for(
         "default walking area lands on the destination monitor",
@@ -119,7 +119,7 @@ fn dropping_on_another_monitor_keeps_the_default_walking_width() -> anyhow::Resu
     desktop.restart()?;
     let pet = wait_for(
         "default walking area restarts on the destination monitor",
-        || desktop.window(b"Clawd"),
+        || desktop.window(b"Mimo"),
     )?;
     desktop.assert_bounds(pet, &landed)?;
     Ok(())
@@ -129,8 +129,8 @@ fn dropping_on_another_monitor_keeps_the_default_walking_width() -> anyhow::Resu
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn dropping_on_another_monitor_moves_custom_bounds_and_survives_restart() -> anyhow::Result<()> {
     let mut desktop = Desktop::with_monitors()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("widget appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("widget appears", || desktop.window(b"Mimo usage"))?;
     let widget_original = desktop.settled_line(widget)?;
     desktop.choose_floor(696)?;
     desktop.choose_walk_range(128, 896)?;
@@ -147,7 +147,7 @@ fn dropping_on_another_monitor_moves_custom_bounds_and_survives_restart() -> any
 
     desktop.restart()?;
     let pet = wait_for("pet restarts on the destination monitor", || {
-        desktop.window(b"Clawd")
+        desktop.window(b"Mimo")
     })?;
     desktop.assert_bounds(pet, &landed)?;
     desktop.drop_at(pet, 500, 400)?;
@@ -163,7 +163,7 @@ fn dropping_on_another_monitor_moves_custom_bounds_and_survives_restart() -> any
 
 #[test]
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn clawd_and_the_usage_line_follow_their_monitor_when_another_joins_or_leaves() -> anyhow::Result<()>
+fn mimo_and_the_usage_line_follow_their_monitor_when_another_joins_or_leaves() -> anyhow::Result<()>
 {
     let joined = TestMonitor {
         name: b"joined",
@@ -178,8 +178,8 @@ fn clawd_and_the_usage_line_follow_their_monitor_when_another_joins_or_leaves() 
         ..LEFT_MONITOR
     };
     let mut desktop = Desktop::with_monitors()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("widget appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("widget appears", || desktop.window(b"Mimo usage"))?;
     let pet_alone = desktop.conn.get_geometry(pet)?.reply()?;
     let widget_alone = desktop.settled_line(widget)?;
     assert!(pet_alone.x < 1024 && widget_alone.x < 1024);
@@ -187,7 +187,7 @@ fn clawd_and_the_usage_line_follow_their_monitor_when_another_joins_or_leaves() 
 
     desktop.set_monitors(&[joined, left_pushed_right])?;
     desktop.announce_monitors()?;
-    wait_for("Clawd moves with his monitor", || {
+    wait_for("Mimo moves with his monitor", || {
         let geometry = desktop.conn.get_geometry(pet)?.reply()?;
         Ok(((geometry.x, geometry.y) == shifted(&pet_alone)).then_some(()))
     })?;
@@ -200,23 +200,23 @@ fn clawd_and_the_usage_line_follow_their_monitor_when_another_joins_or_leaves() 
     desktop.set_monitors(&[LEFT_MONITOR, RIGHT_MONITOR])?;
     desktop.restart()?;
     let pet = wait_for("pet restarts on his moved monitor", || {
-        desktop.window(b"Clawd")
+        desktop.window(b"Mimo")
     })?;
     let widget = wait_for("widget restarts on its moved monitor", || {
-        desktop.window(b"Clawd usage")
+        desktop.window(b"Mimo usage")
     })?;
     desktop.assert_bounds(pet, &pet_alone)?;
     desktop.assert_line_bounds(widget, &widget_alone)?;
 
     desktop.drop_at(pet, 1600, 400)?;
-    wait_for("Clawd lands on the right monitor", || {
+    wait_for("Mimo lands on the right monitor", || {
         let geometry = desktop.conn.get_geometry(pet)?.reply()?;
         Ok((geometry.x >= 1024).then_some(()))
     })?;
     desktop.set_monitors(&[LEFT_MONITOR])?;
     desktop.announce_monitors()?;
     wait_for(
-        "Clawd returns to the primary monitor once his is gone",
+        "Mimo returns to the primary monitor once his is gone",
         || {
             let geometry = desktop.conn.get_geometry(pet)?.reply()?;
             Ok((geometry.x >= 0
@@ -232,7 +232,7 @@ fn clawd_and_the_usage_line_follow_their_monitor_when_another_joins_or_leaves() 
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn dropping_across_a_monitor_edge_refits_the_full_screen_walking_area() -> anyhow::Result<()> {
     let desktop = Desktop::with_monitors()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     desktop.set_scale(200)?;
     desktop.request(WALK_SCREEN)?;
     for (x, home_x, home_y, width) in [(1040, 1024, 784, 1280), (980, 0, 656, 1024)] {

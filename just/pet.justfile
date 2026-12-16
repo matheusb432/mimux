@@ -11,12 +11,12 @@ test_threads := '4'
 _default:
     @just --list pet
 
-# Install Clawd, the desktop pet, as ~/.local/bin/mimux-pet, where the desktop launcher finds it, as `just install pet` does; arguments reach the Cargo build.
+# Install Mimo, the desktop pet, as ~/.local/bin/mimux-pet, where the desktop launcher finds it, as `just install pet` does; arguments reach the Cargo build.
 [linux]
 install *args:
     just install pet -- "$@"
 
-# Install the pet and restart a running Clawd on it, on this machine only.
+# Install the pet and restart a running Mimo on it, on this machine only.
 [linux]
 update:
     just pet _install-and-restart

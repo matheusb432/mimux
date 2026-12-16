@@ -12,7 +12,7 @@ use super::{BODY_PIXELS, Desktop, ROW_BOTH, ROW_PET, wait_for};
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn show_recovers_an_unmapped_pet_without_stealing_focus() -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     let focus = desktop.conn.get_input_focus()?.reply()?.focus;
     desktop.conn.unmap_window(pet)?.check()?;
     assert!(!desktop.is_visible(pet)?);
@@ -36,8 +36,8 @@ fn show_recovers_an_unmapped_pet_without_stealing_focus() -> anyhow::Result<()> 
 fn visibility_switches_keep_usage_live_and_the_gui_controls_restore_hidden_windows()
 -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("usage appears", || desktop.window(b"Mimo usage"))?;
     desktop.menu_row(pet, ROW_PET)?;
     wait_for("only the pet hides", || {
         Ok((!desktop.is_visible(pet)? && desktop.is_visible(widget)?).then_some(()))
@@ -78,7 +78,7 @@ fn launch_reports_display_failure_and_preview_is_rejected() -> anyhow::Result<()
         assert_eq!(output.stdout, b"");
         let error = String::from_utf8(output.stderr)?;
         assert!(
-            error.contains("Clawd did not start")
+            error.contains("Mimo did not start")
                 && error.contains("could not connect to the X server"),
             "{error}"
         );
@@ -131,8 +131,8 @@ fn bare_launch_paints_before_returning_and_fits_a_saved_position() -> anyhow::Re
     );
     assert_eq!(output.stdout, b"");
     let pet = desktop
-        .window(b"Clawd")?
-        .context("bare launch returned before mapping Clawd")?;
+        .window(b"Mimo")?
+        .context("bare launch returned before mapping Mimo")?;
     let position = desktop.conn.get_geometry(pet)?.reply()?;
     assert_eq!((position.x, position.y), (0, 648));
     assert!(desktop.pixels(pet)?.iter().any(|&byte| byte != 0));
@@ -155,9 +155,9 @@ fn show_still_accepts_an_older_builds_look_argument() -> anyhow::Result<()> {
         String::from_utf8_lossy(&output.stderr)
     );
     let pet = desktop
-        .window(b"Clawd")?
-        .context("show returned before mapping Clawd")?;
-    wait_for("Clawd appears", || {
+        .window(b"Mimo")?
+        .context("show returned before mapping Mimo")?;
+    wait_for("Mimo appears", || {
         Ok(desktop
             .pixels(pet)?
             .as_chunks::<4>()

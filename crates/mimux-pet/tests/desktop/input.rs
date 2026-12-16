@@ -1,5 +1,5 @@
 //! Desktop helpers that drive the pointer and keyboard through xdotool: pointing, dragging,
-//! dropping, and Clawd's menu.
+//! dropping, and Mimo's menu.
 
 use std::{process::Command, time::Duration};
 
@@ -71,7 +71,7 @@ impl Desktop {
         ])
     }
 
-    /// Releases a held drag after a pause, so Clawd drops instead of flying off with the speed of
+    /// Releases a held drag after a pause, so Mimo drops instead of flying off with the speed of
     /// the last motion.
     pub(super) fn release_held_drag(&self) -> anyhow::Result<()> {
         self.input(&["sleep", "0.12", "mouseup", "1"])
@@ -93,7 +93,7 @@ impl Desktop {
     }
 
     /// Right-clicks `window` until its menu opens. Moving and clicking in one run leaves no gap
-    /// for Clawd to move away, and a click that still misses him is retried.
+    /// for Mimo to move away, and a click that still misses him is retried.
     pub(super) fn open_menu(&self, window: Window) -> anyhow::Result<Window> {
         for _ in 0..MENU_CLICK_ATTEMPTS_MAX {
             let (x, y) = self.menu_point(window)?;
@@ -105,14 +105,14 @@ impl Desktop {
         anyhow::bail!("timed out: right click opens menu")
     }
 
-    /// Where a right click opens `window`'s menu: Clawd's body, or inside the usage line's right
+    /// Where a right click opens `window`'s menu: Mimo's body, or inside the usage line's right
     /// end.
     pub(super) fn menu_point(&self, window: Window) -> anyhow::Result<(i32, i32)> {
         let title = self
             .conn
             .get_property(false, window, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 64)?
             .reply()?;
-        if title.value == b"Clawd" {
+        if title.value == b"Mimo" {
             return wait_for("pet has a clickable body", || self.body_center(window));
         }
         let geometry = self.conn.get_geometry(window)?.reply()?;
@@ -123,7 +123,7 @@ impl Desktop {
     }
 
     pub(super) fn menu_ready(&self) -> anyhow::Result<Option<Window>> {
-        let Some(window) = self.window(b"Clawd actions")? else {
+        let Some(window) = self.window(b"Mimo actions")? else {
             return Ok(None);
         };
         let Some(pixels) = self.viewable_pixels(window)? else {
@@ -140,7 +140,7 @@ impl Desktop {
     pub(super) fn menu_key(&self, key: &str) -> anyhow::Result<()> {
         self.input(&["key", key])?;
         wait_for("menu closes", || {
-            Ok(self.window(b"Clawd actions")?.is_none().then_some(()))
+            Ok(self.window(b"Mimo actions")?.is_none().then_some(()))
         })
     }
 
@@ -158,10 +158,10 @@ impl Desktop {
         self.menu_key("Return")
     }
 
-    /// Points at Clawd's body left of the open menu, which opens rightward from the pointer.
+    /// Points at Mimo's body left of the open menu, which opens rightward from the pointer.
     pub(super) fn point_at_pet_beside(&self, pet: Window, menu: Window) -> anyhow::Result<()> {
         let menu_x = i32::from(self.conn.get_geometry(menu)?.reply()?.x);
-        wait_for("pointer rests on Clawd beside the menu", || {
+        wait_for("pointer rests on Mimo beside the menu", || {
             let Some((left, _, y)) = self.body_bounds(pet)? else {
                 return Ok(None);
             };
@@ -174,7 +174,7 @@ impl Desktop {
         })
     }
 
-    /// Drags the attached tag until it detaches. The tag follows Clawd, who can walk off between
+    /// Drags the attached tag until it detaches. The tag follows Mimo, who can walk off between
     /// finding it and pressing it, so a drag that misses is retried.
     pub(super) fn drag_attached_tag(
         &self,
@@ -235,7 +235,7 @@ impl Desktop {
         self.input(&["key", "End"])?;
         self.menu_key("Return")?;
         wait_for("detached pet quits", || {
-            Ok(self.window(b"Clawd")?.is_none().then_some(()))
+            Ok(self.window(b"Mimo")?.is_none().then_some(()))
         })
     }
 

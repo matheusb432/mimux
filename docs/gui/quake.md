@@ -13,7 +13,7 @@ It shows the one it showed last while it is still there, and otherwise the first
 Its sessions are grouped by machine: this machine's first, then each configured host's in configuration order.
 A session leaves the quake when the user closes it, kills it, or it ends on its machine.
 When its terminal stops while its machine still runs it, such as after its client detached or an attach failed, its tab stays, shows why it stopped, and offers Reopen, which attaches it again; the session leaves once its machine's listing shows it ended.
-The session window shows a running session that belongs to no project in the quake, such as one an [agent thread resumed in](agents.md#agents-panel) or one an Agents row, `mimux-gui open`, or Clawd asks for, by running the quake's entry as `mimux-gui quake open` with its activation token: a running quake adds it and shows itself, and otherwise a new quake starts with it, which the extension docks and slides in.
+The session window shows a running session that belongs to no project in the quake, such as one an [agent thread resumed in](agents.md#agents-panel) or one an Agents row, `mimux-gui open`, or Mimo asks for, by running the quake's entry as `mimux-gui quake open` with its activation token: a running quake adds it and shows itself, and otherwise a new quake starts with it, which the extension docks and slides in.
 
 The terminal runs to the window's top and side edges, without a title bar, frame, or shadow, above a tab row along the bottom edge.
 The row is the session window's [tab row](tabs.md#sessions-and-profiles) holding the quake's sessions in order: tabs show project icons, name their sessions, remote hosts' monograms, and program titles, share project underlines, glow on the shown tab, and carry the [marks](tabs.md#sessions-and-profiles) the main window's tabs do, which the session list's rows show too; a click shows a tab, and the shown tab's close button or a middle click closes it in the quake and keeps it running; the tabs of a host that is asleep or off leave the row for the host's chip, as in the session window.
@@ -111,7 +111,7 @@ The quake reads them at launch, as it reads its startup projects; an invalid val
 
 - **Monitor.** A hidden quake shows on the primary monitor, the pointer's, or the one whose window has focus; a quake that shows stays on its monitor.
 - **Size.** Drag the quake's inner edge, or resize it as any window, and it remembers that size for the monitor, by its connector such as `DP-1`, in `gui/<port>/quake-sizes.json`, and docks at it there afterwards; [the dock](../../crates/mimux-gui/src/quake/dock.rs) owns how many monitors it remembers.
-- **Autohide.** With `autohide` on, the quake hides a moment after focus moves to another window on its monitor, but not to one of its own dialogs or windows, a clipboard helper, or Clawd, and not while a pointer button is held, since a drag may drop files on it; it hides once the button is released elsewhere.
+- **Autohide.** With `autohide` on, the quake hides a moment after focus moves to another window on its monitor, but not to one of its own dialogs or windows, a clipboard helper, or Mimo, and not while a pointer button is held, since a drag may drop files on it; it hides once the button is released elsewhere.
   Ghostty's `toggle_window_float_on_top` keybinding pins the quake, which keeps it above other windows and stops autohide from hiding it, and unpins it again; GNOME shows Quake pinned or Quake unpinned.
 
 ## Mimux Shell

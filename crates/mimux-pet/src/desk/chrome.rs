@@ -5,7 +5,7 @@
 use mimux_wire::pet::Scale;
 pub(super) mod typeface;
 
-pub(super) use palette::{ALERT, CLAWD, DONE, FACE, FAINT, INK, LIP, MUTED, SIDE, WELL};
+pub(super) use palette::{ACCENT, ALERT, DONE, FACE, FAINT, INK, LIP, MUTED, SIDE, WELL};
 
 use crate::{
     canvas::{Canvas, Rgba, to_f32},
@@ -23,7 +23,7 @@ const METER_CELL_GAP_PX: f32 = 2.0;
 pub(super) struct ChromeMetrics {
     pub(super) text_size_px: f32,
     pub(super) line_height_px: usize,
-    /// One of Clawd's art pixels: the corner notch and a meter cell.
+    /// One of Mimo's art pixels: the corner notch and a meter cell.
     pub(super) pixel_px: usize,
     /// Borders, rules, and the focus marker.
     pub(super) hairline_px: usize,
@@ -80,7 +80,7 @@ pub(super) fn fill(canvas: &mut Canvas, rect: PixelRect, color: Rgba) {
 /// How deep a block's shaded far side and base sit at one of the shared sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct BlockEdges {
-    /// The far side, one of Clawd's pixels wide, starting `base_px` below the top.
+    /// The far side, one of Mimo's pixels wide, starting `base_px` below the top.
     pub(super) side_px: usize,
     pub(super) base_px: usize,
     /// The lit top edge of the face.
@@ -97,7 +97,7 @@ impl BlockEdges {
     }
 }
 
-/// A block of Clawd's material filling `rect`: a `FACE` lit along its top edge, its far side and
+/// A block of Mimo's material filling `rect`: a `FACE` lit along its top edge, its far side and
 /// base in `SIDE`, and the corner above the far side left transparent.
 pub(super) fn draw_block(canvas: &mut Canvas, rect: PixelRect, edges: BlockEdges) {
     let face_bottom_px = rect.bottom_px().saturating_sub(edges.base_px);

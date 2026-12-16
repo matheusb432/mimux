@@ -1,4 +1,4 @@
-//! One frame of Clawd as drawn: whole art pixels and named part states, so no pose can stand
+//! One frame of Mimo as drawn: whole art pixels and named part states, so no pose can stand
 //! between pixels. x grows rightward and y grows up from the ground.
 
 /// How far either side of his middle line his widest pose reaches, arms included.
@@ -6,7 +6,7 @@ pub const HALF_SPAN: u8 = 9;
 /// The stage's height in art pixels.
 pub const STAGE_HEIGHT: i32 = 20;
 
-/// A side of Clawd, as the viewer sees him.
+/// A side of Mimo, as the viewer sees him.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Left,
@@ -101,11 +101,11 @@ impl Body {
 pub enum Legs {
     #[default]
     Stand,
-    /// The first and third legs lift a pixel.
+    /// The left foot lifts a pixel.
     StepA,
-    /// The second and fourth legs lift a pixel.
+    /// The right foot lifts a pixel.
     StepB,
-    /// The inner legs lift, as he kicks in the air.
+    /// Both feet lift for a kick.
     Kick,
     /// Folded away: he sits on the ground.
     Tucked,

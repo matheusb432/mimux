@@ -11,7 +11,7 @@ pub(super) trait ScaleLayout {
 }
 
 impl ScaleLayout for Scale {
-    /// How many window pixels each of Clawd's canvas pixels covers.
+    /// How many window pixels each of Mimo's canvas pixels covers.
     fn pixel_repeat(self) -> PixelRepeat {
         match self {
             Self::Half | Self::TwoThirds | Self::One => PixelRepeat::One,
@@ -21,7 +21,7 @@ impl ScaleLayout for Scale {
         }
     }
 
-    /// The canvas Clawd paints `frame` on. Below 100%, he paints at the window's own resolution
+    /// The canvas Mimo paints `frame` on. Below 100%, he paints at the window's own resolution
     /// with smaller art pixels, since dropping canvas pixels would leave his art pixels uneven.
     fn canvas_size(self, frame: FrameSize) -> FrameSize {
         let shrink = |length_px: u16| {

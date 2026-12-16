@@ -1,4 +1,4 @@
-//! Dragging, dropping, and throwing Clawd, and how he falls and lands.
+//! Dragging, dropping, and throwing Mimo, and how he falls and lands.
 
 use std::{
     fs, thread,
@@ -20,12 +20,12 @@ use super::{Desktop, WALK_SCREEN, wait_for};
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn dragging_reacts_and_keeps_the_pointer_grab_until_release() -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     desktop.point_at_pet(pet)?;
     let original = desktop.conn.get_geometry(pet)?.reply()?;
     desktop.input(&["mousedown", "1"])?;
     let has_heart = |pixels: &[u8]| pixels.as_chunks::<4>().0.contains(&[0x8f, 0x7b, 0xf2, 255]);
-    wait_for("picking up Clawd shows his heart", || {
+    wait_for("picking up Mimo shows his heart", || {
         Ok(has_heart(&desktop.pixels(pet)?).then_some(()))
     })?;
     for distance in [-120, 60] {
@@ -36,7 +36,7 @@ fn dragging_reacts_and_keeps_the_pointer_grab_until_release() -> anyhow::Result<
             original.x - 60
         };
         wait_for(
-            "Clawd follows the held pointer outside his original shape",
+            "Mimo follows the held pointer outside his original shape",
             || {
                 let position = desktop.conn.get_geometry(pet)?.reply()?;
                 Ok((position.x == expected_x).then_some(()))
@@ -56,7 +56,7 @@ fn dragging_reacts_and_keeps_the_pointer_grab_until_release() -> anyhow::Result<
     wait_for("release ends the held reaction", || {
         Ok((!has_heart(&desktop.pixels(pet)?)).then_some(()))
     })?;
-    wait_for("Clawd falls back to his floor", || {
+    wait_for("Mimo falls back to his floor", || {
         let geometry = desktop.conn.get_geometry(pet)?.reply()?;
         Ok(((geometry.x, geometry.y) == (original.x, original.y)).then_some(()))
     })?;
@@ -74,7 +74,7 @@ fn a_queued_drag_ends_at_the_release_coordinates() -> anyhow::Result<()> {
     };
 
     let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     let original = desktop.conn.get_geometry(pet)?.reply()?;
     desktop.point_at_pet(pet)?;
     let center_original = desktop.body_center_x(pet)?;
@@ -135,8 +135,8 @@ fn a_queued_drag_ends_at_the_release_coordinates() -> anyhow::Result<()> {
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn a_drop_animates_to_a_custom_floor_and_can_be_caught_midair() -> anyhow::Result<()> {
     let desktop = Desktop::with_screen("3840x2160x24", None, None)?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("widget appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("widget appears", || desktop.window(b"Mimo usage"))?;
     desktop.set_scale(200)?;
     desktop.set_widget_scale(200)?;
     desktop.line_at(widget, 200)?;
@@ -157,7 +157,7 @@ fn a_drop_animates_to_a_custom_floor_and_can_be_caught_midair() -> anyhow::Resul
     })?;
     desktop.point_at_pet(pet)?;
     desktop.hold_drag_by(-100, -600)?;
-    wait_for("Clawd is held above his floor", || {
+    wait_for("Mimo is held above his floor", || {
         Ok((desktop.conn.get_geometry(pet)?.reply()?.y == home.y - 600).then_some(()))
     })?;
     thread::sleep(Duration::from_millis(120));
@@ -169,7 +169,7 @@ fn a_drop_animates_to_a_custom_floor_and_can_be_caught_midair() -> anyhow::Resul
         assert!(geometry.y >= home.y - 600 && geometry.y <= home.y);
         assert!(
             desktop.body_center(pet)?.is_some(),
-            "Clawd stays visible while falling"
+            "Mimo stays visible while falling"
         );
         Ok(((geometry.x, geometry.y) == (home.x, home.y)).then_some(()))
     })?;
@@ -230,7 +230,7 @@ fn a_drop_animates_to_a_custom_floor_and_can_be_caught_midair() -> anyhow::Resul
 fn clicking_a_falling_pet_opens_the_gui_and_leaves_him_falling_to_his_floor() -> anyhow::Result<()>
 {
     let desktop = Desktop::with_screen("3840x2160x24", None, None)?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     desktop.set_scale(200)?;
     let home = desktop.settled_pet(pet)?;
     desktop.point_at_pet(pet)?;
@@ -255,7 +255,7 @@ fn clicking_a_falling_pet_opens_the_gui_and_leaves_him_falling_to_his_floor() ->
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn landing_presents_the_new_position_and_pixels_together() -> anyhow::Result<()> {
     let desktop = Desktop::with_screen("3840x2160x24", None, None)?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     desktop.set_scale(200)?;
     desktop.request(WALK_SCREEN)?;
     let home = wait_for("walking range spans the 4K display", || {
@@ -264,7 +264,7 @@ fn landing_presents_the_new_position_and_pixels_together() -> anyhow::Result<()>
     })?;
     desktop.point_at_pet(pet)?;
     desktop.hold_drag_by(-600, -1000)?;
-    wait_for("Clawd is held above and left of his floor", || {
+    wait_for("Mimo is held above and left of his floor", || {
         let geometry = desktop.conn.get_geometry(pet)?.reply()?;
         Ok((geometry.x == -600 && geometry.y == home.y - 1000).then_some(()))
     })?;
@@ -281,7 +281,7 @@ fn landing_presents_the_new_position_and_pixels_together() -> anyhow::Result<()>
 
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        anyhow::ensure!(Instant::now() < deadline, "Clawd did not land");
+        anyhow::ensure!(Instant::now() < deadline, "Mimo did not land");
         if let Some(Event::ConfigureNotify(event)) = desktop.conn.poll_for_event()?
             && event.window == pet
             && event.x == home.x
@@ -305,10 +305,10 @@ fn landing_presents_the_new_position_and_pixels_together() -> anyhow::Result<()>
 
 #[test]
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn a_flick_throws_clawd_in_an_arc_within_his_configured_bounds() -> anyhow::Result<()> {
+fn a_flick_throws_mimo_in_an_arc_within_his_configured_bounds() -> anyhow::Result<()> {
     let desktop = Desktop::with_screen("3840x2160x24", None, None)?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("widget appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("widget appears", || desktop.window(b"Mimo usage"))?;
     desktop.set_scale(200)?;
     desktop.set_widget_scale(200)?;
     desktop.line_at(widget, 200)?;
@@ -366,7 +366,7 @@ fn a_flick_throws_clawd_in_an_arc_within_his_configured_bounds() -> anyhow::Resu
             heights.push(position.y);
             let (x, _) = desktop
                 .body_center(pet)?
-                .context("Clawd disappeared during the throw")?;
+                .context("Mimo disappeared during the throw")?;
             assert!(
                 (800..=2800).contains(&x),
                 "throw escaped its range at x={x}"

@@ -1,5 +1,5 @@
 //! Desktop helpers that read the mimux-gui stand-in's launches and the startup notifications
-//! Clawd broadcasts for them.
+//! Mimo broadcasts for them.
 
 use std::{fs, path::Path, process::Command};
 
@@ -74,7 +74,7 @@ impl Desktop {
 
     /// Waits for the `count`th run of the mimux-gui stand-in and returns it.
     pub(super) fn gui_launch(&self, count: usize) -> anyhow::Result<GuiLaunch> {
-        wait_for("Clawd runs mimux-gui", || {
+        wait_for("Mimo runs mimux-gui", || {
             let mut launches = self.gui_launches()?;
             Ok((launches.len() >= count).then(|| launches.swap_remove(count - 1)))
         })
@@ -132,7 +132,7 @@ impl Desktop {
     }
 }
 
-/// Asserts that `launch` carries a startup ID that ends in a click's X time and that Clawd
+/// Asserts that `launch` carries a startup ID that ends in a click's X time and that Mimo
 /// announced it to the window manager among `messages`.
 pub(super) fn assert_announced(launch: &GuiLaunch, messages: &[String]) {
     let time = launch
@@ -149,7 +149,7 @@ pub(super) fn assert_announced(launch: &GuiLaunch, messages: &[String]) {
             .iter()
             .any(|message| message.starts_with(&announcement)
                 && message.contains(&format!("TIMESTAMP={time}"))),
-        "Clawd announces {} before the launch: {messages:?}",
+        "Mimo announces {} before the launch: {messages:?}",
         launch.startup_id
     );
 }

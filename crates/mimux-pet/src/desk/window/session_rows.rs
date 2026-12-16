@@ -1,4 +1,4 @@
-//! A waiting session's row as Clawd's card and menu both draw it: Clawd's question mark, the
+//! A waiting session's row as Mimo's card and menu both draw it: Mimo's question mark, the
 //! session's name, its project, and `on` another host's name at the row's right end, each in a
 //! column shared by every row of the list so they line up.
 
@@ -6,7 +6,7 @@ use crate::{
     canvas::{Canvas, Rgba},
     desk::{
         chrome::{
-            CLAWD, FAINT, INK, MUTED, PixelRect,
+            ACCENT, FAINT, INK, MUTED, PixelRect,
             typeface::{Typesetter, Weight},
         },
         waiting::WaitingRow,
@@ -82,7 +82,7 @@ pub(super) fn paint_session_row(
             color,
         );
     };
-    write(text_left_px, MARKER, Weight::Bold, CLAWD);
+    write(text_left_px, MARKER, Weight::Bold, ACCENT);
     write(
         text_left_px + columns.name_left_px,
         &row.name,

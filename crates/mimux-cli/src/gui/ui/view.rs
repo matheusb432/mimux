@@ -1030,7 +1030,7 @@ impl Picker {
             let message = match &self.pet.failure {
                 Some(failure) => failure.as_str(),
                 None if self.pet.is_waiting_for_monitor => pet_control::MONITOR_WAKE_NOTICE,
-                None => "Clawd is not running. Start him with mimux-pet show.",
+                None => "Mimo is not running. Start him with mimux-pet show.",
             };
             frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), area);
             return;
@@ -1047,8 +1047,14 @@ impl Picker {
             let Some(field) = super::pet::Field::ALL.get(row).copied() else {
                 continue;
             };
+            let label_width = if matches!(field, super::pet::Field::Look) {
+                // Reserve the longest look name plus both arrows and their spacing.
+                (area.width / 2).min(area.width.saturating_sub(16 + 7))
+            } else {
+                area.width / 2
+            };
             let [label, previous, value, next] = Layout::horizontal([
-                Constraint::Percentage(50),
+                Constraint::Length(label_width),
                 Constraint::Length(2),
                 Constraint::Min(0),
                 Constraint::Length(2),
@@ -1170,7 +1176,7 @@ impl Picker {
                 Style::new().fg(MUTED),
             ),
             None => Line::styled(
-                "Choices save at once for Clawd's usage widget and the Agents sidebar.",
+                "Choices save at once for Mimo's usage widget and the Agents sidebar.",
                 Style::new().fg(MUTED),
             ),
         };

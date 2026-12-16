@@ -1,4 +1,4 @@
-//! The floor and walk-range picker: a transparent window over Clawd's monitor that holds the
+//! The floor and walk-range picker: a transparent window over Mimo's monitor that holds the
 //! pointer and keyboard while it draws the guide and reports the floor or range chosen.
 
 use anyhow::Context;
@@ -42,7 +42,7 @@ pub(in super::super) enum PickerOutcome {
     Selected(Selection),
 }
 
-/// Checks a selection against Clawd's size when the picker opened, so the desk closes the picker
+/// Checks a selection against Mimo's size when the picker opened, so the desk closes the picker
 /// whenever that size or his monitor changes.
 pub(in super::super) struct BoundsPicker {
     /// The picker's own, so closing it frees the font, graphics context, and colormap.
@@ -87,7 +87,7 @@ impl BoundsPicker {
                     height_px: u16::try_from(monitor.height)?,
                 },
                 event_mask: EventMask::EXPOSURE,
-                title: "Clawd walking bounds",
+                title: "Mimo walking bounds",
                 instance: "mimux-pet",
             },
         )?;
@@ -117,7 +117,7 @@ impl BoundsPicker {
         )?;
         conn.map_window(window)?;
         grab_input(&conn, window)
-            .context("could not capture the pointer and keyboard for Clawd's bounds")?;
+            .context("could not capture the pointer and keyboard for Mimo's bounds")?;
         let pointer = conn.query_pointer(window)?.reply()?;
         let picker = Self {
             conn,
@@ -242,7 +242,7 @@ impl BoundsPicker {
                 self.range.left(),
                 self.range.right(),
                 self.pointer.1.max(self.floor_y_min),
-                "Click a height for Clawd's floor. Esc or right-click cancels.",
+                "Click a height for Mimo's floor. Esc or right-click cancels.",
             ),
             SelectionKind::WalkRange => (
                 self.start

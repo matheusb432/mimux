@@ -115,7 +115,7 @@ impl Bounds {
         saved::save(saved::BOUNDS_FILE_NAME, &self);
     }
 
-    /// Places Clawd's window for `frame` at `scale`; the placement's size is his canvas.
+    /// Places Mimo's window for `frame` at `scale`; the placement's size is his canvas.
     pub(super) fn place(
         self,
         frame: FrameSize,
@@ -175,7 +175,7 @@ impl Bounds {
     }
 }
 
-/// The narrowest walking area, in screen pixels, that fits Clawd at `scale`.
+/// The narrowest walking area, in screen pixels, that fits Mimo at `scale`.
 pub(super) fn minimum_width_px(frame: FrameSize, scale: Scale) -> i64 {
     scale
         .pixel_repeat()

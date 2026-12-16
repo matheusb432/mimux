@@ -4,6 +4,7 @@
 mod carry;
 
 use carry::Carry;
+use mimux_wire::pet::PetLook;
 
 use crate::{
     canvas::{Canvas, to_f32},
@@ -18,6 +19,7 @@ use crate::{
 const DELTA_S_MAX: f32 = 0.25;
 
 pub struct Stage {
+    look: PetLook,
     layout: Layout,
     director: Director,
     marks: Marks,
@@ -34,6 +36,7 @@ impl Stage {
     pub fn new(layout: Layout, seed: u64) -> Self {
         let director = Director::new(seed, stage_width(layout));
         Self {
+            look: PetLook::default(),
             layout,
             pose: Pose::standing(director.x()),
             director,
@@ -43,6 +46,10 @@ impl Stage {
             carry: None,
             tick_debt_s: 0.0,
         }
+    }
+
+    pub(crate) fn set_look(&mut self, look: PetLook) {
+        self.look = look;
     }
 
     /// Advances the animation by `delta_s`, a tick for each tenth of a second.
@@ -157,6 +164,7 @@ impl Stage {
         paint_into(
             self.layout,
             &Scene {
+                look: self.look,
                 pose: self.pose,
                 prop: self.prop,
                 marks: &marks,

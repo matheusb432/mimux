@@ -1,4 +1,4 @@
-//! The Claude and Codex accounts whose usage the server reports, as Clawd names them.
+//! The Claude and Codex accounts whose usage the server reports, as Mimo names them.
 
 pub use mimux_models::agents::{AgentHarness, ClaudeHome};
 use mimux_models::claude_usage::{ClaudeAccount, ClaudeAccountName, ClaudeAccountNameError};

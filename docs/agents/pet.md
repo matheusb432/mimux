@@ -1,9 +1,9 @@
 # Desktop pet work
 
-[The user documentation](../pet.md) describes Clawd's behavior, menus, settings, and files.
+[The user documentation](../pet.md) describes Mimo's behavior, menus, settings, and files.
 `mimux-pet` builds only on Linux: [its manifest](../../crates/mimux-pet/Cargo.toml) declares every dependency under a Linux target, and [its entry point](../../crates/mimux-pet/src/main.rs) only reports the missing platform elsewhere.
 The [server link](../../crates/mimux-pet/src/server_link.rs) reaches the [local socket](backend.md#local-socket) of the instance the port precedence selects, streams agents and usage and refreshes projects on catalog changes.
-[Session mapping](../../crates/mimux-pet/src/server_link/sessions.rs) supplies the reports Clawd animates and the waiting sessions his hover card and menu list.
+[Session mapping](../../crates/mimux-pet/src/server_link/sessions.rs) supplies the reports Mimo animates and the waiting sessions his hover card and menu list.
 The [click policy](../../crates/mimux-pet/src/desk/click.rs) chooses a waiting session, then a completed session, then a cooling session, or the GUI’s main window.
 [GUI launch](../../crates/mimux-pet/src/desk/gui_launch.rs) owns executable discovery, detached launches, and the input’s startup notification.
 The pet’s Sessions and Settings entry points forward into mimux-gui.
@@ -17,7 +17,7 @@ Account visibility remains in the picker’s Usage section.
 [The pet recipes](../../just/pet.justfile) own installation, update, and the desktop test procedure; list them with `just --list pet`.
 `just pet install` installs `~/.local/bin/mimux-pet`, the path the desktop launcher runs.
 `just pet update` installs it and runs `mimux-pet restart`, which does nothing while no pet runs, on this box only; on Linux, `just update` installs and restarts the pet here, and its other-box step covers the pet there.
-[The restart](../../crates/mimux-pet/src/desk/restart.rs) succeeds with a one-line notice when the new build cannot show Clawd yet, so an update goes on: the pet reports to [its launch](../../crates/mimux-pet/src/desk/launch.rs) that it waits for a monitor or that no graphical session serves its display, and other startup failures still fail it.
+[The restart](../../crates/mimux-pet/src/desk/restart.rs) succeeds with a one-line notice when the new build cannot show Mimo yet, so an update goes on: the pet reports to [its launch](../../crates/mimux-pet/src/desk/launch.rs) that it waits for a monitor or that no graphical session serves its display, and other startup failures still fail it.
 While it waits, the pet writes its process ID to the monitor-wait file [the pet control client](../../crates/mimux-client/src/local_server/pet_control.rs) names, which the GUI settings picker reads.
 The desktop tests stand for sleeping displays by turning off the private display's CRTCs, the circuits that drive its outputs; `XWayland` instead drops its outputs and shrinks the root window to nothing while every display sleeps, and [the window](../../crates/mimux-pet/src/desk/window.rs) reads either as no monitor on.
 [The workspace manifest](../../Cargo.toml) gives the pet its own release optimization level, since it rasterises every frame on the CPU.
@@ -28,11 +28,12 @@ Run `just pet desktop` for the ignored [desktop tests](../../crates/mimux-pet/te
 Tests replace mimux-gui with a recording stand-in; the offline-startup test uses the real GUI on its private display and session bus.
 The recipe owns fixture executable variables and process isolation.
 
-The hidden `mimux-pet clip` command plays [a scripted scene](../../crates/mimux-pet/src/clip.rs) through the stage offscreen and writes one raw RGBA frame per pose to standard output, so a review or an audition sees Clawd as he ships without opening a window.
+The hidden `mimux-pet clip` command plays [a scripted scene](../../crates/mimux-pet/src/clip.rs) through the stage offscreen and writes one raw RGBA frame per pose to standard output, so a review or an audition sees Mimo as he ships without opening a window.
+`--look` selects the [pet appearance](../../crates/mimux-wire/src/pet.rs).
 `--scene audition` plays the scene the art was auditioned with, and `--scene tour` plays every act in turn; `--marks <file>` writes the second each part starts at, as a JSON object keyed by the part's name.
 Run it after changing an act or a drawing and look at the frames, since unit tests check what each act does, not how it looks.
 
-[The stage's tests](../../crates/mimux-pet/src/stage/tests.rs) count the canvas changes of an idle and of a sleeping Clawd over a minute of poses; keep those counts low when adding idle behavior, as each change costs the X server a redraw.
+[The stage's tests](../../crates/mimux-pet/src/stage/tests.rs) count the canvas changes of an idle and of a sleeping Mimo over a minute of poses; keep those counts low when adding idle behavior, as each change costs the X server a redraw.
 
 ## Directories
 

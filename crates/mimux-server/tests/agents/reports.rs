@@ -1,4 +1,4 @@
-//! Reported agents on this host: hooks drive their status, Clawd's signals ride along, and
+//! Reported agents on this host: hooks drive their status, Mimo's signals ride along, and
 //! answers are typed into their panes.
 
 use std::time::Duration;
@@ -133,7 +133,7 @@ async fn a_turn_that_lost_its_connection_continues_once_its_wait_passed() {
 }
 
 #[tokio::test]
-async fn reported_agents_carry_clawds_signals() {
+async fn reported_agents_carry_mimos_signals() {
     let fixture = fixture(None).await;
     let mut stream = watch(&fixture, false).await;
     fixture

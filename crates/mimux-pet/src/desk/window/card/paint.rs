@@ -1,4 +1,4 @@
-//! Draws the card as a block of Clawd's menu material: its heading sunk into its top, then each
+//! Draws the card as a block of Mimo's menu material: its heading sunk into its top, then each
 //! waiting session's row, the one under the pointer lit as the menu lights its focused row.
 
 use super::{
@@ -9,7 +9,7 @@ use crate::{
     canvas::Canvas,
     desk::{
         chrome::{
-            self, BlockEdges, CLAWD, LIP, MUTED, PixelRect, WELL,
+            self, ACCENT, BlockEdges, LIP, MUTED, PixelRect, WELL,
             typeface::{Typesetter, Weight},
         },
         waiting::WaitingRow,
@@ -42,7 +42,7 @@ pub(super) fn paint(
         chrome.line_height_px,
         &layout.count,
         Weight::Bold,
-        CLAWD,
+        ACCENT,
     );
     typesetter.draw(
         canvas,
@@ -64,7 +64,7 @@ pub(super) fn paint(
                     width_px: metrics.marker_px,
                     ..*rect
                 },
-                CLAWD,
+                ACCENT,
             );
         }
         paint_session_row(

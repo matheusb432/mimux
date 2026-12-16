@@ -1,4 +1,4 @@
-//! X startup notification for the windows Clawd launches, after the freedesktop startup
+//! X startup notification for the windows Mimo launches, after the freedesktop startup
 //! notification specification: a launch's ID ends in `_TIME` and the X time of the click that
 //! asked for it, which tells the window manager the launched window answers that click and may
 //! take the focus. The launcher announces the ID with a `new:` message, hands it to the launched

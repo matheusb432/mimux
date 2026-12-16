@@ -56,7 +56,7 @@ Read the guide for the affected behavior and implementation boundary.
 - [Git](docs/agents/git/README.md): gtl's CLI and terminal UI, the git module mimux-server hosts, its database, and diff rendering.
 - [Tasks](docs/agents/tasks/README.md): pwf's CLI, terminal UI, Neovim plugin and MCP server, the tasks module mimux-server hosts, its database, and its replication.
 - [Client](docs/agents/client.md): workspace navigation and shared UI contracts.
-- [Desktop pet](docs/agents/pet.md): Clawd's recipes, server link, and directories.
+- [Desktop pet](docs/agents/pet.md): Mimo's recipes, server link, and directories.
 - [Android](docs/agents/android.md): the Android app's crate, its screens and languages, its Gradle packaging and release key, and the `just android` recipes.
 - [GNOME Shell](docs/agents/gnome-shell.md): Mimux Shell, the extension that docks the quake, its contract with mimux-gui, and its checks.
 - [Verification](docs/agents/verification.md): test targets, hermetic server and browser checks, native platform isolation, and benchmarks.

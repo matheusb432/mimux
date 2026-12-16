@@ -13,7 +13,7 @@ pub const SOCKET_FILE_NAME: &str = "desk.sock";
 pub const SETTINGS_FILE_NAME: &str = "desk-settings.json";
 /// Holds the process ID of a pet that waits for a monitor to wake before it opens its windows.
 pub const MONITOR_WAIT_FILE_NAME: &str = "desk-monitor-wait";
-pub const MONITOR_WAKE_NOTICE: &str = "No monitor is on, so Clawd will appear when one wakes.";
+pub const MONITOR_WAKE_NOTICE: &str = "No monitor is on, so Mimo will appear when one wakes.";
 const SETTINGS_BYTES_MAX: u64 = 16 * 1024;
 const MONITOR_WAIT_BYTES_MAX: u64 = 32;
 
@@ -32,9 +32,9 @@ fn settings_path(directory: &Path) -> PathBuf {
 /// Why a request did not reach the pet.
 #[derive(Debug, thiserror::Error)]
 pub enum SendRequestError {
-    #[error("Clawd is not running")]
+    #[error("Mimo is not running")]
     NotRunning,
-    #[error("could not reach Clawd")]
+    #[error("could not reach Mimo")]
     Unreachable(#[source] io::Error),
 }
 

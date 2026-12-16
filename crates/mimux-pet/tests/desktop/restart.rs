@@ -68,7 +68,7 @@ impl Desktop {
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn restart_replaces_the_running_pet_in_place_and_keeps_a_hidden_one_hidden() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     let floor_y = desktop.settled_pet(pet)?.y;
 
     assert!(desktop.command().arg("restart").status()?.success());
@@ -79,7 +79,7 @@ fn restart_replaces_the_running_pet_in_place_and_keeps_a_hidden_one_hidden() -> 
             .try_wait()?))?
         .success()
     );
-    let pet = wait_for("the restarted pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("the restarted pet appears", || desktop.window(b"Mimo"))?;
     assert_eq!(desktop.settled_pet(pet)?.y, floor_y, "he keeps his floor");
     wait_for("the restarted pet takes settings requests", || {
         Ok(desktop
@@ -97,13 +97,13 @@ fn restart_replaces_the_running_pet_in_place_and_keeps_a_hidden_one_hidden() -> 
     assert!(desktop.command().arg("restart").status()?.success());
     wait_for("a hidden pet restarts hidden beside his usage", || {
         Ok(
-            (desktop.window(b"Clawd")?.is_none() && desktop.window(b"Clawd usage")?.is_some())
+            (desktop.window(b"Mimo")?.is_none() && desktop.window(b"Mimo usage")?.is_some())
                 .then_some(()),
         )
     })?;
 
     desktop.show()?;
-    let pet = wait_for("show brings him back", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("show brings him back", || desktop.window(b"Mimo"))?;
     desktop.quit_through_the_menu(pet)
 }
 
@@ -120,7 +120,7 @@ fn restart_keeps_the_running_pets_size_and_environment() -> anyhow::Result<()> {
             .env("RESTARTED_PET_MARK", "kept")
             .spawn()?,
     );
-    wait_for("the pet appears", || desktop.window(b"Clawd"))?;
+    wait_for("the pet appears", || desktop.window(b"Mimo"))?;
 
     assert!(desktop.command().arg("restart").status()?.success());
 
@@ -131,7 +131,7 @@ fn restart_keeps_the_running_pets_size_and_environment() -> anyhow::Result<()> {
             .try_wait()?))?
         .success()
     );
-    let pet = wait_for("the restarted pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("the restarted pet appears", || desktop.window(b"Mimo"))?;
     let pets = desktop.pet_processes()?;
     assert_eq!(pets.len(), 1, "one pet runs");
     assert_eq!(
@@ -168,17 +168,17 @@ fn restart_does_nothing_while_no_pet_runs() -> anyhow::Result<()> {
 
     assert!(desktop.command().arg("restart").status()?.success());
     thread::sleep(Duration::from_millis(300));
-    assert!(desktop.window(b"Clawd")?.is_none());
+    assert!(desktop.window(b"Mimo")?.is_none());
     Ok(())
 }
 
 #[test]
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn while_every_monitor_sleeps_show_and_restart_say_so_and_clawd_appears_once_one_wakes()
+fn while_every_monitor_sleeps_show_and_restart_say_so_and_mimo_appears_once_one_wakes()
 -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     let runtime = desktop.directory.path().join("mimux-pet");
-    wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    wait_for("pet appears", || desktop.window(b"Mimo"))?;
     desktop.stop()?;
     let lit = desktop.turn_displays_off()?;
 
@@ -194,17 +194,17 @@ fn while_every_monitor_sleeps_show_and_restart_say_so_and_clawd_appears_once_one
             format!("{}\n", pet_control::MONITOR_WAKE_NOTICE)
         );
         assert_eq!(desktop.pet_processes()?.len(), 1, "one pet waits");
-        assert!(desktop.window(b"Clawd")?.is_none());
-        assert!(desktop.window(b"Clawd usage")?.is_none());
+        assert!(desktop.window(b"Mimo")?.is_none());
+        assert!(desktop.window(b"Mimo usage")?.is_none());
         assert!(pet_control::is_waiting_for_monitor(&runtime)?);
     }
 
     desktop.turn_displays_on(&lit)?;
-    let pet = wait_for("Clawd appears once a monitor wakes", || {
-        desktop.window(b"Clawd")
+    let pet = wait_for("Mimo appears once a monitor wakes", || {
+        desktop.window(b"Mimo")
     })?;
     assert!(!pet_control::is_waiting_for_monitor(&runtime)?);
-    wait_for("Clawd paints himself", || {
+    wait_for("Mimo paints himself", || {
         Ok(desktop
             .pixels(pet)?
             .as_chunks::<4>()
@@ -217,7 +217,7 @@ fn while_every_monitor_sleeps_show_and_restart_say_so_and_clawd_appears_once_one
 
 #[test]
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn restart_says_clawd_starts_at_the_next_login_once_no_session_serves_his_display_but_show_fails()
+fn restart_says_mimo_starts_at_the_next_login_once_no_session_serves_his_display_but_show_fails()
 -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     fs::write(directory.path().join("pet"), SESSIONLESS_PET_STAND_IN)?;
@@ -249,7 +249,7 @@ fn restart_says_clawd_starts_at_the_next_login_once_no_session_serves_his_displa
     );
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        "No graphical session runs, so Clawd will start at the next login.\n"
+        "No graphical session runs, so Mimo will start at the next login.\n"
     );
     wait_for("restart stops the pet", || Ok(stand_in.0.try_wait()?))?;
     let log = fs::read_to_string(directory.path().join("mimux-pet/desk.log"))?;
@@ -261,7 +261,7 @@ fn restart_says_clawd_starts_at_the_next_login_once_no_session_serves_his_displa
     assert!(!output.status.success());
     let error = String::from_utf8(output.stderr)?;
     assert!(
-        error.contains("Clawd did not start") && error.contains("no graphical session runs"),
+        error.contains("Mimo did not start") && error.contains("no graphical session runs"),
         "{error}"
     );
     Ok(())

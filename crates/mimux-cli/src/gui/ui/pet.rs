@@ -2,13 +2,14 @@ use std::path::PathBuf;
 
 use mimux_client::local_server::pet_control;
 use mimux_wire::pet::{
-    Attachment, DeskRequest, DeskSettings, FloorChoice, Scale, WalkingChoice, WidgetStyle,
+    Attachment, DeskRequest, DeskSettings, FloorChoice, PetLook, Scale, WalkingChoice, WidgetStyle,
 };
 
 #[derive(Clone, Copy)]
 pub(super) enum Field {
     Visible,
     Size,
+    Look,
     FloorBottom,
     ChooseFloor,
     WalkDefault,
@@ -24,9 +25,10 @@ pub(super) enum Field {
 }
 
 impl Field {
-    pub(super) const ALL: [Self; 14] = [
+    pub(super) const ALL: [Self; 15] = [
         Self::Visible,
         Self::Size,
+        Self::Look,
         Self::FloorBottom,
         Self::ChooseFloor,
         Self::WalkDefault,
@@ -45,6 +47,7 @@ impl Field {
         match self {
             Self::Visible => "Pet visible",
             Self::Size => "Pet size",
+            Self::Look => "Pet look",
             Self::FloorBottom => "Floor: bottom",
             Self::ChooseFloor => "Floor: pick",
             Self::WalkDefault => "Walk: frame",
@@ -65,6 +68,7 @@ impl Field {
             self,
             Self::Visible
                 | Self::Size
+                | Self::Look
                 | Self::UsageVisible
                 | Self::UsageStyle
                 | Self::UsageSize
@@ -79,6 +83,7 @@ impl Field {
         match self {
             Self::Visible => on_off(settings.is_pet_visible).to_owned(),
             Self::Size => settings.scale.label().to_owned(),
+            Self::Look => settings.look.label().to_owned(),
             Self::FloorBottom => selected(settings.floor == FloorChoice::ScreenBottom).to_owned(),
             Self::ChooseFloor => if settings.floor == FloorChoice::Picked {
                 "Picked"
@@ -117,6 +122,9 @@ impl Field {
             Self::Size => DeskRequest::SetScale {
                 scale: super::cycle(&Scale::ALL, Some(&settings.scale), forward)?,
             },
+            Self::Look => DeskRequest::SetLook {
+                look: super::cycle(&PetLook::ALL, Some(&settings.look), forward)?,
+            },
             Self::FloorBottom => DeskRequest::FloorBottom,
             Self::ChooseFloor => DeskRequest::ChooseFloor,
             Self::WalkDefault => DeskRequest::WalkDefaultWidth,
@@ -153,7 +161,7 @@ impl Field {
 pub(super) struct PetSection {
     runtime: Option<PathBuf>,
     pub(super) settings: Option<DeskSettings>,
-    /// Whether a running Clawd waits for a monitor to wake, so he publishes no settings yet.
+    /// Whether a running Mimo waits for a monitor to wake, so he publishes no settings yet.
     pub(super) is_waiting_for_monitor: bool,
     pub(super) failure: Option<String>,
 }

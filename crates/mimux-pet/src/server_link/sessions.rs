@@ -1,4 +1,4 @@
-//! Turns the server's agents into the session reports Clawd and his menu read,
+//! Turns the server's agents into the session reports Mimo and his menu read,
 //! and into the sessions that wait on the owner.
 
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
@@ -15,7 +15,7 @@ use crate::report::{
     Activity, CacheTtl, EndedTurn, PromptCache, Report, SessionId, TurnEnding, WorkKind,
 };
 
-/// What Clawd does for a running call, after the tool the Claude Code mod named it for.
+/// What Mimo does for a running call, after the tool the Claude Code mod named it for.
 fn work_for_tool(tool: &str) -> WorkKind {
     match tool {
         "Read" | "Grep" | "Glob" | "LSP" | "ToolSearch" => WorkKind::Reading,

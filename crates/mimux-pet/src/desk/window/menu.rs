@@ -1,4 +1,4 @@
-//! The right-click menu: a block of Clawd's material holding a status strip of the sessions and
+//! The right-click menu: a block of Mimo's material holding a status strip of the sessions and
 //! usage above its grouped rows. `model` decides what it says, where everything sits, and how the
 //! pointer and keys move between rows, and `paint` draws them; the `Menu` window here shows them,
 //! holds the grabs, and hands the focus back when it closes.
@@ -110,8 +110,8 @@ impl Menu {
                 event_mask: EventMask::EXPOSURE
                     | EventMask::POINTER_MOTION
                     | EventMask::FOCUS_CHANGE,
-                title: "Clawd actions",
-                instance: "clawd-menu",
+                title: "Mimo actions",
+                instance: "mimo-menu",
             },
         )?;
         let graphics = conn.generate_id()?;

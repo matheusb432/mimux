@@ -25,7 +25,7 @@ const KEYSYM_RETURN: Keysym = 0xff0d;
 const KEYSYM_KEYPAD_ENTER: Keysym = 0xff8d;
 const KEYSYM_SPACE: Keysym = 0x20;
 
-/// The menu's lengths at one shared size, in whole pixels, which Clawd's card shares.
+/// The menu's lengths at one shared size, in whole pixels, which Mimo's card shares.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in super::super) struct MenuMetrics {
     pub(in super::super) chrome: ChromeMetrics,

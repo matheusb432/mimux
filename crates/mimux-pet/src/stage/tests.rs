@@ -16,7 +16,7 @@ fn idle() -> CrowdReport {
 }
 
 #[test]
-fn changing_the_range_and_putting_clawd_down_keep_his_walk_inside_it() {
+fn changing_the_range_and_putting_mimo_down_keep_his_walk_inside_it() {
     let mut stage = Stage::new(Layout::new(480, 120), 7);
     for activity in [
         Activity::Idle,
@@ -203,11 +203,11 @@ fn carrying_interrupts_work_and_lands_before_resuming_the_latest_report() {
     assert_eq!(stage.pose().lift, 0);
 }
 
-/// An idle Clawd holds his pose between the few beats his idling authors, and a sleeping one
+/// An idle Mimo holds his pose between the few beats his idling authors, and a sleeping one
 /// changes only on his slow breaths. Counted over a minute of painted poses, ten a second, as the
 /// desk takes them.
 #[test]
-fn an_idle_and_a_sleeping_clawd_redraw_only_on_their_beats() {
+fn an_idle_and_a_sleeping_mimo_redraw_only_on_their_beats() {
     let minute = 600;
     let mut awake = Stage::new(Layout::new(480, 120), 7);
     let awake_changes = paint_poses(&mut awake, &idle(), CacheAlert::Quiet, minute);

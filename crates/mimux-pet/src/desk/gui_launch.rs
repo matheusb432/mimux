@@ -1,6 +1,6 @@
 //! Opens a session in mimux-gui: `mimux-gui --port <port> open <session> [--host <host>]`, on
-//! the port of the server Clawd follows. The launch runs detached, in a process group of its own,
-//! writing to the desk log; it may become mimux-gui's window itself, so quitting Clawd leaves it
+//! the port of the server Mimo follows. The launch runs detached, in a process group of its own,
+//! writing to the desk log; it may become mimux-gui's window itself, so quitting Mimo leaves it
 //! running. Each launch is reaped once it exits, and only a few run at once.
 
 use std::{
@@ -19,10 +19,10 @@ const GUI_PROGRAM: &str = "mimux-gui";
 /// Names the executable to run instead of looking for mimux-gui; the desktop tests point it at a
 /// stand-in.
 const TEST_GUI_VARIABLE: &str = "MIMUX_TEST_GUI";
-/// Launches that have not exited yet, beyond which Clawd opens nothing more.
+/// Launches that have not exited yet, beyond which Mimo opens nothing more.
 const LAUNCHES_RUNNING_MAX: usize = 8;
 
-/// Where Clawd looks for mimux-gui. He starts from a desktop launcher whose `PATH` may lack
+/// Where Mimo looks for mimux-gui. He starts from a desktop launcher whose `PATH` may lack
 /// `cargo install`'s directory, so that directory follows `PATH`.
 #[derive(Clone, Debug)]
 struct GuiSearch {

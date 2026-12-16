@@ -1,4 +1,4 @@
-//! Desktop tests that run Clawd on a private Xvfb display against a Mimux server and stand-ins.
+//! Desktop tests that run Mimo on a private Xvfb display against a Mimux server and stand-ins.
 //! This root holds the shared fixture; its modules in `desktop/` hold more helpers and the tests
 //! by area.
 
@@ -93,7 +93,7 @@ esac
 "#;
 /// Where the stand-ins on the pet's `PATH` live, in the desktop's directory.
 const STAND_IN_DIRECTORY_NAME: &str = "stand-in-bin";
-/// Requests the settings picker sends Clawd's control socket.
+/// Requests the settings picker sends Mimo's control socket.
 const FLOOR_BOTTOM: &str = r#"{"request":"floor-bottom"}"#;
 const CHOOSE_FLOOR: &str = r#"{"request":"choose-floor"}"#;
 const WALK_SCREEN: &str = r#"{"request":"walk-screen"}"#;
@@ -102,7 +102,7 @@ const RESET_PET_POSITION: &str = r#"{"request":"reset-pet-position"}"#;
 const RESET_USAGE_POSITION: &str = r#"{"request":"reset-usage-position"}"#;
 const ATTACH_USAGE: &str = r#"{"request":"set-usage-attachment","attachment":"pet-feet"}"#;
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
-const BODY_PIXELS: [[u8; 4]; 1] = [[0x57, 0x77, 0xd7, 255]];
+const BODY_PIXELS: [[u8; 4]; 1] = [[0xf5, 0x80, 0x99, 255]];
 /// The two monitors `Desktop::with_monitors` starts with: a primary one and a taller one on its
 /// right.
 const LEFT_MONITOR: TestMonitor = TestMonitor {

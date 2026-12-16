@@ -1,4 +1,4 @@
-//! Clawd in the user's hands: held, he kicks and flaps, happy under a heart; dropped, he falls
+//! Mimo in the user's hands: held, he kicks and flaps, happy under a heart; dropped, he falls
 //! wide-eyed with his arms flung up; put down, he lands with a squash.
 
 use crate::{

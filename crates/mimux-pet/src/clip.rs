@@ -1,8 +1,10 @@
-//! Plays a scripted scene offscreen, so a review sees Clawd as he ships without opening a window.
+//! Plays a scripted scene offscreen, so a review sees Mimo as he ships without opening a window.
 //! It writes one straight-alpha RGBA frame per pose to standard output, ten a second, and the
 //! second each part of the scene starts at, by name, to a marks file.
 
 use std::{io::Write as _, path::PathBuf};
+
+use mimux_wire::pet::PetLook;
 
 use crate::{
     FrameSize,
@@ -31,12 +33,20 @@ pub struct ClipRequest {
     size: FrameSize,
     #[arg(long, value_enum, default_value_t)]
     scene: SceneName,
+    /// Render violet-radio-bot, mint-sprout or coral-owl.
+    #[arg(long, value_parser = parse_look)]
+    look: Option<PetLook>,
     /// Seeds his wandering, glances, and blinks.
     #[arg(long, default_value_t = 7)]
     seed: u64,
     /// Where to write each part's start, in seconds, as a JSON object.
     #[arg(long)]
     marks: Option<PathBuf>,
+}
+
+fn parse_look(value: &str) -> Result<PetLook, serde::de::value::Error> {
+    use serde::Deserialize as _;
+    PetLook::deserialize(serde::de::value::StrDeserializer::new(value))
 }
 
 /// What happens as a part of the scene starts.
@@ -177,6 +187,7 @@ pub fn write(request: &ClipRequest) -> anyhow::Result<()> {
     };
     let layout = request.size.layout();
     let mut stage = Stage::new(layout, request.seed);
+    stage.set_look(request.look.unwrap_or_default());
     let mut canvas = Canvas::new(layout.width_px, layout.height_px);
     let mut output = std::io::stdout().lock();
     let mut serials = Serials::default();

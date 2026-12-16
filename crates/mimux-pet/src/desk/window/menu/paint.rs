@@ -1,4 +1,4 @@
-//! Draws the menu as a block of Clawd's material: the status strip sunk into its top, rules
+//! Draws the menu as a block of Mimo's material: the status strip sunk into its top, rules
 //! between groups, the sessions waiting on the user, and each other row's label with the state of
 //! the window it switches.
 
@@ -10,7 +10,7 @@ use crate::{
     canvas::{Canvas, Rgba},
     desk::{
         chrome::{
-            self, ALERT, BlockEdges, CLAWD, DONE, FAINT, INK, LIP, MUTED, PixelRect, WELL,
+            self, ACCENT, ALERT, BlockEdges, DONE, FAINT, INK, LIP, MUTED, PixelRect, WELL,
             typeface::{Typesetter, Weight},
         },
         menu::{MenuAction, MenuItem},
@@ -59,7 +59,7 @@ pub(super) fn paint(
                 width_px: metrics.marker_px,
                 ..rect
             };
-            chrome::fill(canvas, marker, CLAWD);
+            chrome::fill(canvas, marker, ACCENT);
         }
         let text_left_px = rect.left_px + metrics.padding_x_px;
         let line_top_px = rect.top_px + (rect.height_px - chrome.line_height_px) / 2;
@@ -107,7 +107,7 @@ pub(super) fn paint(
 fn strip_ink(tone: StripTone) -> (Weight, Rgba) {
     match tone {
         StripTone::Label | StripTone::Suffix => (Weight::Regular, MUTED),
-        StripTone::Asking => (Weight::Bold, CLAWD),
+        StripTone::Asking => (Weight::Bold, ACCENT),
         StripTone::Done => (Weight::Bold, DONE),
         StripTone::Quiet => (Weight::Regular, FAINT),
         StripTone::Percent => (Weight::Bold, INK),

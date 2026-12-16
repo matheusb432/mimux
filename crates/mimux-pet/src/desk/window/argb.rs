@@ -1,5 +1,5 @@
 //! Override-redirect depth-32 windows, whose transparent pixels show what lies beneath them when
-//! a compositor runs: Clawd, the usage line, the menu, and the bounds picker.
+//! a compositor runs: Mimo, the usage line, the menu, and the bounds picker.
 
 use anyhow::Context;
 use x11rb::{
@@ -16,7 +16,7 @@ use super::super::place::WindowPosition;
 use crate::FrameSize;
 
 /// The `WM_CLASS` class every desk window shares, which the `XWayland` grab rules name.
-const WINDOW_CLASS: &str = "ClawdDesk";
+const WINDOW_CLASS: &str = "MimoDesk";
 
 /// The root window and depth-32 visual of one connection's screen.
 #[derive(Clone, Copy, Debug)]

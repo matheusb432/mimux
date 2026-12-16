@@ -1,4 +1,4 @@
-//! Clawd's link to the Mimux server: losing it, still opening the GUI, and reconnecting.
+//! Mimo's link to the Mimux server: losing it, still opening the GUI, and reconnecting.
 
 use std::{
     fs,
@@ -42,7 +42,7 @@ export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
 exec "$0.real" "$@"
 "#,
     )?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     let unplugged = |desktop: &Desktop| -> anyhow::Result<bool> {
         Ok(desktop
             .pixels(pet)?
@@ -58,7 +58,7 @@ exec "$0.real" "$@"
     poll_until(Duration::from_secs(12), || {
         Ok(unplugged(&desktop)?.then_some(()))
     })?
-    .context("Clawd trails the unplugged cord")?;
+    .context("Mimo trails the unplugged cord")?;
     desktop.point_at_pet(pet)?;
     desktop.input(&["click", "1"])?;
     let recovery_title = "Mimux — Server unreachable";
@@ -87,7 +87,7 @@ exec "$0.real" "$@"
     poll_until(Duration::from_secs(12), || {
         Ok((!unplugged(&desktop)?).then_some(()))
     })?
-    .context("Clawd reconnects")?;
+    .context("Mimo reconnects")?;
     poll_until(Duration::from_secs(15), || {
         Ok(desktop.gui_window(recovery_title)?.is_none().then_some(()))
     })?

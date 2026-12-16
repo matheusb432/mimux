@@ -1,9 +1,9 @@
 // When autohide hides the quake: only after focus stayed for a moment on another window on the
-// quake's monitor that is not the quake's own, a clipboard helper, or Clawd, and not mid-drag.
+// quake's monitor that is not the quake's own, a clipboard helper, or Mimo, and not mid-drag.
 
 const CLIPBOARD_HELPER = /^wl-(clipboard|copy|paste)$/;
-/** Clawd's desk windows share this X11 class. */
-const PET_WINDOW_CLASS = "ClawdDesk";
+/** Mimo's desk windows share this X11 class. */
+const PET_WINDOW_CLASS = "MimoDesk";
 
 /**
  * Whether focus moving to `focus` starts the autohide wait. `focus` is null when no window has

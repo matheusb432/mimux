@@ -1,4 +1,4 @@
-//! Receives settings changes from the GUI picker and publishes Clawd's current choices.
+//! Receives settings changes from the GUI picker and publishes Mimo's current choices.
 
 use std::{
     fs, io,
@@ -34,6 +34,7 @@ impl From<DeskRequest> for MenuAction {
             DeskRequest::SetPetVisible { is_visible } => Self::SetPetVisible(is_visible),
             DeskRequest::SetUsageVisible { is_visible } => Self::SetUsageVisible(is_visible),
             DeskRequest::SetScale { scale } => Self::SetScale(scale),
+            DeskRequest::SetLook { look } => Self::SetLook(look),
             DeskRequest::SetUsageStyle { style } => Self::SetUsageStyle(style),
             DeskRequest::SetUsageAttachment { attachment } => Self::SetUsageAttachment(attachment),
             DeskRequest::SetUsageFiveHourShown { is_shown } => {
@@ -64,7 +65,7 @@ pub(super) fn bounds_choices(bounds: Bounds) -> (FloorChoice, WalkingChoice) {
     (floor, walking)
 }
 
-/// Tells the GUI settings picker that Clawd waits for a monitor to wake, until dropped.
+/// Tells the GUI settings picker that Mimo waits for a monitor to wake, until dropped.
 pub(super) struct MonitorWaitNotice {
     path: PathBuf,
 }
@@ -117,7 +118,7 @@ impl DeskControl {
         let socket = bind_socket(&socket_path)
             .inspect_err(|error| {
                 eprintln!(
-                    "the GUI settings picker cannot reach Clawd: could not open {}: {error}",
+                    "the GUI settings picker cannot reach Mimo: could not open {}: {error}",
                     socket_path.display()
                 );
             })
@@ -147,7 +148,7 @@ impl DeskControl {
                         inputs.push(request.into());
                     }
                     Err(error) => {
-                        eprintln!("ignoring a settings request Clawd cannot read: {error}");
+                        eprintln!("ignoring a settings request Mimo cannot read: {error}");
                     }
                 },
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
@@ -175,7 +176,7 @@ impl DeskControl {
             .and_then(|bytes| write_atomically(&self.settings_path, &bytes));
         if let Err(error) = written {
             eprintln!(
-                "could not publish Clawd's settings to {}: {error}",
+                "could not publish Mimo's settings to {}: {error}",
                 self.settings_path.display()
             );
         }
@@ -210,7 +211,7 @@ fn settings_path(runtime_directory: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use mimux_client::local_server::pet_control::{SendRequestError, read_settings, send_request};
-    use mimux_wire::pet::{Attachment, Scale, WidgetScale, WidgetStyle};
+    use mimux_wire::pet::{Attachment, PetLook, Scale, WidgetScale, WidgetStyle};
 
     use super::*;
 
@@ -219,6 +220,7 @@ mod tests {
             is_pet_visible: true,
             is_usage_visible: true,
             scale: Scale::One,
+            look: PetLook::MintSprout,
             usage_style: WidgetStyle::Block,
             is_usage_five_hour_shown: false,
             usage_scale: WidgetScale::ONE,
@@ -239,6 +241,14 @@ mod tests {
             DeskRequest::SetScale { scale: Scale::Two },
         )?;
         UnixDatagram::unbound()?.send_to(b"{\"request\":\"juggle\"}", &socket_path)?;
+        UnixDatagram::unbound()?
+            .send_to(br#"{"request":"set-look","look":"unknown"}"#, &socket_path)?;
+        send_request(
+            directory.path(),
+            DeskRequest::SetLook {
+                look: PetLook::CoralOwl,
+            },
+        )?;
         send_request(
             directory.path(),
             DeskRequest::SetUsageStyle {
@@ -250,6 +260,7 @@ mod tests {
             control.poll(),
             [
                 DeskInput::Action(MenuAction::SetScale(Scale::Two)),
+                DeskInput::Action(MenuAction::SetLook(PetLook::CoralOwl)),
                 DeskInput::Action(MenuAction::SetUsageStyle(WidgetStyle::Card))
             ]
         );
@@ -258,7 +269,7 @@ mod tests {
         let published: serde_json::Value =
             serde_json::from_slice(&fs::read(settings_path(directory.path()))?)?;
         assert_eq!(
-            published["requestsHandled"], 2,
+            published["requestsHandled"], 3,
             "a client can tell its request landed"
         );
         assert_eq!(read_settings(directory.path())?, Some(settings()));

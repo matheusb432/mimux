@@ -1,5 +1,5 @@
 //! Where the card's heading and rows sit, which row a point is on, and where the card opens
-//! beside Clawd, decided without X.
+//! beside Mimo, decided without X.
 
 use super::super::{menu::MenuMetrics, session_rows::SessionColumns};
 use crate::desk::{
@@ -75,7 +75,7 @@ impl CardLayout {
     }
 }
 
-/// Where a card of `size` opens: beside Clawd's column `pet`, on his right unless only his left
+/// Where a card of `size` opens: beside Mimo's column `pet`, on his right unless only his left
 /// has room, its base level with his feet, and inside `monitor`.
 pub(super) fn card_position(
     pet: ScreenRect,
@@ -180,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn the_card_opens_on_clawds_right_with_its_base_at_his_feet() {
+    fn the_card_opens_on_mimos_right_with_its_base_at_his_feet() {
         assert_eq!(
             card_position(pet_at(500), MONITOR, (300, 90), 4),
             WindowPosition { x: 604, y: 930 }
@@ -188,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn the_card_opens_on_clawds_left_at_the_monitors_right_edge_and_stays_inside_it() {
+    fn the_card_opens_on_mimos_left_at_the_monitors_right_edge_and_stays_inside_it() {
         assert_eq!(
             card_position(pet_at(1700), MONITOR, (300, 90), 4),
             WindowPosition { x: 1396, y: 930 }

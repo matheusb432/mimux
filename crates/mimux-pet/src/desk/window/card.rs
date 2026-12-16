@@ -1,4 +1,4 @@
-//! Clawd's card of the sessions waiting on the user, beside him: a block of his menu material that
+//! Mimo's card of the sessions waiting on the user, beside him: a block of his menu material that
 //! takes neither the pointer nor the keyboard, so it never steals them from the window the user
 //! works in. `model` decides where everything sits and `paint` draws it; the `Card` window here
 //! shows it and reports the pointer crossing it and the row it clicks.
@@ -37,9 +37,9 @@ use crate::{
     },
 };
 
-const CARD_TITLE: &str = "Clawd waiting sessions";
+const CARD_TITLE: &str = "Mimo waiting sessions";
 
-/// Where the card opens: beside `pet`, Clawd's own column, inside `monitor`, at Clawd's size.
+/// Where the card opens: beside `pet`, Mimo's own column, inside `monitor`, at Mimo's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::desk) struct CardPlace {
     pub(in crate::desk) pet: ScreenRect,
@@ -102,7 +102,7 @@ impl Card {
                     | EventMask::BUTTON_PRESS
                     | EventMask::BUTTON_RELEASE,
                 title: CARD_TITLE,
-                instance: "clawd-card",
+                instance: "mimo-card",
             },
         )?;
         let graphics = conn.generate_id()?;
@@ -266,7 +266,7 @@ impl Card {
     }
 }
 
-/// The card's window size and where it opens beside Clawd.
+/// The card's window size and where it opens beside Mimo.
 fn frame(
     layout: &CardLayout,
     metrics: &MenuMetrics,

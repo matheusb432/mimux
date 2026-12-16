@@ -83,7 +83,7 @@ pub enum DeskInput {
         pointer: (i32, i32),
         time_ms: u32,
     },
-    /// The pointer entered or left Clawd or his card.
+    /// The pointer entered or left Mimo or his card.
     Crossed {
         target: HoverTarget,
         is_inside: bool,
@@ -100,7 +100,7 @@ pub enum DeskInput {
     MonitorsChanged,
 }
 
-/// Why Clawd could not reach the X server before opening his windows.
+/// Why Mimo could not reach the X server before opening his windows.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum DisplayConnectError {
     #[error("could not connect to the X server, as no graphical session runs")]
@@ -492,7 +492,7 @@ impl DeskWindow {
     pub(super) fn sync(&self) -> anyhow::Result<()> {
         self.conn
             .sync()
-            .context("could not display Clawd's first frame")
+            .context("could not display Mimo's first frame")
     }
 
     pub fn hide(&mut self) -> anyhow::Result<()> {
@@ -739,7 +739,7 @@ impl DeskWindow {
                     self.is_window_stale = true;
                     inputs.extend(to_desk_input(&event));
                 }
-                // Ahead of the menu, whose grab moves the pointer off Clawd.
+                // Ahead of the menu, whose grab moves the pointer off Mimo.
                 Event::EnterNotify(crossing) | Event::LeaveNotify(crossing)
                     if crossing.event == self.window =>
                 {
@@ -1067,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn crossing_clawd_reports_the_pointer_entering_and_leaving_him() {
+    fn crossing_mimo_reports_the_pointer_entering_and_leaving_him() {
         let crossed = |is_inside| {
             Some(DeskInput::Crossed {
                 target: HoverTarget::Pet,

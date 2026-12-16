@@ -21,7 +21,7 @@ use super::{
 const MUTED_TEXT_PIXEL: [u8; 3] = [0x94, 0x9d, 0xb2];
 /// The card's first row at 100%, below the block's lit edge and its one-line heading.
 const CARD_FIRST_ROW_TOP_PX: u16 = 41;
-const CARD_TITLE: &[u8] = b"Clawd waiting sessions";
+const CARD_TITLE: &[u8] = b"Mimo waiting sessions";
 const DONE_BADGE_PIXEL: [u8; 4] = [0xa1, 0xe3, 0xa6, 255];
 
 impl Desktop {
@@ -77,21 +77,21 @@ impl Desktop {
 
 #[test]
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn resting_on_clawd_while_sessions_wait_shows_the_card_and_a_row_opens_its_session_in_mimux_gui()
+fn resting_on_mimo_while_sessions_wait_shows_the_card_and_a_row_opens_its_session_in_mimux_gui()
 -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
     desktop.mimux.create_project("GH", "Greenhouse", "alpha")?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     let plain_height = desktop.menu_height(pet)?;
     ask(&desktop, "alpha")?;
     ask(&desktop, "beta")?;
     desktop.wait_for_session_rows(pet, plain_height, 2)?;
     desktop.watch_startup_messages()?;
 
-    // Closing the menu over Clawd holds the card back until the pointer leaves him.
+    // Closing the menu over Mimo holds the card back until the pointer leaves him.
     desktop.input(&["mousemove", "0", "0"])?;
     desktop.point_at_pet(pet)?;
-    let card = wait_for("resting on Clawd shows the card", || desktop.card_ready())?;
+    let card = wait_for("resting on Mimo shows the card", || desktop.card_ready())?;
     wait_for("the card names the project that owns alpha", || {
         Ok(desktop
             .card_row_shows(card, 0, MUTED_TEXT_PIXEL)?
@@ -120,7 +120,7 @@ fn resting_on_clawd_while_sessions_wait_shows_the_card_and_a_row_opens_its_sessi
     desktop.point_at_pet(pet)?;
     wait_for("the card shows again", || desktop.card_ready())?;
     desktop.input(&["mousemove", "0", "0"])?;
-    wait_for("leaving Clawd and the card closes it", || {
+    wait_for("leaving Mimo and the card closes it", || {
         Ok(desktop.window(CARD_TITLE)?.is_none().then_some(()))
     })?;
     assert_eq!(desktop.gui_launches()?.len(), 1, "leaving opens nothing");
@@ -132,7 +132,7 @@ fn resting_on_clawd_while_sessions_wait_shows_the_card_and_a_row_opens_its_sessi
 fn a_click_opens_the_only_waiting_session_in_mimux_gui_and_the_menu_opens_any_waiting_one()
 -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     let plain_height = desktop.menu_height(pet)?;
     ask(&desktop, "alpha")?;
     desktop.wait_for_session_rows(pet, plain_height, 1)?;
@@ -169,7 +169,7 @@ fn a_click_opens_the_only_waiting_session_in_mimux_gui_and_the_menu_opens_any_wa
     assert_eq!(
         process_group_and_session(clicked.process_id)?,
         (clicked.process_id, session),
-        "the launch that became mimux-gui's window outlives Clawd"
+        "the launch that became mimux-gui's window outlives Mimo"
     );
     desktop.release_gui_launch(&clicked)
 }
@@ -196,8 +196,8 @@ fn process_group_and_session(process_id: u32) -> anyhow::Result<(u32, u32)> {
 fn clicks_open_the_gui_without_moving_the_pet_or_widget_and_drags_open_nothing()
 -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("usage appears", || desktop.window(b"Mimo usage"))?;
     desktop.watch_startup_messages()?;
     let before = desktop.settled_pet(pet)?;
     desktop.point_at_pet(pet)?;
@@ -257,10 +257,10 @@ fn idle_with_cache(desktop: &Desktop, minutes_left: u64) -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn a_session_done_while_clawd_watches_badges_him_until_a_click_opens_it_in_mimux_gui()
+fn a_session_done_while_mimo_watches_badges_him_until_a_click_opens_it_in_mimux_gui()
 -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     let plain_height = desktop.menu_height(pet)?;
     settle(&desktop, "orchard")?;
     thread::sleep(Duration::from_millis(500));
@@ -271,7 +271,7 @@ fn a_session_done_while_clawd_watches_badges_him_until_a_click_opens_it_in_mimux
     desktop.watch_startup_messages()?;
 
     finish_turn(&desktop, "orchard")?;
-    wait_for("the finished session badges Clawd", || {
+    wait_for("the finished session badges Mimo", || {
         Ok(desktop.has_done_badge(pet)?.then_some(()))
     })?;
 
@@ -317,7 +317,7 @@ fn a_session_done_while_clawd_watches_badges_him_until_a_click_opens_it_in_mimux
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn clicks_open_completed_sessions_one_at_a_time_and_keep_the_others_badged() -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     settle(&desktop, "orchard")?;
     settle(&desktop, "alpha")?;
     thread::sleep(Duration::from_millis(500));
@@ -350,11 +350,11 @@ fn clicks_open_completed_sessions_one_at_a_time_and_keep_the_others_badged() -> 
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn a_click_opens_the_done_session_and_then_its_cooling_cache_in_the_gui() -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     settle(&desktop, "orchard")?;
     thread::sleep(Duration::from_millis(500));
     idle_with_cache(&desktop, 8)?;
-    wait_for("the finished session badges Clawd", || {
+    wait_for("the finished session badges Mimo", || {
         Ok(desktop.has_done_badge(pet)?.then_some(()))
     })?;
 

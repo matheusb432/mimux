@@ -1,4 +1,4 @@
-//! What Clawd does once when a prompt arrives or a turn ends: each reaction crouches before it
+//! What Mimo does once when a prompt arrives or a turn ends: each reaction crouches before it
 //! moves, holds its strongest drawing, and squashes as it lands.
 
 use super::{DREAM, Direction, HEART, MARK, Moment, SPARKLE, SWEAT, side_toward_middle};

@@ -1,4 +1,4 @@
-//! Marks around Clawd: a sparkle, a falling bead of sweat, a rising Z. Each stands on whole art
+//! Marks around Mimo: a sparkle, a falling bead of sweat, a rising Z. Each stands on whole art
 //! pixels, moves in whole-pixel steps on authored ticks, and leaves when its life ends.
 
 use crate::{

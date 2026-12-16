@@ -1,14 +1,14 @@
-//! When Clawd's card of waiting sessions shows, decided from where the pointer is and the time
-//! alone. Resting the pointer on Clawd opens it; it stays while the pointer is over Clawd or the
+//! When Mimo's card of waiting sessions shows, decided from where the pointer is and the time
+//! alone. Resting the pointer on Mimo opens it; it stays while the pointer is over Mimo or the
 //! card, and closes a moment after the pointer leaves both, once nothing waits, or when a click, a
-//! drag, or his menu takes over. After such a dismissal the pointer must leave Clawd before resting
+//! drag, or his menu takes over. After such a dismissal the pointer must leave Mimo before resting
 //! on him opens the card again.
 
 use std::time::{Duration, Instant};
 
-/// How long the pointer rests on Clawd before the card opens.
+/// How long the pointer rests on Mimo before the card opens.
 pub(super) const DWELL: Duration = Duration::from_millis(600);
-/// How long the card stays after the pointer leaves Clawd and the card.
+/// How long the card stays after the pointer leaves Mimo and the card.
 pub(super) const LINGER: Duration = Duration::from_millis(300);
 
 /// A window the pointer can be over.
@@ -22,23 +22,23 @@ pub(super) enum HoverTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Surroundings {
     pub(super) is_any_waiting: bool,
-    /// Clawd is dragged, his menu is open, or he is hidden.
+    /// Mimo is dragged, his menu is open, or he is hidden.
     pub(super) is_blocked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Closed,
-    /// The pointer rests on Clawd; the card opens once it has rested `DWELL` since `since`.
+    /// The pointer rests on Mimo; the card opens once it has rested `DWELL` since `since`.
     Dwelling {
         since: Instant,
     },
     Shown,
-    /// The pointer left Clawd and the card at `since`; the card closes `LINGER` later.
+    /// The pointer left Mimo and the card at `since`; the card closes `LINGER` later.
     Lingering {
         since: Instant,
     },
-    /// Closed by a click, a drag, or the menu, until the pointer leaves Clawd and the card.
+    /// Closed by a click, a drag, or the menu, until the pointer leaves Mimo and the card.
     Dismissed,
 }
 
@@ -66,7 +66,7 @@ impl HoverCard {
         }
     }
 
-    /// Closes the card until the pointer leaves Clawd and the card.
+    /// Closes the card until the pointer leaves Mimo and the card.
     pub(super) fn dismiss(&mut self) {
         self.phase = Phase::Dismissed;
     }
@@ -135,7 +135,7 @@ mod tests {
     };
     const MS: Duration = Duration::from_millis(1);
 
-    /// A card the pointer opened by resting on Clawd from `start`.
+    /// A card the pointer opened by resting on Mimo from `start`.
     fn shown_card(start: Instant) -> HoverCard {
         let mut card = HoverCard::new();
         card.cross(HoverTarget::Pet, true);
@@ -145,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn resting_on_clawd_opens_the_card_after_the_dwell() {
+    fn resting_on_mimo_opens_the_card_after_the_dwell() {
         let start = Instant::now();
         let mut card = HoverCard::new();
 
@@ -207,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn returning_to_clawd_while_the_card_lingers_keeps_it() {
+    fn returning_to_mimo_while_the_card_lingers_keeps_it() {
         let start = Instant::now();
         let mut card = shown_card(start);
         let left = start + DWELL;
@@ -229,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dismissal_or_a_block_holds_the_card_closed_until_the_pointer_leaves_clawd() {
+    fn a_dismissal_or_a_block_holds_the_card_closed_until_the_pointer_leaves_mimo() {
         let start = Instant::now();
         let mut card = shown_card(start);
 
@@ -245,7 +245,7 @@ mod tests {
         assert!(!card.advance(start + 6 * DWELL, BLOCKED));
         assert!(
             !card.advance(start + 8 * DWELL, WAITING),
-            "a drag or the menu leaves the card closed while the pointer stays on Clawd"
+            "a drag or the menu leaves the card closed while the pointer stays on Mimo"
         );
     }
 }

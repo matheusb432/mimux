@@ -1,4 +1,4 @@
-//! Clawd's saved state under `$XDG_STATE_HOME/mimux-pet`, which the pet keeps and other native
+//! Mimo's saved state under `$XDG_STATE_HOME/mimux-pet`, which the pet keeps and other native
 //! surfaces read and patch. Each file is replaced whole: a reader never sees half of one, and a
 //! crash mid-write leaves the previous file in place.
 
@@ -13,6 +13,7 @@ use std::{
 const STATE_DIRECTORY_NAME: &str = mimux_wire::usage_display::PET_STATE_DIRECTORY_NAME;
 
 pub const SCALE_FILE_NAME: &str = "desk-scale.json";
+pub const LOOK_FILE_NAME: &str = "desk-look.json";
 pub const MONITOR_FILE_NAME: &str = "desk-monitor.json";
 pub const POSITION_FILE_NAME: &str = "desk-position";
 pub const BOUNDS_FILE_NAME: &str = "desk-bounds.json";
@@ -54,7 +55,7 @@ impl PetStateDirectory {
     }
 }
 
-/// The file's text, or `None` when it is missing. A file larger than any Clawd writes fails with
+/// The file's text, or `None` when it is missing. A file larger than any Mimo writes fails with
 /// [`io::ErrorKind::FileTooLarge`].
 pub fn read(path: &Path) -> io::Result<Option<String>> {
     let file = match File::open(path) {
@@ -74,7 +75,7 @@ pub fn read(path: &Path) -> io::Result<Option<String>> {
 }
 
 /// Writes `bytes` to a staging file beside `path`, then renames it over `path`. The staging file
-/// is created fresh, so a link planted under its name is never followed. It is not synced: Clawd
+/// is created fresh, so a link planted under its name is never followed. It is not synced: Mimo
 /// saves on his frame loop, where a sync can stall him for seconds under disk load, and a killed
 /// process still leaves either the old file or the new one.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {

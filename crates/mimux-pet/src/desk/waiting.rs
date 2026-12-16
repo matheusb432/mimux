@@ -1,4 +1,4 @@
-//! What Clawd's card and menu show for each session that waits on the owner: its name, the
+//! What Mimo's card and menu show for each session that waits on the owner: its name, the
 //! project that owns it, and its host when another host runs it. Never the question itself.
 
 use mimux_models::HostSession;

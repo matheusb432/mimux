@@ -37,9 +37,9 @@ use clap::{Args, Parser, Subcommand};
 #[cfg(target_os = "linux")]
 use crate::paint::Layout;
 
-/// Animates Clawd as a desktop pet that reacts to Claude Code sessions.
+/// Animates Mimo as a desktop pet that reacts to Claude Code sessions.
 ///
-/// Run without a command to show Clawd.
+/// Run without a command to show Mimo.
 #[cfg(target_os = "linux")]
 #[derive(Parser)]
 #[command(version)]
@@ -51,7 +51,7 @@ struct Cli {
 #[cfg(target_os = "linux")]
 #[derive(Subcommand)]
 enum Command {
-    /// Show Clawd on the desktop, starting the pet if none runs.
+    /// Show Mimo on the desktop, starting the pet if none runs.
     ///
     /// Right click opens the action menu; drag it with the left button.
     Show {
@@ -88,8 +88,8 @@ enum Command {
     Settings,
 }
 
-/// The `--look` an older build chose Clawd's drawing with. One drawing remains, so it is read and
-/// ignored, and a pet an older build started with it still restarts with its size.
+/// Accept legacy launch arguments on restart so Mimo keeps his frame size. The saved settings
+/// choose his appearance.
 #[cfg(target_os = "linux")]
 #[derive(Args, Clone, Debug, Default)]
 struct RetiredLook {

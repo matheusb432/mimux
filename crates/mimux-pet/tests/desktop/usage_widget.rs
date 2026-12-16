@@ -1,5 +1,5 @@
 //! The usage widget: its own position and size, saved placements, styles, account choices,
-//! and attachment to Clawd's feet.
+//! and attachment to Mimo's feet.
 
 use std::{fs, time::SystemTime};
 
@@ -18,8 +18,8 @@ use super::{
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn usage_widget_keeps_its_own_position_across_moves_resets_and_restarts() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("usage widget appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("usage widget appears", || desktop.window(b"Mimo usage"))?;
     let pet_original = desktop.conn.get_geometry(pet)?.reply()?;
     let widget_original = desktop.settled_line(widget)?;
     let widget_default = (
@@ -59,19 +59,19 @@ fn usage_widget_keeps_its_own_position_across_moves_resets_and_restarts() -> any
     desktop.open_menu(pet)?;
     desktop.menu_key("Escape")?;
     desktop.restart()?;
-    let pet = wait_for("pet returns after restart", || desktop.window(b"Clawd"))?;
-    assert!(desktop.window(b"Clawd usage")?.is_none());
+    let pet = wait_for("pet returns after restart", || desktop.window(b"Mimo"))?;
+    assert!(desktop.window(b"Mimo usage")?.is_none());
 
     desktop.menu_row(pet, ROW_USAGE_LINE)?;
     let widget = wait_for("hidden widget can be shown again", || {
-        desktop.window(b"Clawd usage")
+        desktop.window(b"Mimo usage")
     })?;
     let restored = desktop.conn.get_geometry(widget)?.reply()?;
     assert_eq!((restored.x, restored.y), expected);
     desktop.open_menu(pet)?;
     desktop.focus_menu_row(ROW_PET)?;
     desktop.menu_key("Return")?;
-    wait_for("hiding Clawd leaves the widget visible", || {
+    wait_for("hiding Mimo leaves the widget visible", || {
         Ok((!desktop.is_visible(pet)? && desktop.is_visible(widget)?).then_some(()))
     })?;
     desktop.show()?;
@@ -105,14 +105,14 @@ fn usage_widget_keeps_its_own_position_across_moves_resets_and_restarts() -> any
 
 #[test]
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn clawd_and_the_widget_resize_apart_and_keep_their_sizes_across_restarts() -> anyhow::Result<()> {
+fn mimo_and_the_widget_resize_apart_and_keep_their_sizes_across_restarts() -> anyhow::Result<()> {
     let mut desktop = Desktop::with_screen(
         "3840x2160x24",
         None,
         Some(r#"{"position":{"x":800,"y":600},"is_visible":true,"scale":3}"#),
     )?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("usage widget appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("usage widget appears", || desktop.window(b"Mimo usage"))?;
     desktop.line_at(widget, 100)?;
     for percentage in [200, 300, 100, 150] {
         desktop.set_scale(percentage)?;
@@ -147,8 +147,8 @@ fn clawd_and_the_widget_resize_apart_and_keep_their_sizes_across_restarts() -> a
     desktop.release_held_drag()?;
     let widget_moved = desktop.settled_line(widget)?;
     desktop.restart()?;
-    let pet = wait_for("scaled pet returns", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("scaled widget returns", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("scaled pet returns", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("scaled widget returns", || desktop.window(b"Mimo usage"))?;
     desktop.scaled_frame(pet, 480, 120, 150)?;
     desktop.line_at(widget, 200)?;
     desktop.assert_bounds(pet, &pet_scaled)?;
@@ -162,13 +162,11 @@ fn clawd_and_the_widget_resize_apart_and_keep_their_sizes_across_restarts() -> a
     desktop.set_widget_scale(300)?;
     assert!(!desktop.is_visible(widget)?);
     desktop.restart()?;
-    let pet = wait_for("pet returns with hidden widget", || {
-        desktop.window(b"Clawd")
-    })?;
-    assert!(desktop.window(b"Clawd usage")?.is_none());
+    let pet = wait_for("pet returns with hidden widget", || desktop.window(b"Mimo"))?;
+    assert!(desktop.window(b"Mimo usage")?.is_none());
     desktop.menu_row(pet, ROW_USAGE_LINE)?;
     let widget = wait_for("hidden widget returns at its own size", || {
-        desktop.window(b"Clawd usage")
+        desktop.window(b"Mimo usage")
     })?;
     desktop.scaled_frame(pet, 480, 120, 150)?;
     desktop.line_at(widget, 300)?;
@@ -177,10 +175,10 @@ fn clawd_and_the_widget_resize_apart_and_keep_their_sizes_across_restarts() -> a
 
 #[test]
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn a_widget_saved_before_its_own_size_starts_at_clawds() -> anyhow::Result<()> {
+fn a_widget_saved_before_its_own_size_starts_at_mimos() -> anyhow::Result<()> {
     let mut desktop = Desktop::with_screen("3840x2160x24", None, None)?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("usage widget appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("usage widget appears", || desktop.window(b"Mimo usage"))?;
     desktop.line_at(widget, 100)?;
     desktop.set_scale(200)?;
     desktop.scaled_frame(pet, 480, 120, 200)?;
@@ -197,7 +195,7 @@ fn a_widget_saved_before_its_own_size_starts_at_clawds() -> anyhow::Result<()> {
         .remove("scale_percent");
     fs::write(&saved_path, serde_json::to_vec(&saved)?)?;
     desktop.restart()?;
-    let widget = wait_for("widget returns", || desktop.window(b"Clawd usage"))?;
+    let widget = wait_for("widget returns", || desktop.window(b"Mimo usage"))?;
     desktop.line_at(widget, 200)?;
     desktop.published("usageScale", &serde_json::json!(200))?;
     Ok(())
@@ -205,16 +203,16 @@ fn a_widget_saved_before_its_own_size_starts_at_clawds() -> anyhow::Result<()> {
 
 #[test]
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn sizes_below_100_shrink_clawd_but_not_the_menu_or_the_usage_line() -> anyhow::Result<()> {
+fn sizes_below_100_shrink_mimo_but_not_the_menu_or_the_usage_line() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("widget appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("widget appears", || desktop.window(b"Mimo usage"))?;
     let menu = desktop.open_menu(pet)?;
     let menu_at_one = desktop.conn.get_geometry(menu)?.reply()?;
     desktop.menu_key("Escape")?;
     for (percentage, width, height) in [(50, 240, 60), (67, 320, 80)] {
         desktop.set_scale(percentage)?;
-        wait_for("Clawd paints a smaller frame on the floor", || {
+        wait_for("Mimo paints a smaller frame on the floor", || {
             let geometry = desktop.conn.get_geometry(pet)?.reply()?;
             Ok(((geometry.width, geometry.height) == (width, height)
                 && i32::from(geometry.y) + i32::from(height) == 768
@@ -230,7 +228,7 @@ fn sizes_below_100_shrink_clawd_but_not_the_menu_or_the_usage_line() -> anyhow::
         desktop.menu_key("Escape")?;
     }
     desktop.restart()?;
-    let pet = wait_for("small pet returns", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("small pet returns", || desktop.window(b"Mimo"))?;
     let geometry = desktop.conn.get_geometry(pet)?.reply()?;
     assert_eq!((geometry.width, geometry.height), (320, 80));
     Ok(())
@@ -248,19 +246,19 @@ fn initial_and_legacy_widget_positions_are_saved_before_the_pet_moves() -> anyho
         ),
     ] {
         let mut desktop = Desktop::with_placement(Some("100 100\n"), placement)?;
-        let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+        let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
         let mut expected = legacy_expected.unwrap_or_default();
         if is_visible {
-            let widget = wait_for("initial widget appears", || desktop.window(b"Clawd usage"))?;
+            let widget = wait_for("initial widget appears", || desktop.window(b"Mimo usage"))?;
             let geometry = desktop.settled_line(widget)?;
             assert!(
                 (100..580).contains(&geometry.x),
-                "the line starts above Clawd"
+                "the line starts above Mimo"
             );
             assert_eq!(
                 i32::from(geometry.y) + i32::from(geometry.height),
                 648,
-                "the line sits on Clawd's head when there is no room below him"
+                "the line sits on Mimo's head when there is no room below him"
             );
             expected = (geometry.x, geometry.y);
         }
@@ -276,16 +274,16 @@ fn initial_and_legacy_widget_positions_are_saved_before_the_pet_moves() -> anyho
             Ok((position == "300 280\n").then_some(()))
         })?;
         desktop.restart()?;
-        let pet = wait_for("pet returns", || desktop.window(b"Clawd"))?;
+        let pet = wait_for("pet returns", || desktop.window(b"Mimo"))?;
         desktop.open_menu(pet)?;
-        assert_eq!(desktop.window(b"Clawd usage")?.is_some(), is_visible);
+        assert_eq!(desktop.window(b"Mimo usage")?.is_some(), is_visible);
         if is_visible {
             desktop.menu_key("Escape")?;
         } else {
             desktop.focus_menu_row(ROW_USAGE_LINE)?;
             desktop.menu_key("Return")?;
         }
-        let widget = wait_for("widget is visible", || desktop.window(b"Clawd usage"))?;
+        let widget = wait_for("widget is visible", || desktop.window(b"Mimo usage"))?;
         let geometry = desktop.settled_line(widget)?;
         assert_eq!((geometry.x, geometry.y), expected);
         let geometry = desktop.conn.get_geometry(pet)?.reply()?;
@@ -311,8 +309,8 @@ impl Desktop {
 fn widget_styles_apply_and_survive_restarting_while_hidden() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.restart()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("usage appears", || desktop.window(b"Mimo usage"))?;
     // A lone message draws alike in both looks, whose layouts the unit tests tell apart.
     for (requested, style) in [
         ("block", "block"),
@@ -329,9 +327,9 @@ fn widget_styles_apply_and_survive_restarting_while_hidden() -> anyhow::Result<(
     desktop.menu_row(pet, ROW_USAGE_LINE)?;
     desktop.restart()?;
     desktop.published("usageStyle", &serde_json::json!("card"))?;
-    assert!(desktop.window(b"Clawd usage")?.is_none());
+    assert!(desktop.window(b"Mimo usage")?.is_none());
     desktop.request(r#"{"request":"set-usage-visible","isVisible":true}"#)?;
-    let widget = wait_for("saved style returns", || desktop.window(b"Clawd usage"))?;
+    let widget = wait_for("saved style returns", || desktop.window(b"Mimo usage"))?;
     desktop.line_at(widget, 100)?;
     Ok(())
 }
@@ -340,27 +338,27 @@ fn widget_styles_apply_and_survive_restarting_while_hidden() -> anyhow::Result<(
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn account_choices_hide_every_row_persist_and_return_when_usage_is_current() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
-    wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
+    wait_for("usage appears", || desktop.window(b"Mimo usage"))?;
     desktop.mimux.report_usage(SystemTime::UNIX_EPOCH)?;
     desktop.save_account_choice("main", AccountVisibility::Hide)?;
     wait_for("the hidden account removes the widget", || {
-        Ok(desktop.window(b"Clawd usage")?.is_none().then_some(()))
+        Ok(desktop.window(b"Mimo usage")?.is_none().then_some(()))
     })?;
     desktop.published("isUsageVisible", &serde_json::json!(true))?;
     desktop.restart()?;
-    wait_for("pet returns", || desktop.window(b"Clawd"))?;
-    assert!(desktop.window(b"Clawd usage")?.is_none());
+    wait_for("pet returns", || desktop.window(b"Mimo"))?;
+    assert!(desktop.window(b"Mimo usage")?.is_none());
     desktop.save_account_choice("main", AccountVisibility::Show)?;
     wait_for("show restores an expired account", || {
-        desktop.window(b"Clawd usage")
+        desktop.window(b"Mimo usage")
     })?;
     desktop.save_account_choice("main", AccountVisibility::OnlyWhenCurrent)?;
     wait_for("expired account hides", || {
-        Ok(desktop.window(b"Clawd usage")?.is_none().then_some(()))
+        Ok(desktop.window(b"Mimo usage")?.is_none().then_some(()))
     })?;
     desktop.mimux.report_usage(SystemTime::now())?;
     wait_for("a current sample restores usage", || {
-        desktop.window(b"Clawd usage")
+        desktop.window(b"Mimo usage")
     })?;
     Ok(())
 }
@@ -370,12 +368,12 @@ fn account_choices_hide_every_row_persist_and_return_when_usage_is_current() -> 
 fn account_choices_saved_by_another_surface_reach_the_running_and_the_stopped_pet()
 -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
-    wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
+    wait_for("usage appears", || desktop.window(b"Mimo usage"))?;
     desktop.mimux.report_usage(SystemTime::now())?;
 
     desktop.save_account_choice("main", AccountVisibility::Hide)?;
     wait_for("the running pet hides the account", || {
-        Ok(desktop.window(b"Clawd usage")?.is_none().then_some(()))
+        Ok(desktop.window(b"Mimo usage")?.is_none().then_some(()))
     })?;
     desktop.request(r#"{"request":"set-usage-style","style":"card"}"#)?;
     desktop.save_account_choice("alt", AccountVisibility::OnlyWhenCurrent)?;
@@ -397,7 +395,7 @@ fn account_choices_saved_by_another_surface_reach_the_running_and_the_stopped_pe
     desktop.start()?;
     desktop.published("usageStyle", &serde_json::json!("card"))?;
     wait_for("the current account returns after the restart", || {
-        desktop.window(b"Clawd usage")
+        desktop.window(b"Mimo usage")
     })?;
     Ok(())
 }
@@ -408,8 +406,8 @@ fn attached_usage_follows_the_pet_restores_free_placement_when_hidden_and_detach
 -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.restart()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("usage appears", || desktop.window(b"Mimo usage"))?;
     desktop.point_at_widget(widget)?;
     desktop.drag_by(-200, -250)?;
     let free = desktop.settled_line(widget)?;
@@ -422,7 +420,7 @@ fn attached_usage_follows_the_pet_restores_free_placement_when_hidden_and_detach
     })?;
     desktop.point_at_pet(pet)?;
     desktop.hold_drag_by(-100, -80)?;
-    wait_for("tag follows while Clawd is held", || {
+    wait_for("tag follows while Mimo is held", || {
         let geometry = desktop.conn.get_geometry(widget)?.reply()?;
         Ok((geometry.x < attached.x - 50 && geometry.y < attached.y - 30).then_some(()))
     })?;
@@ -436,8 +434,8 @@ fn attached_usage_follows_the_pet_restores_free_placement_when_hidden_and_detach
     desktop.menu_row(widget, ROW_PET)?;
     desktop.restart()?;
     desktop.published("usageAttachment", &serde_json::json!("pet-feet"))?;
-    wait_for("pet returns", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("attached tag returns", || desktop.window(b"Clawd usage"))?;
+    wait_for("pet returns", || desktop.window(b"Mimo"))?;
+    let widget = wait_for("attached tag returns", || desktop.window(b"Mimo usage"))?;
     desktop.drag_attached_tag(widget, -180, -100)?;
     let detached = desktop.settled_line(widget)?;
     desktop.choose_floor(650)?;

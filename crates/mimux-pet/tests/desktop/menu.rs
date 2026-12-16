@@ -1,4 +1,4 @@
-//! Clawd's right-click menu: its rows, keyboard, closing, and the settings it opens.
+//! Mimo's right-click menu: its rows, keyboard, closing, and the settings it opens.
 
 use std::{thread, time::Duration};
 
@@ -16,7 +16,7 @@ use super::{
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn pet_menu_controls_animation_position_visibility_and_exit() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     wait_for("first frame", || {
         Ok(desktop
             .pixels(pet)?
@@ -35,7 +35,7 @@ fn pet_menu_controls_animation_position_visibility_and_exit() -> anyhow::Result<
     desktop.open_menu(pet)?;
     desktop.input(&["mousemove", "0", "0", "click", "1"])?;
     wait_for("outside click dismisses menu", || {
-        Ok(desktop.window(b"Clawd actions")?.is_none().then_some(()))
+        Ok(desktop.window(b"Mimo actions")?.is_none().then_some(()))
     })?;
 
     let before = desktop.pixels(pet)?;
@@ -51,7 +51,7 @@ fn pet_menu_controls_animation_position_visibility_and_exit() -> anyhow::Result<
     })?;
     desktop.release_held_drag()?;
     desktop.settled_pet(pet)?;
-    let widget = wait_for("usage widget appears", || desktop.window(b"Clawd usage"))?;
+    let widget = wait_for("usage widget appears", || desktop.window(b"Mimo usage"))?;
     let menu = desktop.open_menu(pet)?;
     let geometry = desktop.conn.get_geometry(menu)?.reply()?;
     let usage_row = u16::try_from(ROW_USAGE_LINE)?;
@@ -67,13 +67,13 @@ fn pet_menu_controls_animation_position_visibility_and_exit() -> anyhow::Result<
     ])?;
     wait_for("a clicked switch acts and closes the menu", || {
         Ok(
-            (desktop.window(b"Clawd actions")?.is_none() && !desktop.is_visible(widget)?)
+            (desktop.window(b"Mimo actions")?.is_none() && !desktop.is_visible(widget)?)
                 .then_some(()),
         )
     })?;
     desktop.choose_floor(500)?;
     desktop.request(RESET_PET_POSITION)?;
-    wait_for("reset returns Clawd to where he started", || {
+    wait_for("reset returns Mimo to where he started", || {
         let reset = desktop.conn.get_geometry(pet)?.reply()?;
         Ok(((reset.x, reset.y) == (original.x, original.y)).then_some(()))
     })?;
@@ -100,9 +100,9 @@ fn pet_menu_controls_animation_position_visibility_and_exit() -> anyhow::Result<
 
 #[test]
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
-fn outside_clicks_and_focus_loss_close_the_menu_without_acting_on_clawd() -> anyhow::Result<()> {
+fn outside_clicks_and_focus_loss_close_the_menu_without_acting_on_mimo() -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     let typing = desktop.conn.generate_id()?;
     desktop
         .conn
@@ -143,8 +143,8 @@ fn outside_clicks_and_focus_loss_close_the_menu_without_acting_on_clawd() -> any
     );
     thread::sleep(Duration::from_millis(300));
     assert!(
-        desktop.window(b"Clawd actions")?.is_none(),
-        "the right click that closed the menu must not reach Clawd and reopen it"
+        desktop.window(b"Mimo actions")?.is_none(),
+        "the right click that closed the menu must not reach Mimo and reopen it"
     );
 
     let menu = desktop.open_menu(pet)?;
@@ -183,7 +183,7 @@ fn outside_clicks_and_focus_loss_close_the_menu_without_acting_on_clawd() -> any
 #[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn settings_commands_and_menus_open_the_gui_settings() -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let pet = wait_for("pet appears", || desktop.window(b"Mimo"))?;
     desktop.watch_startup_messages()?;
     desktop.menu_row(pet, ROW_SETTINGS)?;
     let launch = desktop.gui_launch(1)?;
@@ -196,7 +196,7 @@ fn settings_commands_and_menus_open_the_gui_settings() -> anyhow::Result<()> {
     assert_eq!(desktop.gui_launch(2)?.arguments, "settings");
     assert!(desktop.command().arg("sessions").status()?.success());
     assert_eq!(desktop.gui_launch(3)?.arguments, "");
-    assert!(desktop.window(b"Clawd settings")?.is_none());
+    assert!(desktop.window(b"Mimo settings")?.is_none());
     assert!(desktop.window(b"Sessions")?.is_none());
     Ok(())
 }

@@ -1,7 +1,4 @@
-//! The desk chrome's colors, one set for the X11 chrome and the Iced panels alike. Every panel
-//! is a block of Clawd's own material: a warm dark face lit along its top edge, its far side in
-//! shade as his is. Choices are keys that sit up on the face and press down in his clay; his
-//! clay otherwise marks only meters, focus, and questions.
+//! Shared colors for the menus and usage widget.
 
 use crate::{canvas::Rgba, paint};
 
@@ -18,8 +15,8 @@ pub const INK: Rgba = Rgba::rgb(0xf6, 0xeb, 0xe4);
 pub const MUTED: Rgba = Rgba::rgb(0xb2, 0x9d, 0x94);
 /// Hints, disabled text, and cold caches.
 pub const FAINT: Rgba = Rgba::rgb(0x7d, 0x6a, 0x63);
-pub const CLAWD: Rgba = paint::BODY;
+pub const ACCENT: Rgba = Rgba::rgb(0xd7, 0x77, 0x57);
 /// Nearly spent usage and errors.
 pub const ALERT: Rgba = Rgba::rgb(0xff, 0x6a, 0x8e);
-/// A session done since the user last looked, matching Clawd's done badge.
+/// A session done since the user last looked, matching Mimo's done badge.
 pub const DONE: Rgba = paint::DONE_BADGE;

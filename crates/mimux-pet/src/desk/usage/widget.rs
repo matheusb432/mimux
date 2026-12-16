@@ -121,7 +121,7 @@ impl UsageWidget {
             )
             .follow(layout, size);
         let placement = Placement { scale, ..placement };
-        let window = DeskWindow::open(size, PixelRepeat::One, placement.position, "Clawd usage")?;
+        let window = DeskWindow::open(size, PixelRepeat::One, placement.position, "Mimo usage")?;
         let mut widget = Self {
             window,
             position_drawn: placement.position,
@@ -539,8 +539,8 @@ enum SavedPlacement {
         attachment: Attachment,
         #[serde(default)]
         is_five_hour_shown: bool,
-        /// Older files lack it; their widget drew at Clawd's size. Older still files name a
-        /// retired size of the widget's own `scale`, which Clawd's size replaced.
+        /// Older files lack it; their widget drew at Mimo's size. Older still files name a
+        /// retired size of the widget's own `scale`, which Mimo's size replaced.
         #[serde(rename = "scale_percent")]
         scale: Option<WidgetScale>,
     },

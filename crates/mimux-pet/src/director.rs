@@ -1,4 +1,4 @@
-//! Decides what Clawd does from the sessions' report and the time: a reaction when a prompt
+//! Decides what Mimo does from the sessions' report and the time: a reaction when a prompt
 //! arrives or a turn ends, otherwise the act for the session's activity, with breaths and blinks
 //! on top. Every act is a script of poses counted in ticks of a tenth of a second.
 
@@ -35,7 +35,7 @@ const COOLING: Rgba = Rgba::rgb(0xfa, 0xb3, 0x87);
 const CODE_INKS: [Rgba; 3] = [WORD, Rgba::rgb(0xa4, 0xe0, 0x9c), NOTE];
 
 const STAGE_MARGIN: i32 = 1;
-/// How far inside either edge of the stage Clawd's middle stays.
+/// How far inside either edge of the stage Mimo's middle stays.
 pub const STAGE_INSET: u8 = HALF_SPAN + 1;
 /// Idle this long, he falls asleep.
 pub const SLEEP_AFTER_TICKS: u32 = 10 * 60 * 10;
@@ -70,7 +70,7 @@ impl Tick {
     }
 }
 
-/// A tick's direction: Clawd's pose, the prop he works with, and a mark that rides over his head
+/// A tick's direction: Mimo's pose, the prop he works with, and a mark that rides over his head
 /// for as long as the act lasts.
 pub struct Direction {
     pub pose: Pose,
@@ -88,7 +88,7 @@ impl Direction {
     }
 }
 
-/// Whether Clawd warns that a session's prompt cache is about to go cold.
+/// Whether Mimo warns that a session's prompt cache is about to go cold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CacheAlert {
     #[default]
@@ -426,7 +426,7 @@ fn side_toward_middle(x: i32, stage_width: i32) -> Side {
     }
 }
 
-/// Keeps Clawd on stage, with `reach` clear on `side` for a prop beside him.
+/// Keeps Mimo on stage, with `reach` clear on `side` for a prop beside him.
 fn clamp_to_stage(x: i32, stage_width: i32, reach: i32, side: Side) -> i32 {
     let half_span = i32::from(HALF_SPAN);
     let inset = i32::from(STAGE_INSET);

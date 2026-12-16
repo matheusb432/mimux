@@ -2,7 +2,7 @@
 name = "mimux-pet"
 version.workspace = true
 edition.workspace = true
-description = "Clawd, a pixel-art desktop pet that reacts to Claude Code sessions."
+description = "Mimo, a pixel-art desktop pet that reacts to Claude Code and Codex sessions."
 license.workspace = true
 repository.workspace = true
 publish = false

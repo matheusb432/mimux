@@ -21,8 +21,9 @@ pub const RUNE: Sprite = &["#.#", ".#.", "#.."];
 pub const NAIL_HEAD: Sprite = &["###"];
 /// A plug lying on the floor, prongs outward to the right: `#` its body, `+` the prongs.
 pub const PLUG: Sprite = &["##+", "##.", "##+"];
-/// The orange starburst on a laptop's lid.
-pub const STARBURST: Sprite = &["#.#", ".#.", "#.#"];
+pub const PROMPT: Sprite = &["#....", ".#...", "#..##"];
+pub const ANTENNA: Sprite = &[".o.", "###", ".|.", ".|."];
+pub const LEAVES: Sprite = &[".....++", "#++.+##", ".#####.", "...#..."];
 
 /// A count on the done badge: the digits one to nine, then a plus for ten or more.
 pub const BADGE_COUNTS: [Sprite; 10] = [

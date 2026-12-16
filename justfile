@@ -390,7 +390,7 @@ install *args:
     if chosen gnome-shell; then just gui shell-install; fi
     if chosen cli; then echo "$uninstall_hint"; fi
 
-# Install here, restart a running server and Clawd, stop running quake and Ask windows and reopen Ask minimized on GNOME. With the server running, `mimux project deliver` installs the built files on the other box if it can fast-forward to this commit and run them. Finally, `just android update` publishes the signed app here if the Android toolchain is available and updates eligible USB phones. `--force` replaces a build on the other box with commits this checkout lacks. Other arguments reach the Cargo build.
+# Install here, restart a running server and Mimo, stop running quake and Ask windows and reopen Ask minimized on GNOME. With the server running, `mimux project deliver` installs the built files on the other box if it can fast-forward to this commit and run them. Finally, `just android update` publishes the signed app here if the Android toolchain is available and updates eligible USB phones. `--force` replaces a build on the other box with commits this checkout lacks. Other arguments reach the Cargo build.
 [group('release')]
 update *args:
     #!/usr/bin/env bash

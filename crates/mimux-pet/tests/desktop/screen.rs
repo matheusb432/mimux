@@ -1,4 +1,4 @@
-//! Desktop helpers that read the X server: monitors and displays, windows, pixels, Clawd's
+//! Desktop helpers that read the X server: monitors and displays, windows, pixels, Mimo's
 //! body, and settled geometry.
 
 use std::time::{Duration, Instant};
@@ -26,7 +26,7 @@ impl Desktop {
     pub(super) fn with_monitors() -> anyhow::Result<Self> {
         let mut desktop = Self::with_screen("2304x1024x24", Some("0 776\n"), None)?;
         wait_for("pet starts before monitor setup", || {
-            desktop.window(b"Clawd")
+            desktop.window(b"Mimo")
         })?;
         desktop.set_monitors(&[LEFT_MONITOR, RIGHT_MONITOR])?;
         assert_eq!(
@@ -42,7 +42,7 @@ impl Desktop {
         Ok(desktop)
     }
 
-    /// Replaces the server's monitors without telling clients, as if they changed while Clawd
+    /// Replaces the server's monitors without telling clients, as if they changed while Mimo
     /// was not running. The primary monitor holds the screen's output.
     pub(super) fn set_monitors(&self, monitors: &[TestMonitor]) -> anyhow::Result<()> {
         let outputs = self
@@ -227,7 +227,7 @@ impl Desktop {
             .context("the window is not viewable")
     }
 
-    /// The window's pixels, or `None` while it is unmapped or gone, as Clawd is for a moment
+    /// The window's pixels, or `None` while it is unmapped or gone, as Mimo is for a moment
     /// whenever he remaps.
     pub(super) fn viewable_pixels(&self, window: Window) -> anyhow::Result<Option<Vec<u8>>> {
         let geometry = match self.conn.get_geometry(window)?.reply() {
@@ -260,7 +260,7 @@ impl Desktop {
     pub(super) fn body_center_x(&self, pet: Window) -> anyhow::Result<i32> {
         Ok(self
             .body_center(pet)?
-            .context("Clawd has not painted his body")?
+            .context("Mimo has not painted his body")?
             .0)
     }
 
@@ -270,7 +270,7 @@ impl Desktop {
             .map(|(left, right, y)| (i32::midpoint(left, right), y)))
     }
 
-    /// Clawd's body as its left and right screen columns and its middle screen row.
+    /// Mimo's body as its left and right screen columns and its middle screen row.
     pub(super) fn body_bounds(&self, pet: Window) -> anyhow::Result<Option<(i32, i32, i32)>> {
         let geometry = self.conn.get_geometry(pet)?.reply()?;
         let Some(pixels) = self.viewable_pixels(pet)? else {
@@ -345,9 +345,9 @@ impl Desktop {
         self.settled(line, "the usage line settles on its text")
     }
 
-    /// Clawd's geometry once a drop or a throw has landed him.
+    /// Mimo's geometry once a drop or a throw has landed him.
     pub(super) fn settled_pet(&self, pet: Window) -> anyhow::Result<GetGeometryReply> {
-        self.settled(pet, "Clawd lands and holds still")
+        self.settled(pet, "Mimo lands and holds still")
     }
 
     pub(super) fn settled(

@@ -1,6 +1,8 @@
-//! Clawd's props, his cord, his done badge, and his marks, each on the art pixel grid.
+//! Mimo's props, his cord, his done badge, and his marks, each on the art pixel grid.
 
-use super::{BODY, Cell, DONE_BADGE, DONE_BADGE_INK, SAND, clawd};
+use mimux_wire::pet::PetLook;
+
+use super::{Cell, DONE_BADGE, DONE_BADGE_INK, SAND, mimo};
 use crate::{
     canvas::Rgba,
     marks::{Anchor, Mark},
@@ -40,7 +42,7 @@ const BADGE_OFFSET: (i32, i32) = (10, 7);
 /// How far the cord trails behind him to its plug.
 const CORD_LENGTH: i32 = 8;
 
-/// The layers a prop draws behind Clawd.
+/// The layers a prop draws behind Mimo.
 pub(super) fn behind(pose: &Pose, prop: Prop) -> Vec<Vec<Cell>> {
     match prop {
         Prop::Laptop {
@@ -59,7 +61,7 @@ pub(super) fn behind(pose: &Pose, prop: Prop) -> Vec<Vec<Cell>> {
     }
 }
 
-/// The layers a prop draws in front of Clawd.
+/// The layers a prop draws in front of Mimo.
 pub(super) fn in_front(pose: &Pose, prop: Prop) -> Vec<Vec<Cell>> {
     match prop {
         Prop::LaptopInHand { side } => vec![laptop_in_hand(pose, side)],
@@ -108,7 +110,7 @@ fn toward(side: Side, origin: i32, offset: i32) -> i32 {
     }
 }
 
-/// A laptop seen side on, its screen toward Clawd: its keys run away from him from `near_x`, and
+/// A laptop seen side on, its screen toward Mimo: its keys run away from him from `near_x`, and
 /// the lid rises from the far end, leaning away.
 fn laptop_on_floor(side: Side, near_x: i32, lid: Lid, lit_key: Option<u8>) -> Vec<Cell> {
     let rows: Sprite = match lid {
@@ -135,7 +137,7 @@ fn laptop_on_floor(side: Side, near_x: i32, lid: Lid, lit_key: Option<u8>) -> Ve
 }
 
 fn laptop_in_hand(pose: &Pose, side: Side) -> Vec<Cell> {
-    let (hand_x, hand_y) = clawd::hand(pose, side);
+    let (hand_x, hand_y) = mimo::hand(pose, side);
     (0..6)
         .flat_map(|column| {
             let x = toward(side, hand_x + i32::from(side == Side::Left), column);
@@ -144,7 +146,7 @@ fn laptop_in_hand(pose: &Pose, side: Side) -> Vec<Cell> {
         .collect()
 }
 
-/// A laptop seen from behind, in front of him: its lid shows its back and the starburst.
+/// A laptop seen from behind, in front of him: its lid shows its back with a terminal prompt.
 fn laptop_in_front(middle_x: i32) -> Vec<Cell> {
     let mut cells: Vec<Cell> = (middle_x - 8..middle_x + 8)
         .map(|x| (x, 0, LAPTOP_BASE))
@@ -152,8 +154,8 @@ fn laptop_in_front(middle_x: i32) -> Vec<Cell> {
     for row in 1..5 {
         cells.extend((middle_x - 6..middle_x + 6).map(|x| (x, row, LID)));
     }
-    cells.extend(sprite_cells(sprites::STARBURST, (middle_x - 2, 2), |_| {
-        BODY
+    cells.extend(sprite_cells(sprites::PROMPT, (middle_x - 2, 2), |_| {
+        super::OUTLINE
     }));
     cells
 }
@@ -220,7 +222,7 @@ fn plank_and_nail(nail_x: i32, nail_height: u8) -> Vec<Cell> {
 /// The hammer in his hand on `side`: raised over his shoulder, drawn back over his head, swung
 /// level, or struck down on the nail's head.
 fn hammer(pose: &Pose, side: Side, (nail_x, nail_height): (i32, u8), swing: Swing) -> Vec<Cell> {
-    let (hand_x, hand_y) = clawd::hand(pose, side);
+    let (hand_x, hand_y) = mimo::hand(pose, side);
     let out = side.sign();
     let (handle, head): (Points, Points) = match swing {
         Swing::Raised => (
@@ -270,15 +272,15 @@ fn line(from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
         .collect()
 }
 
-/// His board on the water under him, in two halves that each ride their own crest, with his
-/// clay's stripe down its middle.
+/// His board on the water under him, in two halves that each ride their own crest, with
+/// a coral stripe down its middle.
 fn board(pose: &Pose, wave_phase: u8) -> Vec<Cell> {
     let mut cells = Vec::new();
     for (start, end, probe) in [(-6, 0, -3), (0, 6, 2)] {
         let row = wave_height(pose.x + probe, wave_phase) + 1;
         cells.extend((pose.x + start..pose.x + end).map(|x| {
             let is_stripe = (-1..1).contains(&(x - pose.x));
-            (x, row, if is_stripe { BODY } else { BOARD })
+            (x, row, if is_stripe { super::BLUSH } else { BOARD })
         }));
     }
     cells
@@ -354,15 +356,28 @@ pub(super) fn done_badge(pose: &Pose, count: Sprite) -> Vec<Cell> {
 }
 
 /// A mark where it stands now; a mark over his head stays whole under the stage's top.
-pub(super) fn mark(pose: &Pose, mark: &Mark) -> Vec<Cell> {
+pub(super) fn mark(pose: &Pose, look: PetLook, mark: &Mark) -> Vec<Cell> {
     let sprite = mark.glyph.sprite();
     let (x, y) = mark.position();
     let (left, bottom) = match mark.anchor {
         Anchor::World => (x, y),
-        Anchor::Head => (
-            pose.x + x,
-            (pose.head_top() + y).min(STAGE_HEIGHT - sprites::height(sprite)),
-        ),
+        Anchor::Head => {
+            let ceiling = STAGE_HEIGHT - 1 - sprites::height(sprite);
+            let centered = x == -sprites::width(sprite) / 2;
+            let clearance = match look {
+                PetLook::CoralOwl => 0,
+                PetLook::MintSprout | PetLook::VioletRadioBot => 4,
+            };
+            let bottom = pose.head_top() + y;
+            if !centered {
+                (pose.x + x, bottom.min(ceiling))
+            } else if pose.head_top() + clearance < ceiling {
+                (pose.x + x, (bottom + clearance).min(ceiling))
+            } else {
+                // Tall marks ride beside the antenna or leaves, opposite the done badge.
+                (pose.x - sprites::width(sprite) - 5, bottom.min(ceiling))
+            }
+        }
     };
     sprite_cells(sprite, (left, bottom), |character| match character {
         'o' => HOLLOW,

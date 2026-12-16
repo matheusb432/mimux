@@ -1,14 +1,14 @@
-//! What Clawd keeps across restarts under `$XDG_STATE_HOME/mimux-pet`: his size, monitor,
+//! What Mimo keeps across restarts under `$XDG_STATE_HOME/mimux-pet`: his look, size, monitor,
 //! position and walking bounds, and the usage widget's placement and account choices. [The shared
 //! state directory](mimux_client::local_server::pet_state) owns where they live and how each is
 //! replaced whole; here one that cannot be read or parsed is logged and treated as never saved,
-//! and a failed save is logged without stopping Clawd.
+//! and a failed save is logged without stopping Mimo.
 
 use std::path::{Path, PathBuf};
 
 use mimux_client::local_server::pet_state::{self, PetStateDirectory};
 pub(super) use mimux_client::local_server::pet_state::{
-    BOUNDS_FILE_NAME, MONITOR_FILE_NAME, POSITION_FILE_NAME, SCALE_FILE_NAME,
+    BOUNDS_FILE_NAME, LOOK_FILE_NAME, MONITOR_FILE_NAME, POSITION_FILE_NAME, SCALE_FILE_NAME,
     USAGE_WIDGET_FILE_NAME,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -21,7 +21,7 @@ pub(super) fn state_path(name: &str) -> Option<PathBuf> {
     Some(state_directory()?.file_path(name))
 }
 
-/// The file's text, or `None` when it is missing, unreadable, or too large to be one Clawd wrote.
+/// The file's text, or `None` when it is missing, unreadable, or too large to be one Mimo wrote.
 pub(super) fn read(path: &Path) -> Option<String> {
     pet_state::read(path)
         .inspect_err(|error| eprintln!("ignoring {}: {error}", path.display()))
@@ -37,7 +37,7 @@ pub(super) fn load<T: DeserializeOwned>(name: &str) -> Option<T> {
         .ok()
 }
 
-/// Saves `bytes` as the named file, logging a failure: losing a saved preference never stops Clawd.
+/// Saves `bytes` as the named file, logging a failure: losing a saved preference never stops Mimo.
 pub(super) fn save_bytes(path: &Path, bytes: &[u8]) {
     let saved = path
         .parent()

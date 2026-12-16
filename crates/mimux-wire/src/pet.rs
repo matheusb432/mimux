@@ -2,12 +2,34 @@
 
 use serde::{Deserialize, Serialize};
 
-/// One of Clawd's art pixels in screen pixels at the 100% size of the default frame.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PetLook {
+    #[default]
+    VioletRadioBot,
+    MintSprout,
+    CoralOwl,
+}
+
+impl PetLook {
+    pub const ALL: [Self; 3] = [Self::VioletRadioBot, Self::MintSprout, Self::CoralOwl];
+
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::VioletRadioBot => "Violet radio bot",
+            Self::MintSprout => "Mint sprout",
+            Self::CoralOwl => "Coral owl",
+        }
+    }
+}
+
+/// One of Mimo's art pixels in screen pixels at the 100% size of the default frame.
 const ART_PIXEL_PX_AT_ONE: u16 = 6;
 /// Saved sizes within this of a size's factor read as that size.
 const SAVED_FACTOR_TOLERANCE: f32 = 0.01;
 
-/// The size the user picks for Clawd, named by its share of the 100% size. Every size keeps his
+/// The size the user picks for Mimo, named by its share of the 100% size. Every size keeps his
 /// art pixels whole: 75% would leave them 4.5 screen pixels wide, so the size below 100% is
 /// two-thirds.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -128,7 +150,7 @@ impl WidgetScale {
         format!("{}%", self.percent)
     }
 
-    /// The size the widget drew at while it followed Clawd's `scale`, for a widget saved before it
+    /// The size the widget drew at while it followed Mimo's `scale`, for a widget saved before it
     /// had a size of its own.
     #[must_use]
     pub fn from_pet_scale(scale: Scale) -> Self {
@@ -198,7 +220,7 @@ pub enum Attachment {
     PetFeet,
 }
 
-/// Where Clawd's feet rest.
+/// Where Mimo's feet rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FloorChoice {
@@ -207,7 +229,7 @@ pub enum FloorChoice {
     Picked,
 }
 
-/// Where Clawd walks.
+/// Where Mimo walks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WalkingChoice {
@@ -229,6 +251,7 @@ pub enum DeskRequest {
     SetPetVisible { is_visible: bool },
     SetUsageVisible { is_visible: bool },
     SetScale { scale: Scale },
+    SetLook { look: PetLook },
     SetUsageStyle { style: WidgetStyle },
     SetUsageAttachment { attachment: Attachment },
     SetUsageFiveHourShown { is_shown: bool },
@@ -249,6 +272,8 @@ pub struct DeskSettings {
     pub is_pet_visible: bool,
     pub is_usage_visible: bool,
     pub scale: Scale,
+    #[serde(default)]
+    pub look: PetLook,
     pub usage_style: WidgetStyle,
     pub usage_attachment: Attachment,
     /// A pet started before the widget could show the 5-hour window publishes no such field.
@@ -270,6 +295,7 @@ impl DeskSettings {
             DeskRequest::SetPetVisible { is_visible } => self.is_pet_visible = is_visible,
             DeskRequest::SetUsageVisible { is_visible } => self.is_usage_visible = is_visible,
             DeskRequest::SetScale { scale } => self.scale = scale,
+            DeskRequest::SetLook { look } => self.look = look,
             DeskRequest::SetUsageStyle { style } => self.usage_style = style,
             DeskRequest::SetUsageAttachment { attachment } => self.usage_attachment = attachment,
             DeskRequest::SetUsageFiveHourShown { is_shown } => {

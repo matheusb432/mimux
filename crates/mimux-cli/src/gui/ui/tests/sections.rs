@@ -66,8 +66,8 @@ fn pet_settings_follow_the_pet_and_send_keyboard_and_mouse_changes() -> anyhow::
 
     use mimux_client::local_server::pet_control;
     use mimux_wire::pet::{
-        Attachment, DeskRequest, DeskSettings, FloorChoice, Scale, WalkingChoice, WidgetScale,
-        WidgetStyle,
+        Attachment, DeskRequest, DeskSettings, FloorChoice, PetLook, Scale, WalkingChoice,
+        WidgetScale, WidgetStyle,
     };
 
     let directory = tempfile::tempdir()?;
@@ -77,6 +77,7 @@ fn pet_settings_follow_the_pet_and_send_keyboard_and_mouse_changes() -> anyhow::
         is_pet_visible: true,
         is_usage_visible: true,
         scale: Scale::One,
+        look: PetLook::VioletRadioBot,
         usage_style: WidgetStyle::Card,
         usage_attachment: Attachment::Free,
         is_usage_five_hour_shown: false,
@@ -105,20 +106,26 @@ fn pet_settings_follow_the_pet_and_send_keyboard_and_mouse_changes() -> anyhow::
         }
     );
 
-    for (width, height) in [(38, 12), (45, 24), (100, 32)] {
-        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
-        terminal.draw(|frame| picker.render(frame))?;
-        let area = Rect::new(0, 0, width, height);
-        assert!(
-            picker
-                .targets
-                .iter()
-                .all(|(target, _)| target.intersection(area) == *target)
+    picker.select_row(2);
+    assert!(row_text(&mut picker, 2).contains("Pet look"));
+    assert_pet_choices_fit(&mut picker)?;
+    for (key, look) in [
+        (KeyCode::Left, PetLook::CoralOwl),
+        (KeyCode::Right, PetLook::VioletRadioBot),
+        (KeyCode::Right, PetLook::MintSprout),
+    ] {
+        let change = press(&mut picker, key, KeyModifiers::NONE).unwrap();
+        picker.apply_command(change)?;
+        let count = socket.recv(&mut bytes)?;
+        assert_eq!(
+            serde_json::from_slice::<DeskRequest>(&bytes[..count])?,
+            DeskRequest::SetLook { look }
         );
+        assert!(row_text(&mut picker, 2).contains(look.label()));
     }
     let action = picker
         .click(Target::Adjust {
-            row: 8,
+            row: 9,
             forward: true,
         })
         .unwrap();
@@ -141,14 +148,36 @@ fn pet_settings_follow_the_pet_and_send_keyboard_and_mouse_changes() -> anyhow::
     picker.pet.refresh();
     assert!(picker.pet.settings.is_none());
     assert!(picker.pet.apply(0, true, true).is_err());
-    assert!(screen_text(&mut picker).contains("Clawd is not running"));
+    assert!(screen_text(&mut picker).contains("Mimo is not running"));
 
     let waiting = directory.path().join(pet_control::MONITOR_WAIT_FILE_NAME);
     std::fs::write(&waiting, std::process::id().to_string())?;
     assert!(picker.pet.refresh());
-    assert!(screen_text(&mut picker).contains("Clawd will appear when one wakes"));
+    assert!(screen_text(&mut picker).contains("Mimo will appear when one wakes"));
     let refused = picker.pet.apply(0, true, true).unwrap_err();
     assert_eq!(refused.to_string(), pet_control::MONITOR_WAKE_NOTICE);
+    Ok(())
+}
+
+fn assert_pet_choices_fit(picker: &mut Picker) -> anyhow::Result<()> {
+    for (width, height) in [(38, 12), (45, 24), (100, 32)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+        terminal.draw(|frame| picker.render(frame))?;
+        let area = Rect::new(0, 0, width, height);
+        let buffer = terminal.backend().buffer();
+        assert!(area.rows().any(|row| {
+            row.positions()
+                .map(|position| buffer[position].symbol())
+                .collect::<String>()
+                .contains("Violet radio bot")
+        }));
+        assert!(
+            picker
+                .targets
+                .iter()
+                .all(|(target, _)| target.intersection(area) == *target)
+        );
+    }
     Ok(())
 }
 

@@ -71,9 +71,9 @@ impl StartupReport {
 /// How a detached pet's launch ended.
 pub(super) enum PetStart {
     Shown,
-    /// Clawd runs, and opens his windows once a monitor wakes.
+    /// Mimo runs, and opens his windows once a monitor wakes.
     WaitingForMonitor,
-    /// Clawd exited, as no graphical session serves his display; the error holds his log.
+    /// Mimo exited, as no graphical session serves his display; the error holds his log.
     NoSession(anyhow::Error),
 }
 
@@ -97,7 +97,7 @@ pub fn show(size: FrameSize) -> anyhow::Result<()> {
 pub(super) fn request_show(runtime_directory: &Path) -> anyhow::Result<()> {
     remove_file_if_present(&hidden_flag_path(runtime_directory))?;
     fs::write(runtime_directory.join(SHOW_REQUEST_NAME), b"")
-        .context("could not request showing Clawd")
+        .context("could not request showing Mimo")
 }
 
 pub fn hide() -> anyhow::Result<()> {
@@ -164,7 +164,7 @@ pub(super) fn take_show_request(runtime_directory: &Path) -> anyhow::Result<bool
     match fs::remove_file(runtime_directory.join(SHOW_REQUEST_NAME)) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).context("could not read Clawd's show request"),
+        Err(error) => Err(error).context("could not read Mimo's show request"),
     }
 }
 
@@ -182,7 +182,7 @@ pub(super) fn spawn_detached_pet(
     match fs::rename(&log_path, runtime_directory.join(PREVIOUS_LOG_FILE_NAME)) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error).context("could not keep Clawd's previous log"),
+        Err(error) => return Err(error).context("could not keep Mimo's previous log"),
     }
     let log = OpenOptions::new()
         .create(true)
@@ -191,7 +191,7 @@ pub(super) fn spawn_detached_pet(
         .mode(0o600)
         .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
         .open(&log_path)
-        .context("could not open Clawd's startup log")?;
+        .context("could not open Mimo's startup log")?;
     let mut command = executable::command();
     if let Some(environment) = environment {
         command.env_clear().envs(environment.iter().cloned());
@@ -208,7 +208,7 @@ pub(super) fn spawn_detached_pet(
         .stderr(log)
         .process_group(0)
         .spawn()
-        .context("could not start Clawd")?;
+        .context("could not start Mimo")?;
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     match wait_for_startup(&mut child, deadline) {
         Ok(StartupReport::Shown) => Ok(PetStart::Shown),
@@ -216,7 +216,7 @@ pub(super) fn spawn_detached_pet(
         Ok(StartupReport::NoSession) => {
             stop_once_exited(&mut child, deadline);
             Ok(PetStart::NoSession(with_startup_log(
-                anyhow::anyhow!("Clawd found no graphical session to show himself in"),
+                anyhow::anyhow!("Mimo found no graphical session to show himself in"),
                 &log_path,
             )))
         }
@@ -236,7 +236,7 @@ fn with_startup_log(error: anyhow::Error, log_path: &Path) -> anyhow::Error {
             .read_to_string(&mut diagnostic);
     }
     error.context(format!(
-        "Clawd did not start (log: {}): {}",
+        "Mimo did not start (log: {}): {}",
         log_path.display(),
         diagnostic.trim()
     ))
@@ -255,7 +255,7 @@ fn stop_once_exited(child: &mut Child, deadline: Instant) {
     let _ = child.wait();
 }
 
-/// Tells the launching `show` that Clawd started, once his first frame reached the X server. A
+/// Tells the launching `show` that Mimo started, once his first frame reached the X server. A
 /// pet hidden before its first frame still started, so `show` waits for nothing more.
 pub(super) fn report_started(desk_window: &DeskWindow, is_hidden: bool) -> anyhow::Result<()> {
     if !is_hidden {
@@ -265,15 +265,15 @@ pub(super) fn report_started(desk_window: &DeskWindow, is_hidden: bool) -> anyho
     Ok(())
 }
 
-/// Tells the launching `show` how Clawd's startup went. A `show` that stopped waiting, as one
-/// interrupted does, is no reason for Clawd to stop.
+/// Tells the launching `show` how Mimo's startup went. A `show` that stopped waiting, as one
+/// interrupted does, is no reason for Mimo to stop.
 pub(super) fn report_startup(report: StartupReport) {
     let mut stdout = std::io::stdout().lock();
     if let Err(error) = stdout
         .write_all(&[report.byte()])
         .and_then(|()| stdout.flush())
     {
-        eprintln!("could not report Clawd's startup: {error}");
+        eprintln!("could not report Mimo's startup: {error}");
     }
 }
 
@@ -281,26 +281,26 @@ fn wait_for_startup(child: &mut Child, deadline: Instant) -> anyhow::Result<Star
     let mut stdout = child
         .stdout
         .take()
-        .context("Clawd's startup pipe is missing")?;
+        .context("Mimo's startup pipe is missing")?;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         anyhow::ensure!(
             !remaining.is_zero(),
-            "timed out waiting for Clawd's first frame"
+            "timed out waiting for Mimo's first frame"
         );
         let mut descriptors = [PollFd::new(&stdout, PollFlags::IN)];
         match poll(&mut descriptors, Some(&Timespec::try_from(remaining)?)) {
-            Ok(0) => anyhow::bail!("timed out waiting for Clawd's first frame"),
+            Ok(0) => anyhow::bail!("timed out waiting for Mimo's first frame"),
             Ok(_) => {
                 let mut report = [0];
                 stdout
                     .read_exact(&mut report)
-                    .context("Clawd exited before displaying its first frame")?;
+                    .context("Mimo exited before displaying its first frame")?;
                 return StartupReport::from_byte(report[0])
-                    .context("invalid Clawd startup response");
+                    .context("invalid Mimo startup response");
             }
             Err(Errno::INTR) => {}
-            Err(error) => return Err(error).context("could not wait for Clawd startup"),
+            Err(error) => return Err(error).context("could not wait for Mimo startup"),
         }
     }
 }

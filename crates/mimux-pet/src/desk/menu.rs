@@ -1,5 +1,5 @@
 use mimux_models::HostSession;
-use mimux_wire::pet::{Attachment, Scale, WidgetScale, WidgetStyle};
+use mimux_wire::pet::{Attachment, PetLook, Scale, WidgetScale, WidgetStyle};
 
 use super::{
     usage::{TrackedUsage, UsageView, Utilization, WindowView},
@@ -25,6 +25,7 @@ pub(super) enum MenuAction {
     ResetPetPosition,
     ResetUsagePosition,
     SetScale(Scale),
+    SetLook(PetLook),
     FloorBottom,
     ChooseFloor,
     WalkDefaultWidth,
@@ -46,15 +47,15 @@ pub(super) struct MenuSettings {
 /// counted in its status strip and listed as its first rows, and each tracked account's week.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct MenuStatus {
-    /// The sessions waiting on the user, as Clawd's card lists them.
+    /// The sessions waiting on the user, as Mimo's card lists them.
     pub(super) waiting: Vec<WaitingRow>,
-    /// Sessions Clawd counted done since the user last looked.
+    /// Sessions Mimo counted done since the user last looked.
     pub(super) done_count: usize,
     /// One per tracked account, in the list's order; at least one.
     pub(super) readings: Vec<AccountReading>,
 }
 
-/// One account's usage in the status strip, named while Clawd tracks several.
+/// One account's usage in the status strip, named while Mimo tracks several.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct AccountReading {
     pub(super) name: Option<AccountName>,
@@ -177,7 +178,7 @@ impl MenuSettings {
                 action(MenuAction::OpenSettings, "Settings…"),
             ],
             views,
-            vec![action(MenuAction::Quit, "Quit Clawd")],
+            vec![action(MenuAction::Quit, "Quit Mimo")],
         ]
         .into_iter()
         .filter(|group| !group.is_empty())

@@ -1,4 +1,4 @@
-//! Clawd on his own: he stands, glances about, now and then hops somewhere or fidgets, and after
+//! Mimo on his own: he stands, glances about, now and then hops somewhere or fidgets, and after
 //! ten idle minutes sits down and sleeps. A cooling cache keeps him up, pointing at it.
 
 use super::{
@@ -292,7 +292,7 @@ fn direct_sleep(asleep_ticks: u32, x: i32) -> Direction {
     }
 }
 
-/// Clawd stays put, glances up at the hourglass over his head and points at it, tapping a foot
+/// Mimo stays put, glances up at the hourglass over his head and points at it, tapping a foot
 /// as its sand runs down.
 pub(super) fn direct_cache_warning(x: i32, warning_ticks: u32, moment: &Moment) -> Direction {
     let side = side_toward_middle(x, moment.stage_width);

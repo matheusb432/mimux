@@ -32,7 +32,7 @@ const PROCESS_FILE_BYTES_MAX: u64 = 1024 * 1024;
 const LOCKS_BYTES_MAX: u64 = 4 * 1024 * 1024;
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const NEXT_LOGIN_NOTICE: &str = "No graphical session runs, so Clawd will start at the next login.";
+const NEXT_LOGIN_NOTICE: &str = "No graphical session runs, so Mimo will start at the next login.";
 
 /// The pet that holds the single-instance lock, as its process was started.
 pub struct RunningPet {
@@ -112,7 +112,7 @@ fn running_pet_in(directory: &Path) -> anyhow::Result<Option<RunningPet>> {
 }
 
 /// Stops `pet` and starts this build in its place with `size`, hiding it again when it
-/// was hidden. A build that cannot show Clawd yet, as while no monitor is on or after his
+/// was hidden. A build that cannot show Mimo yet, as while no monitor is on or after his
 /// session ended, is reported rather than failed, so an update goes on.
 pub fn restart(pet: &RunningPet, size: FrameSize) -> anyhow::Result<()> {
     let runtime_directory = runtime_directory()?;
@@ -135,7 +135,7 @@ pub fn restart(pet: &RunningPet, size: FrameSize) -> anyhow::Result<()> {
 fn signal_stop(pid: Pid) -> anyhow::Result<()> {
     match kill_process(pid, Signal::TERM) {
         Ok(()) | Err(Errno::SRCH) => Ok(()),
-        Err(error) => Err(error).context("could not stop the running Clawd"),
+        Err(error) => Err(error).context("could not stop the running Mimo"),
     }
 }
 
@@ -148,7 +148,7 @@ fn wait_for_stop(lock: &Path) -> anyhow::Result<()> {
         }
         anyhow::ensure!(
             Instant::now() < deadline,
-            "the running Clawd did not stop within {} seconds",
+            "the running Mimo did not stop within {} seconds",
             STOP_TIMEOUT.as_secs()
         );
         thread::sleep(STOP_POLL_INTERVAL);

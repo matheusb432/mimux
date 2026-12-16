@@ -1,4 +1,4 @@
-//! When Clawd warns that a session's prompt cache is about to go cold: an idle session whose
+//! When Mimo warns that a session's prompt cache is about to go cold: an idle session whose
 //! hour-long cache holds more than 120k tokens of context and has ten minutes or less left. A
 //! smaller context is cheap to cache again, a five-minute cache is always that close, so neither
 //! warns, and a session that is gone has no fresh report to warn from.
@@ -28,7 +28,7 @@ pub fn is_cooling(report: &Report, now: SystemTime) -> bool {
         })
 }
 
-/// Asking outranks the warning: Clawd warns only while no session asks.
+/// Asking outranks the warning: Mimo warns only while no session asks.
 pub fn cache_alert(reports: &BTreeMap<SessionId, Report>, now: SystemTime) -> CacheAlert {
     let is_any_asking = reports.values().any(is_asking);
     if !is_any_asking && reports.values().any(|report| is_cooling(report, now)) {
@@ -157,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn clawd_warns_while_any_session_cools_and_none_asks() {
+    fn mimo_warns_while_any_session_cools_and_none_asks() {
         let cooling = idle_with_cache(CacheTtl::OneHour, now() + 8 * MINUTE);
         let warm = idle_with_cache(CacheTtl::OneHour, now() + 52 * MINUTE);
         let asking = Report {

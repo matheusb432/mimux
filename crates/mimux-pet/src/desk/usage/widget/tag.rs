@@ -1,4 +1,4 @@
-//! The usage widget's two looks, each a flat panel of Clawd's dark face with softly rounded
+//! The usage widget's two looks, each a flat panel of Mimo's dark face with softly rounded
 //! corners: **Block**, each account's name and bold weekly percentage, and **Card**, a table of
 //! each week's meter, percentage, and reset. With the 5-hour window shown, Block adds its
 //! percentage beside each weekly one and Card adds a row of its own under each week.
@@ -11,7 +11,7 @@ use crate::{
     canvas::{Canvas, Rgba, to_f32},
     desk::{
         chrome::{
-            self, ALERT, CLAWD, FACE, FAINT, INK, LIP, MUTED, PixelRect, TEXT_SIZE,
+            self, ACCENT, ALERT, FACE, FAINT, INK, LIP, MUTED, PixelRect, TEXT_SIZE,
             typeface::{Typesetter, Weight},
             whole_px,
         },
@@ -110,7 +110,7 @@ impl UsageLine {
     }
 }
 
-/// One row of the widget, which names its account while Clawd tracks several.
+/// One row of the widget, which names its account while Mimo tracks several.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct TagRow {
     pub(super) name: Option<AccountName>,
@@ -344,7 +344,11 @@ impl TextStyle {
 }
 
 fn usage_color(used: Utilization) -> Rgba {
-    if used.is_nearly_spent() { ALERT } else { CLAWD }
+    if used.is_nearly_spent() {
+        ALERT
+    } else {
+        ACCENT
+    }
 }
 
 fn percent_color(used: Utilization) -> Rgba {

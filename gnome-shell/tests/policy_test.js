@@ -285,7 +285,7 @@ test("autohide waits only when focus moves to another window on the quake's moni
     { windowClass: "wl-clipboard" },
     { title: "wl-copy" },
     { size: { width: 1, height: 1 } },
-    { windowClass: "ClawdDesk" },
+    { windowClass: "MimoDesk" },
   ]) {
     expect(
       autohideStarts({ ...base, focus: { ...elsewhere, ...exempt } }),

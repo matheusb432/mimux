@@ -27,7 +27,7 @@ pub(super) struct ThrowDrag {
     is_picked_up: bool,
 }
 
-/// Where a released drag puts Clawd, and whether the press was a click rather than a drag.
+/// Where a released drag puts Mimo, and whether the press was a click rather than a drag.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Release {
     pub position: WindowPosition,

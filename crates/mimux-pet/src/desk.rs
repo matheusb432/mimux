@@ -1,4 +1,4 @@
-//! The desk pet: one X11 window that animates Clawd from the merged reports of every session.
+//! The desk pet: one X11 window that animates Mimo from the merged reports of every session.
 //! `show` and `hide` steer a running pet through a hidden flag; a second pet exits on the lock.
 
 mod bounds;
@@ -49,7 +49,7 @@ use launch::{
 pub use launch::{hide, runtime_directory, show};
 use menu::{MenuAction, MenuSettings, MenuStatus};
 use mimux_models::{HostSession, connections::ConfiguredServerPort};
-use mimux_wire::pet::{DeskSettings, Scale};
+use mimux_wire::pet::{DeskSettings, PetLook, Scale};
 use monitor::{Monitor, MonitorLayout};
 use place::{ScreenRect, WindowPosition, centre, format_position, parse_position};
 pub use restart::{restart, running_pet};
@@ -78,15 +78,15 @@ use crate::{
     stage::Stage,
 };
 
-/// Clawd takes a new pose this often and holds it between, as sprite animation does; a held
+/// Mimo takes a new pose this often and holds it between, as sprite animation does; a held
 /// pose sends the X server nothing.
 const POSE_INTERVAL: Duration = Duration::from_millis(100);
-/// A thrown or dropped Clawd's window moves this often, smoother than his poses change.
+/// A thrown or dropped Mimo's window moves this often, smoother than his poses change.
 const FLIGHT_MOVE_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const DRAG_MOVE_INTERVAL: Duration = Duration::from_nanos(4_166_667);
 const LOG_FILE_NAME: &str = "desk.log";
 const HIDDEN_CHECK_INTERVAL: Duration = Duration::from_millis(250);
-/// While no monitor is on, Clawd reads them again this often, for a server that reports no
+/// While no monitor is on, Mimo reads them again this often, for a server that reports no
 /// change, as one without `RandR`, and for a stop signal that lands between two waits.
 const MONITOR_WAKE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -112,6 +112,7 @@ pub fn desk(size: FrameSize, mut notify_ready: bool) -> anyhow::Result<()> {
     let (mut desk_window, mut usage_widget, mut interaction) = open_windows(size, &layout)?;
 
     let mut stage = Stage::new(desk_window.layout(), seed(process_id));
+    stage.set_look(interaction.look);
     let mut usage = UsageMonitor::start();
     let mut sessions = Sessions::new(&runtime_directory)?;
     let mut is_hidden = false;
@@ -178,7 +179,7 @@ pub fn desk(size: FrameSize, mut notify_ready: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The monitors, once one is on. While none is, as while every display sleeps, Clawd tells his
+/// The monitors, once one is on. While none is, as while every display sleeps, Mimo tells his
 /// launch so and waits, holding the single-instance lock, until one wakes or he is stopped, which
 /// returns `None`. A display no graphical session serves is reported to the launch as such.
 fn wait_for_monitor(
@@ -194,10 +195,10 @@ fn wait_for_monitor(
     if let Some(layout) = watch.monitor_layout_if_on()? {
         return Ok(Some(layout));
     }
-    eprintln!("no monitor is on, so Clawd waits for one to wake");
+    eprintln!("no monitor is on, so Mimo waits for one to wake");
     let _notice = MonitorWaitNotice::publish(runtime_directory)
         .inspect_err(|error| {
-            eprintln!("the GUI settings picker cannot tell that Clawd waits: {error}");
+            eprintln!("the GUI settings picker cannot tell that Mimo waits: {error}");
         })
         .ok();
     if mem::take(notify_ready) {
@@ -205,7 +206,7 @@ fn wait_for_monitor(
     }
     if let Err(error) = watch.watch_monitors() {
         eprintln!(
-            "Clawd checks for a monitor every {} ms instead of watching them: {error:#}",
+            "Mimo checks for a monitor every {} ms instead of watching them: {error:#}",
             MONITOR_WAKE_CHECK_INTERVAL.as_millis()
         );
     }
@@ -219,7 +220,7 @@ fn wait_for_monitor(
 }
 
 /// Carries out the `show` and `hide` the command line and the menus requested, and reports whether
-/// Clawd is hidden now.
+/// Mimo is hidden now.
 fn follow_visibility_requests(
     runtime_directory: &Path,
     is_hidden: bool,
@@ -240,7 +241,7 @@ fn follow_visibility_requests(
     Ok(should_hide)
 }
 
-/// Clawd's poses as the window shows them: the canvas each is painted on, the frame the window
+/// Mimo's poses as the window shows them: the canvas each is painted on, the frame the window
 /// holds, and when the next pose and the next move of a flight are due.
 struct Animation {
     canvas: Canvas,
@@ -289,6 +290,9 @@ impl Animation {
         if is_hidden {
             return Ok(());
         }
+        if mem::take(&mut interaction.is_look_changed) && pose_delta.is_none() {
+            pose_delta = Some(self.pose_clock.take_now(now));
+        }
         let mut is_landing = false;
         if pose_delta.is_some() || (was_flying && now >= self.next_flight_move) {
             is_landing = interaction.advance_flight(window, stage, now);
@@ -313,7 +317,7 @@ impl Animation {
         Ok(())
     }
 
-    /// Advances Clawd by `delta`, paints his pose, and reports whether it differs from the frame
+    /// Advances Mimo by `delta`, paints his pose, and reports whether it differs from the frame
     /// the window shows.
     fn take_pose(&mut self, stage: &mut Stage, sessions: &mut Sessions, delta: Duration) -> bool {
         let cache_alert = sessions.cache_alert(SystemTime::now());
@@ -328,7 +332,7 @@ impl Animation {
     }
 }
 
-/// When Clawd takes his poses: on a grid of `POSE_INTERVAL`, skipping the ones a stall missed.
+/// When Mimo takes his poses: on a grid of `POSE_INTERVAL`, skipping the ones a stall missed.
 struct PoseClock {
     last: Instant,
     next: Instant,
@@ -383,7 +387,7 @@ fn canvas_for(size: FrameSize) -> Canvas {
 enum PetControl {
     Continue,
     Show,
-    /// The picker chooses bounds for Clawd, so a hidden pet shows; a shown one is left as he is.
+    /// The picker chooses bounds for Mimo, so a hidden pet shows; a shown one is left as he is.
     ShowForPicker,
     Hide,
     Quit,
@@ -398,7 +402,7 @@ impl PetControl {
             Self::Hide => hide_in(runtime_directory),
         };
         if let Err(error) = result {
-            eprintln!("could not change Clawd's visibility: {error:#}");
+            eprintln!("could not change Mimo's visibility: {error:#}");
         }
         ControlFlow::Continue(())
     }
@@ -439,7 +443,7 @@ impl Sessions {
     }
 
     /// Takes what the link learned since the last call. A lost server leaves no agents or usage,
-    /// so Clawd idles.
+    /// so Mimo idles.
     fn follow_server(&mut self) {
         let generation = self.link.generation();
         if self.generation_seen == Some(generation) {
@@ -488,7 +492,7 @@ impl Sessions {
         waiting::waiting_rows(&self.waiting, &self.projects)
     }
 
-    /// Opens `session` in mimux-gui for the server Clawd follows, the window it opens answering
+    /// Opens `session` in mimux-gui for the server Mimo follows, the window it opens answering
     /// the user input at `time_ms`, and reports whether the launch began.
     fn open_in_gui(
         &mut self,
@@ -498,7 +502,7 @@ impl Sessions {
     ) -> bool {
         let Some(port) = self.port else {
             eprintln!(
-                "not opening session {} in mimux-gui: Clawd has not reached Mimux's server",
+                "not opening session {} in mimux-gui: Mimo has not reached Mimux's server",
                 session.key()
             );
             return false;
@@ -552,7 +556,7 @@ impl Sessions {
     }
 }
 
-/// What moves Clawd's window apart from his walk, one thing at a time: the pointer holding him, or
+/// What moves Mimo's window apart from his walk, one thing at a time: the pointer holding him, or
 /// the throw or drop he flies in until he lands.
 enum Motion {
     Resting,
@@ -567,16 +571,18 @@ enum GrabRelease {
 }
 
 struct Interaction {
-    /// Where Clawd's window is now.
+    /// Where Mimo's window is now.
     position: WindowPosition,
-    /// Where Clawd's window rests on his floor; `position` leaves it only while he is held or
+    /// Where Mimo's window rests on his floor; `position` leaves it only while he is held or
     /// flying.
     home: WindowPosition,
-    /// Clawd's frame at 100%; his canvas and window follow from it at `scale`.
+    /// Mimo's frame at 100%; his canvas and window follow from it at `scale`.
     frame: FrameSize,
     scale: Scale,
+    look: PetLook,
+    is_look_changed: bool,
     bounds: Bounds,
-    /// The monitor holding Clawd's walking area, which he follows when monitors join, leave, or
+    /// The monitor holding Mimo's walking area, which he follows when monitors join, leave, or
     /// move.
     monitor: Monitor,
     position_path: Option<PathBuf>,
@@ -585,7 +591,7 @@ struct Interaction {
     drag_target: Option<WindowPosition>,
     next_drag_move: Instant,
     is_present_forced: bool,
-    /// Whether the card of waiting sessions shows beside Clawd.
+    /// Whether the card of waiting sessions shows beside Mimo.
     hover: HoverCard,
 }
 
@@ -623,6 +629,8 @@ impl Interaction {
             home: position,
             frame,
             scale,
+            look: saved::load(saved::LOOK_FILE_NAME).unwrap_or_default(),
+            is_look_changed: false,
             bounds,
             monitor,
             position_path,
@@ -711,7 +719,7 @@ impl Interaction {
                 }
             };
             let action_name = format!("{action:?}");
-            // A choice that cannot be carried out leaves Clawd as he was; a lost X connection
+            // A choice that cannot be carried out leaves Mimo as he was; a lost X connection
             // still stops him at the next poll.
             let next_control = self
                 .handle_action(action, time_ms, desk_window, usage_widget, stage, sessions)
@@ -834,6 +842,12 @@ impl Interaction {
             MenuAction::SetScale(scale) => {
                 self.update_bounds(desk_window, stage, self.bounds, scale)?;
             }
+            MenuAction::SetLook(look) => {
+                self.look = look;
+                stage.set_look(look);
+                self.is_look_changed = true;
+                saved::save(saved::LOOK_FILE_NAME, &look);
+            }
             MenuAction::FloorBottom => {
                 self.update_bounds(
                     desk_window,
@@ -923,6 +937,7 @@ impl Interaction {
             is_pet_visible,
             is_usage_visible: usage_widget.is_visible(),
             scale: self.scale,
+            look: self.look,
             usage_style: usage_widget.style(),
             usage_attachment: usage_widget.attachment(),
             is_usage_five_hour_shown: usage_widget.is_five_hour_shown(),
@@ -948,7 +963,7 @@ impl Interaction {
         }
     }
 
-    /// Clawd's own column of his window, which the hover card opens beside: the window spans his
+    /// Mimo's own column of his window, which the hover card opens beside: the window spans his
     /// whole walking area.
     fn pet_rect(&self, window: &DeskWindow, stage: &Stage) -> ScreenRect {
         let anchor = self.pet_anchor(window, stage);
@@ -1016,7 +1031,7 @@ impl Interaction {
         self.update_bounds(desk_window, stage, self.bounds, self.scale)
     }
 
-    /// Carries Clawd and his bounds to where his monitor is now, or to the primary monitor once
+    /// Carries Mimo and his bounds to where his monitor is now, or to the primary monitor once
     /// his monitor is gone, and reports whether they moved. While no monitor is on, he stays put
     /// for them to come back.
     fn follow_monitor(
@@ -1033,7 +1048,7 @@ impl Interaction {
         }
         self.cancel_drag(desk_window, stage)?;
         let bounds = self.bounds.on_monitor(self.monitor.rect, monitor.rect)?;
-        // Moving the window with the monitor first keeps Clawd's spot within it.
+        // Moving the window with the monitor first keeps Mimo's spot within it.
         let home = self.monitor.rect.carry_to(monitor.rect, self.home);
         desk_window.move_to(home)?;
         self.position = home;
@@ -1250,7 +1265,7 @@ impl Interaction {
     fn open_picker(&mut self, window: &DeskWindow, kind: SelectionKind) {
         match self.new_picker(window, kind) {
             Ok(picker) => self.picker = Some(picker),
-            Err(error) => eprintln!("could not open Clawd's bounds picker: {error:#}"),
+            Err(error) => eprintln!("could not open Mimo's bounds picker: {error:#}"),
         }
     }
 
@@ -1273,7 +1288,7 @@ impl Interaction {
         let outcome = match picker.poll() {
             Ok(outcome) => outcome,
             Err(error) => {
-                eprintln!("closed Clawd's bounds picker, which stopped working: {error:#}");
+                eprintln!("closed Mimo's bounds picker, which stopped working: {error:#}");
                 self.picker = None;
                 return;
             }
@@ -1291,7 +1306,7 @@ impl Interaction {
             PickerOutcome::Open | PickerOutcome::Cancel => return,
         }
         if let Err(error) = self.update_bounds(window, stage, bounds, self.scale) {
-            eprintln!("could not apply Clawd's chosen bounds: {error:#}");
+            eprintln!("could not apply Mimo's chosen bounds: {error:#}");
         }
     }
 }
@@ -1304,7 +1319,7 @@ fn screen_coordinate(origin: i32, offset_px: f32) -> i32 {
     origin.saturating_add(offset_px.round() as i32)
 }
 
-/// Opens Clawd and his usage line where they were saved, within `layout`; Clawd's window reports
+/// Opens Mimo and his usage line where they were saved, within `layout`; Mimo's window reports
 /// monitor changes from then on.
 fn open_windows(
     size: FrameSize,
@@ -1319,7 +1334,7 @@ fn open_windows(
     let (desk_window, position, bounds, monitor) =
         place_and_open(size, scale, saved_position, layout)?;
     if let Err(error) = desk_window.watch_monitors() {
-        eprintln!("Clawd will not follow monitor changes: {error:#}");
+        eprintln!("Mimo will not follow monitor changes: {error:#}");
     }
     let usage_widget = UsageWidget::open(
         position,
@@ -1335,7 +1350,7 @@ fn open_windows(
     Ok((desk_window, usage_widget, interaction))
 }
 
-/// Opens Clawd where he was saved: on his saved monitor wherever it is now, or on the primary
+/// Opens Mimo where he was saved: on his saved monitor wherever it is now, or on the primary
 /// monitor once it is gone. Older saves without a monitor belong to the monitor under them.
 fn place_and_open(
     size: FrameSize,
@@ -1372,12 +1387,12 @@ fn place_and_open(
         .on_monitor(source.rect, monitor.rect)
         .and_then(|bounds| Ok((bounds, bounds.place(size, scale, anchor, monitor.rect)?)))
         .or_else(|error| {
-            eprintln!("Clawd's saved walking bounds no longer fit, so he starts with the defaults: {error:#}");
+            eprintln!("Mimo's saved walking bounds no longer fit, so he starts with the defaults: {error:#}");
             let bounds = Bounds::default();
             anyhow::Ok((bounds, bounds.place(size, scale, anchor, monitor.rect)?))
         })?;
     let position = placed.position;
-    let mut desk_window = DeskWindow::open(placed.size, scale.pixel_repeat(), position, "Clawd")?;
+    let mut desk_window = DeskWindow::open(placed.size, scale.pixel_repeat(), position, "Mimo")?;
     desk_window.show()?;
     Ok((desk_window, position, bounds, monitor))
 }

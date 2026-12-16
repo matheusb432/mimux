@@ -1,4 +1,4 @@
-//! A session as Clawd and his menu read it: what one agent the server reports is
+//! A session as Mimo and his menu read it: what one agent the server reports is
 //! doing, reduced to what the pet animates.
 
 use std::time::SystemTime;
@@ -114,7 +114,7 @@ pub struct PromptCache {
     pub context_tokens: u64,
 }
 
-/// Every session's report merged into what Clawd acts out: the busiest activity, and serials that
+/// Every session's report merged into what Mimo acts out: the busiest activity, and serials that
 /// grow once for each prompt and each ended turn in any session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CrowdReport {
