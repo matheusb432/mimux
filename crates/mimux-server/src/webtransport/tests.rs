@@ -128,7 +128,10 @@ mod access_routes {
     };
 
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    const ROUTED: ListenerAddressChoice = ListenerAddressChoice::Routed { loopback: LOOPBACK };
+    const ROUTED: ListenerAddressChoice = ListenerAddressChoice::Routed {
+        proxy_stream_ip: None,
+        loopback: LOOPBACK,
+    };
     const TAILSCALE_STAND_IN: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
     const TAILSCALE_STAND_IN_NEXT: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 5));
     /// A report that Tailscale Serve maps this server, on a node with `addresses`.

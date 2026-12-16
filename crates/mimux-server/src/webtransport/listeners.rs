@@ -1,4 +1,5 @@
-//! The stream listener binds loopback and follows the addresses mapped by Tailscale Serve.
+//! The stream listener binds loopback, the configured proxy stream address and the addresses mapped
+//! by Tailscale Serve.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,14 +26,20 @@ pub(crate) enum ListenerAddressChoice {
     Fixed(IpAddr),
     /// The HTTP listener's loopback address, both families' loopback addresses, and the addresses
     /// of the enabled access routes.
-    Routed { loopback: IpAddr },
+    Routed {
+        loopback: IpAddr,
+        proxy_stream_ip: Option<IpAddr>,
+    },
 }
 
 impl ListenerAddressChoice {
     /// The address that must bind for the server to start, whose port the others share.
     pub(crate) const fn primary(self) -> IpAddr {
         match self {
-            Self::Fixed(address) | Self::Routed { loopback: address } => address,
+            Self::Fixed(address)
+            | Self::Routed {
+                loopback: address, ..
+            } => address,
         }
     }
 
@@ -47,12 +54,16 @@ impl ListenerAddressChoice {
     ) -> BTreeSet<IpAddr> {
         match self {
             Self::Fixed(address) => BTreeSet::from([address]),
-            Self::Routed { loopback } => {
+            Self::Routed {
+                loopback,
+                proxy_stream_ip,
+            } => {
                 let mut addresses = BTreeSet::from([
                     loopback,
                     IpAddr::V4(Ipv4Addr::LOCALHOST),
                     IpAddr::V6(Ipv6Addr::LOCALHOST),
                 ]);
+                addresses.extend(proxy_stream_ip);
                 if let Some(tailscale_addresses) = tailscale_serve {
                     addresses.extend(tailscale_addresses.as_slice());
                 }

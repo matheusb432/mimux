@@ -31,8 +31,8 @@ enum ConnectionCommand {
         no_open: bool,
     },
     Pair {
-        #[arg(long, value_enum, default_value = "tailscale")]
-        via: PairRoute,
+        #[arg(long, value_enum)]
+        via: Option<PairRoute>,
         #[arg(long)]
         origin: Option<String>,
         #[arg(long)]
@@ -202,7 +202,7 @@ async fn issue_phone_pairing(
 
 async fn run_pair(
     client: &mut ConnectionClient,
-    via: PairRoute,
+    via: Option<PairRoute>,
     origin: Option<String>,
     passcode: Option<DevicePasscode>,
     json: bool,
@@ -213,8 +213,9 @@ async fn run_pair(
         .map(ConnectionOrigin::parse)
         .transpose()
         .context("the selected origin is invalid")?;
-    let selected = match via {
-        PairRoute::Local => {
+    let selected = match (via, requested) {
+        (None, Some(origin)) => origin,
+        (Some(PairRoute::Local), requested) => {
             let local = client
                 .get_connection_status(pb::GetConnectionStatusRequest {})
                 .await?
@@ -230,7 +231,7 @@ async fn run_pair(
             }
             local
         }
-        PairRoute::Tailscale => {
+        (Some(PairRoute::Tailscale) | None, requested) => {
             let TailscaleAccess::Enabled(https_origin) = tailscale_access(client).await? else {
                 anyhow::bail!(
                     "Tailscale HTTPS is unavailable; run `mimux tailscale status` for setup details"

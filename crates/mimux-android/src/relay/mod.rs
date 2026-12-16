@@ -110,8 +110,7 @@ impl WallClock {
 /// Which pages' WebTransport sessions the relay admits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PageOriginRule {
-    /// The pages the computer list names, or any page served over HTTPS under `ts.net` while it
-    /// names none.
+    /// The pages named in the computer list. A missing list admits no pages.
     ComputerList,
     /// These pages alone, such as a test's page on the loopback address.
     Only(Vec<ConnectionOrigin>),

@@ -16,8 +16,8 @@ use mimux_application::connections::{
 use mimux_infra::connections::{credential_hash, verify_unlock_token};
 use mimux_models::{
     connections::{
-        AuthenticatedDevice, ConnectionCredential, ConnectionOrigin, PairedDeviceId,
-        device_lock::UnlockToken,
+        AuthenticatedDevice, ConnectionCredential, ConnectionOrigin, HttpsConnectionOrigin,
+        PairedDeviceId, device_lock::UnlockToken,
     },
     workspace::PairedDevicePasscodeSecretsValue,
 };
@@ -189,6 +189,7 @@ impl ConnectionSecurity {
         credential: &ConnectionCredential,
         database: sqlx::SqlitePool,
         local_origin: ConnectionOrigin,
+        proxy_origin: Option<HttpsConnectionOrigin>,
         tailscale: mimux_infra::connections::tailscale::TailscaleCli,
     ) -> Self {
         Self {
@@ -197,7 +198,7 @@ impl ConnectionSecurity {
             database,
             local_origin,
             tailscale,
-            loopback_hosts: Arc::default(),
+            loopback_hosts: Arc::new(loopback_hosts::LoopbackHosts::new(proxy_origin)),
             devices: Arc::default(),
             pairing_attempts: Arc::default(),
             unlock_attempts: Arc::default(),
@@ -422,6 +423,12 @@ impl ConnectionSecurity {
                     mimux_wire::pb::ErrorReason::PairingAttemptsExhausted,
                 )
             })
+    }
+
+    pub(crate) fn is_proxy_origin(&self, origin: &ConnectionOrigin) -> bool {
+        self.loopback_hosts
+            .proxy_origin()
+            .is_some_and(|proxy| proxy.as_origin() == origin)
     }
 
     /// Reads this box's Tailscale Serve mapping through the CLI, noting its name for the loopback

@@ -8,17 +8,17 @@ mimux connect
 
 This prepares and starts the current-user service when necessary, naming this machine as [setup](platform-installation.md) does and printing that name; `--name NAME` chooses it. When Mimux neither runs nor starts, such as when its configuration cannot be read or another process holds its port, it prints what [`mimux doctor`](platform-installation.md#checking-the-setup) finds after its error. A running server keeps the name it started with, so `connect` refuses another `--name` while it runs; rename the machine with `mimux setup --name NAME`, then `mimux up`. When Tailscale access is enabled, it prints a working six-digit pairing code, its phone link, and a QR code, then opens Connections with that same code. Repeating it on a healthy installation preserves the server and terminals. Use `--no-open` to print the computer management link instead of opening a browser. Terminal output uses color when attached to a terminal; redirected output and `NO_COLOR` stay plain.
 
-For phone access, use the Tailscale HTTPS address. Follow [Tailscale setup](tailscale-access.md), then choose Pair a device in Connections. Allow the WebTransport UDP port on the computer when its firewall filters Tailscale traffic, as described [below](#webtransport-streams).
+For phone access, use the Tailscale HTTPS address or [your own HTTPS address](#your-own-https-address). Follow [Tailscale setup](tailscale-access.md), then choose Pair a device in Connections. Allow the WebTransport UDP port on the computer when its firewall filters Tailscale traffic, as described [below](#webtransport-streams).
 
 At the HTTPS address, add Mimux to the phone's Home Screen before pairing, then pair from the new icon. The installed app keeps storage of its own, so it and the browser pair separately. The mobile browser presents installation instructions first, with an option to continue in the browser. When a code link or its QR opened the page, the instructions show that code with a Copy code button, and continuing in the browser spends it, so the installed app then needs a new code from `mimux pair`. [Apple documents the Share, Add to Home Screen, and Open as Web App controls](https://support.apple.com/guide/iphone/iphea86e5236/ios). The pairing form's Paste code button reads a six-digit code or a code link from the clipboard and pairs at once; a link for another address leaves the app unpaired and names that address. The phone needs no Mimux binary.
 
 ## Addresses and trust
 
-Mimux serves phones through Tailscale HTTPS. A paired device can use your terminals and access your files. Keep your pairing codes private and revoke devices you no longer use. If you paired over unencrypted LAN HTTP, pair again at the HTTPS address. Update each computer in a shared workspace so they all reject credentials from LAN HTTP.
+Mimux serves phones through Tailscale Serve or a configured HTTPS proxy. A paired device can use your terminals and access your files. Keep your pairing codes private and revoke devices you no longer use. If you paired over unencrypted LAN HTTP, pair again at the HTTPS address. Update each computer in a shared workspace so they all reject credentials from LAN HTTP.
 
-The local HTTP listener runs on loopback. It accepts requests addressed to loopback, localhost, or the computer's Tailscale name while Tailscale access is on. This prevents a website from gaining access by pointing its own domain at this computer. Workspace access requires a credential on both loopback and Tailscale.
+The local HTTP listener runs on loopback. It accepts loopback and localhost names, the configured proxy host and port, and the computer's Tailscale name while Tailscale access is on. This prevents a website from gaining access by pointing its own domain at this computer. Workspace access requires a credential on each route.
 
-Pairing codes expire after 15 minutes and work once. Their hashes, origin, and expiry are committed to SQLite before the CLI or browser receives them. Generating a new code replaces the pending code for that address. Each client gets [a few pairing attempts a minute, under a cap for all clients together](../crates/mimux-server/src/connections/pairing_attempts.rs): a tailnet device counts by the address Tailscale Serve names for it, and this computer's programs and pages as one client. A forwarded request that names a loopback host, as a tailnet device can send through Tailscale Serve, counts not as this computer but with the other forwarded requests whose device the server cannot tell, which share one client's attempts. Each of these clients stops at its own limit, and the shared cap bounds a client that counts as several, such as a device with several addresses. The browser removes the code from a QR URL before exchanging it. Device credentials remain long random values that a browser keeps as an HttpOnly cookie and, as [Several computers in one app](#several-computers-in-one-app) describes, the app also keeps in its storage; the server stores their hashes. Pairing persists across server restarts until revoked or browser storage is lost or cleared. Browser cookie retention limits still apply.
+Pairing codes expire after 15 minutes and work once. Their hashes, origin, and expiry are committed to SQLite before the CLI or browser receives them. Generating a new code replaces the pending code for that address. Each client gets [a few pairing attempts a minute, under a cap for all clients together](../crates/mimux-server/src/connections/pairing_attempts.rs): a proxied device counts by the address the local proxy supplies, and this computer's programs and pages as one client. A forwarded request that names a loopback host, as a tailnet device can send through Tailscale Serve, counts not as this computer but with the other forwarded requests whose device the server cannot tell, which share one client's attempts. Each of these clients stops at its own limit, and the shared cap bounds a client that counts as several, such as a device with several addresses. The browser removes the code from a QR URL before exchanging it. Device credentials remain long random values that a browser keeps as an HttpOnly cookie and, as [Several computers in one app](#several-computers-in-one-app) describes, the app also keeps in its storage; the server stores their hashes. Pairing persists across server restarts until revoked or browser storage is lost or cleared. Browser cookie retention limits still apply.
 
 The authenticated WebTransport pairing stream sends the current pending, paired, expired, or unavailable state. Pairing commits the device and completion record in one transaction before notifying watchers. The issuing view displays the device name and refreshes the device list on completion. Completion records survive restarts until expired grants are cleaned up; stream state itself is not persisted. Watchers are limited to eight concurrent streams and 15 minutes, and disconnecting releases the subscription.
 
@@ -68,7 +68,44 @@ mimux tailscale enable
 mimux pair --via tailscale
 ```
 
-Terminal, activity, profile-tab, and pairing updates use WebTransport, which requires the page to use HTTPS or a browser-trusted loopback origin. Use the Tailscale HTTPS address for the phone PWA. Clipboard APIs, push notifications, and service-worker caching also require a secure page. At the Tailscale HTTPS address, use the browser's Add to Home Screen or Install action. After successful caching, Mimux can open a disconnected screen when the server is down or the proxy fails; terminal and file operations still require the computer.
+Terminal, activity, profile-tab, and pairing updates use WebTransport, which requires the page to use HTTPS or a browser-trusted loopback origin. Use HTTPS for the phone PWA. Clipboard APIs, push notifications, and service-worker caching also require a secure page. At the HTTPS address, use the browser's Add to Home Screen or Install action. After successful caching, Mimux can open a disconnected screen when the server is down or the proxy fails; terminal and file operations still require the computer.
+
+## Your own HTTPS address
+
+For a single computer on a trusted private network, run Caddy on the computer running Mimux. The phone needs a browser with WebTransport. It can pair and open terminals without Tailscale. The [home phone wake relay](#waking-through-the-home-phone) and [workspace discovery](#several-computers-in-one-app) still use Tailscale.
+
+1. Give the computer a stable private address and a DNS name that resolves to it on the phone. Replace `192.0.2.10` and `desk.example.test` below with yours. Use a certificate for that name whose chain the phone trusts.
+2. In [Mimux's config.toml](platform-installation.md#platform-ownership), add these keys to the existing `[server]` table or create it. The origin is the HTTPS address with no path. Include the port if it differs from 443.
+
+   ```toml
+   [server]
+   proxy_origin = "https://desk.example.test"
+   proxy_stream_ip = "192.0.2.10"
+   ```
+
+3. Add this site to your Caddyfile, using the paths to your certificate chain and private key. If you changed Mimux's HTTP port, change the upstream port too. Reload Caddy.
+
+   ```caddyfile
+   https://desk.example.test {
+       bind 192.0.2.10
+       tls /etc/caddy/fullchain.pem /etc/caddy/key.pem
+       reverse_proxy 127.0.0.1:7681
+   }
+   ```
+
+   [Caddy's reverse proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults) keeps the original `Host` and `Origin` and supplies the client IP in `X-Forwarded-For`. Keep the HTTP upstream on loopback.
+4. Allow the phone to reach Caddy on TCP 443 and Mimux directly on **UDP 7681** (or the configured [stream port](#webtransport-streams)). Keep both private. If the page loads but terminals fail to connect, check UDP to the same hostname. The proxy handles the page and API calls. Mimux handles the encrypted terminal connection with its own short-lived certificate.
+5. Restart Mimux to load the settings, then print a pairing link.
+
+   ```sh
+   mimux down
+   mimux up
+   mimux pair --origin https://desk.example.test
+   ```
+
+6. Open the link on the phone and follow the pairing instructions. For another code, repeat the last command with the same address. A bare `mimux pair` still selects Tailscale.
+
+If you use the Android wake relay, refresh its [computer list](android.md#the-computer-list) to include the proxy origin. The app also checks those servers for updates.
 
 ## Several computers in one app
 
@@ -228,7 +265,7 @@ To undo a join, restore both machines before starting either: stop Mimux and any
 
 One WebTransport connection carries independent reliable streams for terminals, terminal activity, profile tabs, and pairing updates. Ordinary RPCs still use HTTP. There is no WebSocket fallback.
 
-The server listens on UDP at its main HTTP port, normally 7681, on loopback and on the Tailscale addresses `mimux tailscale status` reports while Tailscale Serve maps Mimux. Disabling access closes the connections it carried. [Private access](tailscale-access.md#how-the-server-follows-the-mapping) says when the server reads the Serve mapping, and that a conflicting one leaves the listener as it was. [The listeners](../crates/mimux-server/src/webtransport/listeners.rs) own which addresses each route binds. `mimux-server --webtransport-interface <ip>` binds that one address instead, such as `::` for every interface behind another proxy, and `--webtransport-port <port>` moves the port. The browser discovers the stream address through authenticated `OpenStreamConnection`; it connects directly to the computer's hostname and UDP port. Every stream shares that one connection: after it fails to open, the next attempt waits for one shared, bounded backoff that returning to the app, regaining the network, showing a terminal, or a terminal's Retry shortens, and a page without WebTransport never requests it. [The retry policy](../crates/mimux-browser/src/shared/streaming/reconnect_backoff.rs) owns the delays; each stream's own reconnect delay resets only after it stayed open. Tailscale Serve continues to serve the HTTPS page and RPCs; it does not proxy this UDP connection.
+The server listens on UDP at its main HTTP port, normally 7681, on loopback, on `server.proxy_stream_ip` when set and on the Tailscale addresses `mimux tailscale status` reports while Tailscale Serve maps Mimux. Disabling access closes the connections it carried. [Private access](tailscale-access.md#how-the-server-follows-the-mapping) says when the server reads the Serve mapping, and that a conflicting one leaves the listener as it was. [The listeners](../crates/mimux-server/src/webtransport/listeners.rs) own which addresses each route binds. `mimux-server --webtransport-interface <ip>` binds that one address instead, such as `::` for every interface behind another proxy, and `--webtransport-port <port>` moves the port. The browser discovers the stream address through authenticated `OpenStreamConnection`; it connects directly to the computer's hostname and UDP port. Every stream shares that one connection: after it fails to open, the next attempt waits for one shared, bounded backoff that returning to the app, regaining the network, showing a terminal, or a terminal's Retry shortens, and a page without WebTransport never requests it. [The retry policy](../crates/mimux-browser/src/shared/streaming/reconnect_backoff.rs) owns the delays; each stream's own reconnect delay resets only after it stayed open. Tailscale Serve continues to serve the HTTPS page and RPCs; it does not proxy this UDP connection.
 
 While the app is visible, it asks the computer every few seconds to echo a heartbeat on that connection, and replaces the connection once an echo is overdue, so a computer that vanishes stops looking connected within seconds; returning to the app asks at once.
 

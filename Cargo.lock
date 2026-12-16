@@ -8147,7 +8147,12 @@ name = "mimux-gui-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures-util",
  "gtk4",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "mimux-application",
  "mimux-cli",
  "mimux-client",
@@ -8165,10 +8170,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tonic",
+ "tonic-web",
+ "tower",
  "tracing",
  "tracing-subscriber",
+ "wtransport",
 ]
 
 [[package]]

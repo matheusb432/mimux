@@ -224,7 +224,7 @@ impl ConnectionService for ConnectionApi {
                 ErrorReason::InvalidArgument,
             )
         })?;
-        if origin != self.security.local_origin {
+        if origin != self.security.local_origin && !self.security.is_proxy_origin(&origin) {
             let tailscale = self.security.tailscale_status().await;
             self.tailscale_serve.note(&tailscale).await;
             if !matches!(tailscale.access, mimux_models::connections::TailscaleAccess::Enabled(ref allowed) if allowed.as_origin() == &origin)

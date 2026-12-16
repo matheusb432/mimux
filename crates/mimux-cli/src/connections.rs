@@ -190,15 +190,14 @@ pub async fn pair(
         None
     };
     let port = resolved_port(port)?;
-    let mut delegated = vec![
-        "pair".to_owned(),
-        "--via".to_owned(),
-        match arguments.via {
+    let mut delegated = vec!["pair".to_owned()];
+    if let Some(route) = arguments.via {
+        let via = match route {
             PairRoute::Local => "local",
             PairRoute::Tailscale => "tailscale",
-        }
-        .to_owned(),
-    ];
+        };
+        delegated.extend(["--via".to_owned(), via.to_owned()]);
+    }
     if let Some(origin) = arguments.origin {
         delegated.extend(["--origin".to_owned(), origin.as_str().to_owned()]);
     }

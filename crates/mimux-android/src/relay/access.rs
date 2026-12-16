@@ -18,15 +18,6 @@ pub enum AccessRefusal {
     Origin,
 }
 
-/// The pages whose WebTransport sessions the relay admits.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PageOrigins {
-    /// These pages alone.
-    Listed(Vec<ConnectionOrigin>),
-    /// Any page served over HTTPS at a name under `ts.net`, as Tailscale serves the app.
-    TailnetHttps,
-}
-
 /// Lets a request through when its `Host` is the address the relay listens at, or a tailnet name at
 /// its port: a name of one label, as Tailscale's short names are, or one under `ts.net`.
 pub fn check_host(host: Option<&str>, listen: SocketAddrV4) -> Result<(), AccessRefusal> {
@@ -58,21 +49,12 @@ pub fn check_wake_origin(host: Option<&str>, origin: Option<&str>) -> Result<(),
 /// `Origin` to every WebTransport session a page opens.
 pub fn check_page_origin(
     origin: Option<&str>,
-    admitted: &PageOrigins,
+    admitted: &[ConnectionOrigin],
 ) -> Result<(), AccessRefusal> {
     let origin = origin
         .and_then(|origin| ConnectionOrigin::parse(origin).ok())
         .ok_or(AccessRefusal::Origin)?;
-    let is_admitted = match admitted {
-        PageOrigins::Listed(origins) => origins.contains(&origin),
-        PageOrigins::TailnetHttps => {
-            origin.is_secure()
-                && origin
-                    .domain()
-                    .is_some_and(|name| name.ends_with(".ts.net") && is_tailnet_name(name))
-        }
-    };
-    if is_admitted {
+    if admitted.contains(&origin) {
         Ok(())
     } else {
         Err(AccessRefusal::Origin)
@@ -97,7 +79,7 @@ mod tests {
 
     use mimux_models::connections::ConnectionOrigin;
 
-    use super::{AccessRefusal, PageOrigins, check_host, check_page_origin, check_wake_origin};
+    use super::{AccessRefusal, check_host, check_page_origin, check_wake_origin};
 
     const LISTEN: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(100, 64, 0, 12), 7979);
 
@@ -163,11 +145,11 @@ mod tests {
     }
 
     #[test]
-    fn a_session_comes_only_from_a_listed_page_or_without_a_list_from_one_tailscale_serves() {
-        let listed = PageOrigins::Listed(vec![
+    fn a_session_comes_from_a_listed_page() {
+        let listed = [
             ConnectionOrigin::parse("https://desk.tail1234.ts.net").unwrap(),
             ConnectionOrigin::parse("http://127.0.0.1:4173").unwrap(),
-        ]);
+        ];
         for origin in [
             "https://desk.tail1234.ts.net",
             "https://DESK.tail1234.ts.net:443",
@@ -186,32 +168,6 @@ mod tests {
                 check_page_origin(origin, &listed),
                 Err(AccessRefusal::Origin),
                 "{origin:?}"
-            );
-        }
-
-        let tailnet = PageOrigins::TailnetHttps;
-        for origin in [
-            "https://notebook.tail1234.ts.net",
-            "https://notebook.tail1234.ts.net:8443",
-        ] {
-            assert_eq!(
-                check_page_origin(Some(origin), &tailnet),
-                Ok(()),
-                "{origin}"
-            );
-        }
-        for origin in [
-            "http://notebook.tail1234.ts.net",
-            "https://ts.net",
-            "https://ts.net.evil.example",
-            "https://notebook.tail1234.ts.net.evil.example",
-            "https://home-phone",
-            "https://100.64.0.12",
-        ] {
-            assert_eq!(
-                check_page_origin(Some(origin), &tailnet),
-                Err(AccessRefusal::Origin),
-                "{origin}"
             );
         }
     }

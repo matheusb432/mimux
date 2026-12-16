@@ -12,6 +12,7 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use mimux_models::{
+    connections::{ConnectionOrigin, HttpsConnectionOrigin},
     phone_computer_list::PhoneComputerName,
     phone_relay::{
         PHONE_RELAY_PROTOCOL, PHONE_RELAY_SESSION_PATH, PhoneRelayCertificates,
@@ -32,12 +33,8 @@ use wtransport::{
 };
 
 use super::{
-    PageOriginRule, WallClock,
-    access::{self, PageOrigins},
-    certificate_store::RelayCertificates,
-    sessions::SessionBook,
-    snapshot,
-    wake_limit::WakeRequestLimit,
+    PageOriginRule, WallClock, access, certificate_store::RelayCertificates, sessions::SessionBook,
+    snapshot, wake_limit::WakeRequestLimit,
 };
 use crate::{boot_clock::BootInstant, watch::ComputerWatch};
 
@@ -215,22 +212,17 @@ impl WebTransportListener {
 }
 
 impl ListenerContext {
-    fn admitted_pages(&self) -> PageOrigins {
+    fn admitted_pages(&self) -> Vec<ConnectionOrigin> {
         match &self.shared.page_origins {
-            PageOriginRule::Only(origins) => PageOrigins::Listed(origins.clone()),
-            PageOriginRule::ComputerList => {
-                self.shared
-                    .watch
-                    .page_origins()
-                    .map_or(PageOrigins::TailnetHttps, |origins| {
-                        PageOrigins::Listed(
-                            origins
-                                .into_iter()
-                                .map(mimux_models::connections::HttpsConnectionOrigin::into_origin)
-                                .collect(),
-                        )
-                    })
-            }
+            PageOriginRule::Only(origins) => origins.clone(),
+            PageOriginRule::ComputerList => self
+                .shared
+                .watch
+                .page_origins()
+                .unwrap_or_default()
+                .into_iter()
+                .map(HttpsConnectionOrigin::into_origin)
+                .collect(),
         }
     }
 

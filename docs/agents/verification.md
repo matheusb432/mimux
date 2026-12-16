@@ -16,6 +16,8 @@ A test that waits out a configured host's periodic listings or retries shortens 
 A test of a box that sleeps uses [the network lab](../../crates/mimux-server/tests/support/network_lab.rs), which reruns the test inside unprivileged namespaces and puts each box it adds behind a link the test pauses and resumes, so `ssh`, HTTPS, gRPC, and WebTransport to that box time out as they do to a suspended machine, where stopping its server refuses them at once; its module documentation lists what it needs from the machine, and [the sleeping box check](../../crates/mimux-server/tests/sleeping_box.rs) shows a test that uses it.
 [The GUI tests' server](../../crates/mimux-gui-tests/tests/support/mod.rs) also finds failing stand-ins for the tools that reach the user's agents, repositories, tasks, and hosts where a test provides none, and prints the end of its log when a test fails.
 
+[The HTTPS proxy test](../../crates/mimux-gui-tests/tests/https_proxy.rs) uses the GUI harness for its paired CLI and server binaries. It serves the page through a local TLS proxy, pairs at the configured origin over gRPC-Web and exchanges terminal bytes over direct UDP.
+
 For a live hermetic drive, use `just up`, read its emitted address and state location, and exercise the affected surface through a browser or protocol client.
 Use [Backend diagnostics](backend.md#diagnostics) to inspect the structured log.
 Keep probes independent of installed application state.

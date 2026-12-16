@@ -36,6 +36,7 @@ fn configuration_problems(path: &Path, home: &Path) -> Vec<String> {
         hosts.err().map(describe),
         wake_targets,
         problem(remote_hosts::read_wake_relay(path)),
+        problem(remote_hosts::read_proxy(path)),
         problem(apps::read(path)),
         problem(web_push::config::read(path)),
         problem(claude_usage::accounts::read(path)),
@@ -84,6 +85,21 @@ mod tests {
             problems_in("[remote]\nname = \"desk\"\nhosts = [\"notebook\"]\n"),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn a_proxy_needs_an_https_origin_and_a_specific_stream_address_when_supplied() {
+        for settings in [
+            "proxy_origin = 'http://localhost'",
+            "proxy_origin = 'https://desk.example.test/app'",
+            "proxy_stream_ip = '192.0.2.1'",
+            "proxy_origin = 'https://desk.example.test'\nproxy_stream_ip = '0.0.0.0'",
+            "proxy_origin = 'https://desk.example.test'\nproxy_stream_ip = 'desk'",
+        ] {
+            let problems = problems_in(&format!("[server]\n{settings}"));
+            assert_eq!(problems.len(), 1, "{settings}: {problems:?}");
+            assert!(problems[0].contains("proxy_"), "{problems:?}");
+        }
     }
 
     #[test]

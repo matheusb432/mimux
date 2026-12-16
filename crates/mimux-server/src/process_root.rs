@@ -371,6 +371,7 @@ async fn serve(
     let hermetic = isolation.is_hermetic();
     let config_path = ServerConfigPath::from_environment(hermetic)?;
     let local_machine = crate::remote_hosts::configured_machine_name(&config_path)?;
+    let proxy = mimux_infra::remote_hosts::read_proxy(config_path.as_path())?;
     let git_config = mimux_infra::remote_hosts::read_git(config_path.as_path())?;
 
     let data_root = application_data_root(hermetic, working_directory, debug_build);
@@ -444,10 +445,16 @@ async fn serve(
             data_root.android_app_releases(),
         ),
     );
-    let transport = bind_stream_listener(&arguments, port).await?;
+    let transport = bind_stream_listener(
+        &arguments,
+        port,
+        proxy.as_ref().and_then(|config| config.stream_ip),
+    )
+    .await?;
     serve_connections(
         state,
         Listeners {
+            proxy_origin: proxy.map(|config| config.origin),
             tcp: listener,
             bound_address,
             transport,
@@ -461,11 +468,11 @@ async fn serve(
 }
 
 /// Binds the WebTransport listener at the address `--webtransport-interface` names, or else at
-/// loopback, beside the HTTP listener, and at this machine's Tailscale addresses while Serve maps
-/// it.
+/// loopback, the configured proxy stream address and the addresses mapped by Tailscale Serve.
 async fn bind_stream_listener(
     arguments: &ServeArgs,
     port: u16,
+    proxy_stream_ip: Option<std::net::IpAddr>,
 ) -> anyhow::Result<std::sync::Arc<crate::webtransport::TransportRuntime>> {
     // Reusing an ephemeral TCP port number for UDP can collide with another UDP socket, so
     // `--port 0` leaves both choices to the system; clients learn the UDP port at bootstrap.
@@ -473,6 +480,7 @@ async fn bind_stream_listener(
         arguments.webtransport_interface.map_or(
             crate::webtransport::ListenerAddressChoice::Routed {
                 loopback: arguments.interface,
+                proxy_stream_ip,
             },
             crate::webtransport::ListenerAddressChoice::Fixed,
         ),
@@ -497,6 +505,7 @@ async fn bind_application_listener(
 
 /// The bound application listener and the WebTransport listener beside it.
 struct Listeners {
+    proxy_origin: Option<mimux_models::connections::HttpsConnectionOrigin>,
     tcp: tokio::net::TcpListener,
     bound_address: SocketAddr,
     transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
@@ -531,6 +540,7 @@ async fn serve_connections(
         &state,
         database_path,
         listeners.bound_address,
+        listeners.proxy_origin,
         &listeners.transport,
         ModuleRoutes {
             git: git_module
@@ -990,6 +1000,7 @@ async fn compose_connections(
     state: &AppState,
     database_path: &std::path::Path,
     bound_address: SocketAddr,
+    proxy_origin: Option<mimux_models::connections::HttpsConnectionOrigin>,
     transport: &std::sync::Arc<crate::webtransport::TransportRuntime>,
     modules: ModuleRoutes,
 ) -> anyhow::Result<(
@@ -1014,6 +1025,7 @@ async fn compose_connections(
         &credential,
         state.database.clone(),
         origin,
+        proxy_origin,
         tailscale,
     );
     let grpc_api = crate::grpc::GrpcApi::build(state.clone(), modules)

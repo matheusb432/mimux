@@ -2,7 +2,7 @@
 //! that looks and installs on threads of its own through [`UpdatePorts`], which the process root
 //! fills with Android's HTTP client and installer.
 //!
-//! The servers are the computer list's `page_origins`, each box's Tailscale HTTPS origin, where
+//! The servers are the computer list's `page_origins`, the HTTPS addresses where
 //! the box's server answers with the newest build it holds.
 
 use std::{

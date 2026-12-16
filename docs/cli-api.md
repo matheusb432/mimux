@@ -240,7 +240,7 @@ The CLI manages server subscription records; browser permission and service-work
 
 | RPC | CLI action | Persisted effect |
 | -- | -- | -- |
-| `IssuePairingCredential` | `pair --via local/tailscale [--passcode-stdin]` | Creates an expiring grant and replaces unused grants for the same origin; with a passcode, the grant keeps its hash for the device it pairs. |
+| `IssuePairingCredential` | `pair [--via local/tailscale] [--origin ORIGIN] [--passcode-stdin]` | Creates an expiring grant and replaces unused grants for the same origin; with a passcode, the grant keeps its hash for the device it pairs. |
 | `PairDevice` | `devices pair JSON [--origin ORIGIN]` | Consumes the grant and creates a paired-device record, with its passcode when the grant has one. |
 | `RevokePairedDevice` | `devices revoke ID` | Removes the device and closes its active connections. |
 | `SetPairedDevicePasscode` | `devices passcode set ID` | Stores a hash of the device's new passcode and a fresh unlock key, which replicate with the device, and closes its active connections. |

@@ -6,12 +6,14 @@
 use std::{
     ffi::OsString,
     io,
+    net::IpAddr,
     path::{Path, PathBuf},
 };
 
 use mimux_models::{
     MachineName, RemoteHost, RemoteHostWakeTarget, RemoteHostWakeTargets,
-    connections::wake_relay::WakeRelayAddress, wake_on_lan::MacAddress,
+    connections::{HttpsConnectionOrigin, wake_relay::WakeRelayAddress},
+    wake_on_lan::MacAddress,
 };
 use thiserror::Error;
 
@@ -37,6 +39,8 @@ pub enum RemoteHostsConfigError {
     InvalidWakeRelay { path: PathBuf, detail: String },
     #[error("`git` in `{}` {detail}", path.display())]
     InvalidGit { path: PathBuf, detail: String },
+    #[error("`server` in `{}` {detail}", path.display())]
+    InvalidProxy { path: PathBuf, detail: &'static str },
     #[error("the platform user configuration directory is unavailable; set MIMUX_CONFIG")]
     NoConfigDirectory,
 }
@@ -75,6 +79,49 @@ pub fn read(path: &Path) -> Result<RemoteHostsConfig, RemoteHostsConfigError> {
         }
     })?;
     Ok(RemoteHostsConfig { hosts, upstream })
+}
+
+/// The HTTPS origin served by a local reverse proxy and the additional address for direct UDP.
+#[derive(Debug)]
+pub struct ProxyConfig {
+    pub origin: HttpsConnectionOrigin,
+    pub stream_ip: Option<IpAddr>,
+}
+
+pub fn read_proxy(path: &Path) -> Result<Option<ProxyConfig>, RemoteHostsConfigError> {
+    let document = read_document(path)?.unwrap_or_default();
+    let Some(server) = document.get("server") else {
+        return Ok(None);
+    };
+    let invalid = |detail| RemoteHostsConfigError::InvalidProxy {
+        path: path.to_owned(),
+        detail,
+    };
+    let server = server
+        .as_table_like()
+        .ok_or_else(|| invalid("must be a table"))?;
+    let stream_ip = server.get("proxy_stream_ip");
+    let Some(origin) = server.get("proxy_origin") else {
+        if stream_ip.is_some() {
+            return Err(invalid("`proxy_stream_ip` requires `proxy_origin`"));
+        }
+        return Ok(None);
+    };
+    let origin = origin
+        .as_str()
+        .and_then(|value| HttpsConnectionOrigin::try_new(value).ok())
+        .ok_or_else(|| invalid("`proxy_origin` must be an HTTPS origin without a path"))?;
+    let stream_ip = stream_ip
+        .map(|item| {
+            item.as_str()
+                .and_then(|value| value.parse::<IpAddr>().ok())
+                .filter(|ip| {
+                    !ip.to_canonical().is_unspecified() && !ip.to_canonical().is_multicast()
+                })
+                .ok_or_else(|| invalid("`proxy_stream_ip` must name a specific local IP address"))
+        })
+        .transpose()?;
+    Ok(Some(ProxyConfig { origin, stream_ip }))
 }
 
 /// Background Git operations configured independently of SSH session access.

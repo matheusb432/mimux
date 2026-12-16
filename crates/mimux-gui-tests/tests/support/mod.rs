@@ -355,7 +355,7 @@ fn log_path(root: &Path) -> PathBuf {
     root.join("server.log")
 }
 
-fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
+pub fn isolated_command(program: &Path, root: &Path, executables: &Path) -> Command {
     let directory = |name: &str| {
         let path = root.join(name);
         std::fs::create_dir_all(&path).unwrap();
@@ -370,12 +370,8 @@ fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
             .chain(SYSTEM_PATH.map(PathBuf::from)),
     )
     .unwrap();
-    let log = File::options()
-        .create(true)
-        .append(true)
-        .open(log_path(root))
-        .unwrap();
-    Command::new(env!("CARGO_BIN_EXE_mimux-gui-test-server"))
+    let mut command = Command::new(program);
+    command
         .env_clear()
         .envs(std::env::vars_os().filter(|(name, _)| {
             name.to_str().is_some_and(|name| {
@@ -398,7 +394,18 @@ fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
         .env("MIMUX_RUNTIME_DIR", runtime_directory(root))
         .env("SHELL", "/bin/sh")
         .env("LANG", "C.UTF-8")
-        .current_dir(root)
+        .current_dir(root);
+    command
+}
+
+fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
+    let log = File::options()
+        .create(true)
+        .append(true)
+        .open(log_path(root))
+        .unwrap();
+    let program = Path::new(env!("CARGO_BIN_EXE_mimux-gui-test-server"));
+    isolated_command(program, root, executables)
         .args(["--port", &port.to_string(), "--interface", "127.0.0.1"])
         .args(["--mux", "tmux", "--webtransport-port", "0"])
         .arg("--local-networks-file")

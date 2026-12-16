@@ -74,9 +74,22 @@ pub(crate) async fn run(
     }
     let present = arguments.present.as_deref().and_then(read_present_list);
     let mut list = PhoneComputerList::written_over(configured, present.as_ref())?;
-    let (page_origins, source) = match machines.page_origins(&hosts).await {
-        Some(origins) => (Some(origins), "from Tailscale's names"),
-        None => (
+    let proxy = mimux_infra::remote_hosts::read_proxy(config_path.as_path())?;
+    let (page_origins, source) = match (proxy, machines.page_origins(&hosts).await) {
+        (Some(proxy), tailscale) => {
+            let mut origins = vec![proxy.origin];
+            for origin in tailscale.into_iter().flatten() {
+                if !origins.contains(&origin) {
+                    origins.push(origin);
+                }
+            }
+            (
+                Some(origins),
+                "from the configured proxy and available Tailscale names",
+            )
+        }
+        (None, Some(origins)) => (Some(origins), "from Tailscale's names"),
+        (None, None) => (
             present
                 .as_ref()
                 .and_then(PhoneComputerList::page_origins)
@@ -96,10 +109,7 @@ pub(crate) async fn run(
             );
             list = list.with_page_origins(origins);
         }
-        None => println!(
-            "the list names no pages, so the wake relay admits any HTTPS page under ts.net: \
-             Tailscale names neither this box nor its hosts, and the phone's list names none"
-        ),
+        None => println!("the list names no pages, so the wake relay admits no web app sessions"),
     }
     let text = phone_computer_list_to_toml(&list)?;
     if let Some(output) = arguments.output {

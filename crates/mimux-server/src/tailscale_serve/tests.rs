@@ -36,6 +36,7 @@ impl Following {
         let workspace = WorkspaceReplication::default();
         let transport = TransportRuntime::bind(
             ListenerAddressChoice::Routed {
+                proxy_stream_ip: None,
                 loopback: Ipv4Addr::LOCALHOST.into(),
             },
             0,

@@ -69,8 +69,8 @@ pub struct ServeArgs {
     #[arg(long, default_value = "127.0.0.1")]
     pub interface: IpAddr,
     /// The one UDP address for WebTransport, such as `::` for every interface. Without it, the
-    /// listener binds loopback and this machine's Tailscale addresses while Tailscale Serve
-    /// maps this server.
+    /// listener binds loopback, `server.proxy_stream_ip` if set, and this machine's Tailscale
+    /// addresses while Tailscale Serve maps this server.
     #[arg(long)]
     pub webtransport_interface: Option<IpAddr>,
     /// UDP port for WebTransport. Defaults to the HTTP port; `--port 0` selects an ephemeral one.

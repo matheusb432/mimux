@@ -21,10 +21,10 @@ pub(crate) enum PairingClient {
     /// A request on the local socket, or one on the loopback listener that names a loopback host
     /// and that no proxy forwarded, as this computer's programs and pages send.
     ThisComputer,
-    /// The tailnet address Tailscale Serve names for the device whose request it forwards.
+    /// The address the local proxy supplies for the device.
     Device(IpAddr),
     /// A request forwarded to the loopback listener whose device the server does not tell apart:
-    /// one that names the Tailscale name with no readable `X-Forwarded-For`, or one that names a
+    /// one that names a forwarded host with no readable `X-Forwarded-For`, or one that names a
     /// loopback host and carries `X-Forwarded-For`, as a tailnet device's request does when the
     /// device sends a loopback `Host` through Tailscale Serve. They share one client's attempts.
     UnidentifiedForwarded,

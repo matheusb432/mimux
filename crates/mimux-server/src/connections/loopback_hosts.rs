@@ -1,7 +1,5 @@
-//! The hosts the loopback listener answers: this computer's loopback addresses and `localhost`
-//! names, and this box's Tailscale name, which Tailscale Serve sends as the `Host` of each request
-//! it forwards. A page whose own name its DNS points at 127.0.0.1 names neither, so it reaches
-//! nothing here.
+//! The loopback listener answers local names, the configured HTTPS proxy and the active
+//! Tailscale name. DNS pointing an unrelated name at loopback gives it no access.
 
 use std::{
     future::Future,
@@ -28,7 +26,7 @@ const TAILSCALE_NAME_CHECK_INTERVAL_MIN: Duration = Duration::from_secs(10);
 const X_FORWARDED_FOR: &str = "x-forwarded-for";
 
 const UNKNOWN_HOST_MESSAGE: &str = "This Mimux server answers only at this computer's loopback \
-     addresses, localhost names, and its Tailscale name.";
+     addresses, localhost names, and configured HTTPS addresses.";
 
 /// What the authority of a request on the loopback listener names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,13 +35,14 @@ enum LoopbackRequestHost {
     /// Tailscale Serve passes on the `Host` a tailnet device sends, so a device's request through
     /// Serve can name one too.
     Loopback,
-    /// This box's Tailscale name, as a tailnet device's request through Tailscale Serve names it.
-    TailscaleName,
+    /// The configured HTTPS proxy or this box's active Tailscale name.
+    Forwarded,
 }
 
-/// This box's Tailscale name as the loopback listener last learned it.
+/// The configured proxy and the Tailscale name the loopback listener last learned.
 #[derive(Default)]
 pub(super) struct LoopbackHosts {
+    proxy_origin: Option<HttpsConnectionOrigin>,
     tailscale_origin: Mutex<Option<HttpsConnectionOrigin>>,
     /// When a request naming an unknown host last had the CLI read the Tailscale name; held while
     /// it reads, so requests that arrive meanwhile wait for that one read.
@@ -51,6 +50,17 @@ pub(super) struct LoopbackHosts {
 }
 
 impl LoopbackHosts {
+    pub(super) fn new(proxy_origin: Option<HttpsConnectionOrigin>) -> Self {
+        Self {
+            proxy_origin,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn proxy_origin(&self) -> Option<&HttpsConnectionOrigin> {
+        self.proxy_origin.as_ref()
+    }
+
     /// Notes the Tailscale name an access reports; an unavailable or conflicting access says
     /// nothing about the mapping and keeps what was known.
     pub(super) fn note_tailscale_access(&self, access: &TailscaleAccess) {
@@ -65,10 +75,8 @@ impl LoopbackHosts {
             .unwrap_or_else(PoisonError::into_inner) = origin;
     }
 
-    /// What `authority` names, or `None` for a request to refuse. A host that names neither this
-    /// computer nor the known Tailscale name has `read_tailscale_access` read the name again,
-    /// at most once per [`TAILSCALE_NAME_CHECK_INTERVAL_MIN`], such as the first request Tailscale
-    /// Serve forwards after this server starts.
+    /// What `authority` names, or `None` for a request to refuse. An unknown host triggers
+    /// another Tailscale lookup at most once per [`TAILSCALE_NAME_CHECK_INTERVAL_MIN`].
     async fn admit<F>(
         &self,
         authority: Option<&str>,
@@ -79,16 +87,28 @@ impl LoopbackHosts {
         F: Future<Output = TailscaleAccess>,
     {
         let authority = authority?.parse::<Authority>().ok()?;
+        let https_authority = authority
+            .as_str()
+            .strip_suffix(":443")
+            .unwrap_or(authority.as_str());
+        if let Some(proxy) = self.proxy_origin()
+            && proxy
+                .as_origin()
+                .authority()
+                .eq_ignore_ascii_case(https_authority)
+        {
+            return Some(LoopbackRequestHost::Forwarded);
+        }
         let host = authority.host();
         if names_this_computer(host) {
             return Some(LoopbackRequestHost::Loopback);
         }
         if self.names_tailscale(host) {
-            return Some(LoopbackRequestHost::TailscaleName);
+            return Some(LoopbackRequestHost::Forwarded);
         }
         let mut checked_at = self.tailscale_checked_at.lock().await;
         if self.names_tailscale(host) {
-            return Some(LoopbackRequestHost::TailscaleName);
+            return Some(LoopbackRequestHost::Forwarded);
         }
         if checked_at.is_some_and(|checked_at| {
             now.saturating_duration_since(checked_at) < TAILSCALE_NAME_CHECK_INTERVAL_MIN
@@ -98,7 +118,7 @@ impl LoopbackHosts {
         *checked_at = Some(now);
         self.note_tailscale_access(&read_tailscale_access().await);
         self.names_tailscale(host)
-            .then_some(LoopbackRequestHost::TailscaleName)
+            .then_some(LoopbackRequestHost::Forwarded)
     }
 
     fn names_tailscale(&self, host: &str) -> bool {
@@ -117,7 +137,7 @@ impl LoopbackHosts {
 /// computer.
 fn pairing_client(host: LoopbackRequestHost, headers: &HeaderMap) -> PairingClient {
     match host {
-        LoopbackRequestHost::TailscaleName => tailscale_serve_client_address(headers).map_or(
+        LoopbackRequestHost::Forwarded => forwarded_client_address(headers).map_or(
             PairingClient::UnidentifiedForwarded,
             PairingClient::from_device_address,
         ),
@@ -128,10 +148,8 @@ fn pairing_client(host: LoopbackRequestHost, headers: &HeaderMap) -> PairingClie
     }
 }
 
-/// The address of the tailnet device whose request Tailscale Serve forwarded: the last one
-/// `X-Forwarded-For` lists, which Serve wrote whether it replaced the header or added to one the
-/// device sent.
-fn tailscale_serve_client_address(headers: &HeaderMap) -> Option<IpAddr> {
+/// The local proxy writes the client address last in `X-Forwarded-For`.
+fn forwarded_client_address(headers: &HeaderMap) -> Option<IpAddr> {
     headers
         .get(X_FORWARDED_FOR)?
         .to_str()
@@ -157,9 +175,7 @@ fn names_this_computer(host: &str) -> bool {
     name == "localhost" || name.ends_with(".localhost")
 }
 
-/// Refuses a request on the loopback listener whose authority names neither this computer nor
-/// this box's Tailscale name, and tells each request it passes on which client its pairing attempts
-/// count against.
+/// Refuses unknown hosts and identifies the client for pairing limits.
 pub(crate) async fn admit_loopback(
     State(security): State<ConnectionSecurity>,
     mut request: Request,
@@ -226,16 +242,13 @@ mod tests {
             ("", PairingClient::UnidentifiedForwarded),
         ] {
             assert_eq!(
-                pairing_client(
-                    LoopbackRequestHost::TailscaleName,
-                    &forwarded_for(addresses)
-                ),
+                pairing_client(LoopbackRequestHost::Forwarded, &forwarded_for(addresses)),
                 expected,
                 "{addresses}"
             );
         }
         assert_eq!(
-            pairing_client(LoopbackRequestHost::TailscaleName, &HeaderMap::new()),
+            pairing_client(LoopbackRequestHost::Forwarded, &HeaderMap::new()),
             PairingClient::UnidentifiedForwarded
         );
     }
@@ -284,20 +297,23 @@ mod tests {
 
     #[tokio::test]
     async fn requests_name_this_computer_or_the_tailscale_name_with_any_port() {
-        let hosts = LoopbackHosts::default();
+        let hosts = LoopbackHosts::new(Some(
+            HttpsConnectionOrigin::try_new("https://proxy.example.test").unwrap(),
+        ));
         hosts.note_tailscale_access(&enabled());
         let reads = Cell::new(0);
         for (authority, expected) in [
+            ("proxy.example.test:443", LoopbackRequestHost::Forwarded),
             ("127.0.0.1:7681", LoopbackRequestHost::Loopback),
             ("localhost:7681", LoopbackRequestHost::Loopback),
             ("[::1]:7681", LoopbackRequestHost::Loopback),
             (
                 "desk.example-tailnet.ts.net",
-                LoopbackRequestHost::TailscaleName,
+                LoopbackRequestHost::Forwarded,
             ),
             (
                 "Desk.Example-Tailnet.TS.NET.:443",
-                LoopbackRequestHost::TailscaleName,
+                LoopbackRequestHost::Forwarded,
             ),
         ] {
             assert_eq!(
@@ -321,6 +337,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_configured_proxy_matches_the_exact_authority_without_tailscale() {
+        let hosts = LoopbackHosts::new(Some(
+            HttpsConnectionOrigin::try_new("https://desk.example.test:8443").unwrap(),
+        ));
+        let reads = Cell::new(0);
+        let lookup = || read(&reads, TailscaleAccess::Available);
+        let admit = |authority| hosts.admit(Some(authority), Instant::now(), lookup);
+        assert_eq!(
+            admit("DESK.example.test:8443").await,
+            Some(LoopbackRequestHost::Forwarded)
+        );
+        assert_eq!(reads.get(), 0);
+        for other in [
+            "desk.example.test",
+            "desk.example.test:8444",
+            "other.example.test:8443",
+        ] {
+            assert_eq!(admit(other).await, None);
+        }
+    }
+
+    #[tokio::test]
     async fn unknown_hosts_read_the_tailscale_name_at_most_once_per_interval() {
         let hosts = LoopbackHosts::default();
         let start = Instant::now();
@@ -332,7 +370,7 @@ mod tests {
                     read(&reads, enabled())
                 })
                 .await,
-            Some(LoopbackRequestHost::TailscaleName),
+            Some(LoopbackRequestHost::Forwarded),
             "the first forwarded request learns the name"
         );
         assert_eq!(reads.get(), 1);
@@ -380,7 +418,7 @@ mod tests {
                     read(&reads, enabled())
                 })
                 .await,
-            Some(LoopbackRequestHost::TailscaleName),
+            Some(LoopbackRequestHost::Forwarded),
             "an unavailable access keeps the known name"
         );
         assert_eq!(reads.get(), 2);

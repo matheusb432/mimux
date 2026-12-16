@@ -120,10 +120,12 @@ impl TestServer {
             &credential,
             state.database.clone(),
             origin,
+            None,
             tailscale,
         );
         let transport = crate::webtransport::TransportRuntime::bind(
             crate::webtransport::ListenerAddressChoice::Routed {
+                proxy_stream_ip: None,
                 loopback: std::net::Ipv4Addr::LOCALHOST.into(),
             },
             0,

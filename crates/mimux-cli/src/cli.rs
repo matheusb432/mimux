@@ -162,10 +162,10 @@ pub struct ConnectArgs {
 
 #[derive(Debug, Args)]
 pub struct PairArgs {
-    /// Choose the enabled connection to pair through.
-    #[arg(long, value_enum, default_value = "tailscale")]
-    pub via: PairRoute,
-    /// Require this address to match the selected connection.
+    /// Restrict pairing to this route. Without an origin the default is Tailscale.
+    #[arg(long, value_enum)]
+    pub via: Option<PairRoute>,
+    /// Pair at this configured origin. With --via, it must match that route.
     #[arg(long, value_parser = crate::connections::parse_origin)]
     pub origin: Option<mimux_models::connections::ConnectionOrigin>,
     /// Emit the pairing URL and expiry as JSON.
@@ -376,12 +376,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pairing_defaults_to_tailscale() {
-        let cli = Cli::try_parse_from(["mimux", "pair"]).unwrap();
+    fn an_explicit_origin_does_not_imply_a_tailscale_requirement() {
+        let cli = Cli::try_parse_from(["mimux", "pair", "--origin", "https://desk.example.test"])
+            .unwrap();
         assert!(matches!(
             cli.command,
             Command::Pair(PairArgs {
-                via: PairRoute::Tailscale,
+                via: None,
+                origin: Some(_),
                 ..
             })
         ));

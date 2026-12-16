@@ -42,7 +42,7 @@ use crate::support::{
     relay_fixture::{CAFE_GATEWAY, RelayFixture},
 };
 
-/// A page Tailscale serves, which the relay admits while the computer list names no pages.
+/// A Tailscale page named in the fixture's computer list.
 const TAILNET_PAGE: &str = "https://desk.tail1234.ts.net";
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_INTERVAL: Duration = Duration::from_millis(100);
@@ -401,11 +401,13 @@ async fn sessions_from_pages_the_relay_does_not_admit_or_at_another_path_are_ref
         );
     }
 
-    fixture
-        .write_computer_list(
-            "page_origins = [\"https://notebook.tail1234.ts.net\"]\n[[computers]]\nname = \"tower\"\nmac = \"02:00:00:00:00:0a\"\nhome_gateway_mac = \"02:00:00:00:00:01\"\naddresses = [\"tower.test\"]\n",
-        )
-        .unwrap();
+    let computers = r#"[[computers]]
+name = "tower"
+mac = "02:00:00:00:00:0a"
+home_gateway_mac = "02:00:00:00:00:01"
+addresses = ["tower.test"]
+"#;
+    fixture.write_computer_list(computers).unwrap();
     let unlisted = PageSession::open(
         address,
         &listed,
@@ -416,16 +418,15 @@ async fn sessions_from_pages_the_relay_does_not_admit_or_at_another_path_are_ref
     .unwrap();
     assert!(
         matches!(unlisted, Err(ConnectingError::SessionRejected)),
-        "a page the list leaves out"
+        "an absent page list admits no pages"
     );
-    let listed_page = PageSession::open(
-        address,
-        &listed,
-        Some("https://notebook.tail1234.ts.net"),
-        PHONE_RELAY_SESSION_PATH,
-    )
-    .await
-    .unwrap();
+    let proxy = "https://desk.example.test:8443";
+    fixture
+        .write_computer_list(&format!("page_origins = ['{proxy}']\n{computers}"))
+        .unwrap();
+    let listed_page = PageSession::open(address, &listed, Some(proxy), PHONE_RELAY_SESSION_PATH)
+        .await
+        .unwrap();
     assert!(listed_page.is_ok(), "{:?}", listed_page.err());
 }
 

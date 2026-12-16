@@ -32,6 +32,7 @@ use tempfile::TempDir;
 pub const HOME_GATEWAY: &str = "02:00:00:00:00:01";
 pub const CAFE_GATEWAY: &str = "02:00:00:00:00:02";
 const COMPUTERS: &str = r#"
+page_origins = ["https://desk.tail1234.ts.net"]
 [[computers]]
 name = "tower"
 mac = "02:00:00:00:00:0a"

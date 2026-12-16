@@ -256,6 +256,30 @@ fn the_list_names_the_pages_tailscale_serves_on_this_box_and_its_hosts_on_the_ta
 }
 
 #[test]
+fn the_configured_proxy_reaches_the_relay_list_with_or_without_tailscale() {
+    let origin = "https://desk.example.test:8443";
+    for (script, expected) in [
+        (UNREADABLE_TAILSCALE, vec![origin]),
+        (
+            FAKE_TAILSCALE,
+            vec![
+                origin,
+                "https://test-host.example.ts.net",
+                "https://desk.example.ts.net",
+            ],
+        ),
+    ] {
+        let fixture = PhoneComputersFixture::with_tailscale(script);
+        std::fs::write(
+            fixture.root.join("xdg-config/mimux/config.toml"),
+            format!("{CONFIGURATION}\n[server]\nproxy_origin = '{origin}'\n"),
+        )
+        .unwrap();
+        assert_eq!(page_origins(&fixture.write(None).list), Some(expected));
+    }
+}
+
+#[test]
 fn while_tailscale_is_unreadable_the_list_keeps_the_pages_the_phone_had() {
     let fixture = PhoneComputersFixture::with_tailscale(UNREADABLE_TAILSCALE);
 
