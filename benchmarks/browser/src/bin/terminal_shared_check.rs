@@ -71,7 +71,7 @@ async fn main() -> Result<()> {
     outcome?;
     closed?;
     println!(
-        "Both viewers followed the PTY through attachment, input, automatic replies and a split image."
+        "The visible phone kept its grid through typing and image output. The desktop recovered its size on detach."
     );
     Ok(())
 }
@@ -99,16 +99,13 @@ async fn run(server: &ServerProcess, wide: &Page, phone: &Page) -> Result<()> {
     let phone_grid = grid(phone, "attached", |cols, _| cols < desktop_grid.0).await?;
     grid(wide, "attached", |cols, rows| (cols, rows) == phone_grid).await?;
 
-    for (page, key, stage, expected) in [
-        (wide, "w", "wide", desktop_grid),
-        (phone, "p", "phone", phone_grid),
-    ] {
+    for (page, key, stage) in [(wide, "w", "wide"), (phone, "p", "phone")] {
         page.locator(handles::TERM_HOST)
             .locator("textarea")
             .press(key, None)
             .await?;
         for viewer in [wide, phone] {
-            grid(viewer, stage, |cols, rows| (cols, rows) == expected).await?;
+            grid(viewer, stage, |cols, rows| (cols, rows) == phone_grid).await?;
         }
     }
 
@@ -155,6 +152,8 @@ async fn run(server: &ServerProcess, wide: &Page, phone: &Page) -> Result<()> {
             "the split Kitty transmission did not paint its red image"
         );
     }
+    phone.goto("about:blank", None).await?;
+    grid(wide, "phone", |cols, rows| (cols, rows) == desktop_grid).await?;
     Ok(())
 }
 

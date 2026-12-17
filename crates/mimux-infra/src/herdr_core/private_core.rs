@@ -168,7 +168,10 @@ impl Attachment {
                     session_name: name.clone(),
                 },
                 dimensions,
-                visibility,
+                mimux_models::terminal::TerminalViewer {
+                    visibility,
+                    phone: false,
+                },
             )
             .unwrap();
         let (mut reader, input) = session.take_io().unwrap().into_parts();

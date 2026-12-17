@@ -263,6 +263,7 @@ fn bench_client_controls(
         c,
         &TerminalHello {
             resize_notifications: false,
+            phone: false,
             held_recent_files: None,
             target: TerminalTarget::Named(mimux_models::HostSession::local(session_name.clone())),
             dimensions,

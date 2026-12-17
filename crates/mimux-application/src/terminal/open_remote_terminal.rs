@@ -1,7 +1,7 @@
 use mimux_models::{
     HostSession, RemoteHost, RemoteHostListing, RemoteHostSessions, RemoteHostUnavailable,
     SessionName,
-    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
+    terminal::{TerminalViewer, dimensions::TerminalDimensions},
 };
 use thiserror::Error;
 
@@ -12,7 +12,7 @@ pub struct OpenRemoteTerminal {
     pub host: RemoteHost,
     pub session_name: SessionName,
     pub dimensions: TerminalDimensions,
-    pub visibility: TerminalVisibility,
+    pub viewer: TerminalViewer,
 }
 
 pub struct OpenedRemoteTerminal {
@@ -91,7 +91,7 @@ pub async fn execute(
             &command.host,
             &command.session_name,
             command.dimensions,
-            command.visibility,
+            command.viewer,
         )
     })
     .await
@@ -202,7 +202,7 @@ mod tests {
             _: &RemoteHost,
             _: &SessionName,
             _: TerminalDimensions,
-            _: TerminalVisibility,
+            _: TerminalViewer,
         ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
             self.opened.fetch_add(1, Ordering::SeqCst);
             Ok(Box::new(Session))
@@ -240,7 +240,10 @@ mod tests {
                 host: host(),
                 session_name: session(name),
                 dimensions: TerminalDimensions::try_new(80, 24).unwrap(),
-                visibility: TerminalVisibility::Shown,
+                viewer: TerminalViewer {
+                    visibility: mimux_models::terminal::TerminalVisibility::Shown,
+                    phone: false,
+                },
             },
             &[RemoteHostSessions {
                 connection: mimux_models::RemoteHostConnection::default(),

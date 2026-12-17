@@ -93,7 +93,9 @@ A fresh multiplexer stream resets the renderer through its write queue, so outpu
 ## Shared herdr-core screens
 
 The [herdr-core attachment](../../../crates/mimux-infra/src/herdr_core/attachment.rs) keeps an interactive channel for the viewer's preferred size, display facts and input.
-A shown attachment, a resize or typing can set the program's grid. Terminal replies travel as automatic input so a cursor query cannot take the size away from another viewer.
+A visible phone sets the shared grid while it shows that terminal. Desktop typing and resizes leave the phone in control. When the phone switches away, backgrounds or disconnects, a visible desktop can use its own size again.
+The [PWA](../../../crates/mimux-browser/src/views/terminal/terminal_runtime/terminal_session_runtime.rs) identifies phone layouts by touch input and the viewport's shorter edge when mounting the terminal.
+Terminal replies travel as automatic input so a cursor query cannot take the size away from another viewer.
 On a core offering resize notifications, an observer channel supplies the output and reports the shared grid before the replacement paint.
 [The bridge](../../../crates/mimux-server/src/stream/output.rs) sends those sizes in output order to clients that request them, including through a relay.
 The PWA and mimux-gui retain their local fit for the next size claim while rendering the program's grid.

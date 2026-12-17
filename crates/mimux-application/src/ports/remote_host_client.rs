@@ -2,7 +2,7 @@ use mimux_models::{
     ProjectId, ProjectPath, RemoteHost, RemoteHostFailureKind, ScratchSessionBase, SessionName,
     UploadFileBytes, UploadFileName,
     files::AbsoluteFilePath,
-    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
+    terminal::{TerminalViewer, dimensions::TerminalDimensions},
 };
 use thiserror::Error;
 
@@ -68,7 +68,7 @@ pub trait RemoteTerminalClient: Clone + Send + Sync + 'static {
         host: &RemoteHost,
         session: &SessionName,
         dimensions: TerminalDimensions,
-        visibility: TerminalVisibility,
+        viewer: TerminalViewer,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
 }
 

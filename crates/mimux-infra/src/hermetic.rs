@@ -7,7 +7,7 @@ use mimux_application::ports::{
 use mimux_models::{
     ProjectPath, SessionName,
     claude_usage::{ClaudeAccount, UsageWindows},
-    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
+    terminal::{TerminalViewer, dimensions::TerminalDimensions},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -61,7 +61,7 @@ impl TerminalClient for NullTerminalClient {
         &self,
         target: &TerminalTarget,
         _dimensions: TerminalDimensions,
-        _visibility: TerminalVisibility,
+        _viewer: TerminalViewer,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         Err(TerminalClientError::Open(anyhow::anyhow!(
             "hermetic mode cannot open terminal target '{}'",
@@ -104,7 +104,10 @@ mod tests {
             .open(
                 &target,
                 TerminalDimensions::default(),
-                TerminalVisibility::Shown,
+                TerminalViewer {
+                    visibility: mimux_models::terminal::TerminalVisibility::Shown,
+                    phone: false,
+                },
             )
             .err()
             .unwrap();

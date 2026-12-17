@@ -784,17 +784,79 @@ async fn viewers_follow_the_typing_viewers_grid_before_repaint_and_replies_leave
     expect_grid(&mut desktop, wide).await;
     send_terminal_input(&mut desktop, b"echo marker-$((6 * 7))\r".to_vec()).await;
     output_until(&mut desktop, "marker-42").await;
-    let mut phone = connect_named_terminal(server.port(), "work").await;
-    expect_grid(&mut phone, wide).await;
-    send_client_frame(&mut phone, &TerminalClientFrame::Resize(narrow)).await;
+    let mut second = connect_named_terminal(server.port(), "work").await;
+    expect_grid(&mut second, wide).await;
+    send_client_frame(&mut second, &TerminalClientFrame::Resize(narrow)).await;
     expect_grid(&mut desktop, narrow).await;
     output_until(&mut desktop, "marker-42").await;
-    expect_grid(&mut phone, narrow).await;
+    expect_grid(&mut second, narrow).await;
 
     let reply = mimux_wire::terminal::TerminalData::try_new(b"stty size\r".as_slice()).unwrap();
     send_client_frame(&mut desktop, &TerminalClientFrame::AutomaticInput(reply)).await;
-    output_until(&mut phone, "18 50").await;
+    output_until(&mut second, "18 50").await;
     send_terminal_input(&mut desktop, b"stty size\r".to_vec()).await;
-    expect_grid(&mut phone, wide).await;
-    output_until(&mut phone, "40 120").await;
+    expect_grid(&mut second, wide).await;
+    output_until(&mut second, "40 120").await;
+}
+
+#[tokio::test]
+async fn a_visible_phone_keeps_the_grid_through_desktop_attach_typing_and_resize() {
+    use mimux_wire::terminal::{
+        TerminalHello, TerminalTarget, TerminalView, TerminalVisibility, encode_terminal_hello,
+    };
+    let Some(fixture) = HerdrCoreFixture::new() else {
+        return;
+    };
+    let server = support::spawn_on_free_port(|port| fixture.spawn_server(port));
+    let mut terminal = TerminalSessionServiceClient::new(support::connect(server.port()).await);
+    terminal
+        .start_scratch_terminal_session(StartScratchTerminalSessionRequest {
+            name_base: "work".to_owned(),
+            host: None,
+            directory: None,
+        })
+        .await
+        .unwrap();
+    let narrow = TerminalDimensions::try_new(50, 18).unwrap();
+    let wide = TerminalDimensions::try_new(104, 32).unwrap();
+    let hello = encode_terminal_hello(&TerminalHello {
+        target: TerminalTarget::Named(mimux_models::HostSession::local(super::session_name(
+            "work",
+        ))),
+        dimensions: narrow,
+        phone: true,
+        resize_notifications: true,
+        visibility: TerminalVisibility::Shown,
+        output_cadence: None,
+        held_recent_files: None,
+    });
+    let request = mimux_wire::pb::stream_open::Request::Terminal(hello);
+    let mut phone = TestWebTransport::new(support::open_stream(server.port(), request).await);
+    expect_grid(&mut phone, narrow).await;
+    let mut desktop = connect_named_terminal(server.port(), "work").await;
+    expect_grid(&mut desktop, narrow).await;
+    send_client_frame(&mut desktop, &TerminalClientFrame::Resize(wide)).await;
+    send_terminal_input(&mut desktop, b"stty size\r".to_vec()).await;
+    output_until(&mut desktop, "18 50").await;
+    for (index, view) in [TerminalView::Hidden, TerminalView::Withheld]
+        .into_iter()
+        .enumerate()
+    {
+        send_client_frame(&mut phone, &TerminalClientFrame::Visibility(view)).await;
+        expect_grid(&mut desktop, wide).await;
+        send_client_frame(
+            &mut phone,
+            &TerminalClientFrame::Visibility(TerminalView::Shown),
+        )
+        .await;
+        expect_grid(&mut desktop, narrow).await;
+        send_terminal_input(
+            &mut desktop,
+            format!("printf 'round{index}-'; stty size\r").into_bytes(),
+        )
+        .await;
+        output_until(&mut desktop, &format!("round{index}-18 50")).await;
+    }
+    drop(phone);
+    expect_grid(&mut desktop, wide).await;
 }

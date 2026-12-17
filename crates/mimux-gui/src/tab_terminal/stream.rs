@@ -257,6 +257,7 @@ impl StreamChannels {
         grace: &mut HiddenGrace,
     ) -> Attempt {
         let hello = TerminalHello {
+            phone: false,
             resize_notifications: true,
             held_recent_files: None,
             target: TerminalTarget::Named(target.clone()),

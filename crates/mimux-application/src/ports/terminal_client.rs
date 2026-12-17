@@ -4,7 +4,7 @@ use mimux_models::{
     ProjectPath, SessionName,
     files::AbsolutePath,
     terminal::{
-        AttachedTerminal, TerminalCell, TerminalView, TerminalVisibility,
+        AttachedTerminal, TerminalCell, TerminalView, TerminalViewer,
         dimensions::TerminalDimensions,
     },
 };
@@ -239,7 +239,7 @@ pub trait TerminalClient: Send + Sync + 'static {
         &self,
         target: &TerminalTarget,
         dimensions: TerminalDimensions,
-        visibility: TerminalVisibility,
+        viewer: TerminalViewer,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
 
     /// Creates a detached project terminal session whose shell starts in `directory`.
@@ -292,9 +292,9 @@ impl<T: TerminalClient + ?Sized> TerminalClient for Arc<T> {
         &self,
         target: &TerminalTarget,
         dimensions: TerminalDimensions,
-        visibility: TerminalVisibility,
+        viewer: TerminalViewer,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
-        (**self).open(target, dimensions, visibility)
+        (**self).open(target, dimensions, viewer)
     }
 
     fn create(

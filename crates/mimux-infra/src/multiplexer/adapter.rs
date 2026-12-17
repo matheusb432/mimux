@@ -13,7 +13,7 @@ use mimux_application::ports::{
 use mimux_models::{
     ProjectPath, SessionName, SessionNameError,
     files::AbsolutePath,
-    terminal::{TerminalCell, TerminalView, TerminalVisibility, dimensions::TerminalDimensions},
+    terminal::{TerminalCell, TerminalView, TerminalViewer, dimensions::TerminalDimensions},
 };
 
 use super::{
@@ -151,7 +151,7 @@ impl<D: MultiplexerDriver> TerminalClient for MultiplexerAdapter<D> {
         &self,
         target: &TerminalTarget,
         dimensions: TerminalDimensions,
-        visibility: TerminalVisibility,
+        viewer: TerminalViewer,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         let session_name = session_target::<D>(target)?;
         if !D::addresses(session_name) {
@@ -166,7 +166,7 @@ impl<D: MultiplexerDriver> TerminalClient for MultiplexerAdapter<D> {
                 server_start: self.server_start,
                 session_name,
                 dimensions,
-                visibility,
+                viewer,
             })
             .map_err(TerminalClientError::Open)
     }
@@ -226,7 +226,7 @@ pub(crate) struct AttachmentRequest<'request> {
     pub(crate) server_start: MultiplexerServerStart,
     pub(crate) session_name: &'request SessionName,
     pub(crate) dimensions: TerminalDimensions,
-    pub(crate) visibility: TerminalVisibility,
+    pub(crate) viewer: TerminalViewer,
 }
 
 /// Runs the driver's attach client for the request's session in a PTY of its own.
@@ -236,7 +236,7 @@ pub(super) fn open_pty_attachment<D: MultiplexerDriver>(
 ) -> anyhow::Result<Box<dyn TerminalSession>> {
     let spec = ChildSpec {
         program: driver.executable().to_owned(),
-        args: D::attach_args(request.session_name, request.visibility),
+        args: D::attach_args(request.session_name, request.viewer.visibility),
     };
     let process = PtyProcess::spawn(&spec, request.home, request.dimensions)?;
     let visibility_control = Arc::new(ClientVisibility {

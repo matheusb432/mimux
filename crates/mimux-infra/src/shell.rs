@@ -1,7 +1,7 @@
 //! Direct login-shell terminal adapter.
 
 use mimux_models::terminal::{
-    TerminalInstancePort, TerminalVisibility, dimensions::TerminalDimensions,
+    TerminalInstancePort, TerminalViewer, dimensions::TerminalDimensions,
 };
 
 mod session;
@@ -186,7 +186,7 @@ impl TerminalClient for LocalShellTerminalClient {
         &self,
         target: &TerminalTarget,
         dimensions: TerminalDimensions,
-        _visibility: TerminalVisibility,
+        _viewer: TerminalViewer,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         let (session_name, directory) = project_shell_target(target)?;
         if let Some(attachment) = self.attach_once(session_name, directory, dimensions)? {
@@ -295,7 +295,10 @@ mod tests {
             .open(
                 &target,
                 TerminalDimensions::default(),
-                TerminalVisibility::Shown,
+                TerminalViewer {
+                    visibility: mimux_models::terminal::TerminalVisibility::Shown,
+                    phone: false,
+                },
             )
             .unwrap();
         let (mut reader, input) = session.take_io().unwrap().into_parts();

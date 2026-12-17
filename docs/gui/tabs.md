@@ -5,7 +5,7 @@
 The window shows the selected profile's saved tabs, the same tabs the phone and other clients open, and follows their changes.
 It opens on the session palette and shows the first saved tab once the tabs are restored; with no saved tab, the palette stays.
 
-When another viewer sizes a shared herdr-core session, the desktop follows [the program's grid](../agents/terminal/streams.md#renderer-sizing-and-repaint).
+When another viewer sizes a shared herdr-core session, the desktop follows [the program's grid](../agents/terminal/streams.md#shared-herdr-core-screens).
 If the grid is taller or wider than the window, the desktop shrinks the cells to fit and restores the configured size when there is room.
 
 The window remembers its profile; its first launch uses the server's active profile.

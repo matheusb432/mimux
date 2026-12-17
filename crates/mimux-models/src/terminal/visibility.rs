@@ -1,3 +1,10 @@
+/// The viewer opening a terminal. A visible phone sets the shared herdr-core grid.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalViewer {
+    pub visibility: TerminalVisibility,
+    pub phone: bool,
+}
+
 /// Whether a terminal attachment's viewer is showing it.
 ///
 /// A hidden attachment stops sizing windows it shares with other clients, so they keep their

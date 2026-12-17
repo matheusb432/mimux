@@ -101,6 +101,7 @@ mod tests {
 
     fn hello(target: TerminalTarget) -> Vec<u8> {
         encode_terminal_hello(&TerminalHello {
+            phone: false,
             resize_notifications: false,
             held_recent_files: None,
             target,

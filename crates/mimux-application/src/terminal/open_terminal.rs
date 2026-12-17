@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use mimux_models::{
     SessionName, TerminalShellLifecycle,
-    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
+    terminal::{TerminalViewer, dimensions::TerminalDimensions},
 };
 use thiserror::Error;
 
@@ -12,7 +12,7 @@ use crate::ports::{TerminalClient, TerminalClientError, TerminalSession};
 pub struct OpenTerminal {
     pub session_name: SessionName,
     pub dimensions: TerminalDimensions,
-    pub visibility: TerminalVisibility,
+    pub viewer: TerminalViewer,
 }
 
 pub struct OpenedTerminal {
@@ -51,7 +51,7 @@ pub async fn execute(
             return Ok(None);
         }
         terminal
-            .open(&target, command.dimensions, command.visibility)
+            .open(&target, command.dimensions, command.viewer)
             .map(Some)
     })
     .await

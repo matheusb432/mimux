@@ -70,6 +70,7 @@ mod virtual_images;
 pub struct HerdrCore {
     executable: Arc<str>,
     images: Arc<virtual_images::Cache>,
+    viewers: Arc<attachment::viewers::Viewers>,
     /// Reads the user manager's environment; a program name searched on `PATH` unless a test
     /// names its stand-in.
     #[cfg(target_os = "linux")]
@@ -102,6 +103,7 @@ impl HerdrCore {
         Self {
             executable: executable.into(),
             images: Arc::default(),
+            viewers: Arc::default(),
             #[cfg(target_os = "linux")]
             busctl: "busctl".into(),
             instance_port: TerminalInstancePort::default(),

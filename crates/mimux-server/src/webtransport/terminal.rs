@@ -12,15 +12,18 @@ use mimux_application::{
         remote_host_admission,
     },
 };
-use mimux_models::{RemoteHost, RemoteHostSignOfLife, TerminalMultiplexer, terminal::SessionName};
+use mimux_models::{
+    RemoteHost, RemoteHostSignOfLife, TerminalMultiplexer,
+    terminal::{SessionName, TerminalViewer},
+};
 use mimux_wire::{
     feed_fingerprint::FeedFingerprint,
     pb,
     terminal::{
         TerminalDimensions, TerminalHello, TerminalOutputCadence, TerminalRecentFilesUpdate,
         TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame,
-        TerminalServerFrameEncoder, TerminalStreamState, TerminalTarget, TerminalVisibility,
-        decode_terminal_hello, recent_files_fingerprint,
+        TerminalServerFrameEncoder, TerminalStreamState, TerminalTarget, decode_terminal_hello,
+        recent_files_fingerprint,
     },
 };
 
@@ -91,7 +94,7 @@ async fn close_terminal_error(socket: StreamSocket, error: Error) -> anyhow::Res
 struct TerminalOpening {
     resize_notifications: bool,
     dimensions: TerminalDimensions,
-    visibility: TerminalVisibility,
+    viewer: TerminalViewer,
     output_cadence: Option<TerminalOutputCadence>,
     held_recent_files: Option<FeedFingerprint>,
 }
@@ -208,7 +211,7 @@ async fn handle_named_terminal_socket(
     let TerminalOpening {
         resize_notifications,
         dimensions,
-        visibility,
+        viewer,
         output_cadence,
         held_recent_files,
     } = opening;
@@ -245,7 +248,7 @@ async fn handle_named_terminal_socket(
         OpenTerminal {
             session_name: session_name.clone(),
             dimensions,
-            visibility,
+            viewer,
         },
         state.active_terminal_shell_lifecycle,
         &state.database,
@@ -314,7 +317,7 @@ async fn handle_remote_terminal_socket(
     let TerminalOpening {
         resize_notifications,
         dimensions,
-        visibility,
+        viewer,
         output_cadence,
         held_recent_files: _,
     } = opening;
@@ -332,7 +335,7 @@ async fn handle_remote_terminal_socket(
             host: host.clone(),
             session_name,
             dimensions,
-            visibility,
+            viewer,
         },
         &state.remote_hosts.snapshot(),
         &state.remote_hosts.client,
@@ -490,6 +493,7 @@ pub(super) async fn handle_terminal_socket(
         target,
         dimensions,
         visibility,
+        phone,
         output_cadence,
         held_recent_files,
     } = match decode_terminal_hello(hello) {
@@ -512,7 +516,7 @@ pub(super) async fn handle_terminal_socket(
                     TerminalOpening {
                         resize_notifications,
                         dimensions,
-                        visibility,
+                        viewer: TerminalViewer { visibility, phone },
                         output_cadence,
                         held_recent_files,
                     },
@@ -528,7 +532,7 @@ pub(super) async fn handle_terminal_socket(
                     TerminalOpening {
                         resize_notifications,
                         dimensions,
-                        visibility,
+                        viewer: TerminalViewer { visibility, phone },
                         output_cadence,
                         held_recent_files,
                     },

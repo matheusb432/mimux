@@ -212,7 +212,7 @@ mod tests {
             &self,
             _target: &TerminalTarget,
             _dimensions: TerminalDimensions,
-            _visibility: mimux_models::terminal::TerminalVisibility,
+            _viewer: mimux_models::terminal::TerminalViewer,
         ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
             Err(TerminalClientError::Open(anyhow::anyhow!(
                 "creation tests open no terminals"

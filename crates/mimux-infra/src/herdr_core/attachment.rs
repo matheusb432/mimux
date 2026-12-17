@@ -70,6 +70,7 @@ use crate::multiplexer::{
 mod display;
 mod link;
 mod size_reports;
+pub(super) mod viewers;
 
 /// Scrollback lines a flip asks herdr-core to paint before the screen, as many as the user's tmux
 /// keeps; herdr-core keeps fewer.
@@ -236,6 +237,7 @@ struct StreamState {
     /// Feeds the attachment's output until it ends.
     relay: Option<SyncSender<Relayed>>,
     dimensions: TerminalDimensions,
+    channel_size: TerminalDimensions,
     visibility: TerminalVisibility,
     /// Whether the viewer takes no output, so no channel is open until it does.
     withheld: bool,
@@ -264,6 +266,8 @@ struct Shared {
     /// The terminal the attachment shows, which changes as an attach's result arrives, before
     /// the reader relays the new terminal's paint.
     shown: watch::Sender<AttachedTerminal>,
+    phone: bool,
+    grid: Mutex<()>,
     flips: Mutex<FlipState>,
     stream: Mutex<StreamState>,
 }
@@ -361,6 +365,8 @@ impl Shared {
             let stream = self.stream();
             (stream.dimensions, stream.visibility, stream.display.clone())
         };
+        let phone = self.phone_size(terminal);
+        let dimensions = phone.unwrap_or(dimensions);
         let observe = self.link.resize_notifications();
         let params = json!({
             "terminal": terminal.as_str(),
@@ -368,34 +374,22 @@ impl Shared {
             "rows": dimensions.rows(),
             "history": if observe { 0 } else { history },
             "display": display,
-            // A hidden attachment sets no size until it is shown.
-            "resumed": visibility == TerminalVisibility::Hidden,
+            // Attaching a desktop behind a phone must not reflow the program.
+            "resumed": visibility == TerminalVisibility::Hidden || phone.is_some(),
         });
         let me = self.me.clone();
         let takes_automatic_input = self.link.takes_automatic_input();
         let on_result: ResultHook = Box::new(move |result: &Value| {
             if let Some(shared) = me.upgrade() {
-                shared.attached(attached, result, takes_automatic_input);
+                shared.attached(attached, result, takes_automatic_input, dimensions);
             }
         });
         self.link
             .call("terminal.attach", &params, Some(on_result))?;
-        let (channel, size) = {
-            let stream = self.stream();
-            // A resize, or a show, that arrived while attaching applies now.
-            let missed = stream.dimensions != dimensions || visibility != stream.visibility;
-            (
-                stream.channel,
-                (missed && stream.visibility == TerminalVisibility::Shown)
-                    .then_some(stream.dimensions),
-            )
-        };
-        let channel = channel.ok_or_else(|| {
+        let channel = self.stream().channel.ok_or_else(|| {
             CallError::Refused("herdr-core attached without naming a channel".to_owned())
         })?;
-        if let Some(size) = size {
-            self.send_size(channel, size);
-        }
+        self.sync_grid(channel, visibility == TerminalVisibility::Hidden);
         if observe {
             self.observe(terminal, dimensions, history)?;
         }
@@ -464,7 +458,13 @@ impl Shared {
     }
 
     /// Streams the attach channel `result` names, which shows `attached`, from here on.
-    fn attached(&self, attached: AttachedTerminal, result: &Value, takes_automatic_input: bool) {
+    fn attached(
+        &self,
+        attached: AttachedTerminal,
+        result: &Value,
+        takes_automatic_input: bool,
+        dimensions: TerminalDimensions,
+    ) {
         let channel = FrameChannel::from_reply(result);
         {
             let mut stream = self.stream();
@@ -474,6 +474,7 @@ impl Shared {
             }
             stream.images = self.driver.images.viewer(result);
             stream.attached = attached;
+            stream.channel_size = dimensions;
             stream.size_report_mode = SizeReportMode::default();
             stream.automatic_input = takes_automatic_input && result["automatic_input"] == true;
         }
@@ -593,9 +594,11 @@ impl Shared {
             };
             (stream.channel, kind)
         };
-        if let Some(channel) = channel
-            && let Err(error) = self.link.send(channel, kind, frame)
-        {
+        let Some(channel) = channel else { return };
+        if kind == FrameKind::Data {
+            self.sync_grid(channel, false);
+        }
+        if let Err(error) = self.link.send(channel, kind, frame) {
             tracing::debug!(
                 error = format!("{error:#}"),
                 "herdr-core input did not reach the core"
@@ -744,6 +747,9 @@ fn flip_to(shared: &Shared, attached: AttachedTerminal) {
         stream.flip += 1;
         stream.take_channels()
     };
+    if shared.stream().visibility == TerminalVisibility::Shown {
+        shared.release_phone_grid();
+    }
     // The core reads frames in order, so the keys typed before the flip reach their terminal.
     for channel in replaced.into_iter().flatten() {
         let _ = shared.link.send(channel, FrameKind::Close, &[]);
@@ -895,6 +901,8 @@ impl HerdrCoreAttachment {
             terminals,
             link: Arc::clone(&link),
             shown: shown_sender,
+            phone: request.viewer.phone,
+            grid: Mutex::new(()),
             flips: Mutex::new(FlipState { stopping: false }),
             stream: Mutex::new(StreamState {
                 attached: AttachedTerminal::Session,
@@ -905,7 +913,8 @@ impl HerdrCoreAttachment {
                 flip: 0,
                 relay: Some(relay),
                 dimensions: request.dimensions,
-                visibility: request.visibility,
+                channel_size: request.dimensions,
+                visibility: request.viewer.visibility,
                 withheld: false,
                 display: DisplayFacts::default(),
                 size_watch: None,
@@ -913,6 +922,7 @@ impl HerdrCoreAttachment {
                 returns: Vec::new(),
             }),
         });
+        driver.viewers.register(&shared);
         let streams: Weak<Shared> = Arc::downgrade(&shared);
         link.serve(streams);
         let (input, input_receiver) = mpsc::channel(INPUT_QUEUE_DEPTH);
@@ -960,10 +970,14 @@ impl HerdrCoreAttachment {
         // An unclaimed reader would leave the link's reader waiting on a full relay, and an
         // unclaimed input sender would keep the input queue open.
         self.io = None;
-        {
+        let previous = {
             let mut stream = self.shared.stream();
-            stream.channel = None;
             stream.relay = None;
+            stream.channel = None;
+            std::mem::replace(&mut stream.visibility, TerminalVisibility::Hidden)
+        };
+        if previous == TerminalVisibility::Shown {
+            self.shared.release_phone_grid();
         }
         // Calls waiting on the link fail once it closes, which ends a flip under way.
         self.shared.link.close();
@@ -1018,7 +1032,7 @@ impl TerminalSession for HerdrCoreAttachment {
                 .filter(|_| stream.visibility == TerminalVisibility::Shown)
         };
         if let Some(channel) = channel {
-            self.shared.send_size(channel, dimensions);
+            self.shared.sync_grid(channel, true);
         }
         Ok(())
     }
@@ -1042,16 +1056,17 @@ struct AttachmentVisibility {
 /// What a view change does to the attachment's channel.
 enum ChannelChange {
     Reopen(AttachedTerminal, [Option<FrameChannel>; 2]),
-    Keep(Option<(FrameChannel, TerminalDimensions)>),
+    Keep(Option<FrameChannel>),
 }
 
 impl TerminalVisibilityControl for AttachmentVisibility {
     fn set_view(&self, view: TerminalView) -> anyhow::Result<()> {
         let shared = &self.shared;
         let flips = shared.flips();
+        let previous;
         let change = {
             let mut stream = shared.stream();
-            stream.visibility = view.visibility();
+            previous = std::mem::replace(&mut stream.visibility, view.visibility());
             let withheld = view == TerminalView::Withheld;
             let was_withheld = std::mem::replace(&mut stream.withheld, withheld);
             match (withheld, was_withheld) {
@@ -1064,13 +1079,13 @@ impl TerminalVisibilityControl for AttachmentVisibility {
                     stream.flip += 1;
                     ChannelChange::Reopen(stream.attached, stream.take_channels())
                 }
-                _ => ChannelChange::Keep(
-                    (view == TerminalView::Shown)
-                        .then_some(stream.channel.map(|channel| (channel, stream.dimensions)))
-                        .flatten(),
-                ),
+                _ => ChannelChange::Keep(stream.channel.filter(|_| view == TerminalView::Shown)),
             }
         };
+        if previous == TerminalVisibility::Shown && view.visibility() == TerminalVisibility::Hidden
+        {
+            shared.release_phone_grid();
+        }
         match change {
             ChannelChange::Reopen(attached, previous) => {
                 shared.relay(VIEWER_RESET.to_vec());
@@ -1096,8 +1111,8 @@ impl TerminalVisibilityControl for AttachmentVisibility {
                     shared.relay(ASK_DISPLAY.to_vec());
                 }
             }
-            ChannelChange::Keep(Some((channel, dimensions))) => {
-                shared.send_size(channel, dimensions);
+            ChannelChange::Keep(Some(channel)) => {
+                shared.sync_grid(channel, true);
                 // The viewer's colors may have changed while it showed something else.
                 shared.relay(ASK_DISPLAY.to_vec());
             }

@@ -78,6 +78,7 @@ pub struct TerminalHello {
     pub dimensions: TerminalDimensions,
     pub visibility: TerminalVisibility,
     pub resize_notifications: bool,
+    pub phone: bool,
     /// Absent for output written as soon as it is read.
     pub output_cadence: Option<TerminalOutputCadence>,
     /// The [`recent_files_fingerprint`] of the list the client holds for the session, which the
@@ -522,6 +523,7 @@ pub fn encode_terminal_hello(hello: &TerminalHello) -> pb::TerminalClientHello {
         TerminalTarget::Picker => None,
     };
     pb::TerminalClientHello {
+        phone: hello.phone,
         resize_notifications: hello.resize_notifications,
         held_recent_files_fingerprint: hello.held_recent_files.map(FeedFingerprint::to_wire),
         host,
@@ -568,6 +570,7 @@ pub fn decode_terminal_hello(
         target,
         dimensions,
         visibility: decode_visibility(hello.visibility),
+        phone: hello.phone,
         resize_notifications: hello.resize_notifications,
         output_cadence: hello
             .output_cadence_ms
@@ -661,6 +664,7 @@ mod tests {
                 visibility,
                 output_cadence: (visibility == TerminalVisibility::Shown)
                     .then(|| TerminalOutputCadence::try_from_interval_ms(250).unwrap()),
+                phone: visibility == TerminalVisibility::Hidden,
                 resize_notifications: visibility == TerminalVisibility::Shown,
                 held_recent_files: (visibility == TerminalVisibility::Hidden)
                     .then(|| FeedFingerprint::from_wire(9)),
@@ -977,6 +981,7 @@ mod tests {
     #[test]
     fn old_hellos_show_the_terminal_with_output_as_read() {
         let mut hello = encode_terminal_hello(&TerminalHello {
+            phone: false,
             resize_notifications: false,
             held_recent_files: None,
             target: TerminalTarget::Picker,
@@ -996,6 +1001,7 @@ mod tests {
     #[test]
     fn hellos_outside_the_supported_cadences_get_the_nearest_one() {
         let mut hello = encode_terminal_hello(&TerminalHello {
+            phone: false,
             resize_notifications: false,
             held_recent_files: None,
             target: TerminalTarget::Picker,

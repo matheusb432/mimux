@@ -41,6 +41,7 @@ async fn open_spinner(
 ) -> TestWebTransport {
     let request =
         mimux_wire::pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
+            phone: false,
             resize_notifications: false,
             held_recent_files: None,
             target: TerminalTarget::Named(HostSession::local(session_name("itest"))),

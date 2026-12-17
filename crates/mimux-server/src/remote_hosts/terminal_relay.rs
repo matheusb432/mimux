@@ -18,9 +18,7 @@ use mimux_infra::ssh::{
 };
 use mimux_models::{
     HostSession, RemoteHost, RemoteHostFailureKind, SessionName,
-    terminal::{
-        AttachedTerminal, TerminalView, TerminalVisibility, dimensions::TerminalDimensions,
-    },
+    terminal::{AttachedTerminal, TerminalView, TerminalViewer, dimensions::TerminalDimensions},
 };
 use mimux_wire::{
     streaming::FRAME_BYTES_MAX,
@@ -66,7 +64,7 @@ impl RemoteTerminalClient for RelayedTerminals {
         host: &RemoteHost,
         session: &SessionName,
         dimensions: TerminalDimensions,
-        visibility: TerminalVisibility,
+        viewer: TerminalViewer,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         let started_at = Instant::now();
         let (process, input, output) = self
@@ -81,7 +79,7 @@ impl RemoteTerminalClient for RelayedTerminals {
             hosts: self.hosts.clone(),
             runtime: self.runtime.clone(),
         };
-        open(session, dimensions, visibility, relay, input, output)
+        open(session, dimensions, viewer, relay, input, output)
             .map(|session| Box::new(session) as Box<dyn TerminalSession>)
     }
 }
@@ -199,7 +197,7 @@ impl RelayProcess {
 fn open(
     session: &SessionName,
     dimensions: TerminalDimensions,
-    visibility: TerminalVisibility,
+    viewer: TerminalViewer,
     relay: RelayProcess,
     input: SshTerminalRelayInput,
     output: SshTerminalRelayOutput,
@@ -211,7 +209,8 @@ fn open(
         held_recent_files: None,
         target: TerminalTarget::Named(HostSession::local(session.clone())),
         dimensions,
-        visibility,
+        visibility: viewer.visibility,
+        phone: viewer.phone,
         output_cadence: None,
     })
     .encode_to_vec();

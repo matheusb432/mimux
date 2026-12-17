@@ -39,6 +39,8 @@ message TerminalClientHello {
   optional fixed64 held_recent_files_fingerprint = 8;
   // The viewer accepts the program's effective grid before its replacement paint.
   bool resize_notifications = 9;
+  // A visible phone takes priority when viewers share one grid.
+  bool phone = 10;
 }
 
 message TerminalPickerTarget {}

@@ -61,7 +61,7 @@ pub use session_companion::{SessionCompanion, is_companion};
 pub use session_name::{SessionName, SessionNameError};
 pub use shell_word::{shell_word, shell_words};
 pub use tool_launch::TerminalToolLaunch;
-pub use visibility::{TerminalView, TerminalVisibility};
+pub use visibility::{TerminalView, TerminalViewer, TerminalVisibility};
 
 /// Returns the terminal control byte represented by a supported Ctrl character.
 #[must_use]

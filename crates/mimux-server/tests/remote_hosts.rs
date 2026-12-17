@@ -456,6 +456,7 @@ async fn open_remote_terminal(
         support::open_stream(
             port,
             pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
+                phone: false,
                 resize_notifications: false,
                 held_recent_files: None,
                 target: TerminalTarget::Named(remote(session)),

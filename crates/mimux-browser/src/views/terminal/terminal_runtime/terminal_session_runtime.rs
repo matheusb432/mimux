@@ -440,6 +440,14 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     };
 
     let resize_window = web_sys::window().ok_or(TerminalMountError::MissingWindow)?;
+    // The short edge keeps landscape phones eligible for the same size priority.
+    let phone = resize_window
+        .match_media(
+            "(pointer: coarse) and (max-width: 767px), (pointer: coarse) and (max-height: 767px)",
+        )
+        .ok()
+        .flatten()
+        .is_some_and(|media| media.matches());
     let grid_font_size = configuration.font_size;
     // A hidden host cannot fit, so it starts at the grid the visible terminal measured.
     let renderer: Rc<dyn TerminalRenderer> = Rc::from(create_terminal_renderer(
@@ -578,6 +586,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         });
         pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
             resize_notifications: true,
+            phone,
             target: TerminalTarget::Named(session),
             dimensions,
             visibility,
