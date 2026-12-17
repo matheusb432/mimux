@@ -1,32 +1,135 @@
-//! GDK settings that GTK reads from the environment once, when it initializes.
+//! Process-wide rendering settings selected before GTK or the OpenGL loader starts.
 
-use std::env::VarError;
+use std::{
+    ffi::{OsStr, OsString},
+    path::Path,
+    process::Command,
+    sync::OnceLock,
+};
 
-/// Names the renderer GTK draws windows with; a user who sets it keeps GDK's Vulkan.
+use anyhow::Context as _;
+use mimux_client::local_server::{gui_settings::find_gui_setting, read_configuration};
+
+const SOFTWARE_VARIABLE: &str = "MIMUX_GUI_SOFTWARE_RENDERING";
 const GSK_RENDERER_VARIABLE: &str = "GSK_RENDERER";
 /// GTK splits debug flags on these separators (`g_parse_debug_string`).
 const FLAG_SEPARATORS: [char; 5] = [':', ';', ',', ' ', '\t'];
 
-/// Keeps GDK on desktop OpenGL rather than the OpenGL ES it picks when allowed, as on NVIDIA's and
-/// Mesa's drivers. The terminal draws on its render thread in a context of its own that shares
-/// nothing with GDK's, so this only chooses the API GTK draws windows with, and OpenGL ES measured
-/// no better showing the terminal's frames. Unless `GSK_RENDERER` names a renderer, it also turns
-/// GDK's Vulkan off, as Ghostty 1.4.0 does: on NVIDIA's driver, GTK's Vulkan renderer showing the
-/// terminal's DMABUF frames missed most refreshes at 144 Hz and spent several times the CPU per
-/// frame of its OpenGL renderer. Must run before GTK initializes and before any other thread
-/// starts.
-pub(crate) fn disable_gles_and_vulkan() {
-    let flags = DisableFlags::for_gtk_minor_version(gtk4::minor_version());
+const SOFTWARE_OVERRIDES: [(&str, &str); 4] = [
+    ("LIBGL_ALWAYS_SOFTWARE", "1"),
+    ("__GLX_VENDOR_LIBRARY_NAME", "mesa"),
+    (
+        "__EGL_VENDOR_LIBRARY_FILENAMES",
+        "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+    ),
+    ("MIMUX_GUI_FRAME_HANDOFF", "readback"),
+];
+
+/// A software window keeps the original driver choices for programs it launches.
+static INHERITED: OnceLock<[(&str, Option<OsString>); SOFTWARE_OVERRIDES.len()]> = OnceLock::new();
+
+fn software_rendering(
+    configuration: &Path,
+    override_value: Option<&OsStr>,
+) -> anyhow::Result<bool> {
+    if let Some(value) = override_value {
+        return match value.to_str() {
+            Some("1") => Ok(true),
+            Some("0") => Ok(false),
+            _ => anyhow::bail!("{SOFTWARE_VARIABLE} takes 1 or 0"),
+        };
+    }
+    let document = read_configuration(configuration)?;
+    let Some(setting) = find_gui_setting(&document, configuration, &["software_rendering"])? else {
+        return Ok(false);
+    };
+    setting.item.as_bool().with_context(|| {
+        format!(
+            "`{}` in `{}` must be true or false",
+            setting.key,
+            configuration.display()
+        )
+    })
+}
+
+/// Selects Mesa's software OpenGL for the terminal and Cairo for GTK in software mode.
+/// By default keep GDK on desktop GL. On NVIDIA, showing DMABUF frames through Vulkan
+/// missed most refreshes at 144 Hz, so leave Vulkan available when explicitly requested.
+///
+/// # Safety
+///
+/// Call once at startup while the process is single-threaded, before GTK initializes.
+pub unsafe fn configure(configuration: &Path, gtk_minor: u32) -> anyhow::Result<()> {
+    let software = software_rendering(
+        configuration,
+        std::env::var_os(SOFTWARE_VARIABLE).as_deref(),
+    )?;
+    if software {
+        INHERITED.get_or_init(|| SOFTWARE_OVERRIDES.map(|(key, _)| (key, std::env::var_os(key))));
+    }
     let renderer_chosen =
         std::env::var_os(GSK_RENDERER_VARIABLE).is_some_and(|renderer| !renderer.is_empty());
-    let current = match std::env::var(flags.variable) {
-        Ok(value) => Some(value),
-        Err(VarError::NotPresent) => None,
-        Err(VarError::NotUnicode(_)) => return,
-    };
-    if let Some(value) = flags.added_to(current.as_deref(), renderer_chosen) {
-        // SAFETY: `main` calls this first, while no other thread can read the environment.
-        unsafe { std::env::set_var(flags.variable, value) };
+    let flags = DisableFlags::for_gtk_minor_version(gtk_minor);
+    let current = std::env::var_os(flags.variable);
+    for (key, value) in rendering_environment(&flags, software, renderer_chosen, current.as_deref())
+    {
+        // SAFETY: the caller guarantees exclusive access to the process environment.
+        unsafe { std::env::set_var(key, value) };
+    }
+    Ok(())
+}
+
+fn rendering_environment(
+    flags: &DisableFlags,
+    software: bool,
+    renderer_chosen: bool,
+    current: Option<&OsStr>,
+) -> Vec<(&'static str, String)> {
+    let mut changes = Vec::new();
+    if software {
+        changes.extend(SOFTWARE_OVERRIDES.map(|(key, value)| (key, value.to_owned())));
+        changes.push((GSK_RENDERER_VARIABLE, "cairo".to_owned()));
+    }
+    if let Some(current) = current.unwrap_or_default().to_str()
+        && let Some(value) = flags.added_to(Some(current), renderer_chosen && !software)
+    {
+        changes.push((flags.variable, value));
+    }
+    changes
+}
+
+/// A software context uses Mesa's surfaceless display, independent of GDK's display and GPU.
+#[must_use]
+pub fn uses_software_rendering() -> bool {
+    INHERITED.get().is_some()
+}
+
+/// Keep the workshop on its window's driver even after a configuration edit.
+pub fn configure_workshop(command: &mut Command) {
+    command.env(
+        SOFTWARE_VARIABLE,
+        if uses_software_rendering() { "1" } else { "0" },
+    );
+}
+
+/// Withhold GTK's settings and undo the window's overrides for programs it starts.
+pub fn restore_child_environment(command: &mut Command) {
+    for key in [
+        "GDK_DEBUG",
+        "GDK_DISABLE",
+        GSK_RENDERER_VARIABLE,
+        SOFTWARE_VARIABLE,
+    ] {
+        command.env_remove(key);
+    }
+    if let Some(inherited) = INHERITED.get() {
+        for (key, value) in inherited {
+            if let Some(value) = value {
+                command.env(key, value);
+            } else {
+                command.env_remove(key);
+            }
+        }
     }
 }
 
@@ -81,6 +184,49 @@ impl DisableFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_rendering_is_opt_in_and_an_environment_override_wins() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        assert!(!software_rendering(&path, None).unwrap());
+        assert!(software_rendering(&path, Some("1".as_ref())).unwrap());
+        std::fs::write(&path, "[gui]\nsoftware_rendering = true").unwrap();
+        assert!(software_rendering(&path, None).unwrap());
+        assert!(!software_rendering(&path, Some("0".as_ref())).unwrap());
+        assert!(software_rendering(&path, Some("maybe".as_ref())).is_err());
+        std::fs::write(&path, "[gui]\nsoftware_rendering = 'yes'").unwrap();
+        let error = software_rendering(&path, None).unwrap_err();
+        assert!(error.to_string().contains("gui.software_rendering"));
+    }
+
+    #[test]
+    fn software_rendering_overrides_a_requested_vulkan_renderer_and_dmabuf() {
+        let flags = DisableFlags::for_gtk_minor_version(16);
+        let changes = rendering_environment(&flags, true, true, None);
+        for (name, value) in [
+            ("GDK_DISABLE", "gles-api,vulkan"),
+            ("GSK_RENDERER", "cairo"),
+            ("LIBGL_ALWAYS_SOFTWARE", "1"),
+            ("__GLX_VENDOR_LIBRARY_NAME", "mesa"),
+            (
+                "__EGL_VENDOR_LIBRARY_FILENAMES",
+                "/usr/share/glvnd/egl_vendor.d/50_mesa.json",
+            ),
+            ("MIMUX_GUI_FRAME_HANDOFF", "readback"),
+        ] {
+            assert!(
+                changes
+                    .iter()
+                    .any(|(key, setting)| *key == name && setting == value),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            rendering_environment(&flags, false, true, None),
+            [("GDK_DISABLE", "gles-api".to_owned())]
+        );
+    }
 
     #[test]
     fn gtk_4_16_moved_the_flags_to_gdk_disable() {

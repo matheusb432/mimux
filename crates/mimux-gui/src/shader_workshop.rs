@@ -1,16 +1,16 @@
-//! The window's shader workshop: a process of its own, `mimux-gui shader-workshop`, with a GPU
+//! The window's shader workshop: a process of its own, `mimux-gui shader-workshop`, with a GL
 //! context and no window, that links custom shader programs and draws pictures of shaders, so the
 //! window neither waits for the driver's slow links nor draws the pictures. A link holds the
 //! driver's locks, which every GL call of its process waits for, so the workshop runs apart from
-//! the window rather than on a thread of it. The workshop links on the GPU GDK draws the window
-//! on, as the window's terminal does, and the terminal's render thread loads a [program
+//! the window rather than on a thread of it. The workshop uses the same driver as the
+//! terminal, and the terminal's render thread loads a [program
 //! binary](CustomProgramBinary) the workshop linked in a small part of the link's time, when its
 //! driver and GPU are the workshop's.
 //!
 //! The window starts the workshop when it first asks for a job and talks to it from one thread,
 //! one job at a time: links first, in the order asked, then pictures, the most recently asked
 //! first, keeping at most [`PICTURE_JOBS_MAX`] waiting. A workshop that exits is started again
-//! for the next job, at most [`STARTS_MAX`] times; without a GPU context, as on a host whose EGL
+//! for the next job, at most [`STARTS_MAX`] times; without a GL context, as on a host whose EGL
 //! lacks the surfaceless platform, jobs fail with [`WorkshopError::Unavailable`], and the
 //! terminal's render thread links them itself.
 
@@ -43,7 +43,7 @@ const STARTS_MAX: u8 = 3;
 /// Why the workshop did not do a job.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum WorkshopError {
-    #[error("the shader workshop has no GPU context: {0}")]
+    #[error("the shader workshop has no OpenGL context: {0}")]
     Unavailable(String),
     /// The driver rejected the shader, or glslang the file, with the log.
     #[error("the shader was rejected: {0}")]
@@ -307,7 +307,9 @@ fn serve(shared: &Shared, arguments: &[OsString]) {
 
 fn start(arguments: &[OsString]) -> Result<Workshop, String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut process = Command::new(executable)
+    let mut command = Command::new(executable);
+    mimux_gui::gdk_environment::configure_workshop(&mut command);
+    let mut process = command
         .arg("shader-workshop")
         .args(arguments)
         .stdin(Stdio::piped())

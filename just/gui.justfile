@@ -13,7 +13,7 @@ _default:
 build *args:
     cargo build -p mimux-gui {{ args }}
 
-# Run mimux-gui's tests that need GTK, which `just test` skips as ignored, each in its own process in one private headless GNOME Shell, failing when one fails or outlasts a minute; arguments filter them by name as a test binary's do.
+# Run mimux-gui's tests that need GTK, which `just test` skips as ignored, each in its own process in one private headless GNOME Shell, failing when one fails or outlasts a minute; arguments filter them by name as a test binary's do. Test processes inherit `MIMUX_GUI_SOFTWARE_RENDERING`.
 [linux]
 [script('bash')]
 gtk-tests *args:
@@ -42,8 +42,25 @@ gtk-tests *args:
       fi
     done <"$1"
     exit "$status"'
+    # The test binaries bypass mimux-gui's main. Apply the renderer to them inside the private session.
+    test_environment=()
+    case ${MIMUX_GUI_SOFTWARE_RENDERING-} in
+      1)
+        test_environment+=(MIMUX_GUI_SOFTWARE_RENDERING=1 LIBGL_ALWAYS_SOFTWARE=1 __GLX_VENDOR_LIBRARY_NAME=mesa
+          __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+          MIMUX_GUI_FRAME_HANDOFF=readback GSK_RENDERER=cairo)
+        if pkg-config --atleast-version=4.16 gtk4; then
+          test_environment+=(GDK_DISABLE=gles-api,vulkan)
+        else
+          test_environment+=(GDK_DEBUG=gl-disable-gles,vulkan-disable)
+        fi ;;
+      0) test_environment+=(MIMUX_GUI_SOFTWARE_RENDERING=0) ;;
+      '') ;;
+      *) echo 'MIMUX_GUI_SOFTWARE_RENDERING takes 1 or 0' >&2; exit 2 ;;
+    esac
     gnome-shell/harness/session.sh --monitor 1360x860 --runtime-max 600 \
-      -- env GIO_USE_VFS=local bash -c "$session" bash "$state/tests"
+      -- env GIO_USE_VFS=local "${test_environment[@]}" \
+      bash -c "$session" bash "$state/tests"
 
 # Build mimux-gui, and the other packages `-p` arguments name, showing Cargo's diagnostics, and print the path of mimux-gui's executable; arguments reach `cargo build`.
 [script('bash')]
@@ -253,7 +270,7 @@ catalog-editor output='.artifacts/catalog-editor' *args:
     just gui _contact-sheets "$output" "$started"
     exit "$status"
 
-# Draw invented terminal text in a private headless GNOME Shell at 100%, 125%, 150%, and 200%, in a window with GTK's title bar and shadow at 125% and 150%, and at 125% switched to 150% with the window open, and fail unless each screenshot shows the terminal's frame pixel for pixel, writing each run's screen, frame, and differences into a directory of `output` named after it. `MIMUX_GUI_FRAME_HANDOFF` in the caller's environment reaches the window.
+# Draw invented terminal text in a private headless GNOME Shell at 100%, 125%, 150%, and 200%, in a window with GTK's title bar and shadow at 125% and 150%, and at 125% switched to 150% with the window open, and fail unless each screenshot shows the terminal's frame pixel for pixel, writing each run's screen, frame, and differences into a directory of `output` named after it. The window inherits `MIMUX_GUI_FRAME_HANDOFF` and `MIMUX_GUI_SOFTWARE_RENDERING`.
 [linux]
 [script('bash')]
 scale-check output='.artifacts/scale-check':
@@ -266,8 +283,9 @@ scale-check output='.artifacts/scale-check':
       shift 2
       echo "$name:"
       gnome-shell/harness/session.sh --monitor 1920x1080 --scale "$scale" --runtime-max 120 \
-        ${MIMUX_GUI_FRAME_HANDOFF:+--env "MIMUX_GUI_FRAME_HANDOFF=$MIMUX_GUI_FRAME_HANDOFF"} \
-        -- "$gui" dev-scale-check --output "$output/$name" "$@" || status=1
+        -- env ${MIMUX_GUI_FRAME_HANDOFF:+"MIMUX_GUI_FRAME_HANDOFF=$MIMUX_GUI_FRAME_HANDOFF"} \
+        ${MIMUX_GUI_SOFTWARE_RENDERING:+"MIMUX_GUI_SOFTWARE_RENDERING=$MIMUX_GUI_SOFTWARE_RENDERING"} \
+        "$gui" dev-scale-check --output "$output/$name" "$@" || status=1
     }
     for scale in 1 1.25 1.5 2; do
       check "$scale" "$scale"
@@ -366,7 +384,7 @@ shader-pacing seconds='5':
     done
     exit "$status"
 
-# Measure how long the GTK main thread spends on the terminal in each frame, how long its render thread draws each frame, and whether the window's frame clock misses refreshes while a dot circles over the terminal's corner, under each load of `mimux-gui dev-frame-budget`, with a release build, in a private headless GNOME Shell on the box's GPU, on each monitor `WxH@R:scale` given after `output` and `seconds`, by default 2560x1440 at 60 Hz and 144 Hz at scales 1 and 2; each run's frame log, draw log, and report go into `output/<monitor>/<load>`, the host's busiest processes before and after into `output/host.txt`, and a table of the runs into `output/summary.tsv`. `MIMUX_FRAME_BUDGET_LOADS` names the loads to run, space-separated, all six by default, and `MIMUX_FRAME_BUDGET_ARGUMENTS` adds space-separated arguments to every `dev-frame-budget` run, such as `--type-interval-ms 150` or `--custom-shader /absolute/path.glsl`, and `MIMUX_FRAME_BUDGET_ENVIRONMENT` sets space-separated `NAME=VALUE` variables for the window, such as `GSK_RENDERER=vulkan`; the recipe reads all three before it starts the session. A GPU-heavy check: docs/agents/verification.md#gpu-heavy-checks says when and how to run it.
+# Measure how long the GTK main thread spends on the terminal in each frame, how long its render thread draws each frame, and whether the window's frame clock misses refreshes while a dot circles over the terminal's corner, under each load of `mimux-gui dev-frame-budget`, with a release build, in a private headless GNOME Shell, on each monitor `WxH@R:scale` given after `output` and `seconds`, by default 2560x1440 at 60 Hz and 144 Hz at scales 1 and 2; each run's frame log, draw log, and report go into `output/<monitor>/<load>`, the host's busiest processes before and after into `output/host.txt`, and a table of the runs into `output/summary.tsv`. `MIMUX_FRAME_BUDGET_LOADS` names the loads to run, space-separated, all six by default, and `MIMUX_FRAME_BUDGET_ARGUMENTS` adds space-separated arguments to every `dev-frame-budget` run, such as `--type-interval-ms 150` or `--custom-shader /absolute/path.glsl`, and `MIMUX_FRAME_BUDGET_ENVIRONMENT` sets space-separated `NAME=VALUE` variables for the window, such as `GSK_RENDERER=vulkan`. The window inherits `MIMUX_GUI_SOFTWARE_RENDERING` unless overridden in `MIMUX_FRAME_BUDGET_ENVIRONMENT`. A GPU-heavy check: docs/agents/verification.md#gpu-heavy-checks says when and how to run it.
 [linux]
 [script('bash')]
 frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
@@ -378,9 +396,9 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
     ((${#monitors[@]})) || monitors=(2560x1440@60:1 2560x1440@144:1 2560x1440@60:2 2560x1440@144:2)
     read -ra loads <<<"${MIMUX_FRAME_BUDGET_LOADS:-idle flood shader glass glyphs combined}"
     read -ra arguments <<<"${MIMUX_FRAME_BUDGET_ARGUMENTS-}"
-    session_environment=()
-    for assignment in ${MIMUX_FRAME_BUDGET_ENVIRONMENT-}; do
-      session_environment+=(--env "$assignment")
+    read -ra window_environment <<<"${MIMUX_FRAME_BUDGET_ENVIRONMENT-}"
+    for assignment in "${window_environment[@]}"; do
+      [[ $assignment =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || { echo "MIMUX_FRAME_BUDGET_ENVIRONMENT expects NAME=VALUE, got $assignment" >&2; exit 2; }
     done
     host() {
       echo "$1: $(date -Is) on $(hostname), load average $(cut -d' ' -f1-3 /proc/loadavg)"
@@ -405,8 +423,9 @@ frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
       names+=("$name")
       echo "$name:"
       gnome-shell/harness/session.sh --monitor "$mode" --scale "$scale" --runtime-max 900 \
-        --logs "$output/$name/session" --env output="$output/$name" "${session_environment[@]}" \
-        -- bash -c "$runs" bash "$gui" "{{ seconds }}" "${#arguments[@]}" "${arguments[@]}" "${loads[@]}" || status=1
+        --logs "$output/$name/session" \
+        -- env output="$output/$name" ${MIMUX_GUI_SOFTWARE_RENDERING:+"MIMUX_GUI_SOFTWARE_RENDERING=$MIMUX_GUI_SOFTWARE_RENDERING"} \
+        "${window_environment[@]}" bash -c "$runs" bash "$gui" "{{ seconds }}" "${#arguments[@]}" "${arguments[@]}" "${loads[@]}" || status=1
     done
     host after >>"$output/host.txt"
     {

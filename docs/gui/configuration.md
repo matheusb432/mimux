@@ -25,10 +25,27 @@ Every tab starts with the configured colors, palette, and cursor; programs may o
 Programs show images through the kitty graphics protocol, as `kitten icat` and yazi do, including Unicode placeholder images that scroll with tmux's grid, and animated images play.
 Images arrive only inline: a session runs on the server or another host, so the window refuses file, temporary-file, and shared-memory transmissions, whose paths name files on that machine.
 Each image draws beneath the cell backgrounds, between them and the text, or above the text by its z-index, as in Ghostty 1.4.0, whose layout the pinned engine computes.
-`image-storage-limit` caps the image bytes each screen keeps, and a tab holds GPU textures only for the images its last drawn frame showed, until it closes.
+`image-storage-limit` caps the image bytes each screen keeps, and a tab keeps OpenGL textures for the images in its most recent frame. Closing the tab releases them.
 With `background-opacity` below 1, the window drops its own background, as Ghostty's windows do, so a compositor shows the desktop through the terminal, the empty page, and the quake's tab row, which take the same opacity, and through the session window's header and tab row, which are [glass](agents.md#agents-panel) over the terminal; the Ask window's header bar continues the terminal's background at its opacity.
 The header, the tab row, the quake's list and notice, the Ask window's header bar, and the cards over the terminal take their colors from the configuration rather than the GTK theme, so they read as part of the terminal: the quake's tab row and the Ask window's header bar continue its background, at its opacity, cards and lists lift it toward the foreground, text fades the foreground, and the palette's blue, entry 4, marks current and offered rows, as [the window's stylesheet](../../crates/mimux-gui/src/style.rs) derives them; a reload restyles them.
 The GTK theme still draws stock widgets, such as file dialogs, while the panels, the Agents sidebar, the session window's header and tab row, the session palette, and the task picker keep their smoked glass, and the header bars' buttons and window controls their [flat look](panels.md#glass-light).
+
+## Software rendering
+
+To run without GPU acceleration, set `software_rendering` in the `[gui]` table of Mimux’s `config.toml` (normally `~/.config/mimux/config.toml`).
+
+```toml
+[gui]
+software_rendering = true
+```
+
+Restart each affected window process. Reloading the Ghostty configuration or raising a running window keeps its current renderer.
+Omit the key or set it to `false` for the [default graphics setup](launch.md#launch).
+For one launch, `MIMUX_GUI_SOFTWARE_RENDERING=1 mimux-gui` selects software rendering and `MIMUX_GUI_SOFTWARE_RENDERING=0 mimux-gui` selects the default, overriding the file.
+
+Software rendering needs Mesa’s software OpenGL 4.3 driver (llvmpipe) and its EGL vendor file.
+Kitty images, [custom shaders](#custom-shaders), [shader pictures](#shader-pictures) and glass blur still work. Textures live in system memory, and the shader workshop uses the same software driver.
+Animated shaders and blur can use substantial CPU time. Lower `custom-shader-fps` or turn off shader animation to reduce the load.
 
 ## Settings
 
@@ -163,9 +180,9 @@ A shader the workshop cannot draw shows its card without a picture.
 A launch translates the shaders the configuration names while GTK starts, and its configuration's load takes those translations for files whose contents it reads unchanged.
 It logs each file it translated.
 When a file is missing without a `?` prefix, unreadable, or rejected by the compiler, the window logs why and, as Ghostty does, runs no shader at all, so the terminal draws as without them.
-A load that changes the shaders keeps the window drawing the ones that ran until the new programs are ready: the window's shader workshop, a `mimux-gui shader-workshop` process the window starts on its first job, with a GPU context of its own, links the programs the window lacks and hands them over as program binaries, since a link holds the GL driver's locks, which every GL call of its process waits for.
+A load that changes the shaders keeps the window drawing the ones that ran until the new programs are ready: the window's shader workshop, a `mimux-gui shader-workshop` process the window starts on its first job, with an OpenGL context of its own, links the programs the window lacks and hands them over as program binaries, since a link holds the GL driver's locks, which every GL call of its process waits for.
 The driver may still finish a program as it first draws, which holds the window briefly, once per program.
-Without the workshop's context, as on a host whose EGL lacks the surfaceless platform, or when the GPU refuses its binaries, the window links the programs itself, waiting for the driver.
+Without the workshop's context, as on a host whose EGL lacks the surfaceless platform, or when the driver refuses its binaries, the window links the programs itself, waiting for the driver.
 The window keeps the programs of the last few shaders it ran, so returning to one swaps at once, and every load reuses earlier loads' translations of the files it reads unchanged.
 [The workshop](../../crates/mimux-gui/src/shader_workshop.rs) owns its process and its jobs' order and bounds.
 A shader that reads `iTime`, `iTimeDelta`, or `iFrame` animates: the window draws frames from its display's frame clock while `custom-shader-animation` allows it, which `true` does while the terminal has focus and `always` does at all times.

@@ -149,6 +149,17 @@ pub async fn open_link(
     origin: &LinkClickOrigin,
     error_output: OpenerErrorOutput,
 ) -> Result<LinkOpening, OpenLinkError> {
+    open_link_with_environment(choice, click, origin, error_output, |_| {}).await
+}
+
+/// Like [`open_link`], with the caller's environment adjustments applied to each candidate opener.
+pub async fn open_link_with_environment(
+    choice: &LinkOpenerChoice,
+    click: &LinkClick,
+    origin: &LinkClickOrigin,
+    error_output: OpenerErrorOutput,
+    prepare_environment: fn(&mut std::process::Command),
+) -> Result<LinkOpening, OpenLinkError> {
     let home = directories::BaseDirs::new().map(|directories| directories.home_dir().to_owned());
     let platform = |target: &OsStr| open::commands(target);
     let openers = Openers {
@@ -157,6 +168,7 @@ pub async fn open_link(
         wait_max: OPEN_LINK_WAIT_MAX,
         command_depth: CommandDepth::from_environment(),
         error_output,
+        prepare_environment,
     };
     openers.open(choice, click, origin).await
 }
@@ -189,6 +201,7 @@ struct Openers<'a> {
     wait_max: Duration,
     command_depth: CommandDepth,
     error_output: OpenerErrorOutput,
+    prepare_environment: fn(&mut std::process::Command),
 }
 
 impl Openers<'_> {
@@ -243,6 +256,7 @@ impl Openers<'_> {
         &self,
         mut opener: tokio::process::Command,
     ) -> Result<LinkOpening, OpenLinkError> {
+        (self.prepare_environment)(opener.as_std_mut());
         let error_output = match self.error_output {
             OpenerErrorOutput::Inherited => Stdio::inherit(),
             OpenerErrorOutput::Discarded => Stdio::null(),
@@ -383,6 +397,7 @@ mod tests {
             wait_max,
             command_depth: CommandDepth(0),
             error_output: OpenerErrorOutput::Discarded,
+            prepare_environment: |_| {},
         }
     }
 
@@ -464,6 +479,37 @@ mod tests {
             recorded(&root, "platform").unwrap(),
             "https://example.com/a\ndepth=\n"
         );
+    }
+
+    #[tokio::test]
+    async fn a_caller_can_restore_the_environment_for_both_kinds_of_opener() {
+        let directory = tempfile::tempdir().unwrap();
+        let opener = stand_in(
+            directory.path(),
+            "opener",
+            "test \"$DISPLAY_MODE\" = inherited",
+        );
+        let platform = |_: &OsStr| vec![Command::new(&opener)];
+        let openers = Openers {
+            prepare_environment: |command| {
+                command.env("DISPLAY_MODE", "inherited");
+            },
+            ..openers(directory.path(), &platform, Duration::from_secs(10))
+        };
+        for choice in [
+            LinkOpenerChoice::Platform,
+            command(&[opener.to_str().unwrap()]),
+        ] {
+            let outcome = openers
+                .open(
+                    &choice,
+                    &click("https://example.com", 2),
+                    &LinkClickOrigin::OtherHost,
+                )
+                .await
+                .unwrap();
+            assert_eq!(outcome, LinkOpening::Opened);
+        }
     }
 
     #[tokio::test]

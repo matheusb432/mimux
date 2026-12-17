@@ -75,7 +75,7 @@ mod frame_probe;
 #[cfg(target_os = "linux")]
 mod gdk_egl;
 #[cfg(target_os = "linux")]
-mod gdk_environment;
+use mimux_gui::gdk_environment;
 #[cfg(target_os = "linux")]
 mod git_window;
 #[cfg(target_os = "linux")]
@@ -198,7 +198,6 @@ mod window_view;
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
     let timing = launch_timing::LaunchTiming::from_process_start();
-    gdk_environment::disable_gles_and_vulkan();
     match run(timing) {
         Ok(code) => code,
         Err(error) => {
@@ -463,16 +462,31 @@ fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::Exit
     let serverless = invocation.port.is_none() && invocation.profile.is_none();
     let toggle = toggles_ask(invocation.command.as_ref());
     let background = starts_in_background(invocation.command.as_ref());
+    let configuration = local_server::configuration_path()?;
+    let configure = || {
+        // SAFETY: launch has not started GTK, a runtime or any worker threads.
+        unsafe { gdk_environment::configure(&configuration, gtk4::minor_version()) }
+    };
     let request = match invocation.command {
-        Some(Command::Development(command)) => return run_development(command, serverless),
-        Some(Command::ShaderWorkshop(arguments)) => return shader_workshop::run(arguments),
+        Some(Command::Development(command)) => {
+            if !matches!(command, invocation::DevelopmentCommand::Record(_)) {
+                configure()?;
+            }
+            return run_development(command, serverless);
+        }
+        Some(Command::ShaderWorkshop(arguments)) => {
+            configure()?;
+            return shader_workshop::run(arguments);
+        }
         command => role_request(command, invocation.profile.is_some())?,
     };
     anyhow::ensure!(
         matches!(request, RoleRequest::Launch { .. }) || invocation.profile.is_none(),
         "`--profile` applies only when opening the window"
     );
-    let configuration = local_server::configuration_path()?;
+    if !matches!(request, RoleRequest::Instance(..)) {
+        configure()?;
+    }
     let port = local_server::port_from_environment(invocation.port)?;
     let (role, session) = match request {
         RoleRequest::Instance(role, command) => {

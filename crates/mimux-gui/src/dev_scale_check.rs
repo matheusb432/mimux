@@ -24,11 +24,11 @@
 
 use std::{
     cell::RefCell,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     num::NonZeroU16,
     ops::RangeInclusive,
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Command, ExitCode},
     rc::Rc,
     time::Duration,
 };
@@ -345,16 +345,24 @@ impl Compositor {
 /// the command printed, failing when it fails or outlasts the bound.
 async fn run_bounded(arguments: &[&str]) -> anyhow::Result<String> {
     let command = arguments.join(" ");
-    let argv: Vec<&OsStr> = ["timeout", COMMAND_DURATION_MAX_SECONDS]
-        .iter()
-        .chain(arguments)
-        .map(OsStr::new)
-        .collect();
-    let process = gio::Subprocess::newv(
-        &argv,
+    let mut process = Command::new("timeout");
+    process.arg(COMMAND_DURATION_MAX_SECONDS).args(arguments);
+    crate::gdk_environment::restore_child_environment(&mut process);
+    let launcher = gio::SubprocessLauncher::new(
         gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE,
-    )
-    .with_context(|| format!("running `{command}`"))?;
+    );
+    for (name, value) in process.get_envs() {
+        match value {
+            Some(value) => launcher.setenv(name, value, true),
+            None => launcher.unsetenv(name),
+        }
+    }
+    let argv: Vec<_> = std::iter::once(process.get_program())
+        .chain(process.get_args())
+        .collect();
+    let process = launcher
+        .spawn(&argv)
+        .with_context(|| format!("running `{command}`"))?;
     let (stdout, stderr) = process
         .communicate_future(None)
         .await

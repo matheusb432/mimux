@@ -14,6 +14,7 @@ pub mod desktop_clock;
 pub mod file_preview;
 pub mod file_viewer;
 pub mod folder_tree;
+pub mod gdk_environment;
 pub mod ghostty_sources;
 pub mod git_viewer;
 pub mod headless_gl;

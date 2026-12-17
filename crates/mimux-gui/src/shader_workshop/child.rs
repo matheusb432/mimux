@@ -66,7 +66,10 @@ pub(crate) fn run(arguments: ShaderWorkshopArguments) -> anyhow::Result<ExitCode
         arguments.source.config,
     )
     .context("the shader workshop needs --appearance or --config")?;
-    let drm_node = arguments.drm_node.map(DrmNode::from_path);
+    let drm_node = arguments
+        .drm_node
+        .filter(|_| !mimux_gui::gdk_environment::uses_software_rendering())
+        .map(DrmNode::from_path);
     let context = open_context(drm_node.as_ref()).map_err(|error| error.to_string());
     let mut output = io::stdout().lock();
     protocol::write_response(

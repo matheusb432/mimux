@@ -18,5 +18,5 @@ Each page below describes one area of its behavior; open the one a task touches.
 | The quake window, its session list, its local shells while the server is down, needs-you inbox and jump to waiting agents, startup projects, docking, Mimux Shell with its top bar count and notifications, use without Mimux Shell, and keybindings on other desktops | [Quake window](gui/quake.md) |
 | The Ask window and its Claude Code conversations | [Ask window](gui/ask.md) |
 | The git window: projects dashboard, diff tabs, review marks, commit search, and pushes | [Git window](gui/git.md) |
-| Ghostty configuration, the Settings tab and picker, the Appearance panel, saved appearance, and custom shaders | [Configuration](gui/configuration.md) |
+| [Software rendering](gui/configuration.md#software-rendering), Ghostty configuration, the Settings tab and picker, the Appearance panel, saved appearance, and custom shaders | [Configuration](gui/configuration.md) |
 | Integration tests, private GNOME Shell scenes, and the renderer oracle | [mimux-gui checks](agents/gui-checks.md) |

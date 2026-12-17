@@ -95,6 +95,8 @@ A fixture server gets a `DBUS_SYSTEM_BUS_ADDRESS` with no bus behind it, so its 
 Claude Code started with the user's `HOME` and a redirected `XDG_DATA_HOME` installs itself into that directory and repoints the user's `~/.local/bin/claude` at the copy, which breaks `claude` in every shell once the directory is deleted.
 A check that needs a real harness runs it with the user's environment unchanged apart from Mimux's own variables.
 Xvfb's software OpenGL does not establish hardware-driver behavior, and a private headless compositor has none of the user's monitors, scales, or settings; changes to OpenGL setup also need a user-authorized check in a real session.
+For [software rendering](../gui/configuration.md#software-rendering), run [the private GUI checks](gui-checks.md#private-gnome-shell) and `just oracle compare`. Use `MIMUX_GUI_SOFTWARE_RENDERING=1 just oracle bench --terminal mimux` to exercise the window’s startup switch as well as the oracle’s software driver.
+For an authorized real-session check, use a short-lived `mimux-gui dev-terminal` with invented output, check the renderer and frame handoff, and let its program exit to close the window.
 Get user authorization before focusing, minimizing, sending input to, restarting, or changing an application in a live session. This includes restarts triggered by [deployment](../../AGENTS.md#deployment).
 Xvfb checks cover X11 clients, such as the pet and the oracle's Ghostty.
 

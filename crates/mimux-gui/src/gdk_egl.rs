@@ -4,8 +4,11 @@
 use gtk4::{gdk, prelude::*};
 use mimux_gui::headless_gl::{self, DrmNode};
 
-/// GDK's EGL display for `display`; `None` when GDK draws with GLX or without OpenGL.
+/// GDK's EGL display for `display`; `None` for software rendering or when GDK has no EGL display.
 pub(crate) fn egl_display(display: &gdk::Display) -> Option<khronos_egl::Display> {
+    if mimux_gui::gdk_environment::uses_software_rendering() {
+        return None;
+    }
     display.prepare_gl().ok()?;
     if let Some(wayland) = display.downcast_ref::<gdk4_wayland::WaylandDisplay>() {
         return wayland.egl_display();

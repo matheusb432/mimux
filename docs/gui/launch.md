@@ -12,10 +12,12 @@ The quake opens its own window instead and shows the panel there, with a [local 
 A server that refuses the quake only on one of its later attempts turns the panel to say the server refused this window and why, with the error behind Details, and the header to read Server refused the window; the quake then tries again only on Retry now or Start server, and Local shell stays on offer.
 [Local server discovery](../../crates/mimux-client/src/local_server.rs) owns the configuration, database, and port selection shared with the CLI.
 
-Before GTK starts, the window keeps GDK from choosing OpenGL ES and, unless `GSK_RENDERER` names a renderer, turns GDK's Vulkan off, as Ghostty does, so GTK draws the window with desktop OpenGL; [GDK's environment](../../crates/mimux-gui/src/gdk_environment.rs) owns the variable it extends.
+GTK draws the window with desktop OpenGL by default. Before GTK starts, [the window](../../crates/mimux-gui/src/gdk_environment.rs) disables OpenGL ES and, unless `GSK_RENDERER` names a renderer, Vulkan.
 The terminal draws on a thread of its own, in an OpenGL context of its own on the GPU GTK draws with, and hands GTK its frames as DMABUFs, GPU buffers GTK shows without a copy, or, when the driver or GTK cannot share them, as pictures read back into memory, which the log says once.
 While the terminal's background is opaque, its DMABUFs reach GTK [without an alpha channel](../../crates/mimux-gui/src/render_thread/exchange.rs), so GTK draws them into the window without blending them over what lies beneath.
-Programs the window runs itself, such as the Settings tab's picker, start without `GDK_DEBUG`, `GDK_DISABLE`, and `GSK_RENDERER`.
+
+With [software rendering](configuration.md#software-rendering), GTK draws with Cairo. The terminal uses Mesa’s software OpenGL independently of the display driver and hands GTK frames in memory, overriding `GSK_RENDERER` and `MIMUX_GUI_FRAME_HANDOFF`.
+Local shells, the Settings picker and programs that open Ctrl+clicked terminal links start without `GDK_DEBUG`, `GDK_DISABLE`, `GSK_RENDERER` or the software rendering switch. They keep the caller’s original OpenGL driver and frame handoff variables.
 A terminal without an OpenGL context or a working renderer shows the error in its place, and the [log](#logs-settings-and-launcher-entries) records it.
 
 Each port, chosen as `--help` describes, has one window.

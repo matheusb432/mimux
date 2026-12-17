@@ -25,7 +25,7 @@ references *args:
 compare *args:
     @just oracle _private compare "$@"
 
-# Measure Ghostty's and a release mimux-gui's throughput, startup, idle CPU, input latency, and frame time back to back, on a private Xvfb display with software GL, or with `--hardware` in a private headless GNOME Shell on the box's GPU; arguments such as `--terminal mimux` reach `terminal-oracle bench`. With `--hardware` it is a GPU-heavy check: docs/agents/verification.md#gpu-heavy-checks says when and how to run it.
+# Measure Ghostty's and a release mimux-gui's throughput, startup, idle CPU, input latency, and frame time back to back, on a private Xvfb display with software GL and the caller's `MIMUX_GUI_SOFTWARE_RENDERING`, or with `--hardware` in a private headless GNOME Shell on the box's GPU; arguments such as `--terminal mimux` reach `terminal-oracle bench`. With `--hardware` it is a GPU-heavy check: docs/agents/verification.md#gpu-heavy-checks says when and how to run it.
 [linux]
 [script('bash')]
 bench *args:
@@ -89,10 +89,14 @@ _private *args:
       exit "$status"
     }
     trap finish EXIT
+    environment=()
+    if [[ ${1-} == bench && -n ${MIMUX_GUI_SOFTWARE_RENDERING-} ]]; then
+      environment+=("MIMUX_GUI_SOFTWARE_RENDERING=$MIMUX_GUI_SOFTWARE_RENDERING")
+    fi
     # The scope starts from an empty environment, so no live display, bus, or user configuration reaches it.
     systemd-run --user --scope --slice-inherit --quiet --unit="$unit" \
       -p MemoryMax={{ scope_memory_max }} -p TasksMax={{ scope_tasks_max }} -p RuntimeMaxSec={{ scope_runtime_max_sec }} \
-      -- env -i PATH="$PATH" LANG=C.UTF-8 \
+      -- env -i PATH="$PATH" LANG=C.UTF-8 "${environment[@]}" \
       just oracle _session "$unit.scope" "$oracle" "$artifacts" "$@"
 
 [script('bash')]

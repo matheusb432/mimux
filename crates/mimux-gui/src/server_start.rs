@@ -60,13 +60,12 @@ fn service_owns_socket(main_pid: &str, peer_pid: Option<i32>) -> bool {
 }
 
 async fn service_command(arguments: &[&str]) -> anyhow::Result<String> {
-    let output = tokio::process::Command::new("systemctl")
+    let mut command = tokio::process::Command::new("systemctl");
+    crate::gdk_environment::restore_child_environment(command.as_std_mut());
+    let output = command
         .arg("--user")
         .args(arguments)
         .arg("mimux.service")
-        .env_remove("GDK_DEBUG")
-        .env_remove("GDK_DISABLE")
-        .env_remove("GSK_RENDERER")
         .kill_on_drop(true)
         .output()
         .await

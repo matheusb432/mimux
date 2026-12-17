@@ -48,9 +48,6 @@ const CLOSED_TERMINAL_EXIT_GRACE: Duration = Duration::from_secs(1);
 const EXIT_DRAIN_DURATION_MAX: Duration = Duration::from_millis(500);
 /// The engine emulates xterm's sequences.
 const TERM: &str = "xterm-256color";
-/// GTK settings the window extends for its own rendering; its programs start without them, as
-/// Ghostty 1.4's do.
-const GTK_VARIABLES_WITHHELD: [&str; 3] = ["GDK_DEBUG", "GDK_DISABLE", "GSK_RENDERER"];
 
 /// A program, its arguments, the variables it adds to or leaves out of the window's environment,
 /// and the directory it starts in, the window's own unless set.
@@ -94,6 +91,22 @@ impl ProgramCommand {
     pub fn in_directory(mut self, directory: PathBuf) -> Self {
         self.directory = Some(directory);
         self
+    }
+
+    fn process(&self) -> tokio::process::Command {
+        let mut process = tokio::process::Command::new(&self.program);
+        crate::gdk_environment::restore_child_environment(process.as_std_mut());
+        for variable in &self.withheld {
+            process.env_remove(variable);
+        }
+        if let Some(directory) = &self.directory {
+            process.current_dir(directory);
+        }
+        process
+            .args(&self.arguments)
+            .envs(self.environment.iter().map(|(name, value)| (name, value)))
+            .env("TERM", TERM);
+        process
     }
 }
 
@@ -144,25 +157,8 @@ impl Program {
         let peer = rustix::pty::ioctl_tiocgptpeer(&controller, flags)?;
         rustix::termios::tcsetwinsize(&controller, winsize(dimensions))?;
         rustix::io::ioctl_fionbio(&controller, true)?;
-        let mut process = tokio::process::Command::new(&command.program);
-        for variable in GTK_VARIABLES_WITHHELD {
-            process.env_remove(variable);
-        }
-        for variable in &command.withheld {
-            process.env_remove(variable);
-        }
-        if let Some(directory) = &command.directory {
-            process.current_dir(directory);
-        }
+        let mut process = command.process();
         process
-            .args(&command.arguments)
-            .envs(
-                command
-                    .environment
-                    .iter()
-                    .map(|(name, value)| (name, value)),
-            )
-            .env("TERM", TERM)
             .stdin(Stdio::from(peer.try_clone()?))
             .stdout(Stdio::from(peer.try_clone()?))
             .stderr(Stdio::from(peer))
@@ -438,6 +434,7 @@ impl Terminal {
 #[cfg(test)]
 mod tests {
     use std::{
+        ffi::OsStr,
         fs,
         num::{NonZeroU16, NonZeroU32},
         os::unix::process::ExitStatusExt,
@@ -686,6 +683,30 @@ mod tests {
                 .iter()
                 .any(|row| row.text().contains("last words"))
         }));
+    }
+
+    #[test]
+    fn terminal_programs_withhold_window_settings_before_applying_their_own_environment() {
+        let command = ProgramCommand::new("program".into(), Vec::new())
+            .with_variable("GSK_RENDERER", "gl")
+            .without_variable("LIBGL_ALWAYS_SOFTWARE");
+        let process = command.process();
+        let environment = process
+            .as_std()
+            .get_envs()
+            .collect::<std::collections::HashMap<_, _>>();
+        for name in [
+            "GDK_DEBUG",
+            "GDK_DISABLE",
+            "MIMUX_GUI_SOFTWARE_RENDERING",
+            "LIBGL_ALWAYS_SOFTWARE",
+        ] {
+            assert_eq!(environment[OsStr::new(name)], None, "{name}");
+        }
+        assert_eq!(
+            environment[OsStr::new("GSK_RENDERER")],
+            Some(OsStr::new("gl"))
+        );
     }
 
     #[test]

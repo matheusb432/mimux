@@ -10,7 +10,8 @@ use mimux_client::{
     local_server::{
         self,
         open_link::{
-            LinkOpenerChoice, LinkOpening, OpenLinkSettingReadError, OpenerErrorOutput, open_link,
+            LinkOpenerChoice, LinkOpening, OpenLinkSettingReadError, OpenerErrorOutput,
+            open_link_with_environment,
         },
     },
 };
@@ -62,7 +63,15 @@ impl LinkOpener {
                 return;
             }
         };
-        match open_link(&choice, &click, &origin, OpenerErrorOutput::Inherited).await {
+        match open_link_with_environment(
+            &choice,
+            &click,
+            &origin,
+            OpenerErrorOutput::Inherited,
+            crate::gdk_environment::restore_child_environment,
+        )
+        .await
+        {
             Ok(LinkOpening::Opened | LinkOpening::NothingToOpen) => {}
             Ok(LinkOpening::LeftRunning) => tracing::info!(
                 session = %session.key(),
