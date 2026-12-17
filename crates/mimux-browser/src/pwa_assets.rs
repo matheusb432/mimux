@@ -75,7 +75,7 @@ fn index_html_declares_the_installable_pwa_contract() {
 #[test]
 fn xterm_dom_bundle_is_source_owned_and_available_offline() {
     let index = read("index.html");
-    for script in ["/xterm/xterm.js", "/xterm/addon-fit.js"] {
+    for script in ["/xterm/xterm.js", "/xterm/addon-fit.js", "/kitty-images.js"] {
         assert!(
             index.contains(&format!("<script src=\"{script}\"></script>")),
             "index.html must load {script}"
@@ -87,7 +87,12 @@ fn xterm_dom_bundle_is_source_owned_and_available_offline() {
     );
 
     let worker = read("pwa/sw.js");
-    for asset in ["/xterm/xterm.css", "/xterm/xterm.js", "/xterm/addon-fit.js"] {
+    for asset in [
+        "/xterm/xterm.css",
+        "/xterm/xterm.js",
+        "/xterm/addon-fit.js",
+        "/kitty-images.js",
+    ] {
         assert!(
             worker.contains(&format!("'{asset}'")),
             "{asset} must be available offline"
@@ -99,7 +104,10 @@ fn xterm_dom_bundle_is_source_owned_and_available_offline() {
     );
 
     let provenance = read("src/views/terminal/assets/xterm/PROVENANCE.txt");
-    for package_version in ["@xterm/xterm     6.0.0", "@xterm/addon-fit 0.11.0"] {
+    for package_version in [
+        "@xterm/xterm 6.1.0-beta.340",
+        "@xterm/addon-fit 0.12.0-beta.336",
+    ] {
         assert!(
             provenance.contains(package_version),
             "xterm provenance must identify {package_version}"

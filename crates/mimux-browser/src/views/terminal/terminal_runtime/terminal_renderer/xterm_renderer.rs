@@ -245,6 +245,11 @@ extern "C" {
 
     // The UMD bundle exposes the constructor as window.FitAddon.FitAddon. wasm-bindgen 0.2.130
     // fails to expand an imported type named like its `js_namespace`, so the Rust name differs.
+    type MimuxKittyImages;
+
+    #[wasm_bindgen(constructor)]
+    fn new() -> MimuxKittyImages;
+
     #[wasm_bindgen(js_namespace = FitAddon, js_name = FitAddon)]
     type XtermFitAddon;
 
@@ -855,6 +860,7 @@ impl XtermRenderer {
         let terminal = Xterm::new_with_options(&options);
         let fit = XtermFitAddon::new();
         terminal.load_addon(fit.as_ref());
+        terminal.load_addon(MimuxKittyImages::new().as_ref());
         Self {
             state: XtermState::new(terminal, fit, rows_known),
         }

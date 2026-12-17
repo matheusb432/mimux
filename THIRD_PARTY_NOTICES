@@ -52,7 +52,7 @@ come from the package's COPYING file.
 Browser terminal and styles
 ---------------------------
 
-@xterm/xterm 6.0.0 (JavaScript and CSS) and @xterm/addon-fit 0.11.0
+@xterm/xterm 6.1.0-beta.340 (JavaScript and CSS) and @xterm/addon-fit 0.12.0-beta.336
 share the MIT terms in the xterm.js license. The packages and stylesheet
 carry these additional credits.
 
@@ -60,18 +60,18 @@ carry these additional credits.
   Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
   Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
   Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
-  https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/LICENSE
+  https://cdn.jsdelivr.net/npm/@xterm/xterm@6.1.0-beta.340/LICENSE
 
   xterm.css
   Copyright (c) 2014 The xterm.js authors. All rights reserved.
   Copyright (c) 2012-2013, Christopher Jeffrey (MIT License)
   Originally based on Fabrice Bellard's JavaScript VT100 for JSLinux.
   Copyright (c) 2011 Fabrice Bellard
-  https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/css/xterm.css
+  https://cdn.jsdelivr.net/npm/@xterm/xterm@6.1.0-beta.340/css/xterm.css
 
   @xterm/addon-fit
   Copyright (c) 2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
-  https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.11.0/LICENSE
+  https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.12.0-beta.336/LICENSE
 
 The browser's base style reset derives from Tailwind CSS v4.3.2 (MIT).
   https://github.com/tailwindlabs/tailwindcss/tree/v4.3.2

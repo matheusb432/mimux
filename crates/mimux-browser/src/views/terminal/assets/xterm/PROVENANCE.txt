@@ -1,16 +1,17 @@
-Vendored @xterm/xterm bundle (UMD), no npm/node in the build.
+Vendored UMD builds from xterm.js commit 196f7bca6f8c60137c8ee7dbfdbb7859c5b2fe7b.
+The Kitty image adapter uses the public registerApcHandler API.
 
-  @xterm/xterm     6.0.0   lib/xterm.js, css/xterm.css
-  @xterm/addon-fit 0.11.0  lib/addon-fit.js
+  @xterm/xterm 6.1.0-beta.340      lib/xterm.js, css/xterm.css, LICENSE
+  @xterm/addon-fit 0.12.0-beta.336 lib/addon-fit.js
 
-Source: https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/
-        https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.11.0/
+Source: https://registry.npmjs.org/@xterm/xterm/-/xterm-6.1.0-beta.340.tgz
+        https://registry.npmjs.org/@xterm/addon-fit/-/addon-fit-0.12.0-beta.336.tgz
 
 SHA-256:
-  xterm.js       14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972
-  xterm.css      854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6
-  addon-fit.js   ba3ea256ce0620a0992a197d6c9baea64823fc93d8da07a9e366ca9943c18527
-  LICENSE        21b975c39532001d431dc3b2c29fbff691d83f370833a66b54698bda290fde0e
+  xterm.js       be452111f963ec0995d7363ddb4f90dddf9cf1ac23a1ee8c1a8080a1acb84c58
+  xterm.css      4d9a1d50808997f097ccc6040a5da6f6cb06b14e5ee2402df5196a218bba838f
+  addon-fit.js   acc70dbdb41ff8e6cb8b37ad888dabd2285267e97f79f2e72ab864fd6337df1c
+  LICENSE        b569f629d00f2626a8100df2a1798210535621e42164dfd426a6fe5aac7b0ccd
 
 UMD globals consumed by xterm_renderer.rs: window.Terminal,
 window.FitAddon.FitAddon.
