@@ -154,19 +154,19 @@ mod tests {
         screen.join("\n")
     }
 
-    const FRUIT: &str = "Which fruit should the grocery list start with when the home shops on \
+    const FRUIT: &str = "Which fruit should the grocery list start with when the family shops on \
                          Saturday morning?";
 
     #[test]
     fn a_question_shows_however_the_screen_wraps_it() {
         let wide = AgentDialogScreen::from_pane_text(&question_dialog(&[
-            "Which fruit should the grocery list start with when the home shops on",
+            "Which fruit should the grocery list start with when the family shops on",
             "Saturday morning?",
         ]));
         let narrow = AgentDialogScreen::from_pane_text(&question_dialog(&[
             "Which fruit should the",
             "grocery list start with",
-            "when the home shops",
+            "when the family shops",
             "on Saturday mor",
             "ning?",
         ]));

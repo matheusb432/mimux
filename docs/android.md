@@ -145,7 +145,7 @@ With Tailscale connected, Mimux checks the servers in [the computer list](#the-c
 2. If Android opens **Install unknown apps**, turn on **Allow from this source** for Mimux, go back and tap **Update** again.
 3. After the download, tap **Install** in Android's confirmation window. Android asks for confirmation on each update.
 
-Google Play Protect may also ask to send the app to Google for a scan. On the home-phone, **More details** shows **Install without scanning** for a build you trust.
+Google Play Protect may also ask to send the app to Google for a scan. On some phones, **More details** shows **Install without scanning** for a build you trust.
 
 The phone keeps its computer list and settings, and the wake relay starts again.
 If the update fails, check that the computer is awake and the phone is on Tailscale, then tap **Try again**.
