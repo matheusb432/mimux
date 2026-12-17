@@ -5,7 +5,6 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::future::join_all;
-use js_sys::Uint8Array;
 use leptos::prelude::*;
 use leptos_i18n::I18nContext;
 use mimux_i18n::{Locale, use_i18n};
@@ -521,7 +520,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                 }
                 _ if !ready => connection.close_protocol(),
                 TerminalServerFrame::Output(data) => {
-                    frame_renderer.write(&Uint8Array::from(data.as_bytes()));
+                    frame_renderer.write(data.as_bytes());
                 }
                 TerminalServerFrame::RecentFiles(recent_files) => {
                     record_recent_files(

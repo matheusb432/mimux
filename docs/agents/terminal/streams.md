@@ -105,4 +105,5 @@ herdr-core passes the program's switch to the alternate screen on to the browser
 A session without a cursor block, or whose block outgrows the covered host, fills it until the keyboard hides, so full-screen programs such as task lists and editors lay out for the visible rows.
 A fit that leaves the view at the end of the history keeps xterm's scroll area there too, so after the terminal loses rows or columns the next swipe scrolls from the last line rather than from where that line was before.
 The server receives renderer dimensions only after a resize burst settles.
-After a handshake or a sent resize, the renderer holds its repaint with synchronized output until output goes quiet, its deadline passes, or the user types.
+After a handshake or a sent resize, the renderer [batches PTY bytes](../../../crates/mimux-browser/src/views/terminal/terminal_runtime/terminal_renderer/xterm_renderer/repaint_buffer.rs) until output goes quiet, the deadline passes, the next write would exceed the buffer, or the user types.
+Inserting repaint commands between writes can interrupt an image or another escape sequence.

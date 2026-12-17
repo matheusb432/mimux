@@ -1,5 +1,6 @@
 //! xterm.js adapter for [`TerminalRenderer`].
 
+mod repaint_buffer;
 mod textarea_input;
 use std::{
     cell::{Cell, RefCell},
@@ -45,12 +46,8 @@ const TERMINAL_HOST_PROPERTY: &str = "__mimuxTerminal";
 const ROWS_PROPERTY: &str = "--terminal-rows";
 const CURSOR_ROW_PROPERTY: &str = "--terminal-cursor-row";
 const CURSOR_BLOCK_END_ROW_PROPERTY: &str = "--terminal-cursor-block-end-row";
-const FULL_RESET: &[u8] = b"\x1bc";
 const CURSOR_VISIBILITY_MODE: f64 = 25.0;
 const ALTERNATE_BUFFER_KIND: &str = "alternate";
-const SYNCHRONIZED_OUTPUT_BEGIN: &[u8] = b"\x1b[?2026h";
-const SYNCHRONIZED_OUTPUT_END: &[u8] = b"\x1b[?2026l";
-// xterm ends synchronized output by itself after one second.
 const REPAINT_HOLD_MS_MAX: u32 = 800;
 const REPAINT_HOLD_QUIET_MS: u32 = 150;
 const ANSI_KEYS: [&str; 16] = [
@@ -280,9 +277,9 @@ enum CoveredRows {
     Fill,
 }
 
-/// Timers ending one repaint hold.
 struct RepaintHold {
-    deadline: Timeout,
+    buffer: repaint_buffer::RepaintBuffer,
+    _deadline: Timeout,
     quiet: Timeout,
 }
 
@@ -581,38 +578,34 @@ impl XtermState {
         (bounds.width() > 0.0 && bounds.height() > 0.0).then_some(host)
     }
 
-    fn write(self: &Rc<Self>, bytes: &Uint8Array) {
-        self.enqueue(bytes);
-        if self.repaint_hold.borrow().is_some() {
-            // Output can end synchronized output early, such as after a tmux redraw.
-            self.enqueue(&Uint8Array::from(SYNCHRONIZED_OUTPUT_BEGIN));
-            self.extend_repaint_hold();
+    fn write(self: &Rc<Self>, bytes: &[u8]) {
+        if let Some(hold) = self.repaint_hold.borrow_mut().as_mut()
+            && hold.buffer.try_append(bytes)
+        {
+            hold.quiet = self.release_repaint_after(REPAINT_HOLD_QUIET_MS);
+            return;
         }
+        self.release_repaint_hold();
+        self.enqueue(bytes);
     }
 
-    fn enqueue(&self, bytes: &Uint8Array) {
+    fn enqueue(&self, bytes: &[u8]) {
         self.writes_pending.set(self.writes_pending.get() + 1);
-        self.terminal.write(bytes, &self.write_complete);
+        self.terminal
+            .write(&Uint8Array::from(bytes), &self.write_complete);
     }
 
-    /// Writes `prefix` and enters synchronized output in one write, so no repaint separates them.
-    fn hold_repaint(self: &Rc<Self>, prefix: &[u8]) {
-        self.enqueue(&Uint8Array::from(
-            [prefix, SYNCHRONIZED_OUTPUT_BEGIN].concat().as_slice(),
-        ));
+    fn hold_repaint(self: &Rc<Self>) {
         let quiet = self.release_repaint_after(REPAINT_HOLD_QUIET_MS);
         let mut repaint_hold = self.repaint_hold.borrow_mut();
-        let deadline = match repaint_hold.take() {
-            Some(previous) => previous.deadline,
-            None => self.release_repaint_after(REPAINT_HOLD_MS_MAX),
-        };
-        *repaint_hold = Some(RepaintHold { deadline, quiet });
-    }
-
-    fn extend_repaint_hold(self: &Rc<Self>) {
-        let quiet = self.release_repaint_after(REPAINT_HOLD_QUIET_MS);
-        if let Some(repaint_hold) = self.repaint_hold.borrow_mut().as_mut() {
-            repaint_hold.quiet = quiet;
+        if let Some(hold) = repaint_hold.as_mut() {
+            hold.quiet = quiet;
+        } else {
+            *repaint_hold = Some(RepaintHold {
+                buffer: repaint_buffer::RepaintBuffer::default(),
+                _deadline: self.release_repaint_after(REPAINT_HOLD_MS_MAX),
+                quiet,
+            });
         }
     }
 
@@ -627,8 +620,10 @@ impl XtermState {
 
     fn release_repaint_hold(&self) {
         let released = self.repaint_hold.borrow_mut().take();
-        if released.is_some() {
-            self.enqueue(&Uint8Array::from(SYNCHRONIZED_OUTPUT_END));
+        if let Some(hold) = released
+            && !hold.buffer.as_bytes().is_empty()
+        {
+            self.enqueue(hold.buffer.as_bytes());
         }
     }
 
@@ -871,11 +866,14 @@ impl TerminalRenderer for XtermRenderer {
         self.state.terminal.clear_selection();
         // The queued reset follows output still queued from the previous stream, so that output
         // cannot reach the replacement's screen.
-        self.state.hold_repaint(FULL_RESET);
+        self.state.hold_repaint();
+        if let Some(hold) = self.state.repaint_hold.borrow_mut().as_mut() {
+            hold.buffer.start_fresh_stream();
+        }
     }
 
     fn hold_repaint(&self) {
-        self.state.hold_repaint(&[]);
+        self.state.hold_repaint();
     }
 
     fn mount(&self, node: &web_sys::Element, rows: TerminalFitRows) {
@@ -892,7 +890,7 @@ impl TerminalRenderer for XtermRenderer {
         self.state.terminal.blur();
     }
 
-    fn write(&self, bytes: &Uint8Array) {
+    fn write(&self, bytes: &[u8]) {
         self.state.write(bytes);
     }
 

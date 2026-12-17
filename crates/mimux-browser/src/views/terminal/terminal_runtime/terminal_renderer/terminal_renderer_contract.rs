@@ -122,7 +122,7 @@ pub trait TerminalRenderer {
     /// Release browser focus before the terminal's input surface is hidden.
     fn blur(&self);
     /// Write PTY output bytes to the screen.
-    fn write(&self, bytes: &js_sys::Uint8Array);
+    fn write(&self, bytes: &[u8]);
     /// Paste text through xterm's terminal-aware input path.
     fn paste(&self, text: &str);
     /// Registers the keystroke callback.
