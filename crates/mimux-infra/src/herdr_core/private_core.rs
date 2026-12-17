@@ -209,7 +209,11 @@ impl Attachment {
     }
 
     fn type_text(&self, text: &str) {
-        self.input.blocking_send(text.as_bytes().to_vec()).unwrap();
+        self.input
+            .blocking_send(mimux_application::ports::TerminalInputFrame::Typed(
+                text.as_bytes().to_vec(),
+            ))
+            .unwrap();
     }
 
     /// Waits until the attachment has shown `expected`, failing after a bounded wait.
@@ -321,6 +325,48 @@ fn a_session_streams_resizes_and_keeps_running_for_the_next_adapter() {
         "the deletion",
     );
     assert!(!next_client.delete(&work).unwrap());
+}
+
+#[test]
+fn late_viewer_receives_virtual_image_before_its_placeholder_cells() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    let Some(core) = PrivateHerdrCore::new() else {
+        eprintln!("skipping virtual images: hc is not installed");
+        return;
+    };
+    let (_executable, client) = core.client();
+    let work = name("gallery");
+    client.create(&work, &core.project()).unwrap();
+    let first = Attachment::open(&client, &work);
+    let pixels: Vec<_> = (0..24u8)
+        .flat_map(|row| (0..48u8).flat_map(move |column| [row * 10, column * 5, 100]))
+        .collect();
+    let encoded = STANDARD.encode(pixels);
+    let (head, tail) = encoded.split_at(4096);
+    let marker = "\u{10eeee}\u{305}\u{305}";
+    let upload = format!(
+        "\x1b_Ga=T,U=1,q=2,i=7,f=24,s=48,v=24,c=2,r=1,m=1;{head}\x1b\\\x1b_Gm=0;{tail}\x1b\\"
+    );
+    let cells = format!("\x1b[38;2;0;0;7m{marker}\u{10eeee}\u{305}\u{30d}\x1b[39m");
+    std::fs::write(
+        core.project().as_path().join("image"),
+        format!("{upload}{cells}"),
+    )
+    .unwrap();
+    first.type_text("cat image\r");
+    first.wait_for(marker);
+
+    let late = Attachment::open(&client, &work);
+    late.wait_for(marker);
+    let shown = late.shown();
+    let (before_marker, _) = shown.split_once(marker).unwrap();
+    let (_, after_upload) = before_marker.split_once(head).unwrap();
+    assert!(after_upload.contains(tail));
+    assert!(!after_upload.contains("\x1bc"));
+    assert!(!after_upload.contains("\x1b_Ga=d"));
+    late.close();
+    first.close();
 }
 
 #[test]

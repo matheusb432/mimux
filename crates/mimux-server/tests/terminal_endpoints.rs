@@ -162,6 +162,7 @@ fn session_name(value: &str) -> SessionName {
 
 fn terminal_open_request(target: TerminalTarget) -> mimux_wire::pb::stream_open::Request {
     mimux_wire::pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
+        resize_notifications: true,
         held_recent_files: None,
         target,
         dimensions: terminal_dimensions(),

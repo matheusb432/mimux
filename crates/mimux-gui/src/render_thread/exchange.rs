@@ -483,6 +483,7 @@ pub(crate) struct RenderStatus {
     /// Whether the renderer runs custom shaders whose glass passes work; `None` before a renderer
     /// started.
     pub(crate) draws_glass: Option<bool>,
+    pub(crate) shared_cell: Option<CellPixelSize>,
     /// The cursor's cell in the last drawn frame, where the input method places its popups.
     pub(crate) cursor: Option<DrawnCursor>,
 }

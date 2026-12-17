@@ -257,6 +257,7 @@ impl StreamChannels {
         grace: &mut HiddenGrace,
     ) -> Attempt {
         let hello = TerminalHello {
+            resize_notifications: true,
             held_recent_files: None,
             target: TerminalTarget::Named(target.clone()),
             dimensions: *self.dimensions.borrow_and_update(),
@@ -366,6 +367,9 @@ impl StreamChannels {
                             }
                             attached.pending = Some(EngineInput::Output(data));
                         }
+                        Ok(Received::Resize(dimensions)) => {
+                            attached.pending = Some(EngineInput::Resize(dimensions));
+                        }
                         Ok(Received::Attached(shown)) => self.show_attached_terminal(shown),
                         Ok(Received::Ignored) => {}
                         Ok(Received::Ended) => return AttachmentEnd::SessionEnded,
@@ -375,7 +379,7 @@ impl StreamChannels {
                     continue;
                 }
                 Some(data) = self.input.recv() => TerminalClientFrame::Input(data),
-                Some(data) = self.replies.recv() => TerminalClientFrame::Input(data),
+                Some(data) = self.replies.recv() => TerminalClientFrame::AutomaticInput(data),
                 changed = self.dimensions.changed(), if dimensions_open => {
                     if changed.is_err() {
                         dimensions_open = false;
@@ -592,6 +596,7 @@ async fn open_attachment(
 #[derive(Debug, PartialEq)]
 enum Received {
     Output(TerminalData),
+    Resize(TerminalDimensions),
     Attached(AttachedTerminal),
     Ignored,
     Ended,
@@ -605,6 +610,7 @@ fn receive(
     let frame = frame.ok_or(AttachError::Closed)??;
     Ok(match decoder.decode(frame)? {
         TerminalServerFrame::Output(data) => Received::Output(data),
+        TerminalServerFrame::Resize(dimensions) => Received::Resize(dimensions),
         TerminalServerFrame::Ended => Received::Ended,
         TerminalServerFrame::Rejected { error } => Received::Rejected(error),
         TerminalServerFrame::Attached(shown) => Received::Attached(shown),
@@ -638,6 +644,11 @@ mod tests {
                 Received::Attached(attached)
             );
         }
+        let dimensions = TerminalDimensions::try_new(43, 58).unwrap();
+        assert_eq!(
+            receive_frame(TerminalServerFrame::Resize(dimensions)),
+            Received::Resize(dimensions)
+        );
         assert_eq!(
             receive_frame(TerminalServerFrame::ResumeProbeAck(1)),
             Received::Ignored

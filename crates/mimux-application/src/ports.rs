@@ -61,7 +61,8 @@ pub use resource_reader::{ResourceReadError, ResourceReader};
 pub use sleep_inhibitor::{SleepInhibitor, SleepInhibitorError};
 pub use task_tracker::{TaskTracker, TaskTrackerError, TrackedTaskSummary};
 pub use terminal_client::{
-    TerminalClient, TerminalClientError, TerminalCompanionControl, TerminalInput, TerminalIo,
+    TerminalClient, TerminalClientError, TerminalCompanionControl, TerminalInput,
+    TerminalInputFrame, TerminalIo, TerminalOutputReader, TerminalRead, TerminalReader,
     TerminalSession, TerminalTarget, TerminalVisibilityControl, TerminalWorkingDirectory,
     TerminalWorkingDirectoryError,
 };

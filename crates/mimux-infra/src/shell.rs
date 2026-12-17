@@ -314,7 +314,11 @@ mod tests {
                 .unwrap();
             startup.extend(chunk);
         }
-        input.try_send(b"\x1b[1;1Rexit\r".to_vec()).unwrap();
+        input
+            .try_send(mimux_application::ports::TerminalInputFrame::Typed(
+                b"\x1b[1;1Rexit\r".to_vec(),
+            ))
+            .unwrap();
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !client.session_names().unwrap().is_empty() {

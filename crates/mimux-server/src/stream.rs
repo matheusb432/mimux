@@ -1,7 +1,7 @@
 //! Long-lived terminal byte and event pumps.
 
 use std::{
-    io::{Read, Write as _},
+    io::Write as _,
     path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -10,7 +10,8 @@ use std::{
 use futures_util::StreamExt;
 use mimux_application::{
     ports::{
-        TerminalCompanionControl, TerminalInput, TerminalSession, TerminalVisibilityControl,
+        TerminalCompanionControl, TerminalInput, TerminalInputFrame, TerminalOutputReader,
+        TerminalRead, TerminalReader, TerminalSession, TerminalVisibilityControl,
         TerminalWorkingDirectory,
     },
     terminal::quick_read::TerminalQuickReadUpdates,
@@ -19,7 +20,7 @@ use mimux_infra::pty::{ChildSpec, PtyProcess};
 use mimux_models::RecentFiles;
 use mimux_wire::terminal::{
     AttachedTerminal, DecodeTerminalFrameError, TerminalClientFrame, TerminalData,
-    TerminalOutputCadence, TerminalRecentFilesUpdate, TerminalServerFrame,
+    TerminalDimensions, TerminalOutputCadence, TerminalRecentFilesUpdate, TerminalServerFrame,
     TerminalServerFrameEncoder, TerminalView, decode_terminal_client_frame,
     encode_terminal_server_frame, quick_read::TerminalQuickReadIngestor,
 };
@@ -100,6 +101,7 @@ fn create_output_capture(directory: &Path, label: &str, millis: u128) -> Option<
 /// Terminal output read by the PTY reader thread. Closing the channel without `Failed` means EOF.
 enum PtyOutput {
     Data(TerminalData),
+    Resize(TerminalDimensions),
     Failed,
 }
 
@@ -108,16 +110,25 @@ enum PtyOutput {
 /// A full channel blocks this thread, so the PTY stops draining and backpressures the terminal
 /// program instead of buffering without limit.
 fn read_output(
-    mut reader: Box<dyn Read + Send>,
+    mut reader: TerminalReader,
     output_sender: &Sender<PtyOutput>,
     capture: &mut OutputCapture,
     mut quick_reads: Option<QuickReadFeed>,
 ) {
     let mut buffer = [0u8; limits::READ_BUFFER_BYTES];
     loop {
-        let chunk = match reader.read(&mut buffer) {
-            Ok(0) => return,
-            Ok(count) => &buffer[..count],
+        let chunk = match reader.read_output(&mut buffer) {
+            Ok(TerminalRead::Bytes(0)) => return,
+            Ok(TerminalRead::Bytes(count)) => &buffer[..count],
+            Ok(TerminalRead::Resize(size)) => {
+                if output_sender
+                    .blocking_send(PtyOutput::Resize(size))
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             Err(error) => {
                 tracing::info!(%error, "terminal output ended without EOF");
                 let _ = output_sender.blocking_send(PtyOutput::Failed);
@@ -139,7 +150,7 @@ fn read_output(
 }
 
 fn spawn_output_reader(
-    reader: Box<dyn Read + Send>,
+    reader: TerminalReader,
     output_sender: Sender<PtyOutput>,
     capture_label: String,
     quick_reads: Option<QuickReadFeed>,
@@ -218,6 +229,7 @@ fn start_recent_file_detection(
 
 /// What a bridge sends after the stream's handshake.
 pub(crate) struct BridgeOutput {
+    pub(crate) resize_notifications: bool,
     pub(crate) capture_label: String,
     /// Continues the compression history of the frames the handshake sent.
     pub(crate) encoder: TerminalServerFrameEncoder,
@@ -241,6 +253,7 @@ pub(crate) async fn bridge(
     access_cancellation: crate::connections::ConnectionCancellation,
 ) {
     let BridgeOutput {
+        resize_notifications,
         capture_label,
         encoder,
         recent_files,
@@ -282,7 +295,8 @@ pub(crate) async fn bridge(
     let (shown, show_worker) = start_show_worker(session.companion_control(), &stop);
     let (control_sender, control_receiver) =
         tokio::sync::mpsc::channel(limits::CONTROL_CHANNEL_DEPTH);
-    let (input_last_at, output_policy) = OutputPolicy::new(output_cadence, output_gate);
+    let (input_last_at, output_policy) =
+        OutputPolicy::new(output_cadence, output_gate, resize_notifications);
     let mut output = tokio::spawn(forward_output(
         pty_receiver,
         control_receiver,
@@ -369,6 +383,19 @@ struct PeerState<'bridge> {
 }
 
 impl PeerState<'_> {
+    /// A full input queue stops peer reads, so QUIC flow control reaches the client.
+    async fn send_input(
+        &mut self,
+        input: TerminalInputFrame,
+        output: &mut tokio::task::JoinHandle<Option<StreamWriter>>,
+    ) -> Option<BridgeStop> {
+        tokio::select! {
+            sent = self.input.send(input) => sent.is_err().then_some(BridgeStop::InputClosed),
+            () = self.access_cancellation.cancelled() => Some(BridgeStop::AccessEnded),
+            _ = output => Some(BridgeStop::OutputEnded),
+        }
+    }
+
     /// Applies one peer frame and returns why the bridge stops, if it must.
     async fn apply(
         &mut self,
@@ -382,14 +409,15 @@ impl PeerState<'_> {
                 if let Some(terminal_use) = self.terminal_use {
                     terminal_use.record_input();
                 }
-                // A full input queue stops peer reads, so QUIC flow control reaches the client.
-                tokio::select! {
-                    sent = self.input.send(Vec::from(data.into_bytes())) => {
-                        sent.is_err().then_some(BridgeStop::InputClosed)
-                    }
-                    () = self.access_cancellation.cancelled() => Some(BridgeStop::AccessEnded),
-                    _ = output => Some(BridgeStop::OutputEnded),
-                }
+                self.send_input(TerminalInputFrame::Typed(data.into_bytes().into()), output)
+                    .await
+            }
+            Ok(TerminalClientFrame::AutomaticInput(data)) => {
+                self.send_input(
+                    TerminalInputFrame::Automatic(data.into_bytes().into()),
+                    output,
+                )
+                .await
             }
             Ok(TerminalClientFrame::Resize(dimensions)) => {
                 let (cols, rows) = (dimensions.columns(), dimensions.rows());
@@ -625,7 +653,7 @@ mod tests {
         time::Duration,
     };
 
-    use mimux_application::ports::TerminalVisibilityControl;
+    use mimux_application::ports::{TerminalReader, TerminalVisibilityControl};
     use mimux_wire::terminal::TerminalView;
     use tokio::sync::{Notify, watch};
     use tokio_util::sync::CancellationToken;
@@ -703,8 +731,12 @@ mod tests {
     fn output_reader_waits_for_capacity_and_exits_when_the_bridge_stops() {
         let (output_sender, mut output_receiver) = tokio::sync::mpsc::channel(1);
 
-        let handle =
-            spawn_output_reader(Box::new(EndlessRead), output_sender, "t".to_owned(), None);
+        let handle = spawn_output_reader(
+            TerminalReader::Bytes(Box::new(EndlessRead)),
+            output_sender,
+            "t".to_owned(),
+            None,
+        );
 
         assert!(matches!(
             output_receiver.blocking_recv(),
@@ -723,7 +755,7 @@ mod tests {
         let (output_sender, mut output_receiver) = tokio::sync::mpsc::channel(4);
 
         let handle = spawn_output_reader(
-            Box::new(std::io::empty()),
+            TerminalReader::Bytes(Box::new(std::io::empty())),
             output_sender,
             "t".to_owned(),
             None,
@@ -737,7 +769,12 @@ mod tests {
     fn output_reader_reports_a_failed_read_before_closing_the_channel() {
         let (output_sender, mut output_receiver) = tokio::sync::mpsc::channel(4);
 
-        let handle = spawn_output_reader(Box::new(FailedRead), output_sender, "t".to_owned(), None);
+        let handle = spawn_output_reader(
+            TerminalReader::Bytes(Box::new(FailedRead)),
+            output_sender,
+            "t".to_owned(),
+            None,
+        );
         handle.join().unwrap();
 
         assert!(matches!(
@@ -752,8 +789,12 @@ mod tests {
         let (output_sender, output_receiver) = tokio::sync::mpsc::channel(1);
         drop(output_receiver);
 
-        let handle =
-            spawn_output_reader(Box::new(EndlessRead), output_sender, "t".to_owned(), None);
+        let handle = spawn_output_reader(
+            TerminalReader::Bytes(Box::new(EndlessRead)),
+            output_sender,
+            "t".to_owned(),
+            None,
+        );
         handle.join().unwrap();
     }
 

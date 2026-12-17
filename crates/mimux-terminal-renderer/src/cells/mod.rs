@@ -21,7 +21,10 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    num::NonZeroU32,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use bitflags::bitflags;
 use bytemuck::{Pod, Zeroable};
@@ -227,6 +230,7 @@ pub struct RebuildSummary {
 /// One tab's cells, rebuilt row by row as its screen changes.
 #[derive(Debug)]
 pub struct TerminalCells {
+    display_cell: Option<[NonZeroU32; 2]>,
     identity: u64,
     /// Advances whenever the cells or images a draw uploads changed.
     revision: u64,
@@ -268,6 +272,7 @@ impl TerminalCells {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            display_cell: None,
             identity: next_identity(),
             revision: 0,
             columns: 0,
@@ -286,6 +291,16 @@ impl TerminalCells {
             focused: false,
             images: TerminalImages::default(),
         }
+    }
+
+    /// Draw this tab at a shared grid's physical cell width and height, or the font's
+    /// native cell when the surface sets its own size.
+    pub fn set_display_cell(&mut self, size: Option<[NonZeroU32; 2]>) {
+        self.display_cell = size;
+    }
+
+    pub(crate) fn display_cell(&self) -> Option<[u32; 2]> {
+        self.display_cell.map(|size| size.map(NonZeroU32::get))
     }
 
     /// Draws `images` from the next frame on.

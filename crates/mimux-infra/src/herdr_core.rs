@@ -55,6 +55,7 @@ mod private_core;
 mod reply;
 mod resource_layout;
 mod terminal_name;
+mod virtual_images;
 
 /// Drives the `hc` executable of herdr-core.
 ///
@@ -68,6 +69,7 @@ mod terminal_name;
 #[derive(Clone, Debug)]
 pub struct HerdrCore {
     executable: Arc<str>,
+    images: Arc<virtual_images::Cache>,
     /// Reads the user manager's environment; a program name searched on `PATH` unless a test
     /// names its stand-in.
     #[cfg(target_os = "linux")]
@@ -99,6 +101,7 @@ impl HerdrCore {
     pub fn at(executable: impl Into<Arc<str>>) -> Self {
         Self {
             executable: executable.into(),
+            images: Arc::default(),
             #[cfg(target_os = "linux")]
             busctl: "busctl".into(),
             instance_port: TerminalInstancePort::default(),

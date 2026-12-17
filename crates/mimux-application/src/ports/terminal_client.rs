@@ -34,11 +34,67 @@ impl TerminalTarget {
 }
 
 /// Bounded terminal input; a full queue backpressures the sender until the terminal reads.
-pub type TerminalInput = tokio::sync::mpsc::Sender<Vec<u8>>;
+pub type TerminalInput = tokio::sync::mpsc::Sender<TerminalInputFrame>;
+
+/// A reply from the viewer's emulator should not take the grid from someone typing elsewhere.
+pub enum TerminalInputFrame {
+    Typed(Vec<u8>),
+    Automatic(Vec<u8>),
+}
+
+impl TerminalInputFrame {
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Typed(bytes) | Self::Automatic(bytes) => bytes,
+        }
+    }
+}
+
+/// A byte count (zero at EOF) or the grid to use for subsequent output.
+pub enum TerminalRead {
+    Bytes(usize),
+    Resize(TerminalDimensions),
+}
+
+pub trait TerminalOutputReader: Send {
+    /// Reads the next output in stream order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the attachment is lost.
+    fn read_output(&mut self, buffer: &mut [u8]) -> std::io::Result<TerminalRead>;
+}
+
+/// PTYs expose a byte stream. Multiplexers can also announce the grid before a repaint.
+pub enum TerminalReader {
+    Bytes(Box<dyn Read + Send>),
+    Stream(Box<dyn TerminalOutputReader>),
+}
+
+impl TerminalOutputReader for TerminalReader {
+    fn read_output(&mut self, buffer: &mut [u8]) -> std::io::Result<TerminalRead> {
+        match self {
+            Self::Bytes(reader) => reader.read(buffer).map(TerminalRead::Bytes),
+            Self::Stream(reader) => reader.read_output(buffer),
+        }
+    }
+}
+
+/// Byte consumers have no grid of their own.
+impl Read for TerminalReader {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if let TerminalRead::Bytes(count) = self.read_output(buffer)? {
+                return Ok(count);
+            }
+        }
+    }
+}
 
 /// The owned byte streams transferred from one terminal session to its bridge.
 pub struct TerminalIo {
-    reader: Box<dyn Read + Send>,
+    reader: TerminalReader,
     input: TerminalInput,
 }
 
@@ -106,11 +162,22 @@ impl TerminalVisibilityControl for UnsharedTerminalVisibility {
 impl TerminalIo {
     #[must_use]
     pub fn new(reader: Box<dyn Read + Send>, input: TerminalInput) -> Self {
-        Self { reader, input }
+        Self {
+            reader: TerminalReader::Bytes(reader),
+            input,
+        }
     }
 
     #[must_use]
-    pub fn into_parts(self) -> (Box<dyn Read + Send>, TerminalInput) {
+    pub fn from_stream(reader: Box<dyn TerminalOutputReader>, input: TerminalInput) -> Self {
+        Self {
+            reader: TerminalReader::Stream(reader),
+            input,
+        }
+    }
+
+    #[must_use]
+    pub fn into_parts(self) -> (TerminalReader, TerminalInput) {
         (self.reader, self.input)
     }
 }

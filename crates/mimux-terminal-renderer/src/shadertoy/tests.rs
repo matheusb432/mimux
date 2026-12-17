@@ -240,6 +240,7 @@ fn the_uniform_struct_matches_the_prelude_block_byte_for_byte() {
 
 fn surface() -> ShaderSurface {
     ShaderSurface {
+        glyph_scale: [1.0; 2],
         width: 400,
         height: 300,
         cell_width: 10,
@@ -247,6 +248,19 @@ fn surface() -> ShaderSurface {
         padding_left: 4,
         padding_top: 6,
     }
+}
+
+#[test]
+fn a_scaled_grid_keeps_the_cursor_inside_its_cell() {
+    let mut state = ShaderUniformState::new();
+    let scaled = ShaderSurface {
+        cell_width: 5,
+        cell_height: 10,
+        glyph_scale: [0.5; 2],
+        ..surface()
+    };
+    state.update_for_frame(Instant::now(), scaled, Some(block_cursor(2, 1)));
+    assert_eq!(state.uniforms().current_cursor, [14.0, 284.0, 5.0, 10.0]);
 }
 
 fn block_cursor(column: u16, row: u16) -> CursorGlyph {

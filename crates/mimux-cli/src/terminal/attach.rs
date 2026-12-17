@@ -106,6 +106,7 @@ async fn attach(
     let mut stream = transport
         .open(pb::stream_open::Request::Terminal(encode_terminal_hello(
             &TerminalHello {
+                resize_notifications: false,
                 held_recent_files: None,
                 target: TerminalTarget::Named(mimux_models::HostSession::local(session.clone())),
                 dimensions: Tty::dimensions()?,
@@ -154,6 +155,7 @@ async fn attach(
                     TerminalServerFrame::Rejected { error } => return Ok(AttachmentEnd::Rejected(error)),
                     TerminalServerFrame::RecentFiles(_)
                     | TerminalServerFrame::ResumeProbeAck(_)
+                    | TerminalServerFrame::Resize(_)
                     | TerminalServerFrame::Attached(_) => {}
                     TerminalServerFrame::Hello { .. } => anyhow::bail!("terminal repeated its handshake"),
                 }

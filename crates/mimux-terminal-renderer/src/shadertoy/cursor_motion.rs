@@ -103,6 +103,7 @@ mod tests {
 
     fn surface() -> ShaderSurface {
         ShaderSurface {
+            glyph_scale: [1.0; 2],
             width: 400,
             height: 400,
             cell_width: 10,

@@ -190,6 +190,24 @@ pub struct CellFrame<'a> {
     pub shader_clock: ShaderClock,
 }
 
+impl CellFrame<'_> {
+    fn display_cell(&self) -> [u32; 2] {
+        let metrics = self.grid.metrics();
+        self.cells
+            .display_cell()
+            .unwrap_or([metrics.cell_width, metrics.cell_height])
+    }
+
+    fn glyph_scale(&self) -> [f32; 2] {
+        let metrics = self.grid.metrics();
+        let [width, height] = self.display_cell();
+        [
+            pixels(width) / pixels(metrics.cell_width),
+            pixels(height) / pixels(metrics.cell_height),
+        ]
+    }
+}
+
 /// Everything the cell passes read that a frame can change.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct CellPassInputs {
@@ -214,7 +232,7 @@ struct Globals {
     cursor_color: [u8; 4],
     background_color: [u8; 4],
     flags: u32,
-    padding_1: [u32; 2],
+    glyph_scale: [f32; 2],
 }
 
 const _: () = assert!(size_of::<Globals>() == 144);
@@ -1469,7 +1487,7 @@ fn globals(frame: &CellFrame<'_>, linear: bool) -> Globals {
         height,
         padding,
     } = frame.surface;
-    let metrics = frame.grid.metrics();
+    let [cell_width, cell_height] = frame.display_cell();
     let [columns, rows] = frame.cells.grid_size();
     let terminal_width = width.saturating_sub(padding.left.saturating_add(padding.right));
     let terminal_height = height.saturating_sub(padding.top.saturating_add(padding.bottom));
@@ -1480,20 +1498,8 @@ fn globals(frame: &CellFrame<'_>, linear: bool) -> Globals {
             .saturating_add(after);
         surface.saturating_sub(padded)
     };
-    let blank_right = blank(
-        width,
-        columns,
-        metrics.cell_width,
-        padding.left,
-        padding.right,
-    );
-    let blank_bottom = blank(
-        height,
-        rows,
-        metrics.cell_height,
-        padding.top,
-        padding.bottom,
-    );
+    let blank_right = blank(width, columns, cell_width, padding.left, padding.right);
+    let blank_bottom = blank(height, rows, cell_height, padding.top, padding.bottom);
     let cursor = frame.cells.cursor();
     let mut flags = 0;
     if cursor.wide {
@@ -1513,7 +1519,7 @@ fn globals(frame: &CellFrame<'_>, linear: bool) -> Globals {
             -pixels(padding.top),
         ),
         screen_size: [pixels(width), pixels(height)],
-        cell_size: [pixels(metrics.cell_width), pixels(metrics.cell_height)],
+        cell_size: [pixels(cell_width), pixels(cell_height)],
         grid_size: [columns, rows],
         padding_0: [0; 3],
         grid_padding: [
@@ -1528,7 +1534,7 @@ fn globals(frame: &CellFrame<'_>, linear: bool) -> Globals {
         cursor_color: cursor.color,
         background_color: frame.cells.background(),
         flags,
-        padding_1: [0; 2],
+        glyph_scale: frame.glyph_scale(),
     }
 }
 

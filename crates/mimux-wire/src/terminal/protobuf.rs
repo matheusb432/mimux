@@ -77,6 +77,7 @@ pub struct TerminalHello {
     pub target: TerminalTarget,
     pub dimensions: TerminalDimensions,
     pub visibility: TerminalVisibility,
+    pub resize_notifications: bool,
     /// Absent for output written as soon as it is read.
     pub output_cadence: Option<TerminalOutputCadence>,
     /// The [`recent_files_fingerprint`] of the list the client holds for the session, which the
@@ -103,6 +104,7 @@ fn recent_files_to_proto(files: &RecentFiles, prepended: bool) -> pb::TerminalRe
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TerminalClientFrame {
     Input(TerminalData),
+    AutomaticInput(TerminalData),
     Resize(TerminalDimensions),
     ResumeProbe(u64),
     Visibility(TerminalView),
@@ -170,6 +172,8 @@ pub enum TerminalServerFrame {
         multiplexer: Option<TerminalMultiplexer>,
     },
     Output(TerminalData),
+    /// The grid the output following this frame paints.
+    Resize(TerminalDimensions),
     RecentFiles(TerminalRecentFilesUpdate),
     ResumeProbeAck(u64),
     Rejected {
@@ -212,6 +216,8 @@ pub enum DecodeTerminalFrameError {
     CompressedFrame,
     #[error(transparent)]
     Dimensions(#[from] TerminalDimensionsError),
+    #[error("terminal grid exceeds the rendering limit")]
+    GridTooLarge,
     #[error(transparent)]
     Data(#[from] TerminalDataError),
 }
@@ -229,9 +235,14 @@ pub fn decode_terminal_client_frame(
         .payload
         .ok_or(DecodeTerminalFrameError::MissingPayload)?;
     match payload {
-        pb::terminal_client_frame::Payload::Input(input) => Ok(TerminalClientFrame::Input(
-            TerminalData::try_new(input.data)?,
-        )),
+        pb::terminal_client_frame::Payload::Input(input) => {
+            let data = TerminalData::try_new(input.data)?;
+            Ok(if input.automatic {
+                TerminalClientFrame::AutomaticInput(data)
+            } else {
+                TerminalClientFrame::Input(data)
+            })
+        }
         pb::terminal_client_frame::Payload::Resize(resize) => {
             Ok(TerminalClientFrame::Resize(decode_dimensions(
                 resize
@@ -282,6 +293,9 @@ pub(super) fn decode_server_frame_proto(
             },
             multiplexer: decode_multiplexer(hello.multiplexer),
         }),
+        pb::terminal_server_frame::Payload::Resize(size) => {
+            Ok(TerminalServerFrame::Resize(decode_dimensions(size)?))
+        }
         pb::terminal_server_frame::Payload::Output(output) => Ok(TerminalServerFrame::Output(
             TerminalData::try_new(output.data)?,
         )),
@@ -326,9 +340,12 @@ fn client_frame_to_proto(frame: &TerminalClientFrame) -> pb::TerminalClientFrame
     use pb::terminal_client_frame::Payload;
 
     let payload = match frame {
-        TerminalClientFrame::Input(data) => Payload::Input(pb::TerminalInput {
-            data: data.0.clone(),
-        }),
+        TerminalClientFrame::Input(data) | TerminalClientFrame::AutomaticInput(data) => {
+            Payload::Input(pb::TerminalInput {
+                automatic: matches!(frame, TerminalClientFrame::AutomaticInput(_)),
+                data: data.0.clone(),
+            })
+        }
         TerminalClientFrame::Resize(dimensions) => Payload::Resize(pb::TerminalResize {
             dimensions: Some(dimensions_to_proto(*dimensions)),
         }),
@@ -365,6 +382,7 @@ pub(super) fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::Terminal
                 .map_or(pb::TerminalMultiplexer::Unspecified, Into::into)
                 .into(),
         }),
+        TerminalServerFrame::Resize(size) => Payload::Resize(dimensions_to_proto(*size)),
         TerminalServerFrame::Output(data) => Payload::Output(pb::TerminalOutput {
             data: data.0.clone(),
         }),
@@ -489,8 +507,12 @@ fn dimensions_to_proto(dimensions: TerminalDimensions) -> pb::TerminalDimensions
 
 fn decode_dimensions(
     dimensions: pb::TerminalDimensions,
-) -> Result<TerminalDimensions, TerminalDimensionsError> {
-    TerminalDimensions::try_new(dimensions.columns, dimensions.rows)
+) -> Result<TerminalDimensions, DecodeTerminalFrameError> {
+    let size = TerminalDimensions::try_new(dimensions.columns, dimensions.rows)?;
+    if !size.fits_renderer() {
+        return Err(DecodeTerminalFrameError::GridTooLarge);
+    }
+    Ok(size)
 }
 
 #[must_use]
@@ -500,6 +522,7 @@ pub fn encode_terminal_hello(hello: &TerminalHello) -> pb::TerminalClientHello {
         TerminalTarget::Picker => None,
     };
     pb::TerminalClientHello {
+        resize_notifications: hello.resize_notifications,
         held_recent_files_fingerprint: hello.held_recent_files.map(FeedFingerprint::to_wire),
         host,
         target: Some(match &hello.target {
@@ -545,6 +568,7 @@ pub fn decode_terminal_hello(
         target,
         dimensions,
         visibility: decode_visibility(hello.visibility),
+        resize_notifications: hello.resize_notifications,
         output_cadence: hello
             .output_cadence_ms
             .map(TerminalOutputCadence::from_interval_ms_clamped),
@@ -637,6 +661,7 @@ mod tests {
                 visibility,
                 output_cadence: (visibility == TerminalVisibility::Shown)
                     .then(|| TerminalOutputCadence::try_from_interval_ms(250).unwrap()),
+                resize_notifications: visibility == TerminalVisibility::Shown,
                 held_recent_files: (visibility == TerminalVisibility::Hidden)
                     .then(|| FeedFingerprint::from_wire(9)),
             };
@@ -670,12 +695,26 @@ mod tests {
         assert!(TerminalDimensions::try_new(0, 24).is_err());
         assert!(TerminalDimensions::try_new(80, 0).is_err());
         assert!(TerminalDimensions::try_new(u32::from(u16::MAX) + 1, 24).is_err());
+        let huge = TerminalDimensions::try_new(65_535, 65_535).unwrap();
+        let client = encode_terminal_client_frame(&TerminalClientFrame::Resize(huge));
+        let server = encode_terminal_server_frame(&TerminalServerFrame::Resize(huge));
+        assert!(matches!(
+            decode_terminal_client_frame(client.as_slice()),
+            Err(DecodeTerminalFrameError::GridTooLarge)
+        ));
+        assert!(matches!(
+            decode_terminal_server_frame(server.as_slice()),
+            Err(DecodeTerminalFrameError::GridTooLarge)
+        ));
     }
 
     #[test]
     fn data_and_control_frames_round_trip() {
         let client_frames = [
             TerminalClientFrame::Input(TerminalData::try_new(b"input".as_slice()).unwrap()),
+            TerminalClientFrame::AutomaticInput(
+                TerminalData::try_new(b"reply".as_slice()).unwrap(),
+            ),
             TerminalClientFrame::Resize(dimensions()),
             TerminalClientFrame::ResumeProbe(u64::MAX),
             TerminalClientFrame::Visibility(TerminalView::Hidden),
@@ -710,6 +749,7 @@ mod tests {
                 stream_state: TerminalStreamState::Fresh,
                 multiplexer: Some(TerminalMultiplexer::HerdrCore),
             },
+            TerminalServerFrame::Resize(dimensions()),
             TerminalServerFrame::Output(TerminalData::try_new(b"output".as_slice()).unwrap()),
             TerminalServerFrame::RecentFiles(TerminalRecentFilesUpdate::Replaced(
                 RecentFiles::try_new(vec![
@@ -937,6 +977,7 @@ mod tests {
     #[test]
     fn old_hellos_show_the_terminal_with_output_as_read() {
         let mut hello = encode_terminal_hello(&TerminalHello {
+            resize_notifications: false,
             held_recent_files: None,
             target: TerminalTarget::Picker,
             dimensions: dimensions(),
@@ -955,6 +996,7 @@ mod tests {
     #[test]
     fn hellos_outside_the_supported_cadences_get_the_nearest_one() {
         let mut hello = encode_terminal_hello(&TerminalHello {
+            resize_notifications: false,
             held_recent_files: None,
             target: TerminalTarget::Picker,
             dimensions: dimensions(),

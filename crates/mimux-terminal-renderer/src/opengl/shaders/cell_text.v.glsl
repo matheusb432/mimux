@@ -100,8 +100,9 @@ void main() {
     // the y offset. The X bearing is the distance from the left of the cell
     // to the left of the glyph, so it works as the x offset directly.
 
-    vec2 size = vec2(glyph_size);
-    vec2 offset = vec2(bearings);
+    // A shared terminal can fit more cells than the surface at the atlas font size.
+    vec2 size = vec2(glyph_size) * glyph_scale;
+    vec2 offset = vec2(bearings) * glyph_scale;
 
     offset.y = cell_size.y - offset.y;
 

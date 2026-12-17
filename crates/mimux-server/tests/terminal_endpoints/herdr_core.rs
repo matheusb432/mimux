@@ -749,3 +749,52 @@ async fn agents_report_from_herdr_core_terminals_and_take_answers_there() {
         .unwrap();
     screen_line(&mut terminal, "work", "$ 1").await;
 }
+
+async fn expect_grid(ws: &mut TestWebTransport, expected: TerminalDimensions) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let TerminalServerFrame::Resize(size) = next_server_frame(ws).await {
+                assert_eq!(size, expected);
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn viewers_follow_the_typing_viewers_grid_before_repaint_and_replies_leave_it_alone() {
+    let Some(fixture) = HerdrCoreFixture::new() else {
+        return;
+    };
+    let server = support::spawn_on_free_port(|port| fixture.spawn_server(port));
+    let mut terminal = TerminalSessionServiceClient::new(support::connect(server.port()).await);
+    terminal
+        .start_scratch_terminal_session(StartScratchTerminalSessionRequest {
+            name_base: "work".to_owned(),
+            host: None,
+            directory: None,
+        })
+        .await
+        .unwrap();
+    let wide = super::terminal_dimensions();
+    let narrow = TerminalDimensions::try_new(50, 18).unwrap();
+    let mut desktop = connect_named_terminal(server.port(), "work").await;
+    expect_grid(&mut desktop, wide).await;
+    send_terminal_input(&mut desktop, b"echo marker-$((6 * 7))\r".to_vec()).await;
+    output_until(&mut desktop, "marker-42").await;
+    let mut phone = connect_named_terminal(server.port(), "work").await;
+    expect_grid(&mut phone, wide).await;
+    send_client_frame(&mut phone, &TerminalClientFrame::Resize(narrow)).await;
+    expect_grid(&mut desktop, narrow).await;
+    output_until(&mut desktop, "marker-42").await;
+    expect_grid(&mut phone, narrow).await;
+
+    let reply = mimux_wire::terminal::TerminalData::try_new(b"stty size\r".as_slice()).unwrap();
+    send_client_frame(&mut desktop, &TerminalClientFrame::AutomaticInput(reply)).await;
+    output_until(&mut phone, "18 50").await;
+    send_terminal_input(&mut desktop, b"stty size\r".to_vec()).await;
+    expect_grid(&mut phone, wide).await;
+    output_until(&mut phone, "40 120").await;
+}

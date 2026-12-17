@@ -35,7 +35,7 @@ use std::{
 pub use link_click::ControlClickOwner;
 use mimux_models::{HostSession, terminal::LinkClick};
 use mimux_terminal_engine::{
-    ClipboardDestination, ClipboardWrite, EngineOptions, RenderFrame, SurfaceLayout,
+    CellPixelSize, ClipboardDestination, ClipboardWrite, EngineOptions, RenderFrame, SurfaceLayout,
     TerminalDefaults,
 };
 use mimux_wire::terminal::{
@@ -124,6 +124,8 @@ impl OutputSequence {
 /// What [`FrameSlot::copy_changes_into`] copied.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CopiedFrame {
+    /// The physical cell of a shared grid, which may be smaller than the font's cell.
+    pub shared_cell: Option<CellPixelSize>,
     /// Whether the copy shows the program's output.
     pub shows_output: bool,
     /// The output the copy shows.
@@ -259,6 +261,7 @@ pub struct FrameSlot {
 
 #[derive(Default)]
 struct PublishedFrame {
+    shared_cell: Option<CellPixelSize>,
     frame: RenderFrame,
     /// Whether the terminal thread changed the frame since the renderer last copied it.
     undrawn: bool,
@@ -278,6 +281,7 @@ impl FrameSlot {
         frame.take_changes_from(&mut published.frame);
         published.undrawn = false;
         CopiedFrame {
+            shared_cell: published.shared_cell,
             shows_output: self.output_published.get().is_some(),
             output_sequence: published.output_sequence,
         }

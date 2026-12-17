@@ -1866,6 +1866,7 @@ async fn open_attachment(watcher_port: u16) -> support::streaming::TerminalClien
         support::open_stream(
             watcher_port,
             pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
+                resize_notifications: false,
                 held_recent_files: None,
                 target: TerminalTarget::Named(HostSession::remote(
                     RemoteHost::try_new("notebook".to_owned()).unwrap(),

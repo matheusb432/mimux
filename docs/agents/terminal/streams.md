@@ -90,13 +90,26 @@ A terminal that spent its tries reopens when it is shown again, when the page re
 The browser holds input typed while a session's stream connects, reconnects, or answers its probe, bounded by size and by age on the wall clock as [held input](../../../crates/mimux-transport/src/held_input.rs) decides, and sends it once after the acknowledgement or the new stream's handshake; past either bound it refuses later keys until then and says so in a toast instead of failing the tab.
 A fresh multiplexer stream resets the renderer through its write queue, so output queued from the previous stream cannot reach the replacement; keep generation checks so obsolete runtimes cannot update it.
 
+## Shared herdr-core screens
+
+The [herdr-core attachment](../../../crates/mimux-infra/src/herdr_core/attachment.rs) keeps an interactive channel for the viewer's preferred size, display facts and input.
+A shown attachment, a resize or typing can set the program's grid. Terminal replies travel as automatic input so a cursor query cannot take the size away from another viewer.
+On a core offering resize notifications, an observer channel supplies the output and reports the shared grid before the replacement paint.
+[The bridge](../../../crates/mimux-server/src/stream/output.rs) sends those sizes in output order to clients that request them, including through a relay.
+The PWA and mimux-gui retain their local fit for the next size claim while rendering the program's grid.
+The [xterm adapter](../../../crates/mimux-browser/src/views/terminal/terminal_runtime/terminal_renderer/xterm_renderer.rs) relies on the [pinned bundle's input events and synchronous resize flush](../../../crates/mimux-browser/pwa/tests/xterm_stream_test.js).
+
+The [PWA image adapter](../../../crates/mimux-browser/pwa/kitty-images.js) draws direct PNG and uncompressed RGB or RGBA Kitty virtual images at the Unicode cells that carry their positions, with a bounded cache per tab.
+Herdr-core replays those cells without the uploads. While a viewer stays attached, [Mimux keeps a bounded set of completed uploads](../../../crates/mimux-infra/src/herdr_core/virtual_images.rs) in memory for viewers joining that terminal.
+An image sent before Mimux attached, evicted from the cache or lost on the last detach needs a fresh upload from the program.
+
 ## Renderer sizing and repaint
 
 Browser terminals use xterm's built-in DOM renderer: a comparison with xterm's WebGL addon found no repeatable latency gain, since animation-frame scheduling dominated the spread of write-to-frame times, and [the PWA asset tests](../../../crates/mimux-browser/src/pwa_assets.rs) keep the addon out of the page and its offline shell.
 Every session shares the terminal viewport, so [the visible renderer](../../../crates/mimux-browser/src/views/terminal/terminal_runtime/terminal_session_runtime.rs) publishes its fitted grid per font size.
 A hidden session attaches at that grid, so switching tabs does not resize the program.
 [The browser remembers the grid](../../../crates/mimux-browser/src/views/terminal/terminal_grid.rs) across launches, so sessions restored behind Home connect without waiting for a terminal to be shown; with no grid for the font size, a hidden session attaches at the renderer default.
-A hidden session keeps its size until activation, which fits it and sends any change.
+A hidden session keeps its preferred size until activation, which fits it and sends any change.
 [The xterm adapter](../../../crates/mimux-browser/src/views/terminal/terminal_runtime/terminal_renderer/xterm_renderer.rs) opens xterm at its first fit with layout, because a hidden host measures glyphs as zero-width.
 While the software keyboard is shown, fits keep the row count and refit only columns as long as [the cursor block](../../../crates/mimux-browser/src/views/terminal/terminal_model/terminal_cursor_block.rs) fits above the keyboard, so keyboard toggles do not resize agents or shells.
 A program on the alternate screen that hides its cursor outside a synchronized redraw, as pwf tui and gtl tui do while no text field has focus, has no cursor block, since its cursor rests wherever it last drew; [the xterm adapter](../../../crates/mimux-browser/src/views/terminal/terminal_runtime/terminal_renderer/xterm_renderer.rs) follows the cursor visibility programs set.

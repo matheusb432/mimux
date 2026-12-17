@@ -645,6 +645,7 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
         {
             let mut status = self.link.status_mut();
             status.cursor = drawn.cursor;
+            status.shared_cell = drawn.shared_cell;
             status.handoff = Some(target.handoff());
             status.draws_glass = Some(self.drawing.draws_glass());
         }

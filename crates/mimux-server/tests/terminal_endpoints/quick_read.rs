@@ -83,6 +83,7 @@ async fn a_reconnect_holding_the_session_list_hears_only_later_files() {
         dimensions: super::terminal_dimensions(),
         visibility: TerminalVisibility::Shown,
         output_cadence: None,
+        resize_notifications: false,
         held_recent_files: Some(recent_files_fingerprint(&held)),
     });
     let mut reconnected = super::TestWebTransport::new(

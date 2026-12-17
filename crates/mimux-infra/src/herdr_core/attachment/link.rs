@@ -16,6 +16,7 @@ use std::{
 };
 
 use anyhow::Context as _;
+use mimux_models::terminal::dimensions::TerminalDimensions;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -39,6 +40,7 @@ pub(super) trait LinkStreams: Send + Sync {
     /// Takes bytes of stream `channel`; the link credits them once this returns, so a receiver
     /// that waits holds back the core.
     fn data(&self, channel: FrameChannel, bytes: Vec<u8>);
+    fn resized(&self, channel: FrameChannel, dimensions: TerminalDimensions);
     /// The core closed stream `channel`.
     fn closed(&self, channel: FrameChannel, end: StreamEnd);
     /// The link ended before [`CoreLink::close`]: `hc connect` exited, as when the core stops
@@ -114,6 +116,7 @@ pub(super) struct CoreLink {
     reader: Mutex<Option<JoinHandle<()>>>,
     closing: AtomicBool,
     takes_automatic_input: AtomicBool,
+    resize_notifications: AtomicBool,
 }
 
 impl CoreLink {
@@ -140,6 +143,7 @@ impl CoreLink {
             reader: Mutex::new(None),
             closing: AtomicBool::new(false),
             takes_automatic_input: AtomicBool::new(false),
+            resize_notifications: AtomicBool::new(false),
         });
         let hello = link.hello(output);
         match hello {
@@ -147,6 +151,12 @@ impl CoreLink {
                 let features = hello["features"].as_array().map_or(&[][..], Vec::as_slice);
                 link.takes_automatic_input.store(
                     features.iter().any(|feature| feature == "automatic_input"),
+                    Ordering::Relaxed,
+                );
+                link.resize_notifications.store(
+                    features
+                        .iter()
+                        .any(|feature| feature == "resize_notifications"),
                     Ordering::Relaxed,
                 );
                 Ok(link)
@@ -161,6 +171,10 @@ impl CoreLink {
     /// Hands the frames of the streams this link opens to `streams` from here on.
     pub(super) fn serve(&self, streams: Weak<dyn LinkStreams>) {
         let _ = self.streams.set(streams);
+    }
+
+    pub(super) fn resize_notifications(&self) -> bool {
+        self.resize_notifications.load(Ordering::Relaxed)
     }
 
     /// Whether the core takes automatic input, which a stream may also need to confirm.
@@ -318,6 +332,19 @@ impl CoreLink {
                 streams.data(header.channel, payload);
                 // A link that closed meanwhile has no stream left to credit.
                 let _ = self.send(header.channel, FrameKind::Credit, &credit.to_le_bytes());
+            }
+            FrameKind::Resize => {
+                if let [a, b, c, d] = *payload.as_slice()
+                    && let Ok(size) = TerminalDimensions::try_new(
+                        u16::from_le_bytes([a, b]).into(),
+                        u16::from_le_bytes([c, d]).into(),
+                    )
+                    && size.fits_renderer()
+                {
+                    streams.resized(header.channel, size);
+                } else {
+                    streams.lost();
+                }
             }
             FrameKind::Close => streams.closed(header.channel, StreamEnd::decode(&payload)),
             _ => {}

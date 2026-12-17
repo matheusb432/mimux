@@ -26,7 +26,6 @@
 //! Ctrl+Q to any other program.
 
 use std::{
-    io::Read,
     path::PathBuf,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError, Weak,
@@ -37,8 +36,9 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_application::ports::{
-    TerminalCompanionControl, TerminalIo, TerminalSession, TerminalVisibilityControl,
-    TerminalWorkingDirectory, TerminalWorkingDirectoryError,
+    TerminalCompanionControl, TerminalInputFrame, TerminalIo, TerminalOutputReader, TerminalRead,
+    TerminalSession, TerminalVisibilityControl, TerminalWorkingDirectory,
+    TerminalWorkingDirectoryError,
 };
 use mimux_models::{
     SessionName,
@@ -83,7 +83,7 @@ const VIEWER_RESET: &[u8] = b"\x18\x1b[?2026l\x1b[?1049h\x1b[=0;1u\x1b[?1049l\x1
 \x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l\
 \x1b[?1016l\x1b[?2004l\x1b[?2031l\x1b[?2033l\x1b[?2048l\x1b[?7h\x1b[?25h\x1b[?1007h\x1b[r\
 \x1b[0 q\x1b(B\x1b[0m\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b]22;\x1b\\\
-\x1b[H\x1b[2J";
+\x1b_Ga=d,d=A,q=2\x1b\\\x1b[H\x1b[2J";
 /// Erases the viewer's scrollback, which a flip replaces with the other terminal's.
 const SCROLLBACK_ERASE: &[u8] = b"\x1b[3J";
 /// Output chunks waiting for the stream bridge; a full relay holds back the link's reader, and
@@ -149,7 +149,14 @@ impl AttachmentTerminals {
 /// The attachment's output, as the stream bridge reads it.
 enum Relayed {
     /// Output since a flip; the relay drops output of flips before the latest.
-    Output { flip: u64, bytes: Vec<u8> },
+    Output {
+        flip: u64,
+        bytes: Vec<u8>,
+    },
+    Resize {
+        flip: u64,
+        size: TerminalDimensions,
+    },
     /// The link ended while the terminal may live on, so the viewer attaches again.
     Lost,
 }
@@ -163,14 +170,19 @@ struct RelayReader {
     offset: usize,
 }
 
-impl Read for RelayReader {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+impl TerminalOutputReader for RelayReader {
+    fn read_output(&mut self, buffer: &mut [u8]) -> std::io::Result<TerminalRead> {
         while self.offset == self.pending.len() {
             let Ok(chunk) = self.chunks.recv() else {
-                return Ok(0);
+                return Ok(TerminalRead::Bytes(0));
             };
             let (flip, bytes) = match chunk {
                 Relayed::Output { flip, bytes } => (flip, bytes),
+                Relayed::Resize { flip, .. } if flip < self.flip => continue,
+                Relayed::Resize { flip, size } => {
+                    self.flip = flip;
+                    return Ok(TerminalRead::Resize(size));
+                }
                 Relayed::Lost => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::ConnectionAborted,
@@ -188,7 +200,7 @@ impl Read for RelayReader {
         let count = buffer.len().min(self.pending.len() - self.offset);
         buffer[..count].copy_from_slice(&self.pending[self.offset..self.offset + count]);
         self.offset += count;
-        Ok(count)
+        Ok(TerminalRead::Bytes(count))
     }
 }
 
@@ -214,6 +226,9 @@ struct StreamState {
     /// The attach channel of the terminal the attachment shows; none during a flip and once the
     /// output ended.
     channel: Option<FrameChannel>,
+    /// The core sends ordered size changes and replacement paints to observers.
+    observer: Option<FrameChannel>,
+    images: super::virtual_images::Viewer,
     /// Whether `channel` takes automatic input.
     automatic_input: bool,
     /// Counts flips, so output of a channel a flip replaced is dropped.
@@ -231,6 +246,12 @@ struct StreamState {
     size_report_mode: SizeReportMode,
     /// Flips back from a companion whose program ended, which run off the link's reader.
     returns: Vec<JoinHandle<()>>,
+}
+
+impl StreamState {
+    fn take_channels(&mut self) -> [Option<FrameChannel>; 2] {
+        [self.observer.take(), self.channel.take()]
+    }
 }
 
 struct Shared {
@@ -340,11 +361,12 @@ impl Shared {
             let stream = self.stream();
             (stream.dimensions, stream.visibility, stream.display.clone())
         };
+        let observe = self.link.resize_notifications();
         let params = json!({
             "terminal": terminal.as_str(),
             "cols": dimensions.columns(),
             "rows": dimensions.rows(),
-            "history": history,
+            "history": if observe { 0 } else { history },
             "display": display,
             // A hidden attachment sets no size until it is shown.
             "resumed": visibility == TerminalVisibility::Hidden,
@@ -374,6 +396,44 @@ impl Shared {
         if let Some(size) = size {
             self.send_size(channel, size);
         }
+        if observe {
+            self.observe(terminal, dimensions, history)?;
+        }
+        Ok(())
+    }
+
+    /// The interactive channel takes input and claims the grid. An observer on the same link
+    /// paints that grid, including when another viewer takes it.
+    fn observe(
+        &self,
+        terminal: &HerdrTerminalName,
+        dimensions: TerminalDimensions,
+        history: u32,
+    ) -> Result<(), CallError> {
+        let me = self.me.clone();
+        let on_result: ResultHook = Box::new(move |result| {
+            if let Some(shared) = me.upgrade() {
+                let mut stream = shared.stream();
+                stream.observer = FrameChannel::from_reply(result);
+                // The two channels can split an upload at different byte offsets.
+                stream.images = shared.driver.images.viewer(result);
+            }
+        });
+        let result = self.link.call(
+            "terminal.attach",
+            &json!({
+                "terminal": terminal.as_str(),
+                "cols": dimensions.columns(),
+                "rows": dimensions.rows(),
+                "history": history,
+                "observe": true,
+                "resize_notifications": true,
+            }),
+            Some(on_result),
+        )?;
+        FrameChannel::from_reply(&result).ok_or_else(|| {
+            CallError::Refused("herdr-core returned no observer channel".to_owned())
+        })?;
         Ok(())
     }
 
@@ -412,6 +472,7 @@ impl Shared {
             if channel.is_none() {
                 return;
             }
+            stream.images = self.driver.images.viewer(result);
             stream.attached = attached;
             stream.size_report_mode = SizeReportMode::default();
             stream.automatic_input = takes_automatic_input && result["automatic_input"] == true;
@@ -519,11 +580,12 @@ impl Shared {
     }
 
     /// Sends a viewer's input to the shown terminal; between flips, it is dropped.
-    fn send_input(&self, frame: &[u8]) {
+    fn send_input(&self, frame: &[u8], automatic: bool) {
         let (channel, kind) = {
             let stream = self.stream();
             // A hidden viewer's input answers queries rather than typing, so it claims no size.
-            let kind = if stream.visibility == TerminalVisibility::Hidden && stream.automatic_input
+            let kind = if (automatic || stream.visibility == TerminalVisibility::Hidden)
+                && stream.automatic_input
             {
                 FrameKind::AutomaticInput
             } else {
@@ -550,13 +612,22 @@ impl LinkStreams for Shared {
             }
             return;
         }
-        let (relay, flip, reports_size) = {
+        let (relay, flip, reports_size, bytes) = {
             let mut stream = self.stream();
-            if stream.channel != Some(channel) {
+            let output = if self.link.resize_notifications() {
+                stream.observer
+            } else {
+                stream.channel
+            };
+            if output.is_none() && stream.channel == Some(channel) {
+                stream.images.before_paint(&bytes);
+            }
+            if output != Some(channel) {
                 return;
             }
             let reports_size = stream.size_report_mode.observe(&bytes);
-            (stream.relay.clone(), stream.flip, reports_size)
+            let bytes = stream.images.output(bytes);
+            (stream.relay.clone(), stream.flip, reports_size, bytes)
         };
         if reports_size {
             self.report_size();
@@ -566,15 +637,30 @@ impl LinkStreams for Shared {
         }
     }
 
+    fn resized(&self, channel: FrameChannel, size: TerminalDimensions) {
+        let (relay, flip) = {
+            let stream = self.stream();
+            if stream.observer != Some(channel) {
+                return;
+            }
+            (stream.relay.clone(), stream.flip)
+        };
+        if let Some(relay) = relay {
+            let _ = relay.send(Relayed::Resize { flip, size });
+        }
+    }
+
     fn closed(&self, channel: FrameChannel, end: StreamEnd) {
         let (attached, flip) = {
             let mut stream = self.stream();
             stream
                 .size_watch
                 .take_if(|watch| watch.channel() == channel);
-            if stream.channel != Some(channel) {
+            // The observer may still have the program's final output queued.
+            if stream.observer.or(stream.channel) != Some(channel) {
                 return;
             }
+            stream.observer = None;
             stream.channel = None;
             (stream.attached, stream.flip)
         };
@@ -656,10 +742,10 @@ fn flip_to(shared: &Shared, attached: AttachedTerminal) {
             return;
         }
         stream.flip += 1;
-        stream.channel.take()
+        stream.take_channels()
     };
     // The core reads frames in order, so the keys typed before the flip reach their terminal.
-    if let Some(channel) = replaced {
+    for channel in replaced.into_iter().flatten() {
         let _ = shared.link.send(channel, FrameKind::Close, &[]);
     }
     shared.relay([VIEWER_RESET, SCROLLBACK_ERASE].concat());
@@ -733,14 +819,23 @@ fn type_keystrokes(shared: &Shared, keystrokes: Vec<Vec<u8>>) {
         if index > 0 {
             std::thread::sleep(KEYSTROKE_INTERVAL);
         }
-        shared.send_input(&keystroke);
+        shared.send_input(&keystroke, false);
     }
 }
 
-fn forward_input(mut input: mpsc::Receiver<Vec<u8>>, shared: &Shared) {
+fn forward_input(mut input: mpsc::Receiver<TerminalInputFrame>, shared: &Shared) {
     // Whether the program received the latest Ctrl+Q, and so receives its release.
     let mut quit_key_reached_program = false;
     while let Some(frame) = input.blocking_recv() {
+        let frame = match frame {
+            TerminalInputFrame::Typed(frame) => frame,
+            TerminalInputFrame::Automatic(frame) => {
+                if let Some(frame) = shared.take_display_replies(frame) {
+                    shared.send_input(&frame, true);
+                }
+                continue;
+            }
+        };
         let Some(frame) = shared.take_display_replies(frame) else {
             continue;
         };
@@ -770,7 +865,7 @@ fn forward_input(mut input: mpsc::Receiver<Vec<u8>>, shared: &Shared) {
             QuitKeyInput::Release if !quit_key_reached_program => continue,
             QuitKeyInput::Release | QuitKeyInput::Other => {}
         }
-        shared.send_input(&frame);
+        shared.send_input(&frame, false);
     }
 }
 
@@ -804,6 +899,8 @@ impl HerdrCoreAttachment {
             stream: Mutex::new(StreamState {
                 attached: AttachedTerminal::Session,
                 channel: None,
+                observer: None,
+                images: super::virtual_images::Viewer::default(),
                 automatic_input: false,
                 flip: 0,
                 relay: Some(relay),
@@ -838,10 +935,11 @@ impl HerdrCoreAttachment {
         };
         let mut attachment = Self {
             shared,
-            io: Some(TerminalIo::new(Box::new(reader), input)),
+            io: Some(TerminalIo::from_stream(Box::new(reader), input)),
             shown,
             input_thread: Some(input_thread),
         };
+        attachment.shared.relay(ASK_DISPLAY.to_vec());
         let attached = {
             let _flips = attachment.shared.flips();
             attachment.shared.attach(AttachedTerminal::Session, 0)
@@ -853,7 +951,6 @@ impl HerdrCoreAttachment {
                 attachment.shared.terminals.session.as_str()
             )));
         }
-        attachment.shared.relay(ASK_DISPLAY.to_vec());
         Ok(attachment)
     }
 
@@ -944,7 +1041,7 @@ struct AttachmentVisibility {
 
 /// What a view change does to the attachment's channel.
 enum ChannelChange {
-    Reopen(AttachedTerminal, Option<FrameChannel>),
+    Reopen(AttachedTerminal, [Option<FrameChannel>; 2]),
     Keep(Option<(FrameChannel, TerminalDimensions)>),
 }
 
@@ -965,7 +1062,7 @@ impl TerminalVisibilityControl for AttachmentVisibility {
                 (false, true) => {
                     // Output the core sent before the reattach belongs to an earlier flip.
                     stream.flip += 1;
-                    ChannelChange::Reopen(stream.attached, stream.channel.take())
+                    ChannelChange::Reopen(stream.attached, stream.take_channels())
                 }
                 _ => ChannelChange::Keep(
                     (view == TerminalView::Shown)
@@ -979,7 +1076,7 @@ impl TerminalVisibilityControl for AttachmentVisibility {
                 shared.relay(VIEWER_RESET.to_vec());
                 let attaching = shared.attach(attached, 0);
                 // Closed only once the new channel holds the size, so the terminal never resizes.
-                if let Some(previous) = previous {
+                for previous in previous.into_iter().flatten() {
                     let _ = shared.link.send(previous, FrameKind::Close, &[]);
                 }
                 match attaching {
@@ -1059,19 +1156,21 @@ impl TerminalWorkingDirectory for AttachedWorkingDirectory {
 mod tests {
     use std::io::Read as _;
 
+    use mimux_application::ports::TerminalReader;
+
     use super::{RelayReader, Relayed};
 
-    fn reader(chunks: Vec<Relayed>) -> RelayReader {
+    fn reader(chunks: Vec<Relayed>) -> TerminalReader {
         let (relay, receiver) = std::sync::mpsc::sync_channel(chunks.len());
         for chunk in chunks {
             relay.send(chunk).unwrap();
         }
-        RelayReader {
+        TerminalReader::Stream(Box::new(RelayReader {
             chunks: receiver,
             flip: 0,
             pending: Vec::new(),
             offset: 0,
-        }
+        }))
     }
 
     fn output(flip: u64, bytes: &[u8]) -> Relayed {

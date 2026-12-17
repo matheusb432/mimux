@@ -266,6 +266,7 @@ async fn terminal_echo(bootstrap: pb::OpenStreamConnectionResponse, origin: &str
         FrameCodec::new(FRAME_BYTES_MAX),
     );
     let hello = encode_terminal_hello(&TerminalHello {
+        resize_notifications: true,
         target: TerminalTarget::Named(local(mimux_server::ECHO_TERM)),
         dimensions: TerminalDimensions::default(),
         visibility: TerminalVisibility::Shown,

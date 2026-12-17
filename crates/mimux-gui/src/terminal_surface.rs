@@ -857,10 +857,12 @@ fn after_next_paint(canvas: &TerminalCanvas, then: impl FnOnce(Instant) + 'stati
 /// The shown terminal's cursor cell, as the last drawn frame shows it, on a surface of `pixels`,
 /// in the canvas's logical pixels.
 fn ime_cursor<Id: Copy>(link: &RenderLink<Id>, pixels: SurfacePixels) -> Option<ImeCursor> {
-    let position = link.status().cursor?;
+    let status = link.status();
+    let position = status.cursor?;
     let (cell, scale) = link.font().get()?.cell?;
     let layout = link.read(|view| view.grid_layout(cell, scale, pixels));
-    let (width, height) = (layout.cell.width(), layout.cell.height());
+    let displayed = status.shared_cell.unwrap_or(cell);
+    let (width, height) = (displayed.width(), displayed.height());
     let offset = |index: u16, size: u32, padding: u32| {
         f64::from(
             u32::from(index)
@@ -906,7 +908,9 @@ impl<Id: Copy> SurfaceCells<Id> {
 
     fn layout(&self, pixels: SurfacePixels) -> Option<SurfaceLayout> {
         let (cell, scale) = self.link.font().get()?.cell?;
-        Some(self.link.read(|view| view.grid_layout(cell, scale, pixels)))
+        let mut layout = self.link.read(|view| view.grid_layout(cell, scale, pixels));
+        layout.cell = self.link.status().shared_cell.unwrap_or(cell);
+        Some(layout)
     }
 }
 

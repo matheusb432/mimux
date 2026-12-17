@@ -89,6 +89,7 @@ async fn close_terminal_error(socket: StreamSocket, error: Error) -> anyhow::Res
 
 /// What a terminal hello asks of the stream it opens.
 struct TerminalOpening {
+    resize_notifications: bool,
     dimensions: TerminalDimensions,
     visibility: TerminalVisibility,
     output_cadence: Option<TerminalOutputCadence>,
@@ -103,6 +104,7 @@ struct HeldRecentFiles {
 }
 
 struct TerminalStreamPolicy {
+    resize_notifications: bool,
     reconnect: TerminalReconnectPolicy,
     state: TerminalStreamState,
     multiplexer: Option<TerminalMultiplexer>,
@@ -126,6 +128,7 @@ async fn accept_terminal_socket(
     output_cadence: Option<TerminalOutputCadence>,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
+    let resize_notifications = policy.resize_notifications;
     let terminal_use = policy.terminal_use.clone();
     let (encoder, recent_files, recent_files_sent) =
         match send_handshake(&mut socket, policy, recent_files).await {
@@ -139,6 +142,7 @@ async fn accept_terminal_socket(
         socket,
         session,
         stream::BridgeOutput {
+            resize_notifications,
             capture_label,
             encoder,
             recent_files,
@@ -202,6 +206,7 @@ async fn handle_named_terminal_socket(
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
     let TerminalOpening {
+        resize_notifications,
         dimensions,
         visibility,
         output_cadence,
@@ -216,6 +221,7 @@ async fn handle_named_terminal_socket(
                     session,
                     "echo".to_owned(),
                     TerminalStreamPolicy {
+                        resize_notifications,
                         reconnect: TerminalReconnectPolicy::Explicit,
                         state: TerminalStreamState::Fresh,
                         multiplexer: None,
@@ -276,6 +282,7 @@ async fn handle_named_terminal_socket(
         opened.session,
         label,
         TerminalStreamPolicy {
+            resize_notifications,
             reconnect: TerminalReconnectPolicy::Automatic,
             state: match state.active_terminal_shell_lifecycle {
                 mimux_models::TerminalShellLifecycle::Multiplexer(_) => TerminalStreamState::Fresh,
@@ -305,6 +312,7 @@ async fn handle_remote_terminal_socket(
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
     let TerminalOpening {
+        resize_notifications,
         dimensions,
         visibility,
         output_cadence,
@@ -377,6 +385,7 @@ async fn handle_remote_terminal_socket(
         session,
         label,
         TerminalStreamPolicy {
+            resize_notifications,
             reconnect: TerminalReconnectPolicy::Automatic,
             state: TerminalStreamState::Fresh,
             multiplexer: None,
@@ -447,6 +456,7 @@ async fn handle_picker_terminal_socket(
                 Box::new(session),
                 stream::PICK_CAPTURE_LABEL.to_owned(),
                 TerminalStreamPolicy {
+                    resize_notifications: false,
                     reconnect: TerminalReconnectPolicy::Explicit,
                     state: TerminalStreamState::Fresh,
                     multiplexer: None,
@@ -476,6 +486,7 @@ pub(super) async fn handle_terminal_socket(
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
     let TerminalHello {
+        resize_notifications,
         target,
         dimensions,
         visibility,
@@ -499,6 +510,7 @@ pub(super) async fn handle_terminal_socket(
                     host.clone(),
                     session.name().clone(),
                     TerminalOpening {
+                        resize_notifications,
                         dimensions,
                         visibility,
                         output_cadence,
@@ -514,6 +526,7 @@ pub(super) async fn handle_terminal_socket(
                     state,
                     session.name().clone(),
                     TerminalOpening {
+                        resize_notifications,
                         dimensions,
                         visibility,
                         output_cadence,

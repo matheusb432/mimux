@@ -8,6 +8,7 @@
     container-type: size;
 
     > .xterm {
+      transform-origin: top left;
       translate: #{'0 calc(-1 * clamp(0px, var(--terminal-cursor-block-end-row, 0) / var(--terminal-rows, 1) * 100% - 100cqh, var(--terminal-cursor-row, 0) / var(--terminal-rows, 1) * 100%))'};
     }
   }

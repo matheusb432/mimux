@@ -273,13 +273,15 @@ impl CustomShaderPasses {
             }
             None => drawn,
         };
+        let [cell_width, cell_height] = frame.display_cell();
         self.state.update_for_frame(
             now,
             ShaderSurface {
+                glyph_scale: frame.glyph_scale(),
                 width: frame.surface.width,
                 height: frame.surface.height,
-                cell_width: metrics.cell_width,
-                cell_height: metrics.cell_height,
+                cell_width,
+                cell_height,
                 padding_left: frame.surface.padding.left,
                 padding_top: frame.surface.padding.top,
             },

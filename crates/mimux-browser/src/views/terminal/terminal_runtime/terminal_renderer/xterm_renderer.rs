@@ -243,21 +243,18 @@ extern "C" {
         callback: &js_sys::Function,
     ) -> JsValue;
 
-    // The UMD bundle exposes the constructor as window.FitAddon.FitAddon. wasm-bindgen 0.2.130
-    // fails to expand an imported type named like its `js_namespace`, so the Rust name differs.
     type MimuxKittyImages;
 
     #[wasm_bindgen(constructor)]
     fn new() -> MimuxKittyImages;
 
+    // The UMD bundle exposes the constructor as window.FitAddon.FitAddon. wasm-bindgen 0.2.130
+    // fails to expand an imported type named like its `js_namespace`, so the Rust name differs.
     #[wasm_bindgen(js_namespace = FitAddon, js_name = FitAddon)]
     type XtermFitAddon;
 
     #[wasm_bindgen(constructor)]
     fn new() -> XtermFitAddon;
-
-    #[wasm_bindgen(method)]
-    fn fit(this: &XtermFitAddon);
 
     #[wasm_bindgen(method, js_name = proposeDimensions)]
     fn propose_dimensions(this: &XtermFitAddon) -> Option<FitProposal>;
@@ -267,6 +264,20 @@ extern "C" {
     // NaN when xterm has not measured its cells.
     #[wasm_bindgen(method, getter, js_name = cols)]
     fn columns(this: &FitProposal) -> f64;
+
+    #[wasm_bindgen(method, getter)]
+    fn rows(this: &FitProposal) -> f64;
+
+    // In the pinned xterm, onUserInput fires immediately before onData for
+    // keystrokes and pastes. The public onData event omits that distinction.
+    #[wasm_bindgen(method, getter, js_name = _core)]
+    fn core(this: &Xterm) -> XtermCore;
+    type XtermCore;
+    #[wasm_bindgen(method, getter, js_name = coreService)]
+    fn core_service(this: &XtermCore) -> XtermCoreService;
+    type XtermCoreService;
+    #[wasm_bindgen(method, js_name = onUserInput)]
+    fn on_user_input(this: &XtermCoreService, callback: &Closure<dyn FnMut()>);
 }
 
 /// The row decision for one software keyboard showing.
@@ -294,6 +305,7 @@ struct RepaintHold {
 struct XtermInput {
     textarea_input: Rc<RefCell<Option<textarea_input::TextareaInput>>>,
     send_backspace: Rc<dyn Fn()>,
+    _user_input: Closure<dyn FnMut()>,
     _data_callback: JsValueClosure,
     _custom_key_event_callback: CustomKeyEventClosure,
 }
@@ -305,6 +317,8 @@ struct XtermState {
     opened: Cell<bool>,
     writes_pending: Cell<usize>,
     fit_rows_pending: Cell<Option<TerminalFitRows>>,
+    preferred: Cell<(u16, u16)>,
+    following: Cell<bool>,
     rows_known: Cell<bool>,
     covered_fit: Cell<Option<CoveredFit>>,
     cursor_shown: Rc<Cell<bool>>,
@@ -332,6 +346,8 @@ impl XtermState {
             let cursor_shown = Rc::new(Cell::new(true));
             track_cursor_visibility(&terminal.parser(), &cursor_shown);
             Self {
+                preferred: Cell::new((terminal.cols(), terminal.rows())),
+                following: Cell::new(false),
                 terminal,
                 fit,
                 host: RefCell::new(None),
@@ -402,37 +418,70 @@ impl XtermState {
             self.terminal.open(&host);
             self.attach_textarea_input();
         }
-        let buffer = self.terminal.buffer().active();
-        let viewport_at_bottom = buffer.viewport_y() == buffer.base_y();
-        let grid_before = (self.terminal.cols(), self.terminal.rows());
+        let Some(proposal) = self.fit.propose_dimensions() else {
+            return;
+        };
+        let (Some(columns), Some(mut rows_fit)) =
+            (proposal.columns().to_u16(), proposal.rows().to_u16())
+        else {
+            return;
+        };
         if self.keeps_rows(rows, &host) {
-            self.fit_columns();
+            rows_fit = self.preferred.get().1;
+        }
+        self.rows_known.set(true);
+        self.preferred.set((columns, rows_fit));
+        if self.following.get() {
+            self.scale_grid();
         } else {
-            self.fit.fit();
-            self.rows_known.set(true);
+            self.apply_grid(columns, rows_fit);
         }
         self.terminal.refresh(0, self.terminal.rows() - 1);
-        if viewport_at_bottom {
-            let grid_changed = grid_before != (self.terminal.cols(), self.terminal.rows());
-            self.scroll_to_bottom(grid_changed);
-        }
         let fit_handler = self.fit_handler.borrow().clone();
         if let Some(fit_handler) = fit_handler {
-            fit_handler(self.terminal.cols(), self.terminal.rows());
+            fit_handler(columns, rows_fit);
         }
         self.show_cursor_block();
     }
 
-    /// After a resize that moves the last line, as fewer rows or narrower columns do, xterm 6.0
-    /// keeps its scroll area at the previous last line once anything has scrolled, and scrolls the
-    /// next gesture from there, a screen's worth of lines too far. Scrolling one line up first
-    /// makes xterm measure the scroll area again, so the scroll to the bottom lands on the new
-    /// last line.
-    fn scroll_to_bottom(&self, grid_changed: bool) {
-        if grid_changed {
-            self.terminal.scroll_lines(-1);
+    fn apply_grid(&self, columns: u16, rows: u16) {
+        if (columns, rows) != (self.terminal.cols(), self.terminal.rows()) {
+            let buffer = self.terminal.buffer().active();
+            let at_bottom = buffer.viewport_y() == buffer.base_y();
+            self.terminal.resize(columns, rows);
+            if at_bottom {
+                // Remeasure xterm's scroll area after reflow before the next swipe.
+                self.terminal.scroll_lines(-1);
+                self.terminal.scroll_to_bottom();
+            }
         }
-        self.terminal.scroll_to_bottom();
+        self.scale_grid();
+    }
+
+    fn scale_grid(&self) {
+        let Some(element) = self.terminal.element() else {
+            return;
+        };
+        let style = element.style();
+        let (columns, rows) = self.preferred.get();
+        let scale = (f64::from(columns) / f64::from(self.terminal.cols()))
+            .min(f64::from(rows) / f64::from(self.terminal.rows()));
+        if scale < 1.0 {
+            let _ = style.set_property("scale", &scale.to_string());
+            let _ = style.set_property("translate", "none");
+        } else {
+            let _ = style.remove_property("scale");
+            let _ = style.remove_property("translate");
+        }
+    }
+
+    fn follow_grid(self: &Rc<Self>, dimensions: TerminalDimensions) {
+        self.following.set(true);
+        // The pinned xterm flushes queued writes synchronously on resize.
+        // Release our batch first so the new paint alone uses the new grid.
+        self.release_repaint_hold();
+        self.apply_grid(dimensions.columns(), dimensions.rows());
+        self.hold_repaint();
     }
 
     fn keeps_rows(&self, rows: TerminalFitRows, host: &web_sys::Element) -> bool {
@@ -524,19 +573,6 @@ impl XtermState {
             synchronized_output,
         }
         .layout()
-    }
-
-    fn fit_columns(&self) {
-        let Some(columns) = self
-            .fit
-            .propose_dimensions()
-            .and_then(|proposal| proposal.columns().to_u16())
-        else {
-            return;
-        };
-        if columns != self.terminal.cols() {
-            self.terminal.resize(columns, self.terminal.rows());
-        }
     }
 
     /// Publishes the cursor block to the stylesheet, which shifts a grid taller than its host.
@@ -643,7 +679,11 @@ impl XtermState {
         ));
     }
 
-    fn on_input(self: &Rc<Self>, input_handler: Box<dyn Fn(TerminalInput) + 'static>) {
+    fn on_input(
+        self: &Rc<Self>,
+        input_handler: Box<dyn Fn(TerminalInput) + 'static>,
+        reply: Box<dyn Fn(String)>,
+    ) {
         let input_handler: Rc<dyn Fn(TerminalInput)> = Rc::from(input_handler);
         let terminal = self.terminal.clone();
         let input_source = Rc::clone(&self.input_source);
@@ -674,10 +714,22 @@ impl XtermState {
         self.terminal
             .attach_custom_key_event_handler(&custom_key_event_callback);
 
+        let from_user = Rc::new(Cell::new(false));
+        let origin = Rc::clone(&from_user);
+        let user_input = Closure::<dyn FnMut()>::new(move || origin.set(true));
+        self.terminal
+            .core()
+            .core_service()
+            .on_user_input(&user_input);
         let data_input = Rc::clone(&textarea_input);
         let input_source = Rc::clone(&self.input_source);
         let data_callback = Closure::wrap(Box::new(move |data: JsValue| {
-            handle_xterm_data(&data, input_source.get(), input_handler.as_ref());
+            let Some(text) = data.as_string() else { return };
+            if !from_user.replace(false) && matches!(input_source.get(), InputSource::Xterm) {
+                reply(text);
+                return;
+            }
+            handle_xterm_data(text, input_source.get(), input_handler.as_ref());
             if let Some(input) = data_input.borrow().as_ref() {
                 input.after_xterm_input();
             }
@@ -687,6 +739,7 @@ impl XtermState {
         *self.input.borrow_mut() = Some(XtermInput {
             textarea_input,
             send_backspace,
+            _user_input: user_input,
             _data_callback: data_callback,
             _custom_key_event_callback: custom_key_event_callback,
         });
@@ -826,13 +879,10 @@ fn build_options(configuration: &TerminalRendererConfig) -> JsValue {
     options.into()
 }
 fn handle_xterm_data(
-    data: &JsValue,
+    text: String,
     input_source: InputSource,
     input_handler: &dyn Fn(TerminalInput),
 ) {
-    let Some(text) = data.as_string() else {
-        return;
-    };
     let input = match input_source {
         InputSource::Xterm => TerminalInput::from_renderer_data(text),
         InputSource::Paste => TerminalInput::Verbatim(text.into_bytes()),
@@ -868,7 +918,19 @@ impl XtermRenderer {
 }
 
 impl TerminalRenderer for XtermRenderer {
+    fn preferred_dimensions(&self) -> (u16, u16) {
+        self.state.preferred.get()
+    }
+
+    fn follow_grid(&self, dimensions: TerminalDimensions) {
+        self.state.follow_grid(dimensions);
+    }
+
     fn start_fresh_stream(&self) {
+        if self.state.following.replace(false) {
+            let (columns, rows) = self.state.preferred.get();
+            self.state.apply_grid(columns, rows);
+        }
         self.state.terminal.clear_selection();
         // The queued reset follows output still queued from the previous stream, so that output
         // cannot reach the replacement's screen.
@@ -908,8 +970,8 @@ impl TerminalRenderer for XtermRenderer {
         self.state.input_source.set(previous);
     }
 
-    fn on_input(&self, handler: Box<dyn Fn(TerminalInput) + 'static>) {
-        self.state.on_input(handler);
+    fn on_input(&self, handler: Box<dyn Fn(TerminalInput) + 'static>, reply: Box<dyn Fn(String)>) {
+        self.state.on_input(handler, reply);
     }
 
     fn on_fit(&self, handler: Rc<dyn Fn(u16, u16)>) {

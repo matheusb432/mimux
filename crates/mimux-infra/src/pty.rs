@@ -9,7 +9,8 @@ use std::{
 };
 
 use mimux_application::ports::{
-    TerminalInput, TerminalIo, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
+    TerminalInput, TerminalInputFrame, TerminalIo, TerminalWorkingDirectory,
+    TerminalWorkingDirectoryError,
 };
 use mimux_models::{
     caller_session_environment::NESTED_MULTIPLEXER_VARIABLES,
@@ -156,7 +157,7 @@ impl PtyProcess {
         };
         process.reader = Some(process.master.try_clone_reader()?);
         let writer = process.master.take_writer()?;
-        let (input, in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(INPUT_QUEUE_DEPTH);
+        let (input, in_rx) = tokio::sync::mpsc::channel::<TerminalInputFrame>(INPUT_QUEUE_DEPTH);
         process.input = Some(input);
         let writer_stopped = Arc::clone(&process.input_stopped);
         process.write_handle = Some(
@@ -232,7 +233,7 @@ impl PtyProcess {
         self.input_stopped.store(true, Ordering::Release);
         // A full queue already has a message that will wake the writer.
         if let Some(input) = self.input.take() {
-            let _ = input.try_send(Vec::new());
+            let _ = input.try_send(TerminalInputFrame::Typed(Vec::new()));
         }
         if let Some(h) = self.write_handle.take() {
             let _ = h.join();
@@ -242,11 +243,11 @@ impl PtyProcess {
 
 fn write_input(
     mut writer: Box<dyn Write + Send>,
-    mut input: Receiver<Vec<u8>>,
+    mut input: Receiver<TerminalInputFrame>,
     stopped: &AtomicBool,
 ) {
     while let Some(data) = input.blocking_recv() {
-        if stopped.load(Ordering::Acquire) || writer.write_all(&data).is_err() {
+        if stopped.load(Ordering::Acquire) || writer.write_all(data.bytes()).is_err() {
             break;
         }
         let _ = writer.flush();

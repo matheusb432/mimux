@@ -128,7 +128,11 @@ pub trait TerminalRenderer {
     /// Registers the keystroke callback.
     ///
     /// Call this at most once per renderer because xterm accumulates listeners.
-    fn on_input(&self, input_handler: Box<dyn Fn(TerminalInput) + 'static>);
+    fn on_input(
+        &self,
+        input_handler: Box<dyn Fn(TerminalInput) + 'static>,
+        reply: Box<dyn Fn(String)>,
+    );
     /// Registers the callback for each fit to a laid-out host, once per renderer.
     fn on_fit(&self, handler: std::rc::Rc<dyn Fn(u16, u16)>);
     /// Registers the callback for selection, scroll, and dimension changes, once per renderer.
@@ -141,6 +145,10 @@ pub trait TerminalRenderer {
     fn scroll_lines(&self, lines: i32);
     /// Whether the foreground program has enabled mouse tracking.
     fn mouse_tracking(&self) -> MouseTracking;
+    /// The local viewport size requested on open, resize and input.
+    fn preferred_dimensions(&self) -> (u16, u16);
+    /// Applies the shared terminal's actual size in output order.
+    fn follow_grid(&self, dimensions: TerminalDimensions);
     /// Returns the current `(columns, rows)` without re-fitting.
     fn dims(&self) -> (u16, u16);
     /// Replaces the selection with the cells between two buffer endpoints.

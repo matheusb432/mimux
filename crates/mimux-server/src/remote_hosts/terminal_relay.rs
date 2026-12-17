@@ -3,15 +3,14 @@
 //! as one of its own terminal sessions: its output, the terminal it shows, and its end.
 
 use std::{
-    io::Read,
     sync::{Arc, Mutex, PoisonError, mpsc},
     time::{Duration, Instant},
 };
 
 use bytes::Bytes;
 use mimux_application::ports::{
-    RemoteTerminalClient, TerminalClientError, TerminalCompanionControl, TerminalIo,
-    TerminalSession, TerminalVisibilityControl,
+    RemoteTerminalClient, TerminalClientError, TerminalCompanionControl, TerminalInputFrame,
+    TerminalIo, TerminalOutputReader, TerminalRead, TerminalSession, TerminalVisibilityControl,
 };
 use mimux_infra::ssh::{
     SshTerminalRelay, SshTerminalRelayEnd, SshTerminalRelayEndKind, SshTerminalRelayInput,
@@ -90,6 +89,7 @@ impl RemoteTerminalClient for RelayedTerminals {
 /// What the relay's reader passes to the bridge.
 enum RelayedOutput {
     Data(Bytes),
+    Resize(TerminalDimensions),
     /// The session ended or the host's Mimux detached it.
     Ended,
 }
@@ -207,6 +207,7 @@ fn open(
     let host = relay.host.clone();
     let input = Arc::new(Mutex::new(input));
     let hello = encode_terminal_hello(&TerminalHello {
+        resize_notifications: true,
         held_recent_files: None,
         target: TerminalTarget::Named(HostSession::local(session.clone())),
         dimensions,
@@ -284,7 +285,7 @@ fn open(
     Ok(RelayedTerminal {
         relay,
         input,
-        io: Some(TerminalIo::new(
+        io: Some(TerminalIo::from_stream(
             Box::new(RelayedOutputReader {
                 received,
                 pending: Bytes::new(),
@@ -361,6 +362,11 @@ fn pump_output(
             }
             TerminalServerFrame::Hello { .. } | TerminalServerFrame::Rejected { .. } => return,
             _ if !greeted => return,
+            TerminalServerFrame::Resize(size) => {
+                if data.send(RelayedOutput::Resize(size)).is_err() {
+                    return;
+                }
+            }
             TerminalServerFrame::Output(output) => {
                 if data.send(RelayedOutput::Data(output.into_bytes())).is_err() {
                     return;
@@ -381,15 +387,18 @@ fn pump_output(
 
 /// Writes input to the host until the bridge drops its sender or the relay stops reading.
 fn pump_input(
-    mut inputs: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    mut inputs: tokio::sync::mpsc::Receiver<TerminalInputFrame>,
     input: &Mutex<SshTerminalRelayInput>,
 ) {
     while let Some(bytes) = inputs.blocking_recv() {
-        for chunk in bytes.chunks(TERMINAL_DATA_BYTES_MAX) {
+        for chunk in bytes.bytes().chunks(TERMINAL_DATA_BYTES_MAX) {
             let Ok(data) = TerminalData::try_new(Bytes::copy_from_slice(chunk)) else {
                 continue;
             };
-            let frame = encode_terminal_client_frame(&TerminalClientFrame::Input(data));
+            let frame = encode_terminal_client_frame(&match bytes {
+                TerminalInputFrame::Typed(_) => TerminalClientFrame::Input(data),
+                TerminalInputFrame::Automatic(_) => TerminalClientFrame::AutomaticInput(data),
+            });
             if write_frame(input, &frame).is_err() {
                 return;
             }
@@ -412,19 +421,20 @@ struct RelayedOutputReader {
     ended: bool,
 }
 
-impl Read for RelayedOutputReader {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+impl TerminalOutputReader for RelayedOutputReader {
+    fn read_output(&mut self, buffer: &mut [u8]) -> std::io::Result<TerminalRead> {
         loop {
             if !self.pending.is_empty() {
                 let length = buffer.len().min(self.pending.len());
                 buffer[..length].copy_from_slice(&self.pending.split_to(length));
-                return Ok(length);
+                return Ok(TerminalRead::Bytes(length));
             }
             if self.ended {
-                return Ok(0);
+                return Ok(TerminalRead::Bytes(0));
             }
             match self.received.recv() {
                 Ok(RelayedOutput::Data(data)) => self.pending = data,
+                Ok(RelayedOutput::Resize(size)) => return Ok(TerminalRead::Resize(size)),
                 Ok(RelayedOutput::Ended) => self.ended = true,
                 Err(mpsc::RecvError) => {
                     return Err(std::io::Error::new(

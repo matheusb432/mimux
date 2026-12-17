@@ -176,6 +176,7 @@ async fn held_output_due(release_at: Option<Instant>) {
 
 /// What the output task writes and when.
 pub(super) struct OutputPolicy {
+    resize_notifications: bool,
     cadence: Option<TerminalOutputCadence>,
     /// When the peer last sent input, which releases held output under a cadence.
     input_last_at: watch::Receiver<Option<Instant>>,
@@ -187,12 +188,14 @@ impl OutputPolicy {
     pub(super) fn new(
         cadence: Option<TerminalOutputCadence>,
         gate: watch::Receiver<OutputGate>,
+        resize_notifications: bool,
     ) -> (watch::Sender<Option<Instant>>, Self) {
         let (input_last_at, receiver) = watch::channel(None);
         (
             input_last_at,
             Self {
                 cadence,
+                resize_notifications,
                 input_last_at: receiver,
                 gate,
             },
@@ -262,6 +265,18 @@ pub(super) async fn forward_output(
                         }
                     };
                     TerminalServerFrame::Output(TerminalData::try_new(bytes).ok()?)
+                }
+                Some(PtyOutput::Resize(size)) => {
+                    if !policy.resize_notifications || policy.drops_output() {
+                        continue;
+                    }
+                    // A paced frame still belongs to the old grid.
+                    if let Some(held) = unwritten.held.take() {
+                        output.pending = Some(PtyOutput::Resize(size));
+                        TerminalServerFrame::Output(TerminalData::try_new(held.bytes).ok()?)
+                    } else {
+                        TerminalServerFrame::Resize(size)
+                    }
                 }
                 Some(PtyOutput::Failed) => return None,
                 None => break,

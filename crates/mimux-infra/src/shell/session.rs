@@ -235,7 +235,7 @@ impl Drop for ManagedShell {
     }
 }
 
-fn pump_output(mut reader: Box<dyn Read + Send>, weak_shell: &std::sync::Weak<ManagedShell>) {
+fn pump_output(mut reader: impl Read, weak_shell: &std::sync::Weak<ManagedShell>) {
     let mut buffer = [0; PTY_READ_BUFFER_BYTES];
     loop {
         let count = match reader.read(&mut buffer) {
@@ -414,11 +414,11 @@ mod tests {
         let mut current = shell.attach().unwrap();
         let (mut current_reader, _) = current.take_io().unwrap().into_parts();
 
-        let error = read_until_end(replaced.as_mut()).unwrap_err();
+        let error = read_until_end(&mut replaced).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
 
         shell.shutdown();
-        read_until_end(current_reader.as_mut()).unwrap();
+        read_until_end(&mut current_reader).unwrap();
     }
 
     /// A background job the shell started keeps the terminal open after the shell is gone, as
@@ -502,7 +502,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(shell.attach().is_none());
-        read_until_end(current_reader.as_mut()).unwrap();
+        read_until_end(&mut current_reader).unwrap();
     }
 
     #[test]

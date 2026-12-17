@@ -5,8 +5,8 @@
     reason = "a missing context or a failed draw must abort the test"
 )]
 
-//! The renderer's glass strip and panes on a headless context: each blurs only its own pixels of
-//! the custom shaders' picture, and every frame without custom shaders, or without glass, stays
+//! The renderer's grid, glass strip and panes on a headless context. Each pane blurs its own pixels
+//! of the custom shaders' picture, and every frame without custom shaders, or without glass, stays
 //! as it was, so the terminal oracle's frames do not change.
 
 use std::{
@@ -394,6 +394,40 @@ fn red_spread_within(image: &RgbaImage, columns: Range<u32>, rows: Range<u32>) -
         })
         .max()
         .unwrap()
+}
+
+#[test]
+fn the_last_cell_of_a_shared_grid_shrinks_its_glyph_and_background_together() {
+    let Some(headless) = headless() else {
+        return;
+    };
+    let Some(mut scene) = Scene::new(headless.gl(), &[], AlphaBlending::default()) else {
+        return;
+    };
+    let metrics = scene.grid.metrics();
+    let width = metrics.cell_width / 2;
+    let height = metrics.cell_height / 2;
+    let right = PADDING_LEFT + u32::from(COLUMNS) * width;
+    let bottom = PADDING + u32::from(ROWS) * height;
+    scene
+        .cells
+        .set_display_cell(Some([width, height].map(|n| NonZeroU32::new(n).unwrap())));
+    scene.show_output(
+        format!(
+            "\x1b[?25l\x1b[{ROWS};{}H\x1b[48;2;0;0;255m \x1b[0;38;2;255;0;0m█",
+            COLUMNS - 1
+        )
+        .as_bytes(),
+    );
+    let image = scene.draw(None);
+    let middle = bottom - height / 2;
+    let blue = pixel(&image, right - width * 2 + 1, middle);
+    let red = pixel(&image, right - width + 1, middle);
+    let beyond = pixel(&image, right + 1, middle);
+    scene.destroy();
+    assert!(blue[2] > blue[0]);
+    assert!(red[0] > red[2]);
+    assert!(beyond[0] < red[0]);
 }
 
 #[test]

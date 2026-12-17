@@ -618,6 +618,13 @@ e2e-terminal-scroll:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin terminal_scroll_check
 
+# Check one private herdr-core session in two Chromium viewports across input, automatic replies and a split Kitty image.
+[group('quality')]
+e2e-terminal-shared:
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin terminal_shared_check
+
 # Check, in headless Chromium at phone size, how an app that holds only its pairing cookie obtains a device credential of its own: when several windows open together, when only the cookie answers for a credential another computer issued, and when the browser keeps no storage, writing failures and server logs under `.artifacts/device-credential-check/`.
 [group('quality')]
 e2e-device-credential:

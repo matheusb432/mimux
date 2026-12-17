@@ -17,10 +17,10 @@ use mimux_transport::client::{ConnState, ResumeStrategy};
 use mimux_wire::{
     pb,
     terminal::{
-        TerminalClientFrame, TerminalDimensions, TerminalDimensionsError, TerminalHello,
-        TerminalRecentFilesUpdate, TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame,
-        TerminalServerFrameDecoder, TerminalStreamState, TerminalTarget, TerminalView,
-        encode_terminal_hello,
+        TerminalClientFrame, TerminalData, TerminalDimensions, TerminalDimensionsError,
+        TerminalHello, TerminalRecentFilesUpdate, TerminalReconnectPolicy, TerminalRejection,
+        TerminalServerFrame, TerminalServerFrameDecoder, TerminalStreamState, TerminalTarget,
+        TerminalView, encode_terminal_hello,
         input::{TerminalInput, TerminalModifier, encode_terminal_input},
         recent_files_fingerprint,
     },
@@ -369,7 +369,7 @@ impl TerminalDimensionSync {
         {
             return;
         }
-        let (columns, rows) = self.renderer.dims();
+        let (columns, rows) = self.renderer.preferred_dimensions();
         let Ok(dimensions) = terminal_dimensions(columns, rows) else {
             return;
         };
@@ -519,6 +519,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                     connection.close_protocol();
                 }
                 _ if !ready => connection.close_protocol(),
+                TerminalServerFrame::Resize(dimensions) => frame_renderer.follow_grid(dimensions),
                 TerminalServerFrame::Output(data) => {
                     frame_renderer.write(data.as_bytes());
                 }
@@ -553,7 +554,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let view_sent = Rc::new(Cell::new(TerminalView::Shown));
     let view_open = Rc::clone(&view_sent);
     let open_request = Box::new(move || {
-        let (columns, rows) = open_renderer.dims();
+        let (columns, rows) = open_renderer.preferred_dimensions();
         let dimensions = terminal_dimensions(columns, rows).unwrap_or_default();
         dimensions_sent.set(Some(dimensions));
         let visibility = terminal_view(
@@ -576,6 +577,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                 .map(|open| recent_files_fingerprint(&open.recent_files))
         });
         pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
+            resize_notifications: true,
             target: TerminalTarget::Named(session),
             dimensions,
             visibility,
@@ -643,16 +645,27 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         // The byte sink follows socket replacement, so input survives reconnects and resume.
         let send_input = connection.input_sink();
         let armed_modifier = terminal_sessions_ctx.armed_modifier;
-        renderer.on_input(Box::new(move |input| {
-            handle_terminal_input(
-                input,
-                terminal_sessions_ctx,
-                generation,
-                connection_state,
-                armed_modifier,
-                &send_input,
-            );
-        }));
+        let replies = connection.clone();
+        renderer.on_input(
+            Box::new(move |input| {
+                handle_terminal_input(
+                    input,
+                    terminal_sessions_ctx,
+                    generation,
+                    connection_state,
+                    armed_modifier,
+                    &send_input,
+                );
+            }),
+            Box::new(move |text| {
+                if replies.state() == ConnState::Connected
+                    && terminal_sessions_ctx.is_generation_active_untracked(generation)
+                    && let Ok(data) = TerminalData::try_new(text)
+                {
+                    replies.send_frame(&TerminalClientFrame::AutomaticInput(data));
+                }
+            }),
+        );
     }
 
     let _ = dimension_sync.connection.set(connection.clone());

@@ -24,7 +24,7 @@ use mimux_gui::{
     terminal_cells::CursorView,
 };
 use mimux_models::ghostty::config::GhosttyConfig;
-use mimux_terminal_engine::RenderFrame;
+use mimux_terminal_engine::{CellPixelSize, RenderFrame};
 use mimux_terminal_renderer::{
     cells::{Preedit, TerminalCells},
     opengl::{
@@ -56,6 +56,7 @@ pub(super) struct Drawn<Id> {
     pub(super) output_of: Option<Id>,
     /// The program's output the frame drawn for the shown tab shows.
     pub(super) output_sequence: OutputSequence,
+    pub(super) shared_cell: Option<CellPixelSize>,
     /// The cursor's cell in the drawn frame.
     pub(super) cursor: Option<DrawnCursor>,
     /// Whether the custom shaders ran in the frame or it showed their held output.
@@ -67,6 +68,7 @@ impl<Id> Drawn<Id> {
         cursor_blinks: false,
         output_of: None,
         output_sequence: OutputSequence::new(0),
+        shared_cell: None,
         cursor: None,
         shader_output: CustomShaderOutput::Drawn,
     };
@@ -139,10 +141,7 @@ impl<Id: Copy + Eq + Hash> SurfaceDrawing<Id> {
     /// The font's cell and the scale it was measured at; `None` without a font.
     pub(super) fn cell(
         &self,
-    ) -> Option<(
-        mimux_terminal_engine::CellPixelSize,
-        mimux_terminal_renderer::font::ContentScale,
-    )> {
+    ) -> Option<(CellPixelSize, mimux_terminal_renderer::font::ContentScale)> {
         self.font.as_ref().map(|font| (font.cell(), font.scale()))
     }
 
@@ -372,6 +371,10 @@ fn rebuild_shown<Id: Copy>(
     if tab.frame.columns() == 0 {
         return None;
     }
+    tab.cells.set_display_cell(copied.shared_cell.map(|cell| {
+        [cell.width(), cell.height()]
+            .map(|length| std::num::NonZeroU32::new(length).unwrap_or(std::num::NonZeroU32::MIN))
+    }));
     font.rebuild(&mut tab.cells, &tab.frame, cursor, preedit);
     tab.frame.clear_damage();
     Some(drawn_from(&tab.frame, shown.id, copied))
@@ -381,6 +384,7 @@ fn rebuild_shown<Id: Copy>(
 /// shows.
 fn drawn_from<Id>(frame: &RenderFrame, id: Id, copied: CopiedFrame) -> Drawn<Id> {
     Drawn {
+        shared_cell: copied.shared_cell,
         cursor_blinks: shows_blinking_cursor(frame),
         output_of: copied.shows_output.then_some(id),
         output_sequence: copied.output_sequence,

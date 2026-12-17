@@ -483,6 +483,7 @@ async fn paired_terminal_stream(
         .unwrap()
         .open(mimux_wire::pb::stream_open::Request::Terminal(
             mimux_wire::terminal::encode_terminal_hello(&mimux_wire::terminal::TerminalHello {
+                resize_notifications: false,
                 held_recent_files: None,
                 target: mimux_wire::terminal::TerminalTarget::Named(
                     mimux_models::HostSession::local(

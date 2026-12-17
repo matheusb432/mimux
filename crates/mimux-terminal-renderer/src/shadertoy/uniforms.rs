@@ -96,8 +96,9 @@ impl ShaderScreen {
 }
 
 /// The surface a frame covers and its grid, in physical pixels.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ShaderSurface {
+    pub(crate) glyph_scale: [f32; 2],
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) cell_width: u32,
@@ -294,14 +295,15 @@ fn cursor_rectangle(surface: ShaderSurface, cursor: CursorGlyph) -> [f32; 4] {
             .saturating_add(surface.padding_top),
     );
     y = pixels(surface.height) - y;
-    x += f32::from(cursor.bearings[0]);
+    let [scale_x, scale_y] = surface.glyph_scale;
+    x += f32::from(cursor.bearings[0]) * scale_x;
     y -= pixels(surface.cell_height);
-    y += f32::from(cursor.bearings[1]);
+    y += f32::from(cursor.bearings[1]) * scale_y;
     [
         x,
         y,
-        pixels(cursor.glyph_size[0]),
-        pixels(cursor.glyph_size[1]),
+        pixels(cursor.glyph_size[0]) * scale_x,
+        pixels(cursor.glyph_size[1]) * scale_y,
     ]
 }
 

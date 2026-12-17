@@ -98,7 +98,9 @@ fn pump_output(mut reader: Box<dyn Read + Send>, output: &Output) {
 fn pump_input(mut writer: Box<dyn Write + Send>, master: &dyn MasterPty, directory: &Path) {
     while let Ok(Some(frame)) = read_frame(&mut std::io::stdin().lock()) {
         let applied = match decode_terminal_client_frame(frame.as_slice()) {
-            Ok(TerminalClientFrame::Input(data)) => writer.write_all(data.as_bytes()).is_ok(),
+            Ok(TerminalClientFrame::Input(data) | TerminalClientFrame::AutomaticInput(data)) => {
+                writer.write_all(data.as_bytes()).is_ok()
+            }
             Ok(TerminalClientFrame::Resize(dimensions)) => master
                 .resize(PtySize {
                     rows: dimensions.rows(),

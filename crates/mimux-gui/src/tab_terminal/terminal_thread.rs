@@ -2,12 +2,12 @@
 //! engine, applies user input and surface layouts, and publishes frames and program state without
 //! blocking.
 
-use std::{sync::TryLockError, time::Duration};
+use std::{num::NonZeroU32, sync::TryLockError, time::Duration};
 
 use mimux_models::terminal::TerminalVisibility;
 use mimux_terminal_engine::{
-    EngineError, EngineOptions, FrameDamage, OutputBatch, SurfaceLayout, TerminalEngine,
-    TerminalEvent,
+    CellPixelSize, EngineError, EngineOptions, FrameDamage, GridSize, SurfaceLayout,
+    TerminalEngine, TerminalEvent,
 };
 use mimux_wire::terminal::{TERMINAL_DATA_BYTES_MAX, TerminalData, TerminalDimensions};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -31,6 +31,7 @@ const FULL_RESET: &[u8] = b"\x1bc";
 #[derive(Debug)]
 pub(super) enum EngineInput {
     Output(TerminalData),
+    Resize(TerminalDimensions),
     /// Starts a fresh attachment's screen, discarding the previous attachment's state.
     Reset,
 }
@@ -146,7 +147,11 @@ impl TerminalThread {
                     let Some(input) = input else {
                         return Ok(());
                     };
-                    self.apply_output_batch(engine, input, &mut output);
+                    let fitted = *self.layout.borrow();
+                    let queued = std::iter::from_fn(|| self.output.try_recv().ok());
+                    let inputs = std::iter::once(input).chain(queued).take(OUTPUT_BATCH_MAX);
+                    let events = output.apply_batch(engine, fitted, inputs)?;
+                    self.handle_events(events);
                     frame_pending = true;
                 }
                 changed = self.settings.changed(), if settings_open => {
@@ -162,7 +167,7 @@ impl TerminalThread {
                         continue;
                     }
                     let layout = *self.layout.borrow_and_update();
-                    let events = engine.resize(layout)?;
+                    let events = engine.resize(output.layout(layout))?;
                     self.handle_events(events);
                     self.publish_dimensions(layout);
                     frame_pending = true;
@@ -223,38 +228,6 @@ impl TerminalThread {
         for event in effects.events {
             self.publish_event(event);
         }
-    }
-
-    /// Feeds `first` and the inputs queued behind it, up to [`OUTPUT_BATCH_MAX`], to the engine
-    /// as one batch.
-    fn apply_output_batch(
-        &mut self,
-        engine: &mut TerminalEngine,
-        first: EngineInput,
-        output: &mut AppliedOutput,
-    ) {
-        let mut batch = engine.output_batch();
-        if self.apply(&mut batch, first) {
-            output.applied();
-        }
-        for _ in 1..OUTPUT_BATCH_MAX {
-            let Ok(input) = self.output.try_recv() else {
-                break;
-            };
-            if self.apply(&mut batch, input) {
-                output.applied();
-            }
-        }
-    }
-
-    /// Feeds `input` to the batch; returns whether it was the program's output.
-    fn apply(&self, batch: &mut OutputBatch<'_>, input: EngineInput) -> bool {
-        let (events, output) = match input {
-            EngineInput::Output(data) => (batch.feed(data.as_bytes()), true),
-            EngineInput::Reset => (batch.feed(FULL_RESET), false),
-        };
-        self.handle_events(events);
-        output
     }
 
     fn handle_events(&self, events: Vec<TerminalEvent>) {
@@ -331,7 +304,10 @@ impl TerminalThread {
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return Ok(false),
         };
-        let changed = engine.update_frame(&mut published.frame)? != FrameDamage::Clean;
+        let frame_changed = engine.update_frame(&mut published.frame)? != FrameDamage::Clean;
+        let shared_cell = output.shared_grid.map(|_| engine.layout().cell);
+        let cell_changed = replace_if_changed(&mut published.shared_cell, shared_cell);
+        let changed = frame_changed || cell_changed;
         published.undrawn |= changed;
         if !engine.render_held() {
             published.output_sequence = output.sequence;
@@ -354,15 +330,81 @@ impl TerminalThread {
 /// the sequence counts as the reads do.
 #[derive(Debug, Default)]
 struct AppliedOutput {
+    /// The grid the program is painting into, independent of what fits on this surface.
+    shared_grid: Option<GridSize>,
     progress: OutputProgress,
     sequence: OutputSequence,
 }
 
 impl AppliedOutput {
-    fn applied(&mut self) {
-        self.progress.applied();
-        self.sequence = self.sequence.next();
+    fn layout(&self, fitted: SurfaceLayout) -> SurfaceLayout {
+        let Some(grid) = self.shared_grid else {
+            return fitted;
+        };
+        SurfaceLayout {
+            grid,
+            cell: shared_cell(fitted, grid),
+            padding: fitted.padding,
+        }
     }
+
+    fn apply_batch(
+        &mut self,
+        engine: &mut TerminalEngine,
+        fitted: SurfaceLayout,
+        inputs: impl IntoIterator<Item = EngineInput>,
+    ) -> Result<Vec<TerminalEvent>, EngineError> {
+        let mut events = Vec::new();
+        let mut batch = engine.output_batch();
+        for input in inputs {
+            let grid = match input {
+                EngineInput::Output(data) => {
+                    events.extend(batch.feed(data.as_bytes()));
+                    self.progress.applied();
+                    self.sequence = self.sequence.next();
+                    continue;
+                }
+                EngineInput::Resize(size) => {
+                    Some(GridSize::new(size.columns_nonzero(), size.rows_nonzero()))
+                }
+                EngineInput::Reset => {
+                    events.extend(batch.feed(FULL_RESET));
+                    None
+                }
+            };
+            // Finish parsing at the old size before applying the next screen's geometry.
+            drop(batch);
+            self.shared_grid = grid;
+            let layout = self.layout(fitted);
+            if engine.layout() != layout {
+                events.extend(engine.resize(layout)?);
+            }
+            batch = engine.output_batch();
+        }
+        Ok(events)
+    }
+}
+
+/// Shrink both axes by the tighter fit, rounding down to the engine's whole pixels.
+fn shared_cell(fitted: SurfaceLayout, grid: GridSize) -> CellPixelSize {
+    let width = (u32::from(fitted.grid.columns()), u32::from(grid.columns()));
+    let height = (u32::from(fitted.grid.rows()), u32::from(grid.rows()));
+    let (available, wanted) = if width.0 * height.1 < height.0 * width.1 {
+        width
+    } else {
+        height
+    };
+    if available >= wanted {
+        return fitted.cell;
+    }
+    let scaled = |pixels| {
+        let length = u64::from(pixels) * u64::from(available) / u64::from(wanted);
+        u32::try_from(length)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .unwrap_or(NonZeroU32::MIN)
+    };
+    CellPixelSize::new(scaled(fitted.cell.width()), scaled(fitted.cell.height()))
 }
 
 /// How far the program's output has reached the published frame, which the frame slot's
@@ -442,7 +484,84 @@ fn far_future() -> tokio::time::Instant {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU16;
+
+    use mimux_terminal_engine::{Padding, RenderFrame};
+
     use super::*;
+
+    #[test]
+    fn a_tall_or_wide_shared_grid_scales_both_axes_and_keeps_padding() {
+        let grid = |columns, rows| {
+            GridSize::new(
+                NonZeroU16::new(columns).unwrap(),
+                NonZeroU16::new(rows).unwrap(),
+            )
+        };
+        let fitted = SurfaceLayout {
+            grid: grid(100, 30),
+            cell: CellPixelSize::new(NonZeroU32::new(8).unwrap(), NonZeroU32::new(16).unwrap()),
+            padding: Padding {
+                left: 20,
+                ..Padding::default()
+            },
+        };
+        for (shared, width, height) in [
+            (grid(40, 60), 4, 8),
+            (grid(200, 30), 4, 8),
+            (grid(40, 28), 8, 16),
+            (grid(40, 31), 7, 15),
+        ] {
+            let output = AppliedOutput {
+                shared_grid: Some(shared),
+                ..AppliedOutput::default()
+            };
+            let layout = output.layout(fitted);
+            assert_eq!(layout.grid, shared);
+            assert_eq!(layout.padding, fitted.padding);
+            assert_eq!((layout.cell.width(), layout.cell.height()), (width, height));
+        }
+    }
+
+    #[test]
+    fn a_shared_grid_applies_before_paint_and_leaves_the_surface_fit_for_reattachment() {
+        let fitted = SurfaceLayout {
+            grid: GridSize::new(NonZeroU16::new(12).unwrap(), NonZeroU16::new(6).unwrap()),
+            cell: CellPixelSize::new(NonZeroU32::new(8).unwrap(), NonZeroU32::new(16).unwrap()),
+            padding: Padding::default(),
+        };
+        let mut engine = TerminalEngine::new(EngineOptions {
+            layout: fitted,
+            scrollback_bytes_max: 4096,
+        })
+        .unwrap();
+        let shared = TerminalDimensions::try_new(5, 4).unwrap();
+        let mut output = AppliedOutput::default();
+        let paint = TerminalData::try_new(b"abcdef".as_slice()).unwrap();
+        output
+            .apply_batch(
+                &mut engine,
+                fitted,
+                [EngineInput::Resize(shared), EngineInput::Output(paint)],
+            )
+            .unwrap();
+        let mut frame = RenderFrame::default();
+        engine.update_frame(&mut frame).unwrap();
+        assert_eq!(frame.columns(), 5);
+        assert_eq!(frame.rows()[1].text().trim_end(), "f");
+        assert_eq!(output.sequence, OutputSequence::new(1));
+
+        let mut resized = fitted;
+        resized.grid = GridSize::new(NonZeroU16::new(15).unwrap(), NonZeroU16::new(8).unwrap());
+        resized.padding.left = 6;
+        assert_eq!(output.layout(resized).grid, engine.layout().grid);
+        assert_eq!(output.layout(resized).padding.left, 6);
+
+        output
+            .apply_batch(&mut engine, resized, [EngineInput::Reset])
+            .unwrap();
+        assert_eq!(engine.layout(), resized);
+    }
 
     #[test]
     fn output_counts_as_published_on_the_first_frame_no_render_hold_keeps_it_from() {
