@@ -18,6 +18,10 @@ Without names, as plain `just install`, it installs every component the platform
 `--prefix DIR` puts every executable in `DIR/bin`; `just --list` describes where they go otherwise and the other options.
 [Uninstalling](#uninstalling) says what `mimux uninstall` removes and what it leaves.
 
+Run an installed command with `--version` to see its workspace version and, when recorded at build time, the Git commit in parentheses.
+Both `gtl` and `git-tools` report the name `git-tools`.
+Setup and [doctor](#checking-the-setup) compare exact release numbers, so a different commit or a build without a recorded commit can still match.
+
 ## Setup
 
 Mimux installs matching `mimux` and `mimux-server` executables. `mimux setup` locates the server beside the CLI, validates its version, saves the selected port, names this machine, and registers a stopped current-user service. The first server start creates and migrates the database before binding its loopback listener.

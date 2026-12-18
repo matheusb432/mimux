@@ -1,7 +1,7 @@
 [package]
 description = "Task, project and note operations for pwf"
 name = "pwf-application"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

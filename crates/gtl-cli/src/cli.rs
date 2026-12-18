@@ -9,6 +9,9 @@ use gtl_models::{
     tags::{TagPatternName, TagTemplate},
 };
 
+#[path = "../../cli_version.rs"]
+mod cli_version;
+
 fn non_empty_name(value: &str) -> Result<String, String> {
     let name = value.trim();
     if name.is_empty() {
@@ -60,7 +63,7 @@ Exit status:
 #[derive(Debug, Parser)]
 #[command(
     name = "git-tools",
-    version,
+    version = cli_version::VERSION.as_str(),
     about,
     long_about = None,
     after_long_help = EXIT_STATUS_HELP,

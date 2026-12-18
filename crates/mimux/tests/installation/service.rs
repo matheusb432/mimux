@@ -3,6 +3,32 @@
 
 use super::*;
 
+#[test]
+fn installed_commands_report_the_release_and_any_build_commit() -> TestResult {
+    let fixture = Fixture::new()?;
+    let version = env!("CARGO_PKG_VERSION");
+    let commit = option_env!("MIMUX_BUILD_COMMIT").unwrap_or_default().trim();
+    for (program, path) in [
+        ("mimux", env!("CARGO_BIN_EXE_mimux")),
+        ("mimux-server", env!("CARGO_BIN_EXE_mimux-server")),
+    ] {
+        let output = fixture
+            .command(Path::new(path))?
+            .env("MIMUX_BUILD_COMMIT", "runtime-value")
+            .arg("--version")
+            .output()?;
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(output.stderr.is_empty(), "{}", stderr(&output));
+        let expected = if commit.is_empty() {
+            format!("{program} {version}\n")
+        } else {
+            format!("{program} {version} ({commit})\n")
+        };
+        assert_eq!(String::from_utf8(output.stdout)?, expected);
+    }
+    Ok(())
+}
+
 fn first_run_fixture() -> TestResult<Fixture> {
     let mut fixture = Fixture::new()?;
     fixture.home = fixture.directory.path().to_owned();
@@ -412,7 +438,7 @@ pub(super) fn wait_for_status(
 fn matching_binary(name: &str, succeeds: bool) -> String {
     let final_command = if succeeds { "exit 0" } else { "exit 23" };
     format!(
-        "#!/bin/sh\nif [ \"${{1-}}\" = \"--version\" ]; then printf '{name} {}\\n'; exit 0; fi\n{final_command}\n",
+        "#!/bin/sh\nif [ \"${{1-}}\" = \"--version\" ]; then printf '{name} {} (abc01234)\\n'; exit 0; fi\n{final_command}\n",
         env!("CARGO_PKG_VERSION")
     )
 }

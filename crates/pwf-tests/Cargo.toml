@@ -1,7 +1,7 @@
 [package]
 name = "pwf-tests"
 description = "The tasks module's integration tests, pwf's process suites, and the test server they run"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

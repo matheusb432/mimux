@@ -84,7 +84,10 @@ impl BuildCommit {
     const LENGTH_MIN: usize = 4;
     const LENGTH_MAX: usize = 40;
 
-    fn parse(commit: &str) -> Result<Self, BuildIdentityError> {
+    /// # Errors
+    ///
+    /// Returns [`BuildIdentityError::Commit`] if the hash has invalid digits or length.
+    pub fn parse(commit: &str) -> Result<Self, BuildIdentityError> {
         let hexadecimal = commit
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));

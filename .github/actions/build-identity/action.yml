@@ -1,0 +1,13 @@
+name: Identify the build
+description: Check the release tag and stamp builds with the checked-out commit
+
+runs:
+  using: composite
+  steps:
+    - name: Check the release tag
+      if: github.ref_type == 'tag'
+      shell: bash
+      run: just check-release-tag "$GITHUB_REF_NAME"
+    - name: Record the build commit and time
+      shell: bash
+      run: git log -1 --abbrev=8 --format='MIMUX_BUILD_COMMIT=%h%nMIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=%ct' HEAD >> "$GITHUB_ENV"

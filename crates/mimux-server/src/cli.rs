@@ -9,6 +9,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
 use qrcode::render::unicode::Dense1x2;
 
+#[path = "../../cli_version.rs"]
+mod cli_version;
+
 pub(crate) fn terminal_qr_code(text: &str) -> qrcode::QrResult<String> {
     Ok(qrcode::QrCode::new(text)?
         .render::<Dense1x2>()
@@ -49,7 +52,7 @@ impl From<MultiplexerKind> for TerminalMultiplexer {
 #[derive(Parser, Debug)]
 #[command(
     name = "mimux-server",
-    version,
+    version = cli_version::VERSION.as_str(),
     about = "Loopback gRPC and terminal WebTransport server for Mimux"
 )]
 pub struct Cli {

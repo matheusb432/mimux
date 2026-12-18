@@ -3,12 +3,36 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 use mimux_models::{
     MachineName, ProjectId,
-    connections::{ConfiguredServerPort, PairedDeviceId},
+    connections::{ConfiguredServerPort, PairedDeviceId, build_identity::BuildCommit},
 };
+
+#[path = "../../cli_version.rs"]
+mod cli_version;
+
+/// Reads an installed command's release, ignoring its optional build commit.
+pub(crate) fn reported_release<'a>(program: &str, stdout: &'a str) -> Option<&'a str> {
+    let (name, version) = stdout.trim().split_once(' ')?;
+    if name != program && !(program == "gtl" && name == "git-tools") {
+        return None;
+    }
+    let release = match version.split_once(" (") {
+        Some((release, suffix)) => {
+            BuildCommit::parse(suffix.strip_suffix(')')?).ok()?;
+            release
+        }
+        None => version,
+    };
+    (!release.is_empty() && !release.contains(char::is_whitespace)).then_some(release)
+}
 
 /// Manages the local Mimux service and its workspace resources.
 #[derive(Debug, Parser)]
-#[command(name = "mimux", version, about = "Install and manage Mimux", styles = clap_cargo::style::CLAP_STYLING)]
+#[command(
+    name = "mimux",
+    version = cli_version::VERSION.as_str(),
+    about = "Install and manage Mimux",
+    styles = clap_cargo::style::CLAP_STYLING
+)]
 pub struct Cli {
     /// Loopback port used by mimux-server. Defaults to `MIMUX_PORT`, config, then 7681; `demo`
     /// defaults to a port of its own.
@@ -374,6 +398,24 @@ fn parse_port(value: &str) -> Result<ConfiguredServerPort, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_checks_require_the_named_program_and_a_single_version_line() {
+        assert_eq!(
+            reported_release("mimux-server", "mimux-server 1.2.3 (abcd)\n"),
+            Some("1.2.3")
+        );
+        for output in [
+            "mimux 1.2.3",
+            "mimux-server 1.2.3 extra",
+            "mimux-server 1.2.3 (abcd)\nmore",
+            "mimux-server 1.2.3 ()",
+            "mimux-server 1.2.3 (abc)",
+            "mimux-server 1.2.3 (ABCD)",
+        ] {
+            assert_eq!(reported_release("mimux-server", output), None);
+        }
+    }
 
     #[test]
     fn an_explicit_origin_does_not_imply_a_tailscale_requirement() {

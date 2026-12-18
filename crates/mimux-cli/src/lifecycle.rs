@@ -319,8 +319,9 @@ impl Runtime {
                 diagnostic: output.diagnostic(),
             });
         }
-        let expected = format!("{SERVER_BINARY} {}", env!("CARGO_PKG_VERSION"));
-        if output.stdout.trim() != expected {
+        if crate::cli::reported_release(SERVER_BINARY, &output.stdout)
+            != Some(env!("CARGO_PKG_VERSION"))
+        {
             return Err(ServerExecutableError::Mismatched {
                 path: self.server.clone(),
             });

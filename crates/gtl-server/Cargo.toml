@@ -1,6 +1,6 @@
 [package]
 name = "gtl-server"
-version = "0.2.0"
+version.workspace = true
 edition.workspace = true
 description = "The git module: gtl's server role, which mimux-server hosts."
 license.workspace = true

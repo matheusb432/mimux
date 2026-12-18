@@ -86,11 +86,7 @@ fn reported_release(runner: &CommandRunner, program: &str) -> Result<Option<Stri
             output.diagnostic()
         ));
     }
-    output
-        .stdout
-        .lines()
-        .next()
-        .and_then(|line| line.split_whitespace().last())
+    crate::cli::reported_release(program, &output.stdout)
         .map(|release| Some(release.to_owned()))
         .ok_or_else(|| format!("`{program} --version` printed no release"))
 }

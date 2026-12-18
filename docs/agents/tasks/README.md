@@ -26,7 +26,7 @@ The browser's [tasks sheet](../client.md#git-and-tasks-modules) follows task cha
 | `pwf-server` | The module handle mimux-server starts: services, workers, release check, and claims |
 | `pwf-tests` | Integration tests, the process suites, and the test server they run |
 
-pwf's release is [`RELEASE`](../../../crates/pwf-wire/src/lib.rs): `pwf --version`, `pwf doctor`, the client's version handshake, and the server's release check all use it, so they agree on one number.
+[`RELEASE`](../../../crates/pwf-wire/src/lib.rs) gives `pwf doctor`, the client handshake and the server check the workspace version. The [installed commands](../cli.md) share the display format for `--version`.
 
 ## Hosting
 

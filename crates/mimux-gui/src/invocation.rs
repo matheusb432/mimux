@@ -12,9 +12,12 @@ use mimux_models::{
 
 use crate::{dev_glass_light::GlassLightPreset, dev_tab_glow::TabGlowPreset};
 
+#[path = "../../cli_version.rs"]
+mod cli_version;
+
 /// Opens the native Mimux terminal for a local server, or raises the one already open.
 #[derive(Debug, Parser)]
-#[command(name = "mimux-gui", version)]
+#[command(name = "mimux-gui", version = cli_version::VERSION.as_str())]
 pub(crate) struct Invocation {
     /// Local server port. Defaults to `MIMUX_PORT`, then `server.port` in the Mimux
     /// configuration, then the server's default.

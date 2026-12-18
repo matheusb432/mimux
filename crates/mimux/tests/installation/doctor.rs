@@ -232,8 +232,9 @@ fn hooks_and_mcp_servers_agents_install_would_add_fail_until_it_adds_them() -> T
 fn a_pwf_of_another_release_fails_and_a_gtl_of_the_hosted_one_passes() -> TestResult {
     let fixture = Fixture::new()?;
     let hosted = fixture.hosted_releases()?;
-    fixture.write_executable("pwf", &module_cli("pwf", "0.0.0-other"))?;
-    fixture.write_executable("gtl", &module_cli("git-tools", text(&hosted["gtl"])))?;
+    fixture.write_executable("pwf", &module_cli("pwf", "0.0.0-other (1234abcd)"))?;
+    let release = format!("{} (abcd1234)", text(&hosted["gtl"]));
+    fixture.write_executable("gtl", &module_cli("git-tools", &release))?;
 
     let (code, report) = fixture.doctor(unused_port()?)?;
 

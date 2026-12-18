@@ -6,6 +6,9 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::Erro
 
 use crate::{group, note, project, scope, task};
 
+#[path = "../../cli_version.rs"]
+mod cli_version;
+
 pub const PWF_COMMAND: CommandName = CommandName {
     name: "pwf",
     parent: None,
@@ -80,7 +83,7 @@ pub enum RootCommand {
 #[derive(Parser, Debug)]
 #[command(
     name = PWF_COMMAND.name(),
-    version = pwf_client::RELEASE,
+    version = cli_version::VERSION.as_str(),
     about,
     long_about = None,
     arg_required_else_help = true,

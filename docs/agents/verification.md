@@ -73,6 +73,12 @@ Use `just up` for an isolated served client and `just build-client --release` fo
 
 When a change depends on physical-phone behavior or an installed iOS PWA, verify it on the device. Desktop Chromium checks cannot establish either.
 
+## Release identity
+
+Run `just check-release-tag vX.Y.Z` with the proposed tag. It uses Cargo and jq to check the tag against the version shared by the workspace packages.
+CI jobs use the [build identity action](../../.github/actions/build-identity/action.yml) after tool installation and before building the client or executables. It checks tag builds and records the checked-out commit and its time for subsequent steps.
+Compare installed programs' `--version` output with the tag and `git rev-parse --short=8 HEAD` in the checkout that produced them.
+
 ## Release notices
 
 With cargo-about 0.9.3 installed and the dependencies fetched by `cargo fetch --locked`, run `just licenses <target>` for the archive's Rust target. Omitting the target uses the host.

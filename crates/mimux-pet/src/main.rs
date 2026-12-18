@@ -3,6 +3,9 @@ mod accounts;
 #[cfg(target_os = "linux")]
 mod canvas;
 #[cfg(target_os = "linux")]
+#[path = "../../cli_version.rs"]
+mod cli_version;
+#[cfg(target_os = "linux")]
 mod clip;
 #[cfg(target_os = "linux")]
 mod desk;
@@ -42,7 +45,7 @@ use crate::paint::Layout;
 /// Run without a command to show Mimo.
 #[cfg(target_os = "linux")]
 #[derive(Parser)]
-#[command(version)]
+#[command(version = cli_version::VERSION.as_str())]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,

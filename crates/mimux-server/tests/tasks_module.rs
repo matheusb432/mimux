@@ -48,8 +48,8 @@ impl tonic::service::Interceptor for PwfRelease {
         mut request: tonic::Request<()>,
     ) -> Result<tonic::Request<()>, tonic::Status> {
         request.metadata_mut().insert(
-            "pwf-client-version",
-            tonic::metadata::MetadataValue::from_static("0.1.0"),
+            pwf_wire::CLIENT_VERSION_METADATA_KEY,
+            tonic::metadata::MetadataValue::from_static(pwf_wire::RELEASE),
         );
         Ok(request)
     }
@@ -98,7 +98,7 @@ async fn pwfs_clients_reach_the_tasks_module_on_the_local_socket_and_the_listene
     .unwrap();
     assert_eq!(
         health.metadata().get("pwf-server-version").unwrap(),
-        "0.1.0"
+        pwf_wire::RELEASE
     );
     assert_eq!(
         health.into_inner().status,

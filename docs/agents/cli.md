@@ -53,6 +53,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 ## Implementation boundaries
 
 The `mimux` distribution crate supplies the public `mimux` and `mimux-server` commands.
+The installed commands share the [version display](../../crates/cli_version.rs). The [release reader](../../crates/mimux-cli/src/cli.rs) implements the [installation checks](../platform-installation.md#installing) for setup and doctor.
 The CLI and server crates build `mimux-cli` and `mimux-dev` for checkout commands and integration tests.
 The [`just install` recipe](../../justfile) installs locally. On Linux it replaces executables with `install` and includes `mimux-gui` from its own crate by default. Other platforms use `cargo install`.
 After the local install on Linux, `just update` runs [`mimux project deliver`](../cli-api.md#delivering-builds-to-the-other-boxes) if the restarted server answers. When the project enables build delivery, eligible hosts install the built files without recompiling.

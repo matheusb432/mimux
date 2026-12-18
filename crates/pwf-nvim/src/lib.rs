@@ -3,6 +3,8 @@
 //! Neovim owns the process: the Lua plugin starts it on first use, and it exits when Neovim closes
 //! the channel. Stdout carries only protocol messages; diagnostics go to stderr.
 
+#[path = "../../cli_version.rs"]
+mod cli_version;
 mod msgpack_rpc;
 mod note_list;
 mod project_scope;
@@ -30,7 +32,7 @@ const REQUESTS_IN_FLIGHT_MAX: usize = 16;
 
 /// Serve the pwf Neovim plugin over MessagePack-RPC on stdio.
 #[derive(Parser)]
-#[command(name = "pwf-nvim", version)]
+#[command(name = "pwf-nvim", version = cli_version::VERSION.as_str())]
 struct Arguments {
     /// Plugin protocol version requested by the Lua plugin.
     #[arg(long)]

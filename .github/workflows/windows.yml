@@ -27,6 +27,7 @@ jobs:
         with:
           version: 2026.8.8
           install_args: rust just protoc cargo-binstall cargo:cargo-nextest cargo:trunk cargo:sqlx-cli
+      - uses: ./.github/actions/build-identity
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:

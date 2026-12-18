@@ -264,6 +264,19 @@ fetch-ghostty-vt:
     mv "$staging/source" "$source_dir"
     echo "Cached Ghostty $GHOSTTY_COMMIT with its patches for libghostty-vt in $source_dir"
 
+# Check that the release tag names the version shared by the workspace packages.
+[group('release')]
+[script('bash')]
+check-release-tag tag:
+    set -euo pipefail
+    version=$(cargo metadata --locked --no-deps --format-version 1 | jq -ej '
+      [.packages[].version] | unique |
+      if length == 1 then .[0] else error("workspace versions disagree: \(.)") end')
+    if [[ $1 != "v$version" ]]; then
+        echo "Expected release tag v$version, got $1" >&2
+        exit 1
+    fi
+
 # Run the release gate, rebuild, and deploy the loopback server.
 [group('release')]
 [unix]
@@ -326,8 +339,7 @@ install *args:
         done
         return 1
     }
-    # The server and the client it embeds report the commit they were built from, which orders
-    # them against another computer's build when their wire contracts differ.
+    # Stamp the executables and the embedded client from the same checkout.
     if [[ -n $build && -z ${MIMUX_BUILD_COMMIT:-} ]] && git rev-parse --verify --quiet HEAD >/dev/null; then
         MIMUX_BUILD_COMMIT=$(git rev-parse --short=8 HEAD)
         MIMUX_BUILD_COMMITTED_AT_UNIX_SECONDS=$(git log -1 --format=%ct)

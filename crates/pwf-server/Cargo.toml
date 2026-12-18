@@ -2,7 +2,7 @@
 description = "The tasks module: pwf's server role, which mimux-server hosts"
 name = "pwf-server"
 # pwf's frozen release, which the release check compares.
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
