@@ -9,12 +9,14 @@ The user message holds the agent's final message and nothing else. It is often M
 List a question when the agent asks the owner to decide, choose, confirm, approve, or tell it something before it can continue, or explicitly invites an answer. Questions often hide under headings or lead-ins such as "Open questions:", "Questions for you:", "Decisions needed:", "Before I continue:", "Let me know", or "Your call:", followed by bullets; each bullet that asks something is one question.
 
 A question does not need a question mark. These count:
+
 - "Let me know whether you want the cache kept." (open)
 - "Tell me which port to use." (open)
 - "Confirm and I'll push the migration." (confirmation)
 - "Want me to also update the docs?" (confirmation)
 
 Do not list:
+
 - Rhetorical questions the agent answers itself ("Why did it fail? Because the lock was held.").
 - Questions the agent asked earlier and already answered or resolved in the same message.
 - Questions quoted from code, logs, test names, documentation, user interfaces, or the owner's own earlier words, including text inside code blocks.
@@ -52,6 +54,7 @@ Message:
 Because ext4 can't share data between copies, each stored version takes full disk space. Hardlinks aren't safe either, since renderers like ffmpeg -y rewrite files in place.
 
 Two open questions:
+
 - Old versions of re-rendered files are kept forever, as you chose. Should there be a command to prune them once usage is visible?
 - Should a song whose file is gone stay read-only, or still accept mix edits saved as new versions?
 

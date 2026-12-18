@@ -220,7 +220,7 @@ When any row shows a fold marker, rows without one start with two spaces in its 
 `--long` always lists flat, conflicts with `--tree`, and its JSON entries add nullable `group`, `followup`, and `claim` fields; `task get --long=json` returns the same fields so a one-task list equals `[get]`.
 
 Blocked tasks render faint and italic with SGR 2 and 3, including the identifier, which keeps its status or running color.
-Without styling, from `NO_COLOR` or redirected output, they end with ` (blocked)` before any running marker.
+Without styling, from `NO_COLOR` or redirected output, they end with `" (blocked)"` before any running marker.
 Rich `task get` and `--long` output add `Group` and `Fold` fields when present.
 
 ## Task groups

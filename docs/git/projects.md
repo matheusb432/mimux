@@ -14,7 +14,6 @@ gtl project add '{"project_id":"APP","title":"my-app","source":{"kind":"director
 IDs contain two to four ASCII letters and are stored in uppercase. CLI selection is
 case-insensitive, so `app` and `APP` select the same project.
 
-
 ## Listing and selecting
 
 ```bash

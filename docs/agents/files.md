@@ -72,7 +72,7 @@ Project uploads carry the project ID and, when the client showed the destination
 Callers that show no destination, such as native clients, omit it and upload into the current destination.
 They create the destination on first upload and number duplicate filenames; opening an absent destination is read-only.
 An upload naming a configured host runs `mimux project upload <project> - --name=<name> --json` there over SSH with the bytes on its input, so that host's Mimux resolves its own project and destination; it takes no confirmation.
-The forwarder reads the stored path from that JSON report and recognizes a host whose Mimux predates the command by exit status 2 without the `mimux: ` error prefix, so keep the command's arguments, report, and error prefix compatible.
+The forwarder reads the stored path from that JSON report and recognizes a host whose Mimux predates the command by exit status 2 without the `"mimux: "` error prefix, so keep the command's arguments, report, and error prefix compatible.
 The browser's uploads stay on this machine, except the terminal's quick upload from a session on another host, which forwards the whole file into that host's copy of the session's project; its dialog names the project and host instead of a folder, since that host resolves the folder.
 
 A read, or a listing of a folder a terminal session shows, that names a configured host runs `mimux forward <method>` there over SSH with the request, its host cleared, on its input; that host's server answers it as it answers its own clients, and the reply carries its response or its status with details, so callers see the host's own errors.

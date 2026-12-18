@@ -45,7 +45,7 @@ _wasm-build-directory:
         ln -sfn "$build_directory/wasm" "$target/build"
     fi
 
-# Apply all repository formatters to workspace members, the GNOME Shell extension, the service worker's tests, and SQL, leaving vendored path dependencies as upstream wrote them.
+# Format workspace code, the GNOME Shell extension, service worker tests, SQL and Markdown outside vendor.
 [group('quality')]
 fmt *args:
     buf format -w
@@ -53,6 +53,7 @@ fmt *args:
     leptosfmt --quiet crates/mimux-browser/src
     bun fmt gnome-shell crates/mimux-browser/pwa/tests >/dev/null
     just _sql-fix
+    rumdl fmt .
 
 # Format SQL with Sqruff: a migration only while it is new or changed against HEAD, since a committed one may already be
 # applied under its checksum, and other SQL always.
@@ -78,13 +79,14 @@ _sql-lint:
     )
     if ((${#files[@]})); then sqruff lint --parsing-errors "${files[@]}"; fi
 
-# Check workspace members' formatting without modifying files.
+# Check code and Markdown formatting without modifying files.
 [group('quality')]
 fmt-check *args:
     buf format --diff --exit-code
     cargo fmt --check
     leptosfmt --quiet --check crates/mimux-browser/src
     bun fmt --check gnome-shell crates/mimux-browser/pwa/tests
+    rumdl fmt --check .
 
 # Lint protobuf and SQL, then run Clippy across the workspace and the browser's wasm32 build with warnings denied.
 [group('quality')]

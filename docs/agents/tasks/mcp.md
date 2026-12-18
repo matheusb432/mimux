@@ -37,11 +37,11 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
 - A `project` value is an ID or name that `GetProject` resolves as [`architecture.md`](architecture.md#process-roots) describes; an omitted project resolves to the registered project containing the working directory through `pwf_client::project::project_for_directory`.
   Task IDs accept canonical, compact, and wikilink forms.
 - `task_find` lists active tasks with the configured order and effective priority, or searches all statuses through `SearchTasks`, the same server operation and optional semantic ranking as `pwf task query`.
-  Lists fold as [`group.md`](group.md) describes, and `limit` counts rows: a collapsed group reads `▸ release_prep (3) next FOO-0012 [active, medium] title`, and a blocker with folded dependents ends with ` (+2 blocked)`.
+  Lists fold as [`group.md`](group.md) describes, and `limit` counts rows: a collapsed group reads `▸ release_prep (3) next FOO-0012 [active, medium] title`, and a blocker with folded dependents ends with `" (+2 blocked)"`.
   `group` requires a project and selects the group's subtree by bare name or path; lists expand its contents with two spaces per level, while searches remain flat and filter before ranking and the limit.
   `flat` lists one line per task.
-  Blocked tasks end with ` (blocked)`.
-  Flat lists and searches append ` (group: path)`; searches never mark blocked tasks.
+  Blocked tasks end with `" (blocked)"`.
+  Flat lists and searches append `" (group: path)"`; searches never mark blocked tasks.
 - `task_add` and `task_update` accept `group`, a name or path whose missing groups are created and reported as `created group path` lines, and `followup`, which stores the fold choice.
   An empty `group` on `task_update` removes membership.
   `task_get` reports `group:` and `fold:`, and `project` with an ID lists `group path (N open)` lines in tree order.
