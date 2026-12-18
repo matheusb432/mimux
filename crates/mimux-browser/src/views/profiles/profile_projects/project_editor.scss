@@ -9,22 +9,6 @@
     border-style: solid;
     border-width: 0px;
     padding: 0;
-
-    &[data-presentation="dialog"] {
-      height: 100%;
-    }
-
-    &[data-presentation="dialog"] .profile-projects-results {
-      flex: 1;
-      overflow-y: auto;
-      overscroll-behavior: contain;
-      padding-inline: ui.space(3);
-      padding-bottom: ui.space(4);
-    }
-
-    &[data-presentation="embedded"] .profile-projects-results {
-      padding-bottom: ui.space(4);
-    }
   }
 
   .profile-projects-toolbar {
@@ -68,7 +52,7 @@
     min-width: 0;
     flex-direction: column;
     gap: ui.space(5);
-    padding-top: ui.space(3);
+    padding-block: ui.space(3) ui.space(4);
   }
 
   .profile-projects-message {
@@ -180,13 +164,6 @@
     color: var(--text);
     --surface-shadow: 0 12px 28px rgb(0 0 0 / 35%);
     @include ui.shadow-stack;
-  }
-}
-
-@mixin dialog-body {
-  .ui-dialog-body:has(> .profile-projects-editor[data-presentation="dialog"]) {
-    overflow: hidden;
-    padding: 0;
   }
 }
 

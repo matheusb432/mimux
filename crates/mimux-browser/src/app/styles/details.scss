@@ -3,6 +3,8 @@
 @use "../../views/details/details_project" as details-project;
 @use "../../views/details/details_lifecycle" as details-lifecycle;
 @use "../../views/terminal/home_projects" as home-projects;
+@use "../../views/terminal/home_membership" as home-membership;
+@use "../../views/terminal/home_add_project" as home-add-project;
 @use "../../views/git/home_branches" as home-branches;
 @use "../../views/tasks/tasks_sheet" as tasks-sheet;
 @use "../../views/tasks/task_session_start" as task-session-start;
@@ -30,6 +32,8 @@
 }
 
 @layer compositions {
+  @include home-membership.styles;
+  @include home-add-project.styles;
   @include home-branches.home-branches-composition;
 
   @include tasks-sheet.tasks-sheet-composition;

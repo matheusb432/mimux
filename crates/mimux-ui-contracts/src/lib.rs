@@ -165,10 +165,6 @@ pub mod test_ids {
     define_test_id!(PROFILE_CREATE_TRIGGER, "profile-create-trigger");
     define_test_id!(PROFILE_NAME_INPUT, "profile-name-input");
     define_test_id!(PROFILE_CREATE_SUBMIT, "profile-create-submit");
-    define_test_id!(
-        PROFILE_MANAGE_PROJECTS_TRIGGER,
-        "profile-manage-projects-trigger"
-    );
     define_test_id!(PROFILE_KEYBAR_PREVIEW, "profile-keybar-preview");
     define_test_id!(PROFILE_KEYBAR_ADD_ACTION, "profile-keybar-add-action");
     define_test_id!(PROFILE_KEYBAR_SAVE, "profile-keybar-save");

@@ -4,7 +4,7 @@ const MOTION_SLOP: f64 = 8.0;
 const REVEALED_WIDTH: f64 = 64.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) enum Motion {
+pub(crate) enum Motion {
     #[default]
     Press,
     Scroll,
@@ -13,20 +13,20 @@ pub(super) enum Motion {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct ProjectGesture {
+pub(crate) struct ProjectGesture {
     pub pointer_id: i32,
     pub motion: Motion,
     pub offset: f64,
-    pub delta_y: f64,
-    pub width: f64,
-    pub row_height: f64,
+    pub(super) delta_y: f64,
+    pub(super) width: f64,
+    pub(super) row_height: f64,
     start_x: f64,
     start_y: f64,
     initial_offset: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Release {
+pub(crate) enum Release {
     Reveal(f64),
     Commit,
     Reorder,
@@ -81,7 +81,7 @@ impl ProjectGesture {
         }
     }
 
-    pub fn destination(self, source: usize, count: usize) -> usize {
+    pub(super) fn destination(self, source: usize, count: usize) -> usize {
         let mut distance = self.delta_y.abs() + self.row_height / 2.0;
         let mut steps = 0;
         while self.row_height > 0.0 && distance >= self.row_height && steps < count {
@@ -197,6 +197,16 @@ mod tests {
         let mut confirm = ProjectGesture::new(1, (100.0, 0.0), (300.0, 64.0), -64.0);
         assert!(confirm.move_to(-80.0, 0.0));
         assert_eq!(confirm.release(), Release::Commit);
+    }
+
+    #[test]
+    fn small_horizontal_drift_then_diagonal_scroll_cannot_commit_a_removal() {
+        let mut scroll = gesture();
+        scroll.move_to(-6.0, 1.0);
+        scroll.move_to(-15.0, 15.0);
+        scroll.move_to(-240.0, 25.0);
+        assert_eq!(scroll.motion, Motion::Scroll);
+        assert_eq!(scroll.release(), Release::Reveal(0.0));
     }
 
     #[test]

@@ -5,7 +5,10 @@ use std::path::Path;
 use anyhow::{Result, ensure};
 use playwright_rs::{expect, protocol::Page};
 
-use crate::app::{ProfileFileFilterSeed, ServerOptions, ServerProcess, TrackedProjectSeed};
+use crate::{
+    app::{ProfileFileFilterSeed, ServerOptions, ServerProcess, TrackedProjectSeed},
+    handles,
+};
 
 /// Seeds a catalog and puts its first `selected` projects in `work`.
 ///
@@ -17,7 +20,7 @@ pub fn server_options(root: &Path, projects: usize, selected: usize) -> Result<S
         "fixture IDs support 1-676 projects"
     );
     ensure!(
-        selected <= projects && selected <= 30,
+        selected <= projects && selected <= mimux_models::PROFILE_PROJECTS_MAX,
         "invalid selected project count"
     );
     let seeds = (0..projects)
@@ -45,13 +48,24 @@ pub fn server_options(root: &Path, projects: usize, selected: usize) -> Result<S
     Ok(options)
 }
 
-/// Opens the seeded profile's project editor after its catalog has rendered.
+/// Opens the seeded profile's full editor from Home's Manage profile button.
 ///
 /// # Errors
 /// Returns an error when navigation or rendering fails.
 pub async fn open(page: &Page, server: &ServerProcess, projects: usize) -> Result<()> {
     server.authorize(page).await?;
     page.goto(&server.origin(), None).await?;
+    open_editor(page, projects).await
+}
+
+/// Enters Manage profile from Home and waits for its catalog.
+///
+/// # Errors
+/// Returns an error if the expected projects do not appear.
+pub async fn open_editor(page: &Page, projects: usize) -> Result<()> {
+    expect(page.get_by_test_id(handles::TERMINAL_PROFILE_SWITCHER.value()))
+        .to_be_visible()
+        .await?;
     page.get_by_role(
         playwright_rs::protocol::AriaRole::Button,
         Some(
@@ -62,6 +76,9 @@ pub async fn open(page: &Page, server: &ServerProcess, projects: usize) -> Resul
     )
     .click(None)
     .await?;
+    expect(page.get_by_test_id("profile-terminal-layout"))
+        .to_be_visible()
+        .await?;
     expect(page.locator(".profile-project-row"))
         .to_have_count(projects)
         .await?;

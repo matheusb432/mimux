@@ -1,0 +1,49 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .home-removals {
+    position: relative;
+    z-index: var(--z-toast);
+  }
+
+  .home-removals-stack {
+    position: absolute;
+    bottom: ui.space(3);
+    inset-inline: ui.space(3);
+    display: grid;
+    gap: ui.space(2);
+    pointer-events: none;
+  }
+
+  .home-removal {
+    display: flex;
+    align-items: center;
+    gap: ui.space(2);
+    padding-block: ui.space(1);
+    cursor: auto;
+    @include ui.type(sm);
+
+    & > span {
+      overflow-wrap: anywhere;
+    }
+
+    button {
+      display: flex;
+      flex: none;
+      align-items: center;
+      gap: ui.space(1);
+      margin-inline-start: auto;
+      min-height: var(--spacing-touch-target);
+      color: var(--accent);
+      font-weight: var(--font-weight-semibold);
+
+      &:focus-visible {
+        @include ui.focus-ring(var(--accent), 2px, true);
+      }
+
+      &:disabled {
+        opacity: 50%;
+      }
+    }
+  }
+}

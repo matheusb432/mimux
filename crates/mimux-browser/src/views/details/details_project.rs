@@ -1,12 +1,23 @@
 //! A Home project heading and its visible activity.
 
-use leptos::prelude::*;
+use leptos::{ev, html, prelude::*};
+use leptos_i18n::t_string;
+use leptos_use_event_listener::use_event_listener;
+use mimux_i18n::use_i18n;
 
-use crate::shared::ui::{
-    chevron::Chevron,
-    guided_tour::GuidedTourAnchor,
-    list_row::ListRow,
-    skeleton::{Skeleton, SkeletonShape},
+use crate::{
+    shared::{
+        haptic_feedback::use_haptic_feedback,
+        ui::{
+            chevron::Chevron,
+            guided_tour::GuidedTourAnchor,
+            icon_button::{IconButton, IconButtonTone},
+            list_row::ListRow,
+            lucide_icon::LucideIcon,
+            skeleton::{Skeleton, SkeletonShape},
+        },
+    },
+    views::profiles::project_gesture::{Motion, ProjectGesture, Release},
 };
 
 pub(crate) const PROJECT_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("home-project");
@@ -47,6 +58,8 @@ pub(crate) fn DetailsProject(
     #[prop(into)] needs_you: Signal<usize>,
     #[prop(into)] has_entries: Signal<bool>,
     #[prop(optional_no_strip)] on_open: Option<Callback<()>>,
+    #[prop(optional_no_strip)] on_remove: Option<Callback<()>>,
+    #[prop(into)] pending: Signal<bool>,
     #[prop(optional_no_strip)] session_name: Option<String>,
     #[prop(optional)] status: ViewFn,
     /// The project's entries.
@@ -85,15 +98,17 @@ pub(crate) fn DetailsProject(
         <section class="details-project" data-has-entries=move || has_entries.get().to_string()>
             {if let Some(on_open) = on_open {
                 view! {
-                    <ListRow
-                        on_click=on_open
-                        test_id=mimux_ui_contracts::test_ids::SESSION_BUTTON.value()
-                        data_tab_name=session_name.unwrap_or_default()
-                        attr:data-tour=PROJECT_ANCHOR.value()
-                    >
-                        {heading.run()}
-                        <Chevron />
-                    </ListRow>
+                    <ProjectHeading name on_remove pending>
+                        <ListRow
+                            on_click=on_open
+                            test_id=mimux_ui_contracts::test_ids::SESSION_BUTTON.value()
+                            data_tab_name=session_name.unwrap_or_default()
+                            attr:data-tour=PROJECT_ANCHOR.value()
+                        >
+                            {heading.run()}
+                            <Chevron />
+                        </ListRow>
+                    </ProjectHeading>
                 }
                     .into_any()
             } else {
@@ -104,6 +119,130 @@ pub(crate) fn DetailsProject(
             </Show>
         </section>
     }
+}
+
+#[component]
+fn ProjectHeading(
+    name: Signal<String>,
+    #[prop(optional_no_strip)] on_remove: Option<Callback<()>>,
+    pending: Signal<bool>,
+    children: Children,
+) -> impl IntoView {
+    let Some(on_remove) = on_remove else {
+        return children();
+    };
+    let i18n = use_i18n();
+    let row = NodeRef::<html::Div>::new();
+    let active = use_heading_swipe(row, pending, on_remove);
+    let reveal = move || active.get().map_or(0.0, |gesture| -gesture.offset);
+    view! {
+        <div
+            node_ref=row
+            class="details-project-swipe"
+            data-swiping=move || (reveal() > 0.0).then_some("true")
+            data-armed=move || active.get().is_some_and(ProjectGesture::armed).then_some("true")
+            style=move || {
+                let width = reveal();
+                (width > 0.0).then(|| format!("--project-reveal:{width}px"))
+            }
+        >
+            <div class="details-project-action" aria-hidden="true">
+                <LucideIcon icon=icondata::LuTrash2 />
+                {move || t_string!(i18n, profile_projects.remove)}
+            </div>
+            <div class="details-project-surface">
+                {children()}
+                <IconButton
+                    tone=IconButtonTone::Danger
+                    aria_label_signal=Signal::derive(move || {
+                        t_string!(
+                            i18n,
+                            profile_projects.remove_from_profile,
+                            project_name = name.get()
+                        )
+                    })
+                    disabled=pending
+                    on_click=on_remove
+                >
+                    <LucideIcon icon=icondata::LuX size=16 />
+                </IconButton>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+fn use_heading_swipe(
+    row: NodeRef<html::Div>,
+    pending: Signal<bool>,
+    on_remove: Callback<()>,
+) -> ReadSignal<Option<ProjectGesture>> {
+    let haptics = use_haptic_feedback();
+    let (active, set_active) = signal(None::<ProjectGesture>);
+    let current = move |event: &web_sys::PointerEvent| {
+        active
+            .get_untracked()
+            .filter(|gesture| gesture.pointer_id == event.pointer_id())
+    };
+    let _ = use_event_listener(row, ev::pointerdown, move |event| {
+        if event.button() != 0
+            || !event.is_primary()
+            || active.get_untracked().is_some()
+            || pending.get_untracked()
+        {
+            return;
+        }
+        let Some(element) = row.get_untracked() else {
+            return;
+        };
+        let bounds = element.get_bounding_client_rect();
+        set_active.set(Some(ProjectGesture::new(
+            event.pointer_id(),
+            (f64::from(event.client_x()), f64::from(event.client_y())),
+            (bounds.width(), bounds.height()),
+            0.0,
+        )));
+    });
+    let _ = use_event_listener(row, ev::pointermove, move |event| {
+        let Some(mut gesture) = current(&event) else {
+            return;
+        };
+        let pressed = gesture.motion == Motion::Press;
+        if gesture.move_to(f64::from(event.client_x()), f64::from(event.client_y())) {
+            haptics.tap();
+        }
+        // A drag ends on the parent so releasing cannot click either button.
+        // Native vertical scrolling can still cancel the pointer.
+        if pressed
+            && gesture.motion != Motion::Press
+            && let Some(element) = row.get_untracked()
+        {
+            let _ = element.set_pointer_capture(event.pointer_id());
+        }
+        set_active.set(Some(gesture));
+    });
+    let _ = use_event_listener(row, ev::pointerup, move |event| {
+        let Some(gesture) = current(&event) else {
+            return;
+        };
+        set_active.set(None);
+        if gesture.release() == Release::Commit && !pending.get_untracked() {
+            on_remove.run(());
+        }
+    });
+    let cancel = move |event: web_sys::PointerEvent| {
+        if current(&event).is_some() {
+            set_active.set(None);
+        }
+    };
+    let _ = use_event_listener(row, ev::pointercancel, cancel);
+    let _ = use_event_listener(row, ev::pointerleave, cancel);
+    let _ = use_event_listener(row, ev::lostpointercapture, move |event| {
+        if event.target() == event.current_target() {
+            cancel(event);
+        }
+    });
+    active
 }
 
 /// Stands for `count` idle projects while the profile's projects load, with their rows' geometry.

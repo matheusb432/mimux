@@ -1,7 +1,7 @@
 //! Profile reads and edits, with validated values in and out.
 
 use mimux_models::{
-    Profile, ProfileFileFilter, ProfileId, ProfileName,
+    Profile, ProfileFileFilter, ProfileId, ProfileName, ProjectId,
     profiles::{
         appearance::ProfileAppearance,
         update::{ObservedChange, ProfileUpdate},
@@ -42,6 +42,35 @@ impl MimuxClient {
     pub async fn update_profile(&self, update: &ProfileUpdate) -> Result<(), RpcError> {
         self.profiles()
             .update_profile(request(update.into()))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_profile_project(
+        &self,
+        profile_id: ProfileId,
+        project_id: &ProjectId,
+    ) -> Result<(), RpcError> {
+        self.profiles()
+            .delete_profile_project(request(pb::DeleteProfileProjectRequest {
+                profile_id: *profile_id.as_ref(),
+                project_id: project_id.to_string(),
+            }))
+            .await?;
+        Ok(())
+    }
+
+    /// Appends an active catalog project, leaving existing members in place.
+    pub async fn add_profile_project(
+        &self,
+        profile_id: ProfileId,
+        project_id: &ProjectId,
+    ) -> Result<(), RpcError> {
+        self.profiles()
+            .add_profile_projects(request(pb::AddProfileProjectsRequest {
+                profile_id: *profile_id.as_ref(),
+                project_ids: vec![project_id.to_string()],
+            }))
             .await?;
         Ok(())
     }

@@ -13,6 +13,8 @@ use mimux_models::{
 
 use super::{
     available_terminal_sessions::AvailableTerminalSessionsContext,
+    home_add_project::HomeAddProject,
+    home_membership::HomeMembership,
     profile_terminal_tabs::ProfileTerminalTabsContext,
     terminal_model::terminal_tabs::{TerminalRailSources, VisibleTerminalTab, terminal_rail},
     terminal_state::TerminalSessionsContext,
@@ -53,7 +55,6 @@ use crate::{
             details_lifecycle::{ClosedThreadList, DetailsZone},
             details_project::DetailsProject,
         },
-        profiles::api::query::use_get_active_profile,
         projects::{api::query::use_list_projects, project_appearance::ProjectAppearanceMark},
     },
 };
@@ -148,6 +149,7 @@ pub(super) fn HomeProjectList() -> impl IntoView {
                 <DetailsGroupBlock key blocks tabs />
             </For>
         </div>
+        <HomeAddProject />
         <ClosedThreads blocks feed=home.agents_feed />
         <ReconnectingHosts feed=home.agents_feed />
         <AgentResumeDialog
@@ -201,13 +203,10 @@ fn use_details_groups(
     apps_feed: ReadSignal<AppItemsFeed>,
     threads: Memo<Vec<ListedThread>>,
 ) -> (Memo<Vec<DetailsProjectGroup>>, Memo<DetailsScreenState>) {
-    let profile = use_get_active_profile();
+    let members = expect_context::<HomeMembership>().members();
     let projects = use_list_projects();
     let home = Memo::new(move |_| {
-        let members = profile
-            .get()?
-            .ok()?
-            .map_or_default(|profile| profile.projects().to_vec());
+        let members = members.get()?;
         projects.with(|projects| {
             let catalog = projects.as_ref()?.as_ref().ok()?;
             Some((catalog.clone(), members))
@@ -377,6 +376,9 @@ fn DetailsGroupBlock(
             }
         })
     });
+    let membership = expect_context::<HomeMembership>();
+    let on_remove =
+        key.map(|id| Callback::new(move |()| membership.remove(&id, name.get_untracked())));
     let session_name = project
         .get_untracked()
         .map(|project| project.mux_session_name().to_string());
@@ -395,6 +397,8 @@ fn DetailsGroupBlock(
             })
             has_entries=Signal::derive(move || entries.with(|entries| !entries.is_empty()))
             on_open
+            on_remove
+            pending=Signal::derive(move || membership.pending())
             session_name
             status
         >

@@ -3,7 +3,6 @@ pub(crate) mod action_form;
 pub(in crate::views::terminal) mod host_shelf;
 pub(crate) mod item_fields;
 pub(crate) mod keycap_content;
-pub(in crate::views::terminal) mod manage_projects_action;
 pub(in crate::views::terminal) mod profile_switcher;
 pub(in crate::views::terminal) mod project_sessions;
 pub(in crate::views::terminal) mod terminal_action_execution;

@@ -1,0 +1,158 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .list-row[data-home-add-project] {
+    padding-inline: ui.space(3);
+    border: 0;
+    border-radius: var(--radius-xl);
+    color: var(--dim);
+    font-weight: var(--font-weight-medium);
+
+    .icon-tile {
+      border: 1.5px dashed var(--faint);
+      @include ui.alpha(border-color, var(--faint), 55%);
+      background: transparent;
+      color: var(--faint);
+    }
+  }
+
+  .ui-dialog:has(> .home-add-sheet)::backdrop {
+    background-color: var(--glass-scrim);
+  }
+
+  .ui-dialog > .home-add-sheet {
+    @include ui.smoked-glass;
+    position: relative;
+    height: min(100%, 83dvh);
+    max-height: 100%;
+    border: 0;
+    border-radius: ui.space(4.5) ui.space(4.5) 0 0;
+
+    .ui-dialog-header {
+      position: relative;
+      min-height: ui.space(14);
+      padding: ui.space(3.5) ui.space(4) 0;
+      border: 0;
+
+      &::before {
+        content: "";
+        position: absolute;
+        top: ui.space(1.75);
+        left: 50%;
+        translate: -50% 0;
+        width: ui.space(9);
+        height: var(--spacing);
+        border-radius: ui.$round-radius;
+        @include ui.alpha(background-color, var(--faint), 50%);
+      }
+    }
+
+    .ui-dialog-title {
+      @include ui.type(lg);
+      letter-spacing: var(--tracking-tight);
+    }
+
+    .ui-icon-button-surface {
+      background: transparent;
+      border: 0;
+      color: var(--faint);
+    }
+
+    .ui-dialog-body {
+      flex: 1;
+      padding: 0 ui.space(3);
+    }
+
+    .ui-dialog-actions {
+      padding-inline: ui.space(3);
+
+      .list-row {
+        min-height: ui.space(13);
+        padding-left: ui.space(2);
+        border-radius: var(--radius-xl);
+      }
+
+      .icon-tile {
+        background: transparent;
+        border: 1px solid var(--accent);
+        @include ui.alpha(border-color, var(--accent), 45%);
+      }
+    }
+  }
+
+  .home-add-count {
+    @include ui.type(sm);
+    font-variant-numeric: tabular-nums;
+    font-weight: var(--font-weight-semibold);
+    color: var(--faint);
+
+    &[data-full="true"] {
+      color: var(--warning);
+    }
+  }
+
+  .home-add-search {
+    flex: none;
+    padding: ui.space(1.5) ui.space(3) ui.space(2);
+
+    .ui-text-input {
+      @include ui.alpha(background-color, var(--bg2), 75%);
+    }
+
+    p {
+      display: flex;
+      align-items: center;
+      gap: ui.space(2);
+      margin: ui.space(2) var(--spacing) 0;
+      @include ui.type(xs);
+      color: var(--warning);
+    }
+  }
+
+  .home-add-sheet .list-row[data-added] {
+    min-height: ui.space(15);
+    flex: none;
+    padding-left: ui.space(2);
+
+    .ui-highlight {
+      background: transparent;
+      color: var(--accent2);
+      font-weight: var(--font-weight-bold);
+    }
+
+    &:disabled {
+      opacity: 1;
+    }
+
+    &:disabled .home-add-symbol {
+      opacity: 35%;
+    }
+
+    &[data-added="true"] {
+      border-radius: var(--radius-lg);
+      @include ui.alpha(background-color, var(--success), 7%);
+
+      .home-add-symbol {
+        opacity: 1;
+        background: transparent;
+        box-shadow: inset 0 0 0 2px var(--success);
+        color: var(--success);
+      }
+    }
+  }
+
+  .home-add-symbol {
+    display: grid;
+    flex: none;
+    width: var(--spacing-touch-target);
+    height: var(--spacing-touch-target);
+    place-items: center;
+    border-radius: ui.$round-radius;
+    background-color: var(--accent);
+    color: var(--bg2);
+
+    svg {
+      stroke-width: 2.5;
+    }
+  }
+}

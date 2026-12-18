@@ -7,13 +7,14 @@ use mimux_ui_contracts::test_ids;
 
 use super::{
     available_terminal_sessions::AvailableTerminalSessionsContext,
+    home_membership::{HomeMembership, RemovalToasts},
     home_projects::{HomeApps, HomeProjectList, provide_home_projects},
     home_tour, other_sessions_tour,
     profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
     terminal_activity::TerminalActivityContext,
     terminal_model::project_sessions::project_for_session,
     terminal_state::{TerminalSessionsContext, TerminalStatus},
-    ui::{manage_projects_action::ManageProjectsAction, profile_switcher::ProfileSwitcher},
+    ui::profile_switcher::ProfileSwitcher,
 };
 use crate::{
     app::application_navigation::use_app_navigation,
@@ -62,6 +63,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
     let profile = use_get_active_profile();
     let projects = use_list_projects();
     let available = expect_context::<AvailableTerminalSessionsContext>();
+    HomeMembership::provide();
     let now = provide_home_projects();
     let title = Signal::derive(move || {
         profile.get().and_then(Result::ok).flatten().map_or_else(
@@ -103,7 +105,6 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                 </div>
                 <div class="terminal-picker-actions">
                     <PhoneCardSwitch />
-                    <ManageProjectsAction />
                     <HeaderIconButton
                         aria_label=t_string!(i18n, common.settings)
                         on_click=Callback::new(move |()| navigation.terminal.settings())
@@ -202,6 +203,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                 </div>
                 <CloseAllTerminalTabs />
             </ScreenBody>
+            <RemovalToasts />
             <UsageStrip now />
         </Screen>
     }

@@ -119,6 +119,10 @@ A held feed's fingerprint covers the update as encoded before compression, so it
 Projects and Other with activity come first, ordered by their first row as mimux-gui's Agents sidebar would list it, and idle projects follow in profile order; the tab rail keeps profile order.
 Project headings open their selected workspace context; agent and app rows stay expanded beneath them, including review actions.
 A project without activity keeps a plain list row's height, and one with activity becomes a card around its heading and rows.
+[Home membership changes](../../crates/mimux-browser/src/views/terminal/home_membership.rs) save immediately. Swipe a heading left to the halfway mark or use its × on hover or keyboard focus. The project leaves Home while removal is pending, and its activity moves to Other. A failed removal restores the row and reports the error.
+Each successful removal offers Undo. The server checks the remaining project order before restoring the old position. On an order conflict, Undo appends the project to the original profile.
+[Add project](../../crates/mimux-browser/src/views/terminal/home_add_project.rs) opens a searchable sheet below the list. It stays open across additions, offers the catalog’s creation form, and disables additions at the [profile limit](../../crates/mimux-models/src/profiles/projects_draft.rs). Projects hidden from the active list, including paused members, count toward capacity.
+`just e2e-home-projects` checks these edits and recovery from failed requests in headless Chromium.
 The retired `/details` and `/agents` routes redirect to Home.
 [Apps](apps.md#home-activity) owns the feed sources and matching.
 [The agents feed](../../crates/mimux-browser/src/views/agents/agents_feed.rs) follows the agents' summary, which holds their counts and session marks, and [the app items feed](../../crates/mimux-browser/src/views/details/app_items_feed.rs) each app's counts; each follows its details while Home calls `show_details`, on the shared streaming session.
@@ -132,7 +136,7 @@ Clicking an agent row opens its session, except when the click is on another but
 [Home's phone card switch](../../crates/mimux-browser/src/views/phone_card/phone_card_switch.rs) turns [the phone card](backend.md#phone-card) on or off from the app bar, lit while the card shows, and follows [its stream](../../crates/mimux-browser/src/views/phone_card/phone_card_feed.rs), so a switch from the CLI or the card's own end shows there too.
 It is present while the box in use reports a card to switch, so a box without the key or a server without the card has none.
 One request runs at a time, and one that leaves the card off after a failure, or fails itself, shows a toast with [the reason and the updates left](../../crates/mimux-browser/src/views/phone_card/phone_card_request.rs).
-Manage profile combines layout selection and project membership; appearance and details, its name included, expand in place.
+[Manage profile](../../crates/mimux-browser/src/views/profiles/profile_settings_view/profile_detail.rs) keeps a draft for reordering projects by their grips and saving membership changes together. It also offers layout selection and expandable appearance and details sections.
 Projects opens the catalog for creation, editing, and deletion.
 The Profiles overview route redirects to Home.
 

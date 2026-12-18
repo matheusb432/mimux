@@ -7,3 +7,4 @@ pub(crate) mod profile_appearance;
 mod profile_name_input;
 pub(crate) mod profile_projects;
 pub(crate) mod profile_settings_view;
+pub(crate) mod project_gesture;

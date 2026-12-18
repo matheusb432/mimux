@@ -44,7 +44,6 @@
 
 }
 
-@include project-editor.dialog-body;
 @layer compositions {
   @include system-settings-view.styles;
   @include file-sort-setting.setting;

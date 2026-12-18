@@ -27,22 +27,6 @@ use crate::{
     },
 };
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
-pub(crate) enum ProfileProjectsEditorPresentation {
-    #[default]
-    Embedded,
-    Dialog,
-}
-
-impl ProfileProjectsEditorPresentation {
-    const fn value(self) -> &'static str {
-        match self {
-            Self::Embedded => "embedded",
-            Self::Dialog => "dialog",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ProfileProjectEntry {
     project_id: ProjectId,
@@ -60,7 +44,6 @@ pub(crate) fn ProfileProjectsEditor(
     profile_name: ProfileName,
     state: ProfileProjectsEditorState,
     pending: Signal<bool>,
-    #[prop(optional)] presentation: ProfileProjectsEditorPresentation,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let catalog = use_list_projects();
@@ -75,7 +58,6 @@ pub(crate) fn ProfileProjectsEditor(
     view! {
         <fieldset
             class="profile-projects-editor"
-            data-presentation=presentation.value()
             disabled=move || pending.get()
             aria-busy=move || pending.get().to_string()
         >
