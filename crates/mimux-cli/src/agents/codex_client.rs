@@ -8,6 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
+use mimux_models::terminal_activity::TerminalPaneId;
+
 /// The variables a Codex process places its agent by.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct ClientEnvironment {
@@ -120,13 +122,52 @@ pub(super) enum ClientMatch<'a> {
     Client(&'a ClientEnvironment),
     /// An unattended run, which another agent's pane hosts; it reports nothing.
     Unattended,
+    SharedDirectory(Vec<&'a ClientEnvironment>),
     /// No client, as for a turn an app-server client drives, or several that cannot be told
     /// apart.
     Unknown,
 }
 
+impl ClientMatch<'_> {
+    /// Pane numbers belong to a multiplexer server. Do not compare across sockets or
+    /// guess which multiplexer owns a nested terminal.
+    pub(super) fn resolve(self, conversation: &str, live: &[(TerminalPaneId, &str)]) -> Self {
+        let Self::SharedDirectory(clients) = self else {
+            return self;
+        };
+        let mut server = None;
+        let mut candidates = Vec::new();
+        let known = live.iter().find(|(_, thread)| *thread == conversation);
+        for environment in clients {
+            let Some(panes) = super::report_panes(environment) else {
+                return Self::Unknown;
+            };
+            let (tmux, pane) = match (panes.tmux, panes.herdr_core) {
+                (Some(pane), None) => (true, pane),
+                (None, Some(pane)) => (false, pane),
+                _ => return Self::Unknown,
+            };
+            let socket = (tmux, pane.server_socket);
+            if server.get_or_insert(socket.clone()) != &socket {
+                return Self::Unknown;
+            }
+            let matches = match known {
+                Some((id, _)) => *id == pane.pane,
+                None => !live.iter().any(|(id, _)| *id == pane.pane),
+            };
+            if matches {
+                candidates.push(environment);
+            }
+        }
+        match candidates.as_slice() {
+            [client] => Self::Client(client),
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// The client that shows `conversation`: the one whose arguments name it, as `codex resume`'s
-/// do, else the only one in `working_directory`.
+/// do, else the candidates in `working_directory`.
 pub(super) fn match_client<'a>(
     processes: &'a [CodexProcess],
     conversation: &str,
@@ -157,6 +198,16 @@ pub(super) fn match_client<'a>(
         clients.filter(|process| process.working_directory.as_deref() == Some(working_directory));
     match (there.next(), there.next()) {
         (Some(only), None) => found(only),
+        (Some(first), Some(second)) => {
+            let mut clients = Vec::new();
+            for process in [first, second].into_iter().chain(there) {
+                if process.role() != CodexProcessRole::Interactive {
+                    return ClientMatch::Unknown;
+                }
+                clients.push(&process.environment);
+            }
+            ClientMatch::SharedDirectory(clients)
+        }
         _ => ClientMatch::Unknown,
     }
 }
@@ -243,7 +294,9 @@ mod tests {
     fn pane<'a>(found: &ClientMatch<'a>) -> Option<&'a str> {
         match found {
             ClientMatch::Client(environment) => environment.tmux_pane.as_deref(),
-            ClientMatch::Unattended | ClientMatch::Unknown => None,
+            ClientMatch::Unattended | ClientMatch::Unknown | ClientMatch::SharedDirectory(_) => {
+                None
+            }
         }
     }
 
@@ -290,13 +343,50 @@ mod tests {
     }
 
     #[test]
+    fn a_resume_picker_shares_a_directory_with_another_live_conversation() {
+        let processes = [
+            process(&["codex"], "/work/orchard", "%3"),
+            process(&["codex", "resume"], "/work/orchard", "%7"),
+        ];
+        let directory = Some(Path::new("/work/orchard"));
+        let live = [(TerminalPaneId::new(3), "thread-1")];
+        let first = match_client(&processes, "thread-1", directory).resolve("thread-1", &live);
+        let resumed = match_client(&processes, "thread-2", directory).resolve("thread-2", &live);
+        assert_eq!(pane(&first), Some("%3"));
+        assert_eq!(pane(&resumed), Some("%7"));
+    }
+
+    #[test]
+    fn a_shared_directory_does_not_move_a_live_thread_or_cross_servers() {
+        let mut processes = [
+            process(&["codex"], "/work/orchard", "%3"),
+            process(&["codex"], "/work/orchard", "%7"),
+        ];
+        let directory = Some(Path::new("/work/orchard"));
+        let live = [
+            (TerminalPaneId::new(3), "thread-1"),
+            (TerminalPaneId::new(8), "thread-2"),
+        ];
+        assert_eq!(
+            match_client(&processes, "thread-2", directory).resolve("thread-2", &live),
+            ClientMatch::Unknown
+        );
+        processes[1].environment.tmux = Some("/tmp/other,10,0".to_owned());
+        assert_eq!(
+            match_client(&processes, "thread-1", directory).resolve("thread-1", &live),
+            ClientMatch::Unknown
+        );
+    }
+
+    #[test]
     fn several_clients_in_one_directory_cannot_be_told_apart() {
         let processes = [
             process(&["codex"], "/work/orchard", "%3"),
             process(&["codex"], "/work/orchard", "%7"),
         ];
         assert_eq!(
-            match_client(&processes, "thread-1", Some(Path::new("/work/orchard"))),
+            match_client(&processes, "thread-1", Some(Path::new("/work/orchard")))
+                .resolve("thread-1", &[]),
             ClientMatch::Unknown
         );
         assert_eq!(

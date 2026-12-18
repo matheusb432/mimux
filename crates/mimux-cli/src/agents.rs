@@ -21,7 +21,7 @@ use mimux_client::{host_request, request};
 use mimux_models::{
     agents::{
         AgentActivityRevision, AgentAnswer, AgentConversationId, AgentEvent, AgentHarness,
-        AgentQuestionAnswers, AgentStatusLine, AgentThreadKey, AgentTime,
+        AgentQuestionAnswers, AgentStatusLine, AgentStatuses, AgentThreadKey, AgentTime,
     },
     connections::ConfiguredServerPort,
 };
@@ -29,7 +29,7 @@ use mimux_wire::{
     agents::{
         AgentAnswerRequest, AgentReportRequest,
         claude_hook::{self, ClaudeHookReport},
-        codex_hook,
+        codex_hook, follow_agents,
         session_environment::{self, AgentReportPanes, PaneVariables},
         watch_environment,
     },
@@ -371,7 +371,7 @@ async fn report(
 async fn report_codex(port: ConfiguredServerPort, observed_at: AgentTime) -> Result<(), Error> {
     let hook = codex_hook::decode_hook(std::io::stdin().lock())
         .map_err(|error| Error::InvalidInvocation(error.to_string()))?;
-    let Some(environment) = codex_client_environment(&hook) else {
+    let Some(environment) = codex_client_environment(port, &hook).await else {
         return Ok(());
     };
     let Some(pane) = report_panes(&environment) else {
@@ -494,22 +494,75 @@ async fn send_reports(
     }
 }
 
+/// This machine's agents, from the agents stream's first response, within
+/// the caller's timeout.
+async fn read_local_agents(
+    port: ConfiguredServerPort,
+    timeout: Duration,
+) -> Result<AgentStatuses, Error> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let late = |_| Error::Unavailable("this machine's agents did not arrive in time".to_owned());
+    let connection = tokio::time::timeout_at(deadline, async {
+        let client = rpc::connect(port).await?;
+        rpc::open_stream_connection(&client, port).await
+    })
+    .await
+    .map_err(late)??;
+    let response = tokio::time::timeout_at(deadline, async {
+        let mut stream = connection
+            .open(pb::stream_open::Request::Agents(pb::WatchAgentsRequest {
+                local_only: true,
+                ..pb::WatchAgentsRequest::default()
+            }))
+            .await
+            .map_err(|error| rpc::stream_error(&error))?;
+        stream
+            .message::<pb::WatchAgentsResponse>()
+            .await
+            .map_err(|error| rpc::stream_error(&error))?
+            .ok_or_else(|| Error::Unavailable("the server ended the agent stream".to_owned()))
+    })
+    .await
+    .map_err(late)
+    .flatten();
+    connection.close().await;
+    let snapshot = follow_agents(None, response?)
+        .map_err(|error| Error::Unexpected(format!("Mimux sent invalid agents: {error}")))?;
+    Ok(snapshot.local)
+}
+
 /// The environment of the client that shows the hook's conversation. A conversation without a
 /// client it can tell apart reports nothing rather than land on another agent's pane, except its
 /// end, which the server applies by conversation wherever it reports from.
-fn codex_client_environment(hook: &codex_hook::CodexHookReport) -> Option<ClientEnvironment> {
+async fn codex_client_environment(
+    port: ConfiguredServerPort,
+    hook: &codex_hook::CodexHookReport,
+) -> Option<ClientEnvironment> {
     let processes = codex_client::codex_processes();
     let working_directory = hook.working_directory.as_ref().map(|directory| {
         let directory = directory.as_ref();
         std::fs::canonicalize(directory).unwrap_or_else(|_| directory.into())
     });
-    match codex_client::match_client(
+    let mut found = codex_client::match_client(
         &processes,
         hook.conversation.as_ref(),
         working_directory.as_deref(),
-    ) {
+    );
+    if matches!(found, ClientMatch::SharedDirectory(_))
+        && !matches!(hook.event, Some(AgentEvent::SessionEnded(_)))
+    {
+        let agents = read_local_agents(port, Duration::from_secs(1)).await.ok()?;
+        let live: Vec<_> = agents
+            .as_slice()
+            .iter()
+            .filter(|agent| agent.thread.harness == AgentHarness::Codex)
+            .map(|agent| (agent.pane, agent.thread.conversation.as_ref()))
+            .collect();
+        found = found.resolve(hook.conversation.as_ref(), &live);
+    }
+    match found {
         ClientMatch::Client(environment) => Some(environment.clone()),
-        ClientMatch::Unattended | ClientMatch::Unknown => {
+        ClientMatch::Unattended | ClientMatch::Unknown | ClientMatch::SharedDirectory(_) => {
             matches!(hook.event, Some(AgentEvent::SessionEnded(_))).then(ClientEnvironment::current)
         }
     }
