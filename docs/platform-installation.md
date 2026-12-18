@@ -2,25 +2,39 @@
 
 ## Installing
 
-Prebuilt builds come from the Releases page of Mimux's GitHub repository, for the components and platforms each release lists.
-From a source checkout, `just install` builds any of the components you name and installs them on this machine only:
+Mimux is available [from source](#building-from-source). The first GitHub Release will target Linux (x86_64 and ARM64, via `install.sh`) and Windows 11 (x86_64, via `install.ps1`). The archives and installers are still in development. macOS downloads are planned for later.
 
-| Component | Installs | Platforms |
-| -- | -- | -- |
-| `cli` | `mimux` and `mimux-server` | Linux, macOS, Windows |
-| `gui` | `mimux-gui`, the [native terminal](gui.md) | Linux |
-| `gnome-shell` | [Mimux Shell](gui/quake.md#mimux-shell), the GNOME Shell extension that docks the quake | Linux |
-| `pet` | `mimux-pet`, the [desktop pet](pet.md) | Linux |
-| `gtl` | `gtl` and `git-tools`, the [git module's CLI](git/installation-and-update.md) | Linux |
-| `pwf` | `pwf`, `pwf-nvim`, and `pwf-mcp`, the [tasks module's CLI](tasks/installation-and-update.md) and its children | Linux |
+| Component | Source recipe | Planned first release | What you need to run it |
+| -- | -- | -- | -- |
+| `mimux` and `mimux-server`, including the browser client | `just install cli` on Linux, Windows 11 or macOS | Linux and Windows core archive | A systemd user session on Linux, Task Scheduler with the user signed in on Windows, or a macOS login session for launchd |
+| [Git tools](git/installation-and-update.md) (`gtl` and `git-tools`) | `just install gtl` on Linux | Linux and Windows core archive | A running Mimux server and Git. The [graphical diff viewer](gui/git.md) needs mimux-gui. |
+| [Tasks](tasks/installation-and-update.md) (`pwf`, `pwf-nvim` and `pwf-mcp`) | `just install pwf` on Linux | Linux and Windows core archive | A running Mimux server. Neovim and coding agent integrations are optional. |
+| [Native terminal](gui.md) (`mimux-gui`) | `just install gui` on Linux | Linux desktop archive | GTK 4.14 or newer, libadwaita 1.5 or newer, and a [local server with a profile](gui/launch.md#finish-setup) running tmux or herdr-core |
+| [Mimux Shell](gui/quake.md#mimux-shell) | `just install gnome-shell` on Linux | Linux desktop archive | mimux-gui and GNOME Shell 46, 50 or 51 |
+| [Mimo](pet.md) (`mimux-pet`) | `just install pet` on Linux | Linux desktop archive | X11 or XWayland |
+| [Android wake relay](android.md) | `just android build` | Source only, no public APK | Android 8.1 or 9 on home Wi-Fi with Tailscale. The app installs on newer versions, but [Android 10 and later block the network check needed to wake computers](android.md#waking). |
 
-Without names, as plain `just install`, it installs every component the platform builds, and `gnome-shell` only where GNOME Shell is installed; `just install gui gnome-shell` installs those two.
-`--prefix DIR` puts every executable in `DIR/bin`; `just --list` describes where they go otherwise and the other options.
+### Building from source
+
+Follow [Building from a checkout](../CONTRIBUTING.md) first. To serve the browser client, start with `just install cli` and continue to [Setup](#setup). The phone runs the terminal in a browser, without the Android app.
+
+On Linux, `just install` installs the host components above, skipping Mimux Shell when GNOME Shell is absent. Name components to select a subset, for example `just install cli gui`. On Windows and macOS the recipe installs the CLI and server. Add `--prefix DIR` to put the executables in `DIR/bin`. Run `just --list` for the default locations.
+
+The Linux GUI build fetches the Ghostty terminal engine and uses Zig and the GTK and libadwaita development headers. See [build dependencies](../mise.toml). The separate Android build needs the [Android SDK, NDK and cargo-ndk](agents/android.md#what-builds-where) and a [signing key](agents/android.md#release-key).
+
 [Uninstalling](#uninstalling) says what `mimux uninstall` removes and what it leaves.
 
 Run an installed command with `--version` to see its workspace version and, when recorded at build time, the Git commit in parentheses.
 Both `gtl` and `git-tools` report the name `git-tools`.
 Setup and [doctor](#checking-the-setup) compare exact release numbers, so a different commit or a build without a recorded commit can still match.
+
+## Phone and desktop prerequisites
+
+- **Phone terminals** need an HTTPS page, a browser with WebTransport and a direct UDP connection to the server for [terminal streams](connections.md#webtransport-streams). For [Tailscale Serve](tailscale-access.md), join the phone and computer to the same Tailscale network and enable MagicDNS (device names) and HTTPS certificates. For one computer on a trusted private network, [your own HTTPS address with Caddy](connections.md#your-own-https-address) also works. Workspace discovery and the home phone wake relay still use Tailscale.
+- **Persistent terminals** need a Unix host and either `tmux` or `hc` on the service's `PATH`. Mimux has been tested with herdr-core **0.1.21** on Linux. The upstream [x86_64](https://releases.herdr.dev/core/0.1.21/herdr-core-linux-x86_64.tar.gz) and [ARM64](https://releases.herdr.dev/core/0.1.21/herdr-core-linux-aarch64.tar.gz) archives contain `herdr-core`. Make that executable available as `hc`.
+- **Themes** from Ghostty's collection are optional. Put `ghostty` on `PATH` or set `GHOSTTY_RESOURCES_DIR` to its resources directory. Without those resources, mimux-gui looks up themes by name in `$XDG_CONFIG_HOME/ghostty/themes` (normally `~/.config/ghostty/themes`). You can also [specify a theme file by path](gui/configuration.md).
+- **Keyboard shortcuts** can [open the quake terminal and toggle Ask](gui/quake.md#keybindings-on-other-desktops) on desktops without Mimux Shell. The experimental [Ask window](gui/ask.md) needs Claude Code (`claude` by default).
+- **Links** open in the [desktop's default application](gui/input.md#paths-in-the-terminal) through a system opener such as `xdg-open` or `gio open`. Set `open_link` under `[gui]` to use a different command.
 
 ## Setup
 
@@ -85,7 +99,9 @@ The Windows task uses the already logged-in user's interactive token and the lea
 
 ## Platform differences
 
-Direct shells start the user's login shell on Linux and macOS and `%ComSpec%`, normally `cmd.exe`, on Windows. The tmux and herdr-core lifecycles need a Unix host. Terminal activity notices and attention push notifications come from tmux or herdr-core, so Windows and direct-shell installations have neither.
+Direct shells start the user's login shell on Linux and macOS and `%ComSpec%`, normally `cmd.exe`, on Windows. Terminal activity notices and attention push notifications come from tmux or herdr-core, so Windows and direct-shell installations have neither.
+
+Linux is the only server platform that can [send Wake-on-LAN packets](connections.md#waking-a-host) on the home network, [hold off sleep](connections.md#keeping-a-linux-computer-awake) during terminal or agent activity, and check `/proc` to see which reported agents are still running. The Android app can send wake packets independently.
 
 launchd starts the LaunchAgent with only the system directories on `PATH`. The plist therefore sets `PATH` to `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, the system directories, and `/Applications/Tailscale.app/Contents/MacOS`, and sets `LC_CTYPE=UTF-8`. The server finds `tailscale`, `tmux`, and `hc` only in those directories. Run from a shell whose `PATH` has no `tailscale`, `mimux` runs the Tailscale app's command in that last directory instead. Direct shells are login shells and load the user's own profile.
 
