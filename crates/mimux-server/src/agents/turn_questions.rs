@@ -230,6 +230,7 @@ mod tests {
                 pane: TerminalPaneId::new(1),
                 session: SessionName::try_new("mux".to_owned()).unwrap(),
                 foreground: TerminalForeground::from_process_name("claude"),
+                codex_action_required: false,
             }],
             AgentTime::from_unix_micros(2),
         );

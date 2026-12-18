@@ -47,8 +47,7 @@ enum StreamChange {
 /// Follows this machine's herdr-core sessions through one `hc events` stream, which starts with
 /// the first scan or observer and stops when the last clone drops.
 ///
-/// Attention comes only from programs' OSC 7501 status reports: bells, desktop notifications, and
-/// long commands raise none.
+/// Program status reports and Codex's queued-question title raise attention.
 #[derive(Clone)]
 pub struct HerdrCoreActivity {
     shared: Arc<Shared>,

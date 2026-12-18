@@ -45,9 +45,9 @@ When a push service refuses a push, the server's log gives the status and the re
 
 ## herdr-core sessions
 
-On the herdr-core lifecycle, only a program's own status reports through OSC 7501, herdr's Program Status Protocol, raise a notice: a turn that ends `done`, `blocked` (asking permission, a question, or a sign-in), or `error`, and a `blocked` or `error` status reached outside a turn. A turn interrupted back to `idle` raises nothing. Bells, OSC 9 and OSC 777 requests, and long commands raise no notice there.
+On the herdr-core lifecycle, a program's own status reports through OSC 7501, herdr's Program Status Protocol, raise a notice for a turn that ends `done`, `blocked` (asking permission, a question, or a sign-in), or `error`, and a `blocked` or `error` status reached outside a turn. A turn interrupted back to `idle` raises nothing. Bells, OSC 9 and OSC 777 requests, and long commands raise no notice there.
 
-Codex reports this status on its own. Claude Code reports it only while it owns its terminal title, so `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` turns its reports off.
+Codex reports this status on its own. When it queues a question while still working, Mimux also recognizes its flashing `Action Required` title and alerts once while it flashes. Claude Code reports it only while it owns its terminal title, so `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` turns its reports off.
 
 ```sh
 printf '\033]7501;state=working:app=build\033\\'; make; printf '\033]7501;state=done:app=build\033\\'

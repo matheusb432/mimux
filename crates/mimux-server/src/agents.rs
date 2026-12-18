@@ -21,6 +21,7 @@ use mimux_models::{
         AgentReport, AgentReportOutcome, AgentResumeCommand, AgentStatuses, AgentTaskId,
         AgentTaskSummary, AgentText, AgentThreadAdoption, AgentThreadHistory, AgentThreadKey,
         AgentTime, AgentsSnapshot, RemoteHostAgents, RemoteHostAgentsObservation,
+        codex_action_required,
     },
     terminal_activity::{
         TerminalAttentionReason, TerminalForeground, TerminalNotification, TerminalPaneId,
@@ -77,7 +78,7 @@ struct AgentState {
     remote_hosts: Vec<RemoteHostAgents>,
     /// How this host replicates each configured host's threads, in configuration order.
     peer_syncs: Vec<(RemoteHost, AgentHostSync)>,
-    /// Agents that started needing their owner before an inspection named their session.
+    /// Agents whose attention is due once a scan publishes their session.
     attention_pending: HashSet<AgentThreadKey>,
     /// Threads resumed recently, when each resume claimed them; one per thread.
     resuming: HashMap<AgentThreadKey, Instant>,
@@ -440,7 +441,14 @@ impl AgentMonitor {
             let checked_at = now();
             let processes = self.thread_processes().await;
             let mut state = self.lock();
-            let panes_changed = state.registry.observe_panes(&panes, now());
+            let AgentState {
+                registry,
+                attention_pending,
+                ..
+            } = &mut *state;
+            let panes_changed = registry.observe_panes_with_attention(&panes, now(), |thread| {
+                attention_pending.insert(thread.clone());
+            });
             let processes_changed = state.registry.end_gone_processes(&processes, checked_at);
             if panes_changed || processes_changed {
                 self.mark_dirty();
@@ -560,6 +568,7 @@ async fn inspect_panes(local_panes: &LocalPanes) -> Option<Vec<AgentPaneObservat
                 pane: pane.pane_id,
                 session: pane.session_name,
                 foreground: TerminalForeground::from_process_name(&pane.foreground_process_name),
+                codex_action_required: codex_action_required(&pane.title),
             })
             .collect(),
     )

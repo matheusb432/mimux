@@ -2,7 +2,7 @@
 //! and when such a report asks for its owner's attention.
 
 use super::TerminalNotification;
-use crate::agents::AgentHarness;
+use crate::agents::{AgentHarness, codex_action_required};
 
 /// What a program asks of its owner while it reports `blocked`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,13 +110,37 @@ fn program_name(app: &str) -> &str {
 pub struct ProgramActivity {
     status: Option<ProgramStatus>,
     turn: u64,
+    codex_title_alerted: bool,
 }
 
 impl ProgramActivity {
     /// What a status snapshot says, taken without raising attention.
     #[must_use]
-    pub const fn new(status: Option<ProgramStatus>, turn: u64) -> Self {
-        Self { status, turn }
+    pub fn new(status: Option<ProgramStatus>, turn: u64, title: &str) -> Self {
+        let mut activity = Self {
+            status,
+            turn,
+            codex_title_alerted: false,
+        };
+        activity.codex_title_alerted = activity.codex_working() && codex_action_required(title);
+        activity
+    }
+
+    fn codex_working(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|status| status.app == "codex" && status.state == ProgramState::Working)
+    }
+
+    /// Codex can queue a question without ending its turn or reporting a block.
+    pub fn report_title(&mut self, title: &str) -> Option<TerminalNotification> {
+        if !codex_action_required(title) {
+            self.codex_title_alerted = false;
+        } else if !self.codex_title_alerted && self.codex_working() {
+            self.codex_title_alerted = true;
+            return TerminalNotification::from_text("Codex asks", "");
+        }
+        None
     }
 
     /// Takes a new root status, `None` once the program cleared it.
@@ -148,8 +172,15 @@ impl ProgramActivity {
     pub fn recover(&mut self, snapshot: Self) -> Option<TerminalNotification> {
         let previous = self.state();
         let advanced = snapshot.turn > self.turn;
+        let alerted = self.codex_title_alerted;
         *self = snapshot;
         let state = self.state()?;
+        if self.codex_title_alerted && !alerted {
+            return TerminalNotification::from_text("Codex asks", "");
+        }
+        if alerted && self.codex_question() {
+            return None;
+        }
         (state.asks_for_attention() && (advanced || previous != Some(state)))
             .then(|| self.notice())
             .flatten()
@@ -159,7 +190,20 @@ impl ProgramActivity {
         self.status.as_ref().map(|status| status.state)
     }
 
+    fn codex_question(&self) -> bool {
+        self.status.as_ref().is_some_and(|status| {
+            status.app == "codex"
+                && matches!(
+                    status.state,
+                    ProgramState::Blocked(ProgramBlock::Question | ProgramBlock::Unspecified)
+                )
+        })
+    }
+
     fn notice(&self) -> Option<TerminalNotification> {
+        if self.codex_title_alerted && self.codex_question() {
+            return None;
+        }
         self.status.as_ref().and_then(ProgramStatus::notice)
     }
 }
@@ -201,15 +245,37 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_question_and_its_title_raise_one_notice_in_either_order() {
+        let title = "[ ! ] Action Required";
+        let blocked = ProgramState::Blocked(ProgramBlock::Unspecified);
+        for title_first in [false, true] {
+            let mut activity = ProgramActivity::default();
+            activity.report_status(Some(status("working", None)));
+            if title_first {
+                assert_eq!(
+                    said(activity.report_title(title)).as_deref(),
+                    Some("Codex asks")
+                );
+            }
+            assert_eq!(
+                activity.report_status(Some(status("blocked", Some("question")))),
+                None
+            );
+            assert_eq!(activity.report_title(title), None);
+            assert_eq!(activity.end_turn(1, blocked).is_some(), !title_first);
+        }
+    }
+
+    #[test]
     fn an_interrupted_turn_raises_nothing() {
-        let mut activity = ProgramActivity::new(Some(status("working", None)), 4);
+        let mut activity = ProgramActivity::new(Some(status("working", None)), 4, "");
         assert_eq!(activity.report_status(Some(status("idle", None))), None);
         assert_eq!(activity.end_turn(5, ProgramState::Idle), None);
     }
 
     #[test]
     fn asking_outside_a_turn_raises_attention_through_the_status() {
-        let mut activity = ProgramActivity::new(Some(status("idle", None)), 0);
+        let mut activity = ProgramActivity::new(Some(status("idle", None)), 0, "");
         assert_eq!(
             said(activity.report_status(Some(status("blocked", Some("auth"))))).as_deref(),
             Some("Codex needs you to sign in")
@@ -231,7 +297,7 @@ mod tests {
 
     #[test]
     fn a_turn_ending_on_another_state_than_the_current_one_raises_nothing() {
-        let mut activity = ProgramActivity::new(Some(status("working", None)), 0);
+        let mut activity = ProgramActivity::new(Some(status("working", None)), 0, "");
         activity.report_status(Some(status("done", None)));
         activity.report_status(Some(status("working", None)));
         assert_eq!(activity.end_turn(1, ProgramState::Done), None);
@@ -239,21 +305,23 @@ mod tests {
 
     #[test]
     fn recovery_raises_attention_for_what_changed_while_reports_were_missed() {
-        let mut activity = ProgramActivity::new(Some(status("working", None)), 3);
+        let mut activity = ProgramActivity::new(Some(status("working", None)), 3, "");
         assert_eq!(
-            said(activity.recover(ProgramActivity::new(Some(status("done", None)), 4))).as_deref(),
+            said(activity.recover(ProgramActivity::new(Some(status("done", None)), 4, "")))
+                .as_deref(),
             Some("Codex finished")
         );
         assert_eq!(
-            activity.recover(ProgramActivity::new(Some(status("done", None)), 4)),
+            activity.recover(ProgramActivity::new(Some(status("done", None)), 4, "")),
             None
         );
         assert_eq!(
-            said(activity.recover(ProgramActivity::new(Some(status("done", None)), 6))).as_deref(),
+            said(activity.recover(ProgramActivity::new(Some(status("done", None)), 6, "")))
+                .as_deref(),
             Some("Codex finished")
         );
         assert_eq!(
-            activity.recover(ProgramActivity::new(Some(status("working", None)), 6)),
+            activity.recover(ProgramActivity::new(Some(status("working", None)), 6, "")),
             None
         );
     }

@@ -306,6 +306,12 @@ impl AgentHarness {
     }
 }
 
+/// Codex can flash this title while it keeps working with a question queued.
+#[must_use]
+pub fn codex_action_required(title: &str) -> bool {
+    matches!(title, "[ ! ] Action Required" | "[ . ] Action Required")
+}
+
 /// A pwf task ID such as `MUX-0290`.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct AgentTaskId(String);
@@ -1159,6 +1165,14 @@ mod tests {
 
     fn text(value: &str) -> AgentText {
         AgentText::from_text(value).unwrap()
+    }
+
+    #[test]
+    fn codex_action_required_matches_both_frames_of_the_title() {
+        assert!(codex_action_required("[ ! ] Action Required"));
+        assert!(codex_action_required("[ . ] Action Required"));
+        assert!(!codex_action_required("Notes on [ ! ] Action Required"));
+        assert!(!codex_action_required("Working"));
     }
 
     #[test]

@@ -221,6 +221,7 @@ mod tests {
                 pane: TerminalPaneId::new(*pane),
                 session: SessionName::try_new("orchard".to_owned()).unwrap(),
                 foreground: TerminalForeground::from_process_name(process),
+                codex_action_required: false,
             })
             .collect()
     }

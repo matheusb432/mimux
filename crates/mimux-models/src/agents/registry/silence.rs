@@ -76,7 +76,7 @@ impl AgentRecord {
             .iter()
             .all(|(_, tool)| AGENT_DELEGATING_TOOLS.contains(&tool.as_ref()));
         let subagent_calls_quiet = !subagents_live || self.silence.subagent_calls.is_empty();
-        open && main_calls_quiet && subagent_calls_quiet
+        self.codex_input.is_none() && open && main_calls_quiet && subagent_calls_quiet
     }
 
     /// When the agent goes silent unless it reports first.

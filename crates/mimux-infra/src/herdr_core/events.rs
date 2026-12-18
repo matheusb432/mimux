@@ -259,10 +259,17 @@ impl HerdrCoreView {
             }
             "title" => {
                 let data: TitleData = serde_json::from_value(event.data)?;
-                self.session(&address).map(|session| {
-                    session.title = data.title;
-                    SessionChange::TitleSet
-                })
+                let Some(session) = self.session(&address) else {
+                    return Ok(Vec::new());
+                };
+                session.title = data.title;
+                let attention = session.program.report_title(&session.title);
+                return Ok(attention
+                    .into_iter()
+                    .map(SessionChange::Attention)
+                    .chain([SessionChange::TitleSet])
+                    .map(|change| (session.name.clone(), change))
+                    .collect());
             }
             "foreground" => {
                 let foreground: Option<EventForeground> = serde_json::from_value(event.data)?;
@@ -328,11 +335,11 @@ fn view_session(terminal: EventTerminal) -> Option<(String, ViewSession)> {
         ViewSession {
             name,
             pane,
+            program: ProgramActivity::new(status, terminal.turn, &terminal.title),
             title: terminal.title,
             foreground: terminal
                 .foreground
                 .map_or_else(String::new, |foreground| foreground.name),
-            program: ProgramActivity::new(status, terminal.turn),
         },
     ))
 }
@@ -432,6 +439,50 @@ mod tests {
             "events at or below the view's sequence are already applied"
         );
         assert_eq!(apply(&mut view, &event(10, "status", "t2", done)), []);
+    }
+
+    #[test]
+    fn a_working_codex_alerts_once_per_flashing_question_title() {
+        let mut view = view_of(WORK);
+        let title =
+            |seq, text: &str| event(seq, "title", "t1", &format!(r#"{{"title":"{text}"}}"#));
+        let changed = (name("work"), SessionChange::TitleSet);
+        let asks = attention("work", "Codex asks");
+        let first = "[ ! ] Action Required";
+        let second = "[ . ] Action Required";
+        assert_eq!(
+            apply(&mut view, &title(6, first)),
+            std::slice::from_ref(&changed)
+        );
+        apply(&mut view, &title(7, "Running"));
+        let working = r#"{"status":{"app":"codex","state":"working"}}"#;
+        apply(&mut view, &event(8, "status", "t1", working));
+        assert_eq!(
+            apply(&mut view, &title(9, first)),
+            [asks.clone(), changed.clone()]
+        );
+        assert_eq!(
+            apply(&mut view, &title(10, second)),
+            std::slice::from_ref(&changed)
+        );
+        apply(&mut view, &title(11, "Running"));
+        assert_eq!(apply(&mut view, &title(12, second)), [asks, changed]);
+    }
+
+    #[test]
+    fn recovering_a_working_codex_question_alerts_on_entry() {
+        let mut view = view_of(WORK);
+        let waiting = r#"{"seq":10,"terminals":[
+            {"address":"t1","name":"work","state":"live","title":"[ ! ] Action Required","status":{"app":"codex","state":"working"}}
+        ]}"#;
+        assert_eq!(
+            view.recover(snapshot(waiting)),
+            [
+                attention("work", "Codex asks"),
+                (name("work"), SessionChange::TitleSet)
+            ]
+        );
+        assert_eq!(view.recover(snapshot(waiting)), []);
     }
 
     #[test]

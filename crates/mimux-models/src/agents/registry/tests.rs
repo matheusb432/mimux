@@ -99,6 +99,7 @@ fn observe(registry: &mut AgentRegistry, panes: &[(u32, &str, &str)]) -> bool {
             pane: TerminalPaneId::new(*pane),
             session: SessionName::try_new((*session).to_owned()).unwrap(),
             foreground: TerminalForeground::from_process_name(process),
+            codex_action_required: false,
         })
         .collect();
     registry.observe_panes(&panes, at(1000))

@@ -1508,6 +1508,7 @@ mod tests {
                 pane: TerminalPaneId::new(4),
                 session: SessionName::try_new("mimux".to_owned()).unwrap(),
                 foreground: TerminalForeground::from_process_name("claude"),
+                codex_action_required: false,
             }],
             AgentTime::from_unix_micros(3),
         );
@@ -1652,6 +1653,7 @@ mod tests {
                 pane: TerminalPaneId::new(4),
                 session: SessionName::try_new("mimux".to_owned()).unwrap(),
                 foreground: TerminalForeground::from_process_name("claude"),
+                codex_action_required: false,
             }],
             AgentTime::from_unix_micros(3),
         );
@@ -1738,6 +1740,7 @@ mod tests {
                 pane: TerminalPaneId::new(4),
                 session: SessionName::try_new("mimux".to_owned()).unwrap(),
                 foreground: TerminalForeground::from_process_name("claude"),
+                codex_action_required: false,
             }],
             AgentTime::from_unix_micros(3),
         );

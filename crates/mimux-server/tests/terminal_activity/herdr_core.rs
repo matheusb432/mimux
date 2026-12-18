@@ -1,4 +1,4 @@
-//! Activity and push on the herdr-core lifecycle, which programs' OSC 7501 status reports drive.
+//! Activity and push on the herdr-core lifecycle, including Codex's title while it works.
 
 use std::time::Duration;
 
@@ -30,6 +30,16 @@ const FINISHED_TURN: &str = r"printf '\033]7501;state=working:app=codex\033\\'; 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agents_finished_turn_advances_its_tabs_attention_and_pushes_once() {
+    assert_push(FINISHED_TURN, "Codex finished").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_question_pushes_while_the_turn_is_still_working() {
+    let question = r"printf '\033]7501;state=working:app=codex\033\\'; sleep 0.2; printf '\033]2;[ ! ] Action Required\007'; sleep 0.2; printf '\033]2;[ . ] Action Required\007'";
+    assert_push(question, "Codex asks").await;
+}
+
+async fn assert_push(command: &str, expected: &str) {
     let Some(fixture) = HerdrCoreFixture::new() else {
         return;
     };
@@ -51,15 +61,15 @@ async fn an_agents_finished_turn_advances_its_tabs_attention_and_pushes_once() {
     let initial = observed(&mut socket, "work").await.unwrap();
 
     send_line(&fixture, "work", r"printf '\a'; echo rang");
-    send_line(&fixture, "work", FINISHED_TURN);
+    send_line(&fixture, "work", command);
     advanced_within(&mut socket, "work", initial, Duration::from_secs(10)).await;
     assert!(push_service.wait_for(1, Duration::from_secs(8)).await);
     assert_eq!(
         push_service.payload(0, &device_secret)["notification"]["body"],
-        "Codex finished"
+        expected
     );
     assert!(
         !push_service.wait_for(2, Duration::from_secs(2)).await,
-        "the bell raised nothing and the turn pushed once"
+        "the bell raised nothing and the program pushed once"
     );
 }

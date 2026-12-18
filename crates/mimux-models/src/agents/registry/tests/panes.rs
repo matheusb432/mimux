@@ -131,3 +131,42 @@ fn statuses_name_linked_tasks_with_their_resolved_summaries() {
         }]
     );
 }
+
+#[test]
+fn codex_can_keep_working_while_waiting_for_an_answer() {
+    let mut registry = AgentRegistry::default();
+    registry.apply(codex(report(1, AgentEvent::PromptSubmitted)));
+    let mut pane = AgentPaneObservation {
+        pane: TerminalPaneId::new(1),
+        session: SessionName::try_new("work".to_owned()).unwrap(),
+        foreground: TerminalForeground::from_process_name("codex"),
+        codex_action_required: true,
+    };
+    let mut alerts = Vec::new();
+    assert!(
+        registry.observe_panes_with_attention(std::slice::from_ref(&pane), at(2), |key| alerts
+            .push(key.clone()))
+    );
+    let waiting = registry.statuses();
+    assert!(matches!(
+        waiting.as_slice()[0].activity,
+        AgentActivity::Waiting(AgentPending::Input(_))
+    ));
+    registry.apply(codex(report(3, tool_started("call", "Bash", None))));
+    registry.apply(codex(report(4, tool_finished("call", None))));
+    assert!(
+        !registry.observe_panes_with_attention(std::slice::from_ref(&pane), at(5), |key| alerts
+            .push(key.clone()))
+    );
+    assert_eq!(alerts, [waiting.as_slice()[0].thread.clone()]);
+    assert_eq!(
+        registry.statuses().as_slice()[0].activity,
+        waiting.as_slice()[0].activity
+    );
+    pane.codex_action_required = false;
+    assert!(registry.observe_panes(&[pane], at(6)));
+    assert_eq!(
+        registry.statuses().as_slice()[0].activity,
+        AgentActivity::Working
+    );
+}

@@ -46,12 +46,13 @@ impl AgentReportOutcome {
     }
 }
 
-/// One pane of the default tmux server, as an inspection found it.
+/// One local multiplexer pane, as an inspection found it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentPaneObservation {
     pub pane: TerminalPaneId,
     pub session: SessionName,
     pub foreground: TerminalForeground,
+    pub codex_action_required: bool,
 }
 
 /// Bounds the main thread's calls tracked as running; parallel calls rarely exceed a few.
@@ -85,6 +86,9 @@ pub(super) struct AgentRecord {
     /// Whether a command has run in the pane; a later shell means the agent exited.
     foreground_command_observed: bool,
     pub(super) activity: AgentActivity,
+    /// Codex can keep running tools while its terminal asks for input. Keep the hook
+    /// activity underneath so a title change reveals the latest state.
+    codex_input: Option<super::AgentText>,
     revision: AgentActivityRevision,
     owner_epoch: AgentOwnerEpoch,
     /// The call a pending request waits on, whose end answers it.
@@ -146,6 +150,7 @@ impl AgentRecord {
             working_directory: None,
             foreground_command_observed: false,
             activity: AgentActivity::Done(None),
+            codex_input: None,
             revision: AgentActivityRevision::default(),
             owner_epoch: AgentOwnerEpoch::default(),
             awaited_tool_use: None,
@@ -304,6 +309,22 @@ impl AgentRecord {
             .as_ref()
             .filter(|(revision, _)| *revision == self.revision && self.finished_answering())
             .map(|(_, questions)| questions)
+    }
+
+    fn observe_codex_input(&mut self, requested: bool, at: AgentTime) -> bool {
+        if requested == self.codex_input.is_some() {
+            return false;
+        }
+        self.codex_input = if requested {
+            super::AgentText::from_text("Action required")
+        } else {
+            None
+        };
+        if self.activity.needs_owner() {
+            return false;
+        }
+        self.renew_revision(at);
+        true
     }
 
     /// Returns whether the activity changed, and whether the change needs the owner.
@@ -897,6 +918,7 @@ impl AgentRegistry {
     fn hold(&mut self, key: AgentThreadKey, mut record: AgentRecord, pane: TerminalPaneId) {
         if record.pane != pane {
             record.pane = pane;
+            record.codex_input = None;
             record.session = None;
             record.foreground_command_observed = false;
         }
@@ -1032,6 +1054,7 @@ impl AgentRegistry {
         record.reported_at = observed_at;
         if record.pane != pane {
             record.pane = pane;
+            record.codex_input = None;
             record.session = None;
             record.foreground_command_observed = false;
         }
@@ -1153,6 +1176,16 @@ impl AgentRegistry {
     /// Names each agent's session after its pane and ends agents whose pane closed or returned
     /// to a shell, at `at`. Returns whether any agent changed.
     pub fn observe_panes(&mut self, panes: &[AgentPaneObservation], at: AgentTime) -> bool {
+        self.observe_panes_with_attention(panes, at, |_| {})
+    }
+
+    /// Reports a newly visible Codex input request once, even while the title flashes.
+    pub fn observe_panes_with_attention(
+        &mut self,
+        panes: &[AgentPaneObservation],
+        at: AgentTime,
+        mut attention: impl FnMut(&AgentThreadKey),
+    ) -> bool {
         let mut changed = false;
         let mut ended = Vec::new();
         for (thread, record) in &mut self.agents {
@@ -1169,7 +1202,13 @@ impl AgentRegistry {
                 ended.push((thread.clone(), AgentThreadEndReason::ShellReturned));
                 continue;
             }
-            if record.session.as_ref() != Some(&observation.session) {
+            let requested =
+                thread.harness == AgentHarness::Codex && observation.codex_action_required;
+            let input_changed = record.observe_codex_input(requested, at);
+            if input_changed && requested {
+                attention(thread);
+            }
+            if input_changed || record.session.as_ref() != Some(&observation.session) {
                 record.session = Some(observation.session.clone());
                 self.dirty.insert(thread.clone());
                 changed = true;
@@ -1344,11 +1383,18 @@ impl AgentRegistry {
             .agents
             .iter()
             .filter_map(|(thread, record)| {
+                let input = record
+                    .codex_input
+                    .as_ref()
+                    .filter(|_| !record.activity.needs_owner());
                 Some(AgentStatus {
                     thread: thread.clone(),
                     session: record.session.clone()?,
                     pane: record.pane,
-                    activity: record.activity.clone(),
+                    activity: input.map_or_else(
+                        || record.activity.clone(),
+                        |message| AgentActivity::Waiting(AgentPending::Input(message.clone())),
+                    ),
                     activity_revision: record.revision,
                     step: record.step.clone(),
                     turn_started_at: record.turn_started_at,
@@ -1371,7 +1417,7 @@ impl AgentRegistry {
                     context_tokens: record.status_line.context_tokens,
                     title: record.status_line.session_name.clone(),
                     claude_home: record.claude_home.clone(),
-                    silent_since: record.silence.since(),
+                    silent_since: record.silence.since().filter(|_| input.is_none()),
                     typed_answer: record.typed_answer,
                     retrying: record.continues.is_retrying(),
                     turn_questions: record.current_turn_questions().cloned(),
