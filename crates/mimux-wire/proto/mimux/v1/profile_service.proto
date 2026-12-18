@@ -160,6 +160,9 @@ message Profile {
   // digits; `profile_id` numbers it only in the serving box's database. Absent from servers
   // that predate it.
   optional string shared_id = 7;
+  // Total memberships, including paused, unmanaged and unpositioned projects.
+  // When absent, clients use the length of projects.
+  optional uint64 project_count = 8;
 }
 
 message ProfileTerminalLayout {

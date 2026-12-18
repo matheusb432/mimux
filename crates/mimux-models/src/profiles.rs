@@ -135,7 +135,8 @@ impl ProfileProject {
 pub struct Profile {
     id: ProfileId,
     name: ProfileName,
-    projects: Vec<ProfileProject>,
+    projects: Box<[ProfileProject]>,
+    project_count: usize,
     file_filter: ProfileFileFilter,
     appearance: ProfileAppearance,
     terminal_layout: Option<TerminalLayoutId>,
@@ -153,7 +154,7 @@ impl Profile {
         let projects = projects
             .into_iter()
             .map(ProfileProject::new)
-            .collect::<Vec<_>>();
+            .collect::<Box<[_]>>();
 
         let mut project_ids = HashSet::with_capacity(projects.len());
         if let Some(project) = projects
@@ -166,6 +167,7 @@ impl Profile {
         Ok(Self {
             id,
             name,
+            project_count: projects.len(),
             projects,
             file_filter,
             appearance,
@@ -213,6 +215,21 @@ impl Profile {
     pub fn projects(&self) -> &[ProfileProject] {
         &self.projects
     }
+
+    /// Memberships that use profile capacity, including projects hidden from `projects()`.
+    #[must_use]
+    pub const fn project_count(&self) -> usize {
+        self.project_count
+    }
+
+    pub fn try_with_project_count(mut self, project_count: usize) -> Result<Self, ProfileError> {
+        if project_count < self.projects.len() {
+            return Err(ProfileError::ProjectCountBelowVisible);
+        }
+        self.project_count = project_count;
+        Ok(self)
+    }
+
     #[must_use]
     pub const fn file_filter(&self) -> ProfileFileFilter {
         self.file_filter
@@ -228,6 +245,8 @@ impl Profile {
 pub enum ProfileError {
     #[error("duplicate project in profile: {0}")]
     DuplicateProject(ProjectId),
+    #[error("profile project count is less than the number of visible projects")]
+    ProjectCountBelowVisible,
 }
 
 #[derive(Debug, Error)]

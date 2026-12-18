@@ -1,5 +1,4 @@
-//! Covers the profile service, its file scope, and how pausing a project removes it from its
-//! profiles.
+//! Covers the profile service, its file scope, and membership across project pauses.
 
 use super::*;
 
@@ -153,17 +152,22 @@ async fn profile_service_rpcs_manage_profiles_and_follow_project_pauses() {
             .collect::<Vec<_>>(),
         [("TWO", mimux_wire::pb::ProjectStateOutcomeKind::Unchanged)]
     );
-    let active_profile_project_ids = profiles
+    let listed = profiles
         .list_profiles(ListProfilesRequest {})
         .await
         .unwrap()
+        .into_inner();
+    let active = profiles
+        .get_active_profile(GetActiveProfileRequest {})
+        .await
+        .unwrap()
         .into_inner()
-        .profiles[0]
-        .projects
-        .iter()
-        .map(|project| project.project_id.clone())
-        .collect::<Vec<_>>();
-    assert_eq!(active_profile_project_ids, ["ONE"]);
+        .profile
+        .unwrap();
+    assert_eq!(active.project_count, Some(2));
+    assert_eq!(active.projects.len(), 1);
+    assert_eq!(active.projects[0].project_id, "ONE");
+    assert_eq!(listed.profiles, [active]);
     projects
         .resume_project(ResumeProjectRequest {
             selection: Some(

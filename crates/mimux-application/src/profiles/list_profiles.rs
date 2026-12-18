@@ -43,19 +43,14 @@ async fn load_profiles(
             profile.file_filter AS "file_filter!",
             profile.appearance_icon, profile.appearance_color, profile.terminal_layout_id,
             profile.shared_id,
+            profile_project.project_id IS NOT NULL AS "is_member!: bool",
             project.project_id AS "project_id?"
         FROM profile
         LEFT JOIN profile_project
           ON profile_project.profile_id = profile.profile_id
-         AND profile_project.position IS NOT NULL
-         AND EXISTS (
-             SELECT 1
-             FROM project
-             WHERE project.project_id = profile_project.project_id
-               AND project.paused_at IS NULL AND project.unmanaged_at IS NULL
-         )
         LEFT JOIN project
           ON project.project_id = profile_project.project_id
+         AND profile_project.position IS NOT NULL
          AND project.paused_at IS NULL AND project.unmanaged_at IS NULL
         ORDER BY profile.position, profile_project.position
         "#,
@@ -90,6 +85,7 @@ async fn load_profiles(
                 profile_id,
                 profile_name,
                 Vec::new(),
+                0_usize,
                 file_filter,
                 appearance,
                 row.terminal_layout_id
@@ -102,12 +98,12 @@ async fn load_profiles(
                     .context("validating stored profile shared ID")?,
             ));
         }
+        let (_, _, projects, project_count, ..) = profiles
+            .last_mut()
+            .context("grouping stored project with its profile")?;
+        *project_count += usize::from(row.is_member);
         if let Some(project) = project {
-            profiles
-                .last_mut()
-                .context("grouping stored project with its profile")?
-                .2
-                .push(project);
+            projects.push(project);
         }
     }
 
@@ -118,18 +114,19 @@ async fn load_profiles(
                 profile_id,
                 profile_name,
                 projects,
+                project_count,
                 file_filter,
                 appearance,
                 terminal_layout,
                 shared_id,
             )| {
-                Profile::try_new(profile_id, profile_name, projects, file_filter, appearance).map(
-                    |profile| {
+                Profile::try_new(profile_id, profile_name, projects, file_filter, appearance)?
+                    .try_with_project_count(project_count)
+                    .map(|profile| {
                         profile
                             .with_terminal_layout(terminal_layout)
                             .with_shared_id(shared_id)
-                    },
-                )
+                    })
             },
         )
         .collect::<Result<Vec<_>, _>>()

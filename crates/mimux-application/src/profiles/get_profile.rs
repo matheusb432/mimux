@@ -59,26 +59,29 @@ pub(super) async fn load_profile(
     else {
         return Ok(None);
     };
-    let project_ids = sqlx::query_scalar!(
+    let memberships = sqlx::query_scalar!(
         r#"
-        SELECT project.project_id AS "project_id!"
+        SELECT project.project_id AS "project_id?"
         FROM profile_project
-        JOIN project
+        LEFT JOIN project
           ON project.project_id = profile_project.project_id
+         AND profile_project.position IS NOT NULL
          AND project.paused_at IS NULL AND project.unmanaged_at IS NULL
         WHERE profile_project.profile_id = ?1
-          AND profile_project.position IS NOT NULL
         ORDER BY profile_project.position
         "#,
         profile_id.as_ref(),
     )
     .fetch_all(&mut **transaction)
     .await
-    .context("reading ordered profile project identities")?
-    .into_iter()
-    .map(ProjectId::try_new)
-    .collect::<Result<Vec<_>, _>>()
-    .context("validating stored profile project identities")?;
+    .context("reading ordered profile memberships")?;
+    let project_count = memberships.len();
+    let project_ids = memberships
+        .into_iter()
+        .flatten()
+        .map(ProjectId::try_new)
+        .collect::<Result<Vec<_>, _>>()
+        .context("validating stored profile project identities")?;
     let profile_name =
         ProfileName::try_new(row.profile_name).context("validating stored profile name")?;
     let file_filter = row
@@ -104,6 +107,7 @@ pub(super) async fn load_profile(
         file_filter,
         appearance,
     )
+    .and_then(|profile| profile.try_with_project_count(project_count))
     .context("validating stored profile")
     .map(|profile| {
         profile

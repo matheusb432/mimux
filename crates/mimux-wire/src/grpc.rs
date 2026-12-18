@@ -944,6 +944,7 @@ impl From<&Profile> for pb::Profile {
         Self {
             profile_id: *profile.id().as_ref(),
             name: profile.name().as_str().to_owned(),
+            project_count: Some(profile.project_count() as u64),
             projects: profile
                 .projects()
                 .iter()
@@ -981,7 +982,7 @@ impl TryFrom<pb::Profile> for Profile {
                     .map_err(|_| DecodeModelError::InvalidField("profile.projects.project_id"))
             })
             .collect::<Result<Vec<_>, DecodeModelError>>()?;
-        Self::try_new(
+        let decoded = Self::try_new(
             ProfileId::try_new(profile.profile_id)
                 .map_err(|_| DecodeModelError::InvalidField("profile.profile_id"))?,
             ProfileName::try_new(profile.name)
@@ -993,12 +994,17 @@ impl TryFrom<pb::Profile> for Profile {
                 .ok_or(DecodeModelError::MissingField("profile.appearance"))?
                 .try_into()?,
         )
-        .map_err(|_| DecodeModelError::InvalidField("profile.projects"))
-        .map(|profile| {
-            profile
-                .with_terminal_layout(terminal_layout)
-                .with_shared_id(shared_id)
-        })
+        .map_err(|_| DecodeModelError::InvalidField("profile.projects"))?
+        .with_terminal_layout(terminal_layout)
+        .with_shared_id(shared_id);
+        let Some(count) = profile.project_count else {
+            return Ok(decoded);
+        };
+        let count = usize::try_from(count)
+            .map_err(|_| DecodeModelError::InvalidField("profile.project_count"))?;
+        decoded
+            .try_with_project_count(count)
+            .map_err(|_| DecodeModelError::InvalidField("profile.project_count"))
     }
 }
 
@@ -1925,6 +1931,7 @@ mod tests {
             profile_id: 1,
             name: "work".to_owned(),
             projects: Vec::new(),
+            project_count: None,
             file_filter: pb::ProfileFileFilter::Unspecified.into(),
             shared_id: None,
         };
@@ -1932,6 +1939,37 @@ mod tests {
         assert_eq!(
             Profile::try_from(profile),
             Err(DecodeModelError::UnknownEnum("profile_file_filter"))
+        );
+    }
+
+    #[test]
+    fn profile_count_includes_hidden_members_and_defaults_to_visible_on_older_servers() {
+        let mut response = pb::Profile {
+            profile_id: 1,
+            name: "work".to_owned(),
+            appearance: Some(pb::ProfileAppearance {
+                icon: "folder-git-2".to_owned(),
+                color: "#f47700".to_owned(),
+            }),
+            projects: vec![pb::ProfileProject {
+                project_id: "ONE".to_owned(),
+            }],
+            file_filter: pb::ProfileFileFilter::ProfileProjects.into(),
+            ..pb::Profile::default()
+        };
+        let older = Profile::try_from(response.clone()).unwrap();
+        assert_eq!(older.project_count(), 1);
+
+        response.project_count = Some(3);
+        let decoded = Profile::try_from(response.clone()).unwrap();
+        assert_eq!(decoded.project_count(), 3);
+        assert_eq!(decoded.projects(), older.projects());
+        assert_eq!(pb::Profile::from(&decoded), response);
+
+        response.project_count = Some(0);
+        assert_eq!(
+            Profile::try_from(response),
+            Err(DecodeModelError::InvalidField("profile.project_count"))
         );
     }
 
@@ -1946,6 +1984,7 @@ mod tests {
             profile_id: 1,
             name: "work".to_owned(),
             projects: Vec::new(),
+            project_count: Some(0),
             file_filter: pb::ProfileFileFilter::ProfileProjects.into(),
             shared_id: Some("ab".repeat(16)),
         };
