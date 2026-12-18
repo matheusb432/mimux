@@ -66,5 +66,8 @@ unicode-width = { workspace = true }
 prost = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
+[target.x86_64-unknown-linux-gnu.dev-dependencies]
+mimux-test-features = { workspace = true }
+
 [lints]
 workspace = true

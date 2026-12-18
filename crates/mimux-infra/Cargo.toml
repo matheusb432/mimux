@@ -63,5 +63,8 @@ sysinfo = { version = "0.39.6", default-features = false, features = ["system"] 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
+[target.x86_64-unknown-linux-gnu.dev-dependencies]
+mimux-test-features = { workspace = true }
+
 [lints]
 workspace = true

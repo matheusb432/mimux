@@ -106,5 +106,8 @@ brotli-decompressor = "6.2.0"
 nix = { version = "0.31.3", features = ["mount", "net", "sched", "socket", "user"] }
 zbus = { workspace = true }
 
+[target.x86_64-unknown-linux-gnu.dev-dependencies]
+mimux-test-features = { workspace = true }
+
 [lints]
 workspace = true

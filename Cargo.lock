@@ -7808,6 +7808,7 @@ dependencies = [
  "anyhow",
  "mimux-cli",
  "mimux-server",
+ "mimux-test-features",
  "nix 0.31.3",
  "serde_json",
  "sqlx",
@@ -8122,6 +8123,7 @@ dependencies = [
  "mimux-native-service",
  "mimux-terminal-engine",
  "mimux-terminal-renderer",
+ "mimux-test-features",
  "mimux-transport",
  "mimux-wire",
  "prost",
@@ -8162,6 +8164,7 @@ dependencies = [
  "mimux-models",
  "mimux-server",
  "mimux-terminal-engine",
+ "mimux-test-features",
  "mimux-transport",
  "mimux-wire",
  "portable-pty",
@@ -8218,6 +8221,7 @@ dependencies = [
  "mimux-replica-application",
  "mimux-replica-infra",
  "mimux-replica-models",
+ "mimux-test-features",
  "mimux-wire",
  "object",
  "portable-pty",
@@ -8394,6 +8398,7 @@ dependencies = [
  "mimux-replica-application",
  "mimux-replica-infra",
  "mimux-replica-models",
+ "mimux-test-features",
  "mimux-wake-on-lan",
  "mimux-wire",
  "nix 0.31.3",
@@ -8489,6 +8494,14 @@ dependencies = [
  "tracing",
  "unicode-properties",
  "yeslogic-fontconfig-sys",
+]
+
+[[package]]
+name = "mimux-test-features"
+version = "0.38.0"
+dependencies = [
+ "proc-macro2",
+ "syn 3.0.3",
 ]
 
 [[package]]

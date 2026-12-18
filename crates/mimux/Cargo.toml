@@ -38,5 +38,8 @@ zstd = { workspace = true }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 nix = { version = "0.31.3", features = ["term"] }
 
+[target.x86_64-unknown-linux-gnu.dev-dependencies]
+mimux-test-features = { workspace = true }
+
 [lints]
 workspace = true

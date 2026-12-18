@@ -9,6 +9,40 @@
 Name a test by its module path when a fixture reruns its own binary.
 Keep the browser's tests in its binary's modules, as [the PWA asset tests](../../crates/mimux-browser/src/pwa_assets.rs) are: an integration target there makes Cargo also build the host binary, which no test runs and which compiles for longer than any other unit.
 
+### Sharing macro builds
+
+On x86-64 Linux, [mimux-test-features](../../crates/mimux-test-features/Cargo.toml) aligns the host macro dependencies of focused native tests with the full suite.
+These libraries feed many derives. Matching their features lets Cargo reuse downstream builds without bringing the broader Hakari graph, including TLS providers and browser libraries, into focused tests.
+Keep the helper as a dev-dependency so application builds choose their own features.
+
+To review feature drift with cargo-hakari, generate a diagnostic manifest in a scratch copy of the committed tree.
+
+```sh
+scratch=$(mktemp -d)
+git archive HEAD | tar -x -C "$scratch"
+(
+    cd "$scratch" || exit
+    cargo hakari init --yes workspace-hack
+    cat > .config/hakari.toml <<'TOML'
+hakari-package = "workspace-hack"
+dep-format-version = "4"
+resolver = "3"
+platforms = ["x86_64-unknown-linux-gnu"]
+unify-target-host = "none"
+
+[traversal-excludes]
+workspace-members = ["mimux-android", "mimux-browser", "mimux-browser-benchmarks", "mimux-test-features", "xtask"]
+TOML
+    cargo hakari generate
+    cargo hakari explain proc-macro2
+)
+```
+
+Inspect the host features under `[build-dependencies]` in `$scratch/workspace-hack/Cargo.toml` and remove the scratch copy after review.
+Compare `cargo tree -e features -i proc-macro2 --workspace` with `cargo tree -e features -i proc-macro2 -p mimux-server` and check the matching versions of `syn` before adjusting the helper.
+In separate prepared worktrees for the baseline and candidate, run `just _test-suite --no-run`, then run `time cargo test --locked --offline --no-run -p mimux-server --lib` twice.
+Compare the first switch and the unchanged repeat separately, recording the cache state, elapsed time and number of crates compiled.
+
 ## Application and server changes
 
 [Server tests](../../crates/mimux-server/tests) drive the built executable through [the isolated command builder](../../crates/mimux-server/tests/support/mod.rs), which builds the child environment from scratch so no server reaches user state; adapter tests isolate state and inject external executables through the child environment.

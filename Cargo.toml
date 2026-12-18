@@ -32,6 +32,7 @@ members = [
     "crates/mimux-terminal-engine",
     "crates/mimux-terminal-renderer",
     "crates/mimux-terminal-oracle",
+    "crates/mimux-test-features",
     "crates/gtl-models",
     "crates/gtl-wire",
     "crates/gtl-parser",
@@ -239,6 +240,7 @@ mimux-terminal-engine = { path = "crates/mimux-terminal-engine" }
 mimux-ui-contracts = { path = "crates/mimux-ui-contracts" }
 mimux-terminal-renderer = { path = "crates/mimux-terminal-renderer" }
 mimux-terminal-oracle = { path = "crates/mimux-terminal-oracle" }
+mimux-test-features = { path = "crates/mimux-test-features" }
 mimux-benchmarks = { path = "benchmarks" }
 assert_cmd = "2"
 base64 = "0.22.1"

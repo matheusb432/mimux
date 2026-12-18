@@ -93,11 +93,11 @@ fn collect_external_violations(
         return;
     };
     for kind in dependency_kinds(dependency) {
-        if kind != "development" {
+        if kind != DependencyKind::Development {
             violations.push(Violation::External {
                 source: source.directory.clone(),
                 target: name.to_owned(),
-                kind,
+                kind: dependency_kind_name(kind),
                 rule,
             });
         }
@@ -168,16 +168,16 @@ fn collect_dependency_violations(
     if target.package.id == source.package.id {
         return;
     }
-    let rule = forbidden_package_edge(
-        (source.package.name.as_ref(), source.module, source.role),
-        (target.package.name.as_ref(), target.module, target.role),
-    );
     for kind in dependency_kinds(dependency) {
-        if let Some(rule) = rule {
+        if let Some(rule) = forbidden_package_edge(
+            (source.package.name.as_ref(), source.module, source.role),
+            (target.package.name.as_ref(), target.module, target.role),
+            kind,
+        ) {
             violations.push(Violation::Dependency {
                 source: source.directory.clone(),
                 target: target.directory.clone(),
-                kind,
+                kind: dependency_kind_name(kind),
                 rule,
             });
         }
@@ -346,6 +346,7 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux-terminal-engine", Role::TerminalEngine),
     ("mimux-terminal-oracle", Role::TestHarness),
     ("mimux-terminal-renderer", Role::Renderer),
+    ("mimux-test-features", Role::Automation),
     ("mimux-transport", Role::Transport),
     ("mimux-ui-contracts", Role::Frontend),
     ("mimux-wake-on-lan", Role::SharedAdapter),
@@ -450,7 +451,12 @@ const CROSS_MODULE_EDGES: &[(&str, &str)] = &[
 fn forbidden_package_edge(
     (source_name, source_module, source): (&str, Module, Role),
     (target_name, target_module, target): (&str, Module, Role),
+    kind: DependencyKind,
 ) -> Option<&'static str> {
+    if target_name == "mimux-test-features" {
+        return (kind != DependencyKind::Development)
+            .then_some("test feature unification requires a dev-dependency");
+    }
     if CROSS_MODULE_EDGES.contains(&(source_name, target_name)) {
         return None;
     }
@@ -583,14 +589,14 @@ fn allowed(source: Role, target: Role) -> bool {
     }
 }
 
-fn dependency_kinds(dependency: &cargo_metadata::NodeDep) -> Vec<&'static str> {
+fn dependency_kinds(dependency: &cargo_metadata::NodeDep) -> Vec<DependencyKind> {
     if dependency.dep_kinds.is_empty() {
-        vec!["normal"]
+        vec![DependencyKind::Normal]
     } else {
         dependency
             .dep_kinds
             .iter()
-            .map(|dependency| dependency_kind_name(dependency.kind))
+            .map(|dependency| dependency.kind)
             .collect()
     }
 }
@@ -671,16 +677,36 @@ const fn dependency_kind_name(kind: DependencyKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use cargo_metadata::DependencyKind;
+
     use super::{
         Module, Role, classify, forbidden_external_rule, forbidden_package_edge, forbidden_rule,
         module_of,
     };
 
     fn edge(source: &str, target: &str) -> Option<&'static str> {
+        edge_of_kind(source, target, DependencyKind::Normal)
+    }
+
+    fn edge_of_kind(source: &str, target: &str, kind: DependencyKind) -> Option<&'static str> {
         forbidden_package_edge(
             (source, module_of(source), classify(source).unwrap()),
             (target, module_of(target), classify(target).unwrap()),
+            kind,
         )
+    }
+
+    #[test]
+    fn macro_feature_unification_stays_in_tests() {
+        let helper = "mimux-test-features";
+        assert_eq!(
+            edge_of_kind("mimux-server", helper, DependencyKind::Development),
+            None
+        );
+        for kind in [DependencyKind::Normal, DependencyKind::Build] {
+            assert!(edge_of_kind("mimux-gui-tests", helper, kind).is_some());
+        }
+        assert!(edge_of_kind("mimux-server", "xtask", DependencyKind::Development).is_some());
     }
 
     #[test]
