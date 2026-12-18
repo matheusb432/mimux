@@ -124,11 +124,15 @@ async fn a_page_from_another_host_of_the_site_reads_the_client_its_build_and_its
         .to_str()
         .unwrap();
     for shell_header in [
+        "x-mimux-build-version",
         "x-mimux-build-commit",
         "x-mimux-build-committed-at",
         "content-security-policy",
     ] {
-        assert!(exposed.contains(shell_header), "{exposed}");
+        assert!(
+            exposed.split(',').any(|name| name.trim() == shell_header),
+            "{exposed}"
+        );
     }
     let policy = headers
         .get("content-security-policy")

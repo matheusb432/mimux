@@ -335,8 +335,7 @@ message GetConnectionAuthenticationResponse {
   // The other boxes of the serving machine's joined workspace, which serve the same workspace, so
   // a client may call any of them instead. Present for an authenticated caller only.
   repeated WorkspaceGateway workspace_peers = 6;
-  // The commit the server was built from; absent from builds that recorded none, such as
-  // development builds, and from servers that predate it.
+  // Absent when the server did not record or report a commit.
   optional BuildIdentity server_build = 7;
   // What holds the serving machine's sleep off; absent while nothing does, for an unauthenticated
   // caller, and from servers that predate it.
@@ -420,11 +419,13 @@ message ClearPairedDevicePasscodeRequest {
 
 message ClearPairedDevicePasscodeResponse {}
 
-// The commit a build came from, which orders builds from one history.
+// Versions order builds across histories. Commit time breaks ties.
 message BuildIdentity {
   // An abbreviated or full commit hash.
   string commit = 1;
   int64 committed_at_unix_seconds = 2;
+  // Workspace semantic version. Legacy builds omit it and precede versioned builds.
+  optional string version = 3;
 }
 
 // A box that serves the caller's workspace.

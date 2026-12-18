@@ -354,8 +354,7 @@ pub struct ConnectionAuthentication {
     pub wire_contract: Option<String>,
     /// The largest file an upload may send; absent from servers that predate it.
     pub upload_size_bytes_max: Option<u64>,
-    /// The commit the server was built from; absent from builds that recorded none and from
-    /// servers that predate it.
+    /// The server's build identity, absent when it did not record or report a commit.
     pub server_build: Option<build_identity::BuildIdentity>,
 }
 

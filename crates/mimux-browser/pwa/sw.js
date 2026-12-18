@@ -45,6 +45,7 @@ function shellAssets(html) {
 
 // The server names a shell's build in these headers, which a build without a recorded commit,
 // such as a development build, leaves out.
+const BUILD_VERSION_HEADER = 'x-mimux-build-version';
 const BUILD_COMMIT_HEADER = 'x-mimux-build-commit';
 const BUILD_COMMITTED_AT_HEADER = 'x-mimux-build-committed-at';
 // A held shell keeps its content security policy, so a page started from it is restricted as one
@@ -52,22 +53,66 @@ const BUILD_COMMITTED_AT_HEADER = 'x-mimux-build-committed-at';
 const LOCAL_RESPONSE_HEADERS = [
   'content-type',
   'content-security-policy',
+  BUILD_VERSION_HEADER,
   BUILD_COMMIT_HEADER,
   BUILD_COMMITTED_AT_HEADER,
 ];
 
 function shellBuild(response) {
+  const version = response.headers.get(BUILD_VERSION_HEADER);
   const commit = response.headers.get(BUILD_COMMIT_HEADER);
   const committedAt = response.headers.get(BUILD_COMMITTED_AT_HEADER);
-  if (!commit || !/^-?\d+$/.test(committedAt ?? '')) return null;
-  return { commit, committedAtUnixSeconds: Number(committedAt) };
+  if (!/^[0-9a-f]{4,40}$/.test(commit ?? '') || !/^-?\d+$/.test(committedAt ?? '')) return null;
+  const committedAtUnixSeconds = Number(committedAt);
+  if (!Number.isSafeInteger(committedAtUnixSeconds)) return null;
+  const precedence = version === null ? null : versionPrecedence(version);
+  if (version !== null && precedence === null) return null;
+  return { precedence, commit, committedAtUnixSeconds };
 }
 
-// Builds from one history order by when their commits were made. Without a recorded commit on
-// either side, or for the same commit or second, the order is unknown and the candidate replaces
-// the held shell.
+// The worker chooses a shell before the Rust client loads. Match BuildIdentity::order_against,
+// including SemVer prerelease precedence and ignoring build metadata.
+function versionPrecedence(version) {
+  const match = /^(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
+  if (!match) return null;
+  const core = match[1].split('.');
+  const prerelease = match[2]?.split('.') ?? [];
+  if ([...core, ...prerelease].some(part => !part || /^0\d+$/.test(part))) return null;
+  return { core, prerelease };
+}
+
+function compareIdentifiers(left, right) {
+  if (left === right) return 0;
+  const leftNumeric = /^\d+$/.test(left);
+  const rightNumeric = /^\d+$/.test(right);
+  if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
+  if (leftNumeric && left.length !== right.length) return left.length - right.length;
+  return left < right ? -1 : 1;
+}
+
+function compareVersions(left, right) {
+  if (left === right) return 0;
+  if (left === null) return -1;
+  if (right === null) return 1;
+  for (let i = 0; i < left.core.length; i++) {
+    const order = compareIdentifiers(left.core[i], right.core[i]);
+    if (order) return order;
+  }
+  const a = left.prerelease;
+  const b = right.prerelease;
+  if (!a.length || !b.length) return b.length - a.length;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const order = compareIdentifiers(a[i], b[i]);
+    if (order) return order;
+  }
+  return a.length - b.length;
+}
+
 function isOlderBuild(candidate, held) {
-  return candidate !== null && held !== null && candidate.commit !== held.commit
+  if (candidate === null || held === null) return false;
+  const order = compareVersions(candidate.precedence, held.precedence);
+  if (order) return order < 0;
+  return candidate.commit !== held.commit
     && candidate.committedAtUnixSeconds < held.committedAtUnixSeconds;
 }
 

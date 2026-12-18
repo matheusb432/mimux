@@ -8298,6 +8298,7 @@ dependencies = [
  "nutype",
  "percent-encoding",
  "pwf-models",
+ "semver",
  "thiserror 2.0.19",
  "unicode-width",
  "url",

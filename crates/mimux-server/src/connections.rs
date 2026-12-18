@@ -675,6 +675,7 @@ pub(crate) fn asset_cross_origin_layer() -> tower_http::cors::CorsLayer {
         .allow_origin(same_site_page())
         .allow_methods([Method::GET])
         .expose_headers([
+            crate::http::assets::SHELL_BUILD_VERSION_HEADER,
             crate::http::assets::SHELL_BUILD_COMMIT_HEADER,
             crate::http::assets::SHELL_BUILD_COMMITTED_AT_HEADER,
             header::CONTENT_SECURITY_POLICY,

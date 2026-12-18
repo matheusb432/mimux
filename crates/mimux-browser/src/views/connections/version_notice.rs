@@ -6,7 +6,7 @@ use mimux_models::connections::{
     build_identity::{BuildIdentity, BuildOrder},
 };
 
-/// The commit this client was built from, which an install build records.
+/// The client's workspace version and recorded commit.
 pub(crate) fn app_build() -> Option<BuildIdentity> {
     BuildIdentity::from_build_environment(
         option_env!("MIMUX_BUILD_COMMIT"),
@@ -90,7 +90,7 @@ mod tests {
     const COMPUTER: &str = "https://gus.example.ts.net";
 
     fn build((commit, committed_at): (&str, i64)) -> Option<BuildIdentity> {
-        BuildIdentity::parse(commit, committed_at).ok()
+        BuildIdentity::parse(commit, committed_at, Some("0.38.0")).ok()
     }
 
     fn computer() -> ConnectionOrigin {
@@ -120,6 +120,19 @@ mod tests {
         assert_eq!(
             VersionMismatch::detect("same", Some("same"), None, None, computer()),
             None
+        );
+    }
+
+    #[test]
+    fn a_backdated_release_offers_an_app_update_and_never_a_downgrade() {
+        let private = Some(BuildIdentity::parse(NEWER.0, NEWER.1, None).unwrap());
+        assert_eq!(
+            remedy(private.clone(), build(OLDER)),
+            Some(VersionRemedy::DownloadApp)
+        );
+        assert_eq!(
+            remedy(build(OLDER), private),
+            Some(VersionRemedy::UpdateComputer)
         );
     }
 

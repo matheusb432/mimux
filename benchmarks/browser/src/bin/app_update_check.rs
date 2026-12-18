@@ -38,6 +38,7 @@ use playwright_rs::{
 
 const SECOND_BOX_ORIGIN: &str = "https://second-box.test";
 const SECOND_BOX_MACHINE: &str = "second-box";
+const SECOND_BOX_VERSION: &str = "100.0.0";
 const SECOND_BOX_COMMIT: &str = "4567cdef";
 const AUTHENTICATION_PATH: &str = "/mimux.v1.ConnectionService/GetConnectionAuthentication";
 const OTHER_CONTRACT: &str = "0000000000000000";
@@ -49,7 +50,7 @@ const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 /// loopback server, and its activation, which claims the page.
 const SERVICE_WORKER_SETTLE: Duration = Duration::from_secs(3);
 
-/// The build the isolated server's client records, which the second box's is a day newer than.
+/// The second box serves a higher release whose commit predates this build by a day.
 #[derive(Clone, Copy)]
 struct AppBuild {
     commit: &'static str,
@@ -230,6 +231,7 @@ fn serving_box_answer(
             ..pb::WorkspaceGateway::default()
         }],
         server_build: Some(pb::BuildIdentity {
+            version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             commit: app_build.commit.to_owned(),
             committed_at_unix_seconds: app_build.committed_at_unix_seconds,
         }),
@@ -266,8 +268,9 @@ fn second_box_answer(
 
 fn second_box_build(app_build: AppBuild) -> pb::BuildIdentity {
     pb::BuildIdentity {
+        version: Some(SECOND_BOX_VERSION.to_owned()),
         commit: SECOND_BOX_COMMIT.to_owned(),
-        committed_at_unix_seconds: app_build.committed_at_unix_seconds + DAY_SECONDS,
+        committed_at_unix_seconds: app_build.committed_at_unix_seconds - DAY_SECONDS,
     }
 }
 
@@ -284,7 +287,7 @@ fn cross_origin_headers(page_origin: &str) -> HashMap<String, String> {
         (
             "access-control-expose-headers".to_owned(),
             "grpc-status, grpc-message, x-mimux-build-commit, x-mimux-build-committed-at, \
-             content-security-policy"
+             x-mimux-build-version, content-security-policy"
                 .to_owned(),
         ),
     ])
@@ -373,6 +376,9 @@ async fn answer_second_box(
     let mut body = asset.body().to_vec();
     if path == "/index.html" || path == "/" {
         let build = second_box_build(app_build);
+        if let Some(version) = build.version {
+            headers.insert("x-mimux-build-version".to_owned(), version);
+        }
         headers.insert("x-mimux-build-commit".to_owned(), build.commit);
         headers.insert(
             "x-mimux-build-committed-at".to_owned(),

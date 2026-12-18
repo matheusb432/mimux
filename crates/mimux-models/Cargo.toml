@@ -14,6 +14,7 @@ mimux-replica-models = { workspace = true }
 nutype = { workspace = true }
 percent-encoding = "2.3.2"
 pwf-models = { workspace = true }
+semver = "1.0.28"
 thiserror = { workspace = true }
 unicode-width = { workspace = true }
 url = { workspace = true }

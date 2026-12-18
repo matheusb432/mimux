@@ -103,6 +103,8 @@ fn embedded_file(path: &str) -> Option<EmbeddedFile> {
 
 /// Name the build of the shell, which [the service worker](../../../mimux-browser/pwa/sw.js)
 /// compares to keep the newest client it has fetched from any box.
+pub(crate) const SHELL_BUILD_VERSION_HEADER: HeaderName =
+    HeaderName::from_static("x-mimux-build-version");
 pub(crate) const SHELL_BUILD_COMMIT_HEADER: HeaderName =
     HeaderName::from_static("x-mimux-build-commit");
 pub(crate) const SHELL_BUILD_COMMITTED_AT_HEADER: HeaderName =
@@ -271,9 +273,14 @@ fn insert_shell_build(headers: &mut HeaderMap, build: Option<&BuildIdentity>) {
     let Some(build) = build else {
         return;
     };
-    let Ok(commit) = HeaderValue::from_str(&build.commit().to_string()) else {
+    let Ok(commit) = HeaderValue::from_str(build.commit().as_str()) else {
         return;
     };
+    if let Some(version) = build.version_string()
+        && let Ok(value) = HeaderValue::from_str(&version)
+    {
+        headers.insert(SHELL_BUILD_VERSION_HEADER, value);
+    }
     headers.insert(SHELL_BUILD_COMMIT_HEADER, commit);
     headers.insert(
         SHELL_BUILD_COMMITTED_AT_HEADER,
@@ -541,16 +548,26 @@ mod navigation_tests {
 
     #[test]
     fn a_shell_names_its_build_for_the_service_worker() {
-        let build = BuildIdentity::parse("4567cdef", 1_795_244_820).unwrap();
+        let build = BuildIdentity::parse("4567cdef", 1_795_244_820, Some("1.2.3")).unwrap();
         let mut headers = HeaderMap::new();
 
         insert_shell_build(&mut headers, Some(&build));
 
+        assert_eq!(headers.get(SHELL_BUILD_VERSION_HEADER).unwrap(), "1.2.3");
         assert_eq!(headers.get(SHELL_BUILD_COMMIT_HEADER).unwrap(), "4567cdef");
         assert_eq!(
             headers.get(SHELL_BUILD_COMMITTED_AT_HEADER).unwrap(),
             "1795244820"
         );
+        let legacy = BuildIdentity::parse("abcd1234", 1_795_244_820, None).unwrap();
+        let mut legacy_headers = HeaderMap::new();
+        insert_shell_build(&mut legacy_headers, Some(&legacy));
+        assert!(!legacy_headers.contains_key(SHELL_BUILD_VERSION_HEADER));
+        assert_eq!(
+            legacy_headers.get(SHELL_BUILD_COMMIT_HEADER).unwrap(),
+            "abcd1234"
+        );
+
         let mut unrecorded = HeaderMap::new();
         insert_shell_build(&mut unrecorded, None);
         assert!(unrecorded.is_empty());

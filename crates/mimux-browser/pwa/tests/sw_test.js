@@ -29,6 +29,9 @@ function shellHtml(name, hash = BUILD_HASH) {
 function buildHeaders(build) {
   if (!build) return {};
   return {
+    ...(build.version === undefined
+      ? {}
+      : { "x-mimux-build-version": build.version }),
     "x-mimux-build-commit": build.commit,
     "x-mimux-build-committed-at": String(build.committedAt),
   };
@@ -270,8 +273,8 @@ function workspace({ tower, gus }) {
   };
 }
 
-async function workerHoldingTheOtherBoxsNewerBuild(tower) {
-  const gus = { name: "gus", build: NEWER_BUILD };
+async function workerHoldingTheOtherBoxsNewerBuild(tower, build = NEWER_BUILD) {
+  const gus = { name: "gus", build };
   let boxes = { tower: undefined, gus };
   const worker = startWorker((url) => workspace(boxes)(url));
   expect(
@@ -285,7 +288,10 @@ async function workerHoldingTheOtherBoxsNewerBuild(tower) {
 }
 
 test("update app stores another box's client under this origin while the serving box is offline", async () => {
-  const worker = await workerHoldingTheOtherBoxsNewerBuild(undefined);
+  const worker = await workerHoldingTheOtherBoxsNewerBuild(undefined, {
+    ...NEWER_BUILD,
+    version: "1.2.3",
+  });
 
   const shell = await worker.heldShell();
   expect(await shell.text()).toBe(shellHtml("gus"));
@@ -294,7 +300,9 @@ test("update app stores another box's client under this origin while the serving
     "content-type",
     "x-mimux-build-commit",
     "x-mimux-build-committed-at",
+    "x-mimux-build-version",
   ]);
+  expect(shell.headers.get("x-mimux-build-version")).toBe("1.2.3");
   expect(shell.headers.get("content-security-policy")).toBe(
     SHELL_CONTENT_SECURITY_POLICY,
   );
@@ -321,6 +329,51 @@ test("the serving box's older build neither starts nor replaces the newer client
     true,
   ]);
   expect(await (await worker.heldShell()).text()).toBe(shellHtml("gus"));
+});
+
+test("a backdated release stays cached across a return to a legacy or lower version", async () => {
+  for (const [version, held] of [
+    [undefined, "0.38.0"],
+    ["0.9.0", "0.38.0"],
+    ["0.38.0-rc.1", "0.38.0"],
+    ["0.38.0-rc.2", "0.38.0-rc.10"],
+    ["0.38.0-rc.10", "0.38.0-rc.10.1"],
+    ["0.38.0-10", "0.38.0-alpha"],
+  ]) {
+    const worker = await workerHoldingTheOtherBoxsNewerBuild(
+      { name: "tower", build: { ...NEWER_BUILD, version } },
+      { ...OLDER_BUILD, version: held },
+    );
+    expect(await (await worker.navigate("/")).text()).toBe(shellHtml("gus"));
+    await worker.cacheNewestShell(CACHE_NEWEST_SHELL_MESSAGE);
+    expect(await (await worker.heldShell()).text()).toBe(shellHtml("gus"));
+  }
+});
+
+test("an invalid shell identity cannot pin the cache to an apparent future release", async () => {
+  for (const invalid of [
+    { commit: "unknown" },
+    { committedAt: "99999999999999999999" },
+    { version: "99.01.0" },
+  ]) {
+    const worker = await workerHoldingTheOtherBoxsNewerBuild(
+      { name: "tower", build: { ...OLDER_BUILD, version: "1.0.0" } },
+      { ...NEWER_BUILD, version: "99.0.0", ...invalid },
+    );
+    expect(await (await worker.navigate("/")).text()).toBe(shellHtml("tower"));
+  }
+});
+
+test("a higher version replaces a later commit and equal versions use commit time", async () => {
+  const tower = {
+    name: "tower",
+    build: { ...OLDER_BUILD, version: "0.38.0+z" },
+  };
+  const worker = await workerHoldingTheOtherBoxsNewerBuild(tower);
+  expect(await (await worker.navigate("/")).text()).toBe(shellHtml("tower"));
+  tower.build = { ...NEWER_BUILD, version: "0.38.0+a" };
+  tower.name = "updated";
+  expect(await (await worker.navigate("/")).text()).toBe(shellHtml("updated"));
 });
 
 test("a newer or unordered build from the serving box replaces the held client", async () => {

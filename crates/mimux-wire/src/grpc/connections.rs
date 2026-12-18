@@ -25,6 +25,7 @@ impl From<ConnectionAuthentication> for pb::GetConnectionAuthenticationResponse 
             wire_contract: authentication.wire_contract.unwrap_or_default(),
             upload_size_bytes_max: authentication.upload_size_bytes_max,
             server_build: authentication.server_build.map(|build| pb::BuildIdentity {
+                version: build.version_string(),
                 commit: build.commit().as_str().to_owned(),
                 committed_at_unix_seconds: build.committed_at().as_second(),
             }),
@@ -141,7 +142,13 @@ impl TryFrom<pb::GetConnectionAuthenticationResponse> for ConnectionAuthenticati
             upload_size_bytes_max: response.upload_size_bytes_max,
             server_build: response
                 .server_build
-                .map(|build| BuildIdentity::parse(&build.commit, build.committed_at_unix_seconds))
+                .map(|build| {
+                    BuildIdentity::parse(
+                        &build.commit,
+                        build.committed_at_unix_seconds,
+                        build.version.as_deref(),
+                    )
+                })
                 .transpose()
                 .map_err(|_| DecodeModelError::InvalidField("authentication.server_build"))?,
         })
@@ -468,7 +475,54 @@ impl TryFrom<pb::TailscaleAccess> for TailscaleAccess {
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::connections::build_identity::BuildOrder;
+
     use super::*;
+
+    #[test]
+    fn authentication_preserves_build_order_across_release_and_legacy_servers() {
+        let release = BuildIdentity::parse("0123abcd", 100, Some("0.38.0")).unwrap();
+        for (version, expected) in [
+            (None, BuildOrder::Older),
+            (Some("0.1.0"), BuildOrder::Older),
+            (Some("0.37.0"), BuildOrder::Older),
+            (Some("0.38.0"), BuildOrder::Newer),
+        ] {
+            let response = pb::GetConnectionAuthenticationResponse {
+                server_build: Some(pb::BuildIdentity {
+                    commit: "4567cdef".to_owned(),
+                    committed_at_unix_seconds: 200,
+                    version: version.map(str::to_owned),
+                }),
+                ..pb::GetConnectionAuthenticationResponse::default()
+            };
+            let decoded = ConnectionAuthentication::try_from(response.clone()).unwrap();
+            let server = decoded.server_build.as_ref().unwrap();
+            assert_eq!(server.order_against(&release), expected, "{version:?}");
+            assert_eq!(
+                pb::GetConnectionAuthenticationResponse::from(decoded).server_build,
+                response.server_build
+            );
+        }
+    }
+
+    #[test]
+    fn a_present_but_empty_version_is_not_a_legacy_build() {
+        let response = pb::GetConnectionAuthenticationResponse {
+            server_build: Some(pb::BuildIdentity {
+                commit: "4567cdef".to_owned(),
+                committed_at_unix_seconds: 200,
+                version: Some(String::new()),
+            }),
+            ..pb::GetConnectionAuthenticationResponse::default()
+        };
+        assert_eq!(
+            ConnectionAuthentication::try_from(response),
+            Err(DecodeModelError::InvalidField(
+                "authentication.server_build"
+            ))
+        );
+    }
 
     fn device() -> PairedDeviceId {
         PairedDeviceId::parse("0123456789abcdef".repeat(2)).unwrap()
@@ -771,7 +825,9 @@ mod tests {
             },
             wire_contract: Some("contract".to_owned()),
             upload_size_bytes_max: Some(1024),
-            server_build: Some(BuildIdentity::parse("4567cdef", 1_795_000_000).unwrap()),
+            server_build: Some(
+                BuildIdentity::parse("4567cdef", 1_795_000_000, Some("1.2.3")).unwrap(),
+            ),
         };
         let response = pb::GetConnectionAuthenticationResponse::from(authenticated.clone());
         assert_eq!(response.machine_name.as_deref(), Some("tower"));
@@ -806,6 +862,7 @@ mod tests {
             server_build: Some(pb::BuildIdentity {
                 commit: String::new(),
                 committed_at_unix_seconds: 1_795_000_000,
+                version: None,
             }),
             ..response.clone()
         };

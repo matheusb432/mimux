@@ -3,15 +3,18 @@
 
 use std::{cmp::Ordering, fmt};
 
-/// A build's commit and when it was committed, which builds from one history order by.
+/// A recorded commit and its workspace version, absent on legacy builds.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BuildIdentity {
+    version: Option<semver::Version>,
     commit: BuildCommit,
     committed_at: jiff::Timestamp,
 }
 
 #[derive(Debug, thiserror::Error, Eq, PartialEq)]
 pub enum BuildIdentityError {
+    #[error("a build version must be a semantic version")]
+    Version,
     #[error("a build commit is 4 to 40 lowercase hexadecimal digits")]
     Commit,
     #[error("a build's commit time is out of range")]
@@ -23,33 +26,49 @@ pub enum BuildIdentityError {
 pub enum BuildOrder {
     Older,
     Newer,
-    /// The builds name the same commit or commits made in the same second, so their order is
-    /// unknown.
+    /// Neither version nor commit distinguishes which build is newer.
     Unordered,
 }
 
 impl BuildIdentity {
     /// # Errors
     ///
-    /// Returns an error when `commit` is not an abbreviated or full commit hash, or when
-    /// `committed_at_unix_seconds` is outside the range a timestamp holds.
-    pub fn parse(commit: &str, committed_at_unix_seconds: i64) -> Result<Self, BuildIdentityError> {
+    /// Rejects a malformed version or commit hash and timestamps outside the supported range.
+    pub fn parse(
+        commit: &str,
+        committed_at_unix_seconds: i64,
+        version: Option<&str>,
+    ) -> Result<Self, BuildIdentityError> {
         Ok(Self {
+            version: version
+                .map(semver::Version::parse)
+                .transpose()
+                .map_err(|_| BuildIdentityError::Version)?,
             commit: BuildCommit::parse(commit)?,
             committed_at: jiff::Timestamp::from_second(committed_at_unix_seconds)
                 .map_err(|_| BuildIdentityError::CommittedAt)?,
         })
     }
 
-    /// Reads the identity an install build recorded in its compile-time environment, as
-    /// `option_env!` returns it; a build without one, such as a development build, has none.
+    /// Combines the workspace version with the commit recorded at compile time.
+    /// A development build without a recorded commit has no identity.
     #[must_use]
     pub fn from_build_environment(
         commit: Option<&str>,
         committed_at_unix_seconds: Option<&str>,
     ) -> Option<Self> {
         let committed_at_unix_seconds = committed_at_unix_seconds?.trim().parse().ok()?;
-        Self::parse(commit?.trim(), committed_at_unix_seconds).ok()
+        Self::parse(
+            commit?.trim(),
+            committed_at_unix_seconds,
+            Some(env!("CARGO_PKG_VERSION")),
+        )
+        .ok()
+    }
+
+    #[must_use]
+    pub fn version_string(&self) -> Option<String> {
+        self.version.as_ref().map(ToString::to_string)
     }
 
     #[must_use]
@@ -62,13 +81,23 @@ impl BuildIdentity {
         self.committed_at
     }
 
-    /// How this build stands against `other`, by when their commits were made.
+    /// Versioned builds follow legacy builds. Commit times break ties within a version,
+    /// including between two legacy builds, since releases can come from a backdated mirror.
     #[must_use]
     pub fn order_against(&self, other: &Self) -> BuildOrder {
-        if self.commit == other.commit {
-            return BuildOrder::Unordered;
-        }
-        match self.committed_at.cmp(&other.committed_at) {
+        let precedence = match (&self.version, &other.version) {
+            (Some(left), Some(right)) => left.cmp_precedence(right),
+            (Some(_), None) => Ordering::Greater,
+            (None, Some(_)) => Ordering::Less,
+            (None, None) => Ordering::Equal,
+        };
+        match precedence.then_with(|| {
+            if self.commit == other.commit {
+                Ordering::Equal
+            } else {
+                self.committed_at.cmp(&other.committed_at)
+            }
+        }) {
             Ordering::Less => BuildOrder::Older,
             Ordering::Greater => BuildOrder::Newer,
             Ordering::Equal => BuildOrder::Unordered,
@@ -115,7 +144,31 @@ mod tests {
     use super::{BuildIdentity, BuildIdentityError, BuildOrder};
 
     fn build(commit: &str, committed_at_unix_seconds: i64) -> BuildIdentity {
-        BuildIdentity::parse(commit, committed_at_unix_seconds).unwrap()
+        BuildIdentity::parse(
+            commit,
+            committed_at_unix_seconds,
+            Some(env!("CARGO_PKG_VERSION")),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_backdated_release_follows_private_builds_and_earlier_releases() {
+        let release = BuildIdentity::parse("0123abcd", 100, Some("0.38.0")).unwrap();
+        for version in [None, Some("0.1.0"), Some("0.9.0"), Some("0.38.0-rc.1")] {
+            let older = BuildIdentity::parse("4567cdef", 200, version).unwrap();
+            assert_eq!(release.order_against(&older), BuildOrder::Newer);
+            assert_eq!(older.order_against(&release), BuildOrder::Older);
+        }
+    }
+
+    #[test]
+    fn commit_time_breaks_ties_for_legacy_builds_and_equal_version_precedence() {
+        for (first, second) in [(None, None), (Some("1.0.0+z"), Some("1.0.0+a"))] {
+            let older = BuildIdentity::parse("0123abcd", 100, first).unwrap();
+            let newer = BuildIdentity::parse("4567cdef", 200, second).unwrap();
+            assert_eq!(older.order_against(&newer), BuildOrder::Older);
+        }
     }
 
     #[test]
@@ -137,21 +190,25 @@ mod tests {
     }
 
     #[test]
-    fn only_a_commit_hash_and_a_representable_time_identify_a_build() {
+    fn malformed_build_fields_are_rejected() {
         assert_eq!(
-            BuildIdentity::parse("0123ABCD", 0),
+            BuildIdentity::parse("0123abcd", 0, Some("0.38")),
+            Err(BuildIdentityError::Version)
+        );
+        assert_eq!(
+            BuildIdentity::parse("0123ABCD", 0, None),
             Err(BuildIdentityError::Commit)
         );
         assert_eq!(
-            BuildIdentity::parse("abc", 0),
+            BuildIdentity::parse("abc", 0, None),
             Err(BuildIdentityError::Commit)
         );
         assert_eq!(
-            BuildIdentity::parse("main", 0),
+            BuildIdentity::parse("main", 0, None),
             Err(BuildIdentityError::Commit)
         );
         assert_eq!(
-            BuildIdentity::parse("0123abcd", i64::MAX),
+            BuildIdentity::parse("0123abcd", i64::MAX, None),
             Err(BuildIdentityError::CommittedAt)
         );
     }

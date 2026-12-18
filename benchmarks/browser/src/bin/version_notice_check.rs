@@ -143,6 +143,7 @@ async fn answer_authentication(
         wake_relay_listen: None,
         passcode_cleared_at_unix_seconds: None,
         server_build: committed_at_offset_seconds.map(|offset| pb::BuildIdentity {
+            version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             commit: SERVER_COMMIT.to_owned(),
             committed_at_unix_seconds: app_committed_at + offset,
         }),
