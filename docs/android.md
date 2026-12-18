@@ -148,3 +148,11 @@ Google Play Protect may also ask to send the app to Google for a scan. On some p
 
 The phone keeps its computer list and settings, and the wake relay starts again.
 If the update fails, check that the computer is awake and the phone is on Tailscale, then tap **Try again**.
+
+### Unattended updates on Android 8.1
+
+With Mimux installed, connect the phone by USB to the computer that publishes Android builds. From its Mimux checkout, run `just android auto-update <serial> start` with the serial from `adb devices -l`. Once the first check reports, you can unplug the cable.
+
+A helper runs on the phone with Android's debugging shell permissions. It checks that computer's Tailscale HTTPS address every five minutes, including when Mimux is in the background. It downloads newer Mimux releases for the phone's architecture and verifies the package name, signing certificate and version before installing. It opens no network listener. If the computer is asleep, the helper retries on the next check.
+
+The helper survives a Mimux update. If the phone reboots or Android stops the helper, reconnect USB and run the start command again. With USB connected, use `just android auto-update <serial> status` for the last result and `just android auto-update <serial> stop` to go back to manual updates. An installation already in progress can finish.

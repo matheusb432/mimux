@@ -53,6 +53,12 @@ Tapping **Update** opens Android's install permission setting if needed. With pe
 [The manifest](../../crates/mimux-android/android/app/src/main/AndroidManifest.xml) declares `REQUEST_INSTALL_PACKAGES` and [InstallReceiver](../../crates/mimux-android/android/app/src/main/java/com/mimux/android/InstallReceiver.java), which opens Android's confirmation and reports the result.
 [The Rust bridge](../../crates/mimux-android/src/android/updater.rs) connects these Java calls to the update worker and maps the installer result back to the home screen.
 
+### USB-started automatic updates
+
+[Unattended updates](../android.md#unattended-updates-on-android-81) describes setup and lifetime.
+[The management script](../../scripts/android-auto-update/manage.sh) compiles the helper independently of the APK and starts it under the debugging shell on Android 8.1. [The worker](../../scripts/android-auto-update/AutoUpdate.java) pulls from the publishing host and stages a bounded download in the shell’s private directory. [The installer](../../scripts/android-auto-update/MimuxPackage.java) uses Android 8.1’s package parser to check both APKs and confirms the installed version after replacement.
+See [Android verification](verification.md#android-app) for the signed upgrade check.
+
 ### USB updates
 
 After publishing, the recipe installs the same build over adb on USB phones that already have the app and whose installed fingerprint differs. It skips emulators and wireless adb devices.
