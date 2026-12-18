@@ -17,7 +17,7 @@ Add changes as sequential, simple SQLx migrations to the tasks catalog and prese
 SQL macros check queries against the development database that `just setup` and `just infra migrate-dev` create.
 
 The module keeps no project table of its own: `tasks_project_settings` holds its settings keyed by project ID, without a foreign key into core's catalog.
-`tasks_legacy_projects` holds the title, source, task directory, and creation and pause times of projects the module knew before core's list owned them, which mimux-server registers in core and then deletes; the settings migration fills it.
+The settings migration populates `tasks_legacy_projects` with each legacy project's title, source, task directory, and creation and pause times. Mimux-server registers those projects in core, then deletes the legacy rows.
 
 Task files use canonical `created_at` and `completed_at` values as described in [`task.md`](task.md); database migration does not scan or transform vault metadata.
 

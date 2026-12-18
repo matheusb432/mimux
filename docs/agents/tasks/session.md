@@ -52,7 +52,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
   The handler releases the guard before delivering the result, and no provider work runs under it.
 - The server waits at most 30 minutes for a decision (`DEADLINE_EXCEEDED`) and 30 seconds for the task-writer guard (`UNAVAILABLE`, with nothing changed).
   Shutdown answers a prompt still waiting with `UNAVAILABLE`, and each stream's task is tracked so that accepted work gets the shutdown grace period.
-  A result the frontend left before receiving is logged by session ID only.
+  If the frontend disconnects before receiving the result, the server logs only the session ID.
 - Frontend prompting races the confirmation stream; a stream that ends first abandons the prompt and restores the terminal.
   Dialoguer cannot be cancelled, so a prompt abandoned before it starts never touches the terminal, and one that has started is restored once it takes raw input, within a bound; `crates/pwf-cli/src/confirmation.rs` owns that workaround.
   Ctrl-C restores the cursor and ends by SIGINT.
@@ -72,7 +72,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
   Dry-run checks that directory without starting a process; the earlier confirmation warning checks the frontend's current directory because preflight carries no launch directory.
 - Codex preparation runs on a blocking thread after dispatch, with bounded request, overall, and reap deadlines in the frontend launch code.
   The app-server is killed and reaped on success, failure, and panic.
-  A successfully named thread can launch after a failed shutdown, with a warning; a failure before naming reports the end of stderr and starts no setup.
+  If Codex returned a thread name, launch proceeds with a warning even if shutdown fails. If preparation fails before returning a name, the CLI reports the tail of stderr and skips setup.
 - Before it runs Codex, the launch saves the named thread with its `PWF_SESSION` and working directory on the frontend's host, so `pwf-mcp` finds the dispatch when Codex's shared app-server daemon serves the thread, as [the MCP server](mcp.md#contracts) describes; a save that fails warns and still launches.
   `codex resume` with its `-c` effort override starts its own app-server rather than the daemon, so its MCP children inherit the launch environment.
 - Accept one to eight unique task IDs from one project, the bound [`SESSION_TASKS_MAX`](../../../crates/pwf-models/src/session.rs) that mimux also gives an agent's linked tasks, since `PWF_SESSION` hands a session's tasks to its agent; `pwf task land` takes one session's IDs under the same bound.
@@ -82,8 +82,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 - Resolve and validate every selected task before confirmation or dispatch.
   One failed task aborts the whole plan.
   A multi-task session starts one agent process; it does not fan out into independent sessions.
-- Planning failures keep their cause.
-  An unknown project and a missing task map to `NOT_FOUND`; a closed task, invalid task metadata, or an unusable project path to `FAILED_PRECONDITION`; a store read, including an ambiguous task identity, to `INTERNAL` because the vault port's error is opaque and every other task read classifies it the same way.
+- An unknown project or missing task returns `NOT_FOUND`. A closed task, invalid task metadata, or unusable project path returns `FAILED_PRECONDITION`. Store read failures, including ambiguous task IDs, return `INTERNAL` because the vault port exposes an opaque error, as with other task reads.
 - Retain one opaque adapter-issued revision per selected task in the prepared dispatch.
   After acceptance, validate the complete set in one expectation-only task write set before returning the inline launch.
   Any changed task aborts the entire dispatch.
@@ -102,7 +101,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 - Blocker inspection is informative and never changes launch eligibility.
   Warn for direct active, backlogged, or cancelled blockers, missing references, malformed metadata, and unavailable reads.
   Missing references are not blockers.
-  Omit done blockers from session warnings because they are satisfied lineage, and blockers among the session's own tasks because the session works on them.
+  Omit completed blockers and blockers included among the selected tasks from session warnings.
   Do not traverse transitive blockers or inject computed status into the task body.
 - Convert CLI values into bounded `SessionTaskIds` before constructing the generated `SessionRequest`, and validate them again into `PlanSession` on the server; keep the collection typed through planning and dispatch.
   Session protobuf messages carry repeated task IDs directly.
@@ -150,7 +149,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
   Supervision ends when the command's shell exits, so background children may outlive the reported result.
   Finish reports echo the setup ID returned by the start report.
 - `SessionSetups` keeps per-task status until server restart and ignores finish reports for superseded setup IDs.
-  A setup beyond its execution limit and abandonment grace stops blocking new starts; a late finish for its ID can record the real result.
+  Once a setup exceeds its execution limit and abandonment grace period, new setups can start. A late finish report can still record the outcome for that setup ID.
   `GetSessionSetup` can wait for completion, bounded by the handler's wait limit.
 
 ## Context

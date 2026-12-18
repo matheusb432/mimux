@@ -20,6 +20,6 @@ Enable an index when you want one page with links to every task and study note:
 pwf project edit app --snapshot-enabled true
 ```
 
-The server writes `pwf-index.md` on startup and refreshes it about once a minute. Manual edits to this file are replaced on a later refresh. Disabling snapshots leaves the last generated file in place.
+The server writes `pwf-index.md` on startup and refreshes it about once a minute. A refresh overwrites manual edits to this file. Disabling snapshots leaves the last generated file in place.
 
-The authored `<project title>.md` page remains available for your own content. Task and note commands leave it unchanged.
+Use `<project title>.md` for your own content. Task and note commands leave it unchanged.

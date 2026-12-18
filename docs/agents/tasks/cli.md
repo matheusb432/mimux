@@ -213,7 +213,7 @@ The TUI uses the same column width with one separating space; longer note IDs re
 `pwf task list`, `pwf ls`, and `pwf PROJECT` fold by default as [`group.md`](group.md) describes, so `-n` and the `... and N more` notice count rows.
 A collapsed blocker row renders `⏵ FOO-0001  :: title (+2 blocked)`; a collapsed group row renders `⏵ release_prep (3)  FOO-0012 :: title` with its representative's unpadded identifier.
 On terminals a group's chevron and bold name take its color from `pwf_models::settings::task_group_color`, shared with the TUI and Neovim.
-When any row shows a fold marker, rows without one start with two spaces in its place, so identifiers align and an unrelated row never looks nested; listings without folded rows keep identifiers in the first column.
+If any row has a fold marker, rows without one start with two spaces to align their identifiers and distinguish them from nested rows. Without folded rows, identifiers start in the first column.
 `--tree` expands every row: expanded rows start with `⏷`, groups show `⏷ name (count)` with the full path only at the top level, and members and dependents indent two columns per level; on terminals a group's members carry a `▎` stripe in its color in that space.
 `--flat` restores one row per task.
 `--group PATH` requires `--project` and lists that group's contents expanded.
@@ -246,14 +246,14 @@ An explicit project, including `pwf PROJECT`, and `--all` bypass both, so `--all
 ## Session dispatcher
 
 `pwf session` without task IDs, with standard input and output on a terminal, opens [the dispatcher](tui.md#session-dispatcher) to pick them; elsewhere it fails as a missing argument does, with exit 2, before connecting to the server.
-The other options are where the dispatcher's choices start, which it can change before dispatching, as [the dispatcher](tui.md#session-dispatcher) describes; its command line shows what applies to the picked tasks.
-It reads [the settings snapshot](settings.md#session-defaults) for those choices, so invalid settings fail it as they fail `session-options`; a session given its IDs leaves the settings to the server.
-Enter there is the confirmation, so the dispatch runs as `-y` would, and `--dry-run` prints the selection's dry run instead; Esc leaves with exit 0 and no output.
+Command-line options set the initial choices. The user can change them before dispatching, and the displayed command shows what will apply to the selected tasks. See [the dispatcher](tui.md#session-dispatcher).
+The dispatcher reads [the settings snapshot](settings.md#session-defaults) and fails on invalid settings, like `session-options`. When the command includes task IDs, the server reads the settings.
+Enter confirms the dispatch just like `-y`. With `--dry-run`, it prints the dry run for the selection. Esc exits 0 without output.
 [`session.md`](session.md) owns the dispatch that follows.
 
 ## Session options
 
-`pwf session-options` prints the choices `pwf session` accepts and what a session that leaves them out uses, from the settings snapshot that [`settings.md`](settings.md#session-defaults) describes, so frontends can offer them without reading `session.toml`.
+`pwf session-options` prints the choices and defaults for `pwf session` from the settings snapshot described in [`settings.md`](settings.md#session-defaults). Frontends can use it without reading `session.toml`.
 It is a root command of its own because `pwf session` reads its positional words as task IDs.
 `--json` writes one object; consumers ignore fields they do not know, so adding a field is compatible:
 
@@ -279,11 +279,11 @@ The MCP `project` tool marks the same states as `[paused]` and `[unmanaged]`.
 
 `pwf project remove ID` (alias `rm`) confirms with the project's status, task directory, and source, then sends `DeleteProject`; `--yes` skips the prompt and is required without a terminal.
 The removal deletes the core project, its profile places and saved tabs, pwf's settings row with its groups, group members, and fold choices, and gtl's settings row with its status, in one write, and replication removes them on joined boxes too.
-It prints the task directory and source checkout it kept on disk and what it dropped; [Projects](../../tasks/projects.md#pausing-and-removing) states what pwf reads afterwards.
+The command reports what it deleted and which task directory and source checkout it left on disk. See [Projects](../../tasks/projects.md#pausing-and-removing) for what pwf can read after removal.
 
 ## Task directory relocation
 
-`pwf project edit ID --tasks PATH` moves the project's task directory and updates the registry through `RenameProject` with the current ID and title; a `RenameProject` that changes the ID is refused, since IDs are the project catalogue's, so the server stages the copy, holds the mutation guard, and keeps the old directory intact until both the registry and files commit.
+`pwf project edit ID --tasks PATH` moves the project's task directory and updates the registry through `RenameProject` with the current ID and title. The project catalogue controls IDs, and `RenameProject` rejects ID changes. The server stages the copy, holds the mutation guard, and keeps the old directory intact until both the registry and file changes commit.
 Task IDs, task-file bytes, and the next task number are unchanged.
 It may accompany the other `edit` flags, which apply after the move.
 A destination that holds files, lies inside the current task directory, or lies inside another project's task directory is refused with exit 1 before any file changes.

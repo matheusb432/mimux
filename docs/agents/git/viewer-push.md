@@ -15,13 +15,13 @@ One background query supplies the dock, commit panel, menu, and shortcut after t
 Tab activation and diff rows do not wait for this query; discard results whose view, server, or push-refresh identity no longer matches.
 A diff targets its selected commit, or the newest displayed commit.
 Projects captures the current branch tip; the terminal Projects screen captures it the same way under the pager's confirmation preference.
-The terminal pager sends the checkout its snapshot showed with its selected or newest listed commit; preparation and execution refuse with `CheckoutChanged` or `CommitRemoved` like a diff push.
+The terminal pager sends the checkout from its snapshot and the selected commit or newest listed commit. As with a diff push, preparation and execution can reject the request with `CheckoutChanged` or `CommitRemoved`.
 Preparation resolves the configured upstream and creates a server-owned operation with an exact SHA and destination ref.
 Dirty files are allowed and counted in the preview; viewer push never stages, commits, forces, mirrors, or pushes tags.
 
 The compact confirmation opens beside its Push trigger, with the reviewed project, branch destination, commit count, and short SHA visible.
 Details & command expands the full repository, upstream, SHA, exact server-built command, copy action, and typed argument help.
-The accent confirmation receives focus so Enter confirms; Escape cancels and restores focus to the trigger.
+Focus starts on the highlighted confirmation button so Enter confirms. Escape cancels and returns focus to the Push trigger.
 Expanding details keeps the actions fixed beside the trigger; small viewports scroll the details and retain the actions.
 Settings → Git offers No confirmation on push in the viewer, off by default.
 Its independent `[viewer_push].confirm` key defaults to `true`; disabling confirmation applies to every viewer push, including unregistered repositories.

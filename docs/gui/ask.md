@@ -2,27 +2,27 @@
 
 The Ask window holds Claude Code conversations about what you are looking at: one for each project you summoned it from, and a plain one.
 It is a third window role with its own process, application id `io.github.mimux.Gui.Ask.p<port>`, launcher entry, and log, and takes no `--profile`.
-It draws its terminal below a header bar naming the conversation it shows, such as `ask · Mimux`, between GNOME's configured window buttons, drawn as [flat icons](panels.md#glass-light); its close button and Alt+F4 minimize it as a toggle does, keeping it and its conversations running, while `mimux-gui ask stop` ends the window.
+The header shows the conversation name, such as `ask · Mimux`, between GNOME's configured window buttons, which appear as [flat icons](panels.md#glass-light). The close button and Alt+F4 minimize the window and keep its conversations running, just like toggling it. `mimux-gui ask stop` ends the window.
 In GNOME, [Mimux Shell](quake.md#mimux-shell) keeps the minimized window out of the dash, the overview, and Alt+Tab, so it has an icon there only while it shows.
-While a conversation the window started has not reported its agent, as Claude Code's `SessionStart` hook does to Mimux, the header says Starting Claude Code… below the conversation's name, for at most [a bound](../../crates/mimux-gui/src/ask.rs).
+The header shows Starting Claude Code… below the conversation's name until the agent reports in through Claude Code's `SessionStart` hook or the [startup timeout](../../crates/mimux-gui/src/ask.rs) expires.
 It has no tab row, palette, or Agents sidebar, and Ctrl+Comma toggles its [Appearance panel](configuration.md#appearance-panel); a failed summon or a lost server connection is named over the terminal's bottom left corner, and losing the server shows the [same panel](tabs.md#closing-tabs-and-the-window) as the other windows.
 It needs [Claude Code](https://code.claude.com/docs/en/overview) installed on the machine, since each conversation starts it through the launcher that `[ask]` configures below.
 
 `mimux-gui ask toggle` shows and hides it:
 
 - While the Ask window has focus, it minimizes.
-- Otherwise it reads, through the `context` action each session and quake window publishes on the session bus, which of the port's windows has focus and the session its shown tab shows. When that tab belongs to a project, the Ask window shows the project's conversation; when it does not, or no Mimux window has focus, it shows the plain one. It raises the window, starting the Ask window when none runs.
+- Otherwise it uses the `context` action on the session bus to find the focused session or quake window on that port and the session in its active tab. It shows the project's conversation if the tab belongs to one. A tab outside a project or no focused Mimux window opens the plain conversation. The command raises Ask, starting it if needed.
 
 `mimux-gui ask` raises a running Ask window as it is, and starts one on the plain conversation.
 Nothing starts the Ask window at login; the first toggle starts it.
-`mimux-gui ask --background` starts one minimized and on no conversation, so it sets up its renderer off screen and the first toggle only raises it; it leaves a running Ask window as it is, and exits without the recovery window while the server does not answer. GNOME keeps such a window off screen from its first frame; desktops without minimizing, such as Hyprland, would show it.
+`mimux-gui ask --background` starts Ask minimized without opening a conversation. It initializes the renderer off screen so the first toggle just raises it. The command leaves any running Ask window alone and exits without a recovery window if the server is unreachable. GNOME keeps the window off screen from its first frame. Desktops without minimization, such as Hyprland, show it.
 Each conversation runs Claude Code in a session outside every project on this machine, named `ask` for the plain one and `ask-<session>` after a project's main session, with a number added while that name runs, in the Ask home.
 [The launch command](../../crates/mimux-models/src/ask.rs) runs the configured launcher there, a program that starts Claude Code and passes its arguments on, such as `claude` or an account's wrapper, which picks the Claude home.
 It starts Claude Code with the configured model and names the session after the conversation's label. A project's conversation also mounts the project's directory, whose `CLAUDE.md` loads.
-The line starts with a space, so shells that ignore such lines, as zsh with `HIST_IGNORE_SPACE` does, keep it out of their history, and clears the screen before Claude Code starts, so the window does not show the typed line.
+The command starts with a space to stay out of the history of shells that ignore such lines, such as zsh with `HIST_IGNORE_SPACE`. It clears the screen before starting Claude Code so the command itself isn't visible.
 The window remembers each conversation's session in `gui/<port>/ask.json` and keeps it while the session runs, so a restarted window, as after `just update`, shows it again.
-A conversation lasts until Claude Code exits, which ends its session: the window minimizes when it showed that conversation, and the next summon for it starts a fresh one, in a tab of its own even when the ended conversation's terminal had not stopped yet.
-A start whose launch line the server could not type ends the session it created, so a retry takes the same name, and says why over the terminal.
+Claude Code exiting ends the conversation's session. Ask minimizes if that conversation was active. The next summon starts a fresh conversation in a new tab, even if the old terminal hasn't stopped yet.
+If the server cannot type the launch command, Ask ends the session it created and shows the error over the terminal. A retry can then reuse the same session name.
 Its agent appears in the [Agents panel](agents.md#agents-panel) like any other. You can answer permission prompts in the Ask window or, when Claude Code reports them to Mimux, in the panel's waiting list.
 
 Each summon writes what you viewed to the conversation's context pointer, `gui/<port>/ask/<session name base>.json`: the project, and the session and host of the tab you came from.
@@ -47,7 +47,7 @@ A settings override holds only the settings it changes, and the rest stay as Mim
 
 A list in the override replaces the built-in list whole, so a `hooks.UserPromptSubmit` list replaces Mimux's context hook and has to repeat `mimux ask context || true` to keep the summon context.
 Each override applies from the next conversation, and deleting one brings back the built-in file.
-An override the window cannot read, such as a symbolic link to a missing file or folder, and a settings override that is not a JSON object start no conversation until they are corrected, and the window names the file or link over the terminal meanwhile.
+Ask waits for you to fix an unreadable override, such as a symlink with a missing target, or a settings override that is not a JSON object. It names the file or link over the terminal.
 
 The Ask window reads `[ask]` in Mimux's `config.toml` before each new conversation. Changes leave running conversations alone.
 When you omit `launcher` or `model`, Ask uses the [built-in defaults](../../crates/mimux-models/src/ask.rs).
@@ -81,6 +81,6 @@ The first conversation in a fresh Ask home shows Claude Code's workspace trust d
 `just update` stops the quake and Ask windows but leaves the session window running; once the server runs the new build, it starts an Ask window that ran in GNOME again minimized, in that window's desktop session.
 A session or quake window from a build older than the `context` action answers no context, so Ask shows the plain conversation for it until that window restarts; the Ask window's log names each window whose context it did not read.
 A corrupt `gui/<port>/ask.json` stops the Ask window from starting, as a corrupt `quake.json` stops the quake, and the launch's notification names the file.
-Under Wayland, a window raises itself only with an activation token, and GNOME hands a custom keybinding's command none, so a running Ask window asks [Mimux Shell](quake.md#mimux-shell) to raise it, and presents itself with the launcher's token when no extension does, as on other desktops or under an extension older than that request; on GNOME, when Mimux Shell then does not answer at all, it says once a launch, over its terminal, that Mimux Shell is not running, as [the quake does](quake.md#without-mimux-shell).
+Under Wayland, raising a window requires an activation token. GNOME custom shortcuts supply none, so a running Ask window asks [Mimux Shell](quake.md#mimux-shell) to raise it. If the extension is unavailable or too old to handle the request, Ask falls back to the launcher's token. On GNOME, if the extension does not answer at all, Ask shows a notice over the terminal once per launch, as [the quake does](quake.md#without-mimux-shell).
 The Ask window's log says whether each raise had a token and names a raise Mimux Shell refused.
 The log also names how long each summon took: reading the project and this machine's sessions, starting or reusing the conversation, and showing its tab.

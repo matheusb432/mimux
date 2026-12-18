@@ -9,7 +9,7 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
 - One module per tool: `crates/pwf-mcp/src/{task_get,task_find,task_add,task_update,task_land,task_claim,project,note_add}.rs`.
 - Claim streams and reconnection: `crates/pwf-mcp/src/claims.rs`.
 - Codex caller directories and claim lifetimes in a shared process: `crates/pwf-mcp/src/codex.rs`.
-- Dispatched-task associations retained across Claude process restarts, and those of the Codex threads pwf launches: `crates/pwf-mcp/src/session_context.rs`.
+- Task associations for restarted Claude sessions and Codex threads launched by pwf: `crates/pwf-mcp/src/session_context.rs`.
 - Box-local association storage: `crates/pwf-client/src/agent_session.rs`.
 - Input vocabulary and task-ID parsing: `crates/pwf-mcp/src/vocabulary.rs`.
 - Executable: `crates/pwf-app/src/bin/pwf-mcp.rs`, built only with the opt-in `mcp` feature.
@@ -19,7 +19,7 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
 
 - Token cost is the primary constraint.
   Every agent session loads the tool list and instructions, so keep the tool count fixed, descriptions one sentence, and parameter docs short.
-  Parameter docs still state the input rules an agent cannot guess, such as the characters tags and group names accept and that `project` takes an ID or name.
+  Document input rules such as the characters allowed in tags and group names and the accepted forms of `project` (ID or name).
   The stdio contract bounds the serialized tool list; raise it only for a deliberate new capability.
 - Every tool carries `_meta` `anthropic/alwaysLoad`, so Claude Code loads its schema when the session starts instead of deferring it behind a tool search.
 - Instructions stay at most four lines with the key sentence first, because Codex shows only the first line before tool search.
@@ -45,7 +45,7 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
 - `task_add` and `task_update` accept `group`, a name or path whose missing groups are created and reported as `created group path` lines, and `followup`, which stores the fold choice.
   An empty `group` on `task_update` removes membership.
   `task_get` reports `group:` and `fold:`, and `project` with an ID lists `group path (N open)` lines in tree order.
-- `task_add` reports `<ID> created: <path>`; when the task was saved but reading its path back fails, it reports `<ID> created` and a `warning:` line telling the agent not to add it again, rather than an error that invites a retry.
+- `task_add` reports `<ID> created: <path>`. If the task was saved but its path could not be read, it reports `<ID> created` with a `warning:` line telling the agent to skip the retry.
 - `task_update` applies metadata edits before a status change; when it also closes the task, it first reads the task's status, so a close that would be refused writes nothing and names the call that works.
   Without a status, `report` and `commits` amend a closed task through `UpdateTask`.
   Reopening a closed task accepts the activation confirmation because the agent requested it.
@@ -84,7 +84,7 @@ See [deployment](../../../AGENTS.md#deployment) before installing.
 mimux's `just update` installs matching `pwf`, `pwf-mcp`, and mimux-server executables from this checkout.
 `mimux agents install` registers `pwf-mcp` for Claude Code and Codex as [MCP registration](../mcp.md#registration) describes.
 
-Codex forwards only allowlisted environment variables to MCP servers, so its entry forwards those [the registered entries](../../../crates/mimux-cli/src/agents/install/registered.rs) list: the caller's `PWF_SESSION`, `CODEX_HOME` for that profile's writer locks, and the variables that let `pwf-mcp` reach the same server as the CLI.
+Codex forwards MCP environment variables from an allowlist. [The registered entries](../../../crates/mimux-cli/src/agents/install/registered.rs) include `PWF_SESSION`, `CODEX_HOME` for the profile's writer locks, and the variables `pwf-mcp` needs to reach the same server as the CLI.
 It forwards them from the process that starts the child, which for a plain `codex` or `codex resume` is its shared app-server daemon, so [the Codex thread association](#contracts) carries the dispatch there.
 On Linux, dropping `XDG_RUNTIME_DIR` makes the child use the temporary-directory fallback instead of the running server's socket, so MCP calls fail even when `pwf doctor` succeeds in the shell.
 `MIMUX_PORT` preserves the server instance the session selected, `MIMUX_RUNTIME_DIR` preserves explicit endpoint overrides, `MIMUX_CONFIG` preserves an explicit location of Mimux's configuration, and `XDG_CONFIG_HOME` preserves the locations of `pwf/client.toml`, including forwarded sockets, and of Mimux's configuration otherwise, whose `server.port` selects the instance when no variable does.

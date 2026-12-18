@@ -36,7 +36,7 @@ An unresolved root must not offer home-directory uploads.
 Profile changes reload listings in place without navigation because hidden workspace views remain mounted.
 
 Hidden-file filtering applies before pagination and traversal and composes with project ignore rules.
-[Ignore rules](../../crates/mimux-infra/src/fs/project_file_visibility.rs) follow an edited `.gitignore` within seconds, and hide a directory whose files they all ignore only when a bounded scan of its tree finishes.
+[Git ignore rules](../../crates/mimux-infra/src/fs/project_file_visibility.rs) pick up edits to `.gitignore` within seconds. A directory is hidden when a scan of its tree completes within the scan limit and confirms that every file is ignored.
 The browser preference participates in request and cache identity across profiles.
 Explicit paths remain readable; opening a hidden directory filters its children.
 Listing and search share classification for symlinks and missing metadata.
@@ -60,7 +60,7 @@ Keep query identity, retained pages, and invalidation aligned.
 
 Reads bound metadata size and bytes read.
 A read with [preview bounds](../../crates/mimux-wire/proto/mimux/v1/file_service.proto) sends only what a preview shows: the start of longer text, raster images scaled down to the bound's edge, and no bytes of audio, archives, or other content no preview shows, so their size need not fit the whole-read cap.
-Names choose images and audio; [any other file](../../crates/mimux-application/src/files/read_file.rs) is text unless its name guesses otherwise and its first bytes hold a NUL, because guesses call text such as `.sql` or `.ts` binary.
+The filename determines whether a file is an image or audio. [Other files](../../crates/mimux-application/src/files/read_file.rs) are treated as text unless the filename suggests a binary format and the first bytes contain a NUL. Requiring both avoids misclassifying text files such as `.sql` and `.ts`.
 Every read reports the file's size and a version from its modification time and size; a request naming the version it holds is answered unchanged without data.
 A host whose Mimux predates preview bounds reads the whole file, and clients treat a response without a data kind as whole.
 [Absolute paths](../../crates/mimux-models/src/files.rs) enter read requests and working-directory ports as checked values; directory requests retain their owned UTF-8 path buffer.
@@ -75,7 +75,7 @@ An upload naming a configured host runs `mimux project upload <project> - --name
 The forwarder reads the stored path from that JSON report and recognizes a host whose Mimux predates the command by exit status 2 without the `"mimux: "` error prefix, so keep the command's arguments, report, and error prefix compatible.
 The browser's uploads stay on this machine, except the terminal's quick upload from a session on another host, which forwards the whole file into that host's copy of the session's project; its dialog names the project and host instead of a folder, since that host resolves the folder.
 
-A read, or a listing of a folder a terminal session shows, that names a configured host runs `mimux forward <method>` there over SSH with the request, its host cleared, on its input; that host's server answers it as it answers its own clients, and the reply carries its response or its status with details, so callers see the host's own errors.
+A read or terminal folder listing for a configured host runs `mimux forward <method>` on that host over SSH. It sends the request on standard input with the host field cleared. The remote server handles the request like a local one and returns either the response or the status with details, so callers see the remote server’s errors.
 `mimux forward` refuses requests that name a host, so a relay never chains.
 A session's listing keeps subfolders and only the files its project's [quick-read policy](../../crates/mimux-models/src/project/quick_read.rs) allows, and a project that disables quick-read refuses it, as [terminal paths](terminal/activity.md#activity-and-quick-read) resolve.
 Files dropped on mimux-gui's terminals upload into the session's own machine, as [its guide](../gui/input.md#uploading-files) describes.
@@ -85,15 +85,15 @@ The project uploads route bypasses Git filtering within that destination.
 ## Resumable browser uploads
 
 The browser's picker takes several files in one pick and sets no type filter, so iOS keeps offering its photo library, camera, and Files.
-Every picked file must pass the upload constraints, or the pick selects nothing and its toast names the offending file when the pick held several; one dialog confirms the pick and, for several files, lists each with its size, their total, and the destination.
-The browser sends the files one after another, each as [resumable upload session](../../crates/mimux-wire/proto/mimux/v1/file_service.proto) chunks, each chunk a `Blob` slice behind a client-encoded gRPC-Web prefix so its bytes never enter WebAssembly memory, and the dialog shows the bytes sent across the whole pick and which file is uploading.
-The browser's names can repeat within a pick: a project destination keeps them and numbers each repeat as it commits, while for another folder the browser numbers the repeats before the dialog lists them, as the server would; such a folder still refuses a name it held before the pick, as it does for one file.
+Every selected file must pass the upload constraints for the selection to proceed. For a multi-file selection, the error toast names the offending file. A single dialog confirms the selection and, for multiple files, lists each file and its size, the total size, and the destination.
+The browser uploads files in sequence using [resumable upload sessions](../../crates/mimux-wire/proto/mimux/v1/file_service.proto). It sends each chunk as a `Blob` slice after a client-encoded gRPC-Web prefix, keeping the file bytes out of WebAssembly memory. The dialog shows the total bytes sent and the file currently uploading.
+When selected filenames repeat, a project destination keeps the names as submitted and numbers duplicates on commit. For other folders, the browser uses the server’s numbering rules to rename duplicates before confirmation. An upload to such a folder still fails if the resulting name already exists there, just as it does for a single file.
 A session checks its destination when created and again on commit, which keeps the ordinary upload's naming, overwrite, confirmation, and numbering rules.
 A chunk is written only where the staged bytes end and every append returns the staged length, so a chunk retried after a lost response is never written twice.
 After a lost connection the browser waits with backoff, cut short when the page returns to the foreground, asks the server how much it staged, and continues from there; [the shared steps](../../crates/mimux-client/src/resumable_upload.rs) own retry limits and which failures retry.
-Files uploaded before a failure stay uploaded, and the dialog names the file that failed; its Retry action continues that file's session and then the files after it, and closing the dialog deletes that session and leaves the listing refreshed for the files that uploaded, while the quick upload then shows the paths of those files to copy.
+Files uploaded before a failure stay uploaded, and the dialog names the file that failed. Retry continues that file’s session before moving on to the remaining files. Closing the dialog deletes the failed file’s session and leaves the listing refreshed for the completed uploads. Quick upload shows the paths of those files for copying.
 A server whose Mimux predates sessions receives the file in one request, whose [timeout](../../crates/mimux-client/src/lib.rs) grows with its size.
-Sessions live in the server process and [stage their bytes](../../crates/mimux-infra/src/fs/upload_staging.rs) under its data root, which it empties on start; [the session table](../../crates/mimux-application/src/files/upload_sessions.rs) owns the per-device and server-wide bounds and the idle lifetime, sweeping expired sessions on each session request.
+Sessions live in the server process and [stage their bytes](../../crates/mimux-infra/src/fs/upload_staging.rs) under its data root. The server empties the staging area at startup. [The session table](../../crates/mimux-application/src/files/upload_sessions.rs) sets device and server limits and the idle lifetime, and removes expired sessions on each session request.
 Commit moves the durably written staged file into place by hard link, or by copy onto another filesystem, and keeps it when the destination refuses it.
 Sessions only target this machine; uploads into another host's project keep forwarding whole files.
 Upload constraint retries and failure completions must leave a disposed view untouched.
@@ -162,9 +162,9 @@ Unsupported, oversized, or malformed highlighting falls back to plain text.
 
 ## Native previews
 
-[mimux-gui's session files](../../crates/mimux-gui/src/session_files.rs) read a file with `ReadFile` on the session's machine and the window's runtime, bounded to the text it shows and with images whole, and [its previews](../../crates/mimux-gui/src/file_preview.rs) apply the shared [preview rules](../../crates/mimux-models/src/file_preview.rs): HTML shows as highlighted source, audio and other content without a text type has no preview, and text past its shown bound shows its beginning.
-The response's data kind says whether the file continues, since the server ends a file's start on a whole character, short of the bound.
-A line longer than the preview's row bound continues on rows of its own, as the browser's source rows do, because a text view lays out each line as one paragraph; U+0000, which a text view refuses, shows as U+2400.
+[mimux-gui’s session files](../../crates/mimux-gui/src/session_files.rs) use the window’s runtime to call `ReadFile` on the session’s machine. Reads request text up to the display limit and images in full. [The native preview](../../crates/mimux-gui/src/file_preview.rs) applies the shared [preview rules](../../crates/mimux-models/src/file_preview.rs). HTML appears as highlighted source, long text shows its beginning, and audio and other content without a text type have no preview.
+Use the response’s data kind to tell whether the file continues. The server ends a truncated text response at a character boundary, which can fall short of the byte limit.
+Like the browser’s source preview, the native preview splits lines that exceed the row limit. This bounds layout work because the text view treats each line as a paragraph. It also displays U+0000 as U+2400 because the text view rejects U+0000.
 [Markdown runs](../../crates/mimux-gui/src/file_preview/markdown.rs) convert documents within the shared rendering bound into styled text with link targets and anchors, following the browser's raw-HTML and link rules.
 [The preview view](../../crates/mimux-gui/src/file_preview_view.rs) draws them without chrome; it scrolls to anchors itself and reports web and file links to its owner.
 Open in app on another host's file reads it whole through the same relay with [session files](../../crates/mimux-gui/src/session_files.rs) and opens a local copy, as [the GUI guide](../gui/input.md#paths-in-the-terminal) describes; a reply holding less than the whole file is refused.

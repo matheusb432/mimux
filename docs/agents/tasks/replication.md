@@ -26,7 +26,7 @@ The module registers these kinds, in the order a page applies them:
 | `tasks.task_fold_choice` | task ID | follow-up or independent |
 
 Values travel as JSON.
-A project's title, directory, and pause are core's project list's, which replicates them as core's records; [the architecture](architecture.md#application-interactors) describes the catalogue the module reads them through.
+Core replicates the project title, directory, and pause state. The tasks module reads them through the catalogue described in [the architecture](architecture.md#application-interactors).
 A `tasks.project` value from a box on an older release also carries the title, source, and creation time, which the module ignores.
 The snapshot setting, the landing, and the counter are records of their own, so a change to one never carries the other box's copy of the rest.
 Turning a landing off records a tombstone, so a box that never set one records nothing that could replace the peer's choice.
@@ -40,13 +40,13 @@ Each box records the task-file edits it detects in its own change log.
 
 The layer keeps the newer version of each record, as for every module; the tasks module adds these rules:
 
-- A project, group, member, or fold choice whose project or group has not arrived waits parked until it has.
-- A peer's project settings whose task directory another project here holds park as a clash until the user moves one of them.
-- Settings whose project core's list lacks here apply and stay hidden until core's record of the project arrives.
+- A project, group, membership, or fold-choice record waits for any missing project or group it references.
+- If a peer's project settings refer to a task directory already assigned to another local project, replication defers those settings until the user moves one of the directories.
+- Replication applies settings for projects missing from the local core list. Those settings stay hidden until core receives the project record.
 - Task-number counters merge by maximum, so an ID either box allocated is never reused.
 - Concurrent edits can leave a group whose parent is cyclic or deeper than eight levels: each cycle detaches its first group by name, and the ancestor at the depth limit becomes a root.
   A removed group's children become roots and its members ungrouped.
-  Every box repairs alike, and the repairs are new writes of the applying box.
+  Each box uses the same repair rules and records its repairs as new local writes.
 - A removed project takes its groups, members, and fold choices with it at the removal's version.
 
 After a page applies, the module rereads its projects and watches the task directories they name.
@@ -72,7 +72,7 @@ Each server's task-file worker imports the files a synchronizer delivers like an
   A copy identical to the task file, or already held by another task under that task's ID, as after an interrupted renumbering, is removed.
   A copy of the same task edited on both boxes, or of a task no file holds, stays: the server logs a warning once and `pwf doctor` lists it until the user merges the edits and deletes it.
 - Only the fleet's first box by name, among this box and its joined peers, resolves conflict copies at once.
-  Other boxes leave a copy for two minutes after first seeing it, then resolve it themselves, which covers a resolver that is off or runs an older release; renumbering is deterministic and an earlier renumbering is detected, so a late second resolver removes the copy instead of creating a duplicate.
+  Other boxes wait two minutes after first seeing a copy, then resolve it themselves if the first box has left it in place. This covers a first box that is offline or running an older release. Renumbering is deterministic, so a second resolver can detect the earlier renumbering and remove the copy without creating another task.
 - Each box files tasks into the [task folders](task.md#task-folders) their statuses name, whichever box changed the status.
   Two boxes that move one task leave identical bytes at one path, and a box that sees the task in both folders mid-delivery treats its ID as [duplicated](task.md#duplicated-task-ids), leaving the task out of reads, until the synchronizer finishes.
   Conflict copies are resolved in the folder that holds them, and a renumbered copy starts there.

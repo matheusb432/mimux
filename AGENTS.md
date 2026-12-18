@@ -1,15 +1,17 @@
 # Mimux
 
-Before starting work, read `AGENTS.local.md` if present in the main checkout (the first path in `git worktree list`), including when working in a linked worktree.
+Before starting work, look for `AGENTS.local.md` in the main checkout (the first path in `git worktree list`) and read it if present. This applies in linked worktrees too.
 Keep personal instructions in that ignored file.
 
-Mimux is a phone terminal and file viewer with a Rust server, installed CLI, and Leptos CSR client; its server also hosts gtl's git module and pwf's tasks module.
+Mimux is a phone terminal and file viewer with a Rust server, a CLI and a Leptos client that renders in the browser. The server also hosts gtl's Git module and pwf's tasks module.
 
 Use Cargo for Rust dependencies and `just` as the repository command interface.
 
 ## Verification
 
-Finish changes with:
+In a fresh checkout or worktree, run `just setup` first. It creates the development database the SQL macros use at compile time and builds the web client the server embeds. The checks require both.
+
+Run these commands before finishing a change, even if you ran focused Cargo checks earlier.
 
 ```sh
 just fmt
@@ -17,23 +19,25 @@ just check
 just test
 ```
 
-Focused Cargo commands do not replace these gates.
-Run `just setup` once in a fresh checkout or worktree: it creates the development database that SQL macros compile against and builds the client the server embeds, and the gates stop until it has.
-Use `just --list` and `just --list <module>` to discover recipes in the checkout.
-Other checkouts may run the same gates concurrently; stop your run through its own process or job rather than broad command-line matching such as `pkill -f`.
-Within one checkout, stop an earlier run, including one a tool timeout left running, before starting another: tests execute the binaries Cargo copies from its build directory into `target/debug`, and any Cargo command that builds binaries copies them again, even with nothing to rebuild, which fails those tests with "Text file busy".
+Use `just --list` and `just --list <module>` to find recipes.
+Run one check or build at a time per checkout. After a timeout, stop any surviving job before starting another.
+Cargo copies binaries into `target/debug` even when it has nothing to rebuild. Replacing a binary while a test runs it can cause "Text file busy".
+Stop your own process or job by ID. Broad matches such as `pkill -f` can interrupt checks in other worktrees.
 
-Test pure decisions beside their owner, and persistence, protocol, or process behavior at its owning integration boundary; size fixtures to the behavior under test rather than to production scale.
-Each crate builds its `tests/` files as one `integration` target whose `tests/main.rs` declares every file as a module; declare a new file there, and select one with `just test -p <crate> --test integration <file>::`.
-Run desktop and GUI checks on a private headless display, as their recipes do; [Verification](docs/agents/verification.md#native-platforms) owns the isolation rules.
+Test pure decisions beside the code that makes them. Test persistence, protocols and process behavior at the relevant integration boundary. Keep fixtures as small as the test allows.
+Each crate builds its `tests/` files as one `integration` target. Declare new files as modules in `tests/main.rs` and run one with `just test -p <crate> --test integration <file>::`.
+Run desktop and GUI checks on a private headless display, as their recipes do. Follow the [isolation rules](docs/agents/verification.md#native-platforms).
 
 ## Crates
 
-`mimux-models` holds domain invariants, `mimux-wire` serialization, `mimux-application` use cases and capability ports, and `mimux-infra` external adapters; the server, CLI, MCP server, native terminal (`mimux-gui`), browser client, and desktop pet compose them, mostly through the shared gRPC client in `mimux-client`.
-The replica module's `mimux-replica-models`, `-application` and `-infra` replicate every module's records between boxes; modules reach them through their own layers.
-The git module's `gtl-*` crates are gtl's CLI, terminal UI, and server role, which mimux-server hosts; [Git](docs/agents/git/README.md) owns their boundaries.
-The tasks module's `pwf-*` crates are pwf's CLI, terminal UI, Neovim and MCP children, and server role, which mimux-server hosts; [Tasks](docs/agents/tasks/README.md) owns their boundaries.
-[The architecture gate](xtask/src/verbs/check_structure.rs) owns crate roles, modules, and allowed dependency edges, through its `PACKAGE_ROLES`, `module_of` and `allowed` definitions, and runs in `just check`; [crate instructions](crates/AGENTS.md) own the boundary rules.
+The CLI, MCP server, native terminal (`mimux-gui`), browser client and desktop pet generally talk to the server through the shared gRPC client in `mimux-client`.
+The [crate instructions](crates/AGENTS.md) explain how to divide work among `mimux-models`, `mimux-wire`, `mimux-application` and `mimux-infra`.
+
+- `mimux-replica-models`, `mimux-replica-application` and `mimux-replica-infra` replicate records between computers. Each module uses the corresponding replica layer.
+- The [Git module](docs/agents/git/README.md) (`gtl-*`) provides a CLI, a terminal UI and the Git service in `mimux-server`.
+- The [tasks module](docs/agents/tasks/README.md) (`pwf-*`) provides a CLI, a terminal UI, Neovim and MCP child processes, and the task service in `mimux-server`.
+
+`just check` runs the [architecture check](xtask/src/verbs/check_structure.rs). See `PACKAGE_ROLES`, `module_of` and `allowed` for crate roles, module membership and permitted dependencies.
 
 ## Deployment
 
@@ -42,13 +46,12 @@ Run it with the owner's authorization. The verification gates do not require dep
 
 ## Task guides
 
-Crate-local instructions own implementation rules.
-Read the guide for the affected behavior and implementation boundary.
+Read the instructions in the crate you're changing and the guide for the behavior you plan to change.
 
 - [Files](docs/agents/files.md): browsing, search, previews, and uploads.
 - [Apps](docs/agents/apps.md): configured local apps, their sockets, and how mimux fronts them.
 - [Terminal](docs/agents/terminal.md): sessions, streams, tabs, panes, activity, quick-read, agents, and browser terminal controls, indexed by area.
-- [GUI](docs/gui.md): what the native terminal, mimux-gui, does, indexed by area; [its checks](docs/agents/gui-checks.md) list its integration tests, scenes, and renderer oracle.
+- [GUI](docs/gui.md) covers the native terminal by feature. See [GUI checks](docs/agents/gui-checks.md) for integration tests, scenes and the renderer oracle.
 - [Architecture](docs/agents/architecture.md): which crate and module owns each responsibility, and the native terminal's boundaries.
 - [CLI](docs/agents/cli.md): installed commands, service lifecycle, health, and private access.
 - [MCP](docs/agents/mcp.md): the `mimux mcp` server coding agents use, its tools, output, and registration.
@@ -67,4 +70,4 @@ Read the guide for the affected behavior and implementation boundary.
 Update the owning instruction or guide when a change alters its contract, source path, or verification procedure.
 Keep each rule in one place and link to it elsewhere.
 Link to source for flags, schemas, defaults, limits, and dependency policy instead of copying their values.
-Describe current constraints; keep implementation history in Git.
+Describe current constraints and leave implementation history in Git.

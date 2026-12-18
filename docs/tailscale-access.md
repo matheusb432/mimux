@@ -21,7 +21,7 @@ The viewing device does not need the Mimux CLI. It needs only Tailscale and a br
 
 ## Supported flow
 
-Enable private access explicitly:
+Run the following command to enable private access.
 
 ```sh
 mimux tailscale enable
@@ -38,13 +38,13 @@ mimux status
 
 The root Serve mapping carries the embedded browser client and ordinary RPCs. Terminals, activity, profile tabs, and pairing updates use a shared WebTransport connection directly to the computer over UDP, normally port 7681. Permit that port on `tailscale0`; Tailscale Serve does not proxy it. The application supplies its certificate hashes and one-use connection ticket automatically. Run `mimux pair --via tailscale` or choose Pair through Tailscale in Connections and enter the pairing code in the phone PWA. See [the WebTransport phone test steps](connections.md#webtransport-streams).
 
-Disable only the Mimux mapping explicitly:
+Run the following command to remove the Mimux mapping.
 
 ```sh
 mimux tailscale disable
 ```
 
-Disable removes only the root `/` handler when it targets Mimux. It preserves other paths, ports, and named Tailscale Services. Enable refuses foreign root handlers, TCP forwarding on port 443, Funnel on port 443, and mixed configurations; disable refuses a foreign root handler, one of Mimux's that Funnel publishes, and one of Mimux's that Serve keeps under a name other than this machine's current Tailscale name, such as after a rename, where `tailscale serve` cannot remove just that handler and `tailscale serve reset` removes it along with the rest of this machine's Serve and Funnel configuration; there is no force option. Disable reads the Serve configuration before the node's state, so while no handler targets Mimux it reports access disabled even when Tailscale is stopped or logged out.
+Disable removes only the root `/` handler when it targets Mimux. It preserves other paths, ports, and named Tailscale Services. Enable refuses root handlers for other services, TCP forwarding or Funnel on port 443, and mixed configurations. Disable refuses root handlers for other services, Mimux handlers published by Funnel, and Mimux handlers stored under a different Tailscale name. A rename can leave such a handler behind. In that case `tailscale serve` cannot remove the handler on its own, and `tailscale serve reset` clears the entire Serve and Funnel configuration for the machine. Disable has no force option. Disable reads the Serve configuration before the node's state, so while no handler targets Mimux it reports access disabled even when Tailscale is stopped or logged out.
 
 ## Port and machine-readable status
 
@@ -113,11 +113,10 @@ server stops the CLI two seconds later and reports the same category with
 
 ## How the server follows the mapping
 
-The server notes each report it reads in every place that follows the mapping: the
-Tailscale name its loopback listener answers, the origin it announces to the boxes it
-replicates with, and the addresses of its stream listener. Besides the reads that
-Connections, pairing, enable, and disable make,
-[the follower](../crates/mimux-server/src/tailscale_serve.rs) reads the mapping:
+The server uses the mapping to update the Tailscale name its loopback listener accepts,
+the origin it advertises to workspace peers, and the addresses its stream listener binds.
+Connections, pairing, enable, and disable read the mapping. The
+[server also checks it](../crates/mimux-server/src/tailscale_serve.rs) at these times.
 
 - at startup and periodically after, when the server is not hermetic and no
   `--webtransport-interface` fixes its stream address;
@@ -125,13 +124,11 @@ Connections, pairing, enable, and disable make,
 - soon after a client reaches the server by name while its Tailscale addresses are
   not bound, so a mapping made outside Mimux takes effect once a client asks.
 
-A read that replication or a client asks for waits out a short spacing after the
-read before it. A request that names a host the loopback listener does not know also
+The server spaces reads requested by replication or a client a short time apart. A request that names a host the loopback listener does not know also
 has [the loopback host check](../crates/mimux-server/src/connections/loopback_hosts.rs)
-read the mapping, which updates only the Tailscale name. A conflicting or unavailable
-report changes none of these places: a
-conflicting Serve configuration leaves the stream listener as it was, and
-`mimux-server --webtransport-interface <ip>` binds a fixed address instead.
+read the mapping, which updates only the Tailscale name. The server keeps the previous name, origin, and stream addresses if the report
+is conflicting or unavailable. Use `mimux-server --webtransport-interface <ip>`
+to bind the stream listener to a fixed address.
 
 ## Equivalent manual Serve commands
 

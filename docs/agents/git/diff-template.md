@@ -1,7 +1,7 @@
 # Diff rendering
 
 mimux-gui's git window and offline `file://` artifacts share domain data and `gtl-parser` semantics.
-The desktop requests bounded application-projected rows; artifacts own their unified HTML projection and render complete content before writing the document.
+The desktop requests bounded batches of rows from the application. The artifact renderer builds the complete unified diff as HTML before writing the document.
 
 ## Ownership
 
@@ -23,15 +23,15 @@ The Ratatui pager in `gtl-tui` opens `ReadTerminalPages` through `gtl-client`; `
 Each bidirectional stream owns one immutable comparison without creating desktop tabs, history, or artifacts.
 Opening sends file summaries, commits, row counts, hunk positions, and at most 128 initial rows within a 4 MiB page budget.
 Metadata and search matches travel in bounded batches of up to 128 entries and 512 KiB so large file lists cannot flood the transport with tiny frames.
-Subsequent sequential requests project only demanded row windows or search the retained source.
+Later requests run in sequence. Each renders a requested range of rows or searches the retained source.
 Request sequence numbers and checked file/range coordinates reject mixed or out-of-order replies.
 Closing the stream releases its source; four readers and two CPU workers bound server concurrency.
 Reads have a two-minute deadline, idle sessions expire after one hour, and total lifetime is one day.
 `gtl_infra::git_client::with_read_deadline` kills a snapshot's or page open's Git processes and their descendants at that deadline or when the client leaves, and its blocking work keeps its worker and reader permits until it has returned.
-It sets no output cap: a comparison captured only to list its commits has no snapshot budget, so what bounds Git output is the deadline and what bounds a successful read is the snapshot budget applied after capture.
+The deadline limits how long Git can produce output. Git capture has no output cap, and a capture used only to list commits has no snapshot budget. Otherwise the snapshot budget applies after capture.
 The legacy `ReadTerminalDiff` snapshot RPC remains available to older clients.
 `ReadTerminalOverview`, owned by `crates/gtl-application/src/diffs/read_terminal_overview.rs`, returns a comparison's commits with each one's first-parent files, the comparison's files, and the uncommitted files as numstat line counts without rows, through the paged diff's ranges, extension filter, and rename detection.
-`crates/gtl-wire/src/terminal_diff/overview.rs` caps it at 256 listed commits plus a total count, 256 listed files per commit and 2048 per comparison or working tree with totals over every file, and a 2 MiB budget, and the terminal diff service runs four overview reads at a time, each under a 120-second deadline that `gtl_infra::git_client::with_deadline` applies to its Git processes, killing any still running so the read releases its slot.
+`crates/gtl-wire/src/terminal_diff/overview.rs` limits the response to 2 MiB, 256 listed commits, 256 listed files per commit, and 2048 listed files per comparison or working tree. Counts include unlisted commits and files. The terminal diff service runs up to four overview reads at a time. Each has a 120-second deadline. At that deadline, `gtl_infra::git_client::with_deadline` kills any Git processes still running so the read releases its slot.
 Git capture and source indexing still scale with the raw comparison; highlighting, transfer, terminal sanitization, and wrapping follow requested pages.
 Capture only the requested context density, and use source-line anchors when refreshing or changing context.
 Terminal state, wrapping, search, and navigation belong to `crates/gtl-tui/src/`.
@@ -68,7 +68,7 @@ The pager reads the viewer's effective theme and the `[tui_keybindings]` table w
 Its compiled palettes match the desktop SCSS tokens, including syntax classes and diff gutters; palette tests verify equality and composite transparent backgrounds into terminal RGB colours.
 Cache terminal styles outside the render loop and preserve `NO_COLOR`.
 Buffer terminal output and coalesce input for one millisecond when scheduling an idle redraw, keeping the 16-millisecond frame limit.
-`runtime::frames` makes one exception: the frame that replaces the top screen's loading placeholder with an opened diff's first content or the Overview's first section content draws as soon as that content is applied, once however many tasks finish together.
+`runtime::frames` draws one frame immediately when the top screen's loading placeholder first gives way to diff content or an Overview section. Several tasks finishing together still trigger only one immediate draw.
 A pending frame's deadline must not move with new input; completed background tasks and due frames take priority over input so sustained bursts cannot starve them.
 `[tui_keybindings]` is separate from the viewer's `[keybindings]`: `gtl_models::tui_keybindings` accepts one chord or a list per action, rejects chords a terminal without keyboard enhancement reports as another key, and rejects a chord bound to two actions in one scope (diff, help, confirmation dialog, projects, settings, or overview).
 `crates/gtl-tui/src/keys.rs` normalizes crossterm events before lookup; Ctrl-C always quits, and the search and filter fields type unmodified characters before bindings apply.
@@ -79,13 +79,13 @@ Its toolbar holds only `{ } File`, `/ Find`, `[ ] Project`, and the exit; clicki
 A diff opened on a file shows that file alone: its layout covers only that file's entries, so scrolling, page motion, `go_to_start` and `go_to_end`, hunks, search matches, the scrollbar, and selections stay within it.
 The header names the file with its `M`, `R`, `A`, or `D` status and colour and its line counts, the pane title its place among the files, and the status line the file's counts; the letters remain visible with `NO_COLOR`.
 `previous_file` and `next_file` (`{` and `}`) replace the shown file with its neighbour in the files order and reuse the open stream, its row pages, and its search; the first read anchors at the file so the initial page carries its rows.
-A file the refreshed diff no longer lists falls back to every file with a note.
+If the selected file disappears on refresh, the pager shows all files and explains the change.
 Without a file, the diff scrolls continuously through every file in scope, and `{` and `}` jump between their headers.
 `previous_hunk` and `next_hunk` (`(` and `)`) move between hunks.
 `previous_project` and `next_project` (`[` and `]`) replace the diff with the previous or next Overview section's whole comparison, wrapping at both ends, and move the Overview's highlight to that section's header so `quit` lands on it.
 A continuous diff stays continuous from the top; a one-file diff opens the section's first file in the shared `files_sort` order, or every file when the section has not loaded or lists none.
 An explicit comparison has one section, so they report Only one comparison.
-The files order follows the shared `files_sort` preference, by path or by changes like the viewer's `diff_files_sort`, which also orders the Overview's files panel, so stepping visits files in the order that panel lists them.
+File navigation follows the order in the Overview's files panel. Both use `files_sort`, which sorts by path or by changes, like the viewer's `diff_files_sort`.
 `move_left` and `move_right` pan an unwrapped view and do nothing while lines wrap.
 The `[tui]` table holds the terminal wrapping, full context, and files sort apart from the viewer's `wrap_lines` and `diff_files_sort`, so a phone terminal keeps its own display.
 The terminal UI reads it at launch and sends each change through `EditSettings` with only the changed fields, one save at a time; quitting waits up to three seconds for the last save, and refreshing keeps the current display.
@@ -101,7 +101,7 @@ A completed push updates project status and keeps the open diff and its position
 `gtl diff --patch` and `gtl tui --patch` upload text through the client-streaming `StoreDiffText` RPC.
 `crates/gtl-wire/src/diff_text.rs` bounds upload pieces, duration, and concurrency; `DIFF_TEXT_BYTES_MAX` bounds the whole text.
 `gtl_models::diffs::DiffText` pairs the text with its SHA-256 `DiffTextId`.
-`crates/gtl-application/src/diffs/text_diff.rs` normalizes text to the Git capture shape before the shared splitter and builds views with a `ViewOrigin::Text` origin.
+`crates/gtl-application/src/diffs/text_diff.rs` normalizes text to the format captured from Git before passing it to the shared splitter. It builds views with the origin `ViewOrigin::Text`.
 `store_diff_text` validates text before storing it in `diff_texts` and prunes the oldest texts that no saved tab or history entry names.
 Text recipes are pinned and have no probe, live refresh, modified files, push, editor, full context, or active-branch commit search.
 Their review marks share `DiffReviewScope::Text` in `diff_text_file_reviews`.
@@ -111,7 +111,7 @@ Text views keep filter-hidden files because no source can be read again; their f
 
 `gtl diff --remote` and `gtl tui --remote` send the raw origin and range through the `ResolveRemoteDiff` RPC, then show the stored text ID like `--patch` text.
 `crates/gtl-application/src/diffs/remote_diff.rs` parses github.com origins and `BASE...HEAD` ranges into a `RemoteDiffKey`.
-`resolve_remote_diff` answers with the cached text unless the request sets `refresh`, and otherwise with the one GitHub request to send.
+`resolve_remote_diff` returns the cached text on a hit unless the request sets `refresh`. If a fetch is needed, it returns the single GitHub request the CLI should send.
 `crates/gtl-cli/src/github_cli.rs` sends that request with a bounded `gh api --include` call that disables gh telemetry and update checks, then streams the status, rate-limit header, and body through the `StoreRemoteDiff` RPC.
 `store_remote_diff` classifies GitHub's status, validates the diff, and caches it in `github_compare_diffs`, which evicts the least recently used entry beyond 64; `store_diff_text` never prunes texts it names.
 The CLI forwards GitHub's answer without interpreting its status or body.
@@ -139,10 +139,10 @@ A filtered or reordered file list derives its own client content identity, so ca
 The git module stores comments in `git_review_comments` under the tab's `ReviewComparison`, which encodes the repository and unpinned operation, or a text diff's label, so pins and tab names never separate comparisons.
 Creating a comment resolves the identity's file and density, requires both anchored lines on one side of a single hunk, and saves the covered unified rows as the excerpt with the file's `DiffReviewContentId`.
 Each comparison keeps at most `REVIEW_COMMENTS_PER_COMPARISON_MAX` comments; edits replace only text, and deletes are idempotent.
-The shell attaches comments to the files the active view shows: comments on the shown content carry their thread row and covered rows for the identity's layout, and comments on other content are outdated and carry their excerpt.
+The shell attaches comments to files in the active view. For comments on current content it supplies the thread row and covered rows in the view's layout. For outdated comments it supplies the saved excerpt.
 Comments on paths the view no longer shows stay stored until those paths return.
 `ExportViewerReview` covers every shown file regardless of viewer filters.
-Markdown lists files in `diff_files_sort` order, current comments before outdated ones, each with a fenced `diff` excerpt longer than any backtick run in it.
+Markdown lists files in `diff_files_sort` order and puts current comments before outdated ones. Each excerpt uses a `diff` fence longer than any run of backticks in the excerpt.
 The HTML export renders the artifact with threads beneath their unified rows and outdated comments under each file header, then keeps the newest 64 under `<data root>/artifacts/reviews`.
 The git window does not show review comments; the services keep them for the standalone releases' viewer and the HTML export.
 

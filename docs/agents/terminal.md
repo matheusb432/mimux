@@ -2,8 +2,7 @@
 
 The browser opens a terminal stream on the shared WebTransport connection.
 The server calls the application open operation to resolve a logical session under the selected tmux, herdr-core, or shell lifecycle.
-Infrastructure supplies terminal I/O; the server owns its bridge and the browser owns mounted runtimes.
-Each page below covers one area; open the one a task touches.
+Infrastructure supplies terminal I/O. The server bridges that I/O to the stream, and the browser manages the mounted terminal runtimes.
 
 | Area | Page |
 | -- | -- |

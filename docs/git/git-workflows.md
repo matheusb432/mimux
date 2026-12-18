@@ -35,8 +35,7 @@ gtl push --recursive # pushes existing commits in this repository and nested rep
 The branch needs an upstream. Push asks for confirmation by default; `--yes` skips the prompt.
 The CLI setting is independent of [git window push confirmation](../gui/git.md#pushing).
 
-Recursive and managed-project pushes use existing commits. Commit-with-message belongs to the
-single-repository command.
+Recursive and managed-project pushes use existing commits. To commit and push in one command, supply a message to the single-repository command.
 
 ## Pulling
 
@@ -69,7 +68,5 @@ gtl tag bump 'my release' --level patch
 gtl tag bump 'my release' --level minor --push # creates and pushes only the new tag
 ```
 
-Patterns and the default pattern come from `[tags]` in
-[config.toml](../../config/git/config.example.toml), unless `gtl project settings` gave the
-project its own patterns.
+gtl uses the project's tag patterns if you set them through `gtl project settings`. Otherwise it uses the patterns and default from `[tags]` in [config.toml](../../config/git/config.example.toml).
 Use `--pattern` to select one. Without `--level`, bump increments the rightmost numeric slot.

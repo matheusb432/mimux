@@ -25,7 +25,7 @@ A native iOS shell could remove it by returning `nil` from a `WKWebView` subclas
 [Action editing](../../../crates/mimux-browser/src/views/terminal/ui/action_form.rs), [updating](../../../crates/mimux-application/src/terminal_actions/update_terminal_action.rs), and [presentation](../../../crates/mimux-browser/src/views/terminal/terminal_actions.rs) are shared by palettes, keybars, catalogs, and pickers.
 Built-in behavior is fixed; appearance and placement are editable across profiles and devices.
 Updates include the observed configuration to reject stale edits.
-Absent appearance uses defaults; an explicit empty label displays only the icon while preserving an accessible name.
+An action uses the default appearance when none is set. An explicitly empty label leaves the icon visible and preserves the accessible name.
 Reset restores defaults through the same update operation.
 [Key combination keys](../../../crates/mimux-models/src/terminal_action.rs) own which modifiers each key accepts; [the shared input encoder](../../../crates/mimux-wire/src/terminal/input.rs) sends a modified sequence for exactly those, and [the picker](../../../crates/mimux-browser/src/shared/ui/key_combination_picker.rs) offers only them.
 The input encoder has no renderer or gRPC dependency; browser control timing and direction mapping stay in [browser input controls](../../../crates/mimux-browser/src/views/terminal/terminal_model/terminal_input.rs).
@@ -35,7 +35,7 @@ Project actions select adjacent open tabs; session actions stay within the curre
 
 A server newer than the app can list actions, menu entries, widgets, or opacities this build does not know.
 [The list response decoders](../../../crates/mimux-wire/src/grpc/unknown_kinds.rs) and [their control counterparts](../../../crates/mimux-wire/src/grpc/terminal_controls.rs) set such an entry aside and keep the rest of the list, while the decoders the server runs on requests keep rejecting it.
-Keybars and the command menu leave out an action this build cannot run, and the menu drops a submenu that leaves empty; a floating control bound to one shows disabled with the action's label and icon, or a generic one, and a note that it needs a newer app.
+Keybars and the command menu omit unsupported actions. The menu also hides submenus left empty. A floating control for an unsupported action appears disabled with the action's label and icon or a generic fallback, plus a note that it needs a newer app.
 Controls of an unknown widget are left out, and a control whose appearance this build cannot read uses its default opacity.
 The keybar editor keeps an unsupported action's place when it saves; the menu and controls responses record that they left entries out, and their editors then refuse to save and ask for an app update, since saving would delete those entries.
 
@@ -46,15 +46,15 @@ Placements reference shared action IDs; editing a definition affects every use.
 ## Tool companions
 
 The pwf and gtl actions show the shown session's [companion](tabs.md) for that tool in the session's own tab, as Alt+w shows its scratch: [action execution](../../../crates/mimux-browser/src/views/terminal/ui/terminal_action_execution.rs) asks `EnsureTerminalToolSession` in [the session RPCs](../../../crates/mimux-wire/proto/mimux/v1/terminal_session_service.proto), which own the companion's name, the machine it runs on, and the command that starts the tool when it is not in front, and once it answers, while the session is still shown, sends the stream a show frame for the companion.
-From the companion, the same action shows the session again, and quitting the tool ends the companion, which shows the session again too; the companion stays out of the drawer, the URL keeps naming the session, and after a reload the tab shows the session.
-The action shows pressed while its tool's companion shows, is disabled without a project, and ignores taps while its request runs; a failed request shows the server's reason in a toast.
+Use the same action to return to the session. Quitting the tool closes the companion and returns to the session too. The drawer omits companions, and the URL continues to identify the session. Reloading opens the session.
+The action appears pressed while its companion is visible, is disabled without a project, and ignores taps while the request is in flight. A failed request shows the server's reason in a toast.
 Companions need herdr-core, whose attachments show them; on tmux and the direct shell the request fails with that reason.
 
 While a tool's companion shows, or while pwf or gtl is in front of the shown session itself, as [activity frames](activity.md#activity-and-quick-read) report, the controls show that tool's layout, and they return to the session's own layout when the session shows again or the tool exits, with the terminal left mounted.
 Each tool has one layout, used in every project, which the Tools dialog of [the layout workspace](../../../crates/mimux-browser/src/views/terminal/terminal_layouts/layout_workspace/tool_layouts.rs) chooses or clears; tool layout choices replicate between boxes as the other layout records do.
 [The tool layouts migration](../../../crates/mimux-migrator/migrations/0024_terminal_tool_layouts.sql) seeds a pwf and a gtl layout whose keybar starts with the tool's own action and whose other keys send the tool's default keys as editable key combinations; a key rebound in the tool's own settings is not followed.
 [The tool launchers migration](../../../crates/mimux-migrator/migrations/0025_terminal_tool_launchers.sql) gives each place of a custom action that types a tool's launch command and submits it, such as `pwf tui`, to that tool's action, in the same floating position of each keyboard variant, keybar slot, or menu entry, and removes the custom action once nothing places it; layouts without such a button gain nothing.
-Each keybar, menu, and arrangement it changes keeps its replica version, so a box that migrates later holds the same value at that version and an edit made after either box migrated outranks it.
+The migration preserves the replica version of each keybar, menu, and arrangement it changes. Both boxes produce the same value at that version, and an edit made after either box migrates takes precedence.
 
 ## Layouts and floating controls
 

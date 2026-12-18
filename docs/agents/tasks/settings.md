@@ -80,7 +80,7 @@ The value follows session model validation.
 
 ## Session defaults
 
-The companion personal file `pwf/session.toml`, beside `config.toml`, selects session defaults:
+Set session defaults in `pwf/session.toml` beside `config.toml`.
 
 ```toml
 agent = "claude" # claude | codex, optionally :ACCOUNT, such as "claude:work"
@@ -142,7 +142,7 @@ Confirmation lists selected IDs; the resolved text remains fixed while confirmat
 
 ## Task title separator
 
-The companion personal configuration file `pwf/titles.toml`, beside `config.toml`, controls the separator in CLI task summaries, rich task headings, mutation confirmations, and singleton session titles for both agents:
+Set the title separator in `pwf/titles.toml` beside `config.toml`. It applies to CLI summaries, rich task headings, mutation confirmations, and single-task session titles for both agents.
 
 ```toml
 [task]
@@ -234,7 +234,7 @@ Set `default_sort_order = "priority:desc"` to show highest-priority tasks first 
 The TUI loads at most 50 tasks, independently of `default_list_page_size`.
 
 List cursors bind the resolved cap, order, and default priority along with the other query fields.
-Changing the effective cap, order, or priority during pagination rejects the continuation token; restart the listing to read the new configuration.
+If the effective cap, order, or priority changes during pagination, the server rejects the continuation token. Restart the listing to use the new settings.
 
 ## Box-local client configuration
 

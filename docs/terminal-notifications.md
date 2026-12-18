@@ -16,14 +16,14 @@ Direct shell sessions raise no notices.
 
 ## Desk first
 
-While you sit at the machine that runs a session and its desktop shows you the session's waiting agent, the desktop alerts you first and the agent's push waits.
-On GNOME the [quake](gui/quake.md#mimux-shell) reports whether you are at the desk: there while the screen is unlocked and GNOME's session is not idle, which follows GNOME's idle delay, and away once it locks or idles.
-It reports only while Mimux Shell shows that quake's waiting agents, so a desk without the extension, with an older one GNOME Shell keeps until the next login, or showing another port's quake pushes at once.
+When you are at the computer running the session and its desktop shows the waiting agent, Mimux alerts you there first and delays the push notification.
+On GNOME the [quake](gui/quake.md#mimux-shell) reports you at the desk while the screen is unlocked and GNOME's idle delay has yet to elapse. It reports you away when the screen locks or the session goes idle.
+The quake reports desk presence only while Mimux Shell shows its waiting agents. Push notifications go out immediately if the extension is absent, GNOME Shell is still running an older version until the next login, or the extension shows a quake on another port.
 While you are there, the push for a session whose agent needs you waits about two minutes, then goes out unless you viewed the session or its agent stopped needing you meanwhile; locking the screen, going idle, the session ending, and the server stopping send the waiting pushes at once.
 Bells, notification requests, and long commands in a session without a waiting agent push at once.
 A report expires on its own unless the quake repeats it, so a quake that stopped cannot hold the phone's pushes.
-A machine without a desk reporter, such as one running Hyprland, pushes as before.
-Agents on other hosts push from their own servers, which follow their own desks, so the quake's alert for one of them holds nothing.
+Computers without desk presence reporting, such as those running Hyprland, send pushes immediately.
+For agents on other hosts, each host's server uses its own desk presence to decide when to send pushes.
 [The push gate](../crates/mimux-server/src/terminal_activity/push_gate.rs) and [the presence](../crates/mimux-models/src/push_notifications/desk_presence.rs) own the hold and the expiry.
 
 ## Push services
@@ -37,10 +37,10 @@ Name yours, a `mailto:` address or an `https:` URL, in Mimux's `config.toml`, th
 vapid_contact = "mailto:push@example.org"
 ```
 
-Without it, every push names [the Mimux repository URL](../crates/mimux-infra/src/web_push.rs), which names no install's host or Tailscale name.
+Without it, every push names [the Mimux repository URL](../crates/mimux-infra/src/web_push.rs), which contains neither your hostname nor your Tailscale name.
 A contact on `localhost` or a loopback address reaches no one, and Apple's push service has been reported to refuse such contacts.
 [The configuration reader](../crates/mimux-infra/src/web_push/config.rs) rejects those and any form other than the two above, and the server then logs why and keeps the default.
-When a push service refuses a push, the server's log gives the status and the reason the service answered, such as Apple's `BadJwtToken`.
+When a push service refuses a push, the server's log gives the status and the reason the service returned, such as Apple's `BadJwtToken`.
 [Outbound traffic](outbound-traffic.md) lists what else Mimux sends off the machine.
 
 ## herdr-core sessions

@@ -5,9 +5,8 @@
 server role as its git module, so gtl works while Mimux's server runs.
 See [syncing Git checkouts](../connections.md#syncing-git-checkouts) for background Git operations and [build delivery](../cli-api.md#delivering-builds-to-the-other-boxes) for what `just update` sends to configured hosts.
 
-Diffs and the projects dashboard open in mimux-gui's [git window](../gui/git.md), which installs
-beside them. The public git-tools releases still package the standalone CLI, server and
-viewer for Ubuntu, Windows and macOS.
+Mimux also installs mimux-gui, whose [git window](../gui/git.md) shows diffs and the projects dashboard.
+The public git-tools releases still package the standalone CLI, server and viewer for Ubuntu, Windows and macOS.
 
 ```bash
 gtl --help
@@ -19,8 +18,7 @@ gtl server status
 
 ## Data and config
 
-Projects are Mimux's projects, which every module shares; the git module keeps each project's
-gtl settings and the diff history in its tables of Mimux's database, `mimux.db`.
+Mimux modules share the same project list. The git module stores gtl's project settings and diff history in its own tables in `mimux.db`.
 gtl's own data directory, usually `~/.local/share/git-tools`, keeps the socket the CLI and
 terminal UI reach the server through and generated diff artifacts. The default project scope is
 the active Mimux profile's projects.

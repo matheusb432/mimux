@@ -26,9 +26,9 @@ Open its window before the record request finishes; accept input while loading a
 Titles and tags remain visible but do not participate in matching.
 Compact task queries such as `nova1`, `nova-1`, and `nova0001` rank `NOVA-0001` before other fuzzy ID matches.
 Groups and blockers with folded tasks take one row, as [`group.md`](group.md) describes: a group row shows its representative's ID, `⏵ path (count)` with the chevron and bold path in the group's color, and the representative's title; a blocker row shows its ID, `⏵`, its title, and `(+count blocked)`.
-Both end with their other tasks' IDs, faint, and those IDs are matched too, so typing a member's ID finds its row.
+Both end with the other members' IDs in faint text. Typing any member ID finds the row.
 Enter, or another open key, on a folded row opens a picker of its members, with the query kept: a group lists its tasks, nested groups, and blocker rows, and a blocker lists itself, then its dependents.
-Members fold again, so nested rows open further pickers.
+The member picker also folds rows. Open a nested folded row for its own member picker.
 Folded rows preview their representative or blocker.
 Blocked tasks render faint and italic, identifier and title, through fzf's ANSI styles.
 Ctrl-G switches to saved task and note body lines, shown with record ID and source line, and back to task IDs.
@@ -40,7 +40,7 @@ Enter, Ctrl-S, Ctrl-V, and Ctrl-T open in the current window, a split, a vertica
 Alt-G changes project/global scope; Alt-S chooses active, backlog, done, cancelled, or all tasks; note contents remain searchable under every status filter.
 These filter changes rebuild the dataset and retain the query and search mode.
 Reopen the picker to refresh saved content and external changes.
-Closing it cancels any pending request and releases the listing; PWF pickers disable fzf-lua's resume snapshot and hide profile.
+Closing it cancels any pending request and releases the listing. PWF pickers disable fzf-lua's resume snapshot and hide profile.
 Show hidden-record counts and a project/status narrowing hint in the window title after loading.
 Unsaved text remains owned by Neovim buffers; the plugin never replaces it or forces a write or reload.
 
@@ -54,7 +54,7 @@ No inferred project means all active projects.
 ## Data preparation
 
 The child reads active projects once, then lists task summaries and note summaries under the requested cap.
-Task listing uses one `TREE` `ListTasks` summary page of at most 50 top-level rows without task bodies; their members come along, nested at most 64 levels.
+Task listing uses one `TREE` `ListTasks` summary page of at most 50 top-level rows without task bodies. The page includes members nested up to 64 levels.
 Top-level rows, a group's members, and a blocker's dependents list in identifier order.
 Note listing uses sequential project-scoped `ListNotes` calls with the remaining cap, or one record after the cap is full to obtain the exact hidden remainder.
 

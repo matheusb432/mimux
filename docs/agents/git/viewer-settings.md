@@ -1,7 +1,7 @@
 # Viewer settings recovery
 
 Read this when changing settings parsing, recovery, or reset.
-The application reset operation lives in `crates/gtl-application/src/settings/reset_settings.rs`; the terminal UI presents it, and the git window says the file is invalid and reads the shell again until it is repaired.
+The terminal UI calls the reset operation in `crates/gtl-application/src/settings/reset_settings.rs`. The git window reports the invalid file and keeps rereading the viewer shell until the settings are repaired.
 
 Report invalid `config.toml` values; an invalid `projects_page_size` falls back to its domain default.
 `GetSettingsRecovery` reads the path, diagnostic, and document revision without requiring valid settings.

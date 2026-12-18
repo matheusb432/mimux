@@ -88,8 +88,7 @@ matches `BASE..HEAD` whenever BASE is an ancestor of HEAD, so two-dot ranges are
 When the git module has no copy of the comparison, `gtl` sends one `gh api` request with the GitHub
 CLI from your `PATH` and its credentials, so a signed-in `gh` is required. The git module caches the
 diff by repository and range: repeating a comparison sends nothing to GitHub, even from another
-origin URL of the same repository. A cached branch range can fall behind its branch; `--refresh`
-fetches it again. The cache keeps the 64 most recently used comparisons.
+origin URL of the same repository. Use `--refresh` to fetch the comparison again after a branch moves. The cache keeps the 64 most recently used comparisons.
 
 The fetched diff then behaves like [diff text](#diff-text).
 
@@ -112,12 +111,12 @@ A revision, `--last`, `--merge`, `--patch`, `--remote`, or `--id` shows only tha
 Each section lists its project's header, an Uncommitted changes row when the working tree is dirty, and its commits, newest first, with their messages and line counts.
 The files panel beside them lists the files the highlighted row changes.
 `[` and `]` move to the previous or next project, wrapping around, and `a` switches between the default project scope and every project.
-The overview reads projects once; `r` lists them and reads every section again, keeping the highlight where it can.
+The overview reads projects when it opens. Press `r` to list projects and reread every section. It keeps the current highlight when the row is still available.
 
-Enter on a file opens that file's diff alone, and Enter on a commit or `D` opens the diff of every file the highlighted row changes, as one continuous scroller.
+Enter on a file opens that file's diff alone, and Enter on a commit or `D` opens the diff of every file the highlighted row changes, in a single scrollable view.
 Press `q` or Esc to return to the overview.
 
-The diff fills the screen with a unified diff, syntax highlighted by the same parser as the git window.
+The terminal shows a full-screen unified diff and uses the same syntax parser as the git window.
 Added and removed lines keep distinct backgrounds and markers.
 `j`/`k` or the up/down arrows scroll, `{` and `}` step to the previous or next file, and `(` and `)` jump between hunks.
 `[` and `]` open the previous or next project's diff in the same mode, and the overview's highlight follows.
@@ -125,7 +124,7 @@ A diff opened on one file stays on one file: scrolling, search, and selection st
 Lines wrap by default; `w` toggles wrapping, and `h`/`l` or the left/right arrows scroll unwrapped lines.
 `c` toggles full context.
 Use `/` to search and `n`/`N` for the next/previous match.
-`p` pushes the highlighted commit, or a header's newest, after a confirmation; uncommitted changes cannot push.
+`p` pushes the highlighted commit after confirmation by default. On a section header, it pushes the newest commit in that section. The shortcut is unavailable on Uncommitted changes.
 `?` opens scrollable help listing every key of the screen you are on.
 
 These are the default keys.

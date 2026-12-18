@@ -16,7 +16,7 @@ mimux-pet restart
 
 `mimux-pet` and `mimux-pet show` show Mimo, starting the pet when none runs.
 A new launch waits for his first frame to reach the X server and reports startup failures instead of silently succeeding.
-While no monitor is on, as while every display sleeps, Mimo waits for one to wake before he opens his windows; the launch says so and succeeds, and mimux-gui's Pet settings say so too.
+If all monitors are asleep, Mimo waits for one to wake before opening his windows. The launch succeeds and reports that he is waiting, as do mimux-gui’s Pet settings.
 Launching again remaps, raises, and repaints the existing pet; saved positions are fitted within a connected monitor.
 `mimux-pet hide` hides him until the next `show`.
 
@@ -24,11 +24,11 @@ Mimo starts as a violet radio bot with a glowing antenna and cyan eyes. His pixe
 Facing left or right, his eyes slide toward that side and his far arm tucks behind him; he types on a laptop he sets down beside him.
 Everything he draws stands on one grid of art pixels.
 
-He moves as a sprite does: he takes ten poses a second and holds each until the next, and every act is a script of drawn poses counted in those tenths.
+Mimo animates at ten poses per second, holding each until the next. Each action is a script of poses timed in tenths of a second.
 Acts crouch before they move, hold their strongest pose, then squash and settle: he hops from place to place, leaps when a prompt arrives, and spins in the air when he cheers.
 Standing idle he holds still between blinks, glances, and the occasional hop or fidget; asleep he changes only every two seconds, as he breathes and dreams.
 While he holds a pose in place the pet draws nothing, and a new pose redraws only the rectangle that changed, so other windows do not wait on the X server behind him.
-A thrown or dropped Mimo's window still moves sixty times a second, and takes the server's attention for each move.
+During a throw or drop, Mimo's window moves 60 times per second, with one X server update per move.
 
 `mimux-pet restart` restarts the running pet on the installed build.
 It stops him the way a signal does, then starts the new build with his own command line and environment, so his frame size, visibility, and desktop session carry over, even from another terminal or over SSH.
@@ -77,7 +77,7 @@ The usage widget is a flat, slightly see-through panel of Mimo's face with soft 
 It shows the weekly usage percentage of each tracked account and turns the meter or percentage pink once the percentage reads 90% or more.
 Click the widget to open mimux-gui, using the same session priority as a click on Mimo.
 
-**Look** offers two: **Block**, each account's name and bold weekly percentage, and **Card**, the default, a table of each account's week: its name, a ten-cell meter, the bold percentage, and how long until it resets.
+**Block** shows each account's name and bold weekly percentage. **Card**, the default, shows each account's name, a ten-cell weekly meter, the bold percentage, and the time until reset.
 Turn on **5-hour window** to show the 5-hour window beside each week: Block adds its percentage after the weekly one, and Card gives it a row of its own under the week with a thinner meter and its reset, every column aligned.
 A 5-hour window the service has not reported reads as such instead of a percentage.
 The choice is off by default and survives restarts.
@@ -122,7 +122,7 @@ His size survives restarts in `desk-scale.json`, and a saved 400% size migrates 
 ## Sessions waiting on you
 
 A session waits on you while its Claude Code asks a question, asks permission, or asks for input.
-Mimo leads you to it in [mimux-gui](gui.md): opening a session runs `mimux-gui --port <port> open -- <session>`, with `--host <host>` before `--` for another host's session, on the port of the server Mimo follows, and mimux-gui shows that session in its main window, starting the window when none runs, or a session outside every project in its [quake window](gui/quake.md#needs-you-inbox).
+Mimo opens the session with `mimux-gui --port <port> open -- <session>`, using the port of the server he follows. For remote sessions he adds `--host <host>` before `--`. The session opens in [mimux-gui](gui.md), starting its main window if needed, or in the [quake window](gui/quake.md#needs-you-inbox) if the session belongs to no project.
 
 Rest the pointer on Mimo for about 0.6 seconds while any session waits, and a card opens beside him in his menu's material.
 It says how many sessions wait on you and lists each, the one waiting longest first: its session name, the project that owns it, and `on <host>` for another host's session.
@@ -162,7 +162,7 @@ Claude Code's status line reports when each session's cache goes cold, so a clos
 While a session thinks, three dots over Mimo's head fill and empty.
 While its agents work, background agents included, he works at his computer as notes rise from his head, even after the session's own turn has ended, and its cache does not warn.
 
-When a session finishes a turn while Mimo watches, a mint count on a dark backing off his top right counts it, so a session that finished while another still works stays noticeable after his celebration ends.
+When a session finishes a turn while Mimo watches, he adds it to a mint-colored badge on a dark background at his upper right. The badge stays visible after the celebration, including while another session is still working.
 A turn you abort adds nothing, and a session whose subagents or background agents still work counts only once the last of them stops.
 A session leaves the count once it takes another prompt, starts another turn, or closes.
 The badge counts to nine, then shows a plus.

@@ -5,16 +5,15 @@ Mimux Shell, the extension in [`gnome-shell/mimux-shell@mimux.github.io`](../../
 
 ## Boundary
 
-The extension executes; the quake decides.
-mimux-gui owns the placement, motion timings, autohide delay, size memory, and pin in [the dock](../../crates/mimux-gui/src/quake/dock.rs), so changing them needs `just update` rather than a re-login.
-The extension keeps only what needs the shell: shortcuts, which must work while no quake runs, window adoption, geometry, motion, focus tracking, window flags, and launching.
+[The dock in mimux-gui](../../crates/mimux-gui/src/quake/dock.rs) decides placement, animation timings, autohide delay, saved sizes, and whether the quake is pinned. Changes there take effect with `just update` without requiring a new login.
+The extension handles shortcuts even when the quake is closed. It also handles window adoption, geometry, motion, focus tracking, window flags, and launching.
 
 - [`extension.js`](../../gnome-shell/mimux-shell@mimux.github.io/extension.js) wires shortcuts, windows, bus names, and `Shell1`.
 - [`attention.js`](../../gnome-shell/mimux-shell@mimux.github.io/attention.js) shows the default quake's `Attention` as the top bar's button and notifications, whose source is the extension since GNOME drops those of an application without a desktop entry. GNOME Shell offers no hook for a notification's right-click, so it finds the banner and notification-list views GNOME builds for each of its notifications through the signals they connect on it, and takes their secondary-button clicks; a GNOME release that builds them otherwise loses only the right-click.
 - [`quake.js`](../../gnome-shell/mimux-shell@mimux.github.io/quake.js) drives one quake's window; [`quake-link.js`](../../gnome-shell/mimux-shell@mimux.github.io/quake-link.js) is its `Quake1` client; [`ask.js`](../../gnome-shell/mimux-shell@mimux.github.io/ask.js) lists the Ask windows only while they show and raises one that asks; [`monitors.js`](../../gnome-shell/mimux-shell@mimux.github.io/monitors.js) maps monitors to connectors through Mutter's DisplayConfig, which GI lacks on GNOME 46.
 - [`policy/`](../../gnome-shell/mimux-shell@mimux.github.io/policy) holds every decision as pure modules without `gi://` imports, tested by [`bun test`](../../gnome-shell/tests). Put a new decision there rather than in the executors.
 
-quake-terminal is GPL-3.0-or-later and Mimux is MIT: take behavior from it, not code.
+quake-terminal uses GPL-3.0-or-later and Mimux uses MIT. Use quake-terminal as a behavior reference and write Mimux's implementation independently.
 
 ## Contract
 
@@ -36,7 +35,7 @@ Those two files hold the interface descriptions and [the dock](../../crates/mimu
 [The quake dock tests](../../crates/mimux-gui-tests/tests/quake_dock.rs) call `Quake1` on a private session bus.
 
 After changing the executors, the contract, or the harness, run `just gui shell-check`.
-[The harness](../../gnome-shell/harness/run.sh) runs [the check extension](../../gnome-shell/harness/mimux-shell-check@mimux.github.io/extension.js) beside Mimux Shell in the private headless GNOME Shell that [the session runner](../../gnome-shell/harness/session.sh) starts on Wayland inside a bounded user scope, against [the stand-in quake](../../gnome-shell/harness/stand-in-quake.js), which also plays the quake's `Attention` for the top bar's and notifications' checks, a stand-in session window that [another window](../../gnome-shell/harness/other-window.js) plays, recording each launch's arguments and activation token, the built mimux-gui's quake, started without a server and opening a local shell, and its `dev-terminal`'s copies, which [a program](../../gnome-shell/harness/copy-program.sh) makes while another window has focus and after another application copied, and its scrolling under a wheel's whole and fractional notches and a touchpad, counted in the wheel reports [another program](../../gnome-shell/harness/scroll-program.sh) receives, and writes results, logs, and screenshots into `.artifacts/shell-check/`.
+[The harness](../../gnome-shell/harness/run.sh) writes results, logs, and screenshots to `.artifacts/shell-check/`. It runs [the check extension](../../gnome-shell/harness/mimux-shell-check@mimux.github.io/extension.js) alongside Mimux Shell on private headless Wayland, inside the bounded user scope started by [the session runner](../../gnome-shell/harness/session.sh). For top bar and notification checks, [the stand-in quake](../../gnome-shell/harness/stand-in-quake.js) provides `Attention` and [a stand-in session window](../../gnome-shell/harness/other-window.js) records launch arguments and activation tokens. The harness also runs the built quake without a server and opens a local shell. It checks clipboard copies from `dev-terminal` while another window has focus and after another app has copied, using [the copy test program](../../gnome-shell/harness/copy-program.sh). [The scroll test program](../../gnome-shell/harness/scroll-program.sh) counts wheel reports from whole and fractional wheel notches and touchpad scrolling.
 [A second run](../../gnome-shell/harness/monitor-off.sh) plugs the session's monitor in through [a virtual monitor process](../../gnome-shell/harness/virtual-monitor.js), ends it as a monitor switched off disconnects, and checks that the stand-in quake relaunches hidden and takes show and hide requests with no monitor, then shows once the monitor is back.
 Under software rendering GNOME Shell turns animations off, which the checks undo, and a private display's frame clock runs a slide in a few milliseconds, so a check that needs a slide mid-flight slows it with `slow_down_factor`.
 A nested shell cannot stand in for Wayland from GNOME 49 on; the headless shell can.

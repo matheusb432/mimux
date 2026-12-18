@@ -1,6 +1,6 @@
 # MCP server
 
-`mimux mcp` serves Mimux to coding agents as a Model Context Protocol server on stdio.
+`mimux mcp` exposes Mimux to coding agents over the Model Context Protocol on standard input and output.
 [The MCP crate](../../crates/mimux-mcp/src/lib.rs) is a frontend over [the client library](../../crates/mimux-client/src/lib.rs); [the architecture gate](../../xtask/src/verbs/check_structure.rs) owns its dependency edges.
 [CLI work](cli.md) owns the installed command that runs it.
 
@@ -32,7 +32,7 @@
   [The schema trim](../../crates/mimux-mcp/src/schema.rs) drops `$schema`, the `null` that optional fields' types allow, schemars' Rust integer formats with the bounds unsigned widths imply, and the closed-object marker that refusing unknown fields adds, so optional fields are omitted rather than sent as null and field docs state the ranges, which each tool's tests compare with the bounds it applies.
 - `session_read`, `session_send`, `session_run`, `agent_dispatch`, `agent_answer`, and `gui` refuse fields they do not take.
 - Instructions stay at most four lines with the key sentence first, because Codex shows only the first line before tool search.
-- Results are plain text rather than JSON: `key: value` headers, then one line per list item of space-separated `key=value` tokens and bare flags, with free text and values holding whitespace quoted.
+- Results use plain text. They start with `key: value` headers, followed by one line per list item. Each item uses space-separated `key=value` tokens and bare flags. Free text and values containing whitespace are quoted.
   Absent fields are omitted; a waiting agent's prompt follows its line, indented.
 - Domain failures return tool results flagged `isError` whose text ends with a recovery hint; server failures are phrased by their `RpcErrorKind`.
   Read tools carry `read_only_hint`.
@@ -44,18 +44,18 @@
 - Each call that reads feeds opens one stream connection, reads first messages within the bounds [the connection module](../../crates/mimux-mcp/src/connection.rs) sets, or later ones until `agent_dispatch`'s wait ends, and closes it before returning.
   The all-hosts agents feed waits a bounded time for hosts still pending, because the server observes another host's agents only while a client follows them.
 - `status` succeeds while the server is down and reports what it can: reachability, the version of the CLI that ships with the server, port, multiplexer, configured hosts, the installed server's log path, whether mimux-gui owns its bus name, and the caller.
-  Reachability goes by whether the server answers the settings request, since a connection an earlier call opened outlives a server that stopped since.
+  The server counts as reachable if it answers the settings request. An existing connection can outlive a stopped server.
 - [The caller](../../crates/mimux-mcp/src/caller.rs) of a Codex request is the Codex agent this machine's server tracks for the thread the request's `_meta` names in `threadId`, else in `sessionId`, which names a subagent's main thread; that agent gives its pane and session.
   Interactive Codex runs MCP servers from its shared app-server daemon, whose environment is the terminal's that started it, and one server process serves several of its threads, so the process's environment does not place a Codex caller.
   Any other caller, and a Codex thread the server tracks no agent for, such as a `codex exec` run, takes its pane from `TMUX` and `TMUX_PANE` or from `HC_TERMINAL_SOCKET` and `HC_TERMINAL_ID`, and its session from that pane on the server the pane listing names by socket, through the agent this machine's server tracks in that pane, else this machine's session whose panes include it; a caller with no pane on that server has none.
-  A thread the server does not track that the daemon serves therefore shows the daemon's pane.
+  An untracked thread served by the daemon shows the daemon's pane.
   `session_find` and `status` mark that session and `agent_find` that agent with `caller`.
 - `session_find` lists the active profile's catalog in its order, then saved tabs it leaves out, then sessions outside every project here and on each host.
   Hosts that are not online appear as header lines, and their sessions are the last ones listed, marked `stale` rather than `live` when the host's last listing held them.
   Each row shows its shown pane's foreground `command` and `directory`, `panes=N` when it has more than one, and `attached=N` when clients attach; the direct-shell lifecycle lists no panes, other failures to list this box's panes show as a `panes: unknown` header, and an online host's panes appear when its Mimux lists them within the bound [session_find](../../crates/mimux-mcp/src/session_find.rs) sets.
 - `session_read`, `session_send`, and `session_run` front `CaptureTerminalSession`, `SendTerminalInput`, and `RunTerminalCommand`, whose contracts [Terminal](terminal/panes.md#reading-and-typing-into-panes) owns.
   A read answers with `session`, `pane`, and `truncated` when the server dropped earlier lines, then a blank line and the text.
-  Input types whatever the pane runs; Enter is the `Enter` key.
+  Input goes to the program running in the pane. Use the `Enter` key to submit a line.
   A run targets one of `project`, `scratch`, or an idle `session`, and answers with `session`, `pane`, and `created`.
   A run that started a session but could not type into it names that session and points to `session_read` rather than a retry, and a run whose answer never arrived says the command may have run.
 - A run or dispatch that starts a project's session saves it as a tab of the active profile by default, so the running mimux-gui shows it without a new window; `tab: false` skips it, and a `tab:` header reports `saved` or why not.
@@ -69,7 +69,7 @@
   - It takes no pwf tasks: `pwf session`, which claims tasks and starts their agent, is the user's to run, as the mimux-gui task picker does.
 - `agent_dispatch` opens the agents feed before it types, then waits for a new agent in the pane, or the resumed conversation in its session, and lists it as `agent_find` does.
   Its `wait` counts from the start of the call, and saving the tab and reading the screen after it have their own short bounds, so a call at the largest `wait` normally ends well under the 60-second default of Codex's `tool_timeout_sec`, which bounds every call Codex makes; [agent_dispatch](../../crates/mimux-mcp/src/agent_dispatch.rs) owns the bounds.
-  Once the command is typed the call succeeds: when the wait passes, or the feed fails or closes first, it answers with the session and pane, an `agent:` header saying which, and the pane's last lines, which show a confirmation or error the agent stopped at.
+  The call succeeds once it types the command. If the wait expires or the feed fails or closes before an agent appears, the response includes the session, pane, an `agent:` header with the outcome, and the last lines from the pane, where a confirmation prompt or error may be visible.
 - `agent_answer` finds the agent on any host from the agents feed and refuses Codex agents, moved revisions, and prompts with an answer already typed before it calls `AnswerAgent`; question answers are structured rather than the CLI's text form.
   A question dialog left open after its keys points to `session_read` and `session_send`, and `agent_find` marks that prompt "answer typed, dialog still open".
   Its description limits it to agents the caller dispatched or the user named.
@@ -79,7 +79,7 @@
   `clients` reads the [client events](backend.md#diagnostics) of [the window it names](../../crates/mimux-mcp/src/monitor.rs) and answers with each device's tally and latest events as [the event text](../../crates/mimux-models/src/connections/client_event/text.rs) renders them; `mimux monitor clients` reads other stretches.
   Report and snapshot answer with the text the server renders, and an unknown monitor or a refused stop points to `action=list`.
 - `transcripts` fronts the transcript RPCs, whose contract [Agent transcripts](terminal/transcripts.md) owns: `query` searches, `id` shows one session, and neither lists.
-  A field of another mode is refused, an unknown session points to listing, and a non-empty backlog shows as an `index:` header.
+  Each mode rejects fields from the other modes. An unknown session returns a hint to list sessions. The response includes an `index:` header when the backlog is nonempty.
 - `gui` acts only on a running mimux-gui through the settings bus and does not start one; its description and the instructions limit it to user requests.
   A request the window leaves unanswered past its own reply timeout fails as timed out.
 - Project, profile, settings, terminal-action, and session-deletion admin stays on the CLI, which the instructions name as `mimux <command> --json`.

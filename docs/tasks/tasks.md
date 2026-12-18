@@ -1,6 +1,6 @@
 # Tasks
 
-Tasks are stored as Markdown with goals and optional context/constraints/done when sections.
+PWF stores tasks as Markdown with goals and optional sections for context, constraints, and done-when criteria.
 
 > [!NOTE]
 > **On structure**
@@ -17,7 +17,7 @@ pwf add app 'my title / my goal1 / my goal2 /c some context /n some constraint /
 pwf task sections app # markers and layout of the project's preset
 ```
 
-This creates a task like this in the project's task directory:
+The command writes a Markdown file in the project's task directory.
 
 ```md
 ---

@@ -1,6 +1,6 @@
 # Verification
 
-Start with the cheapest test at the layer that owns the behavior, then expand to every boundary the change crosses.
+Start with a focused test in the layer responsible for the behavior. Add coverage for each boundary the change crosses.
 mimux's [Verification](../verification.md#tasks-module-changes) owns the gates and where the tasks module's tests run.
 
 ## Boundary checks

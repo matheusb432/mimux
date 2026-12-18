@@ -1,8 +1,7 @@
 # Failure contract
 
 Read this when adding a failure reason, changing status mapping, or changing how a caller presents errors.
-`gtl_models::failure::Failure` is the caller-facing vocabulary; each reason has a fixed `ErrorClass` and English `Display` text.
-Clients branch on typed reasons, never on text.
+`gtl_models::failure::Failure` defines the reasons callers can receive. Each has a fixed `ErrorClass` and English `Display` text. Clients branch on the typed reason.
 
 Application errors derive `ErrorMeta` to expose a public reason, transparently classify an inner error, or keep a private cause in server logs.
 `gtl_models::failure::ErrorMeta` re-exports the derive from `vendor/error-meta`; failure types and traits stay in `gtl-models`.
@@ -15,4 +14,4 @@ In-band refusals carry the same failure message.
 
 Adding, removing, or changing a reason or an in-band failure field changes the viewer contract.
 Reserve removed protobuf fields and bump `VIEWER_PROTOCOL_VERSION`.
-Verify model classification, wire round trips, server mapping, and caller presentation at their owning boundaries.
+Verify model classification, wire round trips, server mapping, and caller presentation where each behavior is implemented.

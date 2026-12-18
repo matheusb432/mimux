@@ -10,7 +10,7 @@ project catalogue, settings and diff history so the CLI, terminal UI and mimux-g
 
 ## Runtime overview
 
-`gtl-cli` is the frontend process root: it translates terminal input into client requests and presents results; mimux-gui's git window does the same over mimux-server's authenticated listener.
+`gtl-cli` turns terminal input into client requests and displays the results. Mimux-gui's git window sends its requests through mimux-server's authenticated listener.
 `gtl-server` is the git module mimux-server hosts: it wires concrete adapters, serves requests, and executes application operations.
 The CLI reaches it through private local gRPC on mimux-server's local socket.
 
@@ -35,7 +35,7 @@ flowchart TB
 ## Crate dependencies
 
 `A → B` means crate A directly depends on crate B in Cargo.
-This graph shows normal dependencies between the overview crates; dependencies on other workspace crates and external libraries are omitted.
+The graph shows normal Cargo dependencies among these crates.
 Runtime calls above do not imply Cargo dependencies.
 
 ```mermaid

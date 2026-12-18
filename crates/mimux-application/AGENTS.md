@@ -1,14 +1,15 @@
 # Application operations
 
-Keep an operation's request, result, error, decisions, database workflow, external calls, and private support in its request-named module with a public `execute` entrypoint.
+Name each operation's module after its request and expose a public `execute` function.
+Keep the request, result, error, decisions, database work, external calls and private helpers in that module.
 Keep feature store contracts, errors, and projections beside their operations.
-Make gathering inputs, deciding, and applying effects visible in the operation.
-Extract a pure policy when its complexity or a second production caller warrants it; keep simple decisions inline.
+Make it easy to see where the operation gathers inputs, makes decisions and applies effects.
+Keep simple decisions inline. Extract a pure function for complex decisions or logic shared by a second production caller.
 
 Ports describe application-facing capabilities; infrastructure implements them.
 Avoid generic CRUD or entity-tracking frameworks.
-Operations own transaction sequencing and completion; feature stores receive an explicit database or transaction context and do not control transactions or savepoints.
-Slices using SQLx directly keep their database workflow in the operation.
-Model constructors check stable values; operations check current filesystem, database, and process facts.
+Operations start and finish transactions. Pass a database or transaction context to feature stores and keep transaction and savepoint control out of those stores.
+When using SQLx directly, keep the database workflow in the operation.
+Check stable values in model constructors. Check current filesystem, database and process state in the operation.
 
 [Backend](../../docs/agents/backend.md#application-database-stores) describes shared stores and cache coordination.

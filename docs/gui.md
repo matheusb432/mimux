@@ -2,7 +2,6 @@
 
 `mimux-gui` is Mimux's native Linux terminal, with a git window for the git module's projects and diffs.
 On Linux it installs beside the CLI, as [installing Mimux](platform-installation.md#installing) describes.
-Each page below describes one area of its behavior; open the one a task touches.
 
 | Area | Page |
 | -- | -- |

@@ -13,6 +13,8 @@ A PRIORITY_UPDATE frame on a client's control stream, which Chromium sends on it
 
 ## Change
 
-Upstream commit `6e82078` from [PR #334](https://github.com/BiagioFesta/wtransport/pull/334), which carries further driver changes this copy leaves out:
-`frame.rs` consumes an unknown frame's length and payload, under the payload limit known frames have, before returning `UnknownFrame`, and `stream.rs` treats a skipped frame as a bidirectional stream's first frame.
-The commit's unit tests in `frame.rs` and `stream.rs` cover the parser; mimux-server's [WebTransport endpoint tests](../../crates/mimux-server/src/webtransport/tests.rs) cover a session whose client sends PRIORITY_UPDATE.
+This copy includes the parser fix from upstream commit `6e82078` in [PR #334](https://github.com/BiagioFesta/wtransport/pull/334). It omits the PR's other driver changes.
+`frame.rs` reads an unknown frame's length and payload before returning `UnknownFrame`. The same payload limit applies to known and unknown frames.
+In `stream.rs`, a skipped frame still counts as the first frame on a bidirectional stream.
+
+The upstream unit tests in `frame.rs` and `stream.rs` cover the parser. The server's [WebTransport endpoint tests](../../crates/mimux-server/src/webtransport/tests.rs) cover a client that sends PRIORITY_UPDATE.

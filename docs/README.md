@@ -14,15 +14,15 @@ Start with [installation and setup](platform-installation.md), then [set up priv
 
 ## Connect Claude Code or Codex
 
-`mimux agents install` adds hooks that report agent activity to Mimux and registers two Model Context Protocol (MCP) servers. These give the agent tools to work with terminal sessions (`mimux mcp`) and tasks (`pwf-mcp`).
+`mimux agents install` adds hooks that report agent activity to Mimux. It also registers two Model Context Protocol (MCP) servers so the agent can work with terminal sessions through `mimux mcp` and tasks through `pwf-mcp`.
 
-Make sure `mimux` and `pwf-mcp` are on your `PATH`. Preview the changes, then apply them. Mimux skips missing default configuration directories. Use `--claude-home` or `--codex-home` for a custom location.
+Put `mimux` and `pwf-mcp` on your `PATH`. Mimux skips an agent if its default configuration directory is missing. If you keep the configuration elsewhere, pass `--claude-home` or `--codex-home` to both commands.
 
 ```sh
 mimux agents install --dry-run
 mimux agents install
 ```
 
-Run the preview again. For each agent you use, it should say the hooks already report to Mimux and both servers are registered. Claude Code's status line is configured separately.
+Run the preview again with `--dry-run`. For each agent you use, it should say the hooks already report to Mimux and both servers are registered. Claude Code's status line has its own configuration.
 
 Restart the agent session. In Codex, review and trust the new hooks. Ask the agent to call Mimux's `status` tool and check that it reports your server as reachable. To check the hooks, run the agent in a tmux or herdr-core session managed by Mimux and look for its activity in the [Agents panel](gui/agents.md).

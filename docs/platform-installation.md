@@ -40,7 +40,7 @@ Setup and [doctor](#checking-the-setup) compare exact release numbers, so a diff
 
 Mimux installs matching `mimux` and `mimux-server` executables. `mimux setup` locates the server beside the CLI, validates its version, saves the selected port, names this machine, and registers a stopped current-user service. The first server start creates and migrates the database before binding its loopback listener.
 
-Setup prints the name it gives this machine, `remote.name` in the configuration, which [Sessions on other hosts](connections.md#sessions-on-other-hosts) describes: `--name NAME` sets it, a configured name otherwise stays, and a missing one comes from the computer's host name, such as `desk` for `Desk.example.com`. While `remote.hosts` lists other machines, whose SSH aliases must match the name, setup asks for `--name` rather than use the host name. `mimux connect` names the machine the same way before it starts a stopped service.
+Setup prints this machine's `remote.name`. Use `--name NAME` to set it explicitly. Otherwise setup keeps the configured name or, if none is set, derives it from the hostname, such as `desk` for `Desk.example.com`. If `remote.hosts` lists other machines and `remote.name` is missing, setup asks for `--name`. See [Sessions on other hosts](connections.md#sessions-on-other-hosts) for how the name must match the SSH alias. `mimux connect` names the machine the same way before it starts a stopped service.
 
 Setup leaves autostart disabled. Enable or disable it explicitly with `mimux autostart enable` and `mimux autostart disable`, or use Settings > System after the server has started. These actions change the native login-start definition and the matching `system_settings` row. They do not start or stop the current server process.
 
@@ -58,7 +58,7 @@ Setup then offers to add the current folder as your first project. Type `yes` to
 
 `mimux settings shell-lifecycle VALUE` saves `shell`, `tmux`, or `herdr-core` for the next server start; `mimux down` and `mimux up` restart the server on it, and `mimux settings get` reports the saved and the running lifecycle. Going back is the same command with the earlier value and another restart.
 
-tmux sessions and herdr-core terminals outlive the server, so a switch leaves the other lifecycle's sessions running, hidden from Mimux until it switches back. Mimux lists, attaches, and answers only the running lifecycle's sessions: a tab whose session exists only under the other one starts a new session of that name in its project directory, and agents in the other lifecycle's sessions are left out of the Agents panel, activity markers, and push.
+tmux sessions and herdr-core terminals outlive the server, so a switch leaves the other lifecycle's sessions running, hidden from Mimux until it switches back. Mimux lists, attaches, and answers only sessions under the active lifecycle. Opening a tab for a session that exists only under another lifecycle starts a session of the same name in its project directory. Agents in the other lifecycle do not appear in the Agents panel or trigger activity markers or push notifications.
 
 To move running work from a tmux session to herdr-core, either run `tmux attach -t NAME` in the herdr-core tab and end the tmux session with `tmux kill-session -t NAME` once its programs finish, or quit its Claude Code or Codex agent and resume the thread in the herdr-core session through the Agents panel's Resume… or the command `mimux agents threads` prints. The same steps with `hc attach NAME` and `hc kill NAME` move work the other way.
 
@@ -114,7 +114,7 @@ Browsers reach terminals through [WebTransport on UDP](connections.md#webtranspo
 
 ## Session slice on Linux
 
-On Linux, [the server](../crates/mimux-infra/src/multiplexer/server_start.rs) starts the tmux server, and runs each `hc` command that can start herdr-core's core, through `systemd-run --user --scope --slice=mimux.slice`, so a multiplexer server outlives the Mimux service, keeps running when the kernel kills one of its processes, and stays out of systemd-oomd's choices.
+On Linux, [the server](../crates/mimux-infra/src/multiplexer/server_start.rs) starts the tmux server, and runs each `hc` command that can start herdr-core's core, through `systemd-run --user --scope --slice=mimux.slice`, so a multiplexer server outlives the Mimux service, keeps running when the kernel kills one of its processes, and is excluded from selection by systemd-oomd.
 Without a `mimux.slice` unit, systemd creates the slice with default settings.
 A unit of that name in `~/.config/systemd/user` sets limits for every session and the builds it runs, such as a CPU weight and memory threshold that keep them behind the desktop:
 
@@ -183,9 +183,9 @@ When the second or third step fails, the command reports it, runs the rest, and 
 - On Linux, mimux-gui's cache, the `gui` and `shader-pictures` folders in `$XDG_CACHE_HOME/mimux`, normally `~/.cache/mimux`, and that folder once nothing else is in it. A Mimux source checkout keeps its build caches there too, which purging keeps.
 - The unfinished uploads the server stages as `<session>.part` files in the `uploads` folder beside the data folder, such as `~/.local/share/uploads`. Other programs may use a folder of that name, so purging deletes the folder only when nothing else is in it and either it held such files or Mimux's data folder is beside it, and keeps it when it is a symbolic link.
 
-Of one of Mimux's folders that is a symbolic link, it removes only the link and keeps what the link points to.
+For a Mimux folder that is a symbolic link, purge removes the link and preserves its target.
 
-It lists what exists and asks before changing anything; `--yes` confirms without asking, which it needs when not run from a terminal. It keeps the folders while a process still listens on Mimux's port, or, on Linux alone, holds its database open, such as a server started outside the service; on macOS and Windows a server that listens on another port goes unnoticed. While Mimux's port is unknown, as with a configuration that does not parse, it changes nothing and asks for `--port`; `--dry-run` still lists what it would delete.
+Purge lists the paths it found and asks for confirmation. Pass `--yes` to skip the prompt. It is required when running outside a terminal. It keeps the folders while a process still listens on Mimux's port, or, on Linux alone, holds its database open, such as a server started outside the service; on macOS and Windows a server that listens on another port goes unnoticed. While Mimux's port is unknown, as with a configuration that does not parse, it changes nothing and asks for `--port`; `--dry-run` still lists what it would delete.
 
 It keeps the configuration file that `MIMUX_CONFIG` names outside those folders; gtl's `git-tools` data folder, which holds the git module's artifacts and diffs; and the `mimux` and `mimux-server` executables, whose paths it prints for you to delete. What you added yourself stays as well: the file `mimux tmux config` printed and the line that sources it, and a Windows Defender Firewall rule, which `Remove-NetFirewallRule -DisplayName "Mimux terminals"` removes for the example above. On Linux, the other components `just install` adds keep their files: mimux-gui's launcher entries `io.github.mimux.Gui*.desktop` in `~/.local/share/applications` and their icons `io.github.mimux.Mimux*.svg` in `~/.local/share/icons/hicolor/scalable/apps`, Mimux Shell in `~/.local/share/gnome-shell/extensions/mimux-shell@mimux.github.io`, and Mimo's state in `~/.local/state/mimux-pet`.
 

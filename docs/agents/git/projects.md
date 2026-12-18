@@ -1,8 +1,8 @@
 # Managed projects
 
 Core's `project` table is the one project list; the git module keeps `git_project_settings`, one row per project ID, and reads titles, directories, remotes, colors, groups and pause through [the project catalogue port](../../../crates/gtl-application/src/ports/project_catalogue.rs), which [the host](../../../crates/mimux-server/src/git_module/catalogue.rs) implements over core's operations.
-A git project is a catalogue project with a settings row: core's other projects stay out of gtl, and a settings row whose project core lacks waits for it.
-Deleting a core project drops its settings row and status in the same write, as [Backend](../backend.md#application-database-stores) describes; recent renders keep naming the project.
+gtl lists catalogue projects that have a git settings row. If the catalogue project is missing, gtl keeps its settings row until the project appears.
+Deleting a core project removes its settings row and status in the same write. Recent renders keep the project name. See [Backend](../backend.md#application-database-stores).
 SQL that orders or pages projects joins the settings to the catalogue's projects through the `catalogue` table expression [`with_catalogue`](../../../crates/gtl-application/src/projects/catalogue.rs) binds; no foreign key crosses to core.
 CLI batch operations and Diff unpushed projects use active git projects.
 The dashboard uses server-side filtering, sorting, and pagination.
@@ -22,7 +22,7 @@ Paused rows dim their name and show a pause icon, and keep their Git status, dif
 The row's edit action opens a dialog for the comparison branch and viewer push confirmation.
 Save writes only changed values and closes the dialog; validation appears after the first edit is committed or a save is attempted.
 The dialog also opens the project's snapshot history.
-Leaving the dialog any other way than Save asks before discarding unsaved changes.
+Closing the dialog with unsaved changes prompts for confirmation unless you clicked Save.
 An external open, such as `gtl diff`, hides the dialog without discarding it; returning to Projects restores the dialog and its draft.
 
 ## Terminal dashboard
@@ -35,7 +35,7 @@ Project IDs are two to four uppercase ASCII letters.
 Directory sources use absolute paths, including repositories outside the home directory.
 The domain types own collection limits.
 
-`CreateProject` registers the project in core's list when core lacks it, or adopts core's project of that ID when its title matches, then keeps its settings; another project holding the ID, title or directory refuses it.
+`CreateProject` registers a new core project or adopts an existing one with the same ID and title, then stores its git settings. A conflicting ID, title, or directory prevents registration.
 Pause and resume change core's project through the port, so every module and the GUI follow; core's other non-active states read as paused here.
 `ManageProjects` and `UnmanageProjects` answer `UNIMPLEMENTED` naming `mimux project manage` and `mimux project unmanage`, since core owns membership.
 These operations do not change repository files.
@@ -72,7 +72,7 @@ Failed rows remain available for correction.
 
 Default comparisons use the current branch's upstream when present.
 Otherwise they compare committed changes since the common ancestor with the configured comparison branch, initially `main`.
-The setting names a branch, not a tag: it resolves to the local branch of that name, else `origin`'s copy of it as last fetched, else the branch `refs/remotes/origin/HEAD` names, which records `origin`'s default branch when a clone or `git remote set-head` sets it; results name the branch it resolved to, such as `origin/main`.
+The setting takes a branch name. Tags are ignored. The resolver first looks for the branch locally, then checks the last fetched copy on `origin`. If neither exists, it uses `refs/remotes/origin/HEAD`. Git records the default branch there when you clone or run `git remote set-head`. Results show the resolved branch name, such as `origin/main`.
 Working-tree edits are a separate Local changes view.
 Explicit revisions and ranges keep their requested meaning.
 
@@ -127,4 +127,4 @@ The default scope is the active mimux profile's shown projects, which the port r
 `ProjectScopeFilter::DefaultScope` covers every active project without an active profile; `DefaultScopeOnly`, which `project push` sends, refuses with `ProjectFailure::ScopeUnset` so a missing scope never widens a push.
 The terminal UI's Projects screen and pending Overview apply the scope through `ListViewerProjects`; the desktop dashboard and Diff unpushed projects always cover every project.
 Batch requests carry a required `ProjectScopeFilter`; the server resolves it with `get_project_scope::resolve`, and `ProjectClient::list_projects` narrows the catalogue to the result.
-Selection is soft: IDs need not be git projects, unknown IDs match nothing, a profile without projects makes an empty scope, and the scope never refuses an explicit `--id`.
+The scope can include IDs without git settings. Unknown IDs match nothing, and a profile without projects produces an empty scope. An explicit `--id` bypasses the scope.

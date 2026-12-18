@@ -21,14 +21,11 @@ mimux status
 ```
 
 `gtl server install`, `start`, `restart`, `stop` and `uninstall` point at `mimux up` and
-`mimux down`. When gtl reports the server unavailable while Mimux's server runs, Mimux's log
-says why the git module or its local socket did not start, such as another server holding the
-socket.
+`mimux down`. If gtl cannot connect while Mimux's server is running, check Mimux's log for why the git module or its local socket failed to start. For example, another server may be using the socket.
 
 The CLI and Mimux's server need the same data directory. If you've set
 `GIT_TOOLS_DATA_DIR`, `GIT_TOOLS_CONFIG` or `MIMUX_RUNTIME_DIR`, Mimux's server needs the same
-values in its environment. The CLI reaches the server on the port `--port` or `MIMUX_PORT`
-selects, else the configured one, and reports which port has no server.
+values in its environment. The CLI uses `--port` or `MIMUX_PORT` when supplied and otherwise uses the configured port. If it cannot connect, it reports which port it tried.
 
 ## Git window and settings
 

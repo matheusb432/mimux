@@ -7,7 +7,7 @@ Every other start opens in browsing mode with an empty search; `/` opens the sea
 An explicit project wins; otherwise startup selects the working directory's project as [the CLI](cli.md#default-project-scope) does, among active projects.
 Outside registered directories it browses the [default scope](cli.md#default-project-scope), the active mimux profile's projects, or all active projects without one.
 The in-app project picker can switch to all projects, bypassing the default scope; refresh retains that choice.
-Browsing is borderless so the top of the record list and the selected record get the space.
+The browser leaves the list and preview borderless to give their contents more room.
 One header row shows the scope, status, a non-default kind filter, and the search on the left, and pending work, the edited record, or record counts and the change feed on the right.
 From 100 columns the list takes 42% of the width, at most 64 columns, left of the preview; a rule separates them, and its `▶` points from the selected row to its preview.
 From 72 to 99 columns the list, a third of the height and at least five rows, stacks above the preview.
@@ -17,7 +17,7 @@ Panes retain the terminal background; dialogs and forms keep muted rounded borde
 Running tasks use the configured running color for their identifiers and gutter markers, and the preview names the agent; see [`settings.md`](settings.md) for the palette and companion configuration.
 Keep modal panels inside the main area so feedback and keyboard hints remain visible.
 One borderless footer row shows the latest message on the left and key hints on the right; a click or tap on a hint sends its key.
-Messages take the room of optional hints, but never the last, essential hint; an error may keep half the row, reducing that hint to its key.
+Messages can displace optional hints. The last hint stays visible, even when an error takes half the footer and leaves room for just its key.
 A successful load leaves no message, since the header counts confirm it.
 Long messages show an ellipsis; click the row, or press `!` while browsing, for the complete scrollable message.
 Escape, Enter, or a click closes the details without changing the underlying draft, dialog, or editor.
@@ -39,7 +39,7 @@ Help, pickers, confirmations, and forms take the whole width; the actions menu k
 
 ## Session dispatcher
 
-`pwf session` without task IDs opens a second screen, built for picking one session's tasks; [the CLI](cli.md#session-dispatcher) decides when it opens and dispatches what it hands back.
+`pwf session` without task IDs opens the dispatcher to select tasks for one session. [The CLI](cli.md#session-dispatcher) controls when it opens and launches the session with the returned selection.
 It lists the active tasks of the working directory's project, found as at startup above, or else of the default scope, as one flat page in the server's order, running tasks first; [the listing](../../../crates/pwf-tui/src/backend/load_records.rs) caps the page, and the header counts the tasks beyond it.
 Rows show a mark bar, the running dot, the identifier, the title, and priority and effort columns, which lists narrower than `TIERS_LIST_WIDTH_MIN` leave out; blocked tasks render faint and italic, as in the browser.
 From 72 columns the highlighted task's preview, its heading and body as the browser shows them, sits beside the list; narrower terminals show the list alone.
@@ -59,12 +59,12 @@ A shaded band under the header shows the command line Enter runs, `pwf session` 
 Under the command, the band lists the selection in its order, each task's ID beside its title cut to the width, on at most one row per `TASK_ROWS_HEIGHT_DIVISOR` terminal rows, the last of which counts the tasks left out.
 Under the tasks, chips show the choices `pwf session`'s flags set, wrapping onto at most `CHOICE_ROWS_MAX` rows: the agent or agent:account, the model, the effort, each snippet with `w` first, and the pushed prompt.
 A choice left to the session settings shows the value [the shared session options](../../../crates/pwf-models/src/session/options.rs) resolve it to, faint and marked `(default)` on a grey chip; a changed one shows bright on a warm chip, and a snippet that is on fills orange.
-The choices start as the flags give them; each choice the flags leave out starts as the last session the dispatcher started left it, whatever its project, while the settings still offer it, and the prompt starts empty.
-Starting a session, but not a dry run, records its agent, model, effort, and snippets, and puts its model and prompt first among the earlier values the fields walk, in [`<state>/pwf/session-dispatcher.toml`](../../../crates/pwf-client/src/session_dispatcher_state.rs); the model field then walks the models the settings name.
-A file that cannot be read shows in the footer, and the choices start from the defaults.
-Under the choices, the band shows the selection's blocker and claim warnings from `PlanSession`, planned with the choices once the selection and choices rest for `PLAN_DELAY`; a plan of an earlier selection or earlier choices is dropped, and warnings that do not fit end with how many more there are.
+Command-line flags set the initial choices. For omitted flags, the dispatcher reuses choices from the last session it launched, across projects, if the current settings still allow them. The prompt starts empty.
+Launching a session saves its agent, model, effort, and snippets and puts its model and prompt first in their histories in [`<state>/pwf/session-dispatcher.toml`](../../../crates/pwf-client/src/session_dispatcher_state.rs). Dry runs skip that write. The model field offers configured models after the history.
+If that file is unreadable, the footer shows the error and the dispatcher uses the defaults.
+Below the choices, the band shows blocker and claim warnings from `PlanSession`. The dispatcher requests a plan once the selection and options have stayed unchanged for `PLAN_DELAY` and discards results that no longer match them. If some warnings do not fit, the band shows how many it omitted.
 Marked rows keep a warm tint and an orange bar at their start, so they stay apart from the highlight.
-[Its state](../../../crates/pwf-tui/src/session_dispatcher/picker.rs) and [its choices](../../../crates/pwf-tui/src/session_dispatcher/choices.rs) own these decisions, [its view](../../../crates/pwf-tui/src/view/session_dispatcher.rs) the screen, and [its runtime](../../../crates/pwf-tui/src/session_dispatcher.rs) the reads, the remembered choices, and the terminal, which it restores before handing the selection back.
+The dispatcher keeps [picker state](../../../crates/pwf-tui/src/session_dispatcher/picker.rs) and [choices](../../../crates/pwf-tui/src/session_dispatcher/choices.rs) separate from the [view](../../../crates/pwf-tui/src/view/session_dispatcher.rs). The [runtime](../../../crates/pwf-tui/src/session_dispatcher.rs) handles reads, persists choices, and restores the terminal before returning the selection.
 
 ## Ownership
 
@@ -150,7 +150,7 @@ The [compact layout](#compact-layout) shows one pane at a time instead.
 Each box remembers that choice in `tui.toml` below the platform state directory (`$XDG_STATE_HOME/pwf/tui.toml` on Linux), whose path and format `pwf-client` owns, as it does `client.toml`.
 Startup restores the remembered list choice before the first frame.
 A background task writes changes, coalescing quick toggles, and quitting waits up to one second for the latest write.
-An unreadable file shows the list with an error and is replaced by the next change.
+If the file is unreadable, the TUI shows the list and reports the error. The next change replaces the file.
 nvim receives every key, paste, and click inside the editor, including `Ctrl-c`.
 `Esc` keeps Neovim's usual mode transitions, including repeated presses in normal mode.
 `Ctrl-q` in normal mode runs `update`, reports the edit done, wipes the buffers, and stops language servers, killing any still running after a second; a failed write keeps the editor open with nvim's error.

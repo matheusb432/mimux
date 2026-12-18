@@ -1,6 +1,6 @@
 # Local apps
 
-A local app is a program on this computer that serves web pages on its own Unix socket, such as Heron, the made-up app the examples here configure.
+A local app is a program on this computer that serves web pages on its own Unix socket. The example below configures a fictional app called Heron.
 Mimux opens the apps its configuration names on your paired devices, over its Tailscale HTTPS address, without the app ever listening on a network.
 
 ## Configuring an app
@@ -25,7 +25,7 @@ start = ["/home/me/.local/bin/heron", "server", "start"]
 [The configuration reader](../crates/mimux-infra/src/apps.rs) rejects more than 8 apps, unknown keys, a repeated `id` and invalid values; then the server serves no apps and logs why.
 Each computer serves only its own apps, so `mimux data export` omits `apps` and `mimux data import` keeps the receiving computer's.
 
-The app owns its socket's safety: the socket should be readable only by you, inside a directory only you can open, since every request on it comes from your user.
+Restrict the socket and its parent directory to your user. Requests to the socket run under your account.
 
 ## Checking an app
 
@@ -39,11 +39,11 @@ Listing never starts an app.
 
 ## Opening an app
 
-Inside a project's workspace, the drawer under the tab rail lists each app after Terminal and Files; choosing one opens the app for that project, and the project's tab wears the app's mark while it shows.
-The app stays open, and keeps its place and playback, while you switch to Terminal, Files or another project and back, so going back and forth is instant; Mimux keeps up to four app pages open at once and closes the one you looked at longest ago.
+In a project's workspace, the drawer under the tab rail lists apps after Terminal and Files. Choose an app to open it for that project. The project tab shows the app's icon while the app is visible.
+The app stays open and keeps its place and playback when you switch to Terminal, Files, or another project, so you can switch back immediately. Mimux keeps up to four app pages open and closes the least recently viewed page when it needs room.
 Without a project, an app opens on its own screen, with Back to leave it.
 If the app was not running, Mimux shows Starting with its start command until it serves; a reload, or reopening the installed app, returns to where the app's page last said it was.
-When an app cannot open for a reason that may pass, such as the app restarting or the network dropping, Mimux tries again by itself while you look at it, and at once when you come back to it or the network returns; Retry tries at once.
+If an app cannot open because it is restarting, the network dropped, or another temporary error occurred, Mimux retries while the page is visible. It retries immediately when you return to the page, the network comes back, or you select Retry.
 Mimux tells each open app page whether you are looking at it, so the app can pause what you cannot see while you are in Terminal, Files, another project or another app, or the phone is locked.
 
 ## What Mimux runs, and when
@@ -63,18 +63,18 @@ When you open an app from a project, Mimux tells it the project's folder in a `M
 
 ## What the app reports
 
-While Mimux runs, it reads each app's list of items on its socket, such as the reviews Heron waits on you for, and its icon, which marks the app.
-Each item with a folder goes under the project whose folder holds it most closely, or under Other; an app that is not running shows no items until Mimux reaches it again.
+While Mimux runs, it reads each app's list of items on its socket, such as Heron reviews waiting for you, along with the app's icon.
+Each item with a folder goes under the project with the nearest enclosing folder, or under Other; an app that is not running shows no items until Mimux reaches it again.
 
 Home's Details row says what needs you, such as "3 agents and 3 reviews need you", using the nouns the app counts its items with, and the Home button's dot lights while an item needs you.
 Details lists each project with its agents and its apps' items, the project that needs you most first and open; tapping an item opens it in its project's tab for that app, and an item under Other opens on the app's own screen.
 Each app's mark in Details' header opens everything the app lists, with a count of its items that need you.
 
-When an item starts needing you, or needs you again since a later moment, Mimux sends a push notification to the devices that turned notifications on in System settings, as it does for terminal sessions.
+When an item starts needing you, or reports a newer time for when it started needing you, Mimux sends a push notification to the devices that turned notifications on in System settings, as it does for terminal sessions.
 The notification names the app, the item and its detail, and tapping it opens the item in its project's first tab for that app, or on the app's own screen for an item under Other.
 Each item notifies once until you see it: showing the app on any device, or clicking the item in the native terminal's Agents sidebar, lets it notify again, and while a device shows the app its items stay quiet.
 An item under a paused project, or under a project whose push notifications are off, sends none; an item under Other follows the device's setting.
-Items already waiting when Mimux starts send nothing again.
+Restarting Mimux does not repeat notifications for items that were already waiting.
 
 On this computer, the native terminal's [Agents sidebar](gui/agents.md#agents-panel) lists the items that need you beside the agents waiting on you, and its Agents button counts them.
 Clicking one asks the app to show it in the app's own window, raising the window or opening it, for an app that has one; Mimux never starts the app for it.

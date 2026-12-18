@@ -1,6 +1,6 @@
 # Verification
 
-[The root instructions](../../AGENTS.md#verification) own the required finishing gates, concurrent runs, test layout, and test boundaries; this guide is reference for specific surfaces.
+[The root instructions](../../AGENTS.md#verification) list the required checks and explain concurrent runs, test layout, and test boundaries.
 [Justfile](../../justfile) and its [modules](../../just) own recipes; discover them with `just --list` and `just --list <module>`.
 
 ## Test targets
@@ -18,7 +18,7 @@ A test of a box that sleeps uses [the network lab](../../crates/mimux-server/tes
 
 [The HTTPS proxy test](../../crates/mimux-gui-tests/tests/https_proxy.rs) uses the GUI harness for its paired CLI and server binaries. It serves the page through a local TLS proxy, pairs at the configured origin over gRPC-Web and exchanges terminal bytes over direct UDP.
 
-For a live hermetic drive, use `just up`, read its emitted address and state location, and exercise the affected surface through a browser or protocol client.
+For an isolated manual check, run `just up` and use the address and state directory it prints. Exercise the affected behavior through a browser or protocol client.
 Use [Backend diagnostics](backend.md#diagnostics) to inspect the structured log.
 Keep probes independent of installed application state.
 
@@ -91,8 +91,8 @@ To check reproducibility, compare the hashes of the generated files across two r
 
 Run desktop interaction checks in isolated, headless instances with disposable state and a private display and session bus.
 Contain the entire fixture process tree in a separate systemd unit or container with explicit memory and process limits, and bound build/test concurrency on shared hosts.
-Start a user scope with `systemd-run --user --scope --slice-inherit`, which keeps it in the caller's slice, such as [Mimux's slice](../platform-installation.md#session-slice-on-linux) and its CPU weight, where it would otherwise run in the user manager's `app.slice`.
-Verify the resource boundary before starting the workload; private displays, session buses, and temporary directories do not provide it.
+Start a user scope with `systemd-run --user --scope --slice-inherit` to inherit the caller's slice and its CPU weight, such as [Mimux's slice](../platform-installation.md#session-slice-on-linux). The default is the user manager's `app.slice`.
+Verify that the process tree is contained and the resource limits are in effect before starting the workload. Displays, session buses, and temporary directories isolate other parts of the fixture. The systemd unit or container enforces the resource limits.
 Tear down the fixture process group, including daemonized helpers.
 Do not open windows on the user's live displays.
 Start a fixture's processes from a cleared environment of the fixture's own: a disposable `HOME` with its `XDG_*` directories beneath it, `XDG_RUNTIME_DIR` included, no `DBUS_SESSION_BUS_ADDRESS`, and stand-ins for agent harnesses and service managers, such as `systemctl`, first on `PATH`, as [the CLI tests' fixture](../../crates/mimux-cli/tests/support/mod.rs) does.
@@ -135,7 +135,7 @@ Discover workload recipes with `just --list` and read their source for case sele
 
 `just oracle bench` builds a release `mimux-gui` and measures Ghostty and Mimux back to back on the oracle's private display: throughput, startup, idle CPU, key-to-frame latency, and CPU per frame with and without a custom shader, written as one JSON report under `.artifacts/benchmarks/`; `--terminal` measures one side.
 Mimux's side is the [`mimux-gui dev-terminal` window](../../crates/mimux-gui/src/dev_terminal.rs), which draws a local program through the session window's terminal surface without a server.
-[The runner](../../crates/mimux-terminal-oracle/src/bench.rs) owns the method, measurement order, options, and defaults, launches windows through a `TerminalLauncher` on a `BenchDisplay`, and reports a measurement as unsupported for a terminal that lacks its feature.
+[The runner](../../crates/mimux-terminal-oracle/src/bench.rs) defines the methods, measurement order, options, and defaults. It launches windows through a `TerminalLauncher` on a `BenchDisplay` and marks measurements as unsupported when a terminal lacks the required feature.
 Compare terminals within one report to limit run-to-run variance; llvmpipe measurements do not establish hardware GPU performance.
 `just oracle bench --hardware` takes the same measurements in the [private GNOME Shell](gui-checks.md#private-gnome-shell), on the box's GPU and with animations off, where [the session module](../../crates/mimux-terminal-oracle/src/gnome_session.rs) sees frames and types keys through the session extension; each report's `environment` and `methods` say which way it measured.
 It is a [GPU-heavy check](#gpu-heavy-checks): run it when the question is how a change runs on the box's GPU, after changing how mimux-gui's terminal reads output, starts its window, redraws while idle, as for its cursor's blink, turns a key into a frame, or draws a frame with or without a custom shader.
@@ -156,7 +156,7 @@ Simulated suspension and loopback network measurements do not establish phone or
 ### GPU-heavy checks
 
 `just gui frame-budget`, `just gui shader-pacing`, `just gui agents-drag`, `just gui tab-glow`, and `just oracle bench --hardware` keep the box's GPU drawing for more than a few seconds, as does a hand-run [session runner](../../gnome-shell/harness/session.sh) whose window animates; the other scenes and checks paint as their windows change and close once they have captured or checked them.
-These checks run as a deliberate step when the change in hand affects what they measure, as each one's entry in [mimux-gui checks](gui-checks.md#scenes-and-the-renderer-oracle) or [above](#benchmarks) names, rather than as routine verification of other GUI changes.
+Run these checks when a change affects what they measure. See [mimux-gui checks](gui-checks.md#scenes-and-the-renderer-oracle) and [Benchmarks](#benchmarks) for the cases each check covers.
 When one is called for:
 
 - Run the smallest set of loads and monitors that answers the question: name the loads in `MIMUX_FRAME_BUDGET_LOADS` and the monitors as arguments to `just gui frame-budget`, whose [recipe](../../just/gui.justfile) lists both and their defaults.

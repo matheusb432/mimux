@@ -1,7 +1,7 @@
 # Vendored forks
 
 [`vendor/`](../../vendor) holds copies of upstream crates that Mimux builds with local changes.
-Each copy's `MIMUX-PATCH.md` owns its exact base, what it changes and why, and how to upgrade or drop it; this page indexes them.
+Each fork’s `MIMUX-PATCH.md` records the exact upstream revision, explains the changes, and gives upgrade and removal instructions.
 
 | Fork | Base | Reached through | Why Mimux carries it |
 | --- | --- | --- | --- |
@@ -14,5 +14,5 @@ Each copy's `MIMUX-PATCH.md` owns its exact base, what it changes and why, and h
 ## Adding or refreshing a fork
 
 Check the license declaration and carry the corresponding texts and notices from the pinned revision, including those at the upstream repository root.
-Give each copy a `MIMUX-PATCH.md` that names its upstream source and exact base, lists every change with its reason, and says how to upgrade or remove the copy, and give it a row here.
+Add a `MIMUX-PATCH.md` with the upstream source, exact base, reason for each change, and instructions for upgrading or removing the fork. Add a row to the table above.
 List the directory in the [workspace manifest](../../Cargo.toml)'s `exclude`, which keeps it out of the workspace's members.

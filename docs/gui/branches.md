@@ -1,19 +1,26 @@
 # Branches panel
 
-The Branches panel shows the branch state of every git module project checked out on this machine, whatever the active profile, live from the git module's [branch state watch](../agents/git/project-status.md#branch-state), which the window asks for every project.
-It opens in the right-side panel slot beside the terminal, in place of the Appearance panel, and can show together with the [Agents sidebar](agents.md#agents-panel).
-The header's Branches button, beside the command palette button, opens and closes it, as does the `inspector:toggle` [keybinding](input.md#keybindings), Ctrl+Shift+I by default, and its own close button; the window remembers whether it is open.
-Each opening, including a launch with it open, asks the server to [fetch from GitHub](../agents/git/project-status.md#branch-state), so its GitHub counts refresh shortly after it opens.
-The quake and Ask windows have none.
+Open **Branches** next to the command palette button, or press Ctrl+Shift+I (the default [`inspector:toggle` binding](input.md#keybindings)). The same controls and the panel's close button hide it. The window remembers whether you left it open.
 
-Its heading counts the projects with something to see among all it lists.
-Each project checked out here whose checkout has uncommitted changes, commits ahead of or behind GitHub or another box, a detached or unreadable head, or a linked worktree with work in it, such as an agent's task branch, gets a card, by name; beneath the cards, under a heading that counts them, the rest show as small dimmed chips with their icon, name, and sync state, flowing onto as few lines as fit.
-A card shows the project's icon, name, and branch, then a chip for each fact, with a tooltip saying it in words: amber `●` and the count of uncommitted files; for GitHub (`origin`) and each other box's remote, as of their last fetch, `↑` commits the remote lacks and `↓` commits the branch lacks, such as `↑2 GitHub` or `↑2 ↓1 gus`, violet while the branch lacks any and blue while it only has more; a dashed `not on GitHub` for a remote with no branch of that name; coral `held` and the box's name, such as `held tower`, after that box's chip while box sync holds the checkout back from it; and coral `detached` for a detached head, `unreadable` for a head that could not be read, and `?` in place of a count that could not be read.
-The card is lit behind its icon in its most pressing chip's color.
-Its linked worktrees with uncommitted changes, unpushed commits, or commits the primary checkout's branch lacks follow nested within it, one line each with chips in the same form for their commits against that branch, such as `↑1 ↓3 main`, for their commits against their upstream, such as `↑2 GitHub`, or, without one, a dashed `gone` for an upstream branch that no longer exists and `↑4 local` for commits on no remote, and for their changes.
-Push on a card pushes that branch to GitHub at once, never forcing, and shows while GitHub lacks commits the branch has and has none it lacks, or lacks the branch; the card then says how the push ended for a few seconds, and stays a card meanwhile once the project is up to date.
-Push all on the heading first lists the branches it would push across every project, as chips, and the projects gtl's push-all exclusions leave out, and pushes them once you confirm, as `gtl push --all` does; the panel then sums up what it pushed and what failed.
-[The panel's model](../../crates/mimux-gui/src/window_shell/agents/branches.rs) builds its rows from [the branch state's rules](../../crates/gtl-models/src/projects/branches.rs) for which projects need a look and when Push shows, beside the Agents panel's model, whose requests and notices it shares; [its view](../../crates/mimux-gui/src/branches_panel.rs) and [stylesheet](../../crates/mimux-gui/src/branches_panel.css) draw it.
+The panel shows [live branch status](../agents/git/project-status.md#branch-state) for every Git project checked out on this computer, regardless of the active profile. Each time it opens, including at launch, the panel asks the server to [fetch from GitHub](../agents/git/project-status.md#branch-state) so the counts refresh.
+It takes the place of Appearance to the right of the terminal. The [Agents sidebar](agents.md#agents-panel) can stay open alongside it. Branches is available in the session window and absent from the quake and Ask windows.
+
+The heading shows how many projects need attention out of the total, for example “3 of 10 to look at”.
+Projects get a card if they have uncommitted changes, commits ahead of or behind GitHub or another box, a detached or unreadable HEAD, or a linked worktree with pending work, such as an agent's task branch. The cards are sorted by name. The remaining projects appear below, under a heading with their count, as dim chips with their icon, name, and sync state. The chips wrap as needed.
+A card shows the project's icon, name, and branch. Each status chip has a tooltip that explains it in words.
+
+- Amber `●` counts uncommitted files.
+- For GitHub (`origin`) and each peer remote, `↑` counts commits missing from the remote and `↓` counts commits missing locally, as of the last fetch. For example, `↑2 GitHub` and `↑2 ↓1 gus`. The chip is violet when the branch is behind and blue when it is only ahead.
+- A dashed chip such as `not on GitHub` means the remote has no branch by that name.
+- A coral chip such as `held tower` follows the peer's chip when box sync holds back that checkout.
+- Coral `detached` marks a detached HEAD, `unreadable` marks a HEAD that could not be read, and `?` marks a missing count.
+
+The glow behind the project icon matches the color of its highest-priority status chip.
+The card lists linked worktrees with uncommitted changes, unpushed commits, or commits missing from the primary checkout's branch. Each gets a row with chips for its changes, its comparison with the primary branch (such as `↑1 ↓3 main`), and its upstream comparison (such as `↑2 GitHub`). A dashed `gone` means the configured upstream branch has disappeared. A chip such as `↑4 local` counts commits missing from all remotes.
+Push sends that branch to GitHub immediately without forcing. The button appears when the branch is ahead of GitHub with no commits behind, or when the branch has no counterpart on GitHub. The card shows the result for a few seconds, even if the project is now up to date.
+**Push all** in the heading previews the branches to push and lists any projects excluded by gtl's push-all settings. Confirm to push the branches as `gtl push --all` would. The panel reports which pushes succeeded and which failed.
+
+[The panel model](../../crates/mimux-gui/src/window_shell/agents/branches.rs) shares requests and notices with the Agents panel. It uses the [branch status rules](../../crates/gtl-models/src/projects/branches.rs) to decide which projects get cards and when to show Push. See the [view](../../crates/mimux-gui/src/branches_panel.rs) and [stylesheet](../../crates/mimux-gui/src/branches_panel.css) for the layout.
 
 ## Box sync
 

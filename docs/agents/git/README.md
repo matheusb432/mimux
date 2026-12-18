@@ -1,12 +1,12 @@
 # Git module
 
-The git module is gtl's server role inside mimux-server: its gRPC services, project and worktree status watches, and the launch of the window that shows its diffs.
-`gtl` and its terminal UI reach it on [mimux-server's local socket](../backend.md#local-socket); mimux's clients, mimux-gui's [git window](../../gui/git.md) among them, reach the same services on mimux-server's authenticated listener.
-[Architecture](../architecture.md#crate-owners) places the module's crates; this guide owns their boundaries.
+Mimux-server hosts gtl's gRPC services, watches project and worktree status, and launches the git window.
+`gtl` and its terminal UI connect through [mimux-server's local socket](../backend.md#local-socket). Mimux clients, including mimux-gui's [git window](../../gui/git.md), use the authenticated listener.
+See [Architecture](../architecture.md#crate-owners) for how the git module fits into the workspace.
 
 ## Crates
 
-CLI syntax is owned by Clap comments in `crates/gtl-cli/src/cli.rs`.
+CLI syntax comes from the Clap definitions and comments in `crates/gtl-cli/src/cli.rs`.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -31,15 +31,15 @@ It performs no filesystem, process, network, clock, or global mutable work.
 
 ## Hosting
 
-[The host](../../../crates/mimux-server/src/git_module.rs) resolves gtl's data root and starts [the module](../../../crates/gtl-server/src/module.rs); the application serves on without the module when it cannot start.
+[The host](../../../crates/mimux-server/src/git_module.rs) resolves gtl's data root and starts [the module](../../../crates/gtl-server/src/module.rs). If the module fails to start, mimux-server continues serving other requests.
 gtl's data root is `git-tools` beside the application's data root, or `GIT_TOOLS_DATA_DIR` outside hermetic mode; it holds artifacts and diffs.
-The host passes the module core's project list as [its project catalogue](../../../crates/mimux-server/src/git_module/catalogue.rs); [managed projects](projects.md) owns what the module keeps beside it.
+The host passes the module core's project list as [its project catalogue](../../../crates/mimux-server/src/git_module/catalogue.rs). See [managed projects](projects.md) for the settings the module stores separately.
 The module's tables live in mimux's database under the git catalog, `crates/mimux-migrator/migrations_git/`, whose names start with `git_`; [Backend](../backend.md#database-lifecycle) owns catalogs and ledgers.
-The module reaches them through SQLx on [one pooled connection of its own](../../../crates/gtl-infra/src/app_state/state.rs), which serializes its statements; gtl-application owns the SQL, and code on a blocking thread, such as the status watches and the sync port adapters, waits on it through the state's `block_on`.
+The module reaches them through SQLx on [one pooled connection of its own](../../../crates/gtl-infra/src/app_state/state.rs), so its SQL statements run one at a time. The SQL lives in gtl-application. Code on blocking threads, including status watches and synchronous port adapters, waits through the state's `block_on`.
 `config.toml` stays gtl's settings file, apart from the `[[projects]]` entries it ignores; a hermetic server keeps its own beside its data.
 
 `gtl server status` and `gtl doctor` reach the module through the local socket; `gtl server`'s lifecycle verbs point at `mimux up` and `mimux down`.
-The git window speaks the module's viewer services through `gtl-client`'s `ViewerClient`, and `VIEWER_PROTOCOL_VERSION` in `crates/gtl-wire/src/viewer.rs` refuses a window and a module built from different viewer contracts.
+The git window calls the module's viewer services through `gtl-client`'s `ViewerClient`. The window and module must agree on `VIEWER_PROTOCOL_VERSION` in `crates/gtl-wire/src/viewer.rs`.
 [The host](../../../crates/mimux-server/src/git_module.rs) gives the module the command that starts the window for a diff, and a hermetic server gives none, so its diffs render as artifacts.
 
 See [diff rendering](diff-template.md) for row ownership, [managed projects](projects.md) for catalogue behavior, [terminal UI](terminal-ui.md) for terminal screens, and [failure contract](failure-contract.md) for caller-facing errors.

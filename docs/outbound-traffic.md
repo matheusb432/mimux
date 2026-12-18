@@ -1,10 +1,9 @@
 # Outbound traffic
 
-This page lists what Mimux sends off the machine it runs on: where each flow goes, what it carries, and the setting or action that turns it on.
 Mimux sends no usage statistics or crash reports.
-Its logs stay on the machine, where the server rotates its log and deletes the oldest segments; [the platform table](platform-installation.md) gives each platform's log path.
+The server rotates its logs locally and deletes the oldest segments. See the [platform table](platform-installation.md) for log paths.
 
-The server sends nothing off the machine until one of the flows below is turned on; each names its switch.
+Each of the server requests below requires the corresponding setting or action.
 The server reads the settings below from Mimux's `config.toml` when it starts, and those of pwf's `config.toml` on each use.
 
 ## Server
@@ -34,7 +33,7 @@ The server reads the settings below from Mimux's `config.toml` when it starts, a
 ### Questions in agents' turns
 
 - **To:** Anthropic, through `claude -p` under the default Claude home.
-- **Carries:** the final message of each agent turn that ends answered.
+- **Carries:** the final message of each agent turn that ends with an answer.
 - **Switch:** `enabled = true` under `[agents.turn_questions]` in `config.toml`; detection is off without it.
   [Agents](agents/terminal/agents.md) describes the detection.
 
@@ -54,7 +53,7 @@ The server reads the settings below from Mimux's `config.toml` when it starts, a
 
 ### Other machines
 
-- **To:** each machine `[remote] hosts` lists, over `ssh` with your SSH configuration, and to its machine through `tailscale ping` and a connection to its SSH port on the local network when it stops answering.
+- **To:** each host listed in `[remote] hosts`, using your SSH configuration. If a host stops answering, the server also probes it with `tailscale ping` and a connection to its SSH port on the local network.
 - **Carries:** the commands that list its sessions, follow their activity and agents, relay its terminals to your tabs, and probe and fetch the checkouts both machines hold; with a joined workspace, the workspace's records.
 - **Switch:** `[remote] hosts` in `config.toml`; `mimux workspace join` and `mimux workspace leave` start and stop replication.
   [Sessions on other hosts](connections.md#sessions-on-other-hosts) and [One workspace on several machines](connections.md#one-workspace-on-several-machines) describe them.
@@ -80,7 +79,7 @@ These contact a remote only when you use them:
 ## Apps
 
 - The browser app and mimux-gui talk to the Mimux servers you connect them to.
-- The browser app's Markdown preview loads an image whose source is a web address from that site, which sees the device's address and the image's address; no setting turns this off.
+- The browser app's Markdown preview loads remote images from their source sites. Those sites see the device's address and the requested image URL. Mimux provides no setting to disable these requests.
   mimux-gui shows such an image as a link instead.
 - The Android app contacts the computers in its list, and its wake relay sends wake packets on the home Wi-Fi.
 - On opening and periodically while in front, the Android app checks for [updates](android.md#updating-over-tailscale) over HTTPS at the `page_origins` in [the computer list](android.md#the-computer-list). The check sends neither a pairing credential nor the installed version. Once you tap **Update** and allow installs, the download request names the offered version code and the phone's CPU architecture.

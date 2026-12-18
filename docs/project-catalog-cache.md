@@ -1,32 +1,45 @@
 # Project catalog cache
 
-The browser and server retain the full project catalog, including paused projects. Consumers apply their existing active-project projections. Catalog entries remain in ascending project-ID order.
+The browser and server cache the full catalog in ascending project-ID order, including paused projects. Views that show active projects filter the catalog themselves.
 
-`AppShell` provides one `ProjectCatalogResource`. Files markers, terminal views, profile editors, and project settings reuse its `LocalResource` handle. Successful create, update, delete, pause, resume, and appearance mutations refetch that resource and invalidate project detail queries. Ambiguous mutation failures retain the existing reconciliation policy. Retry starts a fresh catalog request, including after a failed initial load.
+## Browser
 
-The resource lasts until the app shell is disposed; directory navigation reuses it.
-[Catalog changes](../crates/mimux-browser/src/app/catalog_changes.rs) invalidate affected catalogs after changes from any client, including across a page return, and poll while their stream is unavailable.
-[The query owner](../crates/mimux-browser/src/views/projects/api/query.rs) owns staleness and reconciliation.
+`AppShell` provides one `ProjectCatalogResource` for Files markers, terminal views, profile editors and project settings. They share its `LocalResource` until the shell closes, so navigating between folders reuses the catalog.
 
-`AppState` shares one `SqliteAppDb` across project operations and affected consumers. Its feature-owned `ProjectCache` retains one immutable catalog snapshot and no error values. Ordinary store `get` and `list` calls reuse that snapshot without acquiring a database connection. Mutation workflows read exact preconditions, such as project status, through their supplied write transaction and observe earlier writes in that transaction.
+Creating, editing, deleting, pausing or resuming a project refreshes the catalog and invalidates project details. Appearance changes do the same.
+[Catalog changes](../crates/mimux-browser/src/app/catalog_changes.rs) invalidate affected catalogs when another client makes a change, including while the page was away. The browser polls if the stream is unavailable.
+[Project queries](../crates/mimux-browser/src/views/projects/api/query.rs) determine when data is stale and how to reconcile a write whose outcome is uncertain. Retry sends a fresh request even if the first load failed.
 
-Interactors explicitly begin and commit transactions and pass their handles into feature store methods. Store methods own SQL and decoding but never start or commit transactions. Project mutations and terminal-layout deletion invalidate the catalog before their SQL is submitted and mark the transaction for refresh. Unrelated writes leave the cache intact. Invalidation advances the cache generation; publication rejects fetches overtaken by newer writes.
+## Server
 
-Once the catalog has been loaded, database completion signals a coalescing background refresh. Mutation completion never waits for that refetch. A cache miss waits for pending writes and shares a bounded load with other readers. The adapter retains ownership of an accepted commit even if its caller is cancelled, so readers cannot publish an old snapshot while SQLite is still completing that commit. Failed loads remain retryable; rollbacks never publish uncommitted values.
+`AppState` shares one `SqliteAppDb` across project operations and their callers. Its `ProjectCache` stores one immutable snapshot. Ordinary `get` and `list` calls can read it without a database connection.
+Writes check preconditions such as project status inside the transaction, where they can see earlier writes in that transaction.
 
-The process root stops and joins the background worker during shutdown. Memory remains proportional to the project count. Direct SQLite edits require a server restart; multiple concurrent server processes are outside the cache contract.
+The application starts and commits transactions. It passes the transaction handle to the store, which runs SQL and decodes rows.
+Project changes and terminal-layout deletions invalidate the snapshot before submitting SQL and mark the transaction for refresh. Unrelated writes leave the snapshot intact.
+Each invalidation advances a generation counter. A fetch that started before a newer invalidation cannot publish its result.
+
+Once the catalog has loaded, committing a transaction marked for refresh schedules a background reload. Multiple requests can share one refresh, and writers return without waiting for it.
+On a cache miss, readers wait for pending writes and share a single load with a time limit. They can retry a failed load.
+Once the adapter accepts a commit, it finishes the commit even if the caller cancels. That prevents readers from publishing a stale snapshot while SQLite commits. Rolled-back changes stay out of the cache.
+
+The server stops and joins the refresh worker at shutdown. Memory use grows with the number of projects.
+Run one server per database and restart it after editing SQLite directly.
 
 ## Measurement
 
 `just bench-projects --update` records a local baseline. `just bench-projects` compares against it and checks the cache request counts. Both build release artifacts. Reports and statement logs live under `.artifacts/benchmarks/project-catalog`; normal mode rejects a missing or incompatible baseline and enforces the resource budgets. Updating replaces any existing baseline atomically after a successful measurement.
 
-[The benchmark runner](../benchmarks/browser/src/bin/project_catalog_report.rs) owns workload identity, request-count assertions, resource budgets, and report schema.
-It navigates Files in a Chromium phone viewport, then repeats direct catalog RPCs while SQLx statement logs reveal database reads.
-Request and SELECT counts are the primary evidence; latency and process-tree RSS measurements on a shared desktop runner are noisier.
+[The benchmark runner](../benchmarks/browser/src/bin/project_catalog_report.rs) defines the workload, expected request counts, resource limits and report format.
+It navigates Files in Chromium at phone size, then repeats direct catalog RPCs while SQLx logs database reads.
+Compare request and SELECT counts first. Latency and process memory (RSS) vary more on a shared desktop.
 Fixtures and browser assertions run outside RPC timing intervals.
 
 ## Verification
 
-The gRPC catalog test reads before and after every project mutation, including appearance changes. Persistence tests cover empty and populated cache hits while the project table is unavailable, retry after a failed load, and reads after explicit or dropped rollbacks. Adapter tests cover nonblocking background refresh, ordinary get/list cache hits with an exhausted pool, unrelated writes retaining the snapshot, cancellation while SQLite is inside its commit hook, rejected commits, write transactions observing their own project-status changes, and foreign-key changes from layout deletion. The benchmark measures Files resource reuse across directory navigation.
+- The gRPC test reads the catalog before and after each project change, including appearance changes.
+- Persistence tests read empty and populated snapshots while the project table is unavailable, retry failed loads and check reads after explicit and implicit rollbacks.
+- Adapter tests cover background refresh without blocking writers, cached reads with an exhausted pool, unrelated writes, cancellation during SQLite's commit hook, rejected commits, reads of earlier status changes in the same transaction and foreign-key changes after layout deletion.
+- The benchmark checks that Files reuses the catalog as you navigate between folders.
 
-Follow the [repository gates](../AGENTS.md#verification). Inspect visible mutation reconciliation across settings and profile views through an isolated client from `just up`.
+Run the [repository checks](../AGENTS.md#verification). In an isolated client started with `just up`, check that changes appear in both settings and profile views.

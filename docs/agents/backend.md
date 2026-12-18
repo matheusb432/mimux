@@ -1,12 +1,11 @@
 # Backend work
 
 Use [Architecture](architecture.md) for crate ownership and operation boundaries.
-This guide covers adapters and shared runtime contracts.
 
 ## Server and adapter boundaries
 
 [Server instructions](../../crates/mimux-server/AGENTS.md) own endpoint, event, and lifecycle rules; [infrastructure instructions](../../crates/mimux-infra/AGENTS.md) own adapters and store coordination.
-[Outbound traffic](../outbound-traffic.md) lists each flow that leaves the machine, what it carries, and its switch; update it with a change that adds a flow or changes one's payload, destination, or switch.
+[Outbound traffic](../outbound-traffic.md) lists outgoing traffic, its payloads and destinations, and the settings that control it. Update the list when adding a flow or changing its payload, destination, or setting.
 [The client build](../../xtask/src/verbs/client.rs) precompresses [eligible files](../../xtask/src/verbs/client/precompress.rs) to brotli and zstd; [the asset handler](../../crates/mimux-server/src/http/assets.rs) serves and negotiates them without runtime compression.
 An optimized server binary embeds them, and a debug one reads its checkout's client build at each request, from the directory its `main` names with [`embedded_client!`](../../crates/mimux-server/src/lib.rs).
 
@@ -18,13 +17,13 @@ On the TCP listeners, [connection security](../../crates/mimux-server/src/connec
 Requests without a credential can reach the listed pre-pairing RPCs, the client asset fallback (`GET`, `HEAD` and `OPTIONS`) and [Android app releases](#android-app-releases).
 A device with a [passcode](../connections.md#devices-with-a-passcode) is locked unless its request carries an unlock token for it in the `Mimux-Unlock` header; a locked device reaches only the routes connection security lists for it, and every other route refuses it with `DEVICE_LOCKED`, or with HTTP 403 and `Mimux-Error-Reason: device_locked` outside gRPC. An unlocked device's access ends when its token expires, and with it the streams, app pages, and file previews opened under it.
 [The passcode adapter](../../crates/mimux-infra/src/connections.rs) owns the passcode hash and the unlock token's encoding, [the attempt limiter](../../crates/mimux-server/src/connections/unlock_attempts.rs) the wrong passcodes each box allows, [the pairing limiter](../../crates/mimux-server/src/connections/pairing_attempts.rs) the pairing attempts each client and every client together may make, [the loopback host check](../../crates/mimux-server/src/connections/loopback_hosts.rs) the hosts the loopback listener answers and how it learns this box's Tailscale name, and [the wake relay certificate reader](../../crates/mimux-server/src/wake_relay_certificates.rs) how often the server reads the configured wake relay's certificates, which it passes on with the relay's address.
-A port names one whole server instance, so the socket follows the port as the loopback listener does.
+The port identifies the server instance and determines both its local socket and its loopback listener.
 [The local transport](../../crates/mimux-local-transport/src/lib.rs) owns the endpoint: `<port>/mimux.sock` in `MIMUX_RUNTIME_DIR`, else in `mimux` under the user's runtime directory, such as `$XDG_RUNTIME_DIR/mimux/7681/mimux.sock`, or on Windows a per-user named pipe whose name carries the port. Hermetic servers bind the same per-port endpoint, so `xtask up`'s server is the instance on its port.
 [Its instance selection](../../crates/mimux-local-transport/src/instance.rs) applies the [port precedence](../connections.md) for every client of the socket, and [mimux's local server connection](../../crates/mimux-client/src/local_server.rs) connects mimux's own clients to the socket of the port it selects; `pwf` and `gtl` take a global `--port`, which their terminal UIs follow and which they hand to the processes they start, such as editors and agents, as `MIMUX_PORT`.
 A server hands its own port the same way to the terminals it starts on tmux, herdr-core, or direct shells, including those its session picker starts, when [the clients in them](../../crates/mimux-models/src/terminal/instance_port.rs) would otherwise select another: the port the [precedence](../connections.md) yields without `--port` and `MIMUX_PORT`, from the configuration the server reads. A server on that port sets nothing, so the installed server's long-lived terminals follow a later `mimux setup` to another port.
 A client whose instance has no socket fails with an error naming the port rather than reaching another instance; pwf's [`socket_path`](tasks/settings.md#box-local-client-configuration) overrides the endpoint.
 Test harnesses that start servers point `MIMUX_RUNTIME_DIR` into their own directory, so their instances stay off the user's runtime directory.
-[The gRPC composition](../../crates/mimux-server/src/grpc.rs) builds each listener's routes with admission limits of their own, so the modules' long-lived streams on one listener leave the other its own, and stamps the socket's health answers with pwf's release, which pwf's clients require.
+[The gRPC composition](../../crates/mimux-server/src/grpc.rs) gives each listener separate admission limits. Long-lived module streams count against the limits of their own listener. The socket's health response includes the pwf release, which pwf clients require.
 When the socket cannot be bound, such as while another server holds it, the server serves on the loopback listener alone and logs why.
 Terminal and other WebTransport streams stay on the loopback side: a client that opened its stream connection over the socket presents its instance's loopback origin, `http://127.0.0.1:<port>`, to the stream listener. Pairing a device through `mimux devices pair` uses the loopback listener with the host credential, since pairing reads the browser origin only that listener carries.
 
@@ -51,21 +50,28 @@ For `just up`, inspect `.run/dev-state/logs/mimux-server.jsonl`; set `MIMUX_LOG=
 Each paired browser page reports how it started, and the server logs a `client page started` event with its device.
 [Page starts](../../crates/mimux-browser/src/views/connections/page_start.rs) own the session-storage marker that separates a page that ended without unloading, as when iOS ends its process, from one the app or the user replaced, with the app's reason.
 
-Each page also keeps [a client event log](../../crates/mimux-browser/src/shared/client_events.rs): its starts, hides, and returns, its stream session opens with their bootstrap and handshake times, failed opens by stage, opens it gave up or left pending as it hid with their stage and time, closes with their code and reason or the browser's words for a lost connection, sessions it gave up as unresponsive with why, terminal stream opens that failed with their stage and time, terminals that stopped connecting with why, moves to another box with their cause, boxes that said they go down, service-worker fallbacks, logged errors, and panics, each with whether the page was in the foreground and the box it concerns.
-A connection lost, or given up as unresponsive, carries where [the page was when it was dropped](../../crates/mimux-browser/src/shared/client_events/page_presence.rs), since a page frozen while hidden hears of the drop around its return.
+Each page keeps [a client event log](../../crates/mimux-browser/src/shared/client_events.rs). Every entry identifies the box involved and whether the page was in the foreground.
+
+- Page starts, hides, and returns.
+- Stream session opens with bootstrap and handshake times. Failed opens record the stage. Opens abandoned or left pending when the page hides record the stage and time.
+- Session closes with a code and reason or the browser's description of a lost connection. Sessions abandoned as unresponsive record the reason.
+- Failed terminal stream opens with the stage and time, and terminals that stopped reconnecting with the reason.
+- Moves to another box with the cause, announcements that a box is going down, service-worker fallbacks, errors, and panics.
+
+Loss and unresponsive-connection events record [whether the page was visible](../../crates/mimux-browser/src/shared/client_events/page_presence.rs). A page frozen in the background may discover the loss only when it returns.
 Logs of pages that recorded such a drop as in the foreground stay as sent; [the tally](../../crates/mimux-models/src/connections/client_event/summary.rs) of the CLI, the MCP tool, and the connection log counts it as hidden from the return beside it, while each listed event shows what the page sent.
 The log stays in browser storage, within [its bound](../../crates/mimux-browser/src/shared/client_events/pending_log.rs), until the box the app calls receives it through `ReportClientEvents`, which [the uploader](../../crates/mimux-browser/src/views/connections/client_event_upload.rs) calls while the device is paired; so each box keeps the events sent while the app called it.
 [Recording](../../crates/mimux-application/src/connections/record_client_events.rs) keeps them once per event key in core's `client_event` table, with [the fields of each kind](../../crates/mimux-wire/src/client_event_fields.rs) as JSON, and prunes them by [the age and count bounds](../../crates/mimux-models/src/connections/client_event.rs) as reports arrive; the table is machine state, left out of replication and portable snapshots.
 `ListClientEvents` reads them for [`mimux monitor clients`](../cli-api.md#resource-monitors), the MCP `monitor` tool's `clients` action, and the connection log in Connections.
 A panic records itself, quoted text left out of its message, and shows [a reload notice](../../crates/mimux-browser/src/shared/panic_notice.rs) built from plain document nodes, since the panic ended the application's rendering; the next page sends the event, and the server also logs a `client page panicked` warning.
-`just e2e-client-events` checks the log, the notice, the connection log, and where losses around a return were lost in headless Chromium.
+`just e2e-client-events` checks the log, the notice, the connection log, and how losses detected around a page return are classified, using headless Chromium.
 
 ## Claude and Codex usage
 
 [The usage monitor](../../crates/mimux-server/src/claude_usage.rs) keeps each Claude and Codex account's plan usage in [its ledger](../../crates/mimux-models/src/claude_usage/ledger.rs) and streams it as `WatchUsage`.
 Status lines report usage through `ReportClaudeUsage` from any session on the machine.
 The fetcher runs one worker per account [`usage.accounts`](../../crates/mimux-infra/src/claude_usage/accounts.rs) lists, and none without a list, because each refresh starts the account's own harness program.
-[The refresh operation](../../crates/mimux-application/src/claude_usage/refresh_claude_usage.rs) owns refresh and backoff; the ledger owns staleness, and the monitor republishes when a sample or failure turns out of date or a window resets.
+[The refresh operation](../../crates/mimux-application/src/claude_usage/refresh_claude_usage.rs) controls refresh and backoff. The ledger determines when a sample or failure becomes stale. The monitor publishes again when that happens or a usage window resets.
 [The adapter](../../crates/mimux-infra/src/claude_usage.rs) reads no login: a Claude account reads through [its own `claude`](../../crates/mimux-infra/src/claude_usage/claude_code.rs), sent the Agent SDK's `get_usage` control request with hooks disabled and the OAuth and API key variables removed, so it answers with the account's own login.
 A Codex account, which `harness = "codex"` lists, reads through [its own `codex app-server`](../../crates/mimux-infra/src/claude_usage/codex_app_server.rs) with `CODEX_HOME` set to the account's home and the API key variables removed; it places each rate-limit window by its length, since a plan with only a weekly limit reports it first.
 Hermetic mode uses [the null adapter](../../crates/mimux-infra/src/hermetic.rs).
@@ -80,7 +86,7 @@ While the card shows, the worker follows every host's agents, [holding a lost ho
 [The send policy](../../crates/mimux-application/src/phone_card/send_policy.rs) decides when to send, end, or stop, and owns the spacing, the sends an hour, the card's duration and idle end, and the updates kept in reserve to end it.
 Turning the card on reads the updates left this month from the card service, and each request since counts as one, including those that may have arrived; the lower of the two counts holds within a month.
 Turning it on is refused while a rate limit's wait lasts or the hour's sends, starts and ends included, are used up; both span cards, until the server stops.
-A failure that may pass is retried with growing waits, any other ends the card, and both keep their reason in the state clients read; agent tracking does not depend on either.
+The worker retries transient failures with increasing delays and ends the card on other failures. Clients can read the reason in either case. Agent tracking continues independently.
 An end that did not arrive, or that of a start that may have, stays pending after its request is answered: the worker retries it, whatever the hour's sends, until it arrives, cannot arrive, or the card goes stale, and a card turned on meanwhile replaces it.
 
 [The port](../../crates/mimux-application/src/ports/phone_card_publisher.rs) takes a provider-neutral card, and [its adapter](../../crates/mimux-infra/src/pushward.rs) publishes through PushWard, an optional integration [the phone card guide](../phone-card.md) sets up, with [the key](../../crates/mimux-infra/src/pushward/key.rs) in the file [`[phone_card] key_file`](../../crates/mimux-infra/src/pushward/key_file.rs) names, which each request reads again and which must be readable by its owner alone.
@@ -98,8 +104,8 @@ While the tasks module has not started, every call fails as unreachable; an adde
 
 ## Resource monitors
 
-Resource monitors record what this machine's multiplexer, each session's processes, mimux-server, mimux-gui, and the system use, and what the server exchanges with each client, so an agent can look for optimization chances over a stretch of work.
-The multiplexer is the lifecycle's: the tmux server with its clients, or herdr-core's core with its holders, the processes that run its terminals' programs.
+Resource monitors record usage over time for the multiplexer, each session's processes, mimux-server, mimux-gui, and the system. They also record server traffic by client.
+The selected lifecycle determines which multiplexer is measured. For tmux, the monitor tracks the server and its clients. For herdr-core, it tracks the core and its holders, the processes that run terminal programs.
 [The service contract](../../crates/mimux-wire/proto/mimux/v1/resource_monitor_service.proto) and [`mimux monitor`](../cli-api.md#resource-monitors) expose them on this machine only.
 
 [The reader](../../crates/mimux-infra/src/resource_monitors.rs) scans every process's `/proc/<pid>/stat` with the system's load and memory, and the multiplexer's layout: under the tmux lifecycle, [one tmux client run](../../crates/mimux-infra/src/tmux/resource_layout.rs) that lists the server's panes and clients, and under the herdr-core lifecycle, [one connection to the core's socket](../../crates/mimux-infra/src/herdr_core/resource_layout.rs) that asks for the core, its holders, and its terminals and, unlike `hc`, starts no core when none runs.
@@ -122,7 +128,7 @@ When the server starts, [the resume operation](../../crates/mimux-application/sr
 
 [Recording files](../../crates/mimux-infra/src/resource_monitors/recording_files.rs) keep one `<id>.jsonl` per recording in the `monitors` directory beside the server log, as [path resolution](../../crates/mimux-server/src/paths.rs) places it: a `monitor` line with the plan, a `sample` line per sample, and an `ended` line.
 The store reads each recording's summary from its file once and keeps it in memory through its own writes, so getting, listing, and `mimux monitor wait` read no files; reports read the recording's file.
-A sample line that a crash cut short costs only itself, while a recording whose `monitor` line it cut short is unreadable and waits for the next start to delete it; reading a recording restores the sample bounds.
+If a crash truncates a sample line, the reader skips that sample. A truncated `monitor` line makes the recording unreadable, and the next recording start deletes it. Reading a recording restores the sample bounds.
 A recording stops taking samples short of the file size bound and ends as interrupted.
 [Reports](../../crates/mimux-models/src/resource_monitors/report.rs) are a pure function of the samples and own the observation thresholds; the server renders their compact text, which `mimux monitor report` prints for agents, and [snapshots](../../crates/mimux-models/src/resource_monitors/snapshot.rs) render one instant the same way.
 
@@ -141,7 +147,7 @@ A database lock serializes startup; each SQLx migration is transactional, and le
 The installed server migrates its database on startup; there is no separate installed migrator.
 When [setup](cli.md#configuration-and-lifecycle) left first-run choices and no database exists, [first start](../../crates/mimux-server/src/process_root/first_run.rs) migrates a temporary database beside the destination, applies the choices through the settings, profile and project operations, and installs the completed database without replacing an existing one.
 
-Core's projects are the one project list, which the tasks and git modules read through their project catalogue ports and keep only their project settings beside.
+The tasks and git modules read the shared project list from core through their project catalogue ports. Each module keeps its own project settings.
 On each start, each module registers in core the projects only it knew, from its `<module>_legacy_projects` table, through [the tasks catalogue](../../crates/mimux-server/src/tasks_module/catalogue.rs) and [the git catalogue](../../crates/mimux-server/src/git_module/catalogue.rs).
 
 ## Application database stores
@@ -186,7 +192,7 @@ Core's records name one another by shared IDs every box gives them, since each d
 - **Gateways.** The announcement carries the Tailscale HTTPS origin the box serves the app at, which [replication](../../crates/mimux-server/src/workspace_replication.rs) takes from [each read of the Serve mapping](../tailscale-access.md#how-the-server-follows-the-mapping) and asks to be read when it gains its first peer; the observing box keeps each peer's announced origin and lists its peers with them in the authentication answer to an authenticated caller, from which [the PWA](client.md#connections-and-shared-state) learns the boxes it may call.
 - **Applier.** [Applying a page](../../crates/mimux-replica-application/src/apply_replica_records.rs) keeps the newer version of each record, values before tombstones and each kind after the kinds it references, through the kinds' modules in one transaction with the peer's cursor; core applies through [the workspace store](../../crates/mimux-infra/src/workspace/store.rs), whose projects and layout deletions go through the shared stores, so `ProjectCache` stays coherent.
   A record whose reference has not arrived, that clashes with another, whose version runs further ahead of this box's clock than [the lead bound](../../crates/mimux-replica-models/src/clock.rs), or whose kind or value this build cannot read waits parked alone while the rest of its page applies; parked records [retry](../../crates/mimux-replica-application/src/retry_parked_replica_records.rs) after each page, at startup, after each change here, and periodically while any wait, so an upgrade reads what an older build parked. A tombstone of a record something here references waits parked while the stream marks that more records follow, then loses once caught up, and the record is stamped again.
-  Profiles that swapped names on one box while the boxes were apart park each other on the other box, whose own names they clash with, until one of them is renamed to a name neither holds.
+  If two profiles swap names on one box while the boxes are disconnected, both records are parked on the other box because the names clash. Renaming one profile to an unused name lets them apply.
   A deletion that changes other records here, such as a layout cleared from profiles, stamps them at the deletion's version unless they hold a later one, so the peer's later edits to them still apply; tombstones of a project's tabs or a profile's projects empty an owner that lives on.
   Whether a project is active here, neither paused nor unmanaged, decides its position in each profile, whatever the peer's record held.
   The server then publishes the committed changes the page made and ends the sessions of devices it removed or whose passcode it set or cleared; a stop or sync request interrupts an observer only while it waits for the peer, never between applying a page and publishing it. A page that fails to apply leaves the peer refused with the reason and a warning.

@@ -7,7 +7,7 @@ Mimux's phone app opens it on a project's changes in [a session's gtl companion]
 ## Screens
 
 `gtl-tui` stacks Projects, the Overview, the diff, and Settings in `crates/gtl-tui/src/views.rs`, each at most once.
-The Overview is the base screen and lives for the whole session; `gtl_tui::Launch` opens it on one comparison or every pending project, pinning the working directory's repository.
+The Overview stays at the bottom of the stack for the whole session. `gtl_tui::Launch` opens it on one comparison or every pending project and pins the working directory's repository.
 A bare `gtl tui` shows only the current repository's unpushed comparison; `gtl tui --all` lists pending projects across the catalogue.
 An explicit `--id`, revision, `--last`, `--merge`, `--patch`, or `--remote` shows only that comparison, including with `--all`.
 A single comparison still ends the session when its first read fails, unless settings are invalid.
@@ -22,7 +22,7 @@ Projects, Settings, the Overview, and the diff derive geometry, hit targets, and
 
 `crates/gtl-tui/src/overview.rs` owns the screen; `overview/pending.rs` decides which projects it lists, `overview/section.rs` sanitizes each comparison once it arrives, `overview/rows.rs` builds the commits panel's rows, and `overview/render.rs` lays out and draws them.
 The Overview is a list of sections, one per comparison, read through `ReadTerminalOverview` for a repository or from the pages manifest for diff text, which has no commits.
-Files appear on the left and commits take 60% of the width on the right from 100×12; commits stack above files below that, and short terminals show only the focused panel under the other's one-row heading.
+At 100 columns and 12 rows or larger, files appear on the left and commits take 60% of the width on the right. Below that threshold, commits stack above files. Short terminals show the focused panel and reduce the other panel to a one-row heading.
 A section lists its header, an Uncommitted changes row when the working tree is dirty and the comparison is not `HEAD`'s uncommitted changes, then each commit's wrapped subject, stats, and body, newest first, and a row counting unlisted commits; an empty comparison shows Nothing pending.
 Wrapped rows are cached per panel width and rebuilt only when the width, rows, or theme change.
 The files panel follows the highlighted row from the loaded overview: the header shows the comparison's files, the uncommitted row the working tree's, and a commit its own changes against its first parent.
@@ -32,12 +32,12 @@ The files panel follows the highlighted row from the loaded overview: the header
 
 ### Pending projects
 
-The pending Overview lists pages of up to 100 active projects through `ListViewerProjects` in its scope and the shared `projects_sort` order, at most `LISTING_PAGES_MAX` pages, keeping the last page's total when that cap leaves projects unlisted, then queries their statuses as Projects does, at most `STATUS_QUERIES_MAX` (4) at once, matching the server's status workers, without watching.
+The pending Overview uses `ListViewerProjects` to list active projects in scope in the shared `projects_sort` order. It reads up to `LISTING_PAGES_MAX` pages of up to 100 projects each and keeps the last page's total if the cap leaves projects unlisted. It queries up to `STATUS_QUERIES_MAX` (4) statuses at once, matching the server's status workers. It does not subscribe to status changes.
 A project gets a section when `ViewerProjectStatus::review_class()` is `Pending`, meaning commits ahead or a dirty working tree; paused projects, failed status queries, and absent or unavailable statuses are left out.
 Each section reads the project's default unpushed comparison; sections keep the listing's order whatever order their reads finish in, and each shows loading, its content, or its failure.
 The client starts at most `SECTION_READS_MAX` (4) section reads at once, matching the server's bound, and counts reads of sections no longer shown until they return.
-The header reads `PENDING`, the section and commit counts, the scope, and, when the page cap left projects unlisted, how many of the scope's total it listed; with no section, the commits panel says Nothing pending in the listed count of projects, or in the first listed count of the total when cut, and names the Projects key.
-The pin, the launch directory's repository or the project Enter opened from Projects, comes first and keeps its section whether or not it is pending or managed, named by its directory unless the catalogue names it.
+The `PENDING` header shows the section and commit counts and the scope. If the page cap left projects unlisted, it also shows how many projects it listed out of the total in scope. When there are no sections, the commits panel says Nothing pending, gives the number of projects listed and the total if the list hit the cap, and shows the Projects key.
+The pinned repository comes first, even if it is unmanaged or has no pending changes. It is either the launch directory's repository or the project selected with Enter in Projects. Its section uses the catalogue title if there is one and the directory name otherwise.
 Listed projects wait for the pin's first read, which reports its repository root, so a managed pin is never listed twice; a launch directory outside any repository drops the pin when that read reports `RepositoryFailure::NotARepository`.
 Enter in Projects pins its project and highlights its header, reading it only when it has no section yet; the previous pin returns to its listed place or leaves, and an explicit comparison gives way to the pending Overview in Projects' scope.
 `toggle_project_scope` (`a`) switches between the default project scope and every project and lists again; `gtl tui --all` starts with every project.
@@ -50,21 +50,21 @@ The Overview never watches, re-sorts, or drops sections on its own: only a listi
 
 `crates/gtl-tui/src/runtime/pushes.rs` runs any number of pushes at once, up to `PUSHES_MAX` (32), each from its plan through its result, and reports each to the screen that started it.
 A screen's progress counts its running pushes with the oldest one's elapsed time; status messages name the project.
-A review that needs confirmation while its screen already shows one waits and opens once that confirmation closes; the open confirmation holds its push until it is confirmed.
+Each screen shows one push confirmation at a time. If another push needs confirmation, its dialog waits for the current one to close. A push that needs confirmation starts only after the user confirms it.
 Refresh, the scope toggle, pinning, and opening another diff never wait for a push.
-A landed push marks its commit and the older ones pushed in every loaded section of its repository and rereads them, whichever screen started it.
-Its sections are those reading the pushed project's directory, since a catalogue path may spell the root differently, and those reporting the same `TerminalCheckout::repository`, the resolved root of each linked worktree separately; a section with no content yet only reads again.
+After a successful push, every loaded section for the repository marks its commit and older commits as pushed and rereads the comparison. This applies whichever screen started the push.
+The update covers sections reading the pushed project's directory and sections reporting the same `TerminalCheckout::repository`. Matching both handles alternate catalogue paths and treats each linked worktree's resolved root separately. A section with no content yet just reads again.
 An unpushed section that lists every commit then keeps reading `section::KeptComparison`, from its oldest listed commit's parent through `HEAD`, so the pushed commits stay listed with `✓ pushed` until the listing drops the project; the header and summary count only commits not yet pushed.
 The kept comparison gives way to the unpushed one when its read fails or finds another branch checked out.
-A read the repository changed under is not a failure: the section keeps what it shows and compares and reads again, up to `SECTION_READ_RACES_MAX` times in a row.
+If the repository changes during a read, the section keeps its displayed content and comparison and retries up to `SECTION_READ_RACES_MAX` times in a row.
 
 ## Projects
 
 Projects reads pages of up to 100 projects through `ListViewerProjects` and loads the adjacent page when the selection moves past either end.
 The status filter is session state; the sort is the shared `projects_sort` setting.
 The scope filter starts at the machine's default project scope, or every project with `gtl tui --all`; `toggle_project_scope` (`a`) switches it, and the header marks pages the scope narrowed.
-One task follows the shown page's statuses: it subscribes `WatchViewer` to the page's IDs, queries the statuses at most `STATUS_QUERIES_MAX` at once and reports each as it arrives, then forwards changes, and leaving Projects drops it.
-When following ends on its own, as when the server restarts, the page's statuses show as stale and [the runtime](../../../crates/gtl-tui/src/runtime/status_retry.rs) follows them again after a backoff, or at once on a refresh.
+A background task subscribes to the visible page's IDs through `WatchViewer`. It queries up to `STATUS_QUERIES_MAX` statuses at once, reports each as it arrives, and forwards later changes. Leaving Projects stops the task.
+If the subscription ends, for example when the server restarts, Projects marks its statuses stale. [The runtime](../../../crates/gtl-tui/src/runtime/status_retry.rs) resubscribes after a delay or immediately on refresh.
 Row text and push availability mirror the frozen viewer's desktop dashboard.
 Push sends `CreateViewerPush::TerminalProject`, so `[tui_push].confirm` decides whether the dialog opens.
 The editor saves a changed comparison branch through `UpdateViewerProject`, then a changed viewer push exemption through `EditSettings` with the loaded revision; leaving it with unsaved changes needs a second Esc.

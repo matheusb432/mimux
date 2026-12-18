@@ -29,10 +29,10 @@ Store direct causal edges; derive transitive ancestors and keep topical associat
 The relationship is directional; derive dependents by scanning reverse edges when a use case needs them.
 
 The edge remains after B closes.
-Status changes its current meaning:
+B's status determines how the edge affects A.
 
 - active, backlogged, or cancelled B is unresolved;
-- done B is durable lineage and prior art;
+- done B remains recorded as a dependency and no longer blocks A;
 - a missing B is reported but does not block A;
 - malformed `blocked_by` metadata is reported and may reject graph mutations.
 
@@ -52,7 +52,7 @@ Renaming only the title or directory remains allowed because task IDs do not cha
 Rename stages a directory snapshot of file content and membership, rejects intervening changes, and retains the original backup if it changes during publication.
 
 `pwf task dag` reads this relationship as a typed graph.
-`blocked-by` mode walks only blockers, `blocks` walks only reverse-scanned dependents, and `full` is the union of those two root-centered cones; traversal never changes direction at a surrounding node.
+`blocked-by` mode walks only blockers, `blocks` walks only reverse-scanned dependents, and `full` combines both traversals from the selected task. Each traversal follows edges in one direction.
 The selected task is always present.
 A status filter hides non-root mismatches and stops traversal at them.
 A depth boundary is rendered only when it hides a visible adjacent node.
@@ -174,7 +174,7 @@ A task directory files open tasks, active and backlogged, at its top level and d
 - A committed status change that crosses folders moves the task file, then its companions, each with one rename that never replaces an existing entry, so the file stays readable in one folder; file names stay, so Obsidian wikilinks keep resolving.
   A move that fails after the status change committed leaves the task where it was.
 - The task-file worker, under the mutation guard on each import, files every registered project's tasks, paused ones included: a task whose folder does not match its status moves, and companions left in the other folder rejoin their task.
-  This files external status edits, synchronizer deliveries, interrupted moves, and directories written before the layout existed; tasks whose status cannot be read stay where they are.
+  This handles external status edits, synced files, interrupted moves, and directories that predate the layout. Tasks with unreadable status stay where they are.
 - Moves keep file bytes and revisions, so they record no task change.
 - A watched read whose indexed path no longer holds the task rescans both folders before reporting it missing, since an external move reaches the index only after its debounce.
 - Project notes and the generated snapshot stay at the top level.
@@ -230,14 +230,14 @@ Before anything moves, land refuses:
 - a branch that cannot fast-forward `main`, with a message to rebase onto `main` and verify again, since land does not rebase;
 - worktree artifacts the main checkout already holds, as described below.
 
-It counts the commits the branch adds to `main` and reports the count, so a branch that still needs squashing into its major outcomes shows, but never refuses on it.
+Landing proceeds regardless of the commit count. The command reports how many commits the branch adds to `main` so the caller can spot a branch that still needs squashing.
 Built-in landing fast-forwards `main` in the main checkout to the branch head.
 A landing command runs through `sh -c` (`cmd /C` on Windows) in the worktree with this process's environment, within 30 minutes; its output goes to standard error.
 Then each active task closes as done with the report and the commit range `<main before>..<main after>`, in 12-character commit IDs, when `main` moved.
 
 Land leaves the other box's checkout to [the git module's box sync](../git/project-status.md#box-sync), which fast-forwards it on that box's next fetch round.
 
-Last, land removes the worktree, unless a landing command already did, keeping its empty folder, because the caller's shell usually stands in it:
+Last, land removes the worktree, unless a landing command already did, and leaves an empty folder because the caller's shell is usually still in that directory.
 
 1. It unlocks the worktree, which a Claude Code session may have locked.
 2. When Git ignores the worktree's `.artifacts/`, its files move into the main checkout's `.artifacts/`; a file already there refuses the landing before anything moved.
@@ -317,7 +317,7 @@ Each append prunes changes and request results older than seven days and keeps a
 
 External editor and synchronizer changes enter the log through `task_file_changes` after conflict-copy resolution from [`replication.md`](replication.md).
 The worker compares task files with its prior observation under the mutation guard and suppresses changes already recorded with the same revision or deletion.
-Startup compares previously logged tasks with their files and silently baselines other tasks.
+On startup, the worker compares previously logged tasks with their files and records the initial state of other tasks without logging a change.
 Directory relocation preserves observations and reports no task change by itself.
 Incomplete or unreadable scans suppress deletions and retain prior observations for retry; project-registry changes are not task changes.
 Keep directory identity checks, watch recovery, import limits, and blocking file work in that worker.
@@ -374,7 +374,7 @@ At most four Claude rankings run concurrently; overload or ranker failure falls 
 
 Search caching checks retained directory identity and file metadata on each query, so freshness does not depend on watcher delivery or debounce.
 Changed files reload prepared text; malformed files fail rather than returning stale cached answers, and [duplicated IDs](#duplicated-task-ids) are left out.
-A task file that vanishes, moves to the other folder, or is replaced while a search reads it, as a synchronizer, filing, or an editor's atomic save does, makes the search read the task directory once more; that last pass leaves out files that vanished and fails on a file that changed while it was read.
+If a task file vanishes, moves to the other folder, or is replaced during a search read, the search scans the directory once more. This can happen during a sync, a move between task folders, or an editor's atomic save. The second scan skips vanished files and fails if a file changes during its read.
 Retention budgets cover prepared payload and per-query evaluations separately; in-flight snapshots and other caches are outside them.
 See `store/task_search.rs` for budgets, eviction, metadata-check concurrency, and query-evaluation invalidation.
 The task-file worker prepares decoding and search caches on the blocking pool.
@@ -464,7 +464,7 @@ Project rename moves the snapshot and its migration backup to their new director
 The tasks module refreshes enabled projects when it starts and waits 60 seconds after each pass before starting another.
 Paused projects remain eligible when snapshot generation is enabled.
 One managed worker reads current task summaries and project notes before publishing each file through atomic replacement.
-The content is a deterministic function of those files, and a refresh that renders the current bytes leaves the file untouched, so servers on boxes that share a synchronized task directory converge on one file instead of rewriting it in turn.
+The same task files and notes produce the same bytes. The worker writes the snapshot only when those bytes differ, so boxes sharing a synced task directory converge on one file.
 Each refresh removes Syncthing conflict copies of the snapshot, which hold only derived content.
 Refresh failures are logged, preserve the previous snapshot, and do not fail mutations or stop other projects from refreshing.
 Shutdown stops scheduling and waits for the current file operation to finish.

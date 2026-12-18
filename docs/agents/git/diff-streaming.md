@@ -7,9 +7,9 @@ The contracts live in `crates/gtl-wire/src/viewer.rs` and `crates/gtl-wire/proto
 `ViewerRowContentId` identifies row content independently of tab presentation, so identical content can share cached rows.
 Change the content hash domain when the same source and layout would project different rows.
 
-Each row demand names a complete identity, file, and bounded range.
-A file emits `FileStarted`, ordered row batches, then one `FileFinished` or `FileFailed`.
-Events repeat the identity and sequence; clients reject stale or out-of-order work.
+Each row request specifies the full identity, the file, and a bounded row range.
+For each file, the server sends `FileStarted`, ordered row batches, then one `FileFinished` or `FileFailed`.
+Each event carries the identity and sequence number. Clients reject stale or out-of-order events.
 
 `gtl-application` owns immutable view snapshots and parser windows.
 `gtl-server` validates identity and streams bounded events.

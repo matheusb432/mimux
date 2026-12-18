@@ -1,7 +1,7 @@
 # Local apps
 
-Mimux proxies configured local apps' Unix-socket HTTP through device-bound grants into opaque-origin sandboxed frames and follows their items feeds for activity and push notifications.
-[The user guide](../apps.md) describes configuration and visible behavior; this guide covers implementation boundaries.
+Mimux proxies HTTP requests to configured apps over Unix sockets. Device-bound grants let sandboxed frames with opaque origins load the apps. Mimux also follows their items feeds for activity and push notifications.
+See [The user guide](../apps.md) for configuration and visible behavior.
 
 ## Source owners
 
@@ -30,15 +30,15 @@ An invalid list serves no apps and logs why, so a typo cannot silently drop one 
 A missing path or a refused connection means the app is stopped; any other failure, the foreign peer included, means it is unreachable.
 
 Only `MountApp` starts an app, and only when its socket is missing or refuses; listing, frame requests and the items feed never do.
-Mounts share one start turn per app: concurrent mounts wait and probe again; [model bounds](../../crates/mimux-models/src/apps.rs) define retry spacing and startup deadlines.
-The start itself runs on a task [the start table](../../crates/mimux-application/src/apps/app_starts.rs) owns, at most one per app, so a caller that leaves mid-start cannot abandon it; server shutdown ends those tasks, and a start it ends reads as failed rather than starting forever.
+Concurrent mounts share a single start attempt per app. They wait for it, then probe the socket again. [Model bounds](../../crates/mimux-models/src/apps.rs) define retry spacing and startup deadlines.
+[The start table](../../crates/mimux-application/src/apps/app_starts.rs) runs at most one startup task per app. The task continues if a caller disconnects and reports failure if server shutdown interrupts it.
 [The starter](../../crates/mimux-infra/src/apps/start.rs) runs the argv without a shell in the user's home, with null input and its output on the server's standard error, inside its own transient `systemd-run --user --scope` on Linux, as multiplexer servers start, so the app outlives a mimux restart; a hermetic server runs it directly.
 The command and the socket's first answer each have their own bound; a non-zero exit, a timeout or a silent socket report `start_failed` until the next attempt or until the socket answers.
 
 ## Grants and the proxy
 
-`MountApp` answers `/api/apps/<grant>/<link>` through the ordinary authenticated RPC path, with the grant's age.
-[App grants](../../crates/mimux-server/src/connections/app_grants.rs) live apart from preview grants: each binds the calling credential's connection cancellation, the authority the RPC reached, the calling page's origin when another computer served that page, the app, and the project's path resolved from the catalog at mount, normalized as apps compare paths; they slide an idle lifetime within an absolute one, each request counting as a use and a response keeping its grant in use while it streams, and are bounded per device and overall.
+The authenticated `MountApp` RPC returns `/api/apps/<grant>/<link>` and the grant’s age.
+[App grants](../../crates/mimux-server/src/connections/app_grants.rs) are stored separately from preview grants. Each grant is bound to the calling credential’s connection cancellation, the authority the RPC reached, and the app. It also records the calling page’s origin if another computer served it and the project path if the mount names a project. The server resolves that path from the catalog and normalizes it for app path comparisons. Each request refreshes the idle lifetime within the absolute lifetime, and a streaming response keeps the grant in use. The store limits grants per device and overall.
 A mount by the same device for the same app, project and authority answers with that device's live grant while enough of its absolute lifetime remains, sliding its idle lifetime and binding it to the mount's connection, so a remount keeps the frame's URLs and the browser's cache of the app's immutable assets; otherwise it issues a new grant.
 Revoking the device or disabling its listener invalidates its grants at once and ends their open responses.
 
@@ -47,25 +47,25 @@ The app routes join the router outside the global cross-origin layer, which woul
 
 [The proxy](../../crates/mimux-server/src/http/apps.rs) opens a connection of its own per request and holds one of the app's admission permits until the response ends, so streams count against the app's bound and never against the RPCs'.
 It forwards the path and query after the grant exactly as received, only allowlisted request headers plus `Host: localhost`, `Mimux-Apps-Version` and, for a project-bound grant, `Mimux-Project-Path`; whatever the browser sent under those names is dropped.
-Responses keep only allowlisted headers, a relative-path `Location` or else `502`, and gain a second sandbox CSP, whose `frame-ancestors` admit this server's pages and the grant's calling page from another computer, `no-referrer`, `nosniff`, `no-store` when the app set no caching, `Vary: Origin`, and `null`-origin CORS headers for opaque-origin requests, which mimux's own errors carry too so the app's scripts can read a `410`, and the `Retry-After` of a `503` such as the per-app request cap's.
+Responses retain allowlisted headers and return `502` if a `Location` header is present and its value is anything other than a relative path. The proxy adds a second sandbox CSP whose `frame-ancestors` allows this server’s pages and the calling page recorded in the grant if another computer served it. It also adds `no-referrer`, `nosniff`, `no-store` when the app sets no cache policy, and `Vary: Origin`. For opaque-origin requests it adds `null`-origin CORS headers, including on Mimux’s own errors, so app scripts can read a `410` or the `Retry-After` on a `503`, such as when the app reaches its request cap.
 Those CORS headers add the range, validator and `Retry-After` headers to any the app exposes.
 Bodies stream both ways: a declared request length past the bound answers `413` before contacting the app, and an undeclared one is cut at the bound.
 The request ends with `410` if the grant's connection is cancelled before the app's headers arrive, and the response stream ends when the app ends it, the client leaves, or that connection is cancelled; shutdown ends it with the server's grace period.
-Mimux logs each `410`, `503` and `504` it answers itself with its status and reason and never the grant, at info level with the app the grant names; an unreachable app's `503` is a warning, and an unknown grant's `410` names the address it reached instead and passes [a per-minute bound](../../crates/mimux-server/src/connections/refusal_log.rs) that counts the lines it leaves out, since any client can cause it.
+Mimux logs the status and reason for each `410`, `503`, and `504` it generates and omits the grant. These are info logs with the app name, except for a `503` from an unreachable app, which logs a warning. For an unknown grant, the `410` log names the address the request reached. Because any client can trigger that error, [a per-minute bound](../../crates/mimux-server/src/connections/refusal_log.rs) caps the logs and counts suppressed entries.
 Frame requests under `/mimux/` at the app's root get `404`, and a document destination gets the viewer page that frames the same URL with Return to Mimux, as previews do.
 
 ## Places and frames
 
-An app opens in two places.
+Apps open in a project workspace or on a standalone screen.
 Each project workspace's drawer lists one section per configured app after Terminal and Files, at `apps/<id>` in [the workspace routes](../../crates/mimux-browser/src/app/workspace_route.rs); its frame mounts with the project, so the proxy scopes every request to the project's path.
-Without a project, `/apps/<id>` shows the app on its own screen under mimux's app bar, mounted without one; its back goes back in history when an opener pushed it, and Home otherwise.
-Both take a `link` query, where the frame opens.
+The standalone route `/apps/<id>` mounts the app without a project and shows Mimux’s app bar. Back returns to the previous history entry if an opener pushed the route. Otherwise it opens Home.
+Both routes accept a `link` query that sets the frame’s location.
 
 [The frame](../../crates/mimux-browser/src/views/apps/app_frame.rs) mounts through `MountApp`, shows Starting with the app's start command while the listing says the app is not ready, then loads the grant URL in an iframe with the previews' sandbox tokens and permissions; the outer page's audio-session setup covers it, as it covers previews.
 A failed mount says why (not running, failed to start, unreachable, not configured, a paused project or one whose folder cannot scope an app) and offers Retry where retrying can help.
-A failure that may pass by itself (not running, failed to start, unreachable, or a failed request) mounts again by itself while the frame is shown and the page visible: after waits that grow up to a bound, for a bounded series that the frame's [retry schedule](../../crates/mimux-browser/src/views/apps/app_frame.rs) sets, and at once when the page returns, the network comes back, or the frame shows again, or when a mount in flight at that moment then fails; Retry mounts at once and starts a new series.
+A frame retries automatically for temporary failures (not running, failed to start, unreachable, or a failed request) while the frame is shown and the page is visible. The [retry schedule](../../crates/mimux-browser/src/views/apps/app_frame.rs) caps both the delay and the number of attempts. A retry runs immediately when the page returns, the network reconnects, or the frame becomes visible again. If a mount is already in flight at that point, it retries immediately on failure. Retry starts a new series with an immediate attempt.
 The frame follows its place's `link`: a different one loads it under the same grant, and its page's [location reports](#frame-messages) become the place's link.
-Mimux cannot see the frame's own requests, so a frame shown again, or brought back to the foreground, after it went unseen for nearly the grant's idle lifetime, or nearly its absolute lifetime after the grant's issue, which the mount's grant age gives, remounts at its last link.
+Mimux cannot see requests inside the frame. When the frame becomes visible again or the page returns to the foreground, Mimux remounts it at its last link if it has been hidden for nearly the grant’s idle lifetime or if the grant’s age from the mount response is near its absolute lifetime.
 
 A workspace's app frame mounts on its section's first visit in a context and stays mounted, hidden, across section, context and route changes, as Files does, so going back and forth keeps the app's page, scroll and playback.
 [The page-wide owner](../../crates/mimux-browser/src/views/apps/app_frames.rs) keeps at most a few frames mounted, counting the screen's, and unmounts the least recently shown; it remembers each frame's last link, so selecting the section again, or remounting after an eviction, opens there.
@@ -76,11 +76,11 @@ Opening an item matched to a project shows that project's most recently shown co
 
 ## Frame messages
 
-Mimux and an app's page exchange `postMessage` objects whose `mimux` field names their kind; [the frame](../../crates/mimux-browser/src/views/apps/app_frame.rs) accepts the page's only from that frame's own window, and an app that sends or reads none keeps working.
+Mimux and the app page exchange `postMessage` objects with a `mimux` field that identifies the message type. [The frame](../../crates/mimux-browser/src/views/apps/app_frame.rs) accepts app messages from its own window. Apps can omit this exchange.
 
 - `{"mimux": "location", "link": <link>}` from the page says where it is; a link that passes the link rules becomes the place's link by replacing the route, so a reload or a resumed PWA opens there.
-- `{"mimux": "expired"}` from the page says a request answered `410`, as every request does after a server restart drops the grants it holds in memory; it remounts the frame at its last link, and one within a minute of the last remount it caused shows that the page keeps expiring, with Retry, rather than remounting in a loop.
-- `{"mimux": "visibility", "visible": <bool>}` from mimux says whether the user sees the frame: `true` only while the frame is the one on screen, its section in the shown context or the app's screen, and the page is visible. Mimux posts it to the frame's window with the target origin `*`, since the frame's origin is opaque, after each load of its document and whenever that changes. A mounted frame mimux hides stays visible to its page's `document.visibilityState`, since mimux hides it with CSS, so this message is how the page learns it can pause its work.
+- The app sends `{"mimux": "expired"}` when a request returns `410`, for example after a server restart clears in-memory grants. Mimux remounts the frame at its last link. If another expiration message arrives within a minute of that remount, Mimux reports repeated expiration and offers Retry.
+- Mimux sends `{"mimux": "visibility", "visible": <bool>}` after each document load and whenever visibility changes. The value is `true` when the page is visible and the frame is on screen, either in the current context’s section or on the standalone app screen. Mimux uses the target origin `*` because the frame has an opaque origin. CSS can hide a mounted frame while its `document.visibilityState` still reports it as visible. The message lets the app pause work when that happens.
 
 ## Items feeds
 
@@ -97,9 +97,9 @@ This keeps each bounded snapshot and icon within the frame limit; summary respon
 
 ## Item pushes
 
-[The dispatch](../../crates/mimux-server/src/app_items/pushes.rs) reads each app's latest snapshot, which the monitor keeps through a lost feed so a reconnect is no news, and [the gate](../../crates/mimux-server/src/app_items/push_gate.rs) decides which items push: one whose ID newly needs the user, or whose `since` advanced, once per stretch that neither it nor its app's tab is shown.
+[The dispatcher](../../crates/mimux-server/src/app_items/pushes.rs) reads each app’s latest snapshot, which the monitor retains across feed reconnects to avoid duplicate pushes. [The gate](../../crates/mimux-server/src/app_items/push_gate.rs) sends a push when an item ID newly needs the user or its `since` advances, once per period in which both the item and its app tab are hidden.
 An app's first snapshot after the server starts takes items that needed the user before the start, or that carry no `since`, as known, so a restart pushes nothing again.
-[The targets](../../crates/mimux-models/src/push_notifications/app_items.rs) file each item under the deepest managed project holding its path, paused ones included, which pushes only while active and its setting allows; an item under none follows the device, and nothing pushes without a subscription; they reload on committed catalog, profile and subscription changes.
+[Push targeting](../../crates/mimux-models/src/push_notifications/app_items.rs) matches each item to the deepest managed project containing its path, including paused projects. A matched item can send a push while the project is active and its setting permits it. An unmatched item follows the device’s setting. Delivery requires a subscription. Targets reload after committed catalog, profile, or subscription changes.
 A watcher of the app items stream names the app whose tab its page shows in `viewed_app_id`, reopening the stream when that changes, and holds [a view](../../crates/mimux-server/src/app_items/views.rs) while the stream lives; the browser's [feed](../../crates/mimux-browser/src/views/details/app_items_feed.rs) follows only while the page is visible, so a hidden page shows nothing.
 Showing an app clears its items' pushes, and a successful `RevealApp` clears the items at its link.
 The notification names the app and the item's title, carries its detail, and opens [the item's link](../../crates/mimux-models/src/push_notifications/app_items.rs) in its project's first session on the box in use, or on the app's screen; [delivery](../../crates/mimux-application/src/push_notifications.rs) is the sessions' delivery, described in [activity](terminal/activity.md).
@@ -107,7 +107,7 @@ The notification names the app and the item's title, carries its detail, and ope
 ## Revealing items
 
 `RevealApp` asks a running app to show a validated item link in its own desktop window.
-It may carry the xdg-activation token, a Wayland compositor's permission to focus a window, that the asking client got for the user's click; the server checks it as [`AppActivationToken`](../../crates/mimux-models/src/apps.rs) and passes it as the body's `activation_token`, which lets the app raise a window it already has open, and leaves the field out without one, so apps that ignore it keep working.
+The request can include the xdg-activation token the client received for the user’s click. The token is the Wayland compositor’s permission to focus an existing window. The server validates it as [`AppActivationToken`](../../crates/mimux-models/src/apps.rs) and passes it in the body’s `activation_token` field when present. Apps can ignore the field.
 [The socket request](../../crates/mimux-server/src/apps/socket.rs) sends the [wire-defined path, headers, and JSON body](../../crates/mimux-wire/src/apps.rs) directly without a grant or app startup, bounds the header wait, and ignores the body.
 The [RPC](../../crates/mimux-server/src/grpc/apps.rs) distinguishes not running, missing link/endpoint, unavailable display, and other failures through structured error reasons.
 The app acknowledges `204` after requesting the reveal; this does not establish that the window was displayed.
@@ -115,7 +115,7 @@ The app acknowledges `204` after requesting the reveal; this does not establish 
 ## The native client
 
 mimux-gui's session window follows [the app items stream](#items-feeds) in detail while it runs, as it follows agents, and reads the apps' names once per connection; [the panel's items](../../crates/mimux-gui/src/window_shell/agents/app_items.rs) put the `needs_you` ones in the Agents sidebar's needs-you zone among the waiting agents by [the shared Details order](../../crates/mimux-models/src/details.rs), after pinned agents and before failed ones, and the header's count adds them.
-Each row wears the app's mark, decoded once per icon the app serves, and the appearance of the project the server filed the item under; clicking it asks `RevealApp` for the item's link with an activation token [the row](../../crates/mimux-gui/src/agents_panel/app_item_row.rs) asks GTK's launch context for while it handles the click, on Wayland only, since the compositor grants one only to the focused window with a recent input; and [the desktop's request](../../crates/mimux-gui/src/desktop/agents.rs) turns a failure's error reason, or a server too old to have the RPC, into what the row says for a few seconds.
+Each row uses the matched project’s appearance and the app’s icon, decoded once per icon the app serves. Clicking the row calls `RevealApp` with the item’s link. On Wayland, [the row](../../crates/mimux-gui/src/agents_panel/app_item_row.rs) requests an activation token from GTK’s launch context during the click, since the compositor requires a focused window with recent input. [The desktop request handler](../../crates/mimux-gui/src/desktop/agents.rs) displays the failure reason on the row for a few seconds if the request fails or the server predates the RPC.
 [Terminal work](terminal.md) owns the rest of the sidebar.
 
 ## Home activity

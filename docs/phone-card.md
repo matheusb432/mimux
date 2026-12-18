@@ -1,8 +1,8 @@
 # Phone card
 
-The phone card is an optional integration that shows, on an iPhone's Lock Screen, a card that updates in place, an iOS Live Activity, with how many agent threads on every computer wait for your review, wait for you, or failed.
+The optional phone card appears on the iPhone Lock Screen as an iOS Live Activity, a card that updates in place. It counts agent threads across your computers that need review, are waiting for you, or have failed.
 Mimux sends the card through [PushWard](https://pushward.app), a third-party service with its own iPhone app and account.
-Without a PushWard API key, Mimux contacts no one about the card and hides its switch.
+Without a PushWard API key, Mimux hides the switch and sends no card requests.
 
 ## Setting it up
 
@@ -20,22 +20,22 @@ To keep the key elsewhere, name its file in `config.toml`, then restart the serv
 key_file = "~/keys/pushward-api-key"
 ```
 
-A path that starts with `~/` lies under your home, and a relative one beside `config.toml`.
+Paths starting with `~/` resolve from your home directory. Relative paths resolve from the directory containing `config.toml`.
 [The configuration reader](../crates/mimux-infra/src/pushward/key_file.rs) rejects unknown keys and a `key_file` that is not a path, and then the server publishes no card and logs why.
-Otherwise the server logs, when it starts, which key file it reads.
+At startup the server logs the path to the key file it uses.
 A new key needs no restart, since [the server reads the key again for each request](agents/backend.md#phone-card).
 
 ## What PushWard receives
 
-Each request carries the key and Mimux's version, and the server sends PushWard:
+Each request carries the key and Mimux's version.
 
-- when you turn the card on, a read of your PushWard account's card updates used and left this month, then a request that creates the card under its fixed slug, `mimux-agents`, and fixed name, `Agents`, with how long PushWard keeps it once updates stop and once it ends;
-- while the card shows, updates addressed to that slug with the three counts under their fixed labels and whether any of them needs you, which sets the card's colour, each time they change, within [the send policy's](../crates/mimux-application/src/phone_card/send_policy.rs) limits;
-- when the card ends, a request to that slug that ends it.
+- When you turn the card on, the server checks how many card updates your account has used and how many remain this month. It then creates the card with the slug `mimux-agents`, the name `Agents`, and retention times for when updates stop and when the card ends.
+- While the card shows, the server sends changes to that slug within the limits in the [send policy](../crates/mimux-application/src/phone_card/send_policy.rs). Updates include the three counts under fixed labels and whether any threads need your attention. That flag sets the card's colour.
+- The server ends the card by sending a request to the same slug.
 
-The card holds counts alone: no thread names, agent text, paths, or computer names reach PushWard.
+The requests omit thread names, agent text, paths, and computer names.
 [The adapter](../crates/mimux-infra/src/pushward.rs) owns the requests.
 
 ## Turning it on and off
 
-Home's app bar holds the card's switch, and `mimux phone-card on`, `off`, and `status` do the same from a shell; [the CLI reference](cli-api.md#phone-card) describes them, and [the backend guide](agents/backend.md#phone-card) describes when the card ends on its own.
+Use the switch in Home's app bar or run `mimux phone-card on` or `mimux phone-card off`. Run `mimux phone-card status` to check the card. See the [CLI reference](cli-api.md#phone-card) for command details and the [backend guide](agents/backend.md#phone-card) for when the card ends automatically.

@@ -18,6 +18,6 @@ One session can include up to eight tasks from the same project. Supply them as 
 pwf session app1,app2
 ```
 
-Run `pwf session` without task IDs to pick them in the terminal instead. It lists the open tasks of the project you are in, or of your default scope: type to search, press Tab to mark the tasks for one session, and Enter to start them with your session settings. The screen shows the command it runs and any blocker or claim warnings first; Esc leaves without starting anything.
+Run `pwf session` without task IDs to pick open tasks from the current project or default scope. Type to search, press Tab to mark tasks for one session, and press Enter to start the agent with your session settings. The picker shows the launch command and any blocker or claim warnings before launch. Press Esc to exit the picker.
 
-`pwf` makes no network requests, this command forwards command to your selected harness' CLI.
+`pwf session` launches the selected agent's CLI locally without making network requests itself.

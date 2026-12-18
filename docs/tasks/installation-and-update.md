@@ -1,9 +1,8 @@
 # Installation and updates
 
-`pwf`, its Neovim child `pwf-nvim`, and the `pwf-mcp` server install beside mimux-server, as [installing Mimux](../platform-installation.md#installing) describes; mimux-server hosts pwf's server as its tasks module, and `mimux up` and `mimux down` start and stop it.
+[Install pwf](../platform-installation.md#installing) alongside `mimux-server` to get the CLI, the Neovim helper `pwf-nvim` and the `pwf-mcp` server. The tasks module runs inside `mimux-server`, so `mimux up` starts it and `mimux down` stops it.
 
-> [!TIP]
-> Use `pwf {noun/verb} -h/--help` to get usage help on any command.
+Append `-h` or `--help` to any command, for example `pwf task add --help`.
 
 ## Data and config
 

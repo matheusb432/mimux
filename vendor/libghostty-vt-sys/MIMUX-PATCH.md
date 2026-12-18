@@ -9,8 +9,10 @@ The crate shares the [wrapper's licensing](../libghostty-vt/MIMUX-PATCH.md) and 
 
 ## Problem
 
-The upstream build script clones Ghostty from GitHub when `GHOSTTY_SOURCE_DIR` is unset, lets Zig fetch packages during the build unless `GHOSTTY_ZIG_SYSTEM_DIR` is set, passes Zig 0.15's `--global-cache-dir`, which Zig 0.17 removed, ignores Cargo's job limit, and reports a missing source as a bare assertion.
-Cargo reads `[env]` only from the invoking directory's configuration, so configuration alone cannot guarantee an offline build.
+The upstream script clones Ghostty from GitHub unless `GHOSTTY_SOURCE_DIR` is set. Zig can also fetch packages during the build unless `GHOSTTY_ZIG_SYSTEM_DIR` is set.
+Relying on Cargo's `[env]` for an offline build is fragile because Cargo reads it from the invoking directory's configuration.
+
+The script also passes Zig 0.15's `--global-cache-dir` flag, which Zig 0.17 removed. It ignores Cargo's job limit and reports missing source files with a bare assertion.
 
 ## Change
 
@@ -44,7 +46,11 @@ Copy the generated file here.
 
 ## Upgrading
 
-Bump this crate and `libghostty-vt` together; see its patch note for the wrapper.
-Rebase each patch onto the commit of the new release tag, dropping one whose change upstream now carries, and record the tag, its commit, the archive checksum, and the patch digest in `ghostty-pin.env`; the recipe prints the digest it expects.
-Then set the Zig version in the root `mise.toml` to the source's `minimum_zig_version` and refresh `mise.lock` with `mise lock`, run `just fetch-ghostty-vt`, regenerate the bindings, and diff `include/ghostty/vt/` between the old and new commits: the C API is unstable, and a changed option type compiles but breaks at run time.
-Remove the old commit's cache directory once no checkout pins it.
+Upgrade this crate and `libghostty-vt` together. See the [wrapper's patch notes](../libghostty-vt/MIMUX-PATCH.md#upgrading).
+
+1. Rebase the patches onto the new release tag's commit. Drop any changes upstream has adopted.
+2. Record the tag, commit, archive checksum and patch digest in `ghostty-pin.env`. The fetch recipe prints the digest it expects.
+3. Set Zig in the root `mise.toml` to the source's `minimum_zig_version`. Run `mise lock` to refresh `mise.lock`.
+4. Run `just fetch-ghostty-vt` and [regenerate the bindings](#regenerating-the-bindings).
+5. Compare `include/ghostty/vt/` between the old and new commits. The C API is unstable. A change to an option's type can compile cleanly and still fail at runtime.
+6. Remove the old commit's cache directory once no checkout pins it.

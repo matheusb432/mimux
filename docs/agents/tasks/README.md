@@ -1,7 +1,8 @@
 # Tasks module
 
-The tasks module is pwf's server role inside mimux-server: its gRPC services, task-file and snapshot workers, record kinds, and live claims.
-`pwf`, its terminal UI, the Neovim plugin's `pwf-nvim` child, and the `pwf-mcp` server reach it on [mimux-server's local socket](../backend.md#local-socket); mimux's clients reach the same services on mimux-server's authenticated listener, sending pwf's release in `pwf-client-version` as [the shared client's `tasks_request`](../../../crates/mimux-client/src/lib.rs) does, and mimux's task tracker calls it in process.
+The tasks module runs inside mimux-server and provides pwf's gRPC services, task-file and snapshot workers, replication record kinds, and live claims.
+`pwf`, its terminal UI, the Neovim plugin's `pwf-nvim` child, and the `pwf-mcp` server reach it on [mimux-server's local socket](../backend.md#local-socket). Mimux clients reach the same services on the authenticated listener and send the pwf release in `pwf-client-version` through [the shared client's `tasks_request`](../../../crates/mimux-client/src/lib.rs).
+Mimux's task tracker calls the services in process.
 The browser's [tasks sheet](../client.md#git-and-tasks-modules) follows task changes through mimux-server's `StreamOpen.task_changes`, which [the module's in-process watch](../../../crates/pwf-server/src/module.rs) serves.
 [Architecture](../architecture.md#crate-owners) places the module's crates; this guide owns their boundaries.
 
@@ -30,11 +31,11 @@ The browser's [tasks sheet](../client.md#git-and-tasks-modules) follows task cha
 
 ## Hosting
 
-[The host](../../../crates/mimux-server/src/tasks_module.rs) starts [the module](../../../crates/pwf-server/src/module.rs) and closes its long-lived streams at shutdown; the application serves on without the module when it cannot start.
+[The host](../../../crates/mimux-server/src/tasks_module.rs) starts [the module](../../../crates/pwf-server/src/module.rs) and closes its long-lived streams at shutdown. If the module fails to start, mimux-server continues serving without it.
 A hermetic server keeps pwf's settings under `pwf` in its data root.
 The module's tables live in mimux's database under the tasks catalog, `crates/mimux-migrator/migrations_tasks/`, whose names start with `tasks_`; [Backend](../backend.md#database-lifecycle) owns catalogs and ledgers.
-The module's projects are core's: [the host](../../../crates/mimux-server/src/tasks_module.rs) gives it a project catalogue over core's projects and profiles, and the module keeps only its settings for each, as [the architecture](architecture.md#application-interactors) describes.
-pwf's `config.toml` and `session.toml` stay pwf's settings files, and the Markdown task files stay the task authority, synced between boxes by Syncthing.
+[The host](../../../crates/mimux-server/src/tasks_module.rs) supplies a catalogue backed by core's projects and profiles. The tasks module stores its own settings for each project. See [the architecture](architecture.md#application-interactors).
+pwf reads its settings from `config.toml` and `session.toml`. Syncthing syncs the Markdown files that define task state.
 
 The module's fleet is this box's machine name and its joined replica peers; it picks the box that resolves Syncthing conflict copies first, and `pwf doctor` reports it.
 [Replication](replication.md) owns the module's record kinds and live claims.

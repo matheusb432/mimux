@@ -11,7 +11,7 @@ Without `--body`, task creation continues to accept shorthand and render the pro
 | Clear the body | `pwf task edit ID --body ''` |
 | Create an empty draft | `pwf task add PROJECT "Title" --body ''` |
 
-On creation, the positional words after the project become the title when `--body` is supplied.
+With `--body`, the words after the project argument (ID or name) become the task title.
 Slash characters and section markers in that title are literal text.
 Titles still use the usual whitespace normalization and 200-character limit, and a blank title is rejected.
 
@@ -45,7 +45,7 @@ PWF manages the task's frontmatter separately; a YAML block inside the supplied 
 
 To supply a file through the shell, use `--body "$(cat draft.md)"`.
 Shell command substitution removes trailing newlines before PWF receives the argument.
-For creation that preserves the complete file content, use `pwf task add from-file draft.md --project PWF`; the filename stem becomes the title.
+To create a task and preserve the whole file, use `pwf task add from-file draft.md --project PWF`. The filename without its extension becomes the title.
 
 ## Shorthand edits
 

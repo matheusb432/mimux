@@ -14,7 +14,7 @@ Use explicit fields when adding metadata or calling the command from a script:
 pwf note add app --title "sqlite locking" --content "WAL still allows only one writer at a time" --domain sqlite --tag concurrency --source "SQLite documentation"
 ```
 
-List, rename or remove notes with their project and note ID:
+List notes by project. Renaming or removing a note also requires its note ID.
 
 ```bash
 pwf note list app

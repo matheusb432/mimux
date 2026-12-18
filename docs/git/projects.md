@@ -32,7 +32,7 @@ Use `--json` on `project ls` when a script needs structured output.
 
 Click a project's star in the [git window](../gui/git.md#projects) to add or remove it from favorites.
 The star is outlined for other projects and filled for favorites.
-Favorites are saved across restarts and always appear first, with the selected column and direction sorting each group.
+Favorites persist across restarts and appear first. Within each group, the dashboard uses the selected column and sort direction.
 Changing a favorite returns to the first page.
 
 ## Pausing and resuming

@@ -1,8 +1,8 @@
 # Agent transcripts
 
-The server keeps an index of this box's Claude Code and Codex session transcripts, so agents and the user read session statistics, prompts, and final answers without sweeping the JSONL files.
-`mimux agents transcripts list|search|show` ([CLI](../../../crates/mimux-cli/src/agents/transcripts.rs)) and the MCP `transcripts` tool ([MCP](../mcp.md)) front its RPCs, `ListAgentTranscripts`, `SearchAgentTranscripts`, and `GetAgentTranscript`, whose request bounds and errors [the agent service contract](../../../crates/mimux-wire/proto/mimux/v1/agent_service.proto) owns.
-Other boxes stay out of the index; an agent asks another box with `ssh <box> mimux agents transcripts … --json`.
+The server keeps an index of this box's Claude Code and Codex session transcripts, so agents and the user can read session statistics, prompts, and final answers without scanning the JSONL files.
+`mimux agents transcripts list|search|show` ([CLI](../../../crates/mimux-cli/src/agents/transcripts.rs)) and the MCP `transcripts` tool ([MCP](../mcp.md)) call `ListAgentTranscripts`, `SearchAgentTranscripts`, and `GetAgentTranscript`, whose request bounds and errors [the agent service contract](../../../crates/mimux-wire/proto/mimux/v1/agent_service.proto) owns.
+To query another box's index, use `ssh <box> mimux agents transcripts … --json`.
 
 ## Sources
 
@@ -29,7 +29,7 @@ Other boxes stay out of the index; an agent asks another box with `ssh <box> mim
 - **Freshness.** Transcripts are append-only, so the index keeps a byte cursor per file and parses only complete lines appended since; a file that shrank or whose inode changed is read again from its start, and files gone from a home that listed completely leave the index.
   The worker builds the index after startup in bounded passes and runs a pass when a query arrives, which waits briefly for it; every answer carries the backlog of files and bytes still unread, which the CLI and tool print as a partial-answer notice.
 - **Cache.** The index lives in `agent-transcripts.sqlite` in the server's state directory ([paths](../../../crates/mimux-server/src/paths.rs)), apart from the replicated main database, because it is per box and derived.
-  A schema version other than the store's drops and rebuilds it, and deleting the file while the server is stopped rebuilds it from the transcripts on the next start.
+  The server drops and rebuilds the index if its schema version differs from the store's expected version. Deleting the file while the server is stopped also triggers a rebuild from transcripts on the next start.
   When the index cannot open, the server starts anyway and answers transcript RPCs as unavailable.
 
 ## Verification

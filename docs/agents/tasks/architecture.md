@@ -43,7 +43,7 @@ Application interactors receive the `ProjectStore` capability for project reads 
 It composes the module's settings rows with the box's project catalogue, [a port](../../../crates/pwf-application/src/ports/project_catalogue.rs) over mimux's core project list: a pwf project is a catalogue project with a row of `tasks_project_settings`.
 The catalogue owns titles, directories, status, creation times, and the active profile's projects, which are the default scope; the settings rows own task locations, vaults, snapshots, landings, and task-number counters, and reference no core table.
 [mimux-server implements the catalogue](../../../crates/mimux-server/src/tasks_module/catalogue.rs) over core's project and profile operations, and the module's tests and test server use [a fake](../../../crates/pwf-infra/src/project_catalogue_fake.rs) kept in the test database.
-Adding a project registers it in the catalogue, under the directory of its source or else of its tasks, or adopts the catalogue project with the same ID and title; pause, resume, title, and source changes write the catalogue, so mimux's views and other modules follow, and project IDs stay the catalogue's.
+Adding a project registers it in the catalogue, under the directory of its source or else of its tasks, or adopts the catalogue project with the same ID and title. Pausing, resuming, or changing a title or source updates the catalogue that mimux's views and other modules read. The catalogue controls project IDs.
 Removal goes through the catalogue too, which deletes the core project with this module's and the git module's settings for it in one write.
 A project's source is its catalogue directory, absent when that is its task directory.
 A catalogue project is active, paused, or unmanaged, as core's status reads, and keeps that status through the port, the application, and the wire; `ProjectStatusFilter::IncludingPaused` admits paused and unmanaged projects alike, and [Projects](../../tasks/projects.md#pausing-and-removing) states what each status allows.
@@ -81,9 +81,9 @@ Reusable snapshot, validation, and atomic-replacement behavior remains in `pwf-i
 Keep gather, decide, and act visible in the owning interactor.
 Single-consumer support stays private in that interactor, including pure decisions.
 A small pure rule shared by interactors belongs in the feature root.
-A substantial shared concept earns one noun-named, feature-private module; do not create one file per function.
+Put substantial shared logic for one concept in a module private to the feature. Name the module after the concept and keep its functions together.
 Shared behavior with its own request, effects, result, and error is another verb-named interactor.
-Do not create generic `logic.rs`, `helpers.rs`, `utils.rs`, `common.rs`, or `core.rs` buckets.
+Use specific module names in place of `logic.rs`, `helpers.rs`, `utils.rs`, `common.rs`, or `core.rs`.
 Models validate individual values and local invariants; they do not coordinate records or use cases.
 
 ## Wire contracts
@@ -140,7 +140,8 @@ Live claims travel as the module's presence list.
 
 `pwf-client` exposes one method per RPC.
 Most methods use generated values re-exported under `pwf_client::pb`; semantic task and DAG retrieval decode their responses through `pwf-wire` and return validated native values.
-The client reads the box-local `client.toml` described in [`settings.md`](settings.md), resolves its endpoint from `MIMUX_RUNTIME_DIR`, then the configured `socket_path`, then the platform default, the first and last for the instance its port selects, applies message and deadline limits, sends the client release version and any configured box name with each product request, and delegates to generated Tonic clients.
+The client reads the box-local `client.toml` described in [`settings.md`](settings.md). It resolves the endpoint in order from `MIMUX_RUNTIME_DIR`, the configured `socket_path`, or the platform default. With `MIMUX_RUNTIME_DIR` or the platform default, the port selects the instance.
+The client applies message and deadline limits and sends its release version and any configured box name with each product request through generated Tonic clients.
 A configured socket, such as a forward of another box's server socket, must sit in a directory owned by the current user with mode 0700.
 Boxes normally run their own servers, which replicate as [`replication.md`](replication.md) describes.
 `pwf server` lifecycle checks use the resident endpoint and ignore `socket_path`.
@@ -192,7 +193,7 @@ Other CLI handlers should call one client operation unless an observable process
 
 The server serializes its own task writers.
 Activation acquires that guard before loading so immediate backlog activation is protected; closed-task confirmation releases it while waiting and reacquires it before the guarded write.
-A streaming confirmation does not hold that mutation guard while waiting for frontend input; after an affirmative decision the interactor calls `ConfirmationClient::lock_task_writers`, which waits at most 30 seconds, before it revalidates the preflight revisions, and the handler keeps the guard through commit or dispatch and releases it before delivering the result.
+The streaming confirmation handler waits for frontend input without holding the mutation guard. After acceptance, the interactor waits up to 30 seconds for `ConfirmationClient::lock_task_writers` to acquire the guard, then revalidates the preflight revisions. The handler holds the guard through commit or dispatch and releases it before sending the result.
 External editors do not participate in this mutex, so infrastructure rechecks every observed file immediately before its first authoritative mutation.
 
 ## Local transport and installation

@@ -23,7 +23,7 @@ The file index and commit list start collapsed, with their contents hidden until
 Individual file diffs start expanded.
 Lines longer than 500 Unicode scalar values start with a collapsed preview; expanding them reveals the complete embedded source.
 Parser work limits may skip syntax highlighting for large lines or hunks, but must not truncate document content.
-Hidden files are disclosed with the saved filter rule and their paths.
+The document lists the hidden paths and the saved filter rule that hid them.
 
 The document follows the viewer's monospace typography, compact file headers, line gutters, syntax colors, and theme palettes.
 Wide layouts place the file index and commits beside the diff; narrow layouts place them above it.
@@ -36,7 +36,7 @@ The document has no custom search, dialogs, copy buttons, or application toolbar
 
 ## Safety and verification
 
-All repository text and attributes pass through the artifact renderer's HTML escaping boundary.
+The artifact renderer HTML-escapes all repository text and attributes.
 IDs are generated from repository and file positions, never from paths.
 The CSP denies scripts, network access, external resources, and style attributes; it permits only the exact hash of the embedded stylesheet.
 

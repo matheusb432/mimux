@@ -1,12 +1,12 @@
 # Troubleshooting
 
-Run the diagnosis and follow the recovery action it prints:
+This command checks the tasks module and suggests fixes without changing anything.
 
 ```bash
 pwf doctor
 ```
 
-Use command help for the current diagnostic options and server entrypoints:
+For diagnostic options and service management commands, see the built-in help.
 
 ```bash
 pwf doctor --help

@@ -42,8 +42,8 @@ All resource API commands support the global `--port` option.
 | `SetProjectAppearance` | `project appearance ID JSON` | Replaces icon, optional color override, and terminal-tab title policy. |
 
 `project groups ID [GROUP]...` replaces the project's groups through `UpdateProject`; no groups clears them.
-Inspect with `project list --json` and `project get ID`; `project get ID --field NAME` prints one value, and `project ls [--profile [NAME]]` prints `directory<TAB>ID<TAB>display name` for each active project, in ID order, or in a profile's order, this box's active profile without a name, for shell pickers.
-Project records carry `git_remote`, `affiliation`, `groups` in name order, `include_in_full_export`, `build_delivery` (`on` or `off`, which [build delivery](#delivering-builds-to-the-other-boxes) reads), and `paused_by` (`id`, `affiliation`, or null); `status` is `active`, `paused`, or `unmanaged`, which an unmanaged project shows whatever its pause.
+Use `project list --json` and `project get ID` to inspect projects. Add `--field NAME` to `project get ID` to print one value. For shell pickers, `project ls [--profile [NAME]]` prints `directory<TAB>ID<TAB>display name` for each active project in ID order by default. With `--profile`, it uses the named profile's order or the local active profile's order if you omit the name.
+Project records carry `git_remote`, `affiliation`, `groups` in name order, `include_in_full_export`, `build_delivery` (`on` or `off`, which [build delivery](#delivering-builds-to-the-other-boxes) reads), and `paused_by` (`id`, `affiliation`, or null). The `status` is `active`, `paused`, or `unmanaged`. An unmanaged project reports `unmanaged` even if it is paused.
 `project clone (ID | --all)` and `project export [ID | --all]` read the catalogue through `ListProjects` and do their Git and archive work in the CLI process, on the server's machine, without a database write.
 Clone runs `git clone -- REMOTE DIRECTORY` for each selected managed project, paused ones included, whose directory is missing, and reports each as cloned, present, without a remote, or failed, exiting nonzero when one failed.
 Export writes a project's working tree, honoring its ignore files and with its `.git` unless `--no-git`, as tar+zstd, refusing a tree larger than `--max-size` without `--force`; without an ID it exports the managed project holding the current directory.
@@ -60,7 +60,7 @@ mimux project appearance MUX '{"icon":"terminal","color_override":null,"terminal
 
 An omitted edit field retains its value.
 `color:null` clears the configured color, `git_remote:null` the remote, and `terminal_layout:{"terminal_layout_id":null}` restores inherited layout selection.
-An empty extensions array replaces the selection with an empty selection.
+An empty extensions array clears the selection.
 Null is rejected for settings that cannot be cleared.
 [ChangesJson](../crates/mimux-cli/src/project/edit.rs) owns this translation.
 
@@ -71,26 +71,28 @@ The [update operation](../crates/mimux-application/src/projects/update_project.r
 
 ### Delivering builds to the other boxes
 
-`project deliver [--artifact PATH]... [--force] [--build-there] [--dry-run] [-- COMMAND...]` brings this box's commit of the checkout holding the current directory to the same checkout on each host `remote.hosts` lists, and installs this box's build of it there; [Connections](connections.md) describes `remote.hosts` and `remote.name`.
+`project deliver [--artifact PATH]... [--force] [--build-there] [--dry-run] [-- COMMAND...]` delivers the current checkout's commit and local build to the corresponding checkout on each host in `remote.hosts`. See [Connections](connections.md) for `remote.hosts` and `remote.name`.
 Running the command requests delivery even when [background checkout sync](connections.md#syncing-git-checkouts) is off. Projects such as Mimux invoke it from `just update` after installing locally. Use `just install` for a local Mimux install.
 New projects allow delivery by default.
-The project's `build_delivery` setting switches it: while it is `off` for the managed project holding the current directory, or holding its counterpart when the directory is in a worktree `<checkout>.<name>` beside the checkout, the command says so and exits 0 without contacting another box.
+The command checks `build_delivery` for the managed project containing the current directory. In a sibling worktree named `<checkout>.<name>`, it checks the project containing the corresponding directory in the main checkout. If delivery is `off`, it reports that and exits 0 without contacting a remote host.
 It reads the setting from the running server, so it fails while the server is unreachable.
 
-Each other box fetches this box's `HEAD` through the SSH alias named after this box, fast-forwards its checkout, receives each `--artifact` file, given relative to the checkout root, at the same path through `rsync`, runs the install command there, `just update` or the words after `--`, and records the commit as `mimux.installedcommit` in the checkout's Git configuration.
+Each remote host fetches the local `HEAD` through the SSH alias for this computer and fast-forwards its checkout. Delivery copies each `--artifact` file with `rsync` to the same path relative to the checkout root. The host runs `just update` or the command supplied after `--` and records the commit as `mimux.installedcommit` in the checkout's Git configuration.
 The install command runs with `MIMUX_BUILD_DELIVERY_PREBUILT=1` when this box's files are in place, with `MIMUX_BUILD_DELIVERY_SOURCE` naming this box, which makes a `project deliver` it runs change no other box, and with `XDG_RUNTIME_DIR` set for user services; its output streams to this terminal.
 Each box runs it under coreutils `timeout`, which stops it there before this box stops waiting for it; [the adapter](../crates/mimux-infra/src/build_delivery.rs) owns both bounds.
-A box that already installed this commit is left alone, and a listed file missing here fails before any box changes.
+Delivery skips hosts that already installed the commit. A missing artifact fails the command before it changes any host.
 
 A box receives the files only when it can run them, whatever its distribution or glibc release: this box reads each file's ELF program interpreter, `NEEDED` libraries, and the symbol versions it requires of them, and asks the box in one SSH command for its kernel and architecture and whether its linker cache has those libraries with those versions.
 Weak version requirements are not checked, a file that requires `GLIBC_PRIVATE` goes to no box, and files that are not ELF need nothing; [the compatibility rules](../crates/mimux-models/src/build_delivery/compatibility.rs) and [the probe](../crates/mimux-infra/src/build_delivery/platform_probe.rs) own the details.
 A box that cannot run the files, or gets none because no `--artifact` was given or this checkout has tracked changes, is reported and left unchanged; `--build-there` lets it build the commit itself instead.
 
-A box keeps its build when its checkout is detached, on another branch, has tracked changes, or has commits this box lacks, or when its recorded build has commits this box lacks; `--force` then installs this box's build from a temporary detached worktree `<checkout>.delivery-*` beside its checkout and removes it afterwards, leaving the checkout untouched.
-When this box stops waiting for that install or loses its connection mid-install, the install may still be running there, so the worktree stays and the failure names its path.
-`--dry-run` reports what each box would do, including the checks above, and changes no box.
-An unreachable box, or one without the checkout, is reported and skipped; a failed install exits 1.
-[The delivery plan](../crates/mimux-models/src/build_delivery/checkout.rs) owns these decisions.
+[The delivery plan](../crates/mimux-models/src/build_delivery/checkout.rs) leaves the remote build in place when the checkout has a detached HEAD, is on another branch or has changes to tracked files. It also skips installation if the remote checkout or its recorded build includes commits missing from this computer.
+
+In those cases, `--force` installs the local build from a temporary detached worktree named `<checkout>.delivery-*` beside the remote checkout. It leaves the checkout untouched and removes the worktree afterwards.
+If this computer stops waiting or loses its connection mid-install, the remote install may still be running. The command leaves the worktree in place and reports its path.
+
+Use `--dry-run` to see the checks and proposed actions on each computer without making changes.
+Delivery reports and skips unreachable computers and missing checkouts. A failed install exits 1.
 
 ```sh
 mimux project edit MUX '{"build_delivery":"off"}'
@@ -183,7 +185,7 @@ mimux terminal controls appearance '{"target":{"widget":"command_menu"},"expecte
 
 Action configurations contain `definition` and optional `appearance` (`icon`, optional `label`, optional `color`).
 Definitions use `kind:text`, `kind:key_combination`, or `kind:built_in` with an `action` string for an existing built-in action.
-`action list` and `action get` report an action of a kind this CLI does not know, such as a built-in a newer server added, as `kind:unsupported` with its appearance when that reads.
+`action list` and `action get` report unrecognized actions, such as built-ins added by a newer server, as `kind:unsupported`. They include the appearance if they can read it.
 A key combination's `key` is one printable ASCII character or a [named key](../crates/mimux-models/src/terminal_action.rs), and its optional `modifier` is `control` or `alt` where that key supports it.
 Built-in definitions are supplied by the application; creation accepts custom text/key actions.
 Action edits require both `configuration` and `configuration_observed`, using the configuration returned by `action get`.
@@ -287,7 +289,8 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | Theme, hidden-files visibility, device push permission, keyboard state, terminal selection, tours, navigation | Browser storage, browser APIs, or transient UI state. | No server database mutation to expose. |
 | Terminal input, resize, activity, quick-read streams | PTY or in-memory stream state; terminal input can have shell-defined effects. | `terminal attach SESSION` on supported native platforms. |
 
-`apps list --json` returns a versioned report, `schema_version: 1`, whose `apps` hold each app's `id`, `name`, `state` (`ready`, `stopped`, `starting`, `start_failed`, or `unreachable`), and `start_command`, an argument array or `null`; [the CLI owner](../crates/mimux-cli/src/apps.rs) owns the record.
+`apps list --json` returns [a report](../crates/mimux-cli/src/apps.rs) with `schema_version: 1` and an `apps` array. Each entry has an `id`, `name`, `state` and `start_command`.
+The state is `ready`, `stopped`, `starting`, `start_failed` or `unreachable`. The start command is an array of arguments or `null`.
 
 A project upload given `--to` fails with a conflict when the project's destination no longer matches it; without `--to`, it uses the current destination.
 An upload `SOURCE` of `-` reads standard input and requires `--name`.
@@ -297,8 +300,8 @@ Session creation can partially succeed and reports already-created session names
 
 ## Terminal panes
 
-These RPCs serve agents and scripts rather than PWA screens; [Terminal](agents/terminal/panes.md#reading-and-typing-into-panes) owns their contract and [pane commands](../crates/mimux-cli/src/terminal/panes.rs) their CLI.
-None writes the database, and each takes `--host HOST` for a configured host, whose own Mimux answers.
+Agents and scripts use these RPCs through the [pane commands](../crates/mimux-cli/src/terminal/panes.rs). The web app doesn't call them.
+The commands leave the database unchanged. Pass `--host HOST` to send a request to Mimux on a configured host. See [Terminal](agents/terminal/panes.md#reading-and-typing-into-panes) for details.
 
 | RPC | CLI action | Effect |
 | -- | -- | -- |
@@ -328,9 +331,9 @@ Recordings live in the server's state files rather than its database, and the PW
 | `GetResourceSnapshot` | `monitor snapshot [--top N]` | Samples now, measuring CPU over about a second, with each client's traffic since the server started, without recording. |
 | `ListClientEvents` | `monitor clients [--since DURATION] [--device ID]` | Reads what paired browsers reported in that stretch, 24 hours unless `--since` says otherwise, by device with each one's tally, earliest first. |
 
-Durations read as `30s`, `90m`, `2h`, or `1h30m` in whole seconds, and `clients` also takes days such as `14d`; [the CLI owner](../crates/mimux-cli/src/monitor.rs) owns the defaults.
-Client events live in the server's database, and Connections shows a device its own; [Backend](agents/backend.md#diagnostics) owns what they hold and how long they stay.
-`wait` exits 0 when the recording finished and 3 when it was stopped or interrupted, rides out a server restart, and fails as unavailable once the recording runs well past its deadline, naming the server's last failure when the server could not answer.
+Specify durations in whole seconds, minutes, hours or combinations such as `30s`, `90m`, `2h` or `1h30m`. The `clients` command also accepts days, as in `14d`. See the [monitor commands](../crates/mimux-cli/src/monitor.rs) for defaults.
+The server stores client events in its database. Each device can see its own events in Connections. [Backend](agents/backend.md#diagnostics) describes the event fields and retention period.
+`wait` exits 0 when the recording finished and 3 when it was stopped or interrupted, continues polling across server restarts, and fails as unavailable if the recording runs well past its deadline. If the server could not answer, the failure includes its last error.
 Agents run it as a background process and read the report once it returns.
 `--json` returns a versioned report, `schema_version: 2`, holding `monitor`, `monitors`, `report`, or `snapshot` records, or for `clients` `devices` with each one's `tally` and `events`, whose `fields` hold [the kind's own fields](../crates/mimux-wire/src/client_event_fields.rs), with RFC 3339 times, while `stop --json` returns the acknowledged `id`.
 
@@ -352,7 +355,7 @@ None writes the database, and they act on the machine whose server answers; [the
 | `GetPhoneCard` | `phone-card status [--json]` | Reads whether the card shows and until when, the updates left this month, and the last failure. |
 
 `on` exits as unavailable when the card stays off, printing the state and the reason, and fails as unavailable on a machine without a key.
-`--json` returns a versioned report, `schema_version: 1`, holding `state` (`unconfigured`, `off`, or `on`), `until`, `updates` with `left` and `resets_at`, and `last_failure` with `kind` and `message`; times are RFC 3339, `until`, `updates`, and `last_failure` are `null` when there are none, and `left` is `null` while the card service caps no updates.
+`--json` returns a report with `schema_version: 1`, `state` (`unconfigured`, `off`, or `on`), `until`, `updates` (`left` and `resets_at`), and `last_failure` (`kind` and `message`). Timestamps use RFC 3339. The report uses `null` for missing `until`, `updates`, or `last_failure` values and for `left` when the card service has no update limit.
 
 ## Concurrency and verification
 

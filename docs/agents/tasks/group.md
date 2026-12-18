@@ -23,7 +23,7 @@ Follow [`task.md`](task.md) for task identity, the dependency DAG, and list pagi
 - A group name follows the tag rules: input is trimmed, lowercased, and `-` becomes `_`; the stored name is snake_case, at most 64 characters, and unique within its project.
 - A group may have a parent group in the same project.
   Paths such as `release_prep/docs` name a group with its ancestry, at most eight levels deep.
-  A bare name resolves a group at any depth; a path also asserts its ancestry.
+  A bare name finds a group at any depth. A path must also match its ancestry.
 - A task belongs to at most one group.
   Groups have no status.
 - A task is blocked while at least one existing direct blocker is active, backlogged, or cancelled.
@@ -64,15 +64,15 @@ Removing a group moves its subgroups to its parent and deletes its membership ro
 Folding is a pure function over the sorted tasks, the group trees, and each task's unresolved blockers.
 
 - Each group is a container, and a project's ungrouped tasks share its root container.
-  An explicit group wins: blocker folding links only tasks in the same container and project.
+  Blocker folding links only tasks in the same container and project.
 - A task folds under its first unresolved blocker, in `blocked_by` order, that is listed in the same container, unless it is `independent`.
   A fold that would close a cycle from hand-edited files is skipped.
   Dependents nested deeper than 32 levels attach to their ancestor at that depth.
 - A group row nests subgroups and blocker rows.
   It carries its listed member count, including nested members, and a representative chosen regardless of list order: running members first, then active ones, then those without unresolved blockers, then higher priority, then the member the most listed open tasks wait on, directly or transitively, then the lowest task number.
   Groups with no listed members are absent.
-- Rows sort at their best member's position, so a running member lifts its row.
-  Inside a group, rows that tie on the list order's own keys sort by their member gating the most listed open tasks, then by the lowest task number, instead of the ID tie-break, so first steps and blockers lead.
+- Each row sorts at the position of its highest-ranked member, so a running member can move the row up.
+  Inside a group, ties on the list's sort keys use the number of listed open tasks waiting on the row's most depended-on member, highest first. The final tie-break is the lowest task number, replacing the usual ID tie-break.
   Ordering by `id` never ties.
 - Every listed task carries `blocked`, its group path, and its fold choice.
 
@@ -112,6 +112,7 @@ Categorizer overload returns `RESOURCE_EXHAUSTED`, timeouts `DEADLINE_EXCEEDED`,
 ## Frontends
 
 [`cli.md`](cli.md) owns `pwf group` and the list flags and rendering; [`mcp.md`](mcp.md) owns the tool parameters and lines.
-The TUI and the Neovim picker request `TREE` lists and fold them themselves, so expanding a row needs no request: [`tui.md`](tui.md) owns collapsible rows, the metadata form's group and fold fields, and the proposal review behind `G`, and [`nvim.md`](nvim.md) owns folded picker rows and their nested member pickers.
+The TUI and the Neovim picker request `TREE` lists and fold them locally, so expanding a row needs no server request.
+[`tui.md`](tui.md) describes collapsible rows, the metadata form's group and fold fields, and proposal review with `G`. [`nvim.md`](nvim.md) describes folded rows and nested member pickers.
 Both keep their 50-row caps on top-level rows.
 The TUI's blocker selector still lists `FLAT`.

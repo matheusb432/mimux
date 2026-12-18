@@ -21,11 +21,10 @@ Follow [`cli.md`](cli.md) for frontend behavior and [`verification.md`](verifica
   Content supplied to an edit remains non-empty.
 - Use `{PREFIX}-NOTE-NNNN`, `type: note`, and no `status:` field.
 - Render the title, content, and optional domain, tags, sources, and verification fields in the Obsidian adapter.
-- Treat note edits as presence-sensitive patches.
-  Omitted fields remain byte-stable; scalar clears and collection removals require explicit operations.
+- Note edits preserve the exact bytes of omitted fields. Clearing a scalar field or removing collection items requires an explicit operation.
   Collection additions append unless paired with the matching plural removal operation.
 - List the first H1 as the title, with the first non-empty body line as the compatibility fallback.
-- Carry verification presence through note listings and select `[colors.note].active` or `[colors.note].verified` for the identifier; see [`settings.md`](settings.md) for YAML value semantics and color defaults.
+- Include verification state in note listings and use it to select `[colors.note].active` or `[colors.note].verified` for the identifier. See [`settings.md`](settings.md) for YAML value semantics and color defaults.
 - A title update preserves every other note byte.
 - Obsidian Markdown edits retain the exact bytes observed at open time.
   Saving stages an atomic replacement and rejects an external byte change before publication.
