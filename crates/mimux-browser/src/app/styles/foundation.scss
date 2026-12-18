@@ -116,20 +116,24 @@
     --animate-radial-menu-orbit-in: radial-menu-orbit-in 540ms
     var(--ease-radial-menu-spring) backwards;
     --animate-toast-in: toast-in 160ms ease-out;
-    --ease-floating-control-enter: cubic-bezier(0.16, 1, 0.3, 1);
-    --ease-floating-control-exit: cubic-bezier(0.4, 0, 1, 1);
-    --ease-bottom-shelf-enter: cubic-bezier(0.16, 1, 0.3, 1);
-    --ease-bottom-shelf-exit: cubic-bezier(0.4, 0, 1, 1);
-    --ease-glass-sheet: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+    --transition-duration-enter: 200ms;
+    --transition-duration-exit: 120ms;
+    --ease-floating-control-enter: var(--ease-enter);
+    --ease-floating-control-exit: var(--ease-exit);
+    --ease-bottom-shelf-enter: var(--ease-enter);
+    --ease-bottom-shelf-exit: var(--ease-exit);
+    --ease-glass-sheet: var(--ease-enter);
     --ease-radial-menu-spring: cubic-bezier(0.2, 1.32, 0.32, 1);
     --ease-icon-button-release: cubic-bezier(0.2, 2, 0.4, 1);
-    --transition-duration-icon-button-press: 80ms;
+    --transition-duration-press: 80ms;
     --transition-duration-icon-button-release: 240ms;
     --transition-duration-icon-button-wash: 220ms;
     --transition-duration-workspace-drawer-enter: 240ms;
     --transition-duration-workspace-drawer-exit: 200ms;
     --transition-duration-bottom-shelf-enter: 160ms;
-    --transition-duration-bottom-shelf-exit: 120ms;
+    --transition-duration-bottom-shelf-exit: var(--transition-duration-exit);
     --transition-duration-glass-sheet: 240ms;
     --transition-duration-radial-menu: 440ms;
   }

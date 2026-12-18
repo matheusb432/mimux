@@ -12,21 +12,26 @@
     gap: ui.space(1.5);
 
     @include ui.motion {
-      @include ui.transition((opacity,scale), 200ms, var(--ease-out));
+      @include ui.transition((opacity, scale, visibility), var(--transition-duration-enter), var(--ease-enter));
     }
   }
 
   .ui-search-input-surface-closed {
     pointer-events: none;
     visibility: hidden;
-    scale: 95% 95%;
+    scale: 98%;
     opacity: 0%;
+
+    @include ui.motion {
+      transition-duration: var(--transition-duration-exit);
+      transition-timing-function: var(--ease-exit);
+    }
   }
 
   .ui-search-input-surface-open {
     pointer-events: auto;
     visibility: visible;
-    scale: 100% 100%;
+    scale: 100%;
     opacity: 100%;
   }
 }

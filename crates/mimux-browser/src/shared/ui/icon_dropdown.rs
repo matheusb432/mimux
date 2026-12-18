@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 
 use super::{
-    disclosure::{Disclosure, use_disclosure_with_initial},
+    disclosure::{Disclosure, use_disclosure_with_initial, use_presence},
     icon_button::{IconButton, IconButtonShape},
     lucide_icon::LucideIcon,
 };
@@ -46,6 +46,8 @@ pub fn IconDropdown(
     let disclosure = disclosure.unwrap_or_else(|| use_disclosure_with_initial(open_initial));
     let focus_trigger_when_available = RwSignal::new(false);
     let unavailable = move || disabled.get() || pending.get();
+    let menu_open = move || disclosure.is_open() && !unavailable();
+    let menu_present = use_presence(menu_open);
 
     Effect::new(move |_| {
         if unavailable() {
@@ -87,11 +89,13 @@ pub fn IconDropdown(
                         )}
                 </span>
             </IconButton>
-            <Show when=move || disclosure.is_open() && !unavailable()>
-                <div class=format!(
-                    "ui-icon-dropdown-menu {}",
-                    presentation.as_class(),
-                )>{children()}</div>
+            <Show when=move || menu_present.get()>
+                <div
+                    inert=move || !menu_open()
+                    class=format!("ui-icon-dropdown-menu {}", presentation.as_class())
+                >
+                    {children()}
+                </div>
             </Show>
         </div>
     }

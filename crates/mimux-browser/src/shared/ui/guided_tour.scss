@@ -49,11 +49,7 @@
     padding-bottom: ui.space(3);
     --surface-shadow: 0 20px 48px rgb(0 0 0 / 40%);
     @include ui.shadow-stack;
-    animation: dialog-enter 160ms ease-out both;
-
-    @include ui.reduced-motion {
-      animation: none;
-    }
+    @include ui.menu-motion(center);
   }
 
   .ui-guided-tour-header {

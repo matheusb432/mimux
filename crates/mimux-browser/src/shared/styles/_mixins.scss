@@ -112,3 +112,63 @@ $round-radius: unquote("calc(infinity * 1px)");
   white-space: nowrap;
   border-width: 0;
 }
+
+@mixin press($scale) {
+  @include motion {
+    @include transition((scale, background-color, border-color, color, opacity), var(--transition-duration-enter), var(--ease-enter));
+
+    &:enabled:active {
+      scale: $scale;
+      transition-duration: var(--transition-duration-press);
+    }
+  }
+}
+
+@mixin row-feedback {
+  @include motion {
+    @include transition(background-color, var(--transition-duration-enter), var(--ease-enter));
+  }
+
+  &:enabled:active {
+    background-color: var(--surface2);
+    transition-duration: 0s;
+  }
+}
+
+@mixin selection-mark {
+  @include motion {
+    @include transition((opacity, scale), var(--transition-duration-enter), var(--ease-enter));
+  }
+}
+
+@mixin selection-mark-hidden {
+  opacity: 0;
+  @include motion {
+    scale: 0.55;
+    transition-duration: var(--transition-duration-exit);
+  }
+}
+
+// Fade early so a slow last frame before unmount does not leave a visible cut.
+@mixin panel-exit {
+  transition-duration: var(--transition-duration-exit);
+  transition-timing-function: var(--ease-out), var(--ease-exit), var(--ease-exit);
+}
+
+@mixin menu-motion($origin) {
+  @include motion {
+    transform-origin: $origin;
+    @include transition((opacity, scale), var(--transition-duration-enter), var(--ease-enter));
+
+    @starting-style {
+      opacity: 0;
+      scale: 0.965;
+    }
+
+    &[inert] {
+      opacity: 0;
+      scale: 0.965;
+      @include panel-exit;
+    }
+  }
+}

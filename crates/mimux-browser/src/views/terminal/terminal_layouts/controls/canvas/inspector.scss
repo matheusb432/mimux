@@ -1,3 +1,5 @@
+@use "../../../../../shared/styles/mixins" as ui;
+
 @mixin controls-placed-picker-presentation {
   .controls-placed-picker {
     display: flex;
@@ -65,6 +67,7 @@
   }
 
   .controls-selected-options-panel {
+    @include ui.menu-motion(bottom right);
     position: absolute;
     right: 0;
     bottom: #{'calc(100% + .5rem)'};

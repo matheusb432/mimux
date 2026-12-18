@@ -9,6 +9,16 @@
     border-left: 3px solid var(--line);
     padding-left: ui.space(3);
 
+    @include ui.motion {
+      transition-property: opacity, translate;
+      @include ui.panel-exit;
+
+      &[inert] {
+        opacity: 0;
+        translate: 0 -6px;
+      }
+    }
+
     .connection-description:empty {
       display: none;
     }
@@ -59,6 +69,10 @@
     padding: ui.space(2) ui.space(3);
     @include ui.type(sm);
     font-weight: var(--font-weight-semibold);
+
+    @include ui.motion {
+      animation: surface-enter var(--transition-duration-enter) var(--ease-enter);
+    }
 
     &[data-outcome="pending"] {
       @include ui.alpha(background-color, var(--accent), 12%);

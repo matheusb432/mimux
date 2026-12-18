@@ -22,6 +22,7 @@ use crate::shared::{
     ui::{
         button::{Button, ButtonVariant},
         dialog::{DialogModal, DialogRoot},
+        disclosure::use_presence,
         status_mark::{StatusMark, StatusMarkTone},
     },
 };
@@ -120,11 +121,21 @@ pub(crate) fn ConnectionStatusDetails(
         });
     }
     let i18n = use_i18n();
-    let connected = move || retry.get() == RetryOutcome::Connected;
     let inline = matches!(
         presentation,
         ConnectionDetailsPresentation::Computers { .. }
     );
+    let visible = Memo::new(move |_| {
+        !inline
+            || status.with(|status| status.tone().is_some())
+            || retry.get() == RetryOutcome::Connected
+            || kept_awake.with(|boxes| !boxes.is_empty())
+    });
+    // Keep the outgoing message intact while Computers fades it out on reconnect.
+    let status = while_visible(visible, status.into());
+    let retry = while_visible(visible, retry.into());
+    let kept_awake = while_visible(visible, kept_awake.into());
+    let connected = move || retry.get() == RetryOutcome::Connected;
     let title = Signal::derive(move || {
         if connected() {
             return t_string!(i18n, connections.status_connected).to_owned();
@@ -135,6 +146,7 @@ pub(crate) fn ConnectionStatusDetails(
         view! {
             <div
                 class="connection-status-details"
+                inert=move || !visible.get()
                 data-tone=move || status.with(|status| tone_name(status.tone()))
             >
                 <Show when=move || inline && !title.get().is_empty()>
@@ -189,14 +201,23 @@ pub(crate) fn ConnectionStatusDetails(
         }
         .into_any()
     } else {
-        view! {
-            <Show when=move || {
-                status.with(|status| status.tone().is_some()) || connected()
-                    || kept_awake.with(|boxes| !boxes.is_empty())
-            }>{content()}</Show>
-        }
-        .into_any()
+        let present = use_presence(move || visible.get());
+        view! { <Show when=move || present.get()>{content()}</Show> }.into_any()
     }
+}
+
+fn while_visible<T: Clone + PartialEq + Send + Sync + 'static>(
+    visible: Memo<bool>,
+    value: Signal<T>,
+) -> Memo<T> {
+    Memo::new(move |previous: Option<&T>| {
+        if !visible.get()
+            && let Some(previous) = previous
+        {
+            return previous.clone();
+        }
+        value.get()
+    })
 }
 
 #[component]

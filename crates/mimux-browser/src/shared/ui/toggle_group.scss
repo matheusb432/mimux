@@ -24,9 +24,7 @@
     @include ui.type(caption);
     font-weight: var(--font-weight-semibold);
 
-    @include ui.motion {
-      @include ui.transition((transform, translate, scale, rotate));
-    }
+    @include ui.press(0.95);
 
     &:focus {
       outline-style: none;
@@ -39,12 +37,6 @@
     &:disabled {
       cursor: not-allowed;
       opacity: 50%;
-    }
-
-    &:active {
-      @include ui.motion {
-        scale: 95% 95%;
-      }
     }
 
     &[aria-pressed="true"] {

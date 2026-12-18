@@ -10,7 +10,9 @@ use crate::{
         grpc::report_request_error,
         toast::toast_context::ToastContext,
         ui::{
-            disclosure::use_disclosure_with_initial, lucide_icon::LucideIcon, skeleton::Skeleton,
+            disclosure::{use_disclosure_with_initial, use_presence},
+            lucide_icon::LucideIcon,
+            skeleton::Skeleton,
         },
     },
     views::profiles::{
@@ -146,6 +148,8 @@ fn ProfileSwitcherDropdown(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let disclosure = use_disclosure_with_initial(false);
+    let menu_open = move || disclosure.is_open();
+    let menu_present = use_presence(menu_open);
     let create_open = RwSignal::new(false);
     let navigation = use_app_navigation();
     let title = Signal::derive(move || {
@@ -189,8 +193,8 @@ fn ProfileSwitcherDropdown(
                     <LucideIcon icon=icondata::LuChevronDown size=18 />
                 </button>
             </h1>
-            <Show when=move || disclosure.is_open()>
-                <div class="ui-icon-dropdown-menu terminal-profile-menu">
+            <Show when=move || menu_present.get()>
+                <div inert=move || !menu_open() class="ui-icon-dropdown-menu terminal-profile-menu">
                     <div role="radiogroup" aria-label=move || t_string!(i18n, profile_picker.title)>
                         <For
                             each=move || {

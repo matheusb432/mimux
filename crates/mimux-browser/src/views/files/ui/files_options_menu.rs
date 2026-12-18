@@ -13,7 +13,7 @@ use crate::{
         toast::toast_context::ToastContext,
         ui::{
             dialog::{DialogModal, DialogRoot},
-            disclosure::use_disclosure_with_initial,
+            disclosure::{use_disclosure_with_initial, use_presence},
             header_icon_button::HeaderIconButton,
             list_item_text::{ListItemText, ListItemTextPresentation},
             lucide_icon::LucideIcon,
@@ -69,6 +69,8 @@ pub(in crate::views::files) fn FilesOptionsMenu(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let disclosure = use_disclosure_with_initial(false);
+    let menu_open = move || disclosure.is_open();
+    let menu_present = use_presence(menu_open);
     let help_open = RwSignal::new(false);
     let sort_open = RwSignal::new(false);
     let close_options = Callback::new(move |()| disclosure.close_and_focus_trigger());
@@ -125,8 +127,9 @@ pub(in crate::views::files) fn FilesOptionsMenu(
             >
                 <LucideIcon icon=icondata::LuEllipsisVertical size=22 />
             </HeaderIconButton>
-            <Show when=move || disclosure.is_open()>
+            <Show when=move || menu_present.get()>
                 <div
+                    inert=move || !menu_open()
                     id=element_ids::FILES_OPTIONS_MENU
                     data-testid=test_ids::FILES_OPTIONS_MENU.value()
                     class="files-options-menu"

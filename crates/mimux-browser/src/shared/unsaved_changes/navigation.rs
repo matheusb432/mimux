@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use leptos_router::{
     NavigateOptions,
     hooks::{use_location, use_navigate},
+    location::State,
 };
 use wasm_bindgen::JsValue;
 
@@ -38,6 +39,9 @@ enum HistoryTraversal {
 
 fn history_index(history: &web_sys::History) -> Option<i32> {
     let state = history.state().ok()?;
+    if !state.is_object() {
+        return None;
+    }
     let index = js_sys::Reflect::get(&state, &JsValue::from_str(HISTORY_INDEX)).ok()?;
     index.as_string()?.parse().ok()
 }
@@ -82,6 +86,8 @@ pub(super) fn provide_navigation_history(guard: UnsavedChanges) {
         if view_transition::replaying_popstate() {
             return;
         }
+        // History already moved. A pending push would replace that destination.
+        view_transition::cancel_switch();
         let Some(window) = web_sys::window() else {
             return;
         };
@@ -127,12 +133,38 @@ pub(super) fn provide_navigation_history(guard: UnsavedChanges) {
     on_cleanup(move || listener.remove());
 }
 
-fn record_navigation(history: Option<NavigationHistory>, push: bool) {
+fn record_navigation(history: Option<NavigationHistory>, push: Option<(&str, State)>) {
     if let Some(history) = history {
-        let index = history.index.get_value() + i32::from(push);
+        let index = history.index.get_value() + i32::from(push.is_some());
+        if let Some((path, state)) = push {
+            repair_missing_push(path, &state);
+        }
         history.index.set_value(index);
         record_history_index(index);
     }
+}
+
+// After Back, Forward, Back, Leptos can mistake the forward entry for the current
+// one and render its route without pushing its URL. A real push replaces our index.
+fn repair_missing_push(path: &str, state: &State) {
+    let window = window();
+    let Ok(history) = window.history() else {
+        return;
+    };
+    let location = window.location();
+    if history_index(&history).is_some()
+        && let (Ok(current), Ok(search)) = (location.pathname(), location.search())
+        && needs_internal_push(path, &format!("{current}{search}"))
+    {
+        let _ = history.push_state_with_url(&state.to_js_value(), "", Some(path));
+    }
+}
+
+fn needs_internal_push(path: &str, current: &str) -> bool {
+    path != current
+        && path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.contains(['#', '\\'])
 }
 
 pub(crate) fn use_guarded_navigate()
@@ -150,7 +182,9 @@ pub(crate) fn use_switching_navigate()
     let guard = use_context::<UnsavedChanges>();
     let history = use_context::<NavigationHistory>();
     move |path, options, animation| {
-        let animation = view_transition::directed(animation);
+        // A double tap can arrive before the first transition has updated the URL.
+        // Compare against the committed destination so the history index follows the router.
+        view_transition::flush_pending();
         let path = path.to_owned();
         let current = format!(
             "{}{}{}",
@@ -162,14 +196,17 @@ pub(crate) fn use_switching_navigate()
             },
             location.hash.get_untracked()
         );
-        let dirty = guard.is_some_and(|guard| path != current && untrack(move || guard.is_dirty()));
+        let changed = path != current;
+        let animation = view_transition::directed(animation).filter(|_| changed);
+        let dirty = changed && guard.is_some_and(|guard| untrack(move || guard.is_dirty()));
         let navigate = navigate.clone();
-        let push = !options.replace && path != current;
+        let push = !options.replace && changed;
         let action = Callback::new(move |()| {
             let navigate = navigate.clone();
             let path = path.clone();
             let options = options.clone();
             view_transition::switch_with(animation, move || {
+                let push = push.then(|| (path.as_str(), options.state.clone()));
                 navigate(&path, options);
                 record_navigation(history, push);
             });
@@ -178,6 +215,30 @@ pub(crate) fn use_switching_navigate()
             guard.confirm_if(dirty, action);
         } else {
             action.run(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_internal_push;
+
+    #[test]
+    fn repairs_changed_internal_paths_and_queries_without_replaying_current_or_external_urls() {
+        assert!(needs_internal_push("/settings", "/"));
+        assert!(needs_internal_push(
+            "/terminal?name=ink",
+            "/terminal?name=elm"
+        ));
+        for path in [
+            "/settings",
+            "/settings#profile",
+            "system",
+            "https://example.org/",
+            "//example.org/",
+            "/\\example.org/",
+        ] {
+            assert!(!needs_internal_push(path, "/settings"), "{path}");
         }
     }
 }

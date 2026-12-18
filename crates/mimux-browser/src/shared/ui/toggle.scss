@@ -42,6 +42,10 @@
   }
 
   .ui-toggle-track {
+    @include ui.motion {
+      @include ui.transition((border-color, background-color), var(--transition-duration-enter), var(--ease-enter));
+    }
+
     position: relative;
     height: ui.space(6);
     width: ui.space(11);
@@ -62,11 +66,12 @@
     @include ui.shadow-stack;
 
     @include ui.motion {
-      @include ui.transition((transform, translate, scale, rotate));
-    }
+      @include ui.transition((translate, scale), var(--transition-duration-enter), var(--ease-enter));
 
-    @include ui.reduced-motion {
-      transition-property: none;
+      .ui-toggle:enabled:active & {
+        scale: 0.88;
+        transition-duration: var(--transition-duration-press);
+      }
     }
   }
 }

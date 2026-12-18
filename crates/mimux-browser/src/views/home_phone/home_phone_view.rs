@@ -25,12 +25,14 @@ use crate::{
             app_bar::AppBar,
             button::{Button, ButtonVariant},
             card::{Card, CardPresentation},
+            disclosure::use_presence_with_exit,
             lucide_icon::LucideIcon,
             notice_panel::NoticePanel,
             screen::Screen,
             screen_body::{ScreenBody, ScreenBodyPresentation},
         },
-        unsaved_changes::use_guarded_navigate,
+        unsaved_changes::use_switching_navigate,
+        view_transition::SwitchAnimation,
         wall_clock,
     },
     views::connections::{
@@ -44,7 +46,7 @@ const CLOCK_TICK_MS: u64 = 1_000;
 
 /// Opens the home phone screen over the current one, whose back returns here.
 pub(crate) fn use_open_home_phone() -> impl Fn() + Clone + Send + Sync + 'static {
-    let navigate = use_guarded_navigate();
+    let navigate = use_switching_navigate();
     let location = use_location();
     move || {
         let pathname = location.pathname.get_untracked();
@@ -60,6 +62,7 @@ pub(crate) fn use_open_home_phone() -> impl Fn() + Clone + Send + Sync + 'static
                 state: State::new(Some(wasm_bindgen::JsValue::from_str(&opener))),
                 ..NavigateOptions::default()
             },
+            Some(SwitchAnimation::Push),
         );
     }
 }
@@ -113,7 +116,7 @@ fn HomePhoneIsland(locked: bool) -> impl IntoView {
             })
         })
     });
-    let names = Memo::new(move |_| {
+    let names = Memo::new(move |previous: Option<&Vec<PhoneComputerName>>| {
         let mut names = workspace.with(|computers| {
             computers
                 .iter()
@@ -129,6 +132,9 @@ fn HomePhoneIsland(locked: bool) -> impl IntoView {
                 }
             }
         });
+        if let Some(previous) = previous {
+            keep_card_order(&mut names, previous);
+        }
         names
     });
     let network = Memo::new(move |_| {
@@ -205,14 +211,19 @@ fn HomePhoneIsland(locked: bool) -> impl IntoView {
                     </p>
                 </div>
             </Show>
-            <div class="home-phone-computers">
-                <For
-                    each=move || names.get()
-                    key=PhoneComputerName::clone
-                    children=move |name| {
-                        view! { <ComputerRow name session workspace now=now.into() /> }
-                    }
-                />
+            <div
+                class="home-phone-inventory"
+                data-empty=move || names.with(Vec::is_empty).to_string()
+            >
+                <div class="home-phone-computers">
+                    <For
+                        each=move || names.get()
+                        key=PhoneComputerName::clone
+                        children=move |name| {
+                            view! { <ComputerRow name session workspace now=now.into() /> }
+                        }
+                    />
+                </div>
             </div>
             {move || {
                 connection
@@ -251,6 +262,17 @@ fn HomePhoneIsland(locked: bool) -> impl IntoView {
             }}
         </div>
     }
+}
+
+// A box that becomes the gateway comes first in the workspace's answers. Keep it under
+// the user's finger and append newcomers in the order in which they arrived.
+fn keep_card_order(names: &mut [PhoneComputerName], previous: &[PhoneComputerName]) {
+    names.sort_by_key(|name| {
+        previous
+            .iter()
+            .position(|old| old == name)
+            .unwrap_or(previous.len())
+    });
 }
 
 /// One of the phone's computers: its kind, name, state, and what can be done about it now.
@@ -302,6 +324,28 @@ fn ComputerRow(
             Some((kind, card, server))
         })
     });
+    // Keep the inert progress line during the fold so a wrapped caption shrinks from its
+    // actual height. Do not retain a Wake button once a computer answers.
+    let progress_present = use_presence_with_exit(
+        move || {
+            shown.with(|row| {
+                row.as_ref()
+                    .is_some_and(|(_, card, _)| card.tag == ComputerTag::Waking)
+            })
+        },
+        std::time::Duration::from_millis(320),
+    );
+    let action_card = Memo::new(move |previous: Option<&Option<ComputerCard>>| {
+        let (_, card, _) = shown.get()?;
+        if card.tag == ComputerTag::Awake
+            && progress_present.get()
+            && let Some(Some(previous)) = previous
+            && previous.tag == ComputerTag::Waking
+        {
+            return Some(*previous);
+        }
+        Some(card)
+    });
     let notice_name = name.clone();
     let notice = Memo::new(move |_| {
         let now = now.get();
@@ -327,6 +371,8 @@ fn ComputerRow(
     let wake = Callback::new(move |()| session.wake(wake_name.get_value()));
     move || {
         let (kind, card, server) = shown.get()?;
+        let action = action_card.get()?;
+        let awake = card.tag == ComputerTag::Awake;
         let label = label.clone();
         let notice_computer = label.clone();
         let locale = i18n.get_locale();
@@ -344,7 +390,11 @@ fn ComputerRow(
                         </span>
                         <div class="home-phone-computer-identity">
                             <h2 class="home-phone-computer-name">{label.clone()}</h2>
-                            <span class="home-phone-computer-tag" data-tag=card.tag.as_str()>
+                            <span
+                                class="home-phone-computer-tag"
+                                role="status"
+                                data-tag=card.tag.as_str()
+                            >
                                 {tag_label(locale, card.tag)}
                             </span>
                         </div>
@@ -360,23 +410,34 @@ fn ComputerRow(
                                 }
                             })}
                     </div>
-                    {match server {
-                        Some(host) => {
-                            view! {
-                                <div class="home-phone-actions">
-                                    <HostWakeAction
-                                        host=Signal::stored(Some(host))
-                                        with_icon=true
-                                    />
-                                </div>
-                            }
-                                .into_any()
-                        }
-                        None => {
-                            view! { <ComputerAction card computer=label.clone() asking wake /> }
-                                .into_any()
-                        }
-                    }}
+                    <div class="home-phone-offer" inert=awake>
+                        <div class="home-phone-offer-body">
+                            {match server {
+                                Some(host) => {
+                                    view! {
+                                        <div class="home-phone-actions">
+                                            <HostWakeAction
+                                                host=Signal::stored(Some(host))
+                                                with_icon=true
+                                            />
+                                        </div>
+                                    }
+                                        .into_any()
+                                }
+                                None => {
+                                    view! {
+                                        <ComputerAction
+                                            card=action
+                                            computer=label.clone()
+                                            asking
+                                            wake
+                                        />
+                                    }
+                                        .into_any()
+                                }
+                            }}
+                        </div>
+                    </div>
                     {move || {
                         notice
                             .get()
@@ -430,11 +491,15 @@ fn ComputerAction(
                 <div
                     class="home-phone-progress"
                     role="progressbar"
+                    aria-label=computer.clone()
                     aria-valuemin="0"
                     aria-valuemax="100"
                     aria-valuenow=percent.to_string()
                 >
-                    <span style=format!("inline-size: {percent}%")></span>
+                    <span style:transform=format!(
+                        "translateX({}%)",
+                        i16::from(percent) - 100,
+                    )></span>
                 </div>
                 <p class="home-phone-waking-line">
                     <span>
@@ -543,5 +608,24 @@ fn notice_label(locale: Locale, notice: WakeNotice, computer: &str) -> String {
             seconds = retry_after.as_millis().div_ceil(1_000).max(1)
         ),
         WakeNotice::Unanswered => td_string!(locale, home_phone.wake_unanswered).to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context as _;
+
+    use super::*;
+
+    #[test]
+    fn a_newly_awake_gateway_keeps_its_place_among_the_phones_computers() -> anyhow::Result<()> {
+        let desk = PhoneComputerName::new("desk").context("desk")?;
+        let lab = PhoneComputerName::new("lab").context("lab")?;
+        let new = PhoneComputerName::new("new").context("new")?;
+        let previous = [desk.clone(), lab.clone()];
+        let mut current = [lab.clone(), new.clone(), desk.clone()];
+        keep_card_order(&mut current, &previous);
+        assert_eq!(current, [desk, lab, new]);
+        Ok(())
     }
 }

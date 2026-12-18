@@ -2,6 +2,7 @@
 
 @mixin styles {
   .files-options-menu {
+    @include ui.menu-motion(top right);
     position: absolute;
     top: 100%;
     right: 0;

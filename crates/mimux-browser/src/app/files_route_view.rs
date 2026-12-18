@@ -4,7 +4,7 @@ use mimux_models::{ProjectId, host_path};
 
 use super::application_router::{AppRoute, NotFoundView};
 use crate::{
-    shared::unsaved_changes::use_guarded_navigate,
+    shared::{unsaved_changes::use_switching_navigate, view_transition::SwitchAnimation},
     views::files::{
         files_route::{FilesDirectory, FilesRoute, FilesRouteContext},
         files_view::FilesView,
@@ -46,11 +46,12 @@ pub(super) fn FilesRouteView() -> impl IntoView {
             directory.ok().map(FilesRoute::Directory)
         })
     });
-    let navigate = use_guarded_navigate();
+    let navigate = use_switching_navigate();
     let navigation = Callback::new(move |route: FilesRoute| {
         navigate(
             &files_url(&route),
             leptos_router::NavigateOptions::default(),
+            Some(SwitchAnimation::Crossfade),
         );
     });
     view! {

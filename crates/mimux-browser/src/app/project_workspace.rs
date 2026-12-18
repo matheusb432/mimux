@@ -567,26 +567,27 @@ pub(super) fn ProjectWorkspaceContent(name: HostSession) -> impl IntoView {
         };
         directory.ok().map(FilesRoute::Directory)
     });
-    let navigate = use_guarded_navigate();
+    let navigate = use_switching_navigate();
     let files = FilesRouteContext {
         current: current.into(),
         navigate: Callback::new(move |destination: FilesRoute| {
             let Some(mut workspace) = route.get_untracked() else {
                 return;
             };
-            if let FilesRoute::Directory(directory) = &destination
+            let (url, animation) = if let FilesRoute::Directory(directory) = &destination
                 && directory.project().map(|(id, _)| id) == Some(&workspace.project)
             {
                 workspace.section = ProjectSection::Files;
                 workspace.directory = Some(directory.path().to_owned());
                 workspace.uploads = directory.is_uploads();
-                navigate(&workspace.url(), NavigateOptions::default());
+                (workspace.url(), SwitchAnimation::Crossfade)
             } else {
-                navigate(
-                    &super::files_route_view::files_url(&destination),
-                    NavigateOptions::default(),
-                );
-            }
+                (
+                    super::files_route_view::files_url(&destination),
+                    SwitchAnimation::Push,
+                )
+            };
+            navigate(&url, NavigateOptions::default(), Some(animation));
         }),
     };
     view! {

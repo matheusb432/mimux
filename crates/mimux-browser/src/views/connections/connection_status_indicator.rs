@@ -21,7 +21,8 @@ use super::{
     saved_data_age::follow_saved_data_age,
 };
 use crate::shared::{
-    snapshot_store::SnapshotStore, ui::app_bar::AppBarStatus, unsaved_changes::use_guarded_navigate,
+    snapshot_store::SnapshotStore, ui::app_bar::AppBarStatus,
+    unsaved_changes::use_switching_navigate, view_transition::SwitchAnimation,
 };
 
 const CONNECTIONS_PATH: &str = "/settings/connections";
@@ -219,7 +220,7 @@ fn status_actions(
     retry: RwSignal<RetryOutcome>,
     app_update: RwSignal<AppUpdate>,
 ) -> ConnectionStatusActions {
-    let navigate = use_guarded_navigate();
+    let navigate = use_switching_navigate();
     ConnectionStatusActions {
         retry: Callback::new(move |()| {
             session.retry();
@@ -228,7 +229,11 @@ fn status_actions(
         }),
         connections: Callback::new(move |()| {
             open.set(false);
-            navigate(CONNECTIONS_PATH, NavigateOptions::default());
+            navigate(
+                CONNECTIONS_PATH,
+                NavigateOptions::default(),
+                Some(SwitchAnimation::Push),
+            );
         }),
         dismiss: Callback::new(move |()| {
             dismissed.set(Some(status.get_untracked()));

@@ -36,6 +36,14 @@
 
     > svg {
       flex-shrink: 0;
+
+      @include ui.motion {
+        @include ui.transition(rotate, var(--transition-duration-enter), var(--ease-enter));
+      }
+    }
+
+    &[aria-expanded="true"] > svg {
+      rotate: 180deg;
     }
   }
 
@@ -75,6 +83,7 @@
   }
 
   .terminal-profile-menu {
+    transform-origin: top left;
     padding: ui.space(1.5);
   }
 

@@ -4,11 +4,12 @@
 
 @mixin styles {
   :root {
-    --switch-slide-duration: 240ms;
+    --switch-screen-duration: 320ms;
+    --switch-session-duration: 220ms;
     --switch-fade-duration: 150ms;
-    --switch-ease: cubic-bezier(0.25, 0.9, 0.3, 1);
-    --switch-covered-shift: -25%;
-    --switch-covered-brightness: 0.7;
+    --switch-ease: cubic-bezier(0.33, 1, 0.67, 1);
+    --switch-covered-scale: 0.93;
+    --switch-lift: 65px;
   }
 
   // Taps during an animation reach the page beneath it, so they start the next switch at once.
@@ -21,40 +22,55 @@
   :root[data-switch]::view-transition-new(*) {
     animation-duration: var(--switch-fade-duration);
     animation-timing-function: var(--switch-ease);
+    animation-fill-mode: both;
   }
 
   :root[data-switch="push"],
   :root[data-switch="pop"] {
-    &::view-transition-group(root),
-    &::view-transition-old(root),
-    &::view-transition-new(root) {
-      animation-duration: var(--switch-slide-duration);
+    &::view-transition-group(root) {
+      animation-duration: var(--switch-screen-duration);
+    }
+
+    &::view-transition-image-pair(root) {
+      background-color: var(--bg);
+      background-image: var(--background-image-application);
     }
 
     &::view-transition-old(root),
     &::view-transition-new(root) {
       mix-blend-mode: normal;
+      animation-timing-function: var(--switch-ease), linear;
+    }
+
+    // Overlap the fades so a slow frame cannot expose an empty screen.
+    &::view-transition-old(root) {
+      animation-duration: var(--switch-screen-duration), 130ms;
+    }
+
+    &::view-transition-new(root) {
+      animation-duration: var(--switch-screen-duration), 160ms;
+      animation-delay: 0s, 65ms;
     }
   }
 
   :root[data-switch="push"] {
     &::view-transition-old(root) {
-      animation-name: switch-covered;
+      animation-name: switch-covered, switch-fade-out;
     }
 
     &::view-transition-new(root) {
-      animation-name: switch-enter-from-right;
+      animation-name: switch-rise, switch-fade-in;
     }
   }
 
   :root[data-switch="pop"] {
     &::view-transition-old(root) {
       z-index: 1;
-      animation-name: switch-exit-to-right;
+      animation-name: switch-lower, switch-fade-out;
     }
 
     &::view-transition-new(root) {
-      animation-name: switch-uncovered;
+      animation-name: switch-uncovered, switch-fade-in;
     }
   }
 
@@ -62,7 +78,11 @@
     &::view-transition-group(switch-content),
     &::view-transition-old(switch-content),
     &::view-transition-new(switch-content) {
-      animation-duration: var(--switch-slide-duration);
+      animation-duration: var(--switch-session-duration);
+    }
+
+    &::view-transition-image-pair(switch-content) {
+      overflow: clip;
     }
 
     &::view-transition-old(switch-content),
@@ -93,15 +113,37 @@
 
   @keyframes switch-covered {
     to {
-      transform: translateX(var(--switch-covered-shift));
-      filter: brightness(var(--switch-covered-brightness));
+      transform: scale(var(--switch-covered-scale));
     }
   }
 
   @keyframes switch-uncovered {
     from {
-      transform: translateX(var(--switch-covered-shift));
-      filter: brightness(var(--switch-covered-brightness));
+      transform: scale(var(--switch-covered-scale));
+    }
+  }
+
+  @keyframes switch-rise {
+    from {
+      transform: translateY(var(--switch-lift));
+    }
+  }
+
+  @keyframes switch-lower {
+    to {
+      transform: translateY(var(--switch-lift));
+    }
+  }
+
+  @keyframes switch-fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes switch-fade-out {
+    to {
+      opacity: 0;
     }
   }
 

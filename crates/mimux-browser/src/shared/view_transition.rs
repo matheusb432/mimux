@@ -12,13 +12,30 @@ use std::{
 };
 
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use wasm_bindgen_futures::JsFuture;
+
+// web-sys gates ViewTransition behind web_sys_unstable_apis.
+mod bindings {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    extern "C" {
+        pub type ViewTransition;
+        #[wasm_bindgen(method, getter)]
+        pub fn ready(this: &ViewTransition) -> js_sys::Promise;
+        #[wasm_bindgen(method, getter)]
+        pub fn finished(this: &ViewTransition) -> js_sys::Promise;
+        #[wasm_bindgen(method, js_name = skipTransition)]
+        pub fn skip_transition(this: &ViewTransition);
+    }
+}
 
 /// How a switch animates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SwitchAnimation {
-    /// A deeper screen slides in from the right over the dimmed screen it covers.
+    /// A deeper screen rises as its parent recedes.
     Push,
-    /// The shown screen slides out to the right, uncovering the screen beneath it.
+    /// The shown screen lowers as its parent returns.
     Pop,
     /// Content of a later destination slides in from the right.
     SlideNext,
@@ -61,15 +78,19 @@ impl SwitchAnimation {
     }
 }
 
-type PendingUpdate = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+type PendingUpdate = Rc<Cell<Option<Box<dyn FnOnce()>>>>;
+
+struct ActiveSwitch {
+    transition: bindings::ViewTransition,
+    pending: PendingUpdate,
+    root: web_sys::Element,
+}
 
 thread_local! {
     static UPDATING: Cell<bool> = const { Cell::new(false) };
     static GOING_BACK: Cell<bool> = const { Cell::new(false) };
     static REPLAYING_EVENT: Cell<bool> = const { Cell::new(false) };
-    static GENERATION: Cell<u64> = const { Cell::new(0) };
-    /// The update of the latest transition until the browser runs it.
-    static PENDING: RefCell<Option<PendingUpdate>> = const { RefCell::new(None) };
+    static ACTIVE: RefCell<Option<ActiveSwitch>> = const { RefCell::new(None) };
 }
 
 /// Runs `navigation`, whose pushes animate as pops, for controls that step back.
@@ -164,18 +185,15 @@ fn start_transition(
     animation: SwitchAnimation,
     update: Box<dyn FnOnce()>,
 ) {
-    let pending: PendingUpdate = Rc::new(RefCell::new(Some(update)));
+    let pending: PendingUpdate = Rc::new(Cell::new(Some(update)));
     let Some(root) = document.document_element() else {
-        run_update(&pending);
+        run_update(pending.take());
         return;
     };
-    let generation = GENERATION.get() + 1;
-    GENERATION.set(generation);
     let _ = root.set_attribute(SwitchAnimation::ATTRIBUTE, animation.name());
-    PENDING.set(Some(Rc::clone(&pending)));
     let callback_update = Rc::clone(&pending);
-    let callback = Closure::once_into_js(move || {
-        run_update(&callback_update);
+    let callback: Closure<dyn FnMut() -> js_sys::Promise> = Closure::once(move || {
+        run_update(callback_update.take());
         wasm_bindgen_futures::future_to_promise(async {
             // Leptos applies the update's DOM changes in microtasks, and a terminal it shows
             // refits on a zero timeout; the new rendering is captured after both.
@@ -184,36 +202,56 @@ fn start_transition(
             Ok(JsValue::UNDEFINED)
         })
     });
-    let Ok(transition) = start.call1(document, &callback) else {
-        clear_animation(&root, generation);
-        run_update(&pending);
+    let Ok(transition) = start.call1(document, callback.as_ref()) else {
+        let _ = root.remove_attribute(SwitchAnimation::ATTRIBUTE);
+        run_update(pending.take());
         return;
     };
-    let finished = js_sys::Reflect::get(&transition, &JsValue::from_str("finished"))
-        .ok()
-        .and_then(|finished| finished.dyn_into::<js_sys::Promise>().ok());
-    if let Some(finished) = finished {
-        wasm_bindgen_futures::spawn_local(async move {
-            let _ = wasm_bindgen_futures::JsFuture::from(finished).await;
-            clear_animation(&root, generation);
-        });
+    let transition = transition.unchecked_into::<bindings::ViewTransition>();
+    // A second tap or a viewport resize can reject ready before the animation starts.
+    let ready = JsFuture::from(transition.ready());
+    let finished = JsFuture::from(transition.finished());
+    ACTIVE.set(Some(ActiveSwitch {
+        transition,
+        pending: Rc::clone(&pending),
+        root,
+    }));
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = ready.await;
+        let _ = finished.await;
+        drop(callback);
+        if ACTIVE.with_borrow(|active| {
+            active
+                .as_ref()
+                .is_some_and(|active| Rc::ptr_eq(&active.pending, &pending))
+        }) && let Some(active) = ACTIVE.take()
+        {
+            let _ = active.root.remove_attribute(SwitchAnimation::ATTRIBUTE);
+        }
+    });
+}
+
+/// Drop the outgoing snapshot and pending navigation. The browser still invokes
+/// a skipped transition's update, which could otherwise navigate after its owner is gone.
+pub(crate) fn cancel_switch() {
+    if let Some(active) = ACTIVE.take() {
+        active.pending.take();
+        active.transition.skip_transition();
+        let _ = active.root.remove_attribute(SwitchAnimation::ATTRIBUTE);
     }
 }
 
-fn clear_animation(root: &web_sys::Element, generation: u64) {
-    if GENERATION.get() == generation {
-        let _ = root.remove_attribute(SwitchAnimation::ATTRIBUTE);
+pub(super) fn flush_pending() {
+    let pending = ACTIVE.with_borrow(|active| active.as_ref()?.pending.take());
+    if pending.is_some() {
+        // Otherwise the browser may capture the destination on both sides of a double tap.
+        cancel_switch();
+        run_update(pending);
     }
 }
 
-fn flush_pending() {
-    if let Some(pending) = PENDING.take() {
-        run_update(&pending);
-    }
-}
-
-fn run_update(pending: &RefCell<Option<Box<dyn FnOnce()>>>) {
-    let Some(update) = pending.borrow_mut().take() else {
+fn run_update(pending: Option<Box<dyn FnOnce()>>) {
+    let Some(update) = pending else {
         return;
     };
     UPDATING.set(true);

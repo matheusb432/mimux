@@ -171,7 +171,8 @@ fn take_connection_entry() -> (Option<PairingEntry>, Option<PairingGrant>) {
             location.search().unwrap_or_default()
         );
         if let Ok(history) = window.history() {
-            let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&path));
+            let state = history.state().unwrap_or(wasm_bindgen::JsValue::NULL);
+            let _ = history.replace_state_with_url(&state, "", Some(&path));
         }
     }
     (entry, grant)

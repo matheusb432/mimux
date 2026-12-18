@@ -2,6 +2,7 @@
 
 @mixin styles {
   .ui-icon-dropdown-menu {
+    @include ui.menu-motion(top right);
     position: absolute;
     inset-inline: ui.space(3);
     top: 100%;

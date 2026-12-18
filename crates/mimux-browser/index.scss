@@ -36,8 +36,14 @@
     background-image: var(--background-image-application);
     color: var(--text);
 
+    @include ui.motion {
+      transition: opacity var(--transition-duration-exit) ease-out, visibility 0s var(--transition-duration-exit);
+    }
+
     &:has(~ #app) {
-      display: none;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
     }
   }
 

@@ -8,7 +8,7 @@ use crate::{
         card::Card,
         chevron::Chevron,
         dialog::{DialogRoot, use_dialog_control},
-        disclosure::use_disclosure_with_initial,
+        disclosure::{use_disclosure_with_initial, use_presence},
         list_item_text::ListItemText,
         lucide_icon::LucideIcon,
         note::Note,
@@ -81,6 +81,7 @@ fn FileSortTooltip() -> impl IntoView {
     let hovered = RwSignal::new(false);
     let focused = RwSignal::new(false);
     let visible = move || disclosure.is_open() || hovered.get() || focused.get();
+    let menu_present = use_presence(visible);
 
     view! {
         <div node_ref=disclosure.container_ref() class="settings-sort-disclosure">
@@ -114,8 +115,9 @@ fn FileSortTooltip() -> impl IntoView {
             >
                 <LucideIcon icon=icondata::LuInfo size=18 />
             </button>
-            <Show when=visible>
+            <Show when=move || menu_present.get()>
                 <div
+                    inert=move || !visible()
                     id="file-sort-tooltip"
                     role="tooltip"
                     class="settings-sort-tooltip"

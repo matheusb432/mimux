@@ -16,7 +16,7 @@ use crate::{
         cardinal_direction::{CardinalDirection, DirectionalInputLabels},
         chevron::Chevron,
         dialog::{DialogModal, DialogRoot},
-        disclosure::use_disclosure_with_initial,
+        disclosure::{use_disclosure_with_initial, use_presence},
         icon_button::IconButton,
         icon_tile::{IconTile, IconTileSize},
         list_item_text::ListItemText,
@@ -205,6 +205,8 @@ fn SelectedControl(
 fn ControlOptions(workspace: Workspace, target: TerminalControlTarget) -> impl IntoView {
     let i18n = use_i18n();
     let disclosure = use_disclosure_with_initial(false);
+    let menu_open = move || disclosure.is_open();
+    let menu_present = use_presence(menu_open);
     view! {
         <div
             class="controls-selected-options"
@@ -219,8 +221,9 @@ fn ControlOptions(workspace: Workspace, target: TerminalControlTarget) -> impl I
             >
                 <LucideIcon icon=icondata::LuSettings2 size=20 />
             </IconButton>
-            <Show when=move || disclosure.is_open()>
+            <Show when=move || menu_present.get()>
                 <div
+                    inert=move || !menu_open()
                     class="controls-selected-options-panel"
                     role="group"
                     aria-label=workspace.label(target)

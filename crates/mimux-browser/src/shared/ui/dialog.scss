@@ -143,6 +143,12 @@
   }
 }
 
+@mixin dialog-hidden {
+  opacity: 0;
+  translate: 0 var(--dialog-offset, 0.75rem);
+  scale: var(--dialog-scale, 0.99);
+}
+
 @mixin surface {
   .ui-dialog {
     position: fixed;
@@ -172,7 +178,13 @@
 
     &::backdrop {
       background-color: var(--scrim);
-      animation: dialog-scrim-in 160ms ease-out both;
+      @include ui.motion {
+        @include ui.transition(opacity, var(--transition-duration-enter), var(--ease-enter));
+
+        @starting-style {
+          opacity: 0;
+        }
+      }
     }
 
     &[data-presentation="expanded"] .ui-dialog-surface {
@@ -207,7 +219,6 @@
       max-width: var(--container-5xl);
       border-bottom-right-radius: 0;
       border-bottom-left-radius: 0;
-      animation: none;
     }
 
     &[data-presentation="sheet"] .ui-dialog-surface {
@@ -226,16 +237,36 @@
       border-bottom-left-radius: 0;
     }
 
-    &[data-state="closing"] .ui-dialog-surface {
-      animation: dialog-exit 120ms ease-in both;
-    }
+    @include ui.motion {
+      &:not([data-presentation="bottom-shelf"]) > .ui-dialog-surface {
+        @include ui.transition((opacity, translate, scale), var(--transition-duration-enter), var(--ease-enter));
 
-    &[data-state="closing"]::backdrop {
-      animation: dialog-scrim-out 120ms ease-in both;
-    }
+        @starting-style {
+          @include dialog-hidden;
+        }
+      }
 
-    &[data-presentation="bottom-shelf"][data-state="closing"] .ui-dialog-surface {
-      animation: none;
+      &[data-presentation="expanded"],
+      &[data-presentation="sheet"],
+      &[data-presentation="keyboard-docked"] {
+        --dialog-offset: 1.5rem;
+        --dialog-scale: 1;
+      }
+
+      &[data-state="closing"] {
+        &::backdrop,
+        &:not([data-presentation="bottom-shelf"]) > .ui-dialog-surface {
+          @include ui.panel-exit;
+        }
+
+        &::backdrop {
+          opacity: 0;
+        }
+
+        &:not([data-presentation="bottom-shelf"]) > .ui-dialog-surface {
+          @include dialog-hidden;
+        }
+      }
     }
 
     &[data-presentation="expanded"] {
@@ -261,7 +292,6 @@
     background-color: var(--surface);
     --surface-shadow: 0 20px 48px rgb(0 0 0 / 40%);
     @include ui.shadow-stack;
-    animation: dialog-enter 160ms ease-out both;
   }
 
   .ui-dialog-header {
@@ -377,12 +407,6 @@
       padding-inline: ui.space(3);
     }
   }
-
-  .ui-dialog-surface, .ui-dialog::backdrop, .ui-dialog[data-state="closing"] .ui-dialog-surface, .ui-dialog[data-state="closing"]::backdrop {
-    @include ui.reduced-motion {
-      animation: none;
-    }
-  }
 }
 
 @mixin presentation {
@@ -392,47 +416,5 @@
 
   .ui-dialog-root-flexible {
     flex: 1;
-  }
-}
-
-@mixin motion {
-  @keyframes dialog-enter {
-    from {
-      opacity: 0;
-      transform: translateY(12px) scale(0.98);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-  }
-
-  @keyframes dialog-exit {
-    from {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-    to {
-      opacity: 0;
-      transform: translateY(8px) scale(0.99);
-    }
-  }
-
-  @keyframes dialog-scrim-in {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
-  @keyframes dialog-scrim-out {
-    from {
-      opacity: 1;
-    }
-    to {
-      opacity: 0;
-    }
   }
 }

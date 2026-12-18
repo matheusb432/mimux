@@ -60,6 +60,7 @@
   }
 
   .ui-settings-row-interactive {
+    @include ui.row-feedback;
     cursor: pointer;
 
     &:hover {

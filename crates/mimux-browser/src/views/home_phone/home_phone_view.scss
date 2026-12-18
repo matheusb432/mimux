@@ -1,7 +1,55 @@
 @use "../../shared/styles/mixins" as ui;
 
 @mixin styles {
+  @keyframes home-phone-rise {
+    from {
+      opacity: 0;
+      translate: 0 2rem;
+    }
+  }
+
+  @keyframes home-phone-progress-enter {
+    from {
+      opacity: 0;
+      translate: 0 1.125rem;
+    }
+  }
+
+  @keyframes home-phone-progress-size {
+    from { height: var(--spacing-touch-target); }
+    to { height: auto; }
+  }
+
+  @keyframes home-phone-pulse {
+    from {
+      scale: 1;
+      animation-timing-function: ease-out;
+    }
+    25% {
+      scale: 1.065;
+      animation-timing-function: ease-in-out;
+    }
+    75% {
+      scale: 0.935;
+      animation-timing-function: ease-in;
+    }
+  }
+
+  @keyframes home-phone-woke {
+    50% { scale: 1.14; }
+  }
+
+  @keyframes home-phone-wake-ring {
+    from { opacity: 0; }
+    30% { opacity: 0.6; }
+    to {
+      opacity: 0;
+      transform: scale(1.52);
+    }
+  }
+
   .home-phone {
+    --wake-duration: 320ms;
     margin-bottom: ui.space(4);
     display: flex;
     min-width: 0;
@@ -10,6 +58,10 @@
   }
 
   .home-phone-status {
+    @include ui.motion {
+      animation: home-phone-rise 280ms var(--ease-enter) 20ms backwards;
+    }
+
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
@@ -26,6 +78,10 @@
     border-radius: var(--radius-lg);
     background-color: var(--bg2);
     color: var(--dim);
+
+    @include ui.motion {
+      @include ui.transition(color);
+    }
 
     .home-phone[data-connection="connected"] & {
       color: var(--success);
@@ -64,6 +120,10 @@
 
     &[data-connection="connecting"]::before {
       background-color: var(--accent);
+
+      @include ui.motion {
+        animation: pulse 1.2s ease-in-out infinite;
+      }
     }
 
     &[data-connection="unreachable"],
@@ -134,17 +194,52 @@
     color: var(--dim);
   }
 
+  .home-phone-inventory {
+    @include ui.motion {
+      display: grid;
+      grid-template-rows: 1fr;
+      @include ui.transition(grid-template-rows, var(--wake-duration), var(--ease-enter));
+
+      &[data-empty="true"] {
+        grid-template-rows: 0fr;
+      }
+    }
+  }
+
   .home-phone-computers {
+    min-height: 0;
+    min-width: 0;
+    overflow: clip;
     display: flex;
     flex-direction: column;
     gap: ui.space(3);
+  }
+
+  .home-phone-computers > .ui-card {
+    flex: none;
+
+    &:has(> .home-phone-computer[data-tag="waking"]) {
+      border-color: color-mix(in srgb, var(--accent) 65%, var(--line));
+    }
+
+    @include ui.motion {
+      animation: home-phone-rise 280ms var(--ease-enter) 67ms backwards;
+      @include ui.transition(border-color, var(--wake-duration), var(--ease-enter));
+
+      &:nth-child(2) {
+        animation-delay: 114ms;
+      }
+
+      &:nth-child(n + 3) {
+        animation-delay: 161ms;
+      }
+    }
   }
 
   .home-phone-computer {
     display: flex;
     min-width: 0;
     flex-direction: column;
-    gap: ui.space(3);
     padding: ui.space(4);
   }
 
@@ -165,12 +260,37 @@
     background-color: var(--bg2);
     color: var(--dim);
 
+    @include ui.motion {
+      @include ui.transition(color);
+    }
+
     .home-phone-computer[data-tag="awake"] & {
       color: var(--success);
     }
 
     .home-phone-computer[data-tag="waking"] & {
       color: var(--accent);
+
+      @include ui.motion {
+        animation: home-phone-pulse 1s linear infinite;
+      }
+    }
+
+    .home-phone-computer[data-tag="awake"]:has(.home-phone-waking) & {
+      @include ui.motion {
+        position: relative;
+        animation: home-phone-woke var(--wake-duration) ease-out;
+
+        &::after {
+          position: absolute;
+          inset: 0;
+          border: 2px solid var(--success);
+          border-radius: inherit;
+          content: "";
+          opacity: 0;
+          animation: home-phone-wake-ring var(--wake-duration) var(--ease-enter);
+        }
+      }
     }
   }
 
@@ -195,6 +315,10 @@
     @include ui.type(sm);
     color: var(--dim);
 
+    @include ui.motion {
+      @include ui.transition(color);
+    }
+
     &[data-tag="awake"] {
       color: var(--success);
     }
@@ -213,12 +337,93 @@
     flex: none;
     color: var(--success);
     font-variant-numeric: tabular-nums;
+
+    @include ui.motion {
+      animation: surface-enter var(--wake-duration) var(--ease-enter);
+    }
+  }
+
+  .home-phone-offer {
+    display: grid;
+    grid-template-rows: 1fr;
+    margin-top: ui.space(3);
+
+    &[inert],
+    &:not(:has(.ui-button, .host-wake, .home-phone-waking)) {
+      grid-template-rows: 0fr;
+      margin-top: 0;
+    }
+
+    @include ui.motion {
+      @include ui.transition((grid-template-rows, margin-top), var(--wake-duration), var(--ease-enter));
+
+      // Fade the caption before the shrinking row can clip its last line.
+      &[inert]:has(.home-phone-waking) {
+        transition-delay: 50ms;
+        transition-duration: calc(var(--wake-duration) - 50ms);
+      }
+    }
+  }
+
+  .home-phone-offer-body {
+    min-height: 0;
+    overflow: clip;
+    overflow-clip-margin: ui.space(1);
+    display: flex;
+    align-items: center;
+
+    @include ui.motion {
+      @include ui.transition(opacity, var(--transition-duration-exit), var(--ease-enter));
+
+      .home-phone-offer[inert] & {
+        opacity: 0;
+      }
+
+      // A second computer may answer independently while the first wakes. Its button
+      // disappears at once, but the folding grid still needs the button's height.
+      &:empty::before {
+        content: "";
+        height: var(--spacing-touch-target);
+      }
+
+      // Wait for room for the button label as a check resolves.
+      .home-phone-actions {
+        transition: opacity var(--transition-duration-enter) var(--ease-enter) 70ms;
+
+        @starting-style {
+          opacity: 0;
+        }
+      }
+    }
+
+    .ui-button[aria-busy="true"] {
+      > .ui-spinner {
+        width: 18px;
+        height: 18px;
+      }
+
+      > svg {
+        position: absolute;
+        visibility: hidden;
+      }
+    }
   }
 
   .home-phone-waking {
     display: flex;
+    width: 100%;
+    min-width: 0;
     flex-direction: column;
     gap: ui.space(2);
+
+    @include ui.motion {
+      animation: home-phone-progress-enter var(--wake-duration) var(--ease-enter);
+
+      @supports (interpolate-size: allow-keywords) {
+        interpolate-size: allow-keywords;
+        animation-name: home-phone-progress-enter, home-phone-progress-size;
+      }
+    }
   }
 
   .home-phone-progress {
@@ -232,10 +437,8 @@
       height: 100%;
       border-radius: inherit;
       background-color: var(--accent);
-      transition: inline-size 1s linear;
-
-      @media (prefers-reduced-motion: reduce) {
-        transition: none;
+      @include ui.motion {
+        transition: transform 1s linear;
       }
     }
   }
@@ -243,6 +446,7 @@
   .home-phone-waking-line {
     display: flex;
     justify-content: space-between;
+    overflow-wrap: anywhere;
     gap: ui.space(3);
     margin: 0;
     @include ui.type(sm);
@@ -278,7 +482,7 @@
   }
 
   .home-phone-wake-notice {
-    margin: 0;
+    margin: ui.space(3) 0 0;
     @include ui.type(sm);
     color: var(--warning);
   }

@@ -55,9 +55,7 @@
       }
     }
 
-    &:enabled:active {
-      background-color: var(--surface2);
-    }
+    @include ui.row-feedback;
 
     &:disabled {
       cursor: default;

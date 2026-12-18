@@ -91,9 +91,9 @@ The rail lists profile projects, then other active projects with open contexts, 
 Opening a project outside the profile keeps its workspace controls and browser-local selected context without changing profile membership; its extra rail entry leaves when the last context closes.
 
 [View transitions](../../crates/mimux-browser/src/shared/view_transition.rs) animate switches as [their stylesheet](../../crates/mimux-browser/src/shared/view_transition.scss) draws them.
-Screen changes push the deeper screen in from the right over the dimmed one and pop it back out; a history traversal back, an app bar's back, Home, and the gear's return pop.
-Session switches slide only the shown content toward the destination's side of the rail, as [the terminal view](../../crates/mimux-browser/src/views/terminal/terminal_view.rs) decides for the workspace's controls, while the rail, keybar, and floating controls crossfade in place; section changes crossfade.
-Navigations name their animation through `use_switching_navigate`; the others, launch restores, redirects, and every switch under a reduced-motion preference apply at once, and a switch that starts during another's animation applies the earlier update first and animates from there.
+A deeper screen rises as its parent recedes. A history traversal back, an app bar's back, Home, and the gear's return lower the current screen and bring its parent forward. Computers follows this motion from both the workspace and the lock screen. Locking and unlocking discard any outgoing snapshot and pending switch.
+Session switches slide the shown content toward the destination's side of the rail, as [the terminal view](../../crates/mimux-browser/src/views/terminal/terminal_view.rs) decides for the workspace's controls, while the rail, keybar, and floating controls crossfade in place. Section changes and opening folders within Files crossfade.
+Navigations name their animation through `use_switching_navigate`. Launch restores, redirects, unchanged routes and switches under a reduced-motion preference apply at once. A second navigation applies a pending update before comparing destinations. A browser traversal takes precedence and keeps the browser's own animation when it supplies one.
 
 [The drawer](../../crates/mimux-browser/src/views/terminal/ui/terminal_tabs/drawer.rs) overlays content without reducing terminal height and exposes context selection and, through its chevron handle, [the section row](../../crates/mimux-browser/src/views/terminal/ui/terminal_tabs/drawer_modes.rs): Terminal, Files, and one section per configured app, each as its icon or mark over its short name on one line, with the shown section's guide at the row's end.
 A context's tab wears the mark of the app it shows, in the rail and among the drawer's contexts.
@@ -200,6 +200,8 @@ Dialog content stays mounted between openings.
 Initialize drafts on opening when cancellation must discard edits.
 Long pickers and forms use the expanded surface with loading, empty, and error states for asynchronous content.
 [BottomShelf](../../crates/mimux-browser/src/shared/ui/bottom_shelf.rs) shares the modal layer for file previews and retains its drag gesture and header selector.
+
+For nonmodal menus and help panels, [use_presence](../../crates/mimux-browser/src/shared/ui/disclosure.rs) keeps the panel mounted during its exit. Set `inert` when it closes to start [the transition](../../crates/mimux-browser/src/shared/styles/_mixins.scss) and prevent further interaction.
 
 ## Guided tours
 

@@ -1,7 +1,14 @@
 //! Reusable disclosure state and dismissal behavior.
 
-use leptos::{html, prelude::*};
+use std::time::Duration;
+
+use leptos::{html, leptos_dom::helpers::set_timeout_with_handle, prelude::*};
 use leptos_use_on_click_outside::on_click_outside;
+
+use super::reduced_motion::prefers_reduced_motion;
+
+// Keep the panel mounted through --transition-duration-exit.
+const PANEL_EXIT_DURATION: Duration = Duration::from_millis(120);
 
 /// Controls a disclosure and the DOM references needed for dismissal and focus return.
 #[derive(Clone, Copy)]
@@ -76,4 +83,61 @@ pub fn use_disclosure_with_initial(open_initial: bool) -> Disclosure {
     let _ = on_click_outside(disclosure.container, move |_| disclosure.close());
 
     disclosure
+}
+
+/// Keeps the panel mounted through its exit. The caller makes it inert as soon as it closes.
+pub(crate) fn use_presence(open: impl Fn() -> bool + Send + Sync + 'static) -> ReadSignal<bool> {
+    use_presence_with_exit(open, PANEL_EXIT_DURATION)
+}
+
+pub(crate) fn use_presence_with_exit(
+    open: impl Fn() -> bool + Send + Sync + 'static,
+    duration: Duration,
+) -> ReadSignal<bool> {
+    let open = Memo::new(move |_| open());
+    let (mounted, set_mounted) = signal(open.get_untracked());
+    Effect::new(move |_| {
+        if open.get() {
+            set_mounted.set(true);
+            return;
+        }
+        if !mounted.get_untracked() {
+            return;
+        }
+        let delay = panel_exit_delay(duration, prefers_reduced_motion());
+        if delay.is_zero() {
+            set_mounted.set(false);
+            return;
+        }
+        let unmount = move || {
+            if !open.get_untracked() {
+                set_mounted.set(false);
+            }
+        };
+        match set_timeout_with_handle(unmount, delay) {
+            Ok(handle) => on_cleanup(move || handle.clear()),
+            Err(_) => set_mounted.set(false),
+        }
+    });
+    mounted
+}
+
+const fn panel_exit_delay(duration: Duration, reduced_motion: bool) -> Duration {
+    if reduced_motion {
+        Duration::ZERO
+    } else {
+        duration
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_exit_preserves_the_requested_duration_unless_motion_is_reduced() {
+        let duration = Duration::from_millis(320);
+        assert_eq!(panel_exit_delay(duration, false), duration);
+        assert_eq!(panel_exit_delay(duration, true), Duration::ZERO);
+    }
 }

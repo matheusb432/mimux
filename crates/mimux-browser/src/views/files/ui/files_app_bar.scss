@@ -46,8 +46,17 @@
     align-items: center;
     gap: var(--spacing);
 
+    @include ui.motion {
+      @include ui.transition((opacity, visibility), var(--transition-duration-enter), var(--ease-enter));
+    }
+
     &[data-search-open="true"] {
+      opacity: 0;
       visibility: hidden;
+
+      @include ui.motion {
+        transition-duration: var(--transition-duration-exit);
+      }
     }
   }
 

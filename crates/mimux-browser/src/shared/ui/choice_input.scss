@@ -1,6 +1,16 @@
 @use "../styles/mixins" as ui;
 
 @mixin base {
+  .ui-checkbox-row, .ui-radio-row, .ui-checkbox-control, .ui-radio-control {
+    @include ui.motion {
+      @include ui.transition((border-color, background-color));
+    }
+  }
+
+  .ui-checkbox-control > span, .ui-radio-dot {
+    @include ui.selection-mark;
+  }
+
   .ui-checkbox-row, .ui-radio-row {
     display: flex;
     min-height: var(--spacing-touch-target);
@@ -122,8 +132,8 @@
     @include ui.visually-hidden;
   }
 
-  .ui-radio-dot-hidden {
-    visibility: hidden;
+  .ui-radio-dot-hidden, .ui-checkbox-check-hidden {
+    @include ui.selection-mark-hidden;
   }
 
   .ui-checkbox-row-enabled {
@@ -132,10 +142,6 @@
 
   .ui-checkbox-input {
     @include ui.visually-hidden;
-  }
-
-  .ui-checkbox-check-hidden {
-    visibility: hidden;
   }
 
   .ui-checkbox-row {

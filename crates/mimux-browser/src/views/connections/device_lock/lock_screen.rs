@@ -14,10 +14,13 @@ use super::{
     unlock::{UnlockOutcome, unlock},
 };
 use crate::{
-    shared::ui::{
-        button::{Button, ButtonType, ButtonVariant},
-        lucide_icon::LucideIcon,
-        text_input::{TextInput, TextInputSurface},
+    shared::{
+        ui::{
+            button::{Button, ButtonType, ButtonVariant},
+            lucide_icon::LucideIcon,
+            text_input::{TextInput, TextInputSurface},
+        },
+        view_transition::{self, SwitchAnimation},
     },
     views::{
         connections::gateway_checks::check_box_at, home_phone::home_phone_view::HomePhoneView,
@@ -76,22 +79,26 @@ impl LockMessage {
 /// Asks for the passcode, or shows the home phone's computers to wake one.
 #[component]
 pub(super) fn LockScreen(lock: DeviceLock) -> impl IntoView {
+    on_cleanup(view_transition::cancel_switch);
     let waking = RwSignal::new(false);
+    let open = Callback::new(move |()| {
+        view_transition::switch_with(Some(SwitchAnimation::Push), move || {
+            waking.try_set(true);
+        });
+    });
+    let back = Callback::new(move |()| {
+        view_transition::switch_with(Some(SwitchAnimation::Pop), move || {
+            waking.try_set(false);
+        });
+    });
     let attempt = UnlockAttempt::start(lock);
     view! {
         <main id="app" class="device-lock-root" data-testid=test_ids::DEVICE_LOCK.value()>
             {move || {
                 if waking.get() {
-                    view! {
-                        <HomePhoneView
-                            on_back=Callback::new(move |()| waking.set(false))
-                            locked=true
-                        />
-                    }
-                        .into_any()
+                    view! { <HomePhoneView on_back=back locked=true /> }.into_any()
                 } else {
-                    view! { <LockForm attempt on_wake=Callback::new(move |()| waking.set(true)) /> }
-                        .into_any()
+                    view! { <LockForm attempt on_wake=open /> }.into_any()
                 }
             }}
         </main>
@@ -182,6 +189,10 @@ fn LockForm(attempt: UnlockAttempt, on_wake: Callback<()>) -> impl IntoView {
     let passcode = RwSignal::new(String::new());
     let pending = attempt.pending;
     let message = attempt.message;
+    // Preserve the last line breaks until the space below Unlock has folded away.
+    let feedback = Memo::new(move |previous: Option<&Option<LockMessage>>| {
+        message.get().or_else(|| previous.copied().flatten())
+    });
     view! {
         <section class="device-lock" aria-labelledby="device-lock-title">
             <span class="device-lock-mark" aria-hidden="true">
@@ -228,22 +239,19 @@ fn LockForm(attempt: UnlockAttempt, on_wake: Callback<()>) -> impl IntoView {
                     {t_string!(i18n, device_lock.unlock)}
                 </Button>
             </form>
-            {move || {
-                message
-                    .get()
-                    .map(|shown| {
-                        view! {
-                            <p
-                                class="device-lock-message"
-                                role="alert"
-                                data-message=shown.as_str()
-                                data-testid=test_ids::DEVICE_LOCK_MESSAGE.value()
-                            >
-                                {shown.text(i18n.get_locale())}
-                            </p>
-                        }
-                    })
-            }}
+            <div
+                class="device-lock-feedback"
+                aria-hidden=move || message.with(Option::is_none).to_string()
+            >
+                <p
+                    class="device-lock-message"
+                    role="alert"
+                    data-message=move || feedback.get().map(LockMessage::as_str)
+                    data-testid=move || message.get().map(|_| test_ids::DEVICE_LOCK_MESSAGE.value())
+                >
+                    {move || feedback.get().map(|shown| shown.text(i18n.get_locale()))}
+                </p>
+            </div>
             <div class="device-lock-wake">
                 <Button
                     variant=ButtonVariant::Secondary

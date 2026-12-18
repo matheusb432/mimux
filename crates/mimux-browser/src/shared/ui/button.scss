@@ -12,9 +12,7 @@
     border-width: 1px;
     font-weight: var(--font-weight-semibold);
 
-    @include ui.motion {
-      @include ui.transition((transform, translate, scale, rotate));
-    }
+    @include ui.press(0.97);
 
     &:focus {
       outline-style: none;
@@ -38,10 +36,6 @@
 
     &:enabled:active {
       filter: brightness(0.9);
-
-      @include ui.motion {
-        scale: 95% 95%;
-      }
     }
 
     &[data-size="standard"] {

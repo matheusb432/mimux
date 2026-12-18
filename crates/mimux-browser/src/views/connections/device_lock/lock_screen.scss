@@ -56,7 +56,26 @@
     }
   }
 
+  .device-lock-feedback {
+    display: grid;
+    grid-template-rows: 1fr;
+    margin-top: 0;
+
+    &[aria-hidden="true"] {
+      grid-template-rows: 0fr;
+      margin-top: ui.space(-3);
+      opacity: 0;
+      visibility: hidden;
+    }
+
+    @include ui.motion {
+      @include ui.transition((grid-template-rows, margin-top, opacity, visibility), var(--transition-duration-enter), var(--ease-enter));
+    }
+  }
+
   .device-lock-message {
+    min-height: 0;
+    overflow: clip;
     @include ui.type(sm);
     margin: 0;
     color: var(--danger);

@@ -128,6 +128,7 @@ fn StartupFailed() -> impl IntoView {
 /// what the app last showed of the workspace, which a device with a passcode does not keep.
 #[component]
 fn GatewayShell(gateway: Gateway, client: MimuxClient) -> impl IntoView {
+    on_cleanup(crate::shared::view_transition::cancel_switch);
     QueryClient::new().provide();
     crate::shared::foreground::provide_foreground();
     let boxes = gateway.boxes_untracked();

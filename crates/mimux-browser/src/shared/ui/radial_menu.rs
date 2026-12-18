@@ -3,16 +3,12 @@ pub mod use_radial_menu;
 
 use std::{collections::HashSet, fmt, sync::Arc, time::Duration};
 
-use leptos::{
-    html,
-    leptos_dom::helpers::{TimeoutHandle, set_timeout_with_handle},
-    prelude::*,
-};
+use leptos::{html, prelude::*};
 use mimux_models::rgb_color::RgbColor;
 use thiserror::Error;
 
 use self::use_radial_menu::RadialMenuState;
-use super::{lucide_icon::LucideIcon, reduced_motion::prefers_reduced_motion};
+use super::{disclosure::use_presence_with_exit, lucide_icon::LucideIcon};
 
 pub const RADIAL_MENU_ITEMS_MAX: usize = 6;
 const RADIAL_MENU_EXIT_DURATION_MILLISECONDS: u64 = 440;
@@ -385,7 +381,10 @@ pub fn RadialMenu(
 ) -> impl IntoView {
     let open = state.open_signal();
     let expanded = Signal::derive(move || !collapse_on_close || open.get());
-    let orbit_present = use_radial_menu_orbit_presence(open);
+    let orbit_present = use_presence_with_exit(
+        move || open.get(),
+        Duration::from_millis(RADIAL_MENU_EXIT_DURATION_MILLISECONDS),
+    );
     let trigger_state = state;
     let actions_available_state = state;
     let current_wheel_state = state;
@@ -458,64 +457,6 @@ pub fn RadialMenu(
                 />
             </div>
         </div>
-    }
-}
-
-fn use_radial_menu_orbit_presence(open: RwSignal<bool>) -> RwSignal<bool> {
-    let orbit_present = RwSignal::new(open.get_untracked());
-    let exit_timeout = StoredValue::<Option<TimeoutHandle>>::new(None);
-
-    Effect::new(move |_| {
-        if open.get() {
-            clear_radial_menu_orbit_exit_timeout(exit_timeout);
-            orbit_present.set(true);
-        } else if orbit_present.get_untracked() {
-            schedule_radial_menu_orbit_unmount(open, orbit_present, exit_timeout);
-        }
-    });
-    on_cleanup(move || clear_radial_menu_orbit_exit_timeout(exit_timeout));
-
-    orbit_present
-}
-
-fn schedule_radial_menu_orbit_unmount(
-    open: RwSignal<bool>,
-    orbit_present: RwSignal<bool>,
-    exit_timeout: StoredValue<Option<TimeoutHandle>>,
-) {
-    clear_radial_menu_orbit_exit_timeout(exit_timeout);
-    let duration = radial_menu_orbit_exit_duration(prefers_reduced_motion());
-    if duration.is_zero() {
-        orbit_present.set(false);
-        return;
-    }
-
-    match set_timeout_with_handle(
-        move || {
-            exit_timeout.set_value(None);
-            if !open.get_untracked() {
-                orbit_present.set(false);
-            }
-        },
-        duration,
-    ) {
-        Ok(handle) => exit_timeout.set_value(Some(handle)),
-        Err(_) => orbit_present.set(false),
-    }
-}
-
-fn clear_radial_menu_orbit_exit_timeout(exit_timeout: StoredValue<Option<TimeoutHandle>>) {
-    if let Some(Some(handle)) = exit_timeout.try_get_value() {
-        handle.clear();
-        exit_timeout.set_value(None);
-    }
-}
-
-fn radial_menu_orbit_exit_duration(reduced_motion: bool) -> Duration {
-    if reduced_motion {
-        Duration::ZERO
-    } else {
-        Duration::from_millis(RADIAL_MENU_EXIT_DURATION_MILLISECONDS)
     }
 }
 
@@ -823,18 +764,6 @@ mod tests {
             ]
         );
         assert_eq!(radial_menu_position_indices(6).len(), 6);
-    }
-
-    #[test]
-    fn orbit_exit_delay_preserves_animation_unless_motion_is_reduced() {
-        assert_eq!(
-            radial_menu_orbit_exit_duration(false),
-            std::time::Duration::from_millis(RADIAL_MENU_EXIT_DURATION_MILLISECONDS),
-        );
-        assert_eq!(
-            radial_menu_orbit_exit_duration(true),
-            std::time::Duration::ZERO,
-        );
     }
 
     #[test]

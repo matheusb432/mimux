@@ -2,6 +2,9 @@
 
 @mixin base {
   .ui-radio-indicator {
+    @include ui.motion {
+      @include ui.transition(border-color);
+    }
     position: relative;
     height: ui.space(5);
     width: ui.space(5);
@@ -12,6 +15,7 @@
   }
 
   .ui-radio-indicator-dot {
+    @include ui.selection-mark;
     position: absolute;
     inset: ui.space(0.75);
     border-radius: ui.$round-radius;
@@ -29,6 +33,6 @@
   }
 
   .ui-radio-indicator-dot-hidden {
-    visibility: hidden;
+    @include ui.selection-mark-hidden;
   }
 }

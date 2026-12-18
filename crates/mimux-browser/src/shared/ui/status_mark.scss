@@ -17,9 +17,7 @@
     border: 1px solid var(--line);
     background-color: var(--surface);
     color: var(--dim);
-    @include ui.motion {
-      @include ui.transition((scale, background-color, border-color));
-    }
+    @include ui.press(0.92);
 
     &:focus {
       outline-style: none;
@@ -27,12 +25,6 @@
 
     &:focus-visible {
       @include ui.focus-ring;
-    }
-
-    &:active {
-      @include ui.motion {
-        scale: 92% 92%;
-      }
     }
 
     &[data-tone="progress"] {

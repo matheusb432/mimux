@@ -163,6 +163,7 @@
   }
 
   .profile-projects-help-content {
+    @include ui.menu-motion(top right);
     position: absolute;
     top: 100%;
     right: 0;

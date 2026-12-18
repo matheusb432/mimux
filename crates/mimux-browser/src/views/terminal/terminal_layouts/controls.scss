@@ -185,13 +185,13 @@
       padding-bottom: #{'max(.375rem, var(--spacing-visible-safe-area-bottom))'};
     }
 
-    &[data-state="closing"] .terminal-control-menu-surface {
-      animation: dialog-scrim-out 120ms ease-in both;
-    }
+    @include ui.motion {
+      .terminal-control-menu-surface {
+        @include ui.transition(opacity, var(--transition-duration-exit), var(--ease-out));
+      }
 
-    @media (prefers-reduced-motion: reduce) {
       &[data-state="closing"] .terminal-control-menu-surface {
-        animation: none;
+        opacity: 0;
       }
     }
   }

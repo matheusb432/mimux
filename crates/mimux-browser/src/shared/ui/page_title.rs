@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 
 use super::{
-    disclosure::use_disclosure_with_initial,
+    disclosure::{use_disclosure_with_initial, use_presence},
     guided_tour::{GuidedTour, GuidedTourButton},
     lucide_icon::LucideIcon,
 };
@@ -43,6 +43,8 @@ pub fn PageTitle(
 #[component]
 fn TitleHelp(help: PageTitleHelp) -> impl IntoView {
     let disclosure = use_disclosure_with_initial(false);
+    let menu_open = move || disclosure.is_open();
+    let menu_present = use_presence(menu_open);
     view! {
         <div
             node_ref=disclosure.container_ref()
@@ -59,8 +61,8 @@ fn TitleHelp(help: PageTitleHelp) -> impl IntoView {
             >
                 <LucideIcon icon=icondata::LuCircleHelp size=16 />
             </button>
-            <Show when=move || disclosure.is_open()>
-                <div class="ui-page-title-help-content">
+            <Show when=move || menu_present.get()>
+                <div inert=move || !menu_open() class="ui-page-title-help-content">
                     <p>{move || help.text.get()}</p>
                 </div>
             </Show>

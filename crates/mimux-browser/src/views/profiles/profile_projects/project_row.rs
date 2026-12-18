@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     shared::ui::{
-        disclosure::use_disclosure_with_initial,
+        disclosure::{use_disclosure_with_initial, use_presence},
         icon_button::IconButton,
         list_item_text::{ListItemText, ListItemTextPresentation},
         lucide_icon::LucideIcon,
@@ -49,6 +49,8 @@ pub(super) fn ProfileProjectRow(
         })
     });
     let disclosure = use_disclosure_with_initial(false);
+    let menu_open = move || disclosure.is_open() && !pending.get();
+    let menu_present = use_presence(menu_open);
     let row = disclosure.container_ref();
     let gesture = use_project_gesture(
         row,
@@ -94,7 +96,7 @@ pub(super) fn ProfileProjectRow(
                 data-reordering=move || (!animate_placement.get()).then_some("true")
                 data-membership=if selected { "selected" } else { "available" }
                 data-dragging=move || gesture.dragging().then_some("true")
-                data-menu-open=move || disclosure.is_open().then_some("true")
+                data-menu-open=move || menu_present.get().then_some("true")
                 style=move || {
                     let offset = if gesture.dragging() {
                         gesture.active.get().map_or(0.0, |active| active.delta_y)
@@ -250,8 +252,13 @@ pub(super) fn ProfileProjectRow(
                         </div>
                     </div>
                 </div>
-                <Show when=move || disclosure.is_open() && !pending.get()>
-                    <div id=menu_id.get_value() class="profile-project-menu" role="menu">
+                <Show when=move || menu_present.get()>
+                    <div
+                        inert=move || !menu_open()
+                        id=menu_id.get_value()
+                        class="profile-project-menu"
+                        role="menu"
+                    >
                         <SelectedProjectMenu state disclosure project_id=id.get_value() />
                     </div>
                 </Show>
