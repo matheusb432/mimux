@@ -148,6 +148,35 @@ impl FrameTarget {
         }
     }
 
+    pub(super) fn idle_deadline(&self) -> Option<Instant> {
+        self.textures.rotation.idle_deadline()
+    }
+
+    /// After a pause the next draw needs fresh textures. GTK keeps its own references
+    /// to exported frames, just as when the render thread shuts down.
+    pub(super) fn release_if_idle(&mut self, now: Instant) -> bool {
+        if !self.textures.rotation.take_pause(now) {
+            return false;
+        }
+        // Late leases must not return a GL name reused by the next pool.
+        self.textures.released = Arc::default();
+        // SAFETY: the render context is current and no draw is in progress.
+        unsafe {
+            self.gl
+                .bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
+            self.gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                None,
+                0,
+            );
+            self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            self.textures.destroy(&self.gl, &self.context);
+        }
+        true
+    }
+
     /// Reads frames back from now on, as when GTK did not take a DMABUF.
     pub(super) fn read_back_from_now_on(&mut self) {
         if self.export.take().is_some() {
@@ -400,15 +429,27 @@ struct TextureRotation {
 }
 
 impl TextureRotation {
+    fn idle_deadline(&self) -> Option<Instant> {
+        self.last_frame.map(|last| last + DRAWING_PAUSE_MIN)
+    }
+
+    fn take_pause(&mut self, now: Instant) -> bool {
+        if self.idle_deadline().is_some_and(|deadline| now >= deadline) {
+            self.last_frame = None;
+            self.started = None;
+            self.generation = TextureGeneration(self.generation.0.wrapping_add(1));
+            return true;
+        }
+        false
+    }
+
     /// The generation a frame drawn at `now` uses textures of.
     fn generation_at(&mut self, now: Instant) -> TextureGeneration {
-        let paused = self
-            .last_frame
-            .is_some_and(|last| now.saturating_duration_since(last) >= DRAWING_PAUSE_MIN);
+        self.take_pause(now);
         let aged = self
             .started
             .is_some_and(|started| now.saturating_duration_since(started) >= TEXTURE_LIFE_MAX);
-        if paused || aged || self.started.is_none() {
+        if aged || self.started.is_none() {
             if self.started.is_some() {
                 self.generation = TextureGeneration(self.generation.0.wrapping_add(1));
             }
@@ -587,6 +628,25 @@ impl TexturePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_cleanup_follows_the_latest_frame_and_disarms_after_release() {
+        let mut rotation = TextureRotation::default();
+        let start = Instant::now();
+        assert_eq!(rotation.idle_deadline(), None);
+        rotation.generation_at(start);
+        let later = start + Duration::from_millis(16);
+        rotation.generation_at(later);
+        assert!(!rotation.take_pause(start + DRAWING_PAUSE_MIN));
+        assert_eq!(rotation.idle_deadline(), Some(later + DRAWING_PAUSE_MIN));
+        assert!(rotation.take_pause(later + DRAWING_PAUSE_MIN));
+        assert_eq!(rotation.idle_deadline(), None);
+        rotation.generation_at(later + DRAWING_PAUSE_MIN);
+        assert_eq!(
+            rotation.idle_deadline(),
+            Some(later + DRAWING_PAUSE_MIN * 2)
+        );
+    }
 
     #[test]
     fn frames_in_quick_succession_share_textures() {

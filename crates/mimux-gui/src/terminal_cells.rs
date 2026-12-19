@@ -57,7 +57,7 @@ pub fn rebuild_cells(
         };
         for cell in row.cells() {
             input.push_cell(
-                row.cell_text(cell),
+                cell.text(),
                 cell_width(cell.width()),
                 sgr_style(cell.style()),
             );
@@ -153,9 +153,7 @@ fn screen_cursor(frame: &RenderFrame) -> ScreenCursor {
         frame
             .rows()
             .get(usize::from(position.row))?
-            .cells()
-            .get(usize::from(position.column))
-            .copied()
+            .cell(usize::from(position.column))
     });
     ScreenCursor {
         position: position.map(|position| CellPosition {

@@ -64,13 +64,13 @@ fn render_frame_carries_text_styles_colors_and_cursor() {
 
     assert_eq!(row_texts(&frame), ["plain red", "rgb", ""]);
     let first = &frame.rows()[0];
-    let red = first.cells()[6];
-    assert_eq!(first.cell_text(&red), "r");
+    let red = first.cell(6).unwrap();
+    assert_eq!(red.text(), "r");
     assert_eq!(red.style().foreground, CellColor::Palette(1));
     assert_eq!(red.style().underline, UnderlineStyle::Curly);
     assert!(red.style().flags.contains(StyleFlags::BOLD));
-    assert_eq!(first.cells()[0].style(), CellStyle::default());
-    let rgb = frame.rows()[1].cells()[0].style();
+    assert_eq!(first.cell(0).unwrap().style(), CellStyle::default());
+    let rgb = frame.rows()[1].cell(0).unwrap().style();
     assert_eq!(
         rgb.foreground,
         CellColor::Rgb(Rgb {
@@ -86,6 +86,38 @@ fn render_frame_carries_text_styles_colors_and_cursor() {
         Some(ViewportPosition { column: 3, row: 1 })
     );
     assert_eq!(cursor.shape, CursorShape::Underline);
+}
+
+#[test]
+fn frame_copy_keeps_style_boundaries_aligned_with_wide_and_blank_cells() {
+    let mut engine = engine(7, 2);
+    engine.feed("ab界\x1b[31mxy\x1b[0m".as_bytes());
+    let mut shared = rendered(&mut engine);
+    let mut copy = RenderFrame::default();
+    copy.take_changes_from(&mut shared);
+    let row = &copy.rows()[0];
+    let default = CellColor::Default;
+    let red = CellColor::Palette(1);
+    let cells = row.cells().collect::<Vec<_>>();
+    assert_eq!(
+        cells
+            .iter()
+            .map(|cell| (cell.text(), cell.style().foreground))
+            .collect::<Vec<_>>(),
+        [
+            ("a", default),
+            ("b", default),
+            ("界", default),
+            ("", default),
+            ("x", red),
+            ("y", red),
+            ("", default)
+        ]
+    );
+    for (column, cell) in cells.iter().enumerate() {
+        assert_eq!(row.cell(column), Some(*cell));
+    }
+    assert_eq!(row.cell(7), None);
 }
 
 #[test]
@@ -231,9 +263,8 @@ fn graphemes_take_ghostty_widths() {
     let widths_and_text = |row: usize| {
         let row = &frame.rows()[row];
         row.cells()
-            .iter()
             .take(3)
-            .map(|cell| (cell.width(), row.cell_text(cell).to_owned()))
+            .map(|cell| (cell.width(), cell.text().to_owned()))
             .collect::<Vec<_>>()
     };
     assert_eq!(

@@ -289,6 +289,20 @@ impl CustomShaderPasses {
         );
     }
 
+    /// # Safety
+    ///
+    /// The passes' context must be current.
+    pub(super) unsafe fn release_textures(&mut self, gl: &glow::Context) {
+        if let Some(chain) = self.chain.take() {
+            // Binding the framebuffer lets deletion detach its last chain texture.
+            // SAFETY: guaranteed by the caller.
+            unsafe {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
+                chain.destroy(gl);
+            }
+        }
+    }
+
     /// The cells' texture for this size, with the rest of the chain, recreated when it changed.
     ///
     /// # Safety
@@ -309,9 +323,7 @@ impl CustomShaderPasses {
         let intermediates = self.passes.len().saturating_sub(1).min(INTERMEDIATES_MAX);
         // SAFETY: guaranteed by the caller.
         unsafe {
-            if let Some(chain) = self.chain.take() {
-                chain.destroy(gl);
-            }
+            self.release_textures(gl);
             let chain = ChainTextures::new(gl, width, height, intermediates)?;
             let cells = chain.cells;
             self.chain = Some(chain);

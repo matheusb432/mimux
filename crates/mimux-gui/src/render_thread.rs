@@ -459,6 +459,11 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
             if stop.requested() {
                 return;
             }
+            if let Some(target) = &mut self.target
+                && target.release_if_idle(now)
+            {
+                self.drawing.release_frame_textures();
+            }
             self.take_view(now);
             if self.view.visible {
                 self.dirty |= self.blink.advance(now);
@@ -500,16 +505,21 @@ impl<Id: Copy + Eq + Hash> SurfaceRenderer<Id> {
         }
     }
 
-    /// The soonest of the blink, the shader's next frame, and the cursor's next hop, while the
-    /// canvas shows.
+    /// Idle textures expire even while the canvas is hidden.
     fn next_timer(&self) -> Option<Instant> {
+        let idle = self.target.as_ref().and_then(FrameTarget::idle_deadline);
         if !self.view.visible {
-            return None;
+            return idle;
         }
-        [self.blink.wake(), self.shader.wake(), self.hops.wake()]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            idle,
+            self.blink.wake(),
+            self.shader.wake(),
+            self.hops.wake(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Draws what changed, a new geometry first when it waits on the shown terminal's cells,

@@ -79,6 +79,8 @@ struct FrameTraffic {
     buffer_allocated_bytes: u64,
     /// Bytes `glTexSubImage2D` and `glTexImage2D` read from memory.
     texture_upload_bytes: u64,
+    texture_allocated_bytes: u64,
+    textures_deleted: u64,
     draw_arrays: u64,
     draw_arrays_instanced: u64,
     draw_arrays_instanced_base_instance: u64,
@@ -122,6 +124,7 @@ mod counted {
     static REAL_BUFFER_SUB_DATA: AtomicUsize = AtomicUsize::new(0);
     static REAL_BUFFER_DATA: AtomicUsize = AtomicUsize::new(0);
     static REAL_TEX_SUB_IMAGE: AtomicUsize = AtomicUsize::new(0);
+    static REAL_DELETE_TEXTURES: AtomicUsize = AtomicUsize::new(0);
     static REAL_TEX_IMAGE: AtomicUsize = AtomicUsize::new(0);
     static REAL_DRAW_ARRAYS: AtomicUsize = AtomicUsize::new(0);
     static REAL_DRAW_INSTANCED: AtomicUsize = AtomicUsize::new(0);
@@ -142,6 +145,7 @@ mod counted {
             "glBufferSubData" => (&REAL_BUFFER_SUB_DATA, buffer_sub_data as *const c_void),
             "glBufferData" => (&REAL_BUFFER_DATA, buffer_data as *const c_void),
             "glTexSubImage2D" => (&REAL_TEX_SUB_IMAGE, tex_sub_image as *const c_void),
+            "glDeleteTextures" => (&REAL_DELETE_TEXTURES, delete_textures as *const c_void),
             "glTexImage2D" => (&REAL_TEX_IMAGE, tex_image as *const c_void),
             "glDrawArrays" => (&REAL_DRAW_ARRAYS, draw_arrays as *const c_void),
             "glDrawArraysInstanced" => (&REAL_DRAW_INSTANCED, draw_instanced as *const c_void),
@@ -219,6 +223,13 @@ mod counted {
         unsafe { real(target, level, x, y, width, height, format, data_type, data) };
     }
 
+    unsafe extern "system" fn delete_textures(count: i32, names: *const u32) {
+        record(|traffic| traffic.textures_deleted += u64::try_from(count).unwrap_or(0));
+        let real = real!(REAL_DELETE_TEXTURES: unsafe extern "system" fn(i32, *const u32));
+        // SAFETY: glow passes the arguments the driver expects.
+        unsafe { real(count, names) };
+    }
+
     unsafe extern "system" fn tex_image(
         target: u32,
         level: i32,
@@ -230,6 +241,7 @@ mod counted {
         data_type: u32,
         data: *const c_void,
     ) {
+        record(|traffic| traffic.texture_allocated_bytes += pixels_bytes(width, height, format));
         if !data.is_null() {
             record(|traffic| traffic.texture_upload_bytes += pixels_bytes(width, height, format));
         }
@@ -604,6 +616,8 @@ fn record_json(record: &FrameRecord, shader_passes: usize) -> Value {
         "buffer_upload_bytes": traffic.buffer_upload_bytes(),
         "buffer_allocated_bytes": traffic.buffer_allocated_bytes,
         "texture_upload_bytes": traffic.texture_upload_bytes,
+        "texture_allocated_bytes": traffic.texture_allocated_bytes,
+        "textures_deleted": traffic.textures_deleted,
         "draw_arrays": traffic.draw_arrays,
         "draw_arrays_instanced": traffic.draw_arrays_instanced,
         "draw_arrays_instanced_base_instance": traffic.draw_arrays_instanced_base_instance,
@@ -631,6 +645,101 @@ fn traffic_with(sources: &[&str], check_against_new_renderer: bool) -> Option<Ve
     drop(gl);
     drop(headless);
     Some(records)
+}
+
+#[test]
+fn resuming_after_releasing_frame_textures_matches_uninterrupted_drawing() {
+    let Ok(_headless) = HeadlessGl::new() else {
+        return;
+    };
+    let gl = counted_gl();
+    for shaders in [&SHADERS[..0], &SHADERS[..3]] {
+        let mut uninterrupted = None;
+        for release in [false, true] {
+            let Some(grid) = font_grid() else { return };
+            let mut window = Window::new(&gl, grid, shaders);
+            window.draw("first", 0);
+            if release {
+                counted::take();
+                window.renderer.release_frame_textures(&gl);
+                assert_eq!(
+                    counted::take().textures_deleted,
+                    u64::try_from(shaders.len()).unwrap()
+                );
+                window.renderer.release_frame_textures(&gl);
+                assert_eq!(counted::take().textures_deleted, 0);
+            }
+            window.draw("second", 1);
+            let second = window.records.pop().unwrap();
+            if let Some(expected) = &uninterrupted {
+                assert_eq!(&second.pixels_sha256, expected);
+                assert_eq!(second.traffic.base_redraws(shaders.len()), 1);
+                assert_eq!(second.traffic.cell_upload_bytes(), 0);
+            } else {
+                uninterrupted = Some(second.pixels_sha256);
+            }
+            window.renderer.destroy(&gl);
+            window.target.destroy(&gl);
+        }
+    }
+}
+
+#[test]
+fn moving_glass_reuses_textures_then_releases_them_as_it_settles_and_closes() {
+    use crate::glass_strip::strip;
+    let Ok(_headless) = HeadlessGl::new() else {
+        return;
+    };
+    let Some(grid) = font_grid() else { return };
+    let gl = counted_gl();
+    let mut window = Window::new(&gl, grid, &SHADERS[..1]);
+    window.draw("first", 0);
+    let picture_bytes = u64::from(window.surface.width) * u64::from(window.surface.height) * 4;
+    let draw = |window: &mut Window<'_>, glass| {
+        counted::take();
+        window
+            .renderer
+            .draw(
+                &gl,
+                &CellFrame {
+                    cells: &window.cells,
+                    grid: &window.grid,
+                    settings: window.builder.settings(),
+                    surface: window.surface,
+                    glass,
+                    glass_panes: [None; GLASS_PANES_MAX],
+                    shader_clock: ShaderClock::Advance,
+                },
+            )
+            .unwrap();
+        counted::take()
+    };
+    let opening = draw(&mut window, Some(strip(100, 0.2)));
+    assert!(opening.texture_allocated_bytes > picture_bytes);
+    let visible = Some(strip(100, 1.0));
+    let moving = draw(&mut window, visible);
+    assert_eq!(moving.texture_allocated_bytes, 0);
+    assert_eq!(moving.textures_deleted, 0);
+    assert_eq!(draw(&mut window, visible).textures_deleted, 0);
+    let settled = draw(&mut window, visible);
+    assert_eq!(settled.textures_deleted, 1);
+    let closed = draw(&mut window, None);
+    assert!(closed.textures_deleted > 0);
+    assert_eq!(draw(&mut window, None).textures_deleted, 0);
+    let reopened = draw(&mut window, visible);
+    assert_eq!(
+        reopened.texture_allocated_bytes,
+        opening.texture_allocated_bytes
+    );
+    window.renderer.release_frame_textures(&gl);
+    assert_eq!(
+        counted::take().textures_deleted,
+        closed.textures_deleted + 2
+    );
+    let resumed = draw(&mut window, visible);
+    assert!(resumed.texture_allocated_bytes > picture_bytes);
+    window.renderer.destroy(&gl);
+    window.target.destroy(&gl);
 }
 
 #[test]

@@ -137,6 +137,10 @@ impl RenderFrame {
     pub(crate) fn reshape(&mut self, columns: u16, rows: u16) {
         self.columns = columns;
         self.rows.resize_with(usize::from(rows), FrameRow::default);
+        for row in &mut self.rows {
+            row.clear();
+            row.cells.reserve_exact(usize::from(columns));
+        }
         self.row_damage.resize(usize::from(rows), false);
         self.full_damage = true;
     }
@@ -158,31 +162,57 @@ impl RenderFrame {
 #[derive(Clone, Debug, Default)]
 pub struct FrameRow {
     text: String,
-    cells: Vec<FrameCell>,
+    cells: Vec<CellLocation>,
+    styles: Vec<CellStyle>,
     selected_columns: Option<(u16, u16)>,
 }
 
+// Rows have at most u16::MAX columns. Neighboring cells with identical styling
+// share an entry, including the two columns of a wide character.
+#[derive(Clone, Copy, Debug)]
+struct CellLocation {
+    text_end: u32,
+    style_index: u16,
+    width: CellWidth,
+}
+
 impl FrameRow {
-    #[must_use]
-    pub fn cells(&self) -> &[FrameCell] {
-        &self.cells
+    /// The row's cells in column order, including wide-character spacers.
+    pub fn cells(&self) -> impl ExactSizeIterator<Item = FrameCell<'_>> {
+        self.cells
+            .iter()
+            .enumerate()
+            .map(|(column, location)| self.read_cell(column, *location))
     }
 
-    /// The grapheme cluster a cell draws; empty for blank cells and wide-character spacers.
     #[must_use]
-    pub fn cell_text(&self, cell: &FrameCell) -> &str {
-        self.text
-            .get(cell.text_start as usize..cell.text_end as usize)
-            .unwrap_or_default()
+    pub fn cell(&self, column: usize) -> Option<FrameCell<'_>> {
+        let location = self.cells.get(column)?;
+        Some(self.read_cell(column, *location))
+    }
+
+    fn read_cell(&self, column: usize, location: CellLocation) -> FrameCell<'_> {
+        let start = if column == 0 {
+            0
+        } else {
+            self.cells[column - 1].text_end
+        };
+        FrameCell {
+            text: self
+                .text
+                .get(start as usize..location.text_end as usize)
+                .unwrap_or_default(),
+            width: location.width,
+            style: self.styles[usize::from(location.style_index)],
+        }
     }
 
     /// The row's text with one entry per non-spacer cell, blank cells as spaces.
     #[must_use]
     pub fn text(&self) -> String {
-        self.cells
-            .iter()
+        self.cells()
             .filter(|cell| !cell.width.is_spacer())
-            .map(|cell| match self.cell_text(cell) {
+            .map(|cell| match cell.text() {
                 "" => " ",
                 text => text,
             })
@@ -198,6 +228,7 @@ impl FrameRow {
     pub(crate) fn clear(&mut self) {
         self.text.clear();
         self.cells.clear();
+        self.styles.clear();
         self.selected_columns = None;
     }
 
@@ -205,6 +236,7 @@ impl FrameRow {
     fn copy_from(&mut self, source: &Self) {
         self.text.clone_from(&source.text);
         self.cells.clone_from(&source.cells);
+        self.styles.clone_from(&source.styles);
         self.selected_columns = source.selected_columns;
     }
 
@@ -213,13 +245,14 @@ impl FrameRow {
     }
 
     pub(crate) fn push_cell(&mut self, codepoints: &[char], width: CellWidth, style: CellStyle) {
-        let text_start = text_offset(&self.text);
         self.text.extend(codepoints);
-        self.cells.push(FrameCell {
-            text_start,
+        if self.styles.last() != Some(&style) {
+            self.styles.push(style);
+        }
+        self.cells.push(CellLocation {
             text_end: text_offset(&self.text),
+            style_index: u16::try_from(self.styles.len() - 1).unwrap_or(u16::MAX),
             width,
-            style,
         });
     }
 }
@@ -228,16 +261,21 @@ fn text_offset(text: &str) -> u32 {
     u32::try_from(text.len()).unwrap_or(u32::MAX)
 }
 
-/// One grid cell. Read its text through [`FrameRow::cell_text`].
+/// One grid cell borrowed from its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FrameCell {
-    text_start: u32,
-    text_end: u32,
+pub struct FrameCell<'a> {
+    text: &'a str,
     width: CellWidth,
     style: CellStyle,
 }
 
-impl FrameCell {
+impl<'a> FrameCell<'a> {
+    /// The grapheme cluster this cell draws; empty for blanks and wide-character spacers.
+    #[must_use]
+    pub fn text(&self) -> &'a str {
+        self.text
+    }
+
     #[must_use]
     pub fn width(&self) -> CellWidth {
         self.width

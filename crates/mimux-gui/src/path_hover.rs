@@ -28,14 +28,11 @@ impl PointedCell {
         }
         let cells = row
             .cells()
-            .iter()
-            .map(
-                |frame_cell| match (frame_cell.width(), row.cell_text(frame_cell)) {
-                    (CellWidth::SpacerTail, _) => String::new(),
-                    (CellWidth::SpacerHead, _) | (_, "") => " ".to_owned(),
-                    (_, text) => text.to_owned(),
-                },
-            )
+            .map(|frame_cell| match (frame_cell.width(), frame_cell.text()) {
+                (CellWidth::SpacerTail, _) => String::new(),
+                (CellWidth::SpacerHead, _) | (_, "") => " ".to_owned(),
+                (_, text) => text.to_owned(),
+            })
             .collect();
         Some(Self {
             cell,

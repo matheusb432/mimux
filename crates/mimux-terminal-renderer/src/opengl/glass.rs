@@ -568,6 +568,10 @@ impl GlassPasses {
                     )?
                 };
             }
+            if blur.is_none() {
+                // SAFETY: guaranteed by the caller.
+                unsafe { self.release_slot(gl, slot) };
+            }
         }
         for (slot, blur) in blurred.into_iter().enumerate() {
             if let Some(blur) = blur {
@@ -821,6 +825,32 @@ impl GlassPasses {
         }
     }
 
+    /// # Safety
+    ///
+    /// The passes' context must be current.
+    unsafe fn release_slot(&mut self, gl: &glow::Context, slot: usize) {
+        if let Some(textures) = self.textures[slot].take() {
+            // Deleting a texture detaches it from bound framebuffers. Unbound ones can
+            // otherwise keep the last pane's storage alive after it closes.
+            // SAFETY: guaranteed by the caller.
+            unsafe {
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.read_framebuffer));
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.draw_framebuffer));
+                textures.destroy(gl);
+            }
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The passes' context must be current.
+    pub(super) unsafe fn release_textures(&mut self, gl: &glow::Context) {
+        for slot in 0..self.textures.len() {
+            // SAFETY: guaranteed by the caller.
+            unsafe { self.release_slot(gl, slot) };
+        }
+    }
+
     /// The copies in `self.textures[slot]` for `copied` in the picture's encoding, recreated when
     /// either changed.
     ///
@@ -843,9 +873,7 @@ impl GlassPasses {
         }
         // SAFETY: guaranteed by the caller.
         unsafe {
-            if let Some(textures) = self.textures[slot].take() {
-                textures.destroy(gl);
-            }
+            self.release_slot(gl, slot);
             let textures = GlassTextures::new(gl, copied, linear)?;
             for texture in [textures.half, textures.quarters[0]] {
                 self.attach_drawn(gl, texture);

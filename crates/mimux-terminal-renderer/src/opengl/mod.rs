@@ -534,6 +534,28 @@ impl CellRenderer {
         self.custom_shaders.is_some() && !matches!(self.glass, GlassState::Failed)
     }
 
+    /// Releases offscreen pictures and intermediate textures while drawing is paused.
+    /// The next frame redraws the cells using the existing uploads and shader state.
+    pub fn release_frame_textures(&mut self, gl: &glow::Context) {
+        self.cell_passes_drawn = None;
+        // SAFETY: the caller keeps the renderer's context current. Releasing textures
+        // binds internal framebuffers to detach them, so restore both caller bindings.
+        unsafe {
+            let draw = gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
+            let read = gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING);
+            self.drop_target(gl);
+            self.held.release(gl);
+            if let Some(passes) = &mut self.custom_shaders {
+                passes.release_textures(gl);
+            }
+            if let GlassState::Ready(passes) = &mut self.glass {
+                passes.release_textures(gl);
+            }
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, draw);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, read);
+        }
+    }
+
     /// Frees the image textures of every tab whose cells' [identity](TerminalCells::identity)
     /// `live` no longer names, as when a tab closes.
     pub fn retain_images(&mut self, gl: &glow::Context, live: impl Fn(u64) -> bool) {
@@ -681,6 +703,9 @@ impl CellRenderer {
             )?;
             probe.stage_ended(gl, DrawStage::CustomShadersDrawn);
             let glass = if glass_motion == GlassMotion::Absent {
+                if let GlassState::Ready(passes) = &mut self.glass {
+                    passes.release_textures(gl);
+                }
                 Ok(())
             } else {
                 self.draw_glass(
@@ -760,11 +785,13 @@ impl CellRenderer {
                     );
                     (CustomShaderOutput::Drawn, held)
                 }
-                (ShaderOutputPlan::RunIntoPicture, _) => {
-                    if glass_motion == GlassMotion::Absent {
-                        self.held.release(gl);
-                    } else {
+                (ShaderOutputPlan::RunIntoPicture, held) => {
+                    // Adjacent animation frames can round to the same geometry. Keep the
+                    // allocation across one such frame, but invalidate its pixels now.
+                    if glass_motion == GlassMotion::Resting && held.is_some() {
                         self.held.forget();
+                    } else {
+                        self.held.release(gl);
                     }
                     passes.draw(
                         gl,
@@ -1163,7 +1190,7 @@ impl GrowableBuffer {
 struct AtlasTexture {
     texture: glow::Texture,
     kind: AtlasKind,
-    size: u32,
+    dimensions: (u32, u32),
     synced: Option<(FontGridId, u64)>,
 }
 
@@ -1172,12 +1199,12 @@ impl AtlasTexture {
         Self {
             texture,
             kind,
-            size: 0,
+            dimensions: (0, 0),
             synced: None,
         }
     }
 
-    /// Uploads the atlas when its pixels changed, reallocating when it grew.
+    /// Upload occupied rows, growing the storage geometrically as glyphs fill the atlas.
     ///
     /// # Safety
     ///
@@ -1185,19 +1212,21 @@ impl AtlasTexture {
     unsafe fn sync(&mut self, gl: &glow::Context, grid: &FontGrid) {
         let atlas = grid.atlas(self.kind);
         let version = (grid.id(), atlas.revision());
-        if self.synced == Some(version) && atlas.size() <= self.size {
+        if self.synced == Some(version) {
             return;
         }
         let (internal_format, format) = match self.kind {
             AtlasKind::Grayscale => (glow::R8, glow::RED),
             AtlasKind::Color => (glow::SRGB8_ALPHA8, glow::RGBA),
         };
-        let size = gl_length(atlas.size());
-        // SAFETY: guaranteed by the caller; the atlas holds `size × size` pixels of `format`.
+        let rows = atlas.upload_height();
+        let height = rows.next_power_of_two().min(atlas.size());
+        let width = gl_length(atlas.size());
+        // SAFETY: the uploaded rows are a prefix of the square atlas of this format.
         unsafe {
             gl.bind_texture(glow::TEXTURE_RECTANGLE, Some(self.texture));
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-            if atlas.size() > self.size {
+            if self.dimensions != (atlas.size(), height) {
                 for (parameter, value) in [
                     (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
                     (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
@@ -1210,22 +1239,22 @@ impl AtlasTexture {
                     glow::TEXTURE_RECTANGLE,
                     0,
                     gl_enum(internal_format),
-                    size,
-                    size,
+                    width,
+                    gl_length(height),
                     0,
                     format,
                     glow::UNSIGNED_BYTE,
                     glow::PixelUnpackData::Slice(None),
                 );
-                self.size = atlas.size();
+                self.dimensions = (atlas.size(), height);
             }
             gl.tex_sub_image_2d(
                 glow::TEXTURE_RECTANGLE,
                 0,
                 0,
                 0,
-                size,
-                size,
+                width,
+                gl_length(rows),
                 format,
                 glow::UNSIGNED_BYTE,
                 glow::PixelUnpackData::Slice(Some(atlas.pixels())),

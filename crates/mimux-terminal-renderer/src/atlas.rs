@@ -177,9 +177,9 @@ impl Atlas {
             size,
             pixels: vec![0; pixel_index(size, size, 0, format.bytes_per_pixel())],
             skyline: Vec::new(),
-            revision: 0,
+            revision: 1,
         };
-        atlas.clear();
+        atlas.reset_skyline();
         atlas
     }
 
@@ -223,6 +223,11 @@ impl Atlas {
     /// Discards every stored bitmap.
     pub fn clear(&mut self) {
         self.pixels.fill(0);
+        self.reset_skyline();
+        self.revision += 1;
+    }
+
+    fn reset_skyline(&mut self) {
         self.skyline.clear();
         if self.size > 2 {
             self.skyline.push(SkylineNode {
@@ -231,7 +236,18 @@ impl Atlas {
                 width: self.size - 2,
             });
         }
-        self.revision += 1;
+    }
+
+    /// Include the empty border beneath the glyphs. An unused sampler needs a complete
+    /// texture, for which the first blank row suffices.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn upload_height(&self) -> u32 {
+        let bottom = self.skyline.iter().map(|node| node.y).max().unwrap_or(0);
+        if bottom > 1 {
+            bottom + 1
+        } else {
+            self.size.min(1)
+        }
     }
 
     /// Enlarges the texture to `size` pixels, keeping stored bitmaps at their regions.
@@ -440,6 +456,18 @@ mod tests {
         assert!(!overlaps(first, second));
         let kept = usize::try_from((first.y + 13) * 32 + first.x + 13).unwrap();
         assert_eq!(atlas.pixels()[kept], 9);
+    }
+
+    #[test]
+    fn uploaded_rows_cover_the_tallest_glyph_and_border_after_growth() {
+        let mut atlas = Atlas::new(AtlasFormat::Grayscale, 16);
+        assert_eq!(atlas.upload_height(), 1);
+        atlas.insert(&gray(7, 14, 9)).unwrap();
+        atlas.grow(32);
+        atlas.insert(&gray(7, 3, 2)).unwrap();
+        assert_eq!(atlas.upload_height(), 16);
+        atlas.clear();
+        assert_eq!(atlas.upload_height(), 1);
     }
 
     #[test]

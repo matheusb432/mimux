@@ -172,6 +172,36 @@ fn style(foreground: CellColor, background: CellColor, attributes: SgrAttributes
 }
 
 #[test]
+fn discarded_frame_rebuilds_without_damage_and_keeps_image_ownership() {
+    let Some(mut harness) = Harness::new(3, vec![text("abc", SgrStyle::default())]) else {
+        return;
+    };
+    let cursor = cursor_at(1, 0, CursorShape::Block);
+    harness.rebuild(cursor, &[]);
+    let identity = harness.cells.identity();
+    let upload = harness.cells.upload_key();
+    let shader = harness.cells.shader_screen().map(|(_, key)| key);
+    let glyphs = harness.cells.foreground_lists().to_vec();
+    let backgrounds = harness.cells.backgrounds().to_vec();
+
+    harness.cells.discard_frame();
+    assert_eq!(harness.cells.backgrounds.capacity(), 0);
+    assert!(
+        harness
+            .cells
+            .foregrounds
+            .iter()
+            .all(|list| list.capacity() == 0)
+    );
+    assert!(harness.rebuild(cursor, &[]).full);
+    assert_eq!(harness.cells.identity(), identity);
+    assert_ne!(harness.cells.upload_key(), upload);
+    assert_ne!(harness.cells.shader_screen().map(|(_, key)| key), shader);
+    assert_eq!(harness.cells.foreground_lists(), glyphs);
+    assert_eq!(harness.cells.backgrounds(), backgrounds);
+}
+
+#[test]
 fn colors_resolve_defaults_palette_entries_and_direct_colors() {
     let mut row = text("a", SgrStyle::default());
     row.extend(text(

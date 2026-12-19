@@ -5,8 +5,8 @@
 //! and blurs its glass from it. A later frame whose glass still moves, whose shaders' clock holds,
 //! and whose shaders read nothing new copies the kept texture into its picture instead of running
 //! every shader, and blurs again only the glass slots whose area or blur changed. A frame whose
-//! glass rests runs the shaders straight into its picture, which leaves the kept output stale, and
-//! a frame without glass frees the texture.
+//! glass rests and whose shaders advance draws straight into its picture. The renderer releases
+//! stale storage on the next such frame, or immediately when the glass disappears.
 
 use glow::HasContext as _;
 

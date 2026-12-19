@@ -271,9 +271,24 @@ impl TerminalCells {
     /// Empty cells; the first rebuild fills every row.
     #[must_use]
     pub fn new() -> Self {
+        Self::from_identity(next_identity())
+    }
+
+    /// Drops a hidden tab's CPU frame, including its input settings and image references.
+    /// The tab keeps its image texture ownership. Supply the inputs again on the next
+    /// rebuild, which fills the whole screen even without damage.
+    pub fn discard_frame(&mut self) {
+        *self = Self {
+            revision: self.revision + 1,
+            shader_screen_revision: self.shader_screen_revision,
+            ..Self::from_identity(self.identity)
+        };
+    }
+
+    fn from_identity(identity: u64) -> Self {
         Self {
             display_cell: None,
-            identity: next_identity(),
+            identity,
             revision: 0,
             columns: 0,
             rows: 0,

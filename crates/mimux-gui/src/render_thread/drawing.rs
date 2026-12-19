@@ -2,19 +2,25 @@
 //! cells, each tab's [`TerminalCells`], and the renderer with its images, custom shaders, and
 //! glass, whose GPU objects belong to the render thread's context.
 //!
-//! Each tab keeps CPU-side cells and a copy of its terminal's frame. Before each draw the render
-//! thread copies the rows changed since the last copy out of the [frame
-//! slot](mimux_gui::tab_terminal::FrameSlot), holding its lock only for the copy, and rebuilds the
-//! cells from the copy's damaged rows. A tab's cells and copy are released once the main thread
-//! stops listing the tab; the next draw frees the released tab's image textures. Hidden tabs are
-//! not rebuilt; their frames keep accumulating damage until they show again.
+//! Recently drawn tabs keep CPU cells and a copy of their terminal frame. The render thread
+//! copies changed rows out of the [frame slot](mimux_gui::tab_terminal::FrameSlot) under lock,
+//! then rebuilds the damaged rows outside the lock. Older tabs keep their image texture ownership
+//! and rebuild from the complete slot when shown. A tab's textures go on the first draw after
+//! the main thread stops listing it.
 //!
 //! A reloaded configuration replaces the font, colors, padding, cursor settings, and custom
 //! shaders at once; a font size a binding chose survives it, as in Ghostty. It opens the font's
 //! faces anew only when it chooses other faces, and compiles the custom shaders anew only when
 //! they changed.
 
-use std::{collections::HashMap, hash::Hash, pin::Pin, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+    pin::Pin,
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
 
 use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use glow::HasContext as _;
@@ -80,7 +86,7 @@ pub(super) struct SurfaceDrawing<Id> {
     /// The configuration and size the font follows.
     font_config: Arc<TerminalConfig>,
     font_request: FontRequest,
-    tabs: HashMap<Id, TabCells>,
+    tabs: TabCache<Id>,
     /// Present while the render thread has a context whose renderer started.
     gpu: Option<Gpu>,
     links: ShaderLinks,
@@ -109,6 +115,44 @@ struct TabCells {
     frame: RenderFrame,
 }
 
+/// Keep quick switches between a few tabs incremental without retaining a window-sized
+/// copy of the screen and its glyphs for each visited tab.
+const RECENT_TABS_MAX: usize = 4;
+
+struct TabCache<Id> {
+    entries: HashMap<Id, TabCells>,
+    recent: Vec<Id>,
+}
+
+impl<Id: Copy + Eq + Hash> TabCache<Id> {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            recent: Vec::with_capacity(RECENT_TABS_MAX),
+        }
+    }
+
+    fn show(&mut self, id: Id) -> &mut TabCells {
+        if self.recent.first() != Some(&id) {
+            self.recent.retain(|&other| other != id);
+            if self.recent.len() == RECENT_TABS_MAX
+                && let Some(oldest) = self.recent.pop()
+                && let Some(tab) = self.entries.get_mut(&oldest)
+            {
+                tab.cells.discard_frame();
+                tab.frame = RenderFrame::default();
+            }
+            self.recent.insert(0, id);
+        }
+        self.entries.entry(id).or_default()
+    }
+
+    fn retain(&mut self, listed: &HashSet<Id>) {
+        self.entries.retain(|id, _| listed.contains(id));
+        self.recent.retain(|id| listed.contains(id));
+    }
+}
+
 /// What the shown tab's cells were last rebuilt for, and what drawing them showed.
 struct BuiltCells<Id> {
     id: Id,
@@ -129,7 +173,7 @@ impl<Id: Copy + Eq + Hash> SurfaceDrawing<Id> {
             font,
             font_config: Arc::clone(&view.config),
             font_request: view.font,
-            tabs: HashMap::new(),
+            tabs: TabCache::new(),
             gpu: None,
             links: ShaderLinks::default(),
             shaders_changed: false,
@@ -175,7 +219,7 @@ impl<Id: Copy + Eq + Hash> SurfaceDrawing<Id> {
             view.shown.as_ref().map(|shown| shown.id) == Some(built.id)
                 && built.font == view.font.revision
                 && Arc::ptr_eq(&built.config, &view.config)
-                && self.tabs.contains_key(&built.id)
+                && self.tabs.recent.first() == Some(&built.id)
         })
     }
 
@@ -184,6 +228,14 @@ impl<Id: Copy + Eq + Hash> SurfaceDrawing<Id> {
         self.gpu
             .as_ref()
             .is_some_and(|gpu| gpu.renderer.draws_glass())
+    }
+
+    pub(super) fn release_frame_textures(&mut self) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.renderer.release_frame_textures(&gpu.gl);
+            // SAFETY: the render context is current. No new frames may follow this cleanup.
+            unsafe { gpu.gl.flush() };
+        }
     }
 
     /// Frees the renderer's GPU objects; the render thread's context must be current.
@@ -196,7 +248,7 @@ impl<Id: Copy + Eq + Hash> SurfaceDrawing<Id> {
     /// Takes `view`'s configuration, font size, scale, workshop, cursor motion, and listed tabs;
     /// returns whether the font's cell may have changed.
     pub(super) fn follow(&mut self, view: &RenderView<Id>) -> bool {
-        self.tabs.retain(|id, _| view.listed_tabs.contains(id));
+        self.tabs.retain(&view.listed_tabs);
         self.links.set_linker(view.workshop.as_ref());
         if self.cursor_motion.is_some() != view.cursor_motion.is_some() {
             self.cursor_motion = view.cursor_motion;
@@ -288,7 +340,9 @@ impl<Id: Copy + Eq + Hash> SurfaceDrawing<Id> {
         // Tabs the main thread stopped listing lost their cells; their image textures go too.
         let tabs = &self.tabs;
         gpu.renderer.retain_images(&gpu.gl, |identity| {
-            tabs.values().any(|tab| tab.cells.identity() == identity)
+            tabs.entries
+                .values()
+                .any(|tab| tab.cells.identity() == identity)
         });
         if std::mem::take(&mut self.shaders_changed) {
             let missing = gpu.ask_custom_shaders(&view.config.custom_shaders);
@@ -302,7 +356,7 @@ impl<Id: Copy + Eq + Hash> SurfaceDrawing<Id> {
             gpu.clear(background);
             return Drawn::NOTHING;
         };
-        let tab = self.tabs.entry(shown.id).or_default();
+        let tab = self.tabs.show(shown.id);
         let preedit = view.preedit.as_ref();
         let drawn = if reused.is_some() {
             reused
@@ -629,5 +683,27 @@ impl ShaderLinks {
             Err(WorkshopError::Dropped) => false,
             Err(WorkshopError::Failed(_)) => true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revisiting_a_tab_keeps_it_hot_and_eviction_preserves_image_ownership() {
+        let mut tabs = TabCache::new();
+        for id in 0..RECENT_TABS_MAX {
+            tabs.show(id);
+        }
+        let owner = tabs.entries[&1].cells.identity();
+        tabs.show(0);
+        tabs.show(RECENT_TABS_MAX);
+        assert!(tabs.recent.contains(&0));
+        assert!(!tabs.recent.contains(&1));
+        assert_eq!(tabs.show(1).cells.identity(), owner);
+        tabs.retain(&HashSet::from([0]));
+        assert_eq!(tabs.recent, [0]);
+        assert_eq!(tabs.entries.len(), 1);
     }
 }
